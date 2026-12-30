@@ -3,11 +3,14 @@ title: Network Map
 description: Explore your live AppleTalk topology, watch real-time TX/RX LEDs and peer-to-peer packet pulses, drag files onto vintage Macs and printers, and monitor active LAN game lobbies.
 ---
 
-The **Network Map** is AfterTalk’s default main window view (**⌘1**, or click the **Map** icon in the top-right segmented toggle). Directly beneath the unified 48×42 icon-only Platinum top toolbar, it draws a live, frameless 3-level orthogonal topology across every active fabric:
+The **Network Map** is AfterTalk’s default main window view (**⌘1**, or click the **Map** icon in the top-right segmented toggle). Directly beneath the unified 48×42 icon-only Platinum top toolbar, it draws a live, frameless recursive orthogonal topology across every active fabric:
 
 1. **Local hub:** Your computer running AfterTalk, showing frameless icons for active hosted services (File Sharing, Print Server, Retro Proxy, Time Server, NetBoot, Router, MacIP, Dial-In, MCP).
-2. **Active gateways:** Local LAN ports (**EtherTalk**, **LocalTalk**, **TCP/IP**), connected [Internet Peering](/AfterTalk/docs/peers/) peers, active RTMP/AURP [routers](/AfterTalk/docs/routing/), and [ARAP/PPP dial-in](/AfterTalk/docs/dial-in/) gateways. Offline peers and empty inactive ports stay hidden automatically.
-3. **Discovered devices:** Vintage Macs, file servers, Apple IIgs systems, and AppleTalk printers hanging cleanly from their gateway along colored fabric spines.
+2. **Active gateways & fabrics:** Local LAN ports (**EtherTalk**, **LocalTalk**, **TCP/IP**), connected [Internet Peering](/AfterTalk/docs/peers/) peers, active RTMP/AURP [routers](/AfterTalk/docs/routing/), and [ARAP/PPP dial-in](/AfterTalk/docs/dial-in/) gateways. Offline peers and empty inactive ports stay hidden automatically.
+3. **Downstream routers, bridges & collapsible zones (4+ levels):** RTMP-discovered `nextIR` routers, hardware LocalTalk bridges (such as **Apple Internet Router**, **GatorBox**, or **Kinetics FastPath**), multi-zone **AURP / GlobalTalk** gateways, and multi-fabric P2P peers nest cleanly beneath the fabric port or gateway they are reached through.
+4. **Discovered devices:** Vintage Macs, file servers, Apple IIgs systems, and AppleTalk printers hanging cleanly from their local fabric, downstream router, or zone group along colored fabric spines.
+
+When no downstream routers, hardware bridges, or multi-zone gateways are present, the map stays in its clean, compact 3-level layout automatically.
 
 ![Live 3-level orthogonal Network Map in AfterTalk showing the unified 48x42 icon-only toolbar, EtherTalk, LocalTalk, and Internet Peering branches with vintage Mac and printer hardware icons](/AfterTalk/gui/light/network-map.png)
 ![Live 3-level orthogonal Network Map in AfterTalk showing the unified 48x42 icon-only toolbar, EtherTalk, LocalTalk, and Internet Peering branches with vintage Mac and printer hardware icons](/AfterTalk/gui/dark/network-map.png)
@@ -23,6 +26,24 @@ The top strip of the main window uses 48×42 Platinum bevel buttons with crisp 3
 - **Right:** **Utilities** (Network Inspector, Packet Monitor, Helper Monitor, Program Linking, Script Editor, LaserWriter Utility) and the icon-only **Map | Chooser** segmented bevel toggle (**⌘1** / **⌘2**).
 - **Compact mini toolbar mode:** Click the titlebar zoom box (or press **⌘0**) to collapse the main window into a compact toolbar-only strip using the exact same 48×42 buttons, and click again to restore your saved window size.
 
+## Multi-hop routers, hardware bridges & collapsible zones
+
+For routed AppleTalk campuses, hardware LocalTalk bridges, and multi-zone AURP / GlobalTalk gateways, the Network Map expands recursively to arbitrary depth in both **Top-Down** and **Left-to-Right** orientations:
+
+- **Downstream RTMP routers & hardware bridges:** Routers learned via RTMP `nextIR` — including hardware LocalTalk-to-Ethernet bridges (**GatorBox**, **Kinetics FastPath**, **Apple Internet Router**, or LocalTalk-bridging Quadras) — attach directly beneath the local fabric port they were discovered on rather than directly to the root hub, nesting remote sub-routers, zones, and Macs underneath.
+- **Classic Mac Platinum disclosure triangles:** Collapsible intermediate branch nodes (downstream routers, hardware bridges, multi-zone AURP/GlobalTalk gateways, zone groups, and multi-fabric P2P peers) display a Classic Mac OS 8/9 disclosure triangle on the left edge of the card. Click the triangle, press **Enter** / **Space** when focused, or choose **Expand / Collapse** from the right-click menu.
+- **Compact collapsed summaries & smart defaults:** Collapsed branches display a clean comma-delimited summary line (such as `6 zones, 18 hosts` or `3 hosts`). Large multi-zone AURP / GlobalTalk gateways start collapsed by default so dozens of remote zones never crowd your local LAN, while simple single-fabric P2P peers remain in the flat 3-level view and multi-fabric P2P peers expand on demand to show each remote fabric.
+
+![5-level recursive Network Map in AfterTalk showing EtherTalk, Core Router, Print Shop Router, and downstream Classic Macs alongside LocalTalk](/AfterTalk/gui/light/network-map-nlevel.png)
+![5-level recursive Network Map in AfterTalk showing EtherTalk, Core Router, Print Shop Router, and downstream Classic Macs alongside LocalTalk](/AfterTalk/gui/dark/network-map-nlevel.png)
+
+*Recursive 5-level campus topology with chained RTMP routers (`EtherTalk → Core Router → Print Shop Router → Devices`)*
+
+![Network Map in AfterTalk showing a multi-zone GlobalTalk AURP gateway with selectively expanded 68kMLA and RetroLab zones and collapsed sibling zones](/AfterTalk/gui/light/network-map-globaltalk.png)
+![Network Map in AfterTalk showing a multi-zone GlobalTalk AURP gateway with selectively expanded 68kMLA and RetroLab zones and collapsed sibling zones](/AfterTalk/gui/dark/network-map-globaltalk.png)
+
+*Collapsible multi-zone AURP / GlobalTalk gateway with selectively expanded zones and compact sibling host counts*
+
 ## Topology wire styles, TX/RX LEDs & live packet pulses
 
 Every edge on the Network Map is strictly orthogonal (90° horizontal and vertical segments with crisp 5×5 schematic junction dots at interior trunk splits and device tap points):
@@ -33,7 +54,7 @@ Every edge on the Network Map is strictly orthogonal (90° horizontal and vertic
   - **Dotted** lines indicate **Relayed (TURN) P2P** connections.
 - **Colored fabric spines:** Level-2 gateway to Level-3 device spines are always solid and color-coded by fabric.
 - **7×7 transceiver TX/RX LEDs:** Active nodes and ports blink classic hardware-style LEDs — **green** on transmit (TX), **amber** on receive (RX), and neutral gray at rest — returning to **0% idle CPU** whenever traffic stops.
-- **Live 6×6 packet pulses (Hub & direct `Node A → Node B`):** Real traffic animates crisp 6×6 pixel pulses along the exact orthogonal wire path, covering both **Hub ↔ Node** traffic and **direct peer-to-peer `Node A → Node B`** flows between Macs on the same bus (such as EtherTalk, LToUDP, or the Web Demo’s `wasm0` switch) or routed across fabrics by AfterTalk’s built-in AppleTalk Router.
+- **Live packet pulses across any depth (Hub, peer-to-peer & collapsed subtrees):** Real traffic animates sleek 5×5pt square packet pulses along the exact orthogonal wire path across any tree depth — climbing to the lowest common ancestor and descending for **Hub ↔ Node** and **direct `Node A → Node B`** flows. When an active host sits inside a collapsed router or zone subtree, pulses route cleanly to and from its nearest visible collapsed ancestor while preserving **0% idle CPU** whenever traffic stops.
 
 ![Network Map in AfterTalk showing glowing green TX and amber RX transceiver LEDs alongside live 6x6 blue packet pulses traveling along orthogonal wires](/AfterTalk/gui/light/network-map-activity.png)
 ![Network Map in AfterTalk showing glowing green TX and amber RX transceiver LEDs alongside live 6x6 blue packet pulses traveling along orthogonal wires](/AfterTalk/gui/dark/network-map-activity.png)
@@ -87,4 +108,4 @@ When a Classic Mac on your local network or behind a connected P2P peer advertis
 - **Zoom & pan:** Use **Zoom Out (`-`)**, **Fit to Window (`0`)**, and **Zoom In (`+`)**, trackpad pinch-to-zoom, or **⌘/Ctrl + scroll**. Drag empty canvas space or two-finger scroll to pan, and double-click empty space to fit the map.
 - **Clickable mini service icons:** Each node card displays frameless 14×14 service icons (File Sharing, Printing, Remote Control, Program Linking, LAN Game Lobbies, and hosted services). Click any mini icon to jump straight to that service’s primary action.
 - **Capability-aware context menu:** Right-click any node (or press **Shift+F10** / **Menu**) for actions tailored to that device — including **Browse Files (AFP)**, **Remote Control**, **Pull Clipboard from Mac**, **Push Clipboard to Mac**, **Type Clipboard as Keystrokes**, **Print Document…**, **Ping (AEP Echo)…**, **Show in Packet Monitor**, and **Get Info**.
-- **Keyboard navigation:** Move spatially across nodes with **↑ / ↓ / ← / →**, cycle through nodes and clickable mini service icons with **Tab / Shift+Tab**, open the primary action with **Enter / ⌘O** (or **Space** on a focused service icon), open [Remote Computer Get Info](/AfterTalk/docs/chooser/#remote-computer-get-info-i) with **⌘I**, rescan with **⌘R**, and clear focus with **Escape**.
+- **Keyboard navigation:** Move spatially across nodes at any tree depth with **↑ / ↓ / ← / →**, toggle collapse/expand on a selected router, bridge, or zone group with **Enter** or **Space**, cycle through nodes and clickable mini service icons with **Tab / Shift+Tab**, open the primary action with **Enter / ⌘O** (or **Space** on a focused service icon), open [Remote Computer Get Info](/AfterTalk/docs/chooser/#remote-computer-get-info-i) with **⌘I**, rescan with **⌘R**, and clear focus with **Escape**.

@@ -627,25 +627,29 @@ final class NetworkMapModelTests: XCTestCase {
         XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "port:etherTalk:en0" }?.style, .solid)
         XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "port:localTalk:tt0" }?.style, .solid)
         XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "port:tcpIP:tcp" }?.style, .solid)
-        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "router:gw2" }?.style, .solid)
+        // Local RTMP router learned on `en0` now attaches beneath `port:etherTalk:en0` with a solid link!
+        let localRouterEdge = snap.edges.first { $0.toNodeID == "router:gw2" }
+        XCTAssertEqual(localRouterEdge?.fromNodeID, "port:etherTalk:en0")
+        XCTAssertEqual(localRouterEdge?.isTrunk, false)
+        XCTAssertEqual(localRouterEdge?.style, .solid)
         XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "p2p:direct" }?.style, .dashed)
         XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "router:gw1" }?.style, .dashed)
         XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == NetworkMapSnapshot.arapGatewayNodeID }?.style, .dashed)
         XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "p2p:relayed" }?.style, .dotted)
         XCTAssertTrue(
             snap.edges.filter { !$0.isTrunk }.allSatisfy { $0.style == .solid },
-            "All Level 2 -> Level 3 snapshot edges (including P2P, Router, ARAP) must be solid"
+            "All non-trunk fabric & downstream router edges must be solid"
         )
 
         // Verify routed edge styles in BOTH Top-Down and Left-to-Right orientations
         for orientation in NetworkMapOrientation.allCases {
             let layout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
 
-            // Hub -> local interfaces & local non-tunneled RTMP router stubs are SOLID
+            // Hub -> local interfaces stubs are SOLID; downstream RTMP router sits under EtherTalk with a SOLID link
             XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:etherTalk:en0" }?.edge.style, .solid, "EtherTalk stub in \(orientation)")
             XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:localTalk:tt0" }?.edge.style, .solid, "LocalTalk stub in \(orientation)")
             XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:tcpIP:tcp" }?.edge.style, .solid, "TCP/IP stub in \(orientation)")
-            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "router:gw2" }?.edge.style, .solid, "Local RTMP router stub in \(orientation)")
+            XCTAssertEqual(layout.edges.first { !$0.edge.isTrunk && $0.edge.toNodeID == "router:gw2" }?.edge.style, .solid, "Downstream RTMP router edge in \(orientation)")
 
             // Hub -> Direct P2P / AURP Router / ARAP Dial-In stubs are DASHED
             XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:direct" }?.edge.style, .dashed, "Direct P2P stub in \(orientation)")
@@ -1373,5 +1377,310 @@ final class NetworkMapModelTests: XCTestCase {
             fabric: .localTalk,
             packetCounter: 4
         )))
+    }
+
+    // MARK: - #396 Recursive N-Level Topology, Downstream Routers, Bridges & Collapsible Zones
+
+    func testDownstreamRTMPRouterAndHardwareBridgeNestUnderLocalFabricPort() {
+        let input = NetworkMapInput(
+            hubName: "My AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk (en0)", fabric: .etherTalk, interfaceName: "en0"),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(id: "q800", object: "Quadra 800", type: "AFPServer", zone: "Studio", network: 100, node: 42, socket: 250, interfaceName: "en0", isAFP: true),
+                // NBP entity advertising the hardware bridge at the exact RTMP nextHop address (100.2) -> absorbed cleanly!
+                NetworkMapNBPEntityInput(id: "gb-nbp", object: "GatorBox CS", type: "GatorBox", zone: "Studio", network: 100, node: 2, socket: 4, interfaceName: "en0"),
+                // LocalTalk Macs sitting behind the GatorBox on network 200
+                NetworkMapNBPEntityInput(id: "plus", object: "Mac Plus", type: "AFPServer", zone: "LocalTalk", network: 200, node: 11, socket: 254, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "iw2", object: "ImageWriter II", type: "ImageWriter", zone: "LocalTalk", network: 200, node: 22, socket: 130, interfaceName: "en0", isPrinter: true),
+            ],
+            routerGateways: [
+                NetworkMapRouterGatewayInput(
+                    id: "rtmp-100.2",
+                    label: "Router 100.2",
+                    isAURP: false,
+                    portID: "en0",
+                    parentInterfaceName: "en0",
+                    nextHopAddress: "100.2",
+                    hopCount: 1,
+                    networkRanges: [(200, 200)],
+                    zones: ["LocalTalk"]
+                ),
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+        XCTAssertEqual(snap.maxDepth, 3, "Hub(0) -> EtherTalk(1) -> GatorBox CS(2) -> Mac Plus/IW2(3)")
+
+        let ethPort = snap.nodes.first { $0.id == "port:etherTalk:en0" }
+        let bridge = snap.nodes.first { $0.id == "router:rtmp-100.2" }
+        let macPlus = snap.nodes.first { $0.title == "Mac Plus" }
+        let iw2 = snap.nodes.first { $0.title == "ImageWriter II" }
+
+        XCTAssertEqual(ethPort?.depth, 1)
+        XCTAssertEqual(bridge?.title, "GatorBox CS", "Absorbed NBP bridge name replaces generic 'Router 100.2'")
+        XCTAssertEqual(bridge?.parentID, "port:etherTalk:en0", "Downstream RTMP bridge MUST attach to EtherTalk, never Hub!")
+        XCTAssertEqual(bridge?.depth, 2)
+        XCTAssertEqual(bridge?.isHardwareBridge, true)
+        XCTAssertEqual(bridge?.downstreamFabric, .localTalk)
+        XCTAssertEqual(bridge?.isCollapsible, true)
+        XCTAssertEqual(bridge?.defaultCollapsed, false)
+        XCTAssertEqual(bridge?.descendantDeviceCount, 2)
+        XCTAssertEqual(bridge?.collapsedSummary, "2 hosts")
+        XCTAssertEqual(macPlus?.parentID, "router:rtmp-100.2")
+        XCTAssertEqual(macPlus?.depth, 3)
+        XCTAssertEqual(iw2?.parentID, "router:rtmp-100.2")
+        // Verify GatorBox was deduplicated (no duplicate localDevice card for 100.2)
+        XCTAssertEqual(snap.nodes.filter { $0.title == "GatorBox CS" }.count, 1)
+
+        assertBothOrientationsValid(snap)
+        // Collapsing GatorBox hides Mac Plus & ImageWriter II and redirects pulses cleanly to GatorBox!
+        for orientation in NetworkMapOrientation.allCases {
+            let collapsed = NetworkMapLayoutEngine.layout(
+                snapshot: snap,
+                orientation: orientation,
+                collapsedNodeIDs: ["router:rtmp-100.2"]
+            )
+            assertStrictlyOrthogonalEdges(collapsed)
+            assertZeroNodeOverlaps(collapsed)
+            XCTAssertNil(collapsed.nodes.first { $0.id == macPlus!.id })
+            XCTAssertEqual(collapsed.visibleNodeID(for: macPlus!.id), "router:rtmp-100.2")
+            XCTAssertEqual(collapsed.wirePath(fromHubTo: macPlus!.id), collapsed.wirePath(fromHubTo: "router:rtmp-100.2"))
+        }
+    }
+
+    func testFiveLevelMultiHopCampusRouterChainAndOrthogonalPulseRouting() {
+        let input = NetworkMapInput(
+            hubName: "Campus Hub",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk", fabric: .etherTalk, interfaceName: "en0"),
+                NetworkMapPortInput(id: "port:localTalk:tt0", label: "LocalTalk", fabric: .localTalk, interfaceName: "tashtalk:/dev/cu.usbserial-1"),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(id: "local-q800", object: "Quadra 800", type: "AFPServer", zone: "Core", network: 100, node: 10, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "lt-se30", object: "SE/30", type: "AFPServer", zone: "Bench", network: 150, node: 12, socket: 254, interfaceName: "tashtalk:/dev/cu.usbserial-1", isAFP: true),
+                NetworkMapNBPEntityInput(id: "hop1-mac", object: "PowerMac 8500", type: "AFPServer", zone: "Engineering", network: 200, node: 20, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "hop2-mac", object: "Mac IIci", type: "AFPServer", zone: "Print Shop", network: 300, node: 30, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "hop2-lw", object: "LaserWriter 16/600", type: "LaserWriter", zone: "Print Shop", network: 300, node: 31, socket: 129, interfaceName: "en0", isPrinter: true),
+            ],
+            routerGateways: [
+                NetworkMapRouterGatewayInput(
+                    id: "core-air",
+                    label: "Apple Internet Router",
+                    isAURP: false,
+                    portID: "en0",
+                    parentInterfaceName: "en0",
+                    nextHopAddress: "100.2",
+                    hopCount: 1,
+                    networkRanges: [(200, 200)],
+                    zones: ["Engineering"]
+                ),
+                // Automatically chains beneath `core-air` because nextHopAddress `200.2` falls inside `core-air`'s range `200...200`!
+                NetworkMapRouterGatewayInput(
+                    id: "dept-rtr",
+                    label: "Print Shop Router",
+                    isAURP: false,
+                    portID: "en0",
+                    parentInterfaceName: "en0",
+                    nextHopAddress: "200.2",
+                    hopCount: 2,
+                    networkRanges: [(300, 300)],
+                    zones: ["Print Shop"]
+                ),
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+        XCTAssertEqual(snap.maxDepth, 4, "5 levels: Hub(0) -> EtherTalk(1) -> Core AIR(2) -> Dept Router(3) -> Mac IIci/LW(4)")
+
+        let coreRtr = snap.node(withID: "router:core-air")!
+        let deptRtr = snap.node(withID: "router:dept-rtr")!
+        let iici = snap.nodes.first { $0.title == "Mac IIci" }!
+        let lw = snap.nodes.first { $0.title == "LaserWriter 16/600" }!
+        let se30 = snap.nodes.first { $0.title == "SE/30" }!
+
+        XCTAssertEqual(coreRtr.parentID, "port:etherTalk:en0")
+        XCTAssertEqual(coreRtr.depth, 2)
+        XCTAssertEqual(coreRtr.descendantRouterCount, 1)
+        XCTAssertEqual(coreRtr.descendantDeviceCount, 3)
+        XCTAssertEqual(coreRtr.collapsedSummary, "1 router, 3 hosts")
+        XCTAssertEqual(deptRtr.parentID, "router:core-air")
+        XCTAssertEqual(deptRtr.depth, 3)
+        XCTAssertEqual(iici.parentID, "router:dept-rtr")
+        XCTAssertEqual(iici.depth, 4)
+
+        for orientation in NetworkMapOrientation.allCases {
+            let layout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
+            assertStrictlyOrthogonalEdges(layout)
+            assertZeroNodeOverlaps(layout)
+
+            // Same-subtree depth-4 sibling flow (Mac IIci -> LaserWriter) stays strictly orthogonal
+            let siblingPath = layout.wirePath(fromNodeID: iici.id, toNodeID: lw.id)
+            XCTAssertNotNil(siblingPath)
+            assertCleanOrthogonalPolyline(siblingPath!, label: "5-level sibling \(orientation)")
+
+            // Deep cross-fabric flow (depth-4 Mac IIci -> depth-2 LocalTalk SE/30) crosses all hops cleanly
+            let crossPath = layout.wirePath(fromNodeID: iici.id, toNodeID: se30.id)
+            XCTAssertNotNil(crossPath)
+            assertCleanOrthogonalPolyline(crossPath!, label: "5-level cross-fabric \(orientation)")
+        }
+    }
+
+    func testGlobalTalkMultiZoneAURPSmartCollapseAndPulseRedirection() {
+        let zoneNames = ["68kMLA", "Apple IIgs", "Kinkos", "RetroLab", "Studio West", "VintageNet"]
+        var nbp: [NetworkMapNBPEntityInput] = [
+            NetworkMapNBPEntityInput(id: "local-q800", object: "Quadra 800", type: "AFPServer", zone: "Home", network: 100, node: 42, socket: 250, interfaceName: "en0", isAFP: true),
+        ]
+        var ranges: [(UInt16, UInt16)] = []
+        var routes: [NetworkMapRouterRouteInput] = []
+        for (zi, zName) in zoneNames.enumerated() {
+            let net = UInt16(3000 + zi * 10)
+            ranges.append((net, net))
+            routes.append(NetworkMapRouterRouteInput(rangeStart: net, rangeEnd: net, hops: 1 + (zi % 2), zones: [zName]))
+            for h in 1...3 {
+                nbp.append(NetworkMapNBPEntityInput(
+                    id: "gt-\(zi)-\(h)",
+                    object: "\(zName) Mac \(h)",
+                    type: h == 3 ? "LaserWriter" : "AFPServer",
+                    zone: zName,
+                    network: net,
+                    node: UInt8(10 + h),
+                    socket: 250,
+                    interfaceName: "aurp:globaltalk",
+                    isAFP: h != 3,
+                    isPrinter: h == 3
+                ))
+            }
+        }
+
+        let input = NetworkMapInput(
+            hubName: "My AfterTalk",
+            localPorts: [NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk", fabric: .etherTalk, interfaceName: "en0")],
+            nbpEntities: nbp,
+            routerGateways: [
+                NetworkMapRouterGatewayInput(
+                    id: "globaltalk",
+                    label: "GlobalTalk AURP",
+                    isAURP: true,
+                    portID: "aurp:globaltalk",
+                    hopCount: 1,
+                    networkRanges: ranges,
+                    zones: zoneNames,
+                    routeEntries: routes
+                ),
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+        let gtNode = snap.node(withID: "router:globaltalk")!
+        XCTAssertEqual(gtNode.depth, 1)
+        XCTAssertTrue(gtNode.isCollapsible)
+        XCTAssertTrue(gtNode.defaultCollapsed, "6-zone / 18-host GlobalTalk AURP gateway must default to collapsed")
+        XCTAssertEqual(gtNode.descendantZoneCount, 6)
+        XCTAssertEqual(gtNode.descendantDeviceCount, 18)
+        XCTAssertEqual(gtNode.collapsedSummary, "6 zones, 18 hosts")
+
+        let zoneGroups = snap.nodes.filter { $0.kind == .zoneGroup }
+        XCTAssertEqual(zoneGroups.count, 6)
+        XCTAssertTrue(zoneGroups.allSatisfy { $0.isCollapsible && $0.defaultCollapsed && $0.collapsedSummary == "3 hosts" })
+
+        let localMac = snap.nodes.first { $0.title == "Quadra 800" }!
+        let kinkosMac1 = snap.nodes.first { $0.title == "Kinkos Mac 1" }!
+        let kinkosMac2 = snap.nodes.first { $0.title == "Kinkos Mac 2" }!
+        let retroMac1 = snap.nodes.first { $0.title == "RetroLab Mac 1" }!
+
+        for orientation in NetworkMapOrientation.allCases {
+            // 1. Smart default: GlobalTalk collapsed -> tidy 4-node canvas (Hub, EtherTalk, Quadra 800, GlobalTalk)
+            let defaultLayout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
+            assertStrictlyOrthogonalEdges(defaultLayout)
+            assertZeroNodeOverlaps(defaultLayout)
+            XCTAssertEqual(defaultLayout.nodes.count, 4)
+            XCTAssertEqual(defaultLayout.visibleNodeID(for: kinkosMac1.id), "router:globaltalk")
+            // Flow between local Mac and hidden GlobalTalk host routes cleanly to GlobalTalk card!
+            let toCollapsedGT = defaultLayout.wirePath(fromNodeID: localMac.id, toNodeID: kinkosMac1.id)
+            XCTAssertNotNil(toCollapsedGT)
+            assertCleanOrthogonalPolyline(toCollapsedGT!, label: "To collapsed GlobalTalk \(orientation)")
+            // Flow between two hosts inside the same collapsed gateway returns nil
+            XCTAssertNil(defaultLayout.wirePath(fromNodeID: kinkosMac1.id, toNodeID: retroMac1.id))
+
+            // 2. Partially expanded: GlobalTalk expanded, `68kMLA` and `RetroLab` expanded, 4 sibling zones collapsed
+            let partialCollapsed = snap.resolvedCollapsedNodeIDs(overrides: [
+                "router:globaltalk": false,
+                "zone:router:globaltalk:68kmla": false,
+                "zone:router:globaltalk:retrolab": false,
+            ])
+            let partialLayout = NetworkMapLayoutEngine.layout(
+                snapshot: snap,
+                orientation: orientation,
+                collapsedNodeIDs: partialCollapsed
+            )
+            assertStrictlyOrthogonalEdges(partialLayout)
+            assertZeroNodeOverlaps(partialLayout)
+            XCTAssertEqual(partialLayout.visibleNodeID(for: retroMac1.id), retroMac1.id)
+            XCTAssertEqual(partialLayout.visibleNodeID(for: kinkosMac1.id), "zone:router:globaltalk:kinkos")
+            XCTAssertNil(partialLayout.wirePath(fromNodeID: kinkosMac1.id, toNodeID: kinkosMac2.id))
+            let crossZonePath = partialLayout.wirePath(fromNodeID: retroMac1.id, toNodeID: kinkosMac1.id)
+            XCTAssertNotNil(crossZonePath)
+            assertCleanOrthogonalPolyline(crossZonePath!, label: "Expanded RetroLab -> collapsed Kinkos \(orientation)")
+        }
+    }
+
+    func testMultiFabricP2PPeerDefaultCollapsedThreeLevelVsExpandedFourLevel() {
+        let input = NetworkMapInput(
+            hubName: "My AfterTalk",
+            nbpEntities: [
+                // Single-fabric peer (Bob): 1 zone -> stays flat 3-level, NOT collapsible
+                NetworkMapNBPEntityInput(id: "b1", object: "Power Mac G4", type: "AFPServer", zone: "Bob Lab", network: 41001, node: 10, socket: 250, interfaceName: "p2p:bob", isAFP: true),
+                // Multi-fabric peer (Alice): 2 distinct zones/fabrics -> collapsible .zoneGroup children
+                NetworkMapNBPEntityInput(id: "a1", object: "Quadra 840AV", type: "AFPServer", zone: "Studio", network: 41010, node: 10, socket: 250, interfaceName: "p2p:alice", isAFP: true),
+                NetworkMapNBPEntityInput(id: "a2", object: "LaserWriter IIg", type: "LaserWriter", zone: "Studio", network: 41010, node: 11, socket: 129, interfaceName: "p2p:alice", isPrinter: true),
+                NetworkMapNBPEntityInput(id: "a3", object: "Mac Plus", type: "AFPServer", zone: "Workshop", network: 41011, node: 20, socket: 254, interfaceName: "p2p:alice", isAFP: true),
+                NetworkMapNBPEntityInput(id: "a4", object: "ImageWriter II", type: "ImageWriter", zone: "Workshop", network: 41011, node: 21, socket: 130, interfaceName: "p2p:alice", isPrinter: true),
+            ],
+            p2pPeers: [
+                NetworkMapP2PPeerInput(peerID: "bob", displayName: "Bob's iMac", zoneName: "Bob Lab", isConnected: true, latencyMs: 24, virtualNetworks: [41001], remoteZones: ["Bob Lab"]),
+                NetworkMapP2PPeerInput(
+                    peerID: "alice",
+                    displayName: "Alice's Mac Studio",
+                    zoneName: "Studio",
+                    isConnected: true,
+                    latencyMs: 16,
+                    virtualNetworks: [41010, 41011],
+                    remoteZones: ["Studio", "Workshop"],
+                    remoteFabricByZone: ["Studio": .etherTalk, "Workshop": .localTalk]
+                ),
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+        let bob = snap.node(withID: "p2p:bob")!
+        let alice = snap.node(withID: "p2p:alice")!
+        XCTAssertFalse(bob.isCollapsible, "Single-fabric P2P peer stays clean 3-level with zero disclosure toggle")
+        XCTAssertTrue(alice.isCollapsible)
+        XCTAssertFalse(alice.defaultCollapsed)
+        XCTAssertEqual(alice.collapsedSummary, "2 fabrics, 4 hosts")
+
+        let aliceFabrics = snap.children(of: "p2p:alice")
+        XCTAssertEqual(aliceFabrics.count, 2)
+        XCTAssertTrue(aliceFabrics.allSatisfy { $0.kind == .zoneGroup && $0.isCollapsible && $0.defaultCollapsed })
+
+        // Default layout: tidy 3-level (max visible depth 2: Hub -> Alice -> 2 collapsed fabric cards)
+        for orientation in NetworkMapOrientation.allCases {
+            let defaultLayout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
+            assertStrictlyOrthogonalEdges(defaultLayout)
+            assertZeroNodeOverlaps(defaultLayout)
+            XCTAssertEqual(defaultLayout.nodes.map(\.node.depth).max(), 2)
+
+            // Expanded layout: expands both Alice fabrics to depth 3 (4 levels)
+            let expandedLayout = NetworkMapLayoutEngine.layout(
+                snapshot: snap,
+                orientation: orientation,
+                collapsedNodeIDs: []
+            )
+            assertStrictlyOrthogonalEdges(expandedLayout)
+            assertZeroNodeOverlaps(expandedLayout)
+            XCTAssertEqual(expandedLayout.nodes.map(\.node.depth).max(), 3)
+        }
     }
 }

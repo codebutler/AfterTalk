@@ -64,7 +64,8 @@ struct NetworkMapInspectorDialog: Screen {
         if let node {
             let layout = NetworkMapLayoutEngine.layout(
                 snapshot: snapshot,
-                orientation: state.networkMapState.orientation
+                orientation: state.networkMapState.orientation,
+                collapsedNodeIDs: state.networkMapState.resolvedCollapsedNodeIDs(for: snapshot)
             )
             let isDark = UI.isDarkMode
             let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
@@ -286,8 +287,8 @@ struct NetworkMapInspectorDialog: Screen {
                     }
                 }
 
-                // 4b. Active LAN Game Lobbies table (when this host or gateway carries active AppleTalk games)
-                let activeLobbies = (node.kind == .p2pPeer || node.kind == .routerGateway)
+                // 4b. Active LAN Game Lobbies table (when this host or gateway/zone carries active AppleTalk games)
+                let activeLobbies = (node.kind == .p2pPeer || node.kind == .routerGateway || node.kind == .zoneGroup)
                     ? snapshot.activeGameLobbies(forGatewayID: node.id)
                     : node.gameLobbies
                 if !activeLobbies.isEmpty {
@@ -545,7 +546,13 @@ struct NetworkMapInspectorDialog: Screen {
                 ? "AfterTalk P2P Peer (Relayed)"
                 : "AfterTalk P2P Peer (Direct)"
         case .routerGateway:
-            return "AppleTalk Router / AURP Gateway"
+            return node.isHardwareBridge
+                ? "Hardware AppleTalk Bridge"
+                : "AppleTalk Router / AURP Gateway"
+        case .zoneGroup:
+            return node.fabric == .p2p
+                ? "Remote P2P Fabric / Zone"
+                : "AppleTalk Network Zone"
         case .arapGateway:
             return "ARAP / PPP Dial-In Gateway"
         case .arapClient:
@@ -624,8 +631,22 @@ struct NetworkMapInspectorDialog: Screen {
             if !node.zone.isEmpty && node.zone != "*" {
                 rows.append(("Zone:", node.zone))
             }
-            let childCount = snapshot.nodes.filter { $0.parentID == node.id }.count
-            rows.append(("Status:", "Active, \(PlatinumForm.plural(childCount, "device"))"))
+            let summaryText = node.collapsedSummary
+                ?? PlatinumForm.plural(node.descendantDeviceCount, "device")
+            rows.append(("Status:", "Active, \(summaryText)"))
+
+        case .zoneGroup:
+            rows.append(("Fabric:", (node.downstreamFabric ?? node.fabric).displayName))
+            if !node.zone.isEmpty && node.zone != "*" {
+                rows.append(("Zone:", node.zone))
+            }
+            if let iface = node.interfaceName, !iface.isEmpty {
+                rows.append(("Gateway:", iface))
+            }
+            if let hops = node.hopCount {
+                rows.append(("Distance:", hops == 1 ? "1 hop" : "\(hops) hops"))
+            }
+            rows.append(("Hosts:", PlatinumForm.plural(node.descendantDeviceCount, "host")))
 
         case .localDevice, .remoteDevice, .arapClient:
             rows.append(("Transport:", node.fabric.displayName))
@@ -968,8 +989,16 @@ struct NetworkMapInspectorDialog: Screen {
             case .arapGateway: "Dial-In Settings..."
             default: "Interface Settings..."
             }
-            return [
-                ActionItem(label: "Rescan Network") {
+            var items: [ActionItem] = []
+            if node.isCollapsible {
+                let isCollapsed = layout.isNodeCollapsed(node.id)
+                items.append(ActionItem(label: isCollapsed ? "Expand Branch" : "Collapse Branch") {
+                    let snap = state.buildNetworkMapSnapshot()
+                    state.networkMapState.toggleCollapsed(for: node, in: snap)
+                })
+            }
+            items.append(contentsOf: [
+                ActionItem(label: "Rescan Network", startsGroup: node.isCollapsible) {
                     state.refreshNetworkMapDiscovery()
                 },
                 ActionItem(label: "Open Packet Monitor") {
@@ -980,7 +1009,28 @@ struct NetworkMapInspectorDialog: Screen {
                     state.closeNetworkMapInspector()
                     state.openSettingsForNetworkMapGateway(node)
                 },
-            ]
+            ])
+            return items
+
+        case .zoneGroup:
+            var items: [ActionItem] = []
+            if node.isCollapsible {
+                let isCollapsed = layout.isNodeCollapsed(node.id)
+                items.append(ActionItem(label: isCollapsed ? "Expand Zone" : "Collapse Zone") {
+                    let snap = state.buildNetworkMapSnapshot()
+                    state.networkMapState.toggleCollapsed(for: node, in: snap)
+                })
+            }
+            items.append(contentsOf: [
+                ActionItem(label: "Rescan Network", startsGroup: node.isCollapsible) {
+                    state.refreshNetworkMapDiscovery()
+                },
+                ActionItem(label: "Open Packet Monitor") {
+                    state.closeNetworkMapInspector()
+                    state.showNetworkMapNodeInPacketMonitor(node)
+                },
+            ])
+            return items
 
         case .localDevice, .remoteDevice, .arapClient:
             var items: [ActionItem] = []
@@ -1107,6 +1157,13 @@ struct NetworkMapInspectorDialog: Screen {
             return ActionItem(label: "Settings...") {
                 state.closeNetworkMapInspector()
                 state.openSettingsForNetworkMapGateway(node)
+            }
+        case .zoneGroup:
+            guard node.isCollapsible else { return nil }
+            let isCollapsed = layout.isNodeCollapsed(node.id)
+            return ActionItem(label: isCollapsed ? "Expand Zone" : "Collapse Zone") {
+                let snap = state.buildNetworkMapSnapshot()
+                state.networkMapState.toggleCollapsed(for: node, in: snap)
             }
         case .localDevice, .remoteDevice, .arapClient:
             if node.isDedicatedPrinter {

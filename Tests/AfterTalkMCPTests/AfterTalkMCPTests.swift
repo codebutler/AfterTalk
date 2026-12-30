@@ -21,6 +21,7 @@ import Glibc
 #endif
 import Testing
 import MCP
+import AfterTalkClient
 import AfterTalkMCP
 import AFPProtocol
 import AFPServer
@@ -706,6 +707,105 @@ struct AfterTalkMCPTests {
         eventTask.cancel()
         await client.disconnect()
         await server.stop()
+    }
+
+    @Test("NetworkMapMCPSerializer exposes recursive N-level parent, depth, collapse state, and comma-delimited summaries")
+    func testNetworkMapMCPSerializerRecursiveTreeAndCollapseState() async throws {
+        let zones = ["68kMLA", "Kinkos", "RetroLab", "Studio West"]
+        var nbp: [NetworkMapNBPEntityInput] = [
+            NetworkMapNBPEntityInput(id: "q800", object: "Quadra 800", type: "AFPServer", zone: "Home", network: 100, node: 42, socket: 250, interfaceName: "en0", isAFP: true),
+            NetworkMapNBPEntityInput(id: "plus", object: "Mac Plus", type: "AFPServer", zone: "LocalTalk", network: 200, node: 11, socket: 254, interfaceName: "en0", isAFP: true),
+        ]
+        var aurpRanges: [(UInt16, UInt16)] = []
+        for (idx, z) in zones.enumerated() {
+            let net = UInt16(3000 + idx)
+            aurpRanges.append((net, net))
+            nbp.append(NetworkMapNBPEntityInput(
+                id: "gt-\(idx)-1", object: "\(z) Mac 1", type: "AFPServer",
+                zone: z, network: net, node: 10, socket: 250, interfaceName: "aurp:gt", isAFP: true
+            ))
+            nbp.append(NetworkMapNBPEntityInput(
+                id: "gt-\(idx)-2", object: "\(z) Mac 2", type: "AFPServer",
+                zone: z, network: net, node: 11, socket: 250, interfaceName: "aurp:gt", isAFP: true
+            ))
+        }
+
+        let snap = NetworkMapSnapshot.build(from: NetworkMapInput(
+            hubName: "My AfterTalk",
+            localPorts: [NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk", fabric: .etherTalk, interfaceName: "en0")],
+            nbpEntities: nbp,
+            routerGateways: [
+                NetworkMapRouterGatewayInput(
+                    id: "gatorbox",
+                    label: "GatorBox CS",
+                    isAURP: false,
+                    portID: "en0",
+                    parentInterfaceName: "en0",
+                    downstreamFabric: .localTalk,
+                    isHardwareBridge: true,
+                    nextHopAddress: "100.2",
+                    hopCount: 1,
+                    networkRanges: [(200, 200)],
+                    zones: ["LocalTalk"]
+                ),
+                NetworkMapRouterGatewayInput(
+                    id: "gt",
+                    label: "GlobalTalk AURP",
+                    isAURP: true,
+                    portID: "aurp:gt",
+                    hopCount: 1,
+                    networkRanges: aurpRanges,
+                    zones: zones
+                ),
+            ]
+        ))
+
+        // 1. Default collapsed state (GlobalTalk collapsed, GatorBox expanded)
+        let defaultVal = NetworkMapMCPSerializer.serialize(
+            snapshot: snap,
+            viewMode: .map,
+            orientation: .topDown
+        )
+        let obj = try #require(defaultVal.objectValue)
+        #expect(obj["max_depth"]?.intValue == 3)
+        #expect(obj["node_count"]?.intValue == snap.nodes.count)
+        let collapsedList = obj["collapsed_node_ids"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        #expect(collapsedList.contains("router:gt"))
+
+        let nodesArr = obj["nodes"]?.arrayValue ?? []
+        let gtEntry = try #require(nodesArr.first(where: { $0.objectValue?["id"]?.stringValue == "router:gt" })?.objectValue)
+        #expect(gtEntry["depth"]?.intValue == 1)
+        #expect(gtEntry["parent_id"]?.stringValue == NetworkMapSnapshot.hubNodeID)
+        #expect(gtEntry["is_collapsible"]?.boolValue == true)
+        #expect(gtEntry["is_collapsed"]?.boolValue == true)
+        #expect(gtEntry["is_visible"]?.boolValue == true)
+        #expect(gtEntry["descendant_zone_count"]?.intValue == 4)
+        #expect(gtEntry["descendant_device_count"]?.intValue == 8)
+        let summary = gtEntry["collapsed_summary"]?.stringValue ?? ""
+        #expect(summary == "4 zones, 8 hosts")
+        #expect(!summary.contains("·"))
+
+        let gbEntry = try #require(nodesArr.first(where: { $0.objectValue?["id"]?.stringValue == "router:gatorbox" })?.objectValue)
+        #expect(gbEntry["parent_id"]?.stringValue == "port:etherTalk:en0")
+        #expect(gbEntry["depth"]?.intValue == 2)
+        #expect(gbEntry["is_hardware_bridge"]?.boolValue == true)
+        #expect(gbEntry["downstream_fabric"]?.stringValue == "localTalk")
+        #expect(gbEntry["is_collapsed"]?.boolValue == false)
+
+        // 2. Partially expanded: GlobalTalk expanded, 1 zone expanded -> visible node count grows cleanly
+        let partialVal = NetworkMapMCPSerializer.serialize(
+            snapshot: snap,
+            viewMode: .map,
+            orientation: .leftToRight,
+            collapsedOverrides: [
+                "router:gt": false,
+                "zone:router:gt:retrolab": false,
+            ]
+        )
+        let partialObj = try #require(partialVal.objectValue)
+        let defaultVis = obj["visible_node_count"]?.intValue ?? 0
+        let partialVis = partialObj["visible_node_count"]?.intValue ?? 0
+        #expect(partialVis == defaultVis + 4 + 2) // 4 zone groups + 2 RetroLab hosts
     }
 
     // MARK: - 8. Shared Library Helpers & HTTP Guards

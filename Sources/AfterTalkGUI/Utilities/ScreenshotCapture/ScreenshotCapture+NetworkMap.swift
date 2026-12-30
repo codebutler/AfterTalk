@@ -47,8 +47,11 @@ extension ScreenshotCapture {
         appState.stopDiscovery()
         appState.stopBonjourDiscovery()
         appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.stop()
         appState.slpBrowser.clearResults()
         appState.discoveryError = ""
+        appState.networkMapState.resetTrafficState()
+        AppleTalkInterfaceTrafficRegistry.shared.resetForTesting()
 
         appState.savedServerStore.seedDemo([
             SavedServer(
@@ -384,6 +387,8 @@ extension ScreenshotCapture {
         let initialAppearance = appState.appearanceOverride
         let initialViewMode = appState.mainWindowViewMode
         let savedPinned = appState.pinnedToolbarServices
+        let savedMockMode = appState.isInteractiveMockMode
+        appState.isInteractiveMockMode = true
 
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         appState.showSettings = false
@@ -580,12 +585,122 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("07-toolbar-compact-\(suffix).png", in: outputDir, focusedOnly: true)
             appState.setMainWindowCompact(false, persist: false)
+
+            // 9. #396 4-Level Downstream Router & Hardware LocalTalk Bridge (Top-Down + Left-to-Right)
+            seedDownstreamBridgeDemoTopology(appState: appState)
+            appState.mainWindowExpandedSize = ImVec2(780, 580)
+            appState.pendingMainWindowSizeRestore = true
+            appState.setMainWindowViewMode(.map, persist: false)
+            appState.setNetworkMapOrientation(.topDown, persist: false)
+            appState.networkMapState.resetCollapsedOverrides()
+            appState.networkMapState.requestFit()
+            await waitFrames(360)
+            await snap("09-nlevel-bridge-topdown-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            appState.mainWindowExpandedSize = ImVec2(900, 500)
+            appState.pendingMainWindowSizeRestore = true
+            appState.setNetworkMapOrientation(.leftToRight, persist: false)
+            appState.networkMapState.requestFit()
+            await waitFrames(360)
+            await snap("09b-nlevel-bridge-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            // 10. #396 5-Level Deep Multi-Hop Campus Topology with Live Packet Pulses
+            seedFiveLevelCampusDemoTopology(appState: appState)
+            appState.mainWindowExpandedSize = ImVec2(800, 620)
+            appState.pendingMainWindowSizeRestore = true
+            appState.setNetworkMapOrientation(.topDown, persist: false)
+            appState.networkMapState.resetCollapsedOverrides()
+            appState.networkMapState.requestFit()
+            await waitFrames(320)
+            AppleTalkInterfaceTrafficRegistry.shared.recordRoutedFlow(
+                sourceNetwork: 100, sourceNode: 42,
+                destinationNetwork: 300, destinationNode: 30
+            )
+            await waitFrames(360)
+            await snap("10-nlevel-5level-campus-topdown-\(suffix).png", in: outputDir, focusedOnly: true)
+            await waitFrames(1100)
+
+            appState.mainWindowExpandedSize = ImVec2(980, 520)
+            appState.pendingMainWindowSizeRestore = true
+            appState.setNetworkMapOrientation(.leftToRight, persist: false)
+            appState.networkMapState.requestFit()
+            await waitFrames(320)
+            AppleTalkInterfaceTrafficRegistry.shared.recordRoutedFlow(
+                sourceNetwork: 100, sourceNode: 42,
+                destinationNetwork: 300, destinationNode: 30
+            )
+            await waitFrames(360)
+            await snap("10b-nlevel-5level-campus-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
+            await waitFrames(1100)
+
+            // 11. #396 Multi-Zone AURP / GlobalTalk Gateway (Collapsed + Selectively Expanded + Left-to-Right)
+            seedGlobalTalkDemoTopology(appState: appState)
+            appState.mainWindowExpandedSize = ImVec2(760, 500)
+            appState.pendingMainWindowSizeRestore = true
+            appState.setNetworkMapOrientation(.topDown, persist: false)
+            appState.networkMapState.resetCollapsedOverrides()
+            appState.networkMapState.requestFit()
+            await waitFrames(340)
+            await snap("11a-globaltalk-collapsed-topdown-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            appState.mainWindowExpandedSize = ImVec2(820, 740)
+            appState.pendingMainWindowSizeRestore = true
+            appState.networkMapState.collapsedNodeOverrides = [
+                "router:globaltalk": false,
+                "zone:router:globaltalk:68kmla": false,
+                "zone:router:globaltalk:retrolab": false,
+            ]
+            appState.networkMapState.requestFit()
+            await waitFrames(360)
+            await snap("11b-globaltalk-partial-topdown-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            appState.mainWindowExpandedSize = ImVec2(980, 660)
+            appState.pendingMainWindowSizeRestore = true
+            appState.setNetworkMapOrientation(.leftToRight, persist: false)
+            appState.networkMapState.requestFit()
+            await waitFrames(360)
+            await snap("11c-globaltalk-partial-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            // 12. #396 Multi-Fabric P2P Peer (Collapsed 3-Level + Expanded 4-Level Top-Down & Left-to-Right)
+            seedMultiFabricP2PDemoTopology(appState: appState)
+            appState.mainWindowExpandedSize = ImVec2(760, 520)
+            appState.pendingMainWindowSizeRestore = true
+            appState.setNetworkMapOrientation(.topDown, persist: false)
+            appState.networkMapState.resetCollapsedOverrides()
+            appState.networkMapState.requestFit()
+            await waitFrames(340)
+            await snap("12a-p2p-multifabric-collapsed-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            appState.mainWindowExpandedSize = ImVec2(780, 680)
+            appState.pendingMainWindowSizeRestore = true
+            appState.networkMapState.collapsedNodeOverrides = [
+                "zone:p2p:alice-studio-01:studio": false,
+                "zone:p2p:alice-studio-01:workshop": false,
+            ]
+            appState.networkMapState.requestFit()
+            await waitFrames(360)
+            await snap("12b-p2p-multifabric-expanded-topdown-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            appState.mainWindowExpandedSize = ImVec2(940, 540)
+            appState.pendingMainWindowSizeRestore = true
+            appState.setNetworkMapOrientation(.leftToRight, persist: false)
+            appState.networkMapState.requestFit()
+            await waitFrames(360)
+            await snap("12c-p2p-multifabric-expanded-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            // Restore baseline window size and demo overrides before next appearance pass
+            appState.networkMapState.resetCollapsedOverrides()
+            appState.networkMapState.demoExtraRouterGateways = []
+            appState.networkMapState.demoP2PRemoteFabricsByPeerID = [:]
+            appState.mainWindowExpandedSize = ImVec2(752, 524)
+            appState.pendingMainWindowSizeRestore = true
         }
 
         await capturePair("light", mode: .light)
         await capturePair("dark", mode: .dark)
 
         // Cleanup
+        appState.isInteractiveMockMode = savedMockMode
         appState.appearanceOverride = initialAppearance
         appState.applyCurrentAppearance()
         appState.setMainWindowViewMode(initialViewMode, persist: false)
@@ -602,6 +717,9 @@ extension ScreenshotCapture {
         appState.ppcService.isDemoMode = false
         appState.ppcService.hosts = []
         appState.networkMapState.demoDeviceHints = [:]
+        appState.networkMapState.resetCollapsedOverrides()
+        appState.networkMapState.demoExtraRouterGateways = []
+        appState.networkMapState.demoP2PRemoteFabricsByPeerID = [:]
         AppleTalkInterfaceTrafficRegistry.shared.resetForTesting()
         appState.networkMapState.gameLatencyByNodeKey = [:]
         appState.networkMapState.isGameLatencyDemoSeeded = false
@@ -609,5 +727,253 @@ extension ScreenshotCapture {
         appState.showMainWindow = false
         await waitFrames(150)
         Application.quit()
+    }
+
+    // MARK: - #396 Deterministic Recursive N-Level QA Topologies
+
+    static func seedDownstreamBridgeDemoTopology(appState: AppState) {
+        appState.stopDiscovery()
+        appState.stopBonjourDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.stop()
+        appState.slpBrowser.clearResults()
+        appState.p2pService.seedCustomDemoSnapshot(P2PSnapshot())
+        appState.routerService.clearDemo()
+        appState.macIPGatewayService.clearDemo()
+        appState.anaService.stopAll()
+        appState.anaService.machines = []
+        appState.timbuktuService.hosts = []
+        appState.ppcService.hosts = []
+        appState.networkMapState.resetTrafficState()
+        AppleTalkInterfaceTrafficRegistry.shared.resetForTesting()
+        appState.networkMapState.resetCollapsedOverrides()
+        appState.networkMapState.demoP2PRemoteFabricsByPeerID = [:]
+        appState.networkMapState.demoExtraRouterGateways = [
+            NetworkMapRouterGatewayInput(
+                id: "gatorbox-100.2",
+                label: "GatorBox CS",
+                isAURP: false,
+                portID: "en0",
+                parentInterfaceName: "en0",
+                downstreamFabric: .localTalk,
+                isHardwareBridge: true,
+                nextHopAddress: "100.2",
+                hopCount: 1,
+                networkRanges: [(200, 200)],
+                zones: ["LocalTalk"]
+            ),
+            NetworkMapRouterGatewayInput(
+                id: "air-100.3",
+                label: "Apple Internet Router",
+                isAURP: false,
+                portID: "en0",
+                parentInterfaceName: "en0",
+                nextHopAddress: "100.3",
+                hopCount: 1,
+                networkRanges: [(300, 300)],
+                zones: ["Engineering"]
+            ),
+        ]
+        appState.availableInterfaces = ["en0"]
+        appState.nbpBrowser.seedDemo(
+            entries: [
+                DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Studio", network: 100, node: 42, socket: 250, interface: "en0"),
+                DiscoveredServer(object: "Quadra 800", type: "PPCToolBox", zone: "Studio", network: 100, node: 42, socket: 70, interface: "en0"),
+                DiscoveredServer(object: "LaserWriter IIg", type: "LaserWriter", zone: "Studio", network: 100, node: 71, socket: 129, interface: "en0"),
+                DiscoveredServer(object: "Mac Plus", type: "AFPServer", zone: "LocalTalk", network: 200, node: 11, socket: 254, interface: "en0"),
+                DiscoveredServer(object: "ImageWriter II", type: "ImageWriter", zone: "LocalTalk", network: 200, node: 22, socket: 130, interface: "en0"),
+                DiscoveredServer(object: "PowerMac 8500", type: "AFPServer", zone: "Engineering", network: 300, node: 20, socket: 250, interface: "en0"),
+                DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Engineering", network: 300, node: 21, socket: 254, interface: "en0"),
+            ],
+            statuses: [InterfaceBrowseStatus(interface: "en0", state: .browsing)],
+            zones: ["Studio", "LocalTalk", "Engineering"],
+            selectedZone: "Studio"
+        )
+    }
+
+    static func seedFiveLevelCampusDemoTopology(appState: AppState) {
+        appState.stopDiscovery()
+        appState.stopBonjourDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.stop()
+        appState.slpBrowser.clearResults()
+        appState.p2pService.seedCustomDemoSnapshot(P2PSnapshot())
+        appState.routerService.clearDemo()
+        appState.macIPGatewayService.clearDemo()
+        appState.anaService.stopAll()
+        appState.anaService.machines = []
+        appState.timbuktuService.hosts = []
+        appState.ppcService.hosts = []
+        appState.networkMapState.resetTrafficState()
+        AppleTalkInterfaceTrafficRegistry.shared.resetForTesting()
+        appState.networkMapState.resetCollapsedOverrides()
+        appState.networkMapState.demoP2PRemoteFabricsByPeerID = [:]
+        let tashTalkIface = TashTalkConstants.interfaceString(device: "/dev/cu.usbserial-FT1")
+        appState.networkMapState.demoExtraRouterGateways = [
+            NetworkMapRouterGatewayInput(
+                id: "core-air",
+                label: "Core Router",
+                isAURP: false,
+                portID: "en0",
+                parentInterfaceName: "en0",
+                nextHopAddress: "100.2",
+                hopCount: 1,
+                networkRanges: [(200, 200)],
+                zones: ["Engineering"]
+            ),
+            NetworkMapRouterGatewayInput(
+                id: "dept-rtr",
+                label: "Print Shop Router",
+                isAURP: false,
+                portID: "en0",
+                parentInterfaceName: "en0",
+                nextHopAddress: "200.2",
+                hopCount: 2,
+                networkRanges: [(300, 300)],
+                zones: ["Print Shop"]
+            ),
+        ]
+        appState.availableInterfaces = ["en0"]
+        appState.nbpBrowser.seedDemo(
+            entries: [
+                DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Core", network: 100, node: 42, socket: 250, interface: "en0"),
+                DiscoveredServer(object: "PowerMac 8500", type: "AFPServer", zone: "Engineering", network: 200, node: 20, socket: 250, interface: "en0"),
+                DiscoveredServer(object: "Mac IIci", type: "AFPServer", zone: "Print Shop", network: 300, node: 30, socket: 250, interface: "en0"),
+                DiscoveredServer(object: "LaserWriter 16/600", type: "LaserWriter", zone: "Print Shop", network: 300, node: 31, socket: 129, interface: "en0"),
+                DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Bench", network: 150, node: 12, socket: 254, interface: tashTalkIface),
+                DiscoveredServer(object: "ImageWriter II", type: "ImageWriter", zone: "Bench", network: 150, node: 14, socket: 130, interface: tashTalkIface),
+            ],
+            statuses: [
+                InterfaceBrowseStatus(interface: "en0", state: .browsing),
+                InterfaceBrowseStatus(interface: tashTalkIface, state: .browsing),
+            ],
+            zones: ["Core", "Engineering", "Print Shop", "Bench"],
+            selectedZone: "Core"
+        )
+    }
+
+    static func seedGlobalTalkDemoTopology(appState: AppState) {
+        appState.stopDiscovery()
+        appState.stopBonjourDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.stop()
+        appState.slpBrowser.clearResults()
+        appState.p2pService.seedCustomDemoSnapshot(P2PSnapshot())
+        appState.routerService.clearDemo()
+        appState.macIPGatewayService.clearDemo()
+        appState.anaService.stopAll()
+        appState.anaService.machines = []
+        appState.timbuktuService.hosts = []
+        appState.ppcService.hosts = []
+        appState.networkMapState.resetTrafficState()
+        AppleTalkInterfaceTrafficRegistry.shared.resetForTesting()
+        appState.networkMapState.resetCollapsedOverrides()
+        appState.networkMapState.demoP2PRemoteFabricsByPeerID = [:]
+        let gtZones: [(name: String, net: UInt16, hosts: [(String, String, Bool)])] = [
+            ("68kMLA", 3100, [("Macintosh SE/30", "AFPServer", false), ("Quadra 800", "AFPServer", false), ("LaserWriter IIg", "LaserWriter", true)]),
+            ("Apple IIgs", 3110, [("Apple IIgs", "AFPServer", false), ("ImageWriter II", "ImageWriter", true), ("Mac Plus", "AFPServer", false)]),
+            ("Kinkos", 3120, [("Color StyleWriter", "Color StyleWriter", true), ("LaserWriter 16/600", "LaserWriter", true), ("PowerMac 8500", "AFPServer", false)]),
+            ("RetroLab", 3130, [("Mac IIci", "AFPServer", false), ("PowerBook G3", "AFPServer", false), ("Bondi iMac", "AFPServer", false)]),
+            ("Studio West", 3140, [("Quadra 840AV", "AFPServer", false), ("Power Mac G4", "AFPServer", false), ("LaserWriter Pro", "LaserWriter", true)]),
+            ("VintageNet", 3150, [("Mac Classic II", "AFPServer", false), ("PowerBook 1400", "AFPServer", false), ("ImageWriter LQ", "LQ", true)]),
+        ]
+        appState.networkMapState.demoExtraRouterGateways = [
+            NetworkMapRouterGatewayInput(
+                id: "globaltalk",
+                label: "GlobalTalk AURP",
+                isAURP: true,
+                portID: "aurp:globaltalk",
+                hopCount: 1,
+                networkRanges: gtZones.map { ($0.net, $0.net) },
+                zones: gtZones.map(\.name),
+                routeEntries: gtZones.map { NetworkMapRouterRouteInput(rangeStart: $0.net, rangeEnd: $0.net, hops: 1, zones: [$0.name]) }
+            ),
+        ]
+        let tashTalkIface = TashTalkConstants.interfaceString(device: "/dev/cu.usbserial-FT1")
+        var entries: [DiscoveredServer] = [
+            DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Home", network: 100, node: 42, socket: 250, interface: "en0"),
+            DiscoveredServer(object: "LaserWriter IIg", type: "LaserWriter", zone: "Home", network: 100, node: 71, socket: 129, interface: "en0"),
+            DiscoveredServer(object: "Mac Plus", type: "AFPServer", zone: "LocalTalk", network: 200, node: 88, socket: 254, interface: tashTalkIface),
+            DiscoveredServer(object: "ImageWriter II", type: "ImageWriter", zone: "LocalTalk", network: 200, node: 91, socket: 130, interface: tashTalkIface),
+        ]
+        for z in gtZones {
+            for (hi, h) in z.hosts.enumerated() {
+                entries.append(DiscoveredServer(
+                    object: h.0, type: h.1, zone: z.name,
+                    network: z.net, node: UInt8(10 + hi), socket: h.2 ? 129 : 250,
+                    interface: "aurp:globaltalk"
+                ))
+            }
+        }
+        appState.availableInterfaces = ["en0"]
+        appState.nbpBrowser.seedDemo(
+            entries: entries,
+            statuses: [
+                InterfaceBrowseStatus(interface: "en0", state: .browsing),
+                InterfaceBrowseStatus(interface: tashTalkIface, state: .browsing),
+            ],
+            zones: ["Home", "LocalTalk"] + gtZones.map(\.name),
+            selectedZone: "Home"
+        )
+    }
+
+    static func seedMultiFabricP2PDemoTopology(appState: AppState) {
+        appState.stopDiscovery()
+        appState.stopBonjourDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.stop()
+        appState.slpBrowser.clearResults()
+        appState.routerService.clearDemo()
+        appState.macIPGatewayService.clearDemo()
+        appState.anaService.stopAll()
+        appState.anaService.machines = []
+        appState.timbuktuService.hosts = []
+        appState.ppcService.hosts = []
+        appState.networkMapState.resetTrafficState()
+        AppleTalkInterfaceTrafficRegistry.shared.resetForTesting()
+        appState.networkMapState.resetCollapsedOverrides()
+        appState.networkMapState.demoExtraRouterGateways = []
+        let peerID = "alice-studio-01"
+        appState.p2pService.seedCustomDemoSnapshot(P2PSnapshot(
+            isRunning: true,
+            peerID: "local-peer-00",
+            peerCode: "AFTER-TALK",
+            fingerprint: "AA11:BB22",
+            virtualNetwork: 40000,
+            visibility: .discoverable,
+            connectedRelayCount: 2,
+            trustedPeers: [
+                TrustedPeerRecord(
+                    peerID: peerID,
+                    encryptionPublicKeyHex: String(repeating: "a", count: 64),
+                    displayName: "Alice's Mac Studio",
+                    zoneName: "Studio"
+                ),
+            ],
+            connectionStates: [peerID: .connectedDirect(latencyMs: 16)],
+            activeAliases: [
+                peerID: [
+                    NetworkRangeAlias(remoteRange: AppleTalkNetworkRange(start: 100, end: 100), localAliasRange: AppleTalkNetworkRange(start: 41010, end: 41010)),
+                    NetworkRangeAlias(remoteRange: AppleTalkNetworkRange(start: 200, end: 200), localAliasRange: AppleTalkNetworkRange(start: 41011, end: 41011)),
+                ],
+            ]
+        ))
+        appState.networkMapState.demoP2PRemoteFabricsByPeerID = [
+            peerID: ["Studio": .etherTalk, "Workshop": .localTalk],
+        ]
+        appState.availableInterfaces = ["en0"]
+        appState.nbpBrowser.seedDemo(
+            entries: [
+                DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Home", network: 100, node: 42, socket: 250, interface: "en0"),
+                DiscoveredServer(object: "LaserWriter IIg", type: "LaserWriter", zone: "Home", network: 100, node: 71, socket: 129, interface: "en0"),
+                DiscoveredServer(object: "Quadra 840AV", type: "AFPServer", zone: "Studio", network: 41010, node: 10, socket: 250, interface: "p2p:\(peerID)"),
+                DiscoveredServer(object: "Bondi iMac", type: "AFPServer", zone: "Studio", network: 41010, node: 14, socket: 254, interface: "p2p:\(peerID)"),
+                DiscoveredServer(object: "Mac Plus", type: "AFPServer", zone: "Workshop", network: 41011, node: 20, socket: 254, interface: "p2p:\(peerID)"),
+                DiscoveredServer(object: "ImageWriter II", type: "ImageWriter", zone: "Workshop", network: 41011, node: 21, socket: 130, interface: "p2p:\(peerID)"),
+            ],
+            statuses: [InterfaceBrowseStatus(interface: "en0", state: .browsing)],
+            zones: ["Home", "Studio", "Workshop"],
+            selectedZone: "Home"
+        )
     }
 }

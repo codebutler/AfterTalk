@@ -207,29 +207,18 @@ extension AppState {
                 "browsers": .array(browserValues),
                 "disk_images": .array(diskImageValues),
             ]),
-            "network_map": .object([
-                "view_mode": .string(mainWindowViewMode.rawValue),
-                "orientation": .string(networkMapState.orientation.rawValue),
-                "node_count": .int(mapSnapshot.nodes.count),
-                "device_count": .int(mapSnapshot.deviceCount),
-                "zone_count": .int(mapSnapshot.zoneCount),
-                "active_fabrics": .array(mapSnapshot.activeFabrics.map { .string($0.rawValue) }),
-                "selected_node_id": networkMapState.selectedNodeID.map { .string($0) } ?? .null,
-                "inspector_open": .bool(networkMapState.isInspectorOpen),
-                "inspector_node_id": networkMapState.inspectorNodeID.map { .string($0) } ?? .null,
-                "inspector_stage": networkMapState.remoteHostInspector.info.map { .string($0.stage.rawValue) } ?? .null,
-                "inspector_title": networkMapState.remoteHostInspector.info.map { .string($0.title) } ?? .null,
-                "custom_icon_override_count": .int(networkMapState.hardwareIconOverrides.count),
-                "nodes": .array(mapSnapshot.nodes.map { n in
-                    .object([
-                        "id": .string(n.id),
-                        "title": .string(n.title),
-                        "kind": .string(n.kind.rawValue),
-                        "icon": .string(n.icon.rawValue),
-                        "is_manual_icon_override": .bool(n.isManualIconOverride),
-                    ])
-                }),
-            ]),
+            "network_map": NetworkMapMCPSerializer.serialize(
+                snapshot: mapSnapshot,
+                viewMode: mainWindowViewMode,
+                orientation: networkMapState.orientation,
+                collapsedOverrides: networkMapState.collapsedNodeOverrides,
+                selectedNodeID: networkMapState.selectedNodeID,
+                inspectorOpen: networkMapState.isInspectorOpen,
+                inspectorNodeID: networkMapState.inspectorNodeID,
+                inspectorStage: networkMapState.remoteHostInspector.info?.stage.rawValue,
+                inspectorTitle: networkMapState.remoteHostInspector.info?.title,
+                customIconOverrideCount: networkMapState.hardwareIconOverrides.count
+            ),
             "chooser": .object([
                 "service": .string({
                     switch selectedChooserService {
@@ -566,6 +555,47 @@ extension AppState {
             }
             networkMapState.selectedNodeID = nil
             return .object(["action": .string(action), "node_id": .null, "ok": .bool(true)])
+
+        case "network_map.set_collapsed", "network_map.toggle_collapsed":
+            let nodeID = (params["node_id"] ?? params["id"] ?? params["title"])?.stringValue ?? networkMapState.selectedNodeID
+            let snap = buildNetworkMapSnapshot()
+            guard let nodeID,
+                  let matched = snap.nodes.first(where: { $0.id == nodeID || $0.title.caseInsensitiveCompare(nodeID) == .orderedSame }) else {
+                throw AfterTalkMCPError.invalidArgument("Network Map node '\(nodeID ?? "")' not found for \(action).")
+            }
+            guard matched.isCollapsible else {
+                throw AfterTalkMCPError.invalidArgument("Network Map node '\(matched.title)' is not collapsible.")
+            }
+            let newCollapsed: Bool
+            if action.lowercased() == "network_map.toggle_collapsed" {
+                newCollapsed = networkMapState.toggleCollapsed(for: matched, in: snap)
+            } else {
+                let desired = params["collapsed"]?.boolValue ?? !(networkMapState.isNodeCollapsed(matched))
+                networkMapState.setCollapsed(desired, for: matched.id, in: snap)
+                newCollapsed = desired
+            }
+            return .object([
+                "action": .string(action),
+                "node_id": .string(matched.id),
+                "is_collapsed": .bool(newCollapsed),
+                "ok": .bool(true),
+            ])
+
+        case "network_map.expand_all":
+            let snap = buildNetworkMapSnapshot()
+            for n in snap.nodes where n.isCollapsible {
+                networkMapState.collapsedNodeOverrides[n.id] = false
+            }
+            return .object(["action": .string(action), "collapsed_count": .int(0), "ok": .bool(true)])
+
+        case "network_map.collapse_all":
+            let snap = buildNetworkMapSnapshot()
+            var count = 0
+            for n in snap.nodes where n.isCollapsible {
+                networkMapState.setCollapsed(true, for: n.id, in: snap)
+                count += 1
+            }
+            return .object(["action": .string(action), "collapsed_count": .int(count), "ok": .bool(true)])
 
         case "network_map.open_inspector":
             let nodeID = (params["node_id"] ?? params["id"] ?? params["title"])?.stringValue ?? networkMapState.selectedNodeID

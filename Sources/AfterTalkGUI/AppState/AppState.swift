@@ -307,8 +307,8 @@ final class AppState {
     var networkMonitor: DarwinNetworkInterfaceMonitor?
     #endif
 
-    /// True when launched with `--mock` or `AFTERTALK_MOCK=1` for hermetically offline UI iteration.
-    let isInteractiveMockMode: Bool
+    /// True when launched with `--mock` or `AFTERTALK_MOCK=1` (or during hermetic screenshot captures).
+    var isInteractiveMockMode: Bool
 
     // MARK: - Init & Preferences
 
@@ -627,6 +627,7 @@ final class AppState {
             NetworkMapOrientation.save(orientation)
         }
         if changed {
+            networkMapState.clearInFlightPulses()
             networkMapState.requestFit()
         }
     }

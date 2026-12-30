@@ -76,7 +76,9 @@ enum ScreenshotCapture {
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
         Task { @MainActor in
-            if ProcessInfo.processInfo.environment["AFTERTALK_NETWORK_MAP_CAPTURE"] == "1" {
+            if ProcessInfo.processInfo.environment["AFTERTALK_REAL_OFFLINE_NETWORK_MAP_CAPTURE"] == "1" {
+                await runRealOfflineNetworkMapCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_NETWORK_MAP_CAPTURE"] == "1" {
                 await runNetworkMapCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_AIRPRINT_CAPTURE"] == "1" {
                 await runAirPrintCaptureSequence(appState: appState, outputDir: outputDir)

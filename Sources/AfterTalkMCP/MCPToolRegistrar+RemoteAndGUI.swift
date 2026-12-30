@@ -6,7 +6,8 @@
 
 #if !os(WASI)
 import Foundation
-import MCP
+public import AfterTalkClient
+public import MCP
 
 extension MCPToolRegistrar {
     static func registerRemote(_ ctx: Context) async {
@@ -712,10 +713,23 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "gui_dispatch",
-            description: "Dispatch a generic GUIAction onto the LOCAL host AfterTalk desktop app (open_window, focus_window, close_window, navigate, select, quick_look, refresh, patch_settings, set_view, dismiss_alert). Requires AfterTalk running with MCP Bridge enabled; controls the host GUI, not a remote Classic Mac (use ppc_send_event or ana_input for a remote Mac).",
+            description: "Dispatch a generic GUIAction onto the LOCAL host AfterTalk desktop app (open_window, focus_window, close_window, navigate, select, quick_look, refresh, patch_settings, set_view, dismiss_alert, set_main_view, network_map.set_orientation, network_map.select_node, network_map.set_collapsed, network_map.toggle_collapsed, network_map.expand_all, network_map.collapse_all, network_map.open_inspector, network_map.close_inspector, network_map.refresh_inspector, network_map.set_host_icon, network_map.open_icon_picker). Requires AfterTalk running with MCP Bridge enabled; controls the host GUI, not a remote Classic Mac (use ppc_send_event or ana_input for a remote Mac).",
             inputSchema: objSchema(
                 properties: [
-                    "action": ["type": "string", "enum": ["open_window", "focus_window", "close_window", "navigate", "select", "quick_look", "refresh", "patch_settings", "set_view", "dismiss_alert", "clipboard_pull", "clipboard_push", "clipboard_type", "remote_send_key", "remote_screenshot", "remote_record_start", "remote_record_stop"]],
+                    "action": ["type": "string", "enum": [
+                        "open_window", "focus_window", "close_window",
+                        "navigate", "select", "quick_look", "refresh",
+                        "patch_settings", "set_view", "dismiss_alert",
+                        "set_main_view", "toggle_compact_mode",
+                        "network_map.set_orientation", "network_map.select_node",
+                        "network_map.set_collapsed", "network_map.toggle_collapsed",
+                        "network_map.expand_all", "network_map.collapse_all",
+                        "network_map.open_inspector", "network_map.close_inspector",
+                        "network_map.refresh_inspector", "network_map.set_host_icon",
+                        "network_map.open_icon_picker",
+                        "clipboard_pull", "clipboard_push", "clipboard_type",
+                        "remote_send_key", "remote_screenshot", "remote_record_start", "remote_record_stop",
+                    ]],
                     "params": ["type": "object"],
                 ],
                 required: ["action"]
@@ -739,6 +753,75 @@ extension MCPToolRegistrar {
             let (payload, png) = try await backend.guiScreenshot(windowID: args["window_id"]?.stringValue)
             return MCPValueCodec.result(payload, extraContent: [.image(png, mimeType: "image/png")])
         }
+    }
+}
+
+/// Shared pure-Swift serializer for the `network_map` subtree exposed by `gui_get_state`
+/// and `aftertalk://gui/state/network_map`, keeping the recursive N-level topology schema
+/// (`parent_id`, `depth`, `is_collapsible`, `is_collapsed`, `descendant_*_count`,
+/// `collapsed_summary`, `is_visible`) identical across GUI and MCP unit tests.
+public enum NetworkMapMCPSerializer {
+    /// Serializes a ``NetworkMapSnapshot`` and active collapse state into an `MCP.Value` object.
+    public static func serialize(
+        snapshot: NetworkMapSnapshot,
+        viewMode: MainWindowViewMode,
+        orientation: NetworkMapOrientation,
+        collapsedOverrides: [String: Bool] = [:],
+        selectedNodeID: String? = nil,
+        inspectorOpen: Bool = false,
+        inspectorNodeID: String? = nil,
+        inspectorStage: String? = nil,
+        inspectorTitle: String? = nil,
+        customIconOverrideCount: Int = 0
+    ) -> MCP.Value {
+        let collapsedIDs = snapshot.resolvedCollapsedNodeIDs(overrides: collapsedOverrides)
+        let layout = NetworkMapLayoutEngine.layout(
+            snapshot: snapshot,
+            orientation: orientation,
+            collapsedNodeIDs: collapsedIDs
+        )
+        let visibleNodeIDs = Set(layout.nodes.map(\.id))
+
+        return .object([
+            "view_mode": .string(viewMode.rawValue),
+            "orientation": .string(orientation.rawValue),
+            "node_count": .int(snapshot.nodes.count),
+            "visible_node_count": .int(layout.nodes.count),
+            "device_count": .int(snapshot.deviceCount),
+            "zone_count": .int(snapshot.zoneCount),
+            "max_depth": .int(snapshot.maxDepth),
+            "active_fabrics": .array(snapshot.activeFabrics.map { .string($0.rawValue) }),
+            "collapsed_node_ids": .array(layout.collapsedNodeIDs.sorted().map { .string($0) }),
+            "selected_node_id": selectedNodeID.map { .string($0) } ?? .null,
+            "inspector_open": .bool(inspectorOpen),
+            "inspector_node_id": inspectorNodeID.map { .string($0) } ?? .null,
+            "inspector_stage": inspectorStage.map { .string($0) } ?? .null,
+            "inspector_title": inspectorTitle.map { .string($0) } ?? .null,
+            "custom_icon_override_count": .int(customIconOverrideCount),
+            "nodes": .array(snapshot.nodes.map { n in
+                .object([
+                    "id": .string(n.id),
+                    "parent_id": n.parentID.map { .string($0) } ?? .null,
+                    "depth": .int(n.depth),
+                    "title": .string(n.title),
+                    "kind": .string(n.kind.rawValue),
+                    "fabric": .string(n.fabric.rawValue),
+                    "downstream_fabric": n.downstreamFabric.map { .string($0.rawValue) } ?? .null,
+                    "icon": .string(n.icon.rawValue),
+                    "zone": .string(n.zone),
+                    "is_hardware_bridge": .bool(n.isHardwareBridge),
+                    "is_collapsible": .bool(n.isCollapsible),
+                    "is_collapsed": .bool(layout.isNodeCollapsed(n.id)),
+                    "default_collapsed": .bool(n.defaultCollapsed),
+                    "is_visible": .bool(visibleNodeIDs.contains(n.id)),
+                    "descendant_device_count": .int(n.descendantDeviceCount),
+                    "descendant_zone_count": .int(n.descendantZoneCount),
+                    "descendant_router_count": .int(n.descendantRouterCount),
+                    "collapsed_summary": n.collapsedSummary.map { .string($0) } ?? .null,
+                    "is_manual_icon_override": .bool(n.isManualIconOverride),
+                ])
+            }),
+        ])
     }
 }
 #endif

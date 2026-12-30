@@ -59,6 +59,13 @@ struct NetworkMapPacketPulse {
 final class NetworkMapViewState {
     var orientation: NetworkMapOrientation = NetworkMapOrientation.load()
     var selectedNodeID: String?
+    /// Explicit per-node user collapse overrides (`true` = collapsed, `false` = expanded).
+    /// Absent keys follow each node's smart `defaultCollapsed` state.
+    var collapsedNodeOverrides: [String: Bool] = [:]
+    /// Optional demo/QA extra downstream router/bridge definitions (empty in live runtime).
+    var demoExtraRouterGateways: [NetworkMapRouterGatewayInput] = []
+    /// Optional demo/QA remote fabric hints per P2P peer ID (empty in live runtime).
+    var demoP2PRemoteFabricsByPeerID: [String: [String: NetworkMapFabric]] = [:]
     /// When non-nil alongside `selectedNodeID`, keyboard Tab focus is on that specific mini service icon inside the card.
     var focusedServiceCapability: NetworkMapServiceCapability?
     /// True only during keyboard navigation (`Tab`, arrows); cleared immediately on mouse click.
@@ -255,6 +262,61 @@ final class NetworkMapViewState {
         }
     }
 
+    /// Returns the effective collapsed set for `snapshot`, combining smart defaults and user overrides.
+    func resolvedCollapsedNodeIDs(for snapshot: NetworkMapSnapshot) -> Set<String> {
+        snapshot.resolvedCollapsedNodeIDs(overrides: collapsedNodeOverrides)
+    }
+
+    /// True when `node` is collapsible and currently collapsed.
+    func isNodeCollapsed(_ node: NetworkMapNode) -> Bool {
+        guard node.isCollapsible else { return false }
+        return collapsedNodeOverrides[node.id] ?? node.defaultCollapsed
+    }
+
+    /// Sets the explicit collapsed state of a collapsible node and keeps selection visible.
+    func setCollapsed(_ collapsed: Bool, for nodeID: String, in snapshot: NetworkMapSnapshot? = nil) {
+        collapsedNodeOverrides[nodeID] = collapsed
+        if collapsed, let snapshot, let selID = selectedNodeID, selID != nodeID {
+            let hiddenIDs = Set(snapshot.descendants(of: nodeID).map(\.id))
+            if hiddenIDs.contains(selID) {
+                selectedNodeID = nodeID
+                focusedServiceCapability = nil
+            }
+        }
+        clearInFlightPulses()
+    }
+
+    /// Toggles the collapsed state of a collapsible intermediate branch node.
+    @discardableResult
+    func toggleCollapsed(for node: NetworkMapNode, in snapshot: NetworkMapSnapshot) -> Bool {
+        guard node.isCollapsible else { return false }
+        let next = !isNodeCollapsed(node)
+        setCollapsed(next, for: node.id, in: snapshot)
+        return next
+    }
+
+    /// Clears all explicit collapse overrides, restoring smart defaults.
+    func resetCollapsedOverrides() {
+        collapsedNodeOverrides.removeAll()
+        clearInFlightPulses()
+    }
+
+    /// Drops any in-flight packet pulses whose world coordinates belong to a previous layout geometry.
+    func clearInFlightPulses() {
+        activePulses.removeAll()
+        pendingReturnPulses.removeAll()
+    }
+
+    /// Resets in-flight pulses, LEDs, and traffic baselines cleanly (used when swapping demo topologies).
+    func resetTrafficState() {
+        activePulses.removeAll()
+        pendingReturnPulses.removeAll()
+        nodeLEDs.removeAll()
+        lastNodeCounters.removeAll()
+        lastNodeDirectionalCounters.removeAll()
+        lastFlowCounters.removeAll()
+    }
+
     /// Requests a clean auto-fit on the next render frame.
     func requestFit() {
         cancelSmoothPan()
@@ -288,14 +350,16 @@ final class NetworkMapViewState {
         nodeLEDs[nodeID] = (mode: mode, remaining: Self.ledBlinkSeconds)
     }
 
-    /// Spawns a traveling 5x5pt square packet pulse from Hub -> target node (and optional return reply).
+    /// Spawns a traveling 5x5pt square packet pulse from Hub -> target node (or its nearest visible
+    /// collapsed ancestor) with an optional return reply.
     func firePulse(toNodeID nodeID: String, layout: NetworkMapLayout, roundTrip: Bool = true) {
-        guard let rawPath = layout.wirePath(fromHubTo: nodeID), rawPath.count >= 2 else { return }
-        let targetNode = layout.nodes.first(where: { $0.id == nodeID })?.node
+        let visibleTargetID = layout.visibleNodeID(for: nodeID)
+        guard let rawPath = layout.wirePath(fromHubTo: visibleTargetID), rawPath.count >= 2 else { return }
+        let targetNode = layout.nodes.first(where: { $0.id == visibleTargetID })?.node
         let fabric = targetNode?.fabric ?? .etherTalk
-        spawnPulse(path: rawPath, fabric: fabric, fromID: NetworkMapSnapshot.hubNodeID, toID: nodeID, reverse: false)
+        spawnPulse(path: rawPath, fabric: fabric, fromID: NetworkMapSnapshot.hubNodeID, toID: visibleTargetID, reverse: false)
         if roundTrip {
-            pendingReturnPulses.append((delay: 0.34, nodeID: nodeID, fabric: fabric, path: rawPath))
+            pendingReturnPulses.append((delay: 0.34, nodeID: visibleTargetID, fabric: fabric, path: rawPath))
         }
     }
 
@@ -388,10 +452,22 @@ final class NetworkMapViewState {
         }
 
         // 4. Spawn new pulses ONLY when real `packetCounter` / directional RX/TX counters increment.
-        // Process Level-3 device nodes first so we know which parent gateways already had child
-        // pulses traversing their trunk this frame (avoiding stacked duplicate trunk pulses while
-        // still blinking the gateway's transceiver LED cleanly).
+        // Process leaf device nodes first so ancestor branches know which child pulses already
+        // traversed their path (avoiding stacked duplicate pulses while blinking intermediate LEDs).
+        // Any device inside a collapsed subtree redirects cleanly to its nearest visible collapsed ancestor.
         var childTrafficByParent: [String: (rx: UInt64, tx: UInt64, total: UInt64)] = [:]
+        let nodeByID = Dictionary(uniqueKeysWithValues: snapshot.nodes.map { ($0.id, $0) })
+
+        func ancestorChain(of nodeID: String) -> [String] {
+            var chain: [String] = []
+            var visited: Set<String> = [nodeID]
+            var cur = nodeByID[nodeID]?.parentID
+            while let pid = cur, pid != NetworkMapSnapshot.hubNodeID, visited.insert(pid).inserted {
+                chain.append(pid)
+                cur = nodeByID[pid]?.parentID
+            }
+            return chain
+        }
 
         for node in snapshot.nodes where node.kind.isDevice {
             let total = node.packetCounter
@@ -404,39 +480,41 @@ final class NetworkMapViewState {
                 let totalDelta = total - prevTotal
                 let rxDelta = (prevDir != nil && rx > prevDir!.rx) ? (rx - prevDir!.rx) : 0
                 let txDelta = (prevDir != nil && tx > prevDir!.tx) ? (tx - prevDir!.tx) : 0
+                let visibleTargetID = layout.visibleNodeID(for: node.id)
 
-                if let parentID = node.parentID {
-                    var acc = childTrafficByParent[parentID] ?? (0, 0, 0)
+                for ancestorID in ancestorChain(of: node.id) {
+                    var acc = childTrafficByParent[ancestorID] ?? (0, 0, 0)
                     acc.rx &+= rxDelta
                     acc.tx &+= txDelta
                     acc.total &+= totalDelta
-                    childTrafficByParent[parentID] = acc
+                    childTrafficByParent[ancestorID] = acc
                 }
 
-                if let path = layout.wirePath(fromHubTo: node.id), path.count >= 2 {
+                if let path = layout.wirePath(fromHubTo: visibleTargetID), path.count >= 2 {
+                    let visibleAncestors = ancestorChain(of: visibleTargetID)
                     if txDelta > 0 || rxDelta > 0 {
                         if txDelta > 0 {
                             spawnPulse(
                                 path: path,
                                 fabric: node.fabric,
                                 fromID: NetworkMapSnapshot.hubNodeID,
-                                toID: node.id,
+                                toID: visibleTargetID,
                                 reverse: false
                             )
-                            if let parentID = node.parentID {
-                                blinkLED(nodeID: parentID, mode: .tx)
+                            for aid in visibleAncestors {
+                                blinkLED(nodeID: aid, mode: .tx)
                             }
                         }
                         if rxDelta > 0 {
                             spawnPulse(
                                 path: path,
                                 fabric: node.fabric,
-                                fromID: node.id,
+                                fromID: visibleTargetID,
                                 toID: NetworkMapSnapshot.hubNodeID,
                                 reverse: true
                             )
-                            if let parentID = node.parentID {
-                                blinkLED(nodeID: parentID, mode: .rx)
+                            for aid in visibleAncestors {
+                                blinkLED(nodeID: aid, mode: .rx)
                             }
                         }
                     } else {
@@ -444,16 +522,16 @@ final class NetworkMapViewState {
                         spawnPulse(
                             path: path,
                             fabric: node.fabric,
-                            fromID: reverse ? node.id : NetworkMapSnapshot.hubNodeID,
-                            toID: reverse ? NetworkMapSnapshot.hubNodeID : node.id,
+                            fromID: reverse ? visibleTargetID : NetworkMapSnapshot.hubNodeID,
+                            toID: reverse ? NetworkMapSnapshot.hubNodeID : visibleTargetID,
                             reverse: reverse
                         )
-                        if let parentID = node.parentID {
-                            blinkLED(nodeID: parentID, mode: reverse ? .rx : .tx)
+                        for aid in visibleAncestors {
+                            blinkLED(nodeID: aid, mode: reverse ? .rx : .tx)
                         }
                     }
                 } else {
-                    blinkLED(nodeID: node.id, mode: rxDelta > 0 ? .rx : .tx)
+                    blinkLED(nodeID: visibleTargetID, mode: rxDelta > 0 ? .rx : .tx)
                 }
             }
 
@@ -461,8 +539,8 @@ final class NetworkMapViewState {
             lastNodeDirectionalCounters[node.id] = (rx: rx, tx: tx)
         }
 
-        // Process Level-2 gateway nodes for broadcast, router, or P2P traffic not already pulsed by a child device
-        for node in snapshot.nodes where node.kind.isGateway {
+        // Process branch/gateway nodes for broadcast, router, or P2P traffic not already pulsed by a descendant
+        for node in snapshot.nodes where node.kind.isBranch {
             let total = node.packetCounter
             let rx = node.rxPacketCounter
             let tx = node.txPacketCounter
@@ -480,14 +558,15 @@ final class NetworkMapViewState {
                 let unaccountedTotal = totalDelta > child.total ? (totalDelta - child.total) : 0
 
                 if unaccountedTx > 0 || unaccountedRx > 0 || (rxDelta == 0 && txDelta == 0 && unaccountedTotal > 0) {
-                    if let path = layout.wirePath(fromHubTo: node.id), path.count >= 2 {
+                    let visibleTargetID = layout.visibleNodeID(for: node.id)
+                    if let path = layout.wirePath(fromHubTo: visibleTargetID), path.count >= 2 {
                         if unaccountedTx > 0 || unaccountedRx > 0 {
                             if unaccountedTx > 0 {
                                 spawnPulse(
                                     path: path,
                                     fabric: node.fabric,
                                     fromID: NetworkMapSnapshot.hubNodeID,
-                                    toID: node.id,
+                                    toID: visibleTargetID,
                                     reverse: false
                                 )
                             }
@@ -495,7 +574,7 @@ final class NetworkMapViewState {
                                 spawnPulse(
                                     path: path,
                                     fabric: node.fabric,
-                                    fromID: node.id,
+                                    fromID: visibleTargetID,
                                     toID: NetworkMapSnapshot.hubNodeID,
                                     reverse: true
                                 )
@@ -505,13 +584,13 @@ final class NetworkMapViewState {
                             spawnPulse(
                                 path: path,
                                 fabric: node.fabric,
-                                fromID: reverse ? node.id : NetworkMapSnapshot.hubNodeID,
-                                toID: reverse ? NetworkMapSnapshot.hubNodeID : node.id,
+                                fromID: reverse ? visibleTargetID : NetworkMapSnapshot.hubNodeID,
+                                toID: reverse ? NetworkMapSnapshot.hubNodeID : visibleTargetID,
                                 reverse: reverse
                             )
                         }
                     } else {
-                        blinkLED(nodeID: node.id, mode: unaccountedRx > 0 ? .rx : .tx)
+                        blinkLED(nodeID: visibleTargetID, mode: unaccountedRx > 0 ? .rx : .tx)
                     }
                 }
             }
@@ -522,6 +601,7 @@ final class NetworkMapViewState {
 
         // 5. Spawn direct `Node A -> Node B` pulses for observed third-party bus & cross-fabric
         //    routed flows (`wasm0` L2 switch, shared `LToUDP` bus, `AppleTalkRouter` forwarding).
+        //    Endpoints inside a collapsed subtree route cleanly to/from their visible collapsed ancestor.
         if !hasInitializedFlowBaseline {
             for flow in snapshot.peerFlows {
                 lastFlowCounters[flow.id] = flow.packetCounter
@@ -535,28 +615,42 @@ final class NetworkMapViewState {
                 let prev = lastFlowCounters[key] ?? 0
 
                 if count > prev {
-                    if let path = layout.wirePath(fromNodeID: flow.sourceNodeID, toNodeID: flow.destinationNodeID),
-                       path.count >= 2 {
+                    let visibleSrc = layout.visibleNodeID(for: flow.sourceNodeID)
+                    let visibleDst = layout.visibleNodeID(for: flow.destinationNodeID)
+                    if visibleSrc == visibleDst {
+                        // Traffic strictly inside one collapsed subtree: gently blink that collapsed ancestor
+                        blinkLED(nodeID: visibleSrc, mode: .tx)
+                    } else if let path = layout.wirePath(fromNodeID: visibleSrc, toNodeID: visibleDst),
+                              path.count >= 2 {
                         spawnPulse(
                             path: path,
                             fabric: flow.fabric,
-                            fromID: flow.sourceNodeID,
-                            toID: flow.destinationNodeID,
+                            fromID: visibleSrc,
+                            toID: visibleDst,
                             reverse: false
                         )
-                        // When a routed flow crosses two distinct Level-2 gateways (transiting
-                        // AfterTalk's Hub trunk), blink the traversed gateways & Hub; keep Hub
-                        // and gateway LEDs completely idle on same-fabric bus flows!
-                        let srcParent = snapshot.node(withID: flow.sourceNodeID)?.parentID
-                        let dstParent = snapshot.node(withID: flow.destinationNodeID)?.parentID
-                        if let srcParent, let dstParent, srcParent != dstParent {
-                            blinkLED(nodeID: srcParent, mode: .rx)
+                        // Blink traversed intermediate routers/gateways (and Hub only when crossing top-level branches)
+                        let srcAnc = ancestorChain(of: visibleSrc)
+                        let dstAnc = ancestorChain(of: visibleDst)
+                        let srcAncSet = Set(srcAnc)
+                        let lca = dstAnc.first(where: { srcAncSet.contains($0) })
+                        if lca == nil {
+                            if let firstSrc = srcAnc.first { blinkLED(nodeID: firstSrc, mode: .rx) }
                             blinkLED(nodeID: NetworkMapSnapshot.hubNodeID, mode: .tx)
-                            blinkLED(nodeID: dstParent, mode: .tx)
+                            if let firstDst = dstAnc.first { blinkLED(nodeID: firstDst, mode: .tx) }
+                        } else if let lca {
+                            for aid in srcAnc {
+                                if aid == lca { break }
+                                blinkLED(nodeID: aid, mode: .rx)
+                            }
+                            for aid in dstAnc {
+                                if aid == lca { break }
+                                blinkLED(nodeID: aid, mode: .tx)
+                            }
                         }
                     } else {
-                        blinkLED(nodeID: flow.sourceNodeID, mode: .tx)
-                        blinkLED(nodeID: flow.destinationNodeID, mode: .rx)
+                        blinkLED(nodeID: visibleSrc, mode: .tx)
+                        blinkLED(nodeID: visibleDst, mode: .rx)
                     }
                 }
 
@@ -1123,6 +1217,7 @@ extension AppState {
                     stateLabel: label,
                     virtualNetworks: vNets,
                     remoteZones: remoteZoneSet,
+                    remoteFabricByZone: networkMapState.demoP2PRemoteFabricsByPeerID[peer.peerID] ?? [:],
                     hostedServices: hosted.services,
                     hostedAppleTalkNetwork: hosted.network,
                     hostedAppleTalkNode: hosted.node,
@@ -1197,17 +1292,28 @@ extension AppState {
             }
         }
 
-        // 8. RTMP Multi-Hop Routers & AURP Tunnels from `routerService`
+        // 8. RTMP Downstream Routers (`nextIR`), Hardware Bridges & AURP Tunnels
         var routerInputs: [NetworkMapRouterGatewayInput] = []
-        let rSnap = routerService.snapshot
+        let rSnap = effectiveRouterSnap
         if rSnap.isRunning {
             let routesByPort = Dictionary(grouping: rSnap.routes, by: \.portID)
+            let portByID = Dictionary(uniqueKeysWithValues: rSnap.ports.map { ($0.id, $0) })
 
             for port in rSnap.ports where port.kind == .aurp && port.isActive {
                 let portRoutes = routesByPort[port.id] ?? []
                 let ranges = portRoutes.map { ($0.networkRange.start, $0.networkRange.end) }
                 let zones = Array(Set(port.zones + portRoutes.flatMap(\.zones))).sorted()
                 let minHops = max(1, Int(portRoutes.map(\.hops).min() ?? 1))
+                let routeInputs = portRoutes.map { r in
+                    NetworkMapRouterRouteInput(
+                        rangeStart: r.networkRange.start,
+                        rangeEnd: r.networkRange.end,
+                        hops: Int(r.hops),
+                        zones: r.zones,
+                        isExtended: r.isExtended,
+                        nextHopAddress: r.nextHop.map { "\($0.network).\($0.node)" }
+                    )
+                }
                 routerInputs.append(NetworkMapRouterGatewayInput(
                     id: "aurp-\(port.id)",
                     label: port.interface.isEmpty ? "AURP Tunnel" : "AURP \(port.interface)",
@@ -1216,6 +1322,7 @@ extension AppState {
                     hopCount: minHops,
                     networkRanges: ranges,
                     zones: zones,
+                    routeEntries: routeInputs,
                     packetCounter: port.rxPackets &+ port.txPackets &+ port.forwardedPackets
                 ))
             }
@@ -1223,26 +1330,81 @@ extension AppState {
             let aurpAndP2PPortIDs = Set(rSnap.ports.filter { $0.kind == .aurp || $0.kind == .p2p }.map(\.id))
             let multiHopRoutes = rSnap.routes.filter { $0.hops > 0 && !aurpAndP2PPortIDs.contains($0.portID) }
             let groupedByNextHop = Dictionary(grouping: multiHopRoutes) { route in
-                route.nextHop.map { "\($0.network).\($0.node)" } ?? route.portID
+                let hopPart = route.nextHop.map { "\($0.network).\($0.node)" } ?? route.portID
+                return "\(route.portID)|\(hopPart)"
             }
-            for (hopKey, routes) in groupedByNextHop {
+            for (_, routes) in groupedByNextHop.sorted(by: { $0.key < $1.key }) {
                 let ranges = routes.map { ($0.networkRange.start, $0.networkRange.end) }
                 let zones = Array(Set(routes.flatMap(\.zones))).sorted()
                 let minHops = max(1, Int(routes.map(\.hops).min() ?? 1))
                 let portID = routes.first?.portID ?? ""
-                let portPkts = rSnap.ports.first(where: { $0.id == portID }).map { $0.forwardedPackets } ?? 0
+                let parentPort = portByID[portID]
+                let nextHopStr = routes.first?.nextHop.map { "\($0.network).\($0.node)" }
+                let hopKey = nextHopStr ?? portID
+                let portPkts = parentPort.map { $0.forwardedPackets } ?? 0
+                let routeInputs = routes.map { r in
+                    NetworkMapRouterRouteInput(
+                        rangeStart: r.networkRange.start,
+                        rangeEnd: r.networkRange.end,
+                        hops: Int(r.hops),
+                        zones: r.zones,
+                        isExtended: r.isExtended,
+                        nextHopAddress: r.nextHop.map { "\($0.network).\($0.node)" }
+                    )
+                }
+                // Detect non-extended single-network LocalTalk downstream bridge attached on an extended EtherTalk port
+                let isLocalTalkBridge = (parentPort?.kind == .etherTalk || parentPort?.kind == .udpEthernet)
+                    && !routes.isEmpty
+                    && routes.allSatisfy { !$0.isExtended && $0.networkRange.start == $0.networkRange.end }
                 routerInputs.append(NetworkMapRouterGatewayInput(
                     id: "rtmp-\(hopKey)",
                     label: "Router \(hopKey)",
                     isAURP: false,
                     portID: portID,
-                    nextHopAddress: routes.first?.nextHop.map { "\($0.network).\($0.node)" },
+                    parentInterfaceName: parentPort?.interface ?? portID,
+                    downstreamFabric: isLocalTalkBridge ? .localTalk : nil,
+                    isHardwareBridge: isLocalTalkBridge,
+                    nextHopAddress: nextHopStr,
                     hopCount: minHops,
                     networkRanges: ranges,
                     zones: zones,
+                    routeEntries: routeInputs,
                     packetCounter: portPkts
                 ))
             }
+        }
+
+        // Also surface learned `A-ROUTER` gateways discovered passively via NBP/ZIP/RTMP on local
+        // browsing interfaces when remote NBP entities sit outside that interface's local cable range.
+        let existingRouterNextHops = Set(routerInputs.compactMap(\.nextHopAddress))
+        for port in localPorts {
+            guard let rInfo = nbpBrowser.routerInfo(for: port.interfaceName) else { continue }
+            let nextHopStr = "\(rInfo.address.network).\(rInfo.address.node)"
+            guard !existingRouterNextHops.contains(nextHopStr) else { continue }
+            let remoteOnIface = nbpInputs.filter { ent in
+                ent.interfaceName.caseInsensitiveCompare(port.interfaceName) == .orderedSame
+                    && ent.network != 0
+                    && (ent.network < rInfo.networkRange.start || ent.network > rInfo.networkRange.end)
+            }
+            guard !remoteOnIface.isEmpty else { continue }
+            let remoteNets = Array(Set(remoteOnIface.map(\.network))).sorted()
+            let remoteZones = Array(Set(remoteOnIface.map(\.zone).filter { !$0.isEmpty && $0 != "*" })).sorted()
+            routerInputs.append(NetworkMapRouterGatewayInput(
+                id: "arouter-\(port.interfaceName.lowercased())-\(nextHopStr)",
+                label: "Router \(nextHopStr)",
+                isAURP: false,
+                portID: port.id,
+                parentInterfaceName: port.interfaceName,
+                nextHopAddress: nextHopStr,
+                hopCount: 1,
+                networkRanges: remoteNets.map { ($0, $0) },
+                zones: remoteZones
+            ))
+        }
+
+        // Optional QA/demo downstream router chains (always empty in live production mode)
+        if !networkMapState.demoExtraRouterGateways.isEmpty {
+            routerInputs.append(contentsOf: networkMapState.demoExtraRouterGateways)
         }
 
         // 9. Active ARAP / PPP Dial-In Clients
@@ -1617,7 +1779,7 @@ extension AppState {
         let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
         let skipLive = isInteractiveMockMode
             || node.kind == .hub
-            || node.kind.isGateway
+            || node.kind.isBranch
             || (anaService.isDemoMode && ppcService.isDemoMode)
         networkMapState.remoteHostInspector.inspect(
             target: target,
@@ -1636,7 +1798,7 @@ extension AppState {
         let target = buildRemoteHostProbeTarget(for: node)
         let iface = target.interfaceName ?? ""
         let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
-        let skipLive = isInteractiveMockMode || node.kind == .hub || node.kind.isGateway
+        let skipLive = isInteractiveMockMode || node.kind == .hub || node.kind.isBranch
         networkMapState.remoteHostInspector.inspect(
             target: target,
             standaloneNode: isStandalone ? node : nil,
@@ -2532,8 +2694,14 @@ extension AppState {
             openAppleTalkToolsWindow(tab: 0)
         case .p2pPeer:
             openP2PActivityWindow()
-        case .routerGateway:
-            openRouterActivityWindow()
+        case .routerGateway, .zoneGroup:
+            if node.isCollapsible {
+                let snap = buildNetworkMapSnapshot()
+                networkMapState.toggleCollapsed(for: node, in: snap)
+                networkMapState.requestFit()
+            } else {
+                openRouterActivityWindow()
+            }
         case .arapGateway, .arapClient:
             openARAPActivityWindow()
         case .localDevice, .remoteDevice:

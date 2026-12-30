@@ -1,29 +1,32 @@
 // NetworkMapModel.swift
 // AfterTalkClient
 //
-// Pure-Swift live topology model and 3-level orthogonal tree layout engine for
-// AfterTalk's interactive Network Map v2 (zero SwiftImGui / UI dependencies).
+// Pure-Swift live topology model and recursive N-level orthogonal tree layout engine
+// for AfterTalk's interactive Network Map (zero SwiftImGui / UI dependencies).
 //
-// Spatial architecture (Strict 3-Level Orthogonal Tree — Top-Down & Left-to-Right):
-// - Level 1: Local system hub card (actual host/server display name with AfterTalk icon
-//   and frameless active service icons).
-// - Level 2: Active Ports / Connected P2P Peers / Routers / ARAP Dial-In gateways.
-//   Clean labels (`EtherTalk`, `LocalTalk`, `TCP/IP`, `ARAP Dial-In`, peer/router names;
-//   interface suffix appended only when 2+ active ports share the same fabric).
-// - Level 3: Active devices hanging cleanly from their Level-2 gateway.
+// Spatial architecture (Recursive N-Level Orthogonal Tree — Top-Down & Left-to-Right):
+// - Depth 0 (Level 1): Local system hub card (actual host/server display name with
+//   AfterTalk icon and frameless active service icons).
+// - Depth 1 (Level 2): Active local ports (`EtherTalk`, `LocalTalk`, `TCP/IP`), connected
+//   P2P peers, AURP gateways, and ARAP Dial-In gateways. Clean labels append an interface
+//   suffix only when 2+ active ports share the same fabric.
+// - Depth 2+ (Level 3..N): Direct local devices, RTMP-discovered `nextIR` downstream
+//   routers and hardware LocalTalk bridges (e.g. Apple Internet Router, GatorBox,
+//   Kinetics FastPath, LocalTalk-bridging Quadras) attached beneath the local fabric port
+//   they were learned on, chained multi-hop sub-routers, collapsible external/AURP/GlobalTalk
+//   zone groups, collapsible multi-fabric P2P peer zones, and remote devices nested cleanly
+//   to arbitrary depth.
 //
 // Invariants enforced by `NetworkMapLayoutEngine`:
-// 1. Every polyline segment in every edge is strictly horizontal or vertical
+// 1. Every polyline segment in every edge and pulse path is strictly horizontal or vertical
 //    (`abs(p1.x - p2.x) < 0.001 || abs(p1.y - p2.y) < 0.001`) — ZERO diagonals.
-// 2. No two node bounding boxes ever overlap for any topology size (0 to 40+ nodes).
-// 3. Active-only topology: disconnected/offline P2P peers and inactive/empty ports
+// 2. No two node bounding boxes ever overlap for any topology depth or size.
+// 3. Zero visual regression for simple 3-level topologies (identical metrics, spacing,
+//    single-fabric horizontal bus row, center snap-align, wires, and tap dots).
+// 4. Active-only topology: disconnected/offline P2P peers and inactive/empty ports
 //    are strictly hidden.
-// 4. Center snap-align removes micro-jogs when a Level-2 gateway sits near the hub axis
-//    (±28pt in Top-Down, ±24pt in Left-to-Right).
-// 5. Fabric spines (Level 2 -> Level 3) are always solid and colored by fabric with crisp
-//    5x5 pixel square tap dots at every device tap point; Level 1 -> Level 2 trunk stubs
-//    use solid (local LAN/routers), dashed (Direct P2P, remote/AURP routers, ARAP Dial-In),
-//    or dotted (Relayed TURN P2P) strokes.
+// 5. Collapsible intermediate branches hide their subtrees cleanly while preserving
+//    orthogonal packet pulse routing to/from the nearest visible collapsed ancestor.
 
 public import Foundation
 import AppleTalkCore
@@ -168,6 +171,7 @@ public enum NetworkMapIconKind: String, Codable, Sendable, Hashable {
     case tcpIPPort
     case p2pPeer
     case routerGateway
+    case zoneGroup
     case arapClient
     case macSystem6
     case macSystem7
@@ -283,41 +287,55 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
     }
 }
 
-/// Topological placement category of a Network Map node across the strict 3-level tree.
+/// Topological placement category of a Network Map node across the recursive N-level tree.
 public enum NetworkMapNodeKind: String, Codable, Sendable, Hashable {
-    /// Level 1: Local system hub card.
+    /// Depth 0: Local system hub card.
     case hub
-    /// Level 2: Local LAN port gateway (`EtherTalk`, `LocalTalk`, `TCP/IP`).
+    /// Depth 1: Local LAN port gateway (`EtherTalk`, `LocalTalk`, `TCP/IP`).
     case localPort
-    /// Level 2: Active connected P2P WebRTC peer gateway.
+    /// Depth 1: Active connected P2P WebRTC peer gateway.
     case p2pPeer
-    /// Level 2: Active RTMP / AURP router gateway.
+    /// Depth 1+: Active AURP tunnel gateway (depth 1) or downstream RTMP `nextIR` router /
+    /// hardware LocalTalk bridge (depth 2+, nested beneath its parent fabric port or upstream router).
     case routerGateway
-    /// Level 2: Active ARAP / PPP Dial-In gateway.
+    /// Depth 1: Active ARAP / PPP Dial-In gateway.
     case arapGateway
-    /// Level 3: Local LAN device hanging from a `localPort`.
+    /// Depth 2+: Collapsible intermediate AppleTalk zone or remote-fabric group
+    /// (e.g., GlobalTalk / AURP remote zone, multi-zone campus router zone, or multi-fabric P2P zone).
+    case zoneGroup
+    /// Leaf device hanging from a local fabric port.
     case localDevice
-    /// Level 3: Remote device or zone hanging from a `p2pPeer` or `routerGateway`.
+    /// Remote leaf device hanging from a `p2pPeer`, `routerGateway`, or `zoneGroup`.
     case remoteDevice
-    /// Level 3: Active ARAP / PPP Dial-In client hanging from `arapGateway`.
+    /// Active ARAP / PPP Dial-In client hanging from `arapGateway`.
     case arapClient
 
-    /// Whether this node sits at Level 2 (gateway / port / peer / router / dial-in).
+    /// Whether this node is a transport, peer, router, or dial-in gateway (depth 1 or downstream router).
     public var isGateway: Bool {
         switch self {
         case .localPort, .p2pPeer, .routerGateway, .arapGateway:
+            return true
+        case .hub, .zoneGroup, .localDevice, .remoteDevice, .arapClient:
+            return false
+        }
+    }
+
+    /// Whether this node is any non-hub intermediate branch container (gateway, downstream router, or zone group).
+    public var isBranch: Bool {
+        switch self {
+        case .localPort, .p2pPeer, .routerGateway, .arapGateway, .zoneGroup:
             return true
         case .hub, .localDevice, .remoteDevice, .arapClient:
             return false
         }
     }
 
-    /// Whether this node sits at Level 3 (endpoint device / printer / dial-in client).
+    /// Whether this node is a leaf endpoint device / printer / dial-in client.
     public var isDevice: Bool {
         switch self {
         case .localDevice, .remoteDevice, .arapClient:
             return true
-        case .hub, .localPort, .p2pPeer, .routerGateway, .arapGateway:
+        case .hub, .localPort, .p2pPeer, .routerGateway, .arapGateway, .zoneGroup:
             return false
         }
     }
@@ -362,6 +380,29 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
     /// Live AEP Echo latency & jitter measurement for active game traffic on this host or gateway link.
     public let gameLatency: NetworkMapGameLatencyMetrics?
     public let parentID: String?
+    /// Zero-based depth in the recursive topology tree (`0` = Hub, `1` = top-level port/peer/gateway,
+    /// `2` = local device / downstream router / zone group, `3+` = deeper routed devices/zones/sub-routers).
+    public let depth: Int
+    /// Whether this intermediate branch node exposes a Classic Mac Platinum disclosure triangle
+    /// to collapse/expand its subtree.
+    public let isCollapsible: Bool
+    /// Smart default collapsed state when the user has not explicitly toggled this node
+    /// (e.g., `true` for GlobalTalk/AURP remote zones and large multi-zone gateways).
+    public let defaultCollapsed: Bool
+    /// Total leaf device descendants in this node's subtree (even when collapsed).
+    public let descendantDeviceCount: Int
+    /// Total intermediate zone-group descendants in this node's subtree.
+    public let descendantZoneCount: Int
+    /// Total downstream router/bridge descendants in this node's subtree.
+    public let descendantRouterCount: Int
+    /// Compact Classic Mac comma-delimited summary shown inside a collapsed branch card
+    /// (e.g., `"6 zones, 24 hosts"` or `"4 devices"` — never middots).
+    public let collapsedSummary: String?
+    /// Optional fabric override for this node's outgoing child spine (e.g., `.localTalk` for a
+    /// GatorBox / Kinetics FastPath / LocalTalk-bridging Quadra sitting on EtherTalk).
+    public let downstreamFabric: NetworkMapFabric?
+    /// True when this router node represents a detected hardware LocalTalk/EtherTalk bridge.
+    public let isHardwareBridge: Bool
     public let isOnline: Bool
     public let packetCounter: UInt64
     public let rxPacketCounter: UInt64
@@ -410,6 +451,15 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         gameLobbies: [NetworkMapGameLobby] = [],
         gameLatency: NetworkMapGameLatencyMetrics? = nil,
         parentID: String? = nil,
+        depth: Int = 0,
+        isCollapsible: Bool = false,
+        defaultCollapsed: Bool = false,
+        descendantDeviceCount: Int = 0,
+        descendantZoneCount: Int = 0,
+        descendantRouterCount: Int = 0,
+        collapsedSummary: String? = nil,
+        downstreamFabric: NetworkMapFabric? = nil,
+        isHardwareBridge: Bool = false,
         isOnline: Bool = true,
         packetCounter: UInt64 = 0,
         rxPacketCounter: UInt64 = 0,
@@ -455,6 +505,15 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         self.gameLobbies = gameLobbies
         self.gameLatency = gameLatency
         self.parentID = parentID
+        self.depth = depth
+        self.isCollapsible = isCollapsible
+        self.defaultCollapsed = defaultCollapsed
+        self.descendantDeviceCount = descendantDeviceCount
+        self.descendantZoneCount = descendantZoneCount
+        self.descendantRouterCount = descendantRouterCount
+        self.collapsedSummary = collapsedSummary
+        self.downstreamFabric = downstreamFabric
+        self.isHardwareBridge = isHardwareBridge
         self.isOnline = isOnline
         self.packetCounter = max(packetCounter, rxPacketCounter &+ txPacketCounter)
         self.rxPacketCounter = rxPacketCounter
@@ -536,7 +595,7 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
     /// - Non-peer gateways (EtherTalk, LocalTalk, AURP, ARAP) render clean Icon + Title with no mini service icons.
     /// - Combined `.ana` + `.timbuktu` collapses to one Remote Control icon slot.
     public var visibleCardServices: [NetworkMapServiceCapability] {
-        guard !kind.isGateway || kind == .p2pPeer else { return [] }
+        guard !kind.isBranch || kind == .p2pPeer else { return [] }
         if isDedicatedPrinter { return [] }
 
         var result: [NetworkMapServiceCapability] = []
@@ -662,6 +721,9 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
     public let zones: [String]
     public let deviceCount: Int
     public let zoneCount: Int
+    /// Maximum zero-based tree depth present in this snapshot (`0` = hub only, `2` = classic 3-level,
+    /// `3+` = 4+ level recursive topology with downstream routers, bridges, or zone groups).
+    public let maxDepth: Int
     /// Resolved direct `Node A -> Node B` third-party and routed AppleTalk flows.
     public let peerFlows: [NetworkMapResolvedPeerFlow]
 
@@ -673,6 +735,7 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
         zones: [String],
         deviceCount: Int,
         zoneCount: Int,
+        maxDepth: Int? = nil,
         peerFlows: [NetworkMapResolvedPeerFlow] = []
     ) {
         self.hub = hub
@@ -682,11 +745,53 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
         self.zones = zones
         self.deviceCount = deviceCount
         self.zoneCount = zoneCount
+        self.maxDepth = maxDepth ?? (nodes.map(\.depth).max() ?? 0)
         self.peerFlows = peerFlows
     }
 
     public func node(withID id: String) -> NetworkMapNode? {
         nodes.first { $0.id == id }
+    }
+
+    /// Returns the direct children of `nodeID` in this snapshot.
+    public func children(of nodeID: String) -> [NetworkMapNode] {
+        nodes.filter { $0.parentID == nodeID }
+    }
+
+    /// Returns all descendants of `nodeID` in breadth-first order (cycle-safe).
+    public func descendants(of nodeID: String) -> [NetworkMapNode] {
+        var childrenMap: [String: [NetworkMapNode]] = [:]
+        for n in nodes {
+            if let pid = n.parentID {
+                childrenMap[pid, default: []].append(n)
+            }
+        }
+        var result: [NetworkMapNode] = []
+        var visited: Set<String> = [nodeID]
+        var queue = childrenMap[nodeID] ?? []
+        var head = 0
+        while head < queue.count {
+            let cur = queue[head]
+            head += 1
+            guard visited.insert(cur.id).inserted else { continue }
+            result.append(cur)
+            if let next = childrenMap[cur.id] {
+                queue.append(contentsOf: next)
+            }
+        }
+        return result
+    }
+
+    /// Computes the active set of collapsed node IDs from each node's `defaultCollapsed` smart default
+    /// combined with explicit per-node user `overrides` (`true` = collapsed, `false` = expanded).
+    public func resolvedCollapsedNodeIDs(overrides: [String: Bool] = [:]) -> Set<String> {
+        var result = Set<String>()
+        for n in nodes where n.isCollapsible {
+            if overrides[n.id] ?? n.defaultCollapsed {
+                result.insert(n.id)
+            }
+        }
+        return result
     }
 
     /// All active AppleTalk LAN game lobbies discovered across every node in this snapshot.
@@ -695,16 +800,16 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
     }
 
     /// Returns the worst-case live AEP latency/jitter across active game lobbies hosted on
-    /// or behind a Level-2 gateway (`p2pPeer` or `routerGateway`), or `nil` when that gateway
-    /// hosts no active game lobbies.
+    /// or anywhere beneath a gateway/branch (`p2pPeer`, `routerGateway`, or `zoneGroup`),
+    /// or `nil` when that subtree hosts no active game lobbies.
     public func activeGameLobbyLatency(forGatewayID gatewayID: String) -> NetworkMapGameLatencyMetrics? {
         guard let gw = node(withID: gatewayID) else { return nil }
-        let childNodes = nodes.filter { $0.parentID == gatewayID && $0.hasActiveGameLobby }
-        let hasGames = gw.hasActiveGameLobby || !childNodes.isEmpty
+        let descNodes = descendants(of: gatewayID).filter(\.hasActiveGameLobby)
+        let hasGames = gw.hasActiveGameLobby || !descNodes.isEmpty
         guard hasGames else { return nil }
 
         var worst = gw.gameLatency
-        for child in childNodes {
+        for child in descNodes {
             worst = NetworkMapGameLatencyMetrics.worst(worst, child.gameLatency)
             for lobby in child.gameLobbies {
                 worst = NetworkMapGameLatencyMetrics.worst(worst, lobby.latency)
@@ -718,14 +823,14 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
         return worst
     }
 
-    /// Returns all active game lobbies hosted directly on or behind a Level-2 gateway node.
+    /// Returns all active game lobbies hosted directly on or anywhere beneath a gateway/branch node.
     public func activeGameLobbies(forGatewayID gatewayID: String) -> [NetworkMapGameLobby] {
         var result: [NetworkMapGameLobby] = []
         if let gw = node(withID: gatewayID) {
             result.append(contentsOf: gw.gameLobbies)
         }
-        for child in nodes where child.parentID == gatewayID {
-            result.append(contentsOf: child.gameLobbies)
+        for desc in descendants(of: gatewayID) {
+            result.append(contentsOf: desc.gameLobbies)
         }
         return result
     }
@@ -961,6 +1066,9 @@ public struct NetworkMapP2PPeerInput: Sendable, Equatable {
     public let stateLabel: String
     public let virtualNetworks: [UInt16]
     public let remoteZones: [String]
+    /// Optional per-zone remote transport fabric hints (e.g. `"Studio" -> .etherTalk`, `"Workshop" -> .localTalk`)
+    /// used to render distinct local fabric groups when a multi-fabric P2P peer is expanded.
+    public let remoteFabricByZone: [String: NetworkMapFabric]
     public let hostedServices: [NetworkMapServiceCapability]
     public let hostedAppleTalkNetwork: UInt16?
     public let hostedAppleTalkNode: UInt8?
@@ -979,6 +1087,7 @@ public struct NetworkMapP2PPeerInput: Sendable, Equatable {
         stateLabel: String = "",
         virtualNetworks: [UInt16] = [],
         remoteZones: [String] = [],
+        remoteFabricByZone: [String: NetworkMapFabric] = [:],
         hostedServices: [NetworkMapServiceCapability] = [],
         hostedAppleTalkNetwork: UInt16? = nil,
         hostedAppleTalkNode: UInt8? = nil,
@@ -996,6 +1105,7 @@ public struct NetworkMapP2PPeerInput: Sendable, Equatable {
         self.stateLabel = stateLabel
         self.virtualNetworks = virtualNetworks
         self.remoteZones = remoteZones
+        self.remoteFabricByZone = remoteFabricByZone
         self.hostedServices = hostedServices
         self.hostedAppleTalkNetwork = hostedAppleTalkNetwork
         self.hostedAppleTalkNode = hostedAppleTalkNode
@@ -1006,15 +1116,56 @@ public struct NetworkMapP2PPeerInput: Sendable, Equatable {
     }
 }
 
+/// Per-route RTMP / AURP breakdown passed on ``NetworkMapRouterGatewayInput`` so multi-zone
+/// and multi-hop AppleTalk topologies can preserve per-zone hop counts and network ranges
+/// (*Inside AppleTalk, 2nd Ed.*, Ch. 5 RTMP pp. 5-8–5-11 & Ch. 8 ZIP pp. 8-4–8-22; RFC 1504 AURP).
+public struct NetworkMapRouterRouteInput: Sendable, Equatable, Codable {
+    public let rangeStart: UInt16
+    public let rangeEnd: UInt16
+    public let hops: Int
+    public let zones: [String]
+    public let isExtended: Bool
+    public let nextHopAddress: String?
+
+    public init(
+        rangeStart: UInt16,
+        rangeEnd: UInt16,
+        hops: Int = 1,
+        zones: [String] = [],
+        isExtended: Bool = true,
+        nextHopAddress: String? = nil
+    ) {
+        self.rangeStart = rangeStart
+        self.rangeEnd = rangeEnd
+        self.hops = hops
+        self.zones = zones
+        self.isExtended = isExtended
+        self.nextHopAddress = nextHopAddress
+    }
+}
+
 public struct NetworkMapRouterGatewayInput: Sendable, Equatable {
     public let id: String
     public let label: String
     public let isAURP: Bool
     public let portID: String
+    /// Local interface name on which a downstream RTMP `nextIR` router or hardware bridge
+    /// was learned (e.g. `"en0"`, `"udp://127.0.0.1:15000"`). When non-AURP, the router
+    /// attaches beneath that local fabric port rather than directly beneath the Level-1 Hub.
+    public let parentInterfaceName: String?
+    /// Explicit parent node ID (e.g., `"router:<upstreamID>"` or `"port:..."`) for chained
+    /// multi-hop N-level router hierarchies.
+    public let parentNodeID: String?
+    /// Optional downstream fabric bridged by this router/bridge (e.g. `.localTalk` for a
+    /// GatorBox, Kinetics FastPath, or LocalTalk-bridging Quadra sitting on EtherTalk).
+    public let downstreamFabric: NetworkMapFabric?
+    /// True when this router represents a detected hardware LocalTalk/EtherTalk bridge.
+    public let isHardwareBridge: Bool
     public let nextHopAddress: String?
     public let hopCount: Int
     public let networkRanges: [(start: UInt16, end: UInt16)]
     public let zones: [String]
+    public let routeEntries: [NetworkMapRouterRouteInput]
     public let packetCounter: UInt64
 
     public init(
@@ -1022,20 +1173,30 @@ public struct NetworkMapRouterGatewayInput: Sendable, Equatable {
         label: String,
         isAURP: Bool,
         portID: String,
+        parentInterfaceName: String? = nil,
+        parentNodeID: String? = nil,
+        downstreamFabric: NetworkMapFabric? = nil,
+        isHardwareBridge: Bool = false,
         nextHopAddress: String? = nil,
         hopCount: Int = 1,
         networkRanges: [(start: UInt16, end: UInt16)] = [],
         zones: [String] = [],
+        routeEntries: [NetworkMapRouterRouteInput] = [],
         packetCounter: UInt64 = 0
     ) {
         self.id = id
         self.label = label
         self.isAURP = isAURP
         self.portID = portID
+        self.parentInterfaceName = parentInterfaceName
+        self.parentNodeID = parentNodeID
+        self.downstreamFabric = downstreamFabric
+        self.isHardwareBridge = isHardwareBridge
         self.nextHopAddress = nextHopAddress
         self.hopCount = hopCount
         self.networkRanges = networkRanges
         self.zones = zones
+        self.routeEntries = routeEntries
         self.packetCounter = packetCounter
     }
 
@@ -1044,9 +1205,14 @@ public struct NetworkMapRouterGatewayInput: Sendable, Equatable {
             && lhs.label == rhs.label
             && lhs.isAURP == rhs.isAURP
             && lhs.portID == rhs.portID
+            && lhs.parentInterfaceName == rhs.parentInterfaceName
+            && lhs.parentNodeID == rhs.parentNodeID
+            && lhs.downstreamFabric == rhs.downstreamFabric
+            && lhs.isHardwareBridge == rhs.isHardwareBridge
             && lhs.nextHopAddress == rhs.nextHopAddress
             && lhs.hopCount == rhs.hopCount
             && lhs.zones == rhs.zones
+            && lhs.routeEntries == rhs.routeEntries
             && lhs.packetCounter == rhs.packetCounter
             && lhs.networkRanges.count == rhs.networkRanges.count
             && zip(lhs.networkRanges, rhs.networkRanges).allSatisfy { $0.start == $1.start && $0.end == $1.end }
@@ -1498,10 +1664,23 @@ extension NetworkMapSnapshot {
                     return exact
                 }
             }
-            if let byRange = activeRouterGateways.first(where: { gw in
+            // Prefer the most specific router claiming `network` (e.g., a deeper child router
+            // with explicit `parentNodeID` or narrower network range beats a coarse upstream summary).
+            let rangeMatches = activeRouterGateways.filter { gw in
                 gw.networkRanges.contains { network >= $0.start && network <= $0.end }
-            }) {
-                return byRange
+            }
+            if !rangeMatches.isEmpty {
+                let best = rangeMatches.min { a, b in
+                    let aChild = a.parentNodeID != nil
+                    let bChild = b.parentNodeID != nil
+                    if aChild != bChild { return aChild }
+                    let aSpan = a.networkRanges.reduce(0) { $0 + Int($1.end &- $1.start) + 1 }
+                    let bSpan = b.networkRanges.reduce(0) { $0 + Int($1.end &- $1.start) + 1 }
+                    if aSpan != bSpan { return aSpan < bSpan }
+                    if a.hopCount != b.hopCount { return a.hopCount > b.hopCount }
+                    return a.id < b.id
+                }
+                if let best { return best }
             }
             if !zone.isEmpty && zone != "*" {
                 if let byZone = activeRouterGateways.first(where: { gw in
@@ -2151,8 +2330,181 @@ extension NetworkMapSnapshot {
             return a.id < b.id
         }
 
-        // 4. Level 2 Local Ports — strictly active-only & populated (hide inactive/empty ports!)
-        let populatedPortIDs = Set(localDeviceNodes.compactMap(\.parentID))
+        // 4. Resolve downstream RTMP / hardware bridge router parent bindings BEFORE selecting
+        //    populated local ports so local ports that only carry a downstream router still appear,
+        //    and deduplicate any local NBP entity sitting at the exact `nextIR` address of a router.
+        let allRouters = activeRouterGateways + dynamicRouterGateways.values.sorted { $0.id < $1.id }
+        let routerByID = Dictionary(uniqueKeysWithValues: allRouters.map { ($0.id, $0) })
+
+        func parseAppleTalkNetNode(_ raw: String?) -> (network: UInt16, node: UInt8)? {
+            guard let raw else { return nil }
+            let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".")
+            guard parts.count >= 2,
+                  let net = UInt16(parts[0]),
+                  let nd = UInt8(parts[1]) else {
+                return nil
+            }
+            return (net, nd)
+        }
+
+        func isHardwareBridgeLabel(_ title: String, rawServices: [String]) -> Bool {
+            let lowerTitle = title.lowercased()
+            let keywords = [
+                "gatorbox", "fastpath", "kinetics", "localtalk bridge", "apple internet router",
+                "air router", "asantetalk", "daynaport", "shiva", "cayman", "tashrouter", "etherprint",
+            ]
+            if keywords.contains(where: { lowerTitle.contains($0) }) { return true }
+            let svcKeywords = ["bridge", "router", "gatorbox", "fastpath", "kfp", "localtalk bridge"]
+            return rawServices.contains { svc in
+                let ls = svc.lowercased()
+                return svcKeywords.contains { ls.contains($0) }
+            }
+        }
+
+        func looksLikeLocalInterface(_ raw: String) -> Bool {
+            let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !lower.isEmpty,
+                  !lower.hasPrefix("aurp:"),
+                  !lower.hasPrefix("p2p:"),
+                  !lower.hasPrefix("arap:") else {
+                return false
+            }
+            if portInputByInterface[lower] != nil { return true }
+            if activeConfiguredLocalPorts.contains(where: { $0.id == raw }) { return true }
+            return lower.hasPrefix("en")
+                || lower.hasPrefix("eth")
+                || lower.hasPrefix("vmenet")
+                || lower.hasPrefix("udp://")
+                || lower.hasPrefix("udp-eth://")
+                || lower.hasPrefix("ltoudp:")
+                || lower.hasPrefix("tashtalk:")
+                || lower.hasPrefix("wasm")
+                || lower.hasPrefix("lo")
+        }
+
+        // Map each router ID to its resolved parent node ID (`hub`, local `port:...`, or upstream `router:...`).
+        var routerParentIDByID: [String: String] = [:]
+        var routerParentFabricByID: [String: NetworkMapFabric] = [:]
+        var routerIsTrunkByID: [String: Bool] = [:]
+
+        for router in allRouters {
+            if router.isAURP {
+                routerParentIDByID[router.id] = Self.hubNodeID
+                routerParentFabricByID[router.id] = .router
+                routerIsTrunkByID[router.id] = true
+                continue
+            }
+
+            // 1. Explicit parentNodeID (e.g. "router:<upstreamID>" or "port:...")
+            if let explicit = router.parentNodeID, !explicit.isEmpty, explicit != "router:\(router.id)" {
+                if explicit.hasPrefix("router:") {
+                    let targetRouterID = String(explicit.dropFirst("router:".count))
+                    if let parentRouter = routerByID[targetRouterID] {
+                        routerParentIDByID[router.id] = explicit
+                        routerParentFabricByID[router.id] = parentRouter.downstreamFabric ?? .router
+                        routerIsTrunkByID[router.id] = false
+                        continue
+                    }
+                } else if let port = activeConfiguredLocalPorts.first(where: { $0.id == explicit }) ?? synthesizedLocalPorts[explicit] {
+                    routerParentIDByID[router.id] = port.id
+                    routerParentFabricByID[router.id] = port.fabric
+                    routerIsTrunkByID[router.id] = false
+                    continue
+                }
+            }
+
+            // 2. Infer multi-hop router chain when `nextHopAddress` sits inside another router's network range
+            if let nextHop = parseAppleTalkNetNode(router.nextHopAddress) {
+                if let upstream = allRouters.first(where: { candidate in
+                    candidate.id != router.id
+                        && !candidate.isAURP
+                        && candidate.networkRanges.contains { nextHop.network >= $0.start && nextHop.network <= $0.end }
+                }) {
+                    routerParentIDByID[router.id] = "router:\(upstream.id)"
+                    routerParentFabricByID[router.id] = upstream.downstreamFabric ?? .router
+                    routerIsTrunkByID[router.id] = false
+                    continue
+                }
+            }
+
+            // 3. Attach RTMP `nextIR` router / hardware bridge beneath the local fabric port it was learned on
+            let candidateIface = router.parentInterfaceName ?? router.portID
+            if looksLikeLocalInterface(candidateIface) {
+                let portID: String
+                let resolvedIface: String
+                let portFabric: NetworkMapFabric
+                if let exactByID = activeConfiguredLocalPorts.first(where: { $0.id == candidateIface }) {
+                    portID = exactByID.id
+                    resolvedIface = exactByID.interfaceName
+                    portFabric = exactByID.fabric
+                } else {
+                    portFabric = Self.fabric(forInterface: candidateIface)
+                    let resolved = resolveLocalPortID(forInterface: candidateIface, fabric: portFabric)
+                    portID = resolved.portID
+                    resolvedIface = resolved.resolvedIface
+                }
+                ensureLocalPort(portID, interfaceName: resolvedIface, fabric: portFabric)
+                routerParentIDByID[router.id] = portID
+                routerParentFabricByID[router.id] = portFabric
+                routerIsTrunkByID[router.id] = false
+                continue
+            }
+
+            // 4. Fallback: top-level router directly under Hub (solid non-tunneled trunk)
+            routerParentIDByID[router.id] = Self.hubNodeID
+            routerParentFabricByID[router.id] = .router
+            routerIsTrunkByID[router.id] = true
+        }
+
+        // Cycle guard on router-to-router parent links: break any cycle back to Hub cleanly.
+        for router in allRouters {
+            var visited: Set<String> = ["router:\(router.id)"]
+            var curParent = routerParentIDByID[router.id]
+            while let p = curParent, p.hasPrefix("router:") {
+                if !visited.insert(p).inserted {
+                    routerParentIDByID[router.id] = Self.hubNodeID
+                    routerParentFabricByID[router.id] = .router
+                    routerIsTrunkByID[router.id] = true
+                    break
+                }
+                let pid = String(p.dropFirst("router:".count))
+                curParent = routerParentIDByID[pid]
+            }
+        }
+
+        // Absorb any local NBP entity that sits at the exact `nextHopAddress` of a downstream router
+        // on the same local port (so e.g. a GatorBox CS or LocalTalk-bridging Quadra 800 renders as
+        // one unified router/bridge card rather than duplicating a leaf card next to "Router 100.42").
+        var routerAbsorbedDeviceByRouterID: [String: NetworkMapNode] = [:]
+        var absorbedLocalDeviceIDs = Set<String>()
+        for router in allRouters where !router.isAURP {
+            guard let nextHop = parseAppleTalkNetNode(router.nextHopAddress),
+                  let parentPortID = routerParentIDByID[router.id],
+                  parentPortID.hasPrefix("port:") else {
+                continue
+            }
+            if let match = localDeviceNodes.first(where: { dev in
+                dev.parentID == parentPortID
+                    && dev.appleTalkNetwork == nextHop.network
+                    && dev.appleTalkNode == nextHop.node
+            }) {
+                let isGenericRouterName = router.label.lowercased().hasPrefix("router ")
+                let isBridgeEntity = isHardwareBridgeLabel(match.title, rawServices: match.rawServiceNames)
+                if isGenericRouterName || isBridgeEntity || router.isHardwareBridge {
+                    routerAbsorbedDeviceByRouterID[router.id] = match
+                    absorbedLocalDeviceIDs.insert(match.id)
+                }
+            }
+        }
+        if !absorbedLocalDeviceIDs.isEmpty {
+            localDeviceNodes.removeAll { absorbedLocalDeviceIDs.contains($0.id) }
+        }
+
+        // 4b. Depth-1 Local Ports — strictly active-only & populated (by devices OR downstream routers!)
+        var populatedPortIDs = Set(localDeviceNodes.compactMap(\.parentID))
+        for (_, pid) in routerParentIDByID where pid.hasPrefix("port:") {
+            populatedPortIDs.insert(pid)
+        }
         var activeLocalPorts: [NetworkMapPortInput] = []
         for port in activeConfiguredLocalPorts where populatedPortIDs.contains(port.id) {
             activeLocalPorts.append(port)
@@ -2175,6 +2527,7 @@ extension NetworkMapSnapshot {
         for port in activeLocalPorts {
             activeFabricsSet.insert(port.fabric)
             let childDevices = localDeviceNodes.filter { $0.parentID == port.id }
+            let childRouterCount = routerParentIDByID.values.filter { $0 == port.id }.count
 
             // Clean gateway labels per spec:
             // - `EtherTalk` (only append `(en0)` / interface name when 2+ active EtherTalk interfaces exist!)
@@ -2200,7 +2553,8 @@ extension NetworkMapSnapshot {
                 cleanTitle = port.label
             }
 
-            let countWord = childDevices.count == 1 ? "1 device" : "\(childDevices.count) devices"
+            let totalDirect = childDevices.count + childRouterCount
+            let countWord = totalDirect == 1 ? "1 device" : "\(totalDirect) devices"
             let portSub: String
             if let summary = port.networkSummary, !summary.isEmpty {
                 portSub = port.interfaceName.isEmpty ? "\(summary), \(countWord)" : "\(port.interfaceName), \(summary)"
@@ -2255,7 +2609,76 @@ extension NetworkMapSnapshot {
             }
         }
 
-        // 5. Level 2 Active Connected P2P WebRTC Peers (strictly no wrapper layer, no offline peers!)
+        // Helper to re-parent a device node cleanly under an intermediate `.zoneGroup` node.
+        func reparentDevice(_ dev: NetworkMapNode, to newParentID: String, fabric overrideFabric: NetworkMapFabric? = nil) -> NetworkMapNode {
+            NetworkMapNode(
+                id: dev.id,
+                kind: dev.kind,
+                fabric: overrideFabric ?? dev.fabric,
+                icon: dev.icon,
+                title: dev.title,
+                subtitle: dev.subtitle,
+                zone: dev.zone,
+                appleTalkAddress: dev.appleTalkAddress,
+                appleTalkNetwork: dev.appleTalkNetwork,
+                appleTalkNode: dev.appleTalkNode,
+                interfaceName: dev.interfaceName,
+                tcpHost: dev.tcpHost,
+                tcpPort: dev.tcpPort,
+                macIPAddress: dev.macIPAddress,
+                hopCount: dev.hopCount,
+                latencyMs: dev.latencyMs,
+                isRelayed: dev.isRelayed,
+                connectionStateLabel: dev.connectionStateLabel,
+                osVersionBCD: dev.osVersionBCD,
+                osVersion: dev.osVersion,
+                machineType: dev.machineType,
+                macAddress: dev.macAddress,
+                bonjourDeviceModel: dev.bonjourDeviceModel,
+                gestaltMachineID: dev.gestaltMachineID,
+                papProduct: dev.papProduct,
+                isManualIconOverride: dev.isManualIconOverride,
+                afpVersions: dev.afpVersions,
+                supportedUAMs: dev.supportedUAMs,
+                services: dev.services,
+                rawServiceNames: dev.rawServiceNames,
+                gameLobbies: dev.gameLobbies,
+                gameLatency: dev.gameLatency,
+                parentID: newParentID,
+                isOnline: dev.isOnline,
+                packetCounter: dev.packetCounter,
+                rxPacketCounter: dev.rxPacketCounter,
+                txPacketCounter: dev.txPacketCounter,
+                afpServerID: dev.afpServerID,
+                afpTransportKind: dev.afpTransportKind,
+                printerID: dev.printerID,
+                remoteControlHostID: dev.remoteControlHostID,
+                p2pPeerID: dev.p2pPeerID,
+                routerPortID: dev.routerPortID,
+                arapClientID: dev.arapClientID
+            )
+        }
+
+        /// Deduplicates non-wildcard zone names case-insensitively while preserving original casing.
+        func distinctCleanZones(_ rawZones: [String]) -> [String] {
+            var seenLower = Set<String>()
+            var out: [String] = []
+            for z in rawZones {
+                let trimmed = z.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, trimmed != "*" else { continue }
+                let lower = trimmed.lowercased()
+                if seenLower.insert(lower).inserted {
+                    out.append(trimmed)
+                }
+            }
+            return out.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        }
+
+        // 5. Depth-1 Active Connected P2P WebRTC Peers
+        //    - Simple single-fabric peers stay flat 3-level (zero visual regression).
+        //    - Multi-fabric / multi-zone peers (`>= 2` distinct remote zones/fabrics) group their
+        //      remote fabrics/zones as collapsible `.zoneGroup` children (defaulting to collapsed
+        //      3-level view so users can expand distinct fabrics/zones on demand).
         for peer in activeP2PPeers {
             activeFabricsSet.insert(.p2p)
             let peerNodeID = "p2p:\(peer.peerID)"
@@ -2282,6 +2705,12 @@ extension NetworkMapSnapshot {
                 }
                 return nil
             }()
+
+            let peerDevices = remoteDeviceNodes.filter { $0.parentID == peerNodeID }
+            let peerDeviceZones = distinctCleanZones(peerDevices.map(\.zone))
+            let peerFabricKeys = distinctCleanZones(Array(peer.remoteFabricByZone.keys))
+            let isMultiFabricPeer = (peerDeviceZones.count >= 2) || (peerFabricKeys.count >= 2)
+
             let peerNode = NetworkMapNode(
                 id: peerNodeID,
                 kind: .p2pPeer,
@@ -2300,6 +2729,8 @@ extension NetworkMapSnapshot {
                 services: peer.hostedServices,
                 rawServiceNames: peer.hostedServices.map(\.displayName),
                 parentID: Self.hubNodeID,
+                isCollapsible: isMultiFabricPeer,
+                defaultCollapsed: false,
                 isOnline: true,
                 packetCounter: peer.packetCounter,
                 afpServerID: peer.hostedAFPServerID,
@@ -2318,8 +2749,83 @@ extension NetworkMapSnapshot {
                 packetCounter: peer.packetCounter
             ))
 
-            let peerDevices = remoteDeviceNodes.filter { $0.parentID == peerNodeID }
-            if !peerDevices.isEmpty {
+            if isMultiFabricPeer {
+                let allPeerGroupZones = distinctCleanZones(peerDeviceZones + peerFabricKeys)
+                var assignedDeviceIDs = Set<String>()
+                for z in allPeerGroupZones {
+                    let groupDevices = peerDevices.filter { $0.zone.caseInsensitiveCompare(z) == .orderedSame }
+                    let zoneFabric = peer.remoteFabricByZone.first(where: { $0.key.caseInsensitiveCompare(z) == .orderedSame })?.value
+                    let groupIcon: NetworkMapIconKind = switch zoneFabric {
+                    case .etherTalk: .etherTalkPort
+                    case .localTalk: .localTalkPort
+                    case .tcpIP: .tcpIPPort
+                    default: .zoneGroup
+                    }
+                    let groupID = "zone:\(peerNodeID):\(z.lowercased())"
+                    let groupSub: String = {
+                        if let zf = zoneFabric {
+                            return "\(zf.displayName), P2P Zone"
+                        }
+                        return "Remote Zone, P2P"
+                    }()
+                    let groupPackets = groupDevices.reduce(UInt64(0)) { $0 &+ $1.packetCounter }
+                    let groupNode = NetworkMapNode(
+                        id: groupID,
+                        kind: .zoneGroup,
+                        fabric: .p2p,
+                        icon: groupIcon,
+                        title: z,
+                        subtitle: groupSub,
+                        zone: z,
+                        interfaceName: "p2p:\(peer.peerID)",
+                        connectionStateLabel: groupSub,
+                        parentID: peerNodeID,
+                        isCollapsible: !groupDevices.isEmpty,
+                        defaultCollapsed: true,
+                        downstreamFabric: zoneFabric ?? .p2p,
+                        isOnline: true,
+                        packetCounter: groupPackets > 0 ? groupPackets : peer.packetCounter,
+                        p2pPeerID: peer.peerID
+                    )
+                    nodes.append(groupNode)
+                    edges.append(NetworkMapEdge(
+                        id: "edge:\(peerNodeID)->\(groupID)",
+                        fromNodeID: peerNodeID,
+                        toNodeID: groupID,
+                        fabric: .p2p,
+                        isTrunk: false,
+                        style: .solid,
+                        packetCounter: groupNode.packetCounter
+                    ))
+                    for dev in groupDevices {
+                        assignedDeviceIDs.insert(dev.id)
+                        let reparented = reparentDevice(dev, to: groupID, fabric: zoneFabric ?? .p2p)
+                        nodes.append(reparented)
+                        edges.append(NetworkMapEdge(
+                            id: "edge:\(groupID)->\(reparented.id)",
+                            fromNodeID: groupID,
+                            toNodeID: reparented.id,
+                            fabric: zoneFabric ?? .p2p,
+                            isTrunk: false,
+                            style: .solid,
+                            packetCounter: reparented.packetCounter &+ peer.packetCounter
+                        ))
+                    }
+                }
+                // Any remaining peer devices with wildcard `"*"` zone attach directly under the peer.
+                for dev in peerDevices where !assignedDeviceIDs.contains(dev.id) {
+                    nodes.append(dev)
+                    edges.append(NetworkMapEdge(
+                        id: "edge:\(peerNodeID)->\(dev.id)",
+                        fromNodeID: peerNodeID,
+                        toNodeID: dev.id,
+                        fabric: .p2p,
+                        isTrunk: false,
+                        style: .solid,
+                        packetCounter: dev.packetCounter &+ peer.packetCounter
+                    ))
+                }
+            } else if !peerDevices.isEmpty {
                 for dev in peerDevices {
                     nodes.append(dev)
                     edges.append(NetworkMapEdge(
@@ -2362,14 +2868,58 @@ extension NetworkMapSnapshot {
             }
         }
 
-        // 6. Level 2 RTMP Multi-Hop Routers / AURP Tunnels
-        let allRouters = activeRouterGateways + dynamicRouterGateways.values.sorted { $0.id < $1.id }
+        // 6. RTMP Downstream Routers, Hardware LocalTalk Bridges, Multi-Hop Chains & AURP Gateways
+        //    - AURP tunnels attach to Hub with a dashed trunk stub; multi-zone AURP gateways
+        //      group remote zones as collapsible `.zoneGroup` children (defaulting collapsed when large).
+        //    - RTMP `nextIR` routers & hardware bridges attach beneath the local fabric port (or
+        //      upstream router) they were learned on, nesting their remote zones/sub-routers/devices cleanly!
+        var childRoutersByParentID: [String: [NetworkMapRouterGatewayInput]] = [:]
+        for router in allRouters {
+            let pid = routerParentIDByID[router.id] ?? Self.hubNodeID
+            childRoutersByParentID[pid, default: []].append(router)
+        }
+
         for router in allRouters {
             activeFabricsSet.insert(.router)
+            if let df = router.downstreamFabric {
+                activeFabricsSet.insert(df)
+            }
             let gwNodeID = "router:\(router.id)"
+            let parentID = routerParentIDByID[router.id] ?? Self.hubNodeID
+            let parentFabric = routerParentFabricByID[router.id] ?? .router
+            let isTrunk = routerIsTrunkByID[router.id] ?? (parentID == Self.hubNodeID)
+
             for rz in router.zones where !rz.isEmpty && rz != "*" {
                 zonesSet.insert(rz)
             }
+            for route in router.routeEntries {
+                for rz in route.zones where !rz.isEmpty && rz != "*" {
+                    zonesSet.insert(rz)
+                }
+            }
+
+            let absorbed = routerAbsorbedDeviceByRouterID[router.id]
+            let displayTitle: String = {
+                if let absorbed, router.label.lowercased().hasPrefix("router ") {
+                    return absorbed.title
+                }
+                return router.label
+            }()
+            let isBridge = router.isHardwareBridge
+                || isHardwareBridgeLabel(displayTitle, rawServices: absorbed?.rawServiceNames ?? [])
+            let inferredDownstreamFabric: NetworkMapFabric? = {
+                if let explicit = router.downstreamFabric { return explicit }
+                if isBridge {
+                    let lower = displayTitle.lowercased()
+                    if lower.contains("gatorbox") || lower.contains("fastpath") || lower.contains("kinetics")
+                        || lower.contains("localtalk") || lower.contains("asantetalk") || lower.contains("tashrouter")
+                        || lower.contains("etherprint") {
+                        return .localTalk
+                    }
+                }
+                return nil
+            }()
+
             let hopText = router.hopCount == 1 ? "1 hop" : "\(router.hopCount) hops"
             let rangeText: String = {
                 guard let first = router.networkRanges.first else { return "" }
@@ -2378,60 +2928,183 @@ extension NetworkMapSnapshot {
             let gwSub: String
             if router.isAURP {
                 gwSub = rangeText.isEmpty ? "AURP, \(hopText)" : "AURP, \(hopText), \(rangeText)"
+            } else if isBridge {
+                gwSub = rangeText.isEmpty ? "Hardware Bridge, \(hopText)" : "Bridge, \(rangeText)"
             } else {
                 gwSub = rangeText.isEmpty ? "RTMP, \(hopText)" : "\(hopText), \(rangeText)"
             }
+
+            let gwDevices = remoteDeviceNodes.filter { $0.parentID == gwNodeID }
+            let childSubRouters = childRoutersByParentID[gwNodeID] ?? []
+            let childRouterZonesLower = Set(childSubRouters.flatMap(\.zones).map { $0.lowercased() })
+            let routeZones = router.routeEntries.flatMap(\.zones)
+            let directZones = distinctCleanZones(
+                gwDevices.map(\.zone) + router.zones + routeZones
+            ).filter { !childRouterZonesLower.contains($0.lowercased()) }
+
+            // Multi-zone grouping:
+            // - Any AURP gateway or RTMP router serving 2+ distinct zones nests devices inside
+            //   collapsible `.zoneGroup` branches so large external networks (GlobalTalk) stay tidy.
+            // - Single-zone routers/bridges attach devices directly beneath the router card.
+            let shouldGroupByZone = (directZones.count >= 2)
+            let hasAnyChildren = !gwDevices.isEmpty || !childSubRouters.isEmpty || !directZones.isEmpty
+
+            // Smart collapse defaults:
+            // - Large AURP/GlobalTalk gateways (`>= 4` zones or `>= 10` hosts) start collapsed at gateway level.
+            // - Local/downstream RTMP routers & bridges start expanded so 4/5-level chains are immediately visible.
+            let routerDefaultCollapsed: Bool = router.isAURP
+                && (directZones.count >= 4 || gwDevices.count >= 10)
+
+            let parsedNextHop = parseAppleTalkNetNode(router.nextHopAddress)
+            let effectiveDownstreamFabric = inferredDownstreamFabric ?? .router
 
             let gwNode = NetworkMapNode(
                 id: gwNodeID,
                 kind: .routerGateway,
                 fabric: .router,
                 icon: .routerGateway,
-                title: router.label,
+                title: displayTitle,
                 subtitle: gwSub,
-                zone: router.zones.first ?? "*",
-                appleTalkAddress: router.nextHopAddress,
-                interfaceName: router.portID,
+                zone: directZones.first ?? router.zones.first ?? "*",
+                appleTalkAddress: router.nextHopAddress ?? absorbed?.appleTalkAddress,
+                appleTalkNetwork: parsedNextHop?.network ?? absorbed?.appleTalkNetwork,
+                appleTalkNode: parsedNextHop?.node ?? absorbed?.appleTalkNode,
+                interfaceName: router.parentInterfaceName ?? router.portID,
                 hopCount: router.hopCount,
                 connectionStateLabel: gwSub,
-                parentID: Self.hubNodeID,
+                osVersion: absorbed?.osVersion,
+                machineType: absorbed?.machineType,
+                macAddress: absorbed?.macAddress,
+                services: absorbed?.services ?? [],
+                rawServiceNames: absorbed?.rawServiceNames ?? [],
+                parentID: parentID,
+                isCollapsible: hasAnyChildren,
+                defaultCollapsed: routerDefaultCollapsed,
+                downstreamFabric: effectiveDownstreamFabric,
+                isHardwareBridge: isBridge,
                 isOnline: true,
-                packetCounter: router.packetCounter,
+                packetCounter: router.packetCounter &+ (absorbed?.packetCounter ?? 0),
+                rxPacketCounter: absorbed?.rxPacketCounter ?? 0,
+                txPacketCounter: absorbed?.txPacketCounter ?? 0,
+                afpServerID: absorbed?.afpServerID,
+                remoteControlHostID: absorbed?.remoteControlHostID,
                 routerPortID: router.portID
             )
             nodes.append(gwNode)
-            // Remote/tunneled AURP router trunk stub is dashed; local non-tunneled RTMP router stays solid!
+
+            // Trunk entering an AURP router from Hub is dashed; local/downstream RTMP router links are solid!
             edges.append(NetworkMapEdge(
-                id: "edge:\(Self.hubNodeID)->\(gwNodeID)",
-                fromNodeID: Self.hubNodeID,
+                id: "edge:\(parentID)->\(gwNodeID)",
+                fromNodeID: parentID,
                 toNodeID: gwNodeID,
-                fabric: .router,
-                isTrunk: true,
-                style: router.isAURP ? .dashed : .solid,
-                packetCounter: router.packetCounter
+                fabric: isTrunk ? .router : parentFabric,
+                isTrunk: isTrunk,
+                style: (isTrunk && router.isAURP) ? .dashed : .solid,
+                packetCounter: gwNode.packetCounter
             ))
 
-            let gwDevices = remoteDeviceNodes.filter { $0.parentID == gwNodeID }
-            if !gwDevices.isEmpty {
-                for dev in gwDevices {
-                    nodes.append(dev)
+            if shouldGroupByZone {
+                let zoneDefaultCollapsed: Bool = router.isAURP || directZones.count >= 4 || gwDevices.count >= 12
+                var assignedDeviceIDs = Set<String>()
+                for rz in directZones {
+                    let zoneDevs = gwDevices.filter { $0.zone.caseInsensitiveCompare(rz) == .orderedSame }
+                    let matchingRoute = router.routeEntries.first {
+                        $0.zones.contains { $0.caseInsensitiveCompare(rz) == .orderedSame }
+                    }
+                    let zoneHops = matchingRoute?.hops ?? router.hopCount
+                    let zoneHopText = zoneHops == 1 ? "1 hop" : "\(zoneHops) hops"
+                    let zoneRangeText: String = {
+                        if let r = matchingRoute {
+                            return r.rangeStart == r.rangeEnd ? "Net \(r.rangeStart)" : "Net \(r.rangeStart)–\(r.rangeEnd)"
+                        }
+                        return rangeText
+                    }()
+                    let zoneSub = zoneRangeText.isEmpty ? "Zone, \(zoneHopText)" : "\(zoneRangeText), \(zoneHopText)"
+                    let zoneID = "zone:\(gwNodeID):\(rz.lowercased())"
+                    let zonePkts = zoneDevs.reduce(UInt64(0)) { $0 &+ $1.packetCounter }
+
+                    let zoneNode = NetworkMapNode(
+                        id: zoneID,
+                        kind: .zoneGroup,
+                        fabric: effectiveDownstreamFabric,
+                        icon: .zoneGroup,
+                        title: rz,
+                        subtitle: zoneSub,
+                        zone: rz,
+                        interfaceName: router.parentInterfaceName ?? router.portID,
+                        hopCount: zoneHops,
+                        connectionStateLabel: zoneSub,
+                        parentID: gwNodeID,
+                        isCollapsible: !zoneDevs.isEmpty,
+                        defaultCollapsed: zoneDefaultCollapsed,
+                        downstreamFabric: effectiveDownstreamFabric,
+                        isOnline: true,
+                        packetCounter: zonePkts > 0 ? zonePkts : router.packetCounter,
+                        routerPortID: router.portID
+                    )
+                    nodes.append(zoneNode)
                     edges.append(NetworkMapEdge(
-                        id: "edge:\(gwNodeID)->\(dev.id)",
+                        id: "edge:\(gwNodeID)->\(zoneID)",
                         fromNodeID: gwNodeID,
-                        toNodeID: dev.id,
-                        fabric: .router,
+                        toNodeID: zoneID,
+                        fabric: effectiveDownstreamFabric,
                         isTrunk: false,
                         style: .solid,
-                        packetCounter: dev.packetCounter &+ router.packetCounter
+                        packetCounter: zoneNode.packetCounter
+                    ))
+
+                    for dev in zoneDevs {
+                        assignedDeviceIDs.insert(dev.id)
+                        let reparented = reparentDevice(dev, to: zoneID, fabric: effectiveDownstreamFabric)
+                        nodes.append(reparented)
+                        edges.append(NetworkMapEdge(
+                            id: "edge:\(zoneID)->\(reparented.id)",
+                            fromNodeID: zoneID,
+                            toNodeID: reparented.id,
+                            fabric: effectiveDownstreamFabric,
+                            isTrunk: false,
+                            style: .solid,
+                            packetCounter: reparented.packetCounter &+ router.packetCounter
+                        ))
+                    }
+                }
+                // Any remaining wildcard-zone devices attach directly beneath the router
+                for dev in gwDevices where !assignedDeviceIDs.contains(dev.id) {
+                    let reparented = reparentDevice(dev, to: gwNodeID, fabric: effectiveDownstreamFabric)
+                    nodes.append(reparented)
+                    edges.append(NetworkMapEdge(
+                        id: "edge:\(gwNodeID)->\(reparented.id)",
+                        fromNodeID: gwNodeID,
+                        toNodeID: reparented.id,
+                        fabric: effectiveDownstreamFabric,
+                        isTrunk: false,
+                        style: .solid,
+                        packetCounter: reparented.packetCounter &+ router.packetCounter
                     ))
                 }
-            } else if !router.zones.isEmpty {
-                for rz in router.zones.sorted() {
+            } else if !gwDevices.isEmpty {
+                for dev in gwDevices {
+                    let adjusted = (effectiveDownstreamFabric == dev.fabric)
+                        ? dev
+                        : reparentDevice(dev, to: gwNodeID, fabric: effectiveDownstreamFabric)
+                    nodes.append(adjusted)
+                    edges.append(NetworkMapEdge(
+                        id: "edge:\(gwNodeID)->\(adjusted.id)",
+                        fromNodeID: gwNodeID,
+                        toNodeID: adjusted.id,
+                        fabric: effectiveDownstreamFabric,
+                        isTrunk: false,
+                        style: .solid,
+                        packetCounter: adjusted.packetCounter &+ router.packetCounter
+                    ))
+                }
+            } else if childSubRouters.isEmpty && !directZones.isEmpty {
+                for rz in directZones {
                     let rzID = "remzone:\(gwNodeID):\(rz.lowercased())"
                     let rzNode = NetworkMapNode(
                         id: rzID,
                         kind: .remoteDevice,
-                        fabric: .router,
+                        fabric: effectiveDownstreamFabric,
                         icon: .macSystem7,
                         title: rz,
                         subtitle: rangeText.isEmpty ? "\(hopText), Zone" : "\(rangeText), \(hopText)",
@@ -2447,7 +3120,7 @@ extension NetworkMapSnapshot {
                         id: "edge:\(gwNodeID)->\(rzID)",
                         fromNodeID: gwNodeID,
                         toNodeID: rzID,
-                        fabric: .router,
+                        fabric: effectiveDownstreamFabric,
                         isTrunk: false,
                         style: .solid,
                         packetCounter: router.packetCounter
@@ -2543,25 +3216,183 @@ extension NetworkMapSnapshot {
             }
         }
 
+        // 8. Annotate recursive tree depth, descendant counts, and Classic Mac comma-delimited
+        //    collapsed summary strings across the entire N-level hierarchy.
+        let (annotatedNodes, maxDepth) = Self.annotateTreeMetadata(nodes)
+        let annotatedHub = annotatedNodes.first { $0.id == Self.hubNodeID } ?? hubNode
+
         let orderedFabrics = activeFabricsSet.sorted { $0.sortRank < $1.sortRank }
         let orderedZones = zonesSet.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-        let discoveredDeviceCount = nodes.filter { $0.kind.isDevice }.count
+        let discoveredDeviceCount = annotatedNodes.filter { $0.kind.isDevice }.count
 
-        // 8. Resolve observed third-party bus and cross-fabric routed AppleTalk flows onto
+        // 9. Resolve observed third-party bus and cross-fabric routed AppleTalk flows onto
         //    rendered node IDs (preferring exact `(network, node)` + interface match, with
         //    network `0` wildcard fallback for non-extended LocalTalk/LToUDP links).
-        let resolvedPeerFlows = resolvePeerFlows(input.peerFlows, against: nodes)
+        let resolvedPeerFlows = resolvePeerFlows(input.peerFlows, against: annotatedNodes)
 
         return NetworkMapSnapshot(
-            hub: hubNode,
-            nodes: nodes,
+            hub: annotatedHub,
+            nodes: annotatedNodes,
             edges: edges,
             activeFabrics: orderedFabrics,
             zones: orderedZones,
             deviceCount: discoveredDeviceCount,
             zoneCount: orderedZones.count,
+            maxDepth: maxDepth,
             peerFlows: resolvedPeerFlows
         )
+    }
+
+    /// Computes exact recursive tree `depth`, subtree descendant counts (devices, zones, routers),
+    /// and Classic Mac comma-delimited `collapsedSummary` strings for every node in `nodes`.
+    private static func annotateTreeMetadata(_ nodes: [NetworkMapNode]) -> ([NetworkMapNode], Int) {
+        var childrenByParent: [String: [String]] = [:]
+        let nodeByID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
+        for n in nodes {
+            if let pid = n.parentID {
+                childrenByParent[pid, default: []].append(n.id)
+            }
+        }
+
+        var depthByID: [String: Int] = [Self.hubNodeID: 0]
+        var maxDepth = 0
+        var queue: [String] = [Self.hubNodeID]
+        var head = 0
+        while head < queue.count {
+            let cur = queue[head]
+            head += 1
+            let curDepth = depthByID[cur] ?? 0
+            for childID in childrenByParent[cur] ?? [] where depthByID[childID] == nil {
+                let d = curDepth + 1
+                depthByID[childID] = d
+                if d > maxDepth { maxDepth = d }
+                queue.append(childID)
+            }
+        }
+
+        struct SubtreeCounts {
+            var devices: Int = 0
+            var zones: Int = 0
+            var routers: Int = 0
+        }
+        var countsByID: [String: SubtreeCounts] = [:]
+        var visiting = Set<String>()
+
+        func computeCounts(_ id: String) -> SubtreeCounts {
+            if let cached = countsByID[id] { return cached }
+            guard visiting.insert(id).inserted else { return SubtreeCounts() }
+            var total = SubtreeCounts()
+            for cid in childrenByParent[id] ?? [] {
+                if let child = nodeByID[cid] {
+                    if child.kind.isDevice { total.devices += 1 }
+                    if child.kind == .zoneGroup { total.zones += 1 }
+                    if child.kind == .routerGateway { total.routers += 1 }
+                }
+                let sub = computeCounts(cid)
+                total.devices += sub.devices
+                total.zones += sub.zones
+                total.routers += sub.routers
+            }
+            visiting.remove(id)
+            countsByID[id] = total
+            return total
+        }
+
+        for n in nodes {
+            _ = computeCounts(n.id)
+        }
+
+        func formatCollapsedSummary(node: NetworkMapNode, counts: SubtreeCounts) -> String? {
+            let directChildren = childrenByParent[node.id]?.count ?? 0
+            guard directChildren > 0 else { return nil }
+            let hostNoun = (node.kind == .zoneGroup || node.fabric == .router || node.kind == .p2pPeer)
+                ? (counts.devices == 1 ? "host" : "hosts")
+                : (counts.devices == 1 ? "device" : "devices")
+
+            var parts: [String] = []
+            if counts.routers > 0 {
+                parts.append("\(counts.routers) \(counts.routers == 1 ? "router" : "routers")")
+            }
+            if counts.zones > 0 {
+                let zoneNoun = (node.kind == .p2pPeer)
+                    ? (counts.zones == 1 ? "fabric" : "fabrics")
+                    : (counts.zones == 1 ? "zone" : "zones")
+                parts.append("\(counts.zones) \(zoneNoun)")
+            }
+            if counts.devices > 0 {
+                parts.append("\(counts.devices) \(hostNoun)")
+            }
+            if parts.isEmpty {
+                return "\(directChildren) \(directChildren == 1 ? "item" : "items")"
+            }
+            return parts.joined(separator: ", ")
+        }
+
+        let annotated: [NetworkMapNode] = nodes.map { n in
+            let d = depthByID[n.id] ?? (n.parentID == Self.hubNodeID ? 1 : 2)
+            let counts = countsByID[n.id] ?? SubtreeCounts()
+            let hasChildren = !(childrenByParent[n.id]?.isEmpty ?? true)
+            let effectiveCollapsible = n.isCollapsible && hasChildren
+            let effectiveDefaultCollapsed = effectiveCollapsible && n.defaultCollapsed
+            let summary = effectiveCollapsible ? formatCollapsedSummary(node: n, counts: counts) : nil
+
+            return NetworkMapNode(
+                id: n.id,
+                kind: n.kind,
+                fabric: n.fabric,
+                icon: n.icon,
+                title: n.title,
+                subtitle: n.subtitle,
+                zone: n.zone,
+                appleTalkAddress: n.appleTalkAddress,
+                appleTalkNetwork: n.appleTalkNetwork,
+                appleTalkNode: n.appleTalkNode,
+                interfaceName: n.interfaceName,
+                tcpHost: n.tcpHost,
+                tcpPort: n.tcpPort,
+                macIPAddress: n.macIPAddress,
+                hopCount: n.hopCount,
+                latencyMs: n.latencyMs,
+                isRelayed: n.isRelayed,
+                connectionStateLabel: n.connectionStateLabel,
+                osVersionBCD: n.osVersionBCD,
+                osVersion: n.osVersion,
+                machineType: n.machineType,
+                macAddress: n.macAddress,
+                bonjourDeviceModel: n.bonjourDeviceModel,
+                gestaltMachineID: n.gestaltMachineID,
+                papProduct: n.papProduct,
+                isManualIconOverride: n.isManualIconOverride,
+                afpVersions: n.afpVersions,
+                supportedUAMs: n.supportedUAMs,
+                services: n.services,
+                rawServiceNames: n.rawServiceNames,
+                gameLobbies: n.gameLobbies,
+                gameLatency: n.gameLatency,
+                parentID: n.parentID,
+                depth: d,
+                isCollapsible: effectiveCollapsible,
+                defaultCollapsed: effectiveDefaultCollapsed,
+                descendantDeviceCount: counts.devices,
+                descendantZoneCount: counts.zones,
+                descendantRouterCount: counts.routers,
+                collapsedSummary: summary,
+                downstreamFabric: n.downstreamFabric,
+                isHardwareBridge: n.isHardwareBridge,
+                isOnline: n.isOnline,
+                packetCounter: n.packetCounter,
+                rxPacketCounter: n.rxPacketCounter,
+                txPacketCounter: n.txPacketCounter,
+                afpServerID: n.afpServerID,
+                afpTransportKind: n.afpTransportKind,
+                printerID: n.printerID,
+                remoteControlHostID: n.remoteControlHostID,
+                p2pPeerID: n.p2pPeerID,
+                routerPortID: n.routerPortID,
+                arapClientID: n.arapClientID
+            )
+        }
+        return (annotated, maxDepth)
     }
 
     /// Resolves raw AppleTalk `(srcNet, srcNode) -> (dstNet, dstNode)` flow counters onto
@@ -2799,13 +3630,18 @@ public struct NetworkMapEdgeLayout: Identifiable, Equatable, Sendable, Codable {
     }
 }
 
-/// Complete deterministic layout produced by `NetworkMapLayoutEngine.layout(snapshot:orientation:)`.
+/// Complete deterministic recursive N-level layout produced by `NetworkMapLayoutEngine.layout(snapshot:orientation:collapsedNodeIDs:)`.
 public struct NetworkMapLayout: Equatable, Sendable, Codable {
     public let orientation: NetworkMapOrientation
     public let nodes: [NetworkMapNodeLayout]
     public let edges: [NetworkMapEdgeLayout]
     public let tapDots: [NetworkMapTapDot]
     public let pulsePathsByNodeID: [String: [NetworkMapPoint]]
+    /// Active collapsed branch node IDs applied when generating this layout.
+    public let collapsedNodeIDs: Set<String>
+    /// Maps every hidden descendant node ID inside a collapsed subtree to its nearest visible
+    /// collapsed ancestor ID so packet pulses & traffic LEDs redirect cleanly.
+    public let hiddenToVisibleAncestorID: [String: String]
     public let bounds: NetworkMapRect
 
     public init(
@@ -2814,6 +3650,8 @@ public struct NetworkMapLayout: Equatable, Sendable, Codable {
         edges: [NetworkMapEdgeLayout],
         tapDots: [NetworkMapTapDot] = [],
         pulsePathsByNodeID: [String: [NetworkMapPoint]] = [:],
+        collapsedNodeIDs: Set<String> = [],
+        hiddenToVisibleAncestorID: [String: String] = [:],
         bounds: NetworkMapRect
     ) {
         self.orientation = orientation
@@ -2821,35 +3659,51 @@ public struct NetworkMapLayout: Equatable, Sendable, Codable {
         self.edges = edges
         self.tapDots = tapDots
         self.pulsePathsByNodeID = pulsePathsByNodeID
+        self.collapsedNodeIDs = collapsedNodeIDs
+        self.hiddenToVisibleAncestorID = hiddenToVisibleAncestorID
         self.bounds = bounds
     }
 
-    /// Returns the exact 90° orthogonal path from the Level-1 hub to `nodeID` (for packet pulses).
+    /// Resolves `nodeID` to itself when visible, or to its nearest visible collapsed ancestor ID
+    /// when `nodeID` currently resides inside a collapsed subtree.
+    public func visibleNodeID(for nodeID: String) -> String {
+        hiddenToVisibleAncestorID[nodeID] ?? nodeID
+    }
+
+    /// True when `nodeID` is currently rendered in the collapsed state.
+    public func isNodeCollapsed(_ nodeID: String) -> Bool {
+        collapsedNodeIDs.contains(nodeID)
+    }
+
+    /// Returns the exact 90° orthogonal path from the Level-1 hub to `nodeID` (or to its
+    /// nearest visible collapsed ancestor when `nodeID` is inside a collapsed subtree).
     public func wirePath(fromHubTo nodeID: String) -> [NetworkMapPoint]? {
-        pulsePathsByNodeID[nodeID]
+        pulsePathsByNodeID[visibleNodeID(for: nodeID)]
     }
 
     /// Computes the exact shortest 90° orthogonal wire path along the drawn edges between
-    /// `fromNodeID` and `toNodeID` by splicing their Hub-rooted paths at their deepest shared
-    /// orthogonal junction (handling both exact shared vertices and perpendicular taps branching
-    /// off the same horizontal or vertical fabric bus spine).
+    /// `fromNodeID` and `toNodeID` across arbitrary N-level depth by splicing their Hub-rooted
+    /// paths at their deepest shared orthogonal junction (lowest common ancestor).
     ///
-    /// - Same-fabric devices (e.g., two Macs sharing an EtherTalk vertical spine or horizontal
-    ///   bus row) glide directly along their shared spine (`A -> tapA -> tapB -> B`) without ever
-    ///   climbing up to the gateway card or AfterTalk Hub.
-    /// - Cross-fabric devices (e.g., local EtherTalk Mac <-> remote P2P peer Mac or LocalTalk Mac)
-    ///   splice cleanly through their lowest common junction on the Hub trunk (`A -> gwA -> trunk -> gwB -> B`).
-    /// - Returns `nil` if either node has no wire path or `fromNodeID == toNodeID`.
+    /// - If either endpoint sits inside a collapsed subtree, it automatically resolves to its
+    ///   nearest visible collapsed ancestor. If both endpoints resolve to the same visible node,
+    ///   returns `nil`.
+    /// - Same-fabric / same-subtree siblings glide directly along their shared spine without
+    ///   climbing to ancestor cards or the AfterTalk Hub.
+    /// - Cross-hop / cross-fabric nodes splice cleanly through their lowest common router,
+    ///   zone group, fabric spine, or Hub trunk.
     public func wirePath(fromNodeID: String, toNodeID: String) -> [NetworkMapPoint]? {
-        guard fromNodeID != toNodeID else { return nil }
-        if fromNodeID == NetworkMapSnapshot.hubNodeID {
-            return wirePath(fromHubTo: toNodeID)
+        let resolvedFrom = visibleNodeID(for: fromNodeID)
+        let resolvedTo = visibleNodeID(for: toNodeID)
+        guard resolvedFrom != resolvedTo else { return nil }
+        if resolvedFrom == NetworkMapSnapshot.hubNodeID {
+            return pulsePathsByNodeID[resolvedTo]
         }
-        if toNodeID == NetworkMapSnapshot.hubNodeID {
-            return wirePath(fromHubTo: fromNodeID).map { Array($0.reversed()) }
+        if resolvedTo == NetworkMapSnapshot.hubNodeID {
+            return pulsePathsByNodeID[resolvedFrom].map { Array($0.reversed()) }
         }
-        guard let rawA = pulsePathsByNodeID[fromNodeID],
-              let rawB = pulsePathsByNodeID[toNodeID] else {
+        guard let rawA = pulsePathsByNodeID[resolvedFrom],
+              let rawB = pulsePathsByNodeID[resolvedTo] else {
             return nil
         }
 
@@ -2949,17 +3803,26 @@ public struct NetworkMapLayout: Equatable, Sendable, Codable {
     }
 }
 
-/// Deterministic 3-Level Orthogonal Tree layout engine supporting both `Top-Down` and `Left-to-Right`.
-/// Matches the approved `network_map_playground.html` specification pixel-for-pixel.
+/// Deterministic recursive N-Level Orthogonal Tree layout engine supporting both `Top-Down`
+/// and `Left-to-Right` orientations with Classic Mac collapsible intermediate nodes.
+///
+/// Preserves pixel-for-pixel identical geometry for simple 3-level topologies (`Hub -> Port/Peer -> Devices`)
+/// while cleanly nesting arbitrary depth-3, 4, 5+ downstream routers, hardware bridges,
+/// collapsible GlobalTalk/AURP zones, and multi-fabric P2P peers with ZERO diagonals and ZERO overlaps.
 public enum NetworkMapLayoutEngine {
-    // Card dimensions (logical points — zero subtext on cards!)
+    // Card dimensions (logical points)
     public static let hubSize = (width: 192.0, height: 50.0)
     public static let gatewaySize = (width: 184.0, height: 46.0)
+    public static let nestedBranchSize = (width: 180.0, height: 46.0)
     public static let deviceSize = (width: 166.0, height: 48.0)
 
     // Orthogonal tree spacing
     public static let rowGap = 14.0
+    public static let nestedTopGap = 14.0
+    public static let expandedSubtreeExtraGap = 4.0
+    public static let leftRightExpandedSubtreeExtraGap = 6.0
     public static let colGap = 16.0
+    public static let leftRightColStepX = 34.0
     public static let topDownSubtreeGap = 28.0
     public static let leftRightSubtreeGap = 26.0
     public static let topDownSnapThreshold = 28.0
@@ -2967,21 +3830,146 @@ public enum NetworkMapLayoutEngine {
     public static let spineOffsetX = 10.0
     public static let spineDeviceIndentX = 24.0
 
-    /// Computes exact non-overlapping card placements, strictly orthogonal segmented edges,
-    /// 5x5 device tap dots, and hub-to-node orthogonal pulse paths.
-    public static func layout(
-        snapshot: NetworkMapSnapshot,
-        orientation: NetworkMapOrientation = .topDown
-    ) -> NetworkMapLayout {
-        switch orientation {
-        case .topDown:
-            return layoutTopDown(snapshot: snapshot)
-        case .leftToRight:
-            return layoutLeftToRight(snapshot: snapshot)
+    /// Card dimensions for a placed node in the recursive N-level tree.
+    public static func cardSize(for node: NetworkMapNode) -> (width: Double, height: Double) {
+        switch node.kind {
+        case .hub:
+            return hubSize
+        case .localPort, .p2pPeer, .arapGateway:
+            return gatewaySize
+        case .routerGateway:
+            return node.depth <= 1 ? gatewaySize : nestedBranchSize
+        case .zoneGroup:
+            return nestedBranchSize
+        case .localDevice, .remoteDevice, .arapClient:
+            return deviceSize
         }
     }
 
-    // MARK: - Top-Down 3-Level Tree
+    /// Computes exact non-overlapping card placements, strictly orthogonal segmented edges,
+    /// 5x5 tap/junction dots, and recursive hub-to-node orthogonal pulse paths.
+    ///
+    /// - Parameters:
+    ///   - snapshot: Full N-level topology snapshot.
+    ///   - orientation: `.topDown` or `.leftToRight`.
+    ///   - collapsedNodeIDs: Optional explicit set of collapsed node IDs. When `nil`, uses
+    ///     `snapshot.resolvedCollapsedNodeIDs()` (respecting each node's `defaultCollapsed`).
+    public static func layout(
+        snapshot: NetworkMapSnapshot,
+        orientation: NetworkMapOrientation = .topDown,
+        collapsedNodeIDs: Set<String>? = nil
+    ) -> NetworkMapLayout {
+        let effectiveCollapsed = collapsedNodeIDs ?? snapshot.resolvedCollapsedNodeIDs()
+        let tree = buildVisibleTree(snapshot: snapshot, collapsedNodeIDs: effectiveCollapsed)
+        switch orientation {
+        case .topDown:
+            return layoutTopDown(snapshot: snapshot, tree: tree)
+        case .leftToRight:
+            return layoutLeftToRight(snapshot: snapshot, tree: tree)
+        }
+    }
+
+    // MARK: - Visible Tree Pruning & Ordering
+
+    private struct VisibleTree {
+        let topBranches: [NetworkMapNode]
+        let visibleChildrenByParent: [String: [NetworkMapNode]]
+        let collapsedNodeIDs: Set<String>
+        let hiddenToVisibleAncestorID: [String: String]
+    }
+
+    private static func buildVisibleTree(
+        snapshot: NetworkMapSnapshot,
+        collapsedNodeIDs: Set<String>
+    ) -> VisibleTree {
+        var rawChildrenByParent: [String: [NetworkMapNode]] = [:]
+        for node in snapshot.nodes where node.id != snapshot.hub.id {
+            let pid = node.parentID ?? snapshot.hub.id
+            rawChildrenByParent[pid, default: []].append(node)
+        }
+
+        // Canonical deterministic child sorting:
+        // - Depth-1 (Hub children): fabric sortRank, title, id (exact match to legacy orderedGateways)
+        // - Depth 2+ (Branch children): non-printer devices -> dedicated printers -> downstream routers -> zone groups
+        for (pid, list) in rawChildrenByParent {
+            if pid == snapshot.hub.id {
+                rawChildrenByParent[pid] = list.sorted { a, b in
+                    if a.fabric.sortRank != b.fabric.sortRank {
+                        return a.fabric.sortRank < b.fabric.sortRank
+                    }
+                    let cmp = a.title.localizedCaseInsensitiveCompare(b.title)
+                    if cmp != .orderedSame { return cmp == .orderedAscending }
+                    return a.id < b.id
+                }
+            } else {
+                rawChildrenByParent[pid] = list.sorted { lhs, rhs in
+                    let r1 = childSortRank(lhs)
+                    let r2 = childSortRank(rhs)
+                    if r1 != r2 { return r1 < r2 }
+                    let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+                    if cmp != .orderedSame { return cmp == .orderedAscending }
+                    return lhs.id < rhs.id
+                }
+            }
+        }
+
+        var visibleChildrenByParent: [String: [NetworkMapNode]] = [:]
+        var activeCollapsed = Set<String>()
+        var hiddenToVisibleAncestorID: [String: String] = [:]
+        var visited = Set<String>([snapshot.hub.id])
+
+        func markHiddenDescendants(of parentID: String, ancestorID: String) {
+            for child in rawChildrenByParent[parentID] ?? [] {
+                guard visited.insert(child.id).inserted else { continue }
+                hiddenToVisibleAncestorID[child.id] = ancestorID
+                markHiddenDescendants(of: child.id, ancestorID: ancestorID)
+            }
+        }
+
+        func walkVisible(_ parentID: String) {
+            let children = rawChildrenByParent[parentID] ?? []
+            var visible: [NetworkMapNode] = []
+            visible.reserveCapacity(children.count)
+            for child in children {
+                guard visited.insert(child.id).inserted else { continue }
+                visible.append(child)
+                let hasRawChildren = !(rawChildrenByParent[child.id]?.isEmpty ?? true)
+                if child.isCollapsible && hasRawChildren && collapsedNodeIDs.contains(child.id) {
+                    activeCollapsed.insert(child.id)
+                    markHiddenDescendants(of: child.id, ancestorID: child.id)
+                } else {
+                    walkVisible(child.id)
+                }
+            }
+            if !visible.isEmpty {
+                visibleChildrenByParent[parentID] = visible
+            }
+        }
+
+        walkVisible(snapshot.hub.id)
+
+        return VisibleTree(
+            topBranches: visibleChildrenByParent[snapshot.hub.id] ?? [],
+            visibleChildrenByParent: visibleChildrenByParent,
+            collapsedNodeIDs: activeCollapsed,
+            hiddenToVisibleAncestorID: hiddenToVisibleAncestorID
+        )
+    }
+
+    private static func childSortRank(_ node: NetworkMapNode) -> Int {
+        switch node.kind {
+        case .localDevice, .remoteDevice, .arapClient:
+            return node.isDedicatedPrinter ? 1 : 0
+        case .routerGateway:
+            return 2
+        case .zoneGroup:
+            return 3
+        case .hub, .localPort, .p2pPeer, .arapGateway:
+            return 4
+        }
+    }
+
+    // MARK: - Top-Down Recursive N-Level Tree
 
     private enum TopDownBranchMode {
         case empty
@@ -2990,13 +3978,21 @@ public enum NetworkMapLayoutEngine {
         case spine
     }
 
-    private static func layoutTopDown(snapshot: NetworkMapSnapshot) -> NetworkMapLayout {
+    private struct SubtreeMetrics {
+        let width: Double
+        let height: Double
+    }
+
+    private static func layoutTopDown(
+        snapshot: NetworkMapSnapshot,
+        tree: VisibleTree
+    ) -> NetworkMapLayout {
         var placed: [NetworkMapNodeLayout] = []
         var routedEdges: [NetworkMapEdgeLayout] = []
         var tapDots: [NetworkMapTapDot] = []
         var pulsePaths: [String: [NetworkMapPoint]] = [:]
 
-        // Level 1: Hub centered horizontally at x = 0, top at y = 0
+        // Depth 0: Hub centered horizontally at x = 0, top at y = 0
         let hubRect = NetworkMapRect(
             x: (-hubSize.width * 0.5).rounded(),
             y: 0,
@@ -3005,49 +4001,89 @@ public enum NetworkMapLayoutEngine {
         )
         placed.append(NetworkMapNodeLayout(node: snapshot.hub, rect: hubRect))
 
-        let gateways = orderedGateways(in: snapshot)
-        if gateways.isEmpty {
+        let topBranches = tree.topBranches
+        if topBranches.isEmpty {
             return makeLayout(
                 orientation: .topDown,
                 nodes: placed,
                 edges: routedEdges,
                 tapDots: tapDots,
-                pulsePaths: pulsePaths
+                pulsePaths: pulsePaths,
+                collapsedNodeIDs: tree.collapsedNodeIDs,
+                hiddenToVisibleAncestorID: tree.hiddenToVisibleAncestorID
             )
         }
 
-        let childrenByParent = devicesByParent(in: snapshot)
         let edgeByToID = Dictionary(uniqueKeysWithValues: snapshot.edges.map { ($0.toNodeID, $0) })
-        let singleBranch = gateways.count == 1
 
-        struct Subtree {
+        // Recursive measurement for indented left-rail spine subtrees (arbitrary depth N).
+        var tdMetricsByID: [String: SubtreeMetrics] = [:]
+        func measureSpineTD(_ node: NetworkMapNode, isTopGateway: Bool) -> SubtreeMetrics {
+            if let cached = tdMetricsByID[node.id] { return cached }
+            let sz = cardSize(for: node)
+            let children = tree.visibleChildrenByParent[node.id] ?? []
+            if children.isEmpty {
+                let m = SubtreeMetrics(width: sz.width, height: sz.height)
+                tdMetricsByID[node.id] = m
+                return m
+            }
+            var maxChildW = 0.0
+            var totalChildH = 0.0
+            for (idx, child) in children.enumerated() {
+                let cm = measureSpineTD(child, isTopGateway: false)
+                maxChildW = max(maxChildW, cm.width)
+                totalChildH += cm.height
+                if idx < children.count - 1 {
+                    let childExpanded = !(tree.visibleChildrenByParent[child.id]?.isEmpty ?? true)
+                    totalChildH += rowGap + (childExpanded ? expandedSubtreeExtraGap : 0.0)
+                }
+            }
+            let topGap = isTopGateway ? 30.0 : nestedTopGap
+            let m = SubtreeMetrics(
+                width: max(sz.width, spineDeviceIndentX + maxChildW),
+                height: sz.height + topGap + totalChildH
+            )
+            tdMetricsByID[node.id] = m
+            return m
+        }
+
+        let singleBranch = topBranches.count == 1
+        // Preserve exact 3-level single-fabric `.single` and `.hrow` modes whenever the solo
+        // top branch has only direct leaf devices (zero nested depth-3+ children).
+        let soloHasNestedChildren: Bool = {
+            guard singleBranch, let only = topBranches.first else { return false }
+            let kids = tree.visibleChildrenByParent[only.id] ?? []
+            return kids.contains { !(tree.visibleChildrenByParent[$0.id]?.isEmpty ?? true) }
+        }()
+
+        struct TopSubtree {
             let gateway: NetworkMapNode
-            let devices: [NetworkMapNode]
+            let children: [NetworkMapNode]
             let mode: TopDownBranchMode
             let width: Double
         }
 
-        let subtrees: [Subtree] = gateways.map { gw in
-            let devs = childrenByParent[gw.id] ?? []
-            let n = devs.count
+        let subtrees: [TopSubtree] = topBranches.map { gw in
+            let kids = tree.visibleChildrenByParent[gw.id] ?? []
+            let n = kids.count
+            let gwSz = cardSize(for: gw)
             let mode: TopDownBranchMode
             let width: Double
             if n == 0 {
                 mode = .empty
-                width = gatewaySize.width
-            } else if singleBranch && n == 1 {
+                width = gwSz.width
+            } else if singleBranch && !soloHasNestedChildren && n == 1 {
                 mode = .single
-                width = max(gatewaySize.width, deviceSize.width)
-            } else if singleBranch && n <= 5 {
-                // Single active fabric with 2-5 devices: centered horizontal bus row
+                width = max(gwSz.width, cardSize(for: kids[0]).width)
+            } else if singleBranch && !soloHasNestedChildren && n <= 5 {
                 mode = .hrow
-                width = max(gatewaySize.width, Double(n) * deviceSize.width + Double(n - 1) * colGap)
+                let rowW = kids.reduce(0.0) { $0 + cardSize(for: $1).width } + Double(n - 1) * colGap
+                width = max(gwSz.width, rowW)
             } else {
-                // Multi-fabric (or 6+ devices on one fabric): uniform 1-column left-rail tree for ALL n >= 1
                 mode = .spine
-                width = max(gatewaySize.width, spineDeviceIndentX + deviceSize.width)
+                width = measureSpineTD(gw, isTopGateway: true).width
             }
-            return Subtree(gateway: gw, devices: devs, mode: mode, width: width)
+            return TopSubtree(gateway: gw, children: kids, mode: mode, width: width)
         }
 
         let totalW = subtrees.reduce(0.0) { $0 + $1.width } + Double(subtrees.count - 1) * topDownSubtreeGap
@@ -3055,12 +4091,13 @@ public enum NetworkMapLayoutEngine {
         let topBusY = (hubSize.height + 25.0).rounded()
         let devStartY = (gwY + gatewaySize.height + 30.0).rounded()
 
-        // Precompute Level-2 gateway top connection centers for center snap-align (±28pt)
+        // Precompute Depth-1 gateway top connection centers for center snap-align (±28pt)
         var gwTopCenters: [Double] = []
         do {
             var cxCur = (-totalW * 0.5).rounded()
             for st in subtrees {
-                let gwTopX = (st.mode == .spine ? (cxCur + gatewaySize.width * 0.5) : (cxCur + st.width * 0.5)).rounded()
+                let gwW = cardSize(for: st.gateway).width
+                let gwTopX = (st.mode == .spine ? (cxCur + gwW * 0.5) : (cxCur + st.width * 0.5)).rounded()
                 gwTopCenters.append(gwTopX)
                 cxCur += st.width + topDownSubtreeGap
             }
@@ -3068,7 +4105,7 @@ public enum NetworkMapLayoutEngine {
         let snapped = gwTopCenters.first { abs($0) <= topDownSnapThreshold }
         let hubDropX = (snapped ?? 0.0).rounded()
 
-        // Align Level-1 hub card center to `hubDropX` so the trunk exits dead-center AND straight!
+        // Align Depth-0 hub card center to `hubDropX` so the trunk exits dead-center AND straight!
         placed[0] = NetworkMapNodeLayout(
             node: snapshot.hub,
             rect: NetworkMapRect(
@@ -3079,14 +4116,12 @@ public enum NetworkMapLayoutEngine {
             )
         )
 
-        // Horizontal distribution bar across all gateways (solid neutral; 5x5 schematic dot at
-        // interior T/cross splits strictly between outer elbows, keeping outer 90° bends clean)
+        // Horizontal distribution bar across all Depth-1 branches
         let minTrunkX = min(hubDropX, gwTopCenters.min() ?? hubDropX)
         let maxTrunkX = max(hubDropX, gwTopCenters.max() ?? hubDropX)
         let isSingleDirectTrunk = (subtrees.count == 1 && abs(maxTrunkX - minTrunkX) <= 0.5)
 
         if !isSingleDirectTrunk {
-            // Top trunk drop from hub bottom to distribution bar (solid neutral)
             let trunkBaseEdge = NetworkMapEdge(
                 id: "trunk:td:hub-drop",
                 fromNodeID: snapshot.hub.id,
@@ -3135,19 +4170,115 @@ public enum NetworkMapLayoutEngine {
             }
         }
 
+        // Recursive placement helper for left-rail indented spine subtrees at any depth.
+        func placeSpineChildrenTD(
+            parent: NetworkMapNode,
+            parentRect: NetworkMapRect,
+            parentPath: [NetworkMapPoint],
+            parentTopEntryX: Double?,
+            isTopGateway: Bool
+        ) {
+            let children = tree.visibleChildrenByParent[parent.id] ?? []
+            guard !children.isEmpty else { return }
+
+            let railFabric = parent.downstreamFabric ?? parent.fabric
+            let spineX = (parentRect.minX + spineOffsetX).rounded()
+            let childX = (parentRect.minX + spineDeviceIndentX).rounded()
+            let topGap = isTopGateway ? 30.0 : nestedTopGap
+            var curY = (parentRect.maxY + topGap).rounded()
+            var lastRailY = parentRect.maxY.rounded()
+
+            // Orthogonal path continuation inside `parent` from its entry edge to its bottom spine exit
+            let baseToSpine: [NetworkMapPoint]
+            if let topEntryX = parentTopEntryX {
+                baseToSpine = parentPath + [
+                    NetworkMapPoint(x: topEntryX, y: parentRect.midY),
+                    NetworkMapPoint(x: spineX, y: parentRect.midY),
+                    NetworkMapPoint(x: spineX, y: parentRect.maxY),
+                ]
+            } else {
+                baseToSpine = parentPath + [
+                    NetworkMapPoint(x: spineX, y: parentRect.midY),
+                    NetworkMapPoint(x: spineX, y: parentRect.maxY),
+                ]
+            }
+
+            for (idx, child) in children.enumerated() {
+                let cSz = cardSize(for: child)
+                let cMidY = (curY + cSz.height * 0.5).rounded()
+                let cRect = NetworkMapRect(x: childX, y: curY, width: cSz.width, height: cSz.height)
+                placed.append(NetworkMapNodeLayout(node: child, rect: cRect))
+
+                let railSeg = fabricEdge(
+                    id: "rail:\(parent.id):\(idx)",
+                    from: parent.id,
+                    to: child.id,
+                    fabric: railFabric,
+                    style: .solid,
+                    packets: child.packetCounter &+ parent.packetCounter
+                )
+                routedEdges.append(NetworkMapEdgeLayout(
+                    id: railSeg.id,
+                    edge: railSeg,
+                    points: [
+                        NetworkMapPoint(x: spineX, y: lastRailY),
+                        NetworkMapPoint(x: spineX, y: cMidY),
+                    ]
+                ))
+
+                let tapSeg = fabricEdge(
+                    id: edgeByToID[child.id]?.id ?? "edge:\(parent.id)->\(child.id)",
+                    from: parent.id,
+                    to: child.id,
+                    fabric: railFabric,
+                    style: .solid,
+                    packets: child.packetCounter &+ parent.packetCounter
+                )
+                routedEdges.append(NetworkMapEdgeLayout(
+                    id: tapSeg.id,
+                    edge: tapSeg,
+                    points: [
+                        NetworkMapPoint(x: spineX, y: cMidY),
+                        NetworkMapPoint(x: childX, y: cMidY),
+                    ],
+                    tapStart: true
+                ))
+
+                // Crisp 5x5 tap dot at EVERY child tap point along the rail
+                tapDots.append(NetworkMapTapDot(x: spineX, y: cMidY, fabric: railFabric))
+
+                let childPath = simplifyOrthogonal(baseToSpine + [
+                    NetworkMapPoint(x: spineX, y: cMidY),
+                    NetworkMapPoint(x: childX, y: cMidY),
+                ])
+                pulsePaths[child.id] = childPath
+
+                // Recurse for grandchildren (depth 3, 4, 5, ...)
+                placeSpineChildrenTD(
+                    parent: child,
+                    parentRect: cRect,
+                    parentPath: childPath,
+                    parentTopEntryX: nil,
+                    isTopGateway: false
+                )
+
+                lastRailY = cMidY
+                let cm = measureSpineTD(child, isTopGateway: false)
+                let childExpanded = !(tree.visibleChildrenByParent[child.id]?.isEmpty ?? true)
+                curY = (curY + cm.height + rowGap + (childExpanded ? expandedSubtreeExtraGap : 0.0)).rounded()
+            }
+        }
+
         var cursorX = (-totalW * 0.5).rounded()
         for (si, st) in subtrees.enumerated() {
             let cx = (cursorX + st.width * 0.5).rounded()
             let gwTopX = gwTopCenters[si]
-            // Align gateway flush-left for `.spine` so vertical fabric rail drops 100% straight down!
-            let gwX = (st.mode == .spine ? cursorX : (cx - gatewaySize.width * 0.5)).rounded()
-            let gwRect = NetworkMapRect(x: gwX, y: gwY, width: gatewaySize.width, height: gatewaySize.height)
+            let gwSz = cardSize(for: st.gateway)
+            // Align gateway flush-left for `.spine` so its vertical rail drops 100% straight down!
+            let gwX = (st.mode == .spine ? cursorX : (cx - gwSz.width * 0.5)).rounded()
+            let gwRect = NetworkMapRect(x: gwX, y: gwY, width: gwSz.width, height: gwSz.height)
             placed.append(NetworkMapNodeLayout(node: st.gateway, rect: gwRect))
 
-            // Trunk stub entering Level-2 gateway:
-            // - Solid for local LAN interfaces (EtherTalk, LocalTalk, TCP/IP) and local non-tunneled routers
-            // - Dashed for remote/internet/tunnel/dial-in links (Direct P2P, AURP Router, ARAP Dial-In)
-            // - Dotted for indirect Relayed P2P peers (`isRelayed == true`)
             let existingGwEdge = edgeByToID[st.gateway.id]
             let gwStubStyle = trunkStubStyle(for: st.gateway, logicalEdge: existingGwEdge)
             let gwLogicalEdge = existingGwEdge ?? NetworkMapEdge(
@@ -3179,7 +4310,6 @@ public enum NetworkMapLayoutEngine {
                 tapStart: !isSingleDirectTrunk
             ))
 
-            // Base hub -> gateway orthogonal pulse path
             let gwPath = simplifyOrthogonal([
                 NetworkMapPoint(x: hubDropX, y: hubSize.height),
                 NetworkMapPoint(x: hubDropX, y: topBusY),
@@ -3188,79 +4318,80 @@ public enum NetworkMapLayoutEngine {
             ])
             pulsePaths[st.gateway.id] = gwPath
 
-            // Level 2 -> Level 3 colored fabric spine & taps are always solid (devices sit on the gateway/peer's LAN).
-            let fabricStyle: NetworkMapEdgeStyle = .solid
+            let railFabric = st.gateway.downstreamFabric ?? st.gateway.fabric
 
             switch st.mode {
             case .empty:
                 break
 
             case .single:
-                let dev = st.devices[0]
-                let dx = (cx - deviceSize.width * 0.5).rounded()
+                let dev = st.children[0]
+                let dSz = cardSize(for: dev)
+                let dx = (cx - dSz.width * 0.5).rounded()
                 let dy = devStartY
-                let devRect = NetworkMapRect(x: dx, y: dy, width: deviceSize.width, height: deviceSize.height)
+                let devRect = NetworkMapRect(x: dx, y: dy, width: dSz.width, height: dSz.height)
                 placed.append(NetworkMapNodeLayout(node: dev, rect: devRect))
 
                 let devEdge = fabricEdge(
                     id: edgeByToID[dev.id]?.id ?? "edge:\(st.gateway.id)->\(dev.id)",
                     from: st.gateway.id,
                     to: dev.id,
-                    fabric: st.gateway.fabric,
-                    style: fabricStyle,
+                    fabric: railFabric,
+                    style: .solid,
                     packets: dev.packetCounter &+ st.gateway.packetCounter
                 )
                 routedEdges.append(NetworkMapEdgeLayout(
                     id: devEdge.id,
                     edge: devEdge,
                     points: [
-                        NetworkMapPoint(x: cx, y: gwY + gatewaySize.height),
+                        NetworkMapPoint(x: cx, y: gwY + gwSz.height),
                         NetworkMapPoint(x: cx, y: dy),
                     ]
                 ))
                 pulsePaths[dev.id] = simplifyOrthogonal(gwPath + [
-                    NetworkMapPoint(x: cx, y: gwY + gatewaySize.height),
+                    NetworkMapPoint(x: cx, y: gwY + gwSz.height),
                     NetworkMapPoint(x: cx, y: dy),
                 ])
 
             case .hrow:
-                let subBusY = (gwY + gatewaySize.height + 15.0).rounded()
-                let rowW = Double(st.devices.count) * deviceSize.width + Double(st.devices.count - 1) * colGap
+                let subBusY = (gwY + gwSz.height + 15.0).rounded()
+                let rowW = st.children.reduce(0.0) { $0 + cardSize(for: $1).width } + Double(st.children.count - 1) * colGap
                 let startX = (cx - rowW * 0.5).rounded()
                 let devY = devStartY
 
-                // Stem from gateway bottom center to horizontal device bus
                 let stemEdge = fabricEdge(
                     id: "stem:\(st.gateway.id)",
                     from: st.gateway.id,
                     to: st.gateway.id,
-                    fabric: st.gateway.fabric,
-                    style: fabricStyle,
+                    fabric: railFabric,
+                    style: .solid,
                     packets: st.gateway.packetCounter
                 )
                 routedEdges.append(NetworkMapEdgeLayout(
                     id: stemEdge.id,
                     edge: stemEdge,
                     points: [
-                        NetworkMapPoint(x: cx, y: gwY + gatewaySize.height),
+                        NetworkMapPoint(x: cx, y: gwY + gwSz.height),
                         NetworkMapPoint(x: cx, y: subBusY),
                     ]
                 ))
 
                 var devCenterXs: [Double] = []
-                for (idx, dev) in st.devices.enumerated() {
-                    let dx = (startX + Double(idx) * (deviceSize.width + colGap)).rounded()
-                    let dcx = (dx + deviceSize.width * 0.5).rounded()
+                var rowCurX = startX
+                for dev in st.children {
+                    let dSz = cardSize(for: dev)
+                    let dx = rowCurX.rounded()
+                    let dcx = (dx + dSz.width * 0.5).rounded()
                     devCenterXs.append(dcx)
-                    let devRect = NetworkMapRect(x: dx, y: devY, width: deviceSize.width, height: deviceSize.height)
+                    let devRect = NetworkMapRect(x: dx, y: devY, width: dSz.width, height: dSz.height)
                     placed.append(NetworkMapNodeLayout(node: dev, rect: devRect))
 
                     let tapEdge = fabricEdge(
                         id: edgeByToID[dev.id]?.id ?? "edge:\(st.gateway.id)->\(dev.id)",
                         from: st.gateway.id,
                         to: dev.id,
-                        fabric: st.gateway.fabric,
-                        style: fabricStyle,
+                        fabric: railFabric,
+                        style: .solid,
                         packets: dev.packetCounter &+ st.gateway.packetCounter
                     )
                     routedEdges.append(NetworkMapEdgeLayout(
@@ -3272,26 +4403,25 @@ public enum NetworkMapLayoutEngine {
                         ],
                         tapStart: true
                     ))
-                    // Crisp 5x5 tap dot at EVERY device tap point (first, middle, AND last!)
-                    tapDots.append(NetworkMapTapDot(x: dcx, y: subBusY, fabric: st.gateway.fabric))
+                    tapDots.append(NetworkMapTapDot(x: dcx, y: subBusY, fabric: railFabric))
 
                     pulsePaths[dev.id] = simplifyOrthogonal(gwPath + [
-                        NetworkMapPoint(x: cx, y: gwY + gatewaySize.height),
+                        NetworkMapPoint(x: cx, y: gwY + gwSz.height),
                         NetworkMapPoint(x: cx, y: subBusY),
                         NetworkMapPoint(x: dcx, y: subBusY),
                         NetworkMapPoint(x: dcx, y: devY),
                     ])
+                    rowCurX += dSz.width + colGap
                 }
 
-                // Segment the horizontal bus spine between sorted unique X points for symmetric dashes
                 let uniqueXs = Array(Set([cx] + devCenterXs)).sorted()
                 for k in 0..<max(0, uniqueXs.count - 1) {
                     let segEdge = fabricEdge(
                         id: "bus:\(st.gateway.id):\(k)",
                         from: st.gateway.id,
                         to: st.gateway.id,
-                        fabric: st.gateway.fabric,
-                        style: fabricStyle,
+                        fabric: railFabric,
+                        style: .solid,
                         packets: st.gateway.packetCounter
                     )
                     routedEdges.append(NetworkMapEdgeLayout(
@@ -3305,66 +4435,13 @@ public enum NetworkMapLayoutEngine {
                 }
 
             case .spine:
-                // Straight vertical fabric rail dropping 100% straight down from gwX + 10 (ZERO bend!)
-                let spineX = (gwX + spineOffsetX).rounded()
-                let devX = (cursorX + spineDeviceIndentX).rounded()
-                var lastY = (gwY + gatewaySize.height).rounded()
-
-                for (idx, dev) in st.devices.enumerated() {
-                    let dy = (devStartY + Double(idx) * (deviceSize.height + rowGap)).rounded()
-                    let midY = (dy + deviceSize.height * 0.5).rounded()
-                    let devRect = NetworkMapRect(x: devX, y: dy, width: deviceSize.width, height: deviceSize.height)
-                    placed.append(NetworkMapNodeLayout(node: dev, rect: devRect))
-
-                    // Vertical rail segment (segmented per row so dashes anchor symmetrically!)
-                    let railSeg = fabricEdge(
-                        id: "rail:\(st.gateway.id):\(idx)",
-                        from: st.gateway.id,
-                        to: dev.id,
-                        fabric: st.gateway.fabric,
-                        style: fabricStyle,
-                        packets: dev.packetCounter &+ st.gateway.packetCounter
-                    )
-                    routedEdges.append(NetworkMapEdgeLayout(
-                        id: railSeg.id,
-                        edge: railSeg,
-                        points: [
-                            NetworkMapPoint(x: spineX, y: lastY),
-                            NetworkMapPoint(x: spineX, y: midY),
-                        ]
-                    ))
-
-                    // Horizontal tap into device card
-                    let tapSeg = fabricEdge(
-                        id: edgeByToID[dev.id]?.id ?? "edge:\(st.gateway.id)->\(dev.id)",
-                        from: st.gateway.id,
-                        to: dev.id,
-                        fabric: st.gateway.fabric,
-                        style: fabricStyle,
-                        packets: dev.packetCounter &+ st.gateway.packetCounter
-                    )
-                    routedEdges.append(NetworkMapEdgeLayout(
-                        id: tapSeg.id,
-                        edge: tapSeg,
-                        points: [
-                            NetworkMapPoint(x: spineX, y: midY),
-                            NetworkMapPoint(x: devX, y: midY),
-                        ],
-                        tapStart: true
-                    ))
-
-                    // Crisp 5x5 tap dot at EVERY device tap point (first, middle, AND last!)
-                    tapDots.append(NetworkMapTapDot(x: spineX, y: midY, fabric: st.gateway.fabric))
-
-                    pulsePaths[dev.id] = simplifyOrthogonal(gwPath + [
-                        NetworkMapPoint(x: gwTopX, y: gwY + gatewaySize.height * 0.5),
-                        NetworkMapPoint(x: spineX, y: gwY + gatewaySize.height * 0.5),
-                        NetworkMapPoint(x: spineX, y: gwY + gatewaySize.height),
-                        NetworkMapPoint(x: spineX, y: midY),
-                        NetworkMapPoint(x: devX, y: midY),
-                    ])
-                    lastY = midY
-                }
+                placeSpineChildrenTD(
+                    parent: st.gateway,
+                    parentRect: gwRect,
+                    parentPath: gwPath,
+                    parentTopEntryX: gwTopX,
+                    isTopGateway: true
+                )
             }
 
             cursorX += st.width + topDownSubtreeGap
@@ -3375,25 +4452,24 @@ public enum NetworkMapLayoutEngine {
             nodes: placed,
             edges: routedEdges,
             tapDots: tapDots,
-            pulsePaths: pulsePaths
+            pulsePaths: pulsePaths,
+            collapsedNodeIDs: tree.collapsedNodeIDs,
+            hiddenToVisibleAncestorID: tree.hiddenToVisibleAncestorID
         )
     }
 
-    // MARK: - Left-to-Right 3-Level Tree
+    // MARK: - Left-to-Right Recursive N-Level Tree
 
-    private enum LeftRightBranchMode {
-        case empty
-        case single
-        case vcol
-    }
-
-    private static func layoutLeftToRight(snapshot: NetworkMapSnapshot) -> NetworkMapLayout {
+    private static func layoutLeftToRight(
+        snapshot: NetworkMapSnapshot,
+        tree: VisibleTree
+    ) -> NetworkMapLayout {
         var placed: [NetworkMapNodeLayout] = []
         var routedEdges: [NetworkMapEdgeLayout] = []
         var tapDots: [NetworkMapTapDot] = []
         var pulsePaths: [String: [NetworkMapPoint]] = [:]
 
-        // Level 1: Hub at x = 0, centered vertically at y = 0
+        // Depth 0: Hub at x = 0, centered vertically at y = 0
         let hubRect = NetworkMapRect(
             x: 0,
             y: (-hubSize.height * 0.5).rounded(),
@@ -3402,64 +4478,70 @@ public enum NetworkMapLayoutEngine {
         )
         placed.append(NetworkMapNodeLayout(node: snapshot.hub, rect: hubRect))
 
-        let gateways = orderedGateways(in: snapshot)
-        if gateways.isEmpty {
+        let topBranches = tree.topBranches
+        if topBranches.isEmpty {
             return makeLayout(
                 orientation: .leftToRight,
                 nodes: placed,
                 edges: routedEdges,
                 tapDots: tapDots,
-                pulsePaths: pulsePaths
+                pulsePaths: pulsePaths,
+                collapsedNodeIDs: tree.collapsedNodeIDs,
+                hiddenToVisibleAncestorID: tree.hiddenToVisibleAncestorID
             )
         }
 
-        let childrenByParent = devicesByParent(in: snapshot)
         let edgeByToID = Dictionary(uniqueKeysWithValues: snapshot.edges.map { ($0.toNodeID, $0) })
 
-        struct Subtree {
-            let gateway: NetworkMapNode
-            let devices: [NetworkMapNode]
-            let mode: LeftRightBranchMode
-            let height: Double
-        }
-
-        let subtrees: [Subtree] = gateways.map { gw in
-            let devs = childrenByParent[gw.id] ?? []
-            let n = devs.count
-            let mode: LeftRightBranchMode
-            let height: Double
-            if n == 0 {
-                mode = .empty
-                height = gatewaySize.height
-            } else if n == 1 {
-                mode = .single
-                height = max(gatewaySize.height, deviceSize.height)
-            } else {
-                // Uniform straight vertical splitter bar (ZERO detour bends, ZERO card-to-card chaining!)
-                mode = .vcol
-                height = max(gatewaySize.height, Double(n) * deviceSize.height + Double(n - 1) * rowGap)
+        // Recursive vertical band measurement for arbitrary depth N in Left-to-Right orientation.
+        var lrHeightByID: [String: Double] = [:]
+        func measureHeightLR(_ node: NetworkMapNode) -> Double {
+            if let cached = lrHeightByID[node.id] { return cached }
+            let sz = cardSize(for: node)
+            let children = tree.visibleChildrenByParent[node.id] ?? []
+            if children.isEmpty {
+                lrHeightByID[node.id] = sz.height
+                return sz.height
             }
-            return Subtree(gateway: gw, devices: devs, mode: mode, height: height)
+            if children.count == 1 {
+                let h = max(sz.height, measureHeightLR(children[0]))
+                lrHeightByID[node.id] = h
+                return h
+            }
+            var totalH = 0.0
+            for (idx, child) in children.enumerated() {
+                totalH += measureHeightLR(child)
+                if idx < children.count - 1 {
+                    let prevExpanded = !(tree.visibleChildrenByParent[child.id]?.isEmpty ?? true)
+                    let nextExpanded = !(tree.visibleChildrenByParent[children[idx + 1].id]?.isEmpty ?? true)
+                    totalH += rowGap + ((prevExpanded || nextExpanded) ? leftRightExpandedSubtreeExtraGap : 0.0)
+                }
+            }
+            let h = max(sz.height, totalH)
+            lrHeightByID[node.id] = h
+            return h
         }
 
-        let totalH = subtrees.reduce(0.0) { $0 + $1.height } + Double(subtrees.count - 1) * leftRightSubtreeGap
+        let branchHeights = topBranches.map { measureHeightLR($0) }
+        let totalH = branchHeights.reduce(0.0, +) + Double(topBranches.count - 1) * leftRightSubtreeGap
         let gwX = (hubSize.width + 64.0).rounded()
         let trunkX = (hubSize.width + 32.0).rounded()
-        let devStartX = (gwX + gatewaySize.width + 34.0).rounded()
 
-        // Precompute Level-2 gateway vertical centers & vertical center snap-align (±24pt)
+        // Precompute Depth-1 gateway vertical band tops & centers for center snap-align (±24pt)
+        var gwBandTops: [Double] = []
         var gwCenters: [Double] = []
         do {
             var yCur = (-totalH * 0.5).rounded()
-            for st in subtrees {
-                gwCenters.append((yCur + st.height * 0.5).rounded())
-                yCur += st.height + leftRightSubtreeGap
+            for bh in branchHeights {
+                gwBandTops.append(yCur)
+                gwCenters.append((yCur + bh * 0.5).rounded())
+                yCur += bh + leftRightSubtreeGap
             }
         }
         let snapped = gwCenters.first { abs($0) <= leftRightSnapThreshold }
         let hubDropY = (snapped ?? 0.0).rounded()
 
-        // Align Level-1 hub card center to `hubDropY` so the trunk exits dead-center AND straight!
+        // Align Depth-0 hub card center to `hubDropY` so the trunk exits dead-center AND straight!
         placed[0] = NetworkMapNodeLayout(
             node: snapshot.hub,
             rect: NetworkMapRect(
@@ -3470,14 +4552,11 @@ public enum NetworkMapLayoutEngine {
             )
         )
 
-        // Vertical trunk distribution bar (solid neutral; 5x5 schematic dot at interior T/cross
-        // splits strictly between outer elbows, keeping outer 90° bends clean)
         let minTrunkY = min(hubDropY, gwCenters.min() ?? hubDropY)
         let maxTrunkY = max(hubDropY, gwCenters.max() ?? hubDropY)
-        let isSingleDirectTrunk = (subtrees.count == 1 && abs(maxTrunkY - minTrunkY) <= 0.5)
+        let isSingleDirectTrunk = (topBranches.count == 1 && abs(maxTrunkY - minTrunkY) <= 0.5)
 
         if !isSingleDirectTrunk {
-            // Horizontal trunk exit from Hub right edge to vertical distribution bar
             let hubExitEdge = NetworkMapEdge(
                 id: "trunk:lr:hub-exit",
                 fromNodeID: snapshot.hub.id,
@@ -3526,36 +4605,203 @@ public enum NetworkMapLayoutEngine {
             }
         }
 
-        for (si, st) in subtrees.enumerated() {
+        // Recursive placement helper for arbitrary depth N in Left-to-Right orientation.
+        func placeChildrenLR(
+            parent: NetworkMapNode,
+            parentRect: NetworkMapRect,
+            bandTopY: Double,
+            bandHeight: Double,
+            parentPath: [NetworkMapPoint]
+        ) {
+            let children = tree.visibleChildrenByParent[parent.id] ?? []
+            guard !children.isEmpty else { return }
+
+            let railFabric = parent.downstreamFabric ?? parent.fabric
+            let cy = parentRect.midY.rounded()
+            let childX = (parentRect.maxX + leftRightColStepX).rounded()
+
+            if children.count == 1 {
+                let child = children[0]
+                let cSz = cardSize(for: child)
+                let cRect = NetworkMapRect(
+                    x: childX,
+                    y: (cy - cSz.height * 0.5).rounded(),
+                    width: cSz.width,
+                    height: cSz.height
+                )
+                placed.append(NetworkMapNodeLayout(node: child, rect: cRect))
+
+                let devEdge = fabricEdge(
+                    id: edgeByToID[child.id]?.id ?? "edge:\(parent.id)->\(child.id)",
+                    from: parent.id,
+                    to: child.id,
+                    fabric: railFabric,
+                    style: .solid,
+                    packets: child.packetCounter &+ parent.packetCounter
+                )
+                routedEdges.append(NetworkMapEdgeLayout(
+                    id: devEdge.id,
+                    edge: devEdge,
+                    points: [
+                        NetworkMapPoint(x: parentRect.maxX, y: cy),
+                        NetworkMapPoint(x: childX, y: cy),
+                    ]
+                ))
+
+                let childPath = simplifyOrthogonal(parentPath + [
+                    NetworkMapPoint(x: parentRect.maxX, y: cy),
+                    NetworkMapPoint(x: childX, y: cy),
+                ])
+                pulsePaths[child.id] = childPath
+
+                placeChildrenLR(
+                    parent: child,
+                    parentRect: cRect,
+                    bandTopY: bandTopY,
+                    bandHeight: bandHeight,
+                    parentPath: childPath
+                )
+                return
+            }
+
+            // 2+ children: crisp vertical splitter bar at `parentRect.maxX + 17`
+            let subBusX = (parentRect.maxX + leftRightColStepX * 0.5).rounded()
+            var childrenTotalH = 0.0
+            let childHeights = children.map { measureHeightLR($0) }
+            for (idx, ch) in childHeights.enumerated() {
+                childrenTotalH += ch
+                if idx < children.count - 1 {
+                    let prevExpanded = !(tree.visibleChildrenByParent[children[idx].id]?.isEmpty ?? true)
+                    let nextExpanded = !(tree.visibleChildrenByParent[children[idx + 1].id]?.isEmpty ?? true)
+                    childrenTotalH += rowGap + ((prevExpanded || nextExpanded) ? leftRightExpandedSubtreeExtraGap : 0.0)
+                }
+            }
+
+            let stemEdge = fabricEdge(
+                id: "stem:\(parent.id)",
+                from: parent.id,
+                to: parent.id,
+                fabric: railFabric,
+                style: .solid,
+                packets: parent.packetCounter
+            )
+            routedEdges.append(NetworkMapEdgeLayout(
+                id: stemEdge.id,
+                edge: stemEdge,
+                points: [
+                    NetworkMapPoint(x: parentRect.maxX, y: cy),
+                    NetworkMapPoint(x: subBusX, y: cy),
+                ]
+            ))
+
+            var childMidYs: [Double] = []
+            var yCur = (cy - childrenTotalH * 0.5).rounded()
+            for (idx, child) in children.enumerated() {
+                let cBandH = childHeights[idx]
+                let cSz = cardSize(for: child)
+                let cMidY = (yCur + cBandH * 0.5).rounded()
+                childMidYs.append(cMidY)
+                let cRect = NetworkMapRect(
+                    x: childX,
+                    y: (cMidY - cSz.height * 0.5).rounded(),
+                    width: cSz.width,
+                    height: cSz.height
+                )
+                placed.append(NetworkMapNodeLayout(node: child, rect: cRect))
+
+                let tapEdge = fabricEdge(
+                    id: edgeByToID[child.id]?.id ?? "edge:\(parent.id)->\(child.id)",
+                    from: parent.id,
+                    to: child.id,
+                    fabric: railFabric,
+                    style: .solid,
+                    packets: child.packetCounter &+ parent.packetCounter
+                )
+                routedEdges.append(NetworkMapEdgeLayout(
+                    id: tapEdge.id,
+                    edge: tapEdge,
+                    points: [
+                        NetworkMapPoint(x: subBusX, y: cMidY),
+                        NetworkMapPoint(x: childX, y: cMidY),
+                    ],
+                    tapStart: true
+                ))
+
+                // Crisp 5x5 tap dot at EVERY child tap point
+                tapDots.append(NetworkMapTapDot(x: subBusX, y: cMidY, fabric: railFabric))
+
+                let childPath = simplifyOrthogonal(parentPath + [
+                    NetworkMapPoint(x: parentRect.maxX, y: cy),
+                    NetworkMapPoint(x: subBusX, y: cy),
+                    NetworkMapPoint(x: subBusX, y: cMidY),
+                    NetworkMapPoint(x: childX, y: cMidY),
+                ])
+                pulsePaths[child.id] = childPath
+
+                // Recurse into grandchildren (depth 3, 4, 5, ...)
+                placeChildrenLR(
+                    parent: child,
+                    parentRect: cRect,
+                    bandTopY: yCur,
+                    bandHeight: cBandH,
+                    parentPath: childPath
+                )
+
+                if idx < children.count - 1 {
+                    let prevExpanded = !(tree.visibleChildrenByParent[child.id]?.isEmpty ?? true)
+                    let nextExpanded = !(tree.visibleChildrenByParent[children[idx + 1].id]?.isEmpty ?? true)
+                    yCur = (yCur + cBandH + rowGap + ((prevExpanded || nextExpanded) ? leftRightExpandedSubtreeExtraGap : 0.0)).rounded()
+                }
+            }
+
+            let allYs = Array(Set([cy] + childMidYs)).sorted()
+            for k in 0..<max(0, allYs.count - 1) {
+                let segEdge = fabricEdge(
+                    id: "bus:\(parent.id):\(k)",
+                    from: parent.id,
+                    to: parent.id,
+                    fabric: railFabric,
+                    style: .solid,
+                    packets: parent.packetCounter
+                )
+                routedEdges.append(NetworkMapEdgeLayout(
+                    id: segEdge.id,
+                    edge: segEdge,
+                    points: [
+                        NetworkMapPoint(x: subBusX, y: allYs[k]),
+                        NetworkMapPoint(x: subBusX, y: allYs[k + 1]),
+                    ]
+                ))
+            }
+        }
+
+        for (si, gw) in topBranches.enumerated() {
             let cy = gwCenters[si]
+            let gwSz = cardSize(for: gw)
             let gwRect = NetworkMapRect(
                 x: gwX,
-                y: (cy - gatewaySize.height * 0.5).rounded(),
-                width: gatewaySize.width,
-                height: gatewaySize.height
+                y: (cy - gwSz.height * 0.5).rounded(),
+                width: gwSz.width,
+                height: gwSz.height
             )
-            placed.append(NetworkMapNodeLayout(node: st.gateway, rect: gwRect))
+            placed.append(NetworkMapNodeLayout(node: gw, rect: gwRect))
 
-            // Trunk stub entering Level-2 gateway:
-            // - Solid for local LAN interfaces (EtherTalk, LocalTalk, TCP/IP) and local non-tunneled routers
-            // - Dashed for remote/internet/tunnel/dial-in links (Direct P2P, AURP Router, ARAP Dial-In)
-            // - Dotted for indirect Relayed P2P peers (`isRelayed == true`)
-            let existingGwEdge = edgeByToID[st.gateway.id]
-            let gwStubStyle = trunkStubStyle(for: st.gateway, logicalEdge: existingGwEdge)
+            let existingGwEdge = edgeByToID[gw.id]
+            let gwStubStyle = trunkStubStyle(for: gw, logicalEdge: existingGwEdge)
             let gwLogicalEdge = existingGwEdge ?? NetworkMapEdge(
-                id: "edge:\(snapshot.hub.id)->\(st.gateway.id)",
+                id: "edge:\(snapshot.hub.id)->\(gw.id)",
                 fromNodeID: snapshot.hub.id,
-                toNodeID: st.gateway.id,
-                fabric: st.gateway.fabric,
+                toNodeID: gw.id,
+                fabric: gw.fabric,
                 isTrunk: true,
                 style: gwStubStyle,
-                packetCounter: st.gateway.packetCounter
+                packetCounter: gw.packetCounter
             )
             let gwStubEdge = NetworkMapEdge(
                 id: gwLogicalEdge.id,
                 fromNodeID: gwLogicalEdge.fromNodeID,
                 toNodeID: gwLogicalEdge.toNodeID,
-                fabric: st.gateway.fabric,
+                fabric: gw.fabric,
                 isTrunk: true,
                 style: gwStubStyle,
                 packetCounter: gwLogicalEdge.packetCounter
@@ -3577,125 +4823,15 @@ public enum NetworkMapLayoutEngine {
                 NetworkMapPoint(x: trunkX, y: cy),
                 NetworkMapPoint(x: gwX, y: cy),
             ])
-            pulsePaths[st.gateway.id] = gwPath
+            pulsePaths[gw.id] = gwPath
 
-            // Level 2 -> Level 3 colored fabric spine & taps are always solid (devices sit on the gateway/peer's LAN).
-            let fabricStyle: NetworkMapEdgeStyle = .solid
-
-            switch st.mode {
-            case .empty:
-                break
-
-            case .single:
-                let dev = st.devices[0]
-                let dx = devStartX
-                let dy = (cy - deviceSize.height * 0.5).rounded()
-                let devRect = NetworkMapRect(x: dx, y: dy, width: deviceSize.width, height: deviceSize.height)
-                placed.append(NetworkMapNodeLayout(node: dev, rect: devRect))
-
-                let devEdge = fabricEdge(
-                    id: edgeByToID[dev.id]?.id ?? "edge:\(st.gateway.id)->\(dev.id)",
-                    from: st.gateway.id,
-                    to: dev.id,
-                    fabric: st.gateway.fabric,
-                    style: fabricStyle,
-                    packets: dev.packetCounter &+ st.gateway.packetCounter
-                )
-                routedEdges.append(NetworkMapEdgeLayout(
-                    id: devEdge.id,
-                    edge: devEdge,
-                    points: [
-                        NetworkMapPoint(x: gwX + gatewaySize.width, y: cy),
-                        NetworkMapPoint(x: dx, y: cy),
-                    ]
-                ))
-                pulsePaths[dev.id] = simplifyOrthogonal(gwPath + [
-                    NetworkMapPoint(x: gwX + gatewaySize.width, y: cy),
-                    NetworkMapPoint(x: dx, y: cy),
-                ])
-
-            case .vcol:
-                let subBusX = (gwX + gatewaySize.width + 17.0).rounded()
-                let colH = Double(st.devices.count) * deviceSize.height + Double(st.devices.count - 1) * rowGap
-                let startY = (cy - colH * 0.5).rounded()
-                let devX = devStartX
-
-                // Straight horizontal exit from gateway to vertical splitter bar
-                let stemEdge = fabricEdge(
-                    id: "stem:\(st.gateway.id)",
-                    from: st.gateway.id,
-                    to: st.gateway.id,
-                    fabric: st.gateway.fabric,
-                    style: fabricStyle,
-                    packets: st.gateway.packetCounter
-                )
-                routedEdges.append(NetworkMapEdgeLayout(
-                    id: stemEdge.id,
-                    edge: stemEdge,
-                    points: [
-                        NetworkMapPoint(x: gwX + gatewaySize.width, y: cy),
-                        NetworkMapPoint(x: subBusX, y: cy),
-                    ]
-                ))
-
-                var devMidYs: [Double] = []
-                for (idx, dev) in st.devices.enumerated() {
-                    let dy = (startY + Double(idx) * (deviceSize.height + rowGap)).rounded()
-                    let dcy = (dy + deviceSize.height * 0.5).rounded()
-                    devMidYs.append(dcy)
-                    let devRect = NetworkMapRect(x: devX, y: dy, width: deviceSize.width, height: deviceSize.height)
-                    placed.append(NetworkMapNodeLayout(node: dev, rect: devRect))
-
-                    let tapEdge = fabricEdge(
-                        id: edgeByToID[dev.id]?.id ?? "edge:\(st.gateway.id)->\(dev.id)",
-                        from: st.gateway.id,
-                        to: dev.id,
-                        fabric: st.gateway.fabric,
-                        style: fabricStyle,
-                        packets: dev.packetCounter &+ st.gateway.packetCounter
-                    )
-                    routedEdges.append(NetworkMapEdgeLayout(
-                        id: tapEdge.id,
-                        edge: tapEdge,
-                        points: [
-                            NetworkMapPoint(x: subBusX, y: dcy),
-                            NetworkMapPoint(x: devX, y: dcy),
-                        ],
-                        tapStart: true
-                    ))
-
-                    // Crisp 5x5 tap dot at EVERY device tap point (first, middle, AND last!)
-                    tapDots.append(NetworkMapTapDot(x: subBusX, y: dcy, fabric: st.gateway.fabric))
-
-                    pulsePaths[dev.id] = simplifyOrthogonal(gwPath + [
-                        NetworkMapPoint(x: gwX + gatewaySize.width, y: cy),
-                        NetworkMapPoint(x: subBusX, y: cy),
-                        NetworkMapPoint(x: subBusX, y: dcy),
-                        NetworkMapPoint(x: devX, y: dcy),
-                    ])
-                }
-
-                // Segment vertical splitter bar per tap point for symmetric integer dashes
-                let allYs = Array(Set([cy] + devMidYs)).sorted()
-                for k in 0..<max(0, allYs.count - 1) {
-                    let segEdge = fabricEdge(
-                        id: "bus:\(st.gateway.id):\(k)",
-                        from: st.gateway.id,
-                        to: st.gateway.id,
-                        fabric: st.gateway.fabric,
-                        style: fabricStyle,
-                        packets: st.gateway.packetCounter
-                    )
-                    routedEdges.append(NetworkMapEdgeLayout(
-                        id: segEdge.id,
-                        edge: segEdge,
-                        points: [
-                            NetworkMapPoint(x: subBusX, y: allYs[k]),
-                            NetworkMapPoint(x: subBusX, y: allYs[k + 1]),
-                        ]
-                    ))
-                }
-            }
+            placeChildrenLR(
+                parent: gw,
+                parentRect: gwRect,
+                bandTopY: gwBandTops[si],
+                bandHeight: branchHeights[si],
+                parentPath: gwPath
+            )
         }
 
         return makeLayout(
@@ -3703,7 +4839,9 @@ public enum NetworkMapLayoutEngine {
             nodes: placed,
             edges: routedEdges,
             tapDots: tapDots,
-            pulsePaths: pulsePaths
+            pulsePaths: pulsePaths,
+            collapsedNodeIDs: tree.collapsedNodeIDs,
+            hiddenToVisibleAncestorID: tree.hiddenToVisibleAncestorID
         )
     }
 
@@ -3731,38 +4869,6 @@ public enum NetworkMapLayoutEngine {
             return isAURP ? .dashed : .solid
         }
         return gateway.fabric.isDashed ? .dashed : .solid
-    }
-
-    private static func orderedGateways(in snapshot: NetworkMapSnapshot) -> [NetworkMapNode] {
-        snapshot.nodes
-            .filter { $0.kind.isGateway }
-            .sorted { a, b in
-                if a.fabric.sortRank != b.fabric.sortRank {
-                    return a.fabric.sortRank < b.fabric.sortRank
-                }
-                let cmp = a.title.localizedCaseInsensitiveCompare(b.title)
-                if cmp != .orderedSame { return cmp == .orderedAscending }
-                return a.id < b.id
-            }
-    }
-
-    private static func devicesByParent(in snapshot: NetworkMapSnapshot) -> [String: [NetworkMapNode]] {
-        var result: [String: [NetworkMapNode]] = [:]
-        for node in snapshot.nodes where node.kind.isDevice {
-            if let pid = node.parentID {
-                result[pid, default: []].append(node)
-            }
-        }
-        // Always order computers first and dedicated printers after, alphabetically within each group
-        for key in result.keys {
-            result[key]?.sort { lhs, rhs in
-                if lhs.isDedicatedPrinter != rhs.isDedicatedPrinter {
-                    return !lhs.isDedicatedPrinter
-                }
-                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-            }
-        }
-        return result
     }
 
     private static func fabricEdge(
@@ -3824,7 +4930,9 @@ public enum NetworkMapLayoutEngine {
         nodes: [NetworkMapNodeLayout],
         edges: [NetworkMapEdgeLayout],
         tapDots: [NetworkMapTapDot],
-        pulsePaths: [String: [NetworkMapPoint]]
+        pulsePaths: [String: [NetworkMapPoint]],
+        collapsedNodeIDs: Set<String> = [],
+        hiddenToVisibleAncestorID: [String: String] = [:]
     ) -> NetworkMapLayout {
         var minX = Double.infinity
         var minY = Double.infinity
@@ -3861,6 +4969,8 @@ public enum NetworkMapLayoutEngine {
             edges: edges,
             tapDots: tapDots,
             pulsePathsByNodeID: pulsePaths,
+            collapsedNodeIDs: collapsedNodeIDs,
+            hiddenToVisibleAncestorID: hiddenToVisibleAncestorID,
             bounds: bounds
         )
     }

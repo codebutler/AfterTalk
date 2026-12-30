@@ -37,17 +37,24 @@ struct NetworkMapView: Screen {
 
     @UIBuilder var body: Void {
         let snapshot = state.buildNetworkMapSnapshot()
+        let collapsedIDs = mapState.resolvedCollapsedNodeIDs(for: snapshot)
         let layout = NetworkMapLayoutEngine.layout(
             snapshot: snapshot,
-            orientation: mapState.orientation
+            orientation: mapState.orientation,
+            collapsedNodeIDs: collapsedIDs
         )
 
-        // Keep selection & focused service icon valid across live refreshes
+        // Keep selection & focused service icon valid across live refreshes and collapses
         let selectedNode: NetworkMapNode? = {
             guard let id = mapState.selectedNodeID else { return nil }
-            if let found = snapshot.node(withID: id) {
+            let resolvedID = layout.visibleNodeID(for: id)
+            if resolvedID != id {
+                mapState.selectedNodeID = resolvedID
+                mapState.focusedServiceCapability = nil
+            }
+            if let found = snapshot.node(withID: resolvedID) {
                 if let cap = mapState.focusedServiceCapability,
-                   !found.visibleCardServices.contains(cap) {
+                   !found.visibleCardServices.contains(cap) || layout.isNodeCollapsed(found.id) {
                     mapState.focusedServiceCapability = nil
                 }
                 return found
@@ -117,14 +124,16 @@ struct NetworkMapView: Screen {
         }
     }
 
-    /// Flat reading-order focus sequence: each node card followed by its clickable mini service icons.
+    /// Flat reading-order focus sequence: each visible node card followed by its clickable mini service icons.
     private func buildFocusTargets(layout: NetworkMapLayout) -> [FocusTarget] {
         var targets: [FocusTarget] = []
         targets.reserveCapacity(layout.nodes.count * 2)
         for item in layout.nodes {
             targets.append(.node(item.id))
-            for cap in item.node.visibleCardServices {
-                targets.append(.serviceIcon(nodeID: item.id, capability: cap))
+            if !layout.isNodeCollapsed(item.id) {
+                for cap in item.node.visibleCardServices {
+                    targets.append(.serviceIcon(nodeID: item.id, capability: cap))
+                }
             }
         }
         return targets
@@ -179,28 +188,38 @@ struct NetworkMapView: Screen {
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
             if let node = selectedNode {
-                mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                 if let cap = mapState.focusedServiceCapability {
+                    mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                     triggerServiceIconAction(capability: cap, on: node)
+                } else if node.isCollapsible {
+                    mapState.toggleCollapsed(for: node, in: snapshot)
                 } else {
+                    mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                     state.triggerPrimaryActionForNetworkMapNode(node)
                 }
             }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
             if let node = selectedNode {
-                mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                 if let cap = mapState.focusedServiceCapability {
+                    mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                     triggerServiceIconAction(capability: cap, on: node)
+                } else if node.isCollapsible {
+                    mapState.toggleCollapsed(for: node, in: snapshot)
                 } else {
+                    mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                     state.triggerPrimaryActionForNetworkMapNode(node)
                 }
             }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_Space.rawValue), suppressWhenControlFocused: true) { [self] in
-            if let node = selectedNode, let cap = mapState.focusedServiceCapability {
-                mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                triggerServiceIconAction(capability: cap, on: node)
+            if let node = selectedNode {
+                if let cap = mapState.focusedServiceCapability {
+                    mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                    triggerServiceIconAction(capability: cap, on: node)
+                } else if node.isCollapsible {
+                    mapState.toggleCollapsed(for: node, in: snapshot)
+                }
             }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_I.rawValue), modifiers: .command) { [self] in
@@ -379,7 +398,15 @@ struct NetworkMapView: Screen {
                 applyFocusTarget(.node(firstChild.id), layout: layout, viewportSize: viewportSize)
                 return
             }
-            if direction == .up, current.node.kind.isGateway, let parent {
+            if direction == .up, current.node.depth == 1, let parent {
+                applyFocusTarget(.node(parent.id), layout: layout, viewportSize: viewportSize)
+                return
+            }
+            if direction == .right, current.node.depth >= 2, let firstChild = children.first {
+                applyFocusTarget(.node(firstChild.id), layout: layout, viewportSize: viewportSize)
+                return
+            }
+            if direction == .left, current.node.depth >= 2, let parent, parent.rect.minX < current.rect.minX - 4 {
                 applyFocusTarget(.node(parent.id), layout: layout, viewportSize: viewportSize)
                 return
             }
@@ -433,7 +460,8 @@ struct NetworkMapView: Screen {
         width: Float,
         height: Float
     ) -> Void {
-        let topoKey = snapshot.nodes.map(\.id).joined(separator: "|")
+        let topoKey = layout.nodes.map(\.id).joined(separator: "|")
+            + "#" + layout.collapsedNodeIDs.sorted().joined(separator: ",")
         let viewportSize = ImVec2(width, height)
         let resizedSignificantly = abs(viewportSize.x - mapState.lastViewportSize.x) > 8
             || abs(viewportSize.y - mapState.lastViewportSize.y) > 8
@@ -483,11 +511,18 @@ struct NetworkMapView: Screen {
         let orientButtons = orientationButtonRects(in: viewportRect)
         let zoomButtons = zoomButtonRects(rightOf: orientButtons)
 
-        // Precompute exact screen rects for every node card + every mini service icon inside it
+        // Precompute exact screen rects for every visible node card, disclosure triangle, and mini service icon
         let screenNodes: [RenderedNodeInfo] = layout.nodes.map { item in
             let cardRect = worldToScreen(item.rect, viewport: viewportRect)
-            let svcRects = computeServiceIconRects(for: item.node, in: cardRect)
-            return RenderedNodeInfo(layout: item, rect: cardRect, serviceIconRects: svcRects)
+            let isCollapsed = layout.isNodeCollapsed(item.id)
+            let disclosureRect = computeDisclosureRect(for: item.node, in: cardRect)
+            let svcRects = isCollapsed ? [] : computeServiceIconRects(for: item.node, in: cardRect)
+            return RenderedNodeInfo(
+                layout: item,
+                rect: cardRect,
+                disclosureRect: disclosureRect,
+                serviceIconRects: svcRects
+            )
         }
 
         // Record live transform & layout for OS-level and in-app drop hit-testing (#359)
@@ -570,6 +605,7 @@ struct NetworkMapView: Screen {
             .onTap { [self] in
                 handleViewportTap(
                     viewportRect: viewportRect,
+                    snapshot: snapshot,
                     layout: layout,
                     screenNodes: screenNodes,
                     orientButtons: orientButtons,
@@ -699,6 +735,13 @@ struct NetworkMapView: Screen {
                     }
 
                 case .p2pPeer:
+                    if node.isCollapsible {
+                        let isCollapsed = layout.isNodeCollapsed(node.id)
+                        MenuItem(isCollapsed ? "Expand Fabrics" : "Collapse Fabrics") {
+                            mapState.toggleCollapsed(for: node, in: snapshot)
+                        }
+                        Separator()
+                    }
                     if node.supportsAFP {
                         MenuItem("Browse Files (AFP)", shortcut: "Cmd+O") {
                             mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
@@ -738,6 +781,13 @@ struct NetworkMapView: Screen {
                     }
 
                 case .localPort, .routerGateway, .arapGateway:
+                    if node.isCollapsible {
+                        let isCollapsed = layout.isNodeCollapsed(node.id)
+                        MenuItem(isCollapsed ? "Expand Branch" : "Collapse Branch") {
+                            mapState.toggleCollapsed(for: node, in: snapshot)
+                        }
+                        Separator()
+                    }
                     MenuItem("Rescan Network") {
                         state.refreshNetworkMapDiscovery()
                     }
@@ -746,6 +796,25 @@ struct NetworkMapView: Screen {
                     }
                     MenuItem(gatewaySettingsMenuLabel(for: node)) {
                         state.openSettingsForNetworkMapGateway(node)
+                    }
+                    Separator()
+                    MenuItem("Get Info", shortcut: "Cmd+I") {
+                        state.openNetworkMapInspector(for: node)
+                    }
+
+                case .zoneGroup:
+                    if node.isCollapsible {
+                        let isCollapsed = layout.isNodeCollapsed(node.id)
+                        MenuItem(isCollapsed ? "Expand Zone" : "Collapse Zone") {
+                            mapState.toggleCollapsed(for: node, in: snapshot)
+                        }
+                        Separator()
+                    }
+                    MenuItem("Rescan Network") {
+                        state.refreshNetworkMapDiscovery()
+                    }
+                    MenuItem("Open Packet Monitor") {
+                        state.showNetworkMapNodeInPacketMonitor(node)
                     }
                     Separator()
                     MenuItem("Get Info", shortcut: "Cmd+I") {
@@ -876,6 +945,7 @@ struct NetworkMapView: Screen {
     private struct RenderedNodeInfo {
         let layout: NetworkMapNodeLayout
         let rect: ScreenRect
+        let disclosureRect: ScreenRect?
         let serviceIconRects: [(capability: NetworkMapServiceCapability, rect: ScreenRect)]
     }
 
@@ -1088,6 +1158,18 @@ struct NetworkMapView: Screen {
         return ScreenRect(minX: p0.x, minY: p0.y, maxX: p1.x, maxY: p1.y)
     }
 
+    /// Computes the clickable screen bounding rect for a collapsible branch node's Classic Mac
+    /// CDEF 4 disclosure triangle (nil when `!node.isCollapsible`).
+    private func computeDisclosureRect(for node: NetworkMapNode, in card: ScreenRect) -> ScreenRect? {
+        guard node.isCollapsible else { return nil }
+        let z = mapState.zoom
+        let minX = card.minX + 2.0 * z
+        let maxX = card.minX + 20.0 * z
+        let midY = (card.minY + card.maxY) * 0.5
+        let halfH = min(card.height * 0.45, 14.0 * z)
+        return ScreenRect(minX: minX, minY: midY - halfH, maxX: maxX, maxY: midY + halfH)
+    }
+
     /// Computes exact screen bounding rects for the frameless service icons inside a node card
     /// using the exact same linear camera scale `z` as the card itself so nothing swims during zoom/pan.
     private func computeServiceIconRects(
@@ -1099,10 +1181,11 @@ struct NetworkMapView: Screen {
 
         let z = mapState.zoom
         let isHub = (node.kind == .hub)
-        let isGateway = node.kind.isGateway
-        let padX: Float = 8.0 * z
-        let mainIconDim: Float = (isHub ? 30.0 : (isGateway ? 24.0 : 26.0)) * z
-        let textX = card.minX + padX + mainIconDim + 7.0 * z
+        let isBranch = node.kind.isBranch
+        let padX: Float = (node.isCollapsible ? 19.0 : 8.0) * z
+        let mainIconDim: Float = (isHub ? 30.0 : (node.isCollapsible ? 22.0 : (isBranch ? 24.0 : 26.0))) * z
+        let iconTextGap: Float = (node.isCollapsible ? 6.0 : 7.0) * z
+        let textX = card.minX + padX + mainIconDim + iconTextGap
         let titleFontSize: Float = (isHub ? 13.5 : 12.5) * z
         let svcDim: Float = 14.0 * z
         let svcGap: Float = 5.0 * z
@@ -1315,6 +1398,7 @@ struct NetworkMapView: Screen {
 
     private func handleViewportTap(
         viewportRect: ScreenRect,
+        snapshot: NetworkMapSnapshot,
         layout: NetworkMapLayout,
         screenNodes: [RenderedNodeInfo],
         orientButtons: OrientationButtonRects,
@@ -1362,11 +1446,16 @@ struct NetworkMapView: Screen {
             mapState.hasManualCamera = true
             return
         }
-        // Check if clicking one of the mini 14x14 service icons inside a node card -> launch that service's default action!
+        // Check disclosure triangles and mini 14x14 service icons inside node cards first
         for entry in screenNodes.reversed() {
             guard entry.rect.contains(mouse) else { continue }
+            let node = entry.layout.node
+            if let triRect = entry.disclosureRect, triRect.contains(mouse) {
+                mapState.selectedNodeID = node.id
+                mapState.toggleCollapsed(for: node, in: snapshot)
+                return
+            }
             for (cap, iconRect) in entry.serviceIconRects where iconRect.contains(mouse) {
-                let node = entry.layout.node
                 mapState.selectedNodeID = node.id
                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                 triggerServiceIconAction(capability: cap, on: node)
@@ -1515,6 +1604,8 @@ struct NetworkMapView: Screen {
             return icons.peer32 != ImTextureID_Invalid ? icons.peer32 : icons.peers32
         case .routerGateway:
             return icons.router32
+        case .zoneGroup:
+            return icons.networkMap32 != ImTextureID_Invalid ? icons.networkMap32 : icons.appleTalk32
         case .arapClient:
             return icons.modem32
         case .macSystem6:
@@ -1746,6 +1837,7 @@ struct NetworkMapView: Screen {
             drawNodeCardWorld(
                 dl: dl,
                 layoutNode: entry.layout,
+                isCollapsed: layout.isNodeCollapsed(node.id),
                 isSelected: isSelected,
                 showKeyboardFocus: showCardFocus,
                 isDropTarget: isDropTarget,
@@ -1803,6 +1895,7 @@ struct NetworkMapView: Screen {
                 dl: dl,
                 canvasRect: rect,
                 snapshot: snapshot,
+                layout: layout,
                 screenNodes: screenNodes,
                 orientButtons: orientButtons,
                 zoomButtons: zoomButtons,
@@ -2022,6 +2115,7 @@ struct NetworkMapView: Screen {
     private func drawNodeCardWorld(
         dl: UnsafeMutablePointer<ImDrawList>,
         layoutNode: NetworkMapNodeLayout,
+        isCollapsed: Bool,
         isSelected: Bool,
         showKeyboardFocus: Bool,
         isDropTarget: Bool = false,
@@ -2038,7 +2132,7 @@ struct NetworkMapView: Screen {
         let h = y1 - y0
 
         let isHub = (node.kind == .hub)
-        let isGateway = node.kind.isGateway
+        let isGateway = node.kind.isBranch
 
         // 1px stepped pixel-notched Classic Mac OS 9 drop shadow (zero anti-aliased rounding!)
         let dropX: Float = 2.0
@@ -2197,9 +2291,26 @@ struct NetworkMapView: Screen {
             isDark: isDark
         )
 
+        // Optional Classic Mac OS 8/9 CDEF 4 disclosure triangle on collapsible branch cards
+        if node.isCollapsible {
+            let triLeft = Int32((x0 + 4.0).rounded())
+            let triTop = Int32((y0 + (h - 12.0) * 0.5).rounded())
+            platinum_draw_disclosure_triangle(
+                dl,
+                triLeft,
+                triTop,
+                triLeft + 12,
+                triTop + 12,
+                !isCollapsed,
+                isActiveWindow,
+                false
+            )
+        }
+
         // Left pixel-art 32x32 icon in 1.0x world space (transformed coherently with card!)
-        let padX: Float = 8.0
-        let baseIconDim: Float = isHub ? 30.0 : (isGateway ? 24.0 : 26.0)
+        let padX: Float = node.isCollapsible ? 19.0 : 8.0
+        let baseIconDim: Float = isHub ? 30.0 : (node.isCollapsible ? 22.0 : (isGateway ? 24.0 : 26.0))
+        let iconTextGap: Float = node.isCollapsible ? 6.0 : 7.0
         let iconX = x0 + padX
         let iconY = y0 + (h - baseIconDim) * 0.5
         let tex = Self.iconTexture(for: node.icon, dark: isDark)
@@ -2215,32 +2326,56 @@ struct NetworkMapView: Screen {
             )
         }
 
-        // Right column: Title + optional frameless 14x14 service icons in exact 1.0x world space!
-        let textX = iconX + baseIconDim + 7.0
+        // Right column: Title + optional collapsed descendant summary OR frameless 14x14 service icons
+        let textX = iconX + baseIconDim + iconTextGap
         let titleFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+        let subFont = AppFonts.geneva ?? AppFonts.genevaList ?? titleFont
         let baseTitleSize: Float = isHub ? 13.5 : 12.5
-        let svcs = node.visibleCardServices
+        let collapsedSubText: String? = (isCollapsed && node.isCollapsible) ? node.collapsedSummary : nil
+        let showCollapsedSummary = (collapsedSubText?.isEmpty == false)
+        let svcs = showCollapsedSummary ? [] : node.visibleCardServices
         let hasSvcs = !svcs.isEmpty
         let svcDim: Float = 14.0
         let svcGap: Float = 5.0
         let rowGap: Float = 3.0
+        let subFontSize: Float = 11.0
+        let subRowGap: Float = 2.0
 
         let titleY: Float
         let svcIconY: Float
-        if hasSvcs {
+        let subY: Float
+        if showCollapsedSummary {
+            let totalContentH = baseTitleSize + subRowGap + subFontSize
+            titleY = y0 + (h - totalContentH) * 0.5
+            subY = titleY + baseTitleSize + subRowGap
+            svcIconY = 0
+        } else if hasSvcs {
             let totalContentH = baseTitleSize + rowGap + svcDim
             titleY = y0 + (h - totalContentH) * 0.5
             svcIconY = titleY + baseTitleSize + rowGap
+            subY = 0
         } else {
             titleY = y0 + (h - baseTitleSize) * 0.5
             svcIconY = 0
+            subY = 0
         }
 
-        let worldTextAvailW = max(18.0, Float(layoutNode.rect.width) - 8.0 - baseIconDim - 7.0 - 15.0)
+        let worldTextAvailW = max(18.0, Float(layoutNode.rect.width) - padX - baseIconDim - iconTextGap - 15.0)
         let baseScaleRatio = baseTitleSize / 13.0
         let clippedTitle = truncateText(node.title, maxWidth: worldTextAvailW / baseScaleRatio, font: titleFont)
         clippedTitle.withCString { cstr in
             CImGui_DrawListAddTextUnclipped(dl, titleFont, baseTitleSize, textX, titleY, titleCol, cstr)
+        }
+
+        if let summary = collapsedSubText, !summary.isEmpty {
+            let summaryCol: ImU32 = isSelected
+                ? (isDark ? IM_COL32(0xD8, 0xDF, 0xF2, 0xFF) : IM_COL32(0x1E, 0x2A, 0x4E, 0xFF))
+                : (isDark ? IM_COL32(0xB0, 0xB6, 0xC8, 0xFF) : IM_COL32(0x46, 0x48, 0x52, 0xFF))
+            let subScaleRatio = subFontSize / 12.0
+            let clippedSub = truncateText(summary, maxWidth: (worldTextAvailW + 6.0) / subScaleRatio, font: subFont)
+            clippedSub.withCString { cstr in
+                CImGui_DrawListAddTextUnclipped(dl, subFont, subFontSize, textX, subY, summaryCol, cstr)
+            }
         }
 
         if hasSvcs {
@@ -2470,6 +2605,7 @@ struct NetworkMapView: Screen {
         dl: UnsafeMutablePointer<ImDrawList>,
         canvasRect: ScreenRect,
         snapshot: NetworkMapSnapshot,
+        layout: NetworkMapLayout,
         screenNodes: [RenderedNodeInfo],
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects,
@@ -2561,9 +2697,30 @@ struct NetworkMapView: Screen {
             return
         }
 
-        // Check if hovering any frameless 14x14/16x16 service icon inside any node card
+        // Check if hovering a disclosure triangle or frameless 14x14 service icon inside any node card
         for entry in screenNodes.reversed() {
             guard entry.rect.contains(mouse) else { continue }
+            let node = entry.layout.node
+            if let triRect = entry.disclosureRect, triRect.contains(mouse) {
+                ImGui.SetMouseCursor(ImGuiMouseCursor(ImGuiMouseCursor_Hand.rawValue))
+                let isCollapsed = layout.isNodeCollapsed(node.id)
+                let tipTitle: String
+                if isCollapsed, let summary = node.collapsedSummary, !summary.isEmpty {
+                    tipTitle = "Expand \(node.title) (\(summary))"
+                } else {
+                    tipTitle = isCollapsed ? "Expand \(node.title)" : "Collapse \(node.title)"
+                }
+                drawPlatinumTooltip(
+                    dl: dl,
+                    anchor: triRect,
+                    bounds: canvasRect,
+                    icon: ImTextureID_Invalid,
+                    title: tipTitle,
+                    subtitle: "",
+                    isDark: isDark
+                )
+                return
+            }
             for (cap, iconRect) in entry.serviceIconRects {
                 if iconRect.contains(mouse) {
                     ImGui.SetMouseCursor(ImGuiMouseCursor(ImGuiMouseCursor_Hand.rawValue))
