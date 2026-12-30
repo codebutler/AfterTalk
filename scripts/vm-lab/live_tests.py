@@ -356,7 +356,9 @@ def test_disconnect_mid_write(lab: Lab) -> None:
 
     lab.mount(server)
     mac.drag(lab.at.upload, lab.at.shared_volume)
-    time.sleep(3)
+    # The question whether to replace the file covers part of the Stickies note.
+    wait_until("the Finder to ask about replacing", lambda: not mac.shows(200, 180, STICKY_YELLOW), 60)
+    mac.wait_stable(1)
     mac.screenshot("replace-partial-file")
     mac.key("Return")
     wait_until("the second upload to finish", lambda: upload.exists() and upload.read_bytes() == data, 90, 1)
@@ -373,6 +375,9 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "print-8.1": (test_print, MAC_OS_81),
     "disconnect-8.1": (test_disconnect_mid_write, MAC_OS_81),
 }
+
+for copy in "bcdef":  # Temporary: repeat the test that failed once
+    TESTS[f"disconnect-8.1{copy}"] = TESTS["disconnect-8.1"]
 
 
 def run_test(name: str, index: int, args: argparse.Namespace) -> bool:

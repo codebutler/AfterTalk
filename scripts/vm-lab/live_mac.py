@@ -364,7 +364,13 @@ class Mac:
 
     def drag(self, start: Tuple[int, int], end: Tuple[int, int]) -> None:
         self.move(*start)
+        before = self.pixels()
         self._x(["xdotool", "mousedown", "1"])
+        # A busy Finder that sees the press late takes the whole drag for a click, so wait for
+        # the icon to highlight. One that is already selected does not change.
+        deadline = time.monotonic() + 3
+        while self.pixels() == before and time.monotonic() < deadline:
+            time.sleep(0.1)
         time.sleep(0.4)
         self._glide(start, end)
         self._x(["xdotool", "mouseup", "1"])
