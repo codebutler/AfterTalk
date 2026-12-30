@@ -1481,8 +1481,8 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 ## Control from the native AfterTalk app
 
-1. On a desktop host you want to manage remotely, open **Settings → Remote Management**, toggle remote management on, review **Allow MCP Tunneling** and **Allowed Root Folders**, and click **Add…** beneath **Authorized Admin Keys** to generate a one-time key.
-2. On your client Mac or Linux desktop, choose **Connect to a remote AfterTalk host** right in the first-run **Setup Assistant** (or open **AfterTalk → Switch Host…**, the toolbar **Utilities ▾ → Switch Host…** menu, the Network Map Hub right-click menu, or click an `aftertalk://admin/…` invite link). Paste the key or link into the 3-line wrapping **Admin Key or Link** box and click **Connect** (optional direct LAN WebSocket URL entry stays tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure, using Trust-On-First-Use certificate pinning so you never have to type SHA-256 fingerprints manually).
+1. On a desktop host you want to manage remotely, open **Settings → Remote Management**, toggle remote management on, review **Allow Remote Management over P2P**, **Allow MCP Tunneling**, **Allow Direct LAN Connections**, and **Allowed Remote Browse Folders**, and click **Add…** beneath **Authorized Admin Keys** to generate a one-time key.
+2. On your client Mac or Linux desktop, choose **Connect to a remote host** right in the first-run **Setup Assistant** (or open **AfterTalk → Switch Host…**, the toolbar **Utilities ▾ → Switch Host…** menu, the Network Map Hub right-click menu, or click an `aftertalk://admin/…` invite link). Paste the key or link into the 3-line wrapping **Admin Key or Link** box and click **Connect** (optional direct LAN WebSocket URL entry stays tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure, using Trust-On-First-Use certificate pinning so you never have to type SHA-256 fingerprints manually).
 3. While connected to a remote host, AfterTalk displays unmistakable Classic Platinum remote indicators — the window title bar appends the host name (`AfterTalk — Studio Pi`), a sunken Finder-style header bar sits directly beneath the title bar above the toolbar (`Connected to Studio Pi` in Charcoal 12pt with transport and role details on hover, plus the dedicated Remote Management icon and **Disconnect**), and folder pickers open the sandboxed **Choose Folder on Studio Pi** remote path browser.
 
 ![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/wizard-remote-host.png)
@@ -1560,7 +1560,7 @@ aft mcp --pair aftadmin1... --remote-endpoint 192.168.1.50:8749
 aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749
 ```
 
-Standard MCP JSON-RPC 2.0 frames stream directly through an encrypted Plane 2 `mcp` channel; the daemon enforces `allow_mcp_tunneling` and automatically locks `read_only` keys to read-only MCP tools.
+Standard MCP JSON-RPC 2.0 frames stream directly through an encrypted remote tunnel; the daemon enforces `allow_mcp_tunneling` and automatically locks `read_only` keys to read-only MCP tools.
 
 ***
 
@@ -1583,7 +1583,7 @@ AfterTalk prints `afp://127.0.0.1:<port>/Vintage` so Finder or `aft afp mount` c
 
 ## Direct LAN Connections (HTTPS / WSS)
 
-When running on an isolated retro LAN with no internet access for WebRTC signaling, start the daemon with `--listen`:
+When running on a local network without internet access, start the daemon with `--listen`:
 
 ```bash
 # Auto-generates persistent self-signed X.509 P-256 cert + prints SHA-256 fingerprint
@@ -2790,7 +2790,7 @@ Standalone mode communicates over standard input and output (or `--transport htt
 
 ## Control a remote headless daemon (`aft mcp --remote`)
 
-Connect local AI clients (Claude Desktop, Claude Code, Codex, Cursor, VS Code) to a remote headless AfterTalk daemon over its encrypted Plane 2 `mcp` binary tunnel — with zero port forwarding or SSH tunnels:
+Connect local AI clients (Claude Desktop, Claude Code, Codex, Cursor, VS Code) to a remote headless AfterTalk host over its encrypted remote tunnel — with zero port forwarding or SSH tunnels:
 
 ```json title="claude_desktop_config.json"
 {
