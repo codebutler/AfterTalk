@@ -149,6 +149,7 @@ export async function startBasiliskMachine({
   const etherSAB = new SharedArrayBuffer(ETHER_RING_BYTES);
   const etherWriter = createEtherRingWriter(etherSAB);
   let etherIrqPending = false;
+  let guestHasSentFrame = false;
 
   const clipboardSAB = new SharedArrayBuffer(CLIPBOARD_BUFFER_SIZE);
   writeClipboardBuffer(clipboardSAB, '');
@@ -186,6 +187,7 @@ export async function startBasiliskMachine({
     } else if (m.type === 'disk-activity') {
       onDiskActivity?.();
     } else if (m.type === 'net-send') {
+      guestHasSentFrame = true;
       onNetSend?.(m.frame);
     } else if (m.type === 'ether-init') {
       etherMac = m.mac;
@@ -397,7 +399,10 @@ export async function startBasiliskMachine({
 
   return {
     receiveEthernet(frameBytes) {
-      if (!alive) return;
+      // A Mac's network card hears nothing until its driver opens. An Ethernet interrupt during
+      // early startup can make Basilisk II write through a bad pointer and crash, so drop frames
+      // until the Mac sends its first one: an AARP probe (Inside AppleTalk, 2nd Ed., Ch. 2).
+      if (!alive || !guestHasSentFrame) return;
       if (!etherWriter.push(frameBytes)) return;
       raiseEtherIrq();
     },

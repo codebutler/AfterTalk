@@ -571,7 +571,6 @@ export function isBenignEmulatorStderrInfo(text) {
 
 /**
  * The first uncaught page error thrown inside an emulator's WebAssembly module, or null.
- * The machine's state stays "running" after such a crash, so the error is the only sign of it.
  */
 export function findEmulatorCrash(pageErrors) {
   return pageErrors.find(
