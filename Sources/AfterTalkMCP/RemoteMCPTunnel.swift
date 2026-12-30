@@ -33,6 +33,9 @@ public actor MCPBinaryTunnelTransport: Transport {
     private var pumpTask: Task<Void, Never>?
     private var isConnected = false
 
+    /// Longest accepted JSON-RPC line. A peer that never sends a newline would otherwise fill memory.
+    static let maxLineBytes = 32 * 1024 * 1024
+
     public init(channel: BinaryTunnelChannel, logger: Logger = Logger(label: "com.codebutler.aftertalk.mcp.tunnel")) {
         self.channel = channel
         self.logger = logger
@@ -49,13 +52,19 @@ public actor MCPBinaryTunnelTransport: Transport {
         pumpTask = Task {
             var lineBuffer = Data()
             for await chunk in ch.incoming {
-                lineBuffer.append(chunk)
-                while let nlIdx = lineBuffer.firstIndex(of: 0x0A) {
-                    let line = Data(lineBuffer[lineBuffer.startIndex..<nlIdx])
-                    lineBuffer.removeSubrange(lineBuffer.startIndex...nlIdx)
-                    if !line.isEmpty {
-                        cont.yield(line)
+                var rest = chunk[...]
+                while let newline = rest.firstIndex(of: 0x0A) {
+                    lineBuffer.append(rest[..<newline])
+                    rest = rest[rest.index(after: newline)...]
+                    if !lineBuffer.isEmpty {
+                        cont.yield(lineBuffer)
+                        lineBuffer = Data()
                     }
+                }
+                lineBuffer.append(rest)
+                if lineBuffer.count > Self.maxLineBytes {
+                    cont.finish(throwing: AfterTalkMCPError.operationFailed("MCP message exceeds \(Self.maxLineBytes) bytes."))
+                    return
                 }
             }
             if !lineBuffer.isEmpty {
@@ -94,6 +103,10 @@ public enum DaemonMCPTunnelFactory {
     /// Accepts an incoming `.mcp` channel on the daemon, enforcing
     /// `config.remoteManagement.allowMCPTunneling` and mapping `AdminRole.readOnly`
     /// directly onto `MCPConfiguration(readOnly: true)`.
+    ///
+    /// Host files are limited to `remoteManagement.allowedBrowseRoots`, as on the CBOR control plane.
+    /// With no folders configured, administrators are not limited (they already manage every service)
+    /// and read-only clients cannot reach host files at all.
     public static func acceptMCPChannel(
         channel: BinaryTunnelChannel,
         supervisor: DaemonSupervisor,
@@ -105,6 +118,9 @@ public enum DaemonMCPTunnelFactory {
         }
 
         let effectiveReadOnly = (role != .admin)
+        let browseRoots = config.remoteManagement.allowedBrowseRoots.filter {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
         let mcpConfig = MCPConfiguration(
             serverName: config.hostName,
             serverVersion: "1.0.0",
@@ -113,7 +129,8 @@ public enum DaemonMCPTunnelFactory {
             readOnly: effectiveReadOnly,
             defaultInterface: config.defaultInterface,
             defaultTransportType: config.defaultTransport,
-            defaultReceiveInterface: config.defaultReceiveInterface
+            defaultReceiveInterface: config.defaultReceiveInterface,
+            allowedLocalRoots: effectiveReadOnly || !browseRoots.isEmpty ? browseRoots : nil
         )
         let backend = StandaloneMCPBackend(
             configuration: mcpConfig,
@@ -181,9 +198,10 @@ public enum RemoteMCPStdioBridge {
             }
         }
 
-        await stdinToRemote.value
-        // Give remote a brief window to flush final response before tearing down if stdin closed immediately.
+        // The daemon closes the channel after it has answered everything it received before our EOF.
+        // Waiting for stdin as well would keep the bridge running after the daemon went away.
         await remoteToStdout.value
+        stdinToRemote.cancel()
         await channel.close()
     }
 

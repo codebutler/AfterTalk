@@ -13,6 +13,7 @@
 // - Unauthenticated Beacons: `0x15` -> `0x06` (`FUN_0000e7a8`), `0x14` -> `0x01` (`FUN_000072fc`).
 
 import Foundation
+import Logging
 public import AppleTalkCore
 
 // MARK: - High-Level Authentic NetCommander Client
@@ -620,6 +621,9 @@ public enum ANAClient {
                 case .error(let code):
                     if code == .unsupportedVersion {
                         lastError = ANAClientError.remoteError(code, "Auth tier \(tier) not supported by workstation")
+                        // Authentic behavior (`01-ana-ard.md` §3), but this reply is unauthenticated and
+                        // later tiers are weaker, so leave a trace. `preferredTier` disables fallback.
+                        ANASession.logger.warning("Workstation declined auth tier \(tier); trying the next, weaker tier if one is available")
                         continue // Fall back to next tier!
                     } else if code == .lockedOut {
                         throw ANAClientError.authenticationFailed("Workstation has no password set or is locked out (-6410).")

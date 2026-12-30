@@ -8,6 +8,7 @@
 
 #if !os(WASI)
 import Foundation
+import Logging
 public import MCP
 import AFPProtocol
 import AFPSession
@@ -22,13 +23,12 @@ extension StandaloneMCPBackend {
     public func listFiles(target: FileTarget, includeHidden: Bool) async throws -> Value {
         switch target {
         case .afp(let sid, let volume, let path):
-            let managed = try await requireSession(sid, ensuringVolume: volume)
-            let volName = await managed.session.volumeName ?? volume ?? ""
-            let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-            let result = try await coordinator.withExclusiveAccess(for: sid) {
-                try await self.withRemoteDirectory(session: managed.session, slashPath: normPath) {
-                    try await managed.session.listDirectory(nil)
+            let (volName, normPath, result) = try await withAFPVolume(sid, volume: volume) { session, volName in
+                let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
+                let result = try await self.withRemoteDirectory(session: session, slashPath: normPath) {
+                    try await session.listDirectory(nil)
                 }
+                return (volName, normPath, result)
             }
             let filtered = includeHidden ? result.items : result.items.filter { !($0.finderInfo?.finderFlags.contains(FinderFlags(rawValue: 0x4000)) ?? false) && !$0.name.hasPrefix(".") }
             let baseComps = MCPPathNormalizer.normalizeComponents(normPath, volumeName: volName)
@@ -43,7 +43,7 @@ extension StandaloneMCPBackend {
             ])
 
         case .local(let rawPath):
-            let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
+            let expanded = try resolveLocalPath(rawPath)
             let url = URL(fileURLWithPath: expanded)
             let contents = try FileManager.default.contentsOfDirectory(
                 at: url,
@@ -148,24 +148,25 @@ extension StandaloneMCPBackend {
     public func statFile(target: FileTarget, includeRecursiveSize: Bool) async throws -> Value {
         switch target {
         case .afp(let sid, let volume, let path):
-            let managed = try await requireSession(sid, ensuringVolume: volume)
-            let volName = await managed.session.volumeName ?? volume ?? ""
-            let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-            let info = try await coordinator.withExclusiveAccess(for: sid) {
-                try await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                    try await managed.session.getFileInfo(leaf)
+            let (volName, normPath, info, recursiveTotal) = try await withAFPVolume(sid, volume: volume) { session, volName in
+                let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
+                let info = try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                    try await session.getFileInfo(leaf)
                 }
+                let total: Int64? = includeRecursiveSize && info.isDirectory
+                    ? try await self.computeRecursiveAFPSize(session: session, components: Self.components(of: normPath))
+                    : nil
+                return (volName, normPath, info, total)
             }
             let comps = MCPPathNormalizer.normalizeComponents(normPath, volumeName: volName)
             var dict = Self.encodeAFPFileInfo(info, volumeName: volName, parentComponents: Array(comps.dropLast())).objectValue ?? [:]
-            if includeRecursiveSize && info.isDirectory {
-                let total = try await computeRecursiveAFPSize(session: managed.session, path: normPath)
-                dict["recursive_total_bytes"] = .int(Int(total))
+            if let recursiveTotal {
+                dict["recursive_total_bytes"] = .int(Int(recursiveTotal))
             }
             return .object(dict)
 
         case .local(let rawPath):
-            let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
+            let expanded = try resolveLocalPath(rawPath)
             let attrs = try FileManager.default.attributesOfItem(atPath: expanded)
             let isDir = (attrs[.type] as? FileAttributeType) == .typeDirectory
             let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
@@ -210,28 +211,27 @@ extension StandaloneMCPBackend {
 
         switch target {
         case .afp(let sid, let volume, let path):
-            let managed = try await requireSession(sid, ensuringVolume: volume)
-            let volName = await managed.session.volumeName ?? volume ?? ""
-            let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-            let (data, fType) = try await coordinator.withExclusiveAccess(for: sid) { () -> (Data, String?) in
-                try await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                    let info = try await managed.session.getFileInfo(leaf)
+            let (data, fType) = try await withAFPVolume(sid, volume: volume) { session, volName -> (Data, String?) in
+                let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
+                return try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                    let info = try await session.getFileInfo(leaf)
+                    let type = info.finderInfo?.fileType.stringValue
                     let forkLen = isResource ? info.resourceForkLength : info.dataForkLength
-                    if forkLen <= 0 {
-                        return (Data(), info.finderInfo?.fileType.stringValue)
+                    let remaining = forkLen - Int64(clamping: startOffset)
+                    guard remaining > 0 else { return (Data(), type) }
+                    let readLen = Int(min(Int64(maxInline), remaining))
+                    // `FPRead` offsets are signed 32-bit (Inside AppleTalk, 2nd Ed., ch. 13, FPRead).
+                    let end = Int32(clamping: startOffset + readLen)
+                    if isResource, let offset = Int32(exactly: startOffset) {
+                        return (try await session.readResourceForkRange(leaf, offset: offset, length: end - offset), type)
                     }
-                    if isResource {
-                        let readLen = Int32(min(Int64(maxInline), max(0, forkLen - Int64(startOffset))))
-                        let bytes = readLen > 0
-                            ? try await managed.session.readResourceForkRange(leaf, offset: Int32(startOffset), length: readLen)
-                            : Data()
-                        return (bytes, info.finderInfo?.fileType.stringValue)
-                    } else {
-                        let downloaded = try await managed.session.download(leaf)
-                        let sliceEnd = min(downloaded.dataFork.count, startOffset + maxInline)
-                        let bytes = startOffset < downloaded.dataFork.count ? downloaded.dataFork.subdata(in: startOffset..<sliceEnd) : Data()
-                        return (bytes, info.finderInfo?.fileType.stringValue)
+                    if !isResource, Int64(end) < forkLen, end < Int32.max {
+                        let head = try await session.readFileHead(leaf, length: Int(end))
+                        return (MCPArgument.window(of: head, offset: startOffset, length: readLen), type)
                     }
+                    let full = try await session.download(leaf)
+                    let fork = isResource ? full.resourceFork : full.dataFork
+                    return (MCPArgument.window(of: fork, offset: startOffset, length: readLen), type)
                 }
             }
             rawData = data
@@ -240,8 +240,7 @@ extension StandaloneMCPBackend {
         default:
             let file = try await extractClassicMacFile(target: target)
             let full = isResource ? file.resourceFork : file.dataFork
-            let end = min(full.count, startOffset + maxInline)
-            rawData = startOffset < full.count ? full.subdata(in: startOffset..<end) : Data()
+            rawData = MCPArgument.window(of: full, offset: startOffset, length: maxInline)
             fileType = file.finderInfo.fileType.stringValue
         }
 
@@ -289,10 +288,6 @@ extension StandaloneMCPBackend {
         overwrite: Bool,
         createParents: Bool
     ) async throws -> Value {
-        let managed = try await requireSession(sessionID, ensuringVolume: volume)
-        let volName = await managed.session.volumeName ?? volume ?? ""
-        let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-
         let bytes: Data
         switch encoding.lowercased() {
         case "base64":
@@ -322,12 +317,16 @@ extension StandaloneMCPBackend {
             resolvedFinderInfo = nil
         }
 
-        return try await coordinator.withExclusiveAccess(for: sessionID) {
-            try await self.withRemoteParent(session: managed.session, slashPath: normPath, createParents: createParents) { leaf in
+        return try await withAFPVolume(sessionID, volume: volume) { session, volName in
+            let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
+            try await self.withRemoteParent(session: session, slashPath: normPath, createParents: createParents) { leaf in
                 if overwrite {
-                    try? await managed.session.delete(leaf)
+                    try await self.replaceRemoteFile(session: session, name: leaf) { name in
+                        try await session.upload(bytes, resourceFork: Data(), finderInfo: resolvedFinderInfo, to: name)
+                    }
+                } else {
+                    try await session.upload(bytes, resourceFork: Data(), finderInfo: resolvedFinderInfo, to: leaf)
                 }
-                try await managed.session.upload(bytes, resourceFork: Data(), finderInfo: resolvedFinderInfo, to: leaf)
             }
             return .object([
                 "session_id": .string(sessionID),
@@ -391,10 +390,9 @@ extension StandaloneMCPBackend {
 
             switch destination {
             case .afp(let sid, let volume, let rawPath):
-                let managed = try await requireSession(sid, ensuringVolume: volume)
-                let volName = await managed.session.volumeName ?? volume ?? ""
-                let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
-                let finalPath = normPath == "/" ? classicFile.filename : normPath
+                // Shown while uploading; the exact path is resolved once the volume is selected.
+                let requestedPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volume)
+                let displayPath = requestedPath == "/" ? classicFile.filename : requestedPath
 
                 await transferTracker.update(
                     transferID: transferID,
@@ -404,7 +402,7 @@ extension StandaloneMCPBackend {
                     forceNotify: true
                 )
                 if let progress {
-                    await progress(0, Double(totalBytes), "Uploading \(finalPath) (\(totalBytes) bytes)")
+                    await progress(0, Double(totalBytes), "Uploading \(displayPath) (\(totalBytes) bytes)")
                 }
 
                 let uploadBridge = MCPAFPProgressBridge(
@@ -414,16 +412,21 @@ extension StandaloneMCPBackend {
                     reporter: progress
                 )
 
-                let payload: Value = try await coordinator.withExclusiveAccess(for: sid) {
-                    try await self.withRemoteParent(session: managed.session, slashPath: finalPath, createParents: createParents) { leaf in
-                        try? await managed.session.delete(leaf)
-                        try await managed.session.upload(
-                            classicFile.dataFork,
-                            resourceFork: rsrcToWrite,
-                            finderInfo: preserveMetadata ? finalFinderInfo : nil,
-                            to: leaf,
-                            progress: uploadBridge
-                        )
+                let payload: Value = try await withAFPVolume(sid, volume: volume) { session, volName in
+                    // A file name may itself contain "/", so the source's own name stays one component.
+                    let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
+                    let components = normPath == "/" ? [classicFile.filename] : Self.components(of: normPath)
+                    let finalPath = components.joined(separator: "/")
+                    try await self.withRemoteParent(session: session, components: components, createParents: createParents) { leaf in
+                        try await self.replaceRemoteFile(session: session, name: leaf) { name in
+                            try await session.upload(
+                                classicFile.dataFork,
+                                resourceFork: rsrcToWrite,
+                                finderInfo: preserveMetadata ? finalFinderInfo : nil,
+                                to: name,
+                                progress: uploadBridge
+                            )
+                        }
                     }
                     return .object([
                         "transfer_id": .string(transferID),
@@ -439,12 +442,12 @@ extension StandaloneMCPBackend {
 
                 await transferTracker.complete(transferID: transferID, finalBytes: totalBytes)
                 if let progress {
-                    await progress(Double(totalBytes), Double(totalBytes), "Completed upload of \(finalPath)")
+                    await progress(Double(totalBytes), Double(totalBytes), "Completed upload of \(displayPath)")
                 }
                 return payload
 
             case .local(let rawPath):
-                let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
+                let expanded = try resolveLocalPath(rawPath)
                 let dstURL = URL(fileURLWithPath: expanded)
                 await transferTracker.update(
                     transferID: transferID,
@@ -501,15 +504,12 @@ extension StandaloneMCPBackend {
         volume: String?,
         recursive: Bool
     ) async throws -> Value {
-        let managed = try await requireSession(sessionID, ensuringVolume: volume)
-        let volName = await managed.session.volumeName ?? volume ?? ""
-        let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-
-        return try await coordinator.withExclusiveAccess(for: sessionID) {
+        try await withAFPVolume(sessionID, volume: volume) { session, volName in
+            let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
             switch action.lowercased() {
             case "mkdir":
-                try await self.withRemoteParent(session: managed.session, slashPath: normPath, createParents: true) { leaf in
-                    try await managed.session.createDirectory(leaf)
+                try await self.withRemoteParent(session: session, slashPath: normPath, createParents: true) { leaf in
+                    try await session.createDirectory(leaf)
                 }
                 return .object(["action": .string("mkdir"), "path": .string(normPath), "ok": .bool(true)])
 
@@ -521,23 +521,23 @@ extension StandaloneMCPBackend {
                 let srcComps = normPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
                 let dstComps = normDest.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
                 if srcComps.dropLast() == dstComps.dropLast(), let sLeaf = srcComps.last, let dLeaf = dstComps.last {
-                    try await self.withRemoteParent(session: managed.session, slashPath: normPath) { _ in
-                        try await managed.session.rename(from: sLeaf, to: dLeaf)
+                    try await self.withRemoteParent(session: session, slashPath: normPath) { _ in
+                        try await session.rename(from: sLeaf, to: dLeaf)
                     }
                 } else {
-                    let downloaded = try await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                        try await managed.session.download(leaf)
+                    let downloaded = try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                        try await session.download(leaf)
                     }
-                    try await self.withRemoteParent(session: managed.session, slashPath: normDest, createParents: true) { leaf in
-                        try await managed.session.upload(
+                    try await self.withRemoteParent(session: session, slashPath: normDest, createParents: true) { leaf in
+                        try await session.upload(
                             downloaded.dataFork,
                             resourceFork: downloaded.resourceFork,
                             finderInfo: downloaded.finderInfo,
                             to: leaf
                         )
                     }
-                    try await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                        try await managed.session.delete(leaf)
+                    try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                        try await session.delete(leaf)
                     }
                 }
                 return .object(["action": .string(action), "from": .string(normPath), "to": .string(normDest), "ok": .bool(true)])
@@ -547,11 +547,11 @@ extension StandaloneMCPBackend {
                     throw AfterTalkMCPError.invalidArgument("'destination' is required for copy.")
                 }
                 let normDest = MCPPathNormalizer.slashPath(dest, volumeName: volName)
-                let downloaded = try await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                    try await managed.session.download(leaf)
+                let downloaded = try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                    try await session.download(leaf)
                 }
-                try await self.withRemoteParent(session: managed.session, slashPath: normDest, createParents: true) { leaf in
-                    try await managed.session.upload(
+                try await self.withRemoteParent(session: session, slashPath: normDest, createParents: true) { leaf in
+                    try await session.upload(
                         downloaded.dataFork,
                         resourceFork: downloaded.resourceFork,
                         finderInfo: downloaded.finderInfo,
@@ -562,10 +562,10 @@ extension StandaloneMCPBackend {
 
             case "delete":
                 if recursive {
-                    try await self.deleteRecursiveAFP(session: managed.session, path: normPath)
+                    try await self.deleteRecursiveAFP(session: session, components: Self.components(of: normPath))
                 } else {
-                    try await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                        try await managed.session.delete(leaf)
+                    try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                        try await session.delete(leaf)
                     }
                 }
                 return .object(["action": .string("delete"), "path": .string(normPath), "recursive": .bool(recursive), "ok": .bool(true)])
@@ -581,15 +581,13 @@ extension StandaloneMCPBackend {
     func loadRawDataFork(target: FileTarget) async throws -> Data {
         switch target {
         case .local(let rawPath):
-            let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
+            let expanded = try resolveLocalPath(rawPath)
             return try Data(contentsOf: URL(fileURLWithPath: expanded))
         case .afp(let sid, let volume, let path):
-            let managed = try await requireSession(sid, ensuringVolume: volume)
-            let volName = await managed.session.volumeName ?? volume ?? ""
-            let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-            return try await coordinator.withExclusiveAccess(for: sid) {
-                try await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                    try await managed.session.download(leaf).dataFork
+            return try await withAFPVolume(sid, volume: volume) { session, volName in
+                let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
+                return try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                    try await session.download(leaf).dataFork
                 }
             }
         case .diskImage, .archive:
@@ -603,12 +601,10 @@ extension StandaloneMCPBackend {
     ) async throws -> ClassicMacFile {
         switch target {
         case .afp(let sid, let volume, let path):
-            let managed = try await requireSession(sid, ensuringVolume: volume)
-            let volName = await managed.session.volumeName ?? volume ?? ""
-            let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-            let dl = try await coordinator.withExclusiveAccess(for: sid) {
-                try await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                    try await managed.session.download(leaf, progress: progressHandler)
+            let dl = try await withAFPVolume(sid, volume: volume) { session, volName in
+                let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
+                return try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                    try await session.download(leaf, progress: progressHandler)
                 }
             }
             let fi = dl.finderInfo ?? FinderInfo()
@@ -622,7 +618,7 @@ extension StandaloneMCPBackend {
             )
 
         case .local(let rawPath):
-            let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
+            let expanded = try resolveLocalPath(rawPath)
             let url = URL(fileURLWithPath: expanded)
             let data = try Data(contentsOf: url)
             let rsrc = MetadataPreserver.readResourceFork(at: expanded) ?? Data()
@@ -674,7 +670,16 @@ extension StandaloneMCPBackend {
         slashPath: String,
         body: () async throws -> T
     ) async throws -> T {
-        let comps = slashPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        try await withRemoteDirectory(session: session, components: Self.components(of: slashPath), body: body)
+    }
+
+    /// Runs `body` with the folder at `comps` as the current directory. Each element is one exact AFP
+    /// name, which may contain "/".
+    private func withRemoteDirectory<T>(
+        session: AFPSession,
+        components comps: [String],
+        body: () async throws -> T
+    ) async throws -> T {
         try await session.changeDirectory("/")
         for comp in comps {
             try await session.changeDirectory(comp)
@@ -695,9 +700,23 @@ extension StandaloneMCPBackend {
         createParents: Bool = false,
         body: (String) async throws -> T
     ) async throws -> T {
-        let comps = slashPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        try await withRemoteParent(
+            session: session,
+            components: Self.components(of: slashPath),
+            createParents: createParents,
+            body: body
+        )
+    }
+
+    /// Runs `body` with the parent folder of `comps` as the current directory, passing the last name.
+    private func withRemoteParent<T>(
+        session: AFPSession,
+        components comps: [String],
+        createParents: Bool = false,
+        body: (String) async throws -> T
+    ) async throws -> T {
         guard let leaf = comps.last else {
-            throw AfterTalkMCPError.invalidArgument("Path '\(slashPath)' must specify a file or folder name.")
+            throw AfterTalkMCPError.invalidArgument("The path must specify a file or folder name.")
         }
         try await session.changeDirectory("/")
         for comp in comps.dropLast() {
@@ -720,6 +739,53 @@ extension StandaloneMCPBackend {
         } catch {
             try? await session.changeDirectory("/")
             throw error
+        }
+    }
+
+    private static func components(of slashPath: String) -> [String] {
+        slashPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+    }
+
+    /// Creates `name` in the current remote folder with `upload`, replacing an existing file only once
+    /// the new one is complete.
+    ///
+    /// The new file is written under a temporary name in the same folder. The original is then renamed
+    /// aside, the new file takes its name, and the original is deleted, so a dropped connection or a
+    /// full volume never costs the only copy.
+    private func replaceRemoteFile(
+        session: AFPSession,
+        name: String,
+        upload: (String) async throws -> Void
+    ) async throws {
+        guard let existing = try? await session.getFileInfo(name) else {
+            try await upload(name)
+            return
+        }
+        guard !existing.isDirectory else {
+            throw AfterTalkMCPError.invalidArgument("'\(name)' is a folder and cannot be replaced by a file.")
+        }
+        // Short enough for the 31-character limit of AFP long names.
+        let token = UUID().uuidString.prefix(8)
+        let temporaryName = "AfterTalk new \(token)"
+        let backupName = "AfterTalk old \(token)"
+        do {
+            try await upload(temporaryName)
+            try await session.rename(from: name, to: backupName)
+        } catch {
+            try? await session.delete(temporaryName)
+            throw error
+        }
+        do {
+            try await session.rename(from: temporaryName, to: name)
+        } catch {
+            try? await session.rename(from: backupName, to: name)
+            try? await session.delete(temporaryName)
+            throw error
+        }
+        do {
+            try await session.delete(backupName)
+        } catch {
+            logger.warning("Replaced '\(name)' but could not delete the previous copy '\(backupName)': \(error.localizedDescription)")
         }
     }
 
@@ -775,31 +841,39 @@ extension StandaloneMCPBackend {
         return file
     }
 
-    private func deleteRecursiveAFP(session: AFPSession, path: String) async throws {
-        let info = try await withRemoteParent(session: session, slashPath: path) { leaf in
+    private func deleteRecursiveAFP(session: AFPSession, components: [String]) async throws {
+        let info = try await withRemoteParent(session: session, components: components) { leaf in
             try await session.getFileInfo(leaf)
         }
         if info.isDirectory {
-            let listing = try await withRemoteDirectory(session: session, slashPath: path) {
+            let listing = try await withRemoteDirectory(session: session, components: components) {
                 try await session.listDirectory(nil)
             }
             for child in listing.items {
-                try await deleteRecursiveAFP(session: session, path: "\(path)/\(child.name)")
+                // `changeDirectory` splits its argument at "/", so such a folder could not be entered
+                // and a different, nested folder might be emptied instead.
+                if child.isDirectory && child.name.contains("/") {
+                    throw AfterTalkMCPError.notSupported("Folder '\(child.name)' has \"/\" in its name and cannot be deleted recursively.")
+                }
+                try await deleteRecursiveAFP(session: session, components: components + [child.name])
             }
         }
-        try await withRemoteParent(session: session, slashPath: path) { leaf in
+        try await withRemoteParent(session: session, components: components) { leaf in
             try await session.delete(leaf)
         }
     }
 
-    private func computeRecursiveAFPSize(session: AFPSession, path: String) async throws -> Int64 {
-        let listing = try await withRemoteDirectory(session: session, slashPath: path) {
+    private func computeRecursiveAFPSize(session: AFPSession, components: [String]) async throws -> Int64 {
+        let listing = try await withRemoteDirectory(session: session, components: components) {
             try await session.listDirectory(nil)
         }
         var total: Int64 = 0
         for item in listing.items {
             if item.isDirectory {
-                total += try await computeRecursiveAFPSize(session: session, path: "\(path)/\(item.name)")
+                if item.name.contains("/") {
+                    throw AfterTalkMCPError.notSupported("Folder '\(item.name)' has \"/\" in its name and cannot be measured.")
+                }
+                total += try await computeRecursiveAFPSize(session: session, components: components + [item.name])
             } else {
                 total += item.dataForkLength + item.resourceForkLength
             }

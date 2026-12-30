@@ -167,7 +167,7 @@ extension StandaloneMCPBackend {
             defer { try? FileManager.default.removeItem(at: tmp) }
             payload = try await PrintOutputBackend.prepareJobAsync(from: tmp, for: targetFamily, colorMode: color)
         } else if let path = localPath {
-            let expanded = MCPPathNormalizer.expandLocalPath(path)
+            let expanded = try resolveLocalPath(path)
             payload = try await PrintOutputBackend.prepareJobAsync(from: URL(fileURLWithPath: expanded), for: targetFamily, colorMode: color)
         } else {
             throw AfterTalkMCPError.invalidArgument("Provide 'local_path', 'text_content', or 'postscript_content'.")
@@ -220,7 +220,7 @@ extension StandaloneMCPBackend {
         zone: String?
     ) async throws -> Value {
         let lowerAction = action.lowercased()
-        let password = UInt32(max(0, params?["password"]?.intValue ?? 0))
+        let password = try MCPArgument.uint32(params?["password"]?.intValue, name: "params.password", default: 0)
 
         // Validate local inputs before opening AppleTalk transport.
         var preparedFont: ConvertedPostScriptFont?
@@ -240,7 +240,7 @@ extension StandaloneMCPBackend {
                 }
                 fontDest = parsed
             }
-            let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
+            let expanded = try resolveLocalPath(rawPath)
             preparedFont = try PostScriptFontConverter.convertFile(at: URL(fileURLWithPath: expanded))
         } else if lowerAction == "exec" {
             guard let ps = params?["postscript"]?.stringValue, !ps.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

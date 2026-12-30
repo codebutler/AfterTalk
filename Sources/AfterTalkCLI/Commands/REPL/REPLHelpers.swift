@@ -58,3 +58,11 @@ enum REPLHelpers {
         Utilities.DateFormatter.formatCompact(date)
     }
 }
+
+/// Volume password from the environment, which unlike a command-line option other users cannot see.
+enum AFPVolumePasswordEnvironment {
+    /// `AFTERTALK_VOLUME_PASSWORD`, only for volumes that the server marks as password protected.
+    static func value(ifNeeded hasPassword: Bool) -> String? {
+        hasPassword ? ProcessInfo.processInfo.environment["AFTERTALK_VOLUME_PASSWORD"] : nil
+    }
+}

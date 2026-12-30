@@ -53,7 +53,7 @@ extension StandaloneMCPBackend {
         let wavData: Data?
         let sourceKind: String
         if let filePath, !filePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let expanded = (filePath as NSString).expandingTildeInPath
+            let expanded = try resolveLocalPath(filePath)
             let url = URL(fileURLWithPath: expanded)
             guard FileManager.default.fileExists(atPath: url.path) else {
                 throw AfterTalkMCPError.invalidArgument("Audio WAV file not found at '\(expanded)'.")
@@ -61,6 +61,9 @@ extension StandaloneMCPBackend {
             wavData = try Data(contentsOf: url)
             sourceKind = "wav:\(url.lastPathComponent)"
         } else if let toneHz {
+            guard toneHz.isFinite, (1.0...22_050.0).contains(toneHz) else {
+                throw AfterTalkMCPError.invalidArgument("'tone_hz' must be between 1 and 22050.")
+            }
             wavData = nil
             sourceKind = "tone:\(Int(toneHz.rounded()))Hz"
         } else {

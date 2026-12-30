@@ -24,8 +24,8 @@ extension StandaloneMCPBackend {
         let tx = try resolveAppleTalkTransport(transport)
         let opened = try await openDatagramIO(transport: tx, replySocket: 0x20)
         do {
-            let probeMs = max(250, Int((timeoutSeconds * 350.0).rounded()))
-            let queryMs = max(600, Int((timeoutSeconds * 650.0).rounded()))
+            let probeMs = max(250, MCPArgument.milliseconds(seconds: timeoutSeconds * 0.35))
+            let queryMs = max(600, MCPArgument.milliseconds(seconds: timeoutSeconds * 0.65))
             let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                 interface: opened.interface,
                 io: opened.io,
@@ -73,7 +73,7 @@ extension StandaloneMCPBackend {
         gamesOnly: Bool = false
     ) async throws -> Value {
         let lowerType = transport?.type?.lowercased()
-        let timeoutDur = Duration.milliseconds(max(250, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 250)
 
         var nbpEntities: [Value] = []
         var gameLobbies: [Value] = []
@@ -499,7 +499,7 @@ extension StandaloneMCPBackend {
         timeoutSeconds: Double
     ) async throws -> Value {
         let lowerMode = protocolMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let timeoutDur = Duration.milliseconds(max(250, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 250)
 
         if lowerMode == "sntp" || lowerMode == "ntp" {
             let host = (target ?? transport?.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

@@ -132,7 +132,13 @@ extension StandaloneMCPBackend {
                     let pBytes = Array(MacRomanCodec.encode(resolved.password ?? "") ?? Data((resolved.password ?? "").utf8))
                     try await session.login(method: method, user: uBytes, password: pBytes)
                 } else {
-                    try await session.login(username: resolved.username ?? "", password: resolved.password ?? "")
+                    try await Self.explainingCleartextRefusal(repeatWith: Self.cleartextLoginOption) {
+                        try await session.login(
+                            username: resolved.username ?? "",
+                            password: resolved.password ?? "",
+                            allowCleartext: creds.allowCleartextPassword ?? false
+                        )
+                    }
                 }
             } else if let s = savedRecord {
                 if s.isGuest || s.username.isEmpty {
@@ -142,7 +148,9 @@ extension StandaloneMCPBackend {
                     let pBytes = Array(MacRomanCodec.encode(s.password) ?? Data(s.password.utf8))
                     try await session.login(method: method, user: uBytes, password: pBytes)
                 } else {
-                    try await session.login(username: s.username, password: s.password)
+                    try await Self.explainingCleartextRefusal(repeatWith: Self.cleartextLoginOption) {
+                        try await session.login(username: s.username, password: s.password)
+                    }
                 }
             } else {
                 try await session.loginGuest()
@@ -223,14 +231,11 @@ extension StandaloneMCPBackend {
         guard !trimmedUser.isEmpty else {
             throw AfterTalkMCPError.invalidArgument("'username' is required for afp_change_password.")
         }
+        let useCleartext = try uam.map { try Self.parseAFPLoginMethod($0) } == .cleartext
         let oldKey = oldPasswordEnv ?? "AFTERTALK_PASSWORD"
         let newKey = newPasswordEnv ?? "AFTERTALK_NEW_PASSWORD"
-        guard let oldPassword = ProcessInfo.processInfo.environment[oldKey] else {
-            throw AfterTalkMCPError.invalidArgument("Environment variable '\(oldKey)' is not set for old password.")
-        }
-        guard let newPassword = ProcessInfo.processInfo.environment[newKey] else {
-            throw AfterTalkMCPError.invalidArgument("Environment variable '\(newKey)' is not set for new password.")
-        }
+        let oldPassword = try MCPCredentialEnvironment.value(named: oldKey, argument: "old_password_env")
+        let newPassword = try MCPCredentialEnvironment.value(named: newKey, argument: "new_password_env")
 
         let (effectiveSpec, _) = try resolveAFPTargetSpec(savedServer: savedServer, transport: transport)
         let (netTransport, serverAddr) = try effectiveSpec.resolveNetworkTransport(
@@ -255,7 +260,13 @@ extension StandaloneMCPBackend {
         do {
             // Login may either succeed normally or return `-5041/-5042/-5045` (restricted password-change state).
             do {
-                try await session.login(username: trimmedUser, password: oldPassword)
+                try await Self.explainingCleartextRefusal(repeatWith: "uam 'cleartext'") {
+                    try await session.login(
+                        username: trimmedUser,
+                        password: oldPassword,
+                        allowCleartext: useCleartext
+                    )
+                }
             } catch {
                 let needsChange = await session.requiresPasswordChange
                 if !needsChange {
@@ -267,7 +278,7 @@ extension StandaloneMCPBackend {
                 username: trimmedUser,
                 oldPassword: oldPassword,
                 newPassword: newPassword,
-                uam: uam
+                uam: useCleartext ? AFPLoginMethod.cleartext.uamName : uam
             )
             await session.disconnect()
             return .object([
@@ -322,7 +333,7 @@ extension StandaloneMCPBackend {
                 guard let vol = volume, !vol.isEmpty else {
                     throw AfterTalkMCPError.invalidArgument("'volume' is required for action 'open'.")
                 }
-                let pwd = volumePasswordEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
+                let pwd = try volumePasswordEnv.map { try MCPCredentialEnvironment.value(named: $0, argument: "volume_password_env") }
                 try await session.openVolume(vol, password: pwd)
                 await self.markVolumeOpen(sessionID: sessionID, volume: vol, open: true)
                 return .object(["session_id": .string(sessionID), "opened": .string(vol)])
@@ -353,7 +364,29 @@ extension StandaloneMCPBackend {
         }
     }
 
-    func requireSession(_ sessionID: String, ensuringVolume volume: String?) async throws -> ManagedAFPSession {
+    /// Runs `operation` with exclusive use of an AFP session and with `volume` as its current volume.
+    ///
+    /// The current volume is session-wide state, so it is selected while the session is held.
+    /// Selecting it first would let a parallel call switch volumes before `operation` runs. Calls must
+    /// not be nested: ``MachineCoordinator`` is not reentrant.
+    func withAFPVolume<T: Sendable>(
+        _ sessionID: String,
+        volume: String?,
+        operation: @Sendable (_ session: AFPSession, _ volumeName: String) async throws -> T
+    ) async throws -> T {
+        try await coordinator.withExclusiveAccess(for: sessionID) {
+            let session = try await self.requireSession(sessionID, ensuringVolume: volume).session
+            let volumeName = await session.volumeName ?? volume ?? ""
+            return try await operation(session, volumeName)
+        }
+    }
+
+    /// Host path for a caller-supplied `rawPath`, limited to `configuration.allowedLocalRoots`.
+    nonisolated func resolveLocalPath(_ rawPath: String) throws -> String {
+        try MCPLocalPathGuard.resolve(rawPath, allowedRoots: configuration.allowedLocalRoots)
+    }
+
+    private func requireSession(_ sessionID: String, ensuringVolume volume: String?) async throws -> ManagedAFPSession {
         guard var managed = sessions[sessionID] else {
             throw AfterTalkMCPError.sessionNotFound(sessionID)
         }
@@ -401,6 +434,23 @@ extension StandaloneMCPBackend {
             return (TransportSpec(type: s.transportType, host: s.host, port: s.port, interface: s.interface), s)
         } else {
             throw AfterTalkMCPError.invalidArgument("Provide either 'saved_server' or 'transport'.")
+        }
+    }
+
+    private static let cleartextLoginOption = "uam 'cleartext' or credentials.allow_cleartext_password"
+
+    /// Runs an AFP login. When the server accepts only unencrypted passwords, the error also names the
+    /// `option` that sends one anyway. Nothing is retried automatically.
+    private static func explainingCleartextRefusal(
+        repeatWith option: String,
+        _ login: () async throws -> Void
+    ) async throws {
+        do {
+            try await login()
+        } catch AFPError.cleartextPasswordRequired {
+            throw AfterTalkMCPError.accessDenied(
+                "\(AFPError.cleartextPasswordRequired.localizedDescription) To send it anyway, repeat the call with \(option)."
+            )
         }
     }
 

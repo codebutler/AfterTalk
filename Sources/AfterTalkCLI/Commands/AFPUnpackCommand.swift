@@ -122,7 +122,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
     @Option(name: .shortAndLong, help: "Volume name to open")
     var volume: String?
 
-    @Option(name: .long, help: "Volume password for password-protected AFP volumes")
+    @Option(name: .long, help: "Volume password for password-protected AFP volumes. Visible in the process list, prefer AFTERTALK_VOLUME_PASSWORD")
     var volumePassword: String?
 
     func validate() throws {
@@ -313,7 +313,9 @@ struct AFPUnpackCommand: AsyncParsableCommand {
                     let passBytes = Array(MacRomanCodec.encodeWithReplacement(password))
                     try await session.login(method: method, user: userBytes, password: passBytes)
                 } else {
-                    try await session.login(username: username, password: password)
+                    try await explainingCleartextRefusal(repeatWith: "--uam cleartext") {
+                        try await session.login(username: username, password: password)
+                    }
                 }
             } else {
                 try await session.loginGuest()
@@ -326,16 +328,20 @@ struct AFPUnpackCommand: AsyncParsableCommand {
             let selectedVolume: String
             if let vol = volume {
                 guard volumes.contains(where: { $0.name == vol }) else {
-                    throw ValidationError("Volume '\(vol)' not found. Available: \(volumes.map(\.name).joined(separator: ", "))")
+                    throw ValidationError("Volume '\(vol)' not found. Available: \(volumes.map { $0.name.sanitizedForDisplay() }.joined(separator: ", "))")
                 }
                 selectedVolume = vol
             } else if volumes.count == 1 {
                 selectedVolume = volumes[0].name
             } else {
-                throw ValidationError("Multiple volumes available (\(volumes.map(\.name).joined(separator: ", "))). Specify --volume <name>.")
+                throw ValidationError("Multiple volumes available (\(volumes.map { $0.name.sanitizedForDisplay() }.joined(separator: ", "))). Specify --volume <name>.")
             }
 
-            try await session.openVolume(selectedVolume, password: volumePassword)
+            let needsVolumePassword = volumes.first { $0.name == selectedVolume }?.hasPassword ?? false
+            try await session.openVolume(
+                selectedVolume,
+                password: volumePassword ?? AFPVolumePasswordEnvironment.value(ifNeeded: needsVolumePassword)
+            )
             guard let volumeID = await session.currentVolumeID else {
                 throw ValidationError("Failed to open AFP volume '\(selectedVolume)'.")
             }

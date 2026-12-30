@@ -145,6 +145,8 @@ public struct CredentialRef: Codable, Equatable, Sendable {
     public var passwordEnv: String?
     public var volumePassword: String?
     public var volumePasswordEnv: String?
+    /// Send the login password unencrypted if the AFP server accepts nothing else.
+    public var allowCleartextPassword: Bool?
 
     enum CodingKeys: String, CodingKey {
         case mode
@@ -153,6 +155,7 @@ public struct CredentialRef: Codable, Equatable, Sendable {
         case passwordEnv = "password_env"
         case volumePassword = "volume_password"
         case volumePasswordEnv = "volume_password_env"
+        case allowCleartextPassword = "allow_cleartext_password"
     }
 
     public init(
@@ -161,8 +164,10 @@ public struct CredentialRef: Codable, Equatable, Sendable {
         password: String? = nil,
         passwordEnv: String? = nil,
         volumePassword: String? = nil,
-        volumePasswordEnv: String? = nil
+        volumePasswordEnv: String? = nil,
+        allowCleartextPassword: Bool? = nil
     ) {
+        self.allowCleartextPassword = allowCleartextPassword
         self.mode = mode
         self.username = username
         self.password = password
@@ -187,9 +192,12 @@ public struct CredentialRef: Codable, Equatable, Sendable {
         if let p = password, !p.isEmpty {
             return (user, p, false)
         }
-        if let envName = passwordEnv, !envName.isEmpty,
-           let val = ProcessInfo.processInfo.environment[envName] {
-            return (user, val, false)
+        if let envName = passwordEnv, !envName.isEmpty {
+            // Tool calls reject such a name earlier (`validateEnvironmentNames()`).
+            guard MCPCredentialEnvironment.isAllowed(envName) else { return (user, "", false) }
+            if let val = ProcessInfo.processInfo.environment[envName] {
+                return (user, val, false)
+            }
         }
         #if os(macOS)
         if let key = serverKey {
@@ -208,10 +216,33 @@ public struct CredentialRef: Codable, Equatable, Sendable {
         return (user, "", false)
     }
 
+    /// Resolves the password for services that have no user name (classic Network Assistant):
+    /// `password`, then `password_env`, then `AFTERTALK_PASSWORD`. `nil` in guest mode.
+    public func passwordWithoutUsername() -> String? {
+        if mode?.lowercased() == "guest" { return nil }
+        if let password, !password.isEmpty { return password }
+        if let envName = passwordEnv, !envName.isEmpty {
+            guard MCPCredentialEnvironment.isAllowed(envName) else { return nil }
+            return ProcessInfo.processInfo.environment[envName]
+        }
+        return ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"]
+    }
+
+    /// Throws when `password_env` or `volume_password_env` names a variable that MCP clients may not
+    /// read or that is not set, rather than silently signing in with a different password.
+    public func validateEnvironmentNames() throws {
+        if password?.isEmpty ?? true, let name = passwordEnv, !name.isEmpty {
+            _ = try MCPCredentialEnvironment.value(named: name, argument: "password_env")
+        }
+        if volumePassword?.isEmpty ?? true, let name = volumePasswordEnv, !name.isEmpty {
+            _ = try MCPCredentialEnvironment.value(named: name, argument: "volume_password_env")
+        }
+    }
+
     /// Resolves an optional AFP volume password from explicit field, env var, or Keychain.
     public func resolveVolumePassword(serverKey: String? = nil, volumeName: String? = nil) -> String? {
         if let vp = volumePassword, !vp.isEmpty { return vp }
-        if let envName = volumePasswordEnv, !envName.isEmpty,
+        if let envName = volumePasswordEnv, !envName.isEmpty, MCPCredentialEnvironment.isAllowed(envName),
            let val = ProcessInfo.processInfo.environment[envName] {
             return val
         }
@@ -361,6 +392,7 @@ public enum AfterTalkMCPError: Error, LocalizedError, Sendable {
     case notSupported(String)
     case guiNotAttached
     case approvalDenied(String)
+    case accessDenied(String)
     case operationFailed(String)
 
     public var errorDescription: String? {
@@ -372,6 +404,7 @@ public enum AfterTalkMCPError: Error, LocalizedError, Sendable {
         case .notSupported(let msg): return "Not supported: \(msg)"
         case .guiNotAttached: return "This tool requires AfterTalkMCP to be attached to a running AfterTalk desktop app instance."
         case .approvalDenied(let msg): return "MCP client approval denied: \(msg)"
+        case .accessDenied(let msg): return "Access denied: \(msg)"
         case .operationFailed(let msg): return msg
         }
     }

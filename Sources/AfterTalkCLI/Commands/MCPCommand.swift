@@ -29,10 +29,10 @@ struct MCPCommand: AsyncParsableCommand {
 
     @OptionGroup var root: AFTCommand
 
-    @Option(name: .long, help: "Comma-separated MCP tool profiles to enable: all, core, services, p2p, mounts, remote, gui")
+    @Option(name: .long, help: "Comma-separated MCP tool profiles to enable: all, core, services, p2p, mounts, remote, gui. A list other than all runs standalone instead of attaching to the desktop app")
     var profile: String = "all"
 
-    @Flag(name: .long, help: "Disable mutating tools (writes, deletes, service start/stop, printing, remote events)")
+    @Flag(name: .long, help: "Disable mutating tools (writes, deletes, service start/stop, printing, remote events). Runs standalone instead of attaching to the desktop app")
     var readOnly: Bool = false
 
     @Flag(name: .long, help: "Force standalone headless mode even if the AfterTalk desktop app is running")
@@ -59,7 +59,7 @@ struct MCPCommand: AsyncParsableCommand {
     @Option(name: .long, help: "TCP port for --transport http (default: 8748)")
     var port: Int = LocalMCPHTTPServer.defaultPort
 
-    @Option(name: .long, help: "Environment variable name holding a Bearer token for --transport http")
+    @Option(name: .long, help: "Environment variable name holding a Bearer token for --transport http (must be set and not empty)")
     var authTokenEnv: String?
 
     @Flag(name: .long, help: "Explicitly allow binding --transport http to a non-loopback address (requires --auth-token-env)")
@@ -83,7 +83,24 @@ struct MCPCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Custom client Ed25519 identity JSON path for --remote / --pair")
     var identityPath: String?
 
+    /// Whether the caller limits which tools may run. The desktop app applies its own MCP settings to
+    /// attached clients and never sees these options, so such a run must not attach to it.
+    private var restrictsTools: Bool {
+        readOnly || MCPProfile.parseList(profile).profiles != Set(MCPProfile.allCases)
+    }
+
     func validate() throws {
+        if restrictsTools {
+            if requireGui {
+                throw ValidationError("--read-only and --profile cannot be used with --require-gui. Set them in the AfterTalk desktop app (Settings, MCP) instead.")
+            }
+            if remote != nil || pair != nil {
+                throw ValidationError("--read-only and --profile have no effect on a remote daemon. Pair with a read-only admin key instead.")
+            }
+        }
+        if let authTokenEnv, ProcessInfo.processInfo.environment[authTokenEnv]?.isEmpty ?? true {
+            throw ValidationError("--auth-token-env names '\(authTokenEnv)', but that environment variable is not set or is empty.")
+        }
         if standalone && requireGui {
             throw ValidationError("--standalone and --require-gui cannot be used together.")
         }
@@ -101,9 +118,7 @@ struct MCPCommand: AsyncParsableCommand {
                 guard allowRemoteHttp else {
                     throw ValidationError("Binding MCP HTTP to non-loopback address '\(bind)' requires --allow-remote-http and --auth-token-env.")
                 }
-                guard let envVar = authTokenEnv,
-                      let token = ProcessInfo.processInfo.environment[envVar],
-                      !token.isEmpty else {
+                guard authTokenEnv != nil else {
                     throw ValidationError("Non-loopback MCP HTTP requires --auth-token-env pointing to a non-empty Bearer token.")
                 }
             }
@@ -125,7 +140,15 @@ struct MCPCommand: AsyncParsableCommand {
         let txMode = transport.lowercased()
 
         // 1. Auto-attach to running AfterTalkGUI over owner-only Unix domain socket in stdio mode
-        if txMode == "stdio" && !standalone {
+        if txMode == "stdio" && !standalone && restrictsTools {
+            let isAppRunning = await UnixSocketStdioProxy.canConnectAsync(socketPath: socketPath)
+            if isAppRunning {
+                // stdout carries the MCP protocol, so notes go to stderr.
+                FileHandle.standardError.write(Data(
+                    "aft mcp: running standalone, not attached to the AfterTalk desktop app, so that --read-only and --profile apply.\n".utf8
+                ))
+            }
+        } else if txMode == "stdio" && !standalone {
             let proxied = try await UnixSocketStdioProxy.runIfAvailable(socketPath: socketPath)
             if proxied {
                 return
@@ -267,6 +290,7 @@ struct MCPCommand: AsyncParsableCommand {
             bindHost: bind,
             port: port,
             bearerToken: token,
+            idleTimeout: .seconds(backend.configuration.sessionIdleTimeoutSeconds),
             makeServer: { transportDesc in
                 let (srv, _) = await MCPServerFactory.makeServer(
                     backend: backend,
@@ -283,6 +307,9 @@ struct MCPCommand: AsyncParsableCommand {
             FileHandle.standardError.write(data)
         }
 
+        // The SIGINT source stops delivering when released, and SIGINT itself is ignored by then.
+        nonisolated(unsafe) var interruptSource: (any DispatchSourceSignal)?
+        defer { interruptSource?.cancel() }
         await CLIServerTelemetry.withHeartbeat {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 let lock = NSLock()
@@ -295,7 +322,7 @@ struct MCPCommand: AsyncParsableCommand {
                     }
                     if go { continuation.resume() }
                 }
-                _ = installShutdownHandler(onSignal: resumeOnce)
+                interruptSource = installShutdownHandler(onSignal: resumeOnce)
             }
         }
 

@@ -23,14 +23,14 @@ extension MCPToolRegistrar {
                 "volume": ["type": "string", "description": "Optional volume name to open immediately."],
                 "read_only": ["type": "boolean", "description": "Open session read-only."],
                 "open_in_gui": ["type": "boolean", "description": "When attached to the AfterTalk desktop app, also open a Platinum Finder window for the volume."],
-                "uam": ["type": "string", "description": "Optional explicit UAM override ('guest', 'cleartext', 'randnum', '2-way-randnum', 'dhcast128', 'dhx2')."],
+                "uam": ["type": "string", "description": "Optional explicit UAM override ('guest', 'cleartext', 'randnum', '2-way-randnum', 'dhcast128', 'dhx2'). An unencrypted password is sent only with 'cleartext' or credentials.allow_cleartext_password."],
             ]),
             annotations: [.nonDestructive, .openWorld]
         )) { args, _ in
             let val = try await backend.connectAFP(
                 savedServer: args["saved_server"]?.stringValue,
-                transport: decodeOpt(TransportSpec.self, args["transport"]),
-                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                transport: try decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: try decodeOpt(CredentialRef.self, args["credentials"]),
                 volume: args["volume"]?.stringValue,
                 readOnly: args["read_only"]?.boolValue,
                 openInGUI: args["open_in_gui"]?.boolValue ?? false,
@@ -47,9 +47,9 @@ extension MCPToolRegistrar {
                     "saved_server": ["type": "string", "description": "Saved server name or key."],
                     "transport": transportSchema(),
                     "username": ["type": "string", "description": "AFP username whose password will be changed."],
-                    "old_password_env": ["type": "string", "description": "Environment variable holding current password (default 'AFTERTALK_PASSWORD')."],
-                    "new_password_env": ["type": "string", "description": "Environment variable holding new password (default 'AFTERTALK_NEW_PASSWORD')."],
-                    "uam": ["type": "string", "description": "Optional UAM override ('DHCAST128', 'Randnum Exchange', 'Cleartxt Passwrd')."],
+                    "old_password_env": ["type": "string", "description": "Environment variable holding current password (default 'AFTERTALK_PASSWORD'). The name must begin with AFTERTALK_."],
+                    "new_password_env": ["type": "string", "description": "Environment variable holding new password (default 'AFTERTALK_NEW_PASSWORD'). The name must begin with AFTERTALK_."],
+                    "uam": ["type": "string", "description": "Optional UAM override ('DHCAST128', 'Randnum Exchange', 'cleartext'). An unencrypted password is sent only with 'cleartext'."],
                 ],
                 required: ["username"]
             ),
@@ -57,7 +57,7 @@ extension MCPToolRegistrar {
         ), mutating: true) { args, _ in
             let val = try await backend.changeAFPPassword(
                 savedServer: args["saved_server"]?.stringValue,
-                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 username: try reqString(args, "username"),
                 oldPasswordEnv: args["old_password_env"]?.stringValue,
                 newPasswordEnv: args["new_password_env"]?.stringValue,
@@ -86,7 +86,7 @@ extension MCPToolRegistrar {
                     "session_id": ["type": "string"],
                     "action": ["type": "string", "enum": ["list", "open", "close", "stats"]],
                     "volume": ["type": "string"],
-                    "volume_password_env": ["type": "string"],
+                    "volume_password_env": ["type": "string", "description": "Environment variable holding the volume password. The name must begin with AFTERTALK_."],
                 ],
                 required: ["session_id", "action"]
             ),
@@ -212,8 +212,8 @@ extension MCPToolRegistrar {
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, handlerCtx in
             guard let srcVal = args["source"], let dstVal = args["destination"],
-                  let src = decodeOpt(FileTarget.self, srcVal),
-                  let dst = decodeOpt(FileTarget.self, dstVal) else {
+                  let src = try decodeOpt(FileTarget.self, srcVal),
+                  let dst = try decodeOpt(FileTarget.self, dstVal) else {
                 throw AfterTalkMCPError.invalidArgument("'source' and 'destination' must be valid FileTarget objects.")
             }
             let reporter: MCPProgressReporter = { progress, total, message in
@@ -374,7 +374,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .closedWorld]
         ), mutating: true) { args, _ in
-            guard let src = decodeOpt(FileTarget.self, args["source"]) else {
+            guard let src = try decodeOpt(FileTarget.self, args["source"]) else {
                 throw AfterTalkMCPError.invalidArgument("'source' must be a valid FileTarget.")
             }
             return MCPValueCodec.result(try await backend.encodeArchive(
@@ -409,10 +409,10 @@ extension MCPToolRegistrar {
         ), isMutating: { args in
             args["destination"] != nil && args["dry_run"]?.boolValue != true
         }) { args, _ in
-            guard let src = decodeOpt(FileTarget.self, args["source"]) else {
+            guard let src = try decodeOpt(FileTarget.self, args["source"]) else {
                 throw AfterTalkMCPError.invalidArgument("'source' must be a valid FileTarget.")
             }
-            let dst = decodeOpt(FileTarget.self, args["destination"])
+            let dst = try decodeOpt(FileTarget.self, args["destination"])
             let dryRun = args["dry_run"]?.boolValue ?? (dst == nil)
             let maxDepth = args["max_depth"]?.intValue ?? 4
             let maxBytes = args["max_total_bytes"]?.intValue.map(Int64.init)

@@ -27,7 +27,7 @@ extension StandaloneMCPBackend {
         let tx = try resolveAppleTalkTransport(transport)
         let opened = try await openDatagramIO(transport: tx, replySocket: 0x20)
         var captured: [DecodedAppleTalkPacket] = []
-        let deadline = ContinuousClock.now + .milliseconds(Int((durationSeconds * 1000.0).rounded()))
+        let deadline = ContinuousClock.now + MCPArgument.duration(seconds: durationSeconds)
         var nextID: UInt64 = 1
 
         do {

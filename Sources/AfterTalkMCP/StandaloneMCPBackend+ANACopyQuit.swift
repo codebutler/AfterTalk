@@ -136,7 +136,7 @@ extension StandaloneMCPBackend {
         items.reserveCapacity(localPaths.count)
         for path in localPaths {
             let loaded = try ANACopyItemLoader.load(
-                fromLocalPath: path,
+                fromLocalPath: try resolveLocalPath(path),
                 overrideType: localPaths.count == 1 ? fileType : nil,
                 overrideCreator: localPaths.count == 1 ? creator : nil,
                 unwrapArchives: unwrapArchives

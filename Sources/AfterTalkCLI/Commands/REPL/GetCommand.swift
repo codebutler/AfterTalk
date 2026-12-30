@@ -4,6 +4,7 @@
 // Download file or directory command
 
 import ArgumentParser
+import Dispatch
 import Foundation
 import AFPProtocol
 import ClassicMacArchives
@@ -82,7 +83,30 @@ struct Get: AsyncParsableCommand {
             throw ValidationError("Invalid remote name '\(remotePath.string)'")
         }
 
-        var entries: [MacZipEntry] = []
+        // Entries go to disk one at a time, so a large folder does not have to fit in memory.
+        let outURL = URL(fileURLWithPath: localPath)
+        try FileManager.default.createDirectory(
+            at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        let writer = try MacZipFileWriter(destination: outURL)
+        // Ctrl-C ends the process without running `deinit`, so the partial archive is removed here.
+        // The exit status is 128 + SIGINT, the same as without a handler.
+        signal(SIGINT, SIG_IGN)
+        let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global(qos: .userInitiated))
+        interrupt.setEventHandler { [partial = writer.partial] in
+            try? FileManager.default.removeItem(at: partial)
+            Foundation.exit(130)
+        }
+        interrupt.resume()
+        defer {
+            interrupt.cancel()
+            signal(SIGINT, SIG_DFL)
+        }
+        var sidecarCount = 0
+        func append(_ entry: MacZipEntry) throws {
+            try writer.append(entry)
+            if entry.needsAppleDoubleSidecar { sidecarCount += 1 }
+        }
         var totalDataBytes: Int64 = 0
         var totalRsrcBytes: Int64 = 0
         var fileCount = 0
@@ -99,7 +123,7 @@ struct Get: AsyncParsableCommand {
                 creationDate: info.creationDate,
                 modificationDate: info.modificationDate
             )
-            entries.append(entry)
+            try append(entry)
             totalDataBytes = Int64(result.data.count)
             totalRsrcBytes = Int64(result.resourceFork.count)
             fileCount = 1
@@ -145,7 +169,7 @@ struct Get: AsyncParsableCommand {
             }
 
             var visited: Set<UInt32> = [info.nodeID]
-            entries.append(MacZipEntry(
+            try append(MacZipEntry(
                 pathComponents: [safeRootName],
                 isDirectory: true,
                 finderInfo: info.finderInfo,
@@ -162,7 +186,7 @@ struct Get: AsyncParsableCommand {
                     let components = prefix + [safeComp]
                     if child.isDirectory {
                         guard visited.insert(child.nodeID).inserted else { continue }
-                        entries.append(MacZipEntry(
+                        try append(MacZipEntry(
                             pathComponents: components,
                             isDirectory: true,
                             finderInfo: child.finderInfo,
@@ -174,7 +198,7 @@ struct Get: AsyncParsableCommand {
                     } else {
                         let dataFork = try await readFork(directoryID: directoryID, item: child, resourceFork: false)
                         let rsrcFork = try await readFork(directoryID: directoryID, item: child, resourceFork: true)
-                        entries.append(MacZipEntry(
+                        try append(MacZipEntry(
                             pathComponents: components,
                             isDirectory: false,
                             dataFork: dataFork,
@@ -193,18 +217,11 @@ struct Get: AsyncParsableCommand {
             try await collectDirectory(directoryID: info.nodeID, prefix: [safeRootName], depth: 0)
         }
 
-        let zipData = try MacZipArchive.encode(entries, compress: true)
-        let outURL = URL(fileURLWithPath: localPath)
-        let parentDir = outURL.deletingLastPathComponent()
-        if !parentDir.path.isEmpty {
-            try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-        }
-        try zipData.write(to: outURL, options: .atomic)
+        try writer.finish()
 
         let rsrcInfo = totalRsrcBytes > 0 ? " +\(REPLHelpers.formatSize(totalRsrcBytes)) rsrc" : ""
-        let sidecarCount = entries.filter(\.needsAppleDoubleSidecar).count
         let adNote = sidecarCount > 0 ? ", \(sidecarCount) __MACOSX sidecar\(sidecarCount == 1 ? "" : "s")" : ""
-        print("Exported Mac .zip: \(localPath) (\(fileCount) file\(fileCount == 1 ? "" : "s"), \(dirCount) folder\(dirCount == 1 ? "" : "s"), \(REPLHelpers.formatSize(totalDataBytes))\(rsrcInfo) -> \(REPLHelpers.formatSize(Int64(zipData.count)))\(adNote))")
+        print("Exported Mac .zip: \(localPath) (\(fileCount) file\(fileCount == 1 ? "" : "s"), \(dirCount) folder\(dirCount == 1 ? "" : "s"), \(REPLHelpers.formatSize(totalDataBytes))\(rsrcInfo) -> \(REPLHelpers.formatSize(writer.bytesWritten))\(adNote))")
     }
 
     /// Download a single file (not part of a directory scan)
@@ -233,7 +250,7 @@ struct Get: AsyncParsableCommand {
             if isInteractive {
                 TerminalProgress.showFileStart(name: fileName)
             } else {
-                print("Downloading: \(remotePath.string)")
+                print("Downloading: \(remotePath.string.sanitizedForDisplay())")
             }
             result = try await state.downloadFile(remotePath)
         }
@@ -242,7 +259,7 @@ struct Get: AsyncParsableCommand {
         try writeDownloadedFile(result: result, localPath: localPath)
 
         // Show completion
-        let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)" }
+        let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)".sanitizedForDisplay() }
         if isInteractive {
             TerminalProgress.showFileComplete(
                 name: fileName,
@@ -253,9 +270,9 @@ struct Get: AsyncParsableCommand {
         } else {
             let rsrcInfo = result.resourceFork.isEmpty ? "" : " +\(REPLHelpers.formatSize(Int64(result.resourceFork.count))) rsrc"
             if let tc = typeCreator {
-                print("Downloaded: \(fileName) (\(tc)) [\(REPLHelpers.formatSize(Int64(result.data.count)))\(rsrcInfo)]")
+                print("Downloaded: \(fileName.sanitizedForDisplay()) (\(tc)) [\(REPLHelpers.formatSize(Int64(result.data.count)))\(rsrcInfo)]")
             } else {
-                print("Downloaded: \(fileName) [\(REPLHelpers.formatSize(Int64(result.data.count)))\(rsrcInfo)]")
+                print("Downloaded: \(fileName.sanitizedForDisplay()) [\(REPLHelpers.formatSize(Int64(result.data.count)))\(rsrcInfo)]")
             }
         }
     }
@@ -302,12 +319,12 @@ struct Get: AsyncParsableCommand {
             if isInteractive {
                 print("\(TerminalProgress.colorYellow)\(TerminalProgress.iconWarning)\(TerminalProgress.colorReset) Skipped \(scan.skippedDirs.count) inaccessible directories:")
                 for dir in scan.skippedDirs {
-                    print("  \(TerminalProgress.colorDim)\(dir)\(TerminalProgress.colorReset)")
+                    print("  \(TerminalProgress.colorDim)\(dir.sanitizedForDisplay())\(TerminalProgress.colorReset)")
                 }
             } else {
                 print("Skipped \(scan.skippedDirs.count) inaccessible directories:")
                 for dir in scan.skippedDirs {
-                    print("  \(dir)")
+                    print("  \(dir.sanitizedForDisplay())")
                 }
             }
         }
@@ -381,7 +398,7 @@ struct Get: AsyncParsableCommand {
                                 error: "can't access directory"
                             )
                         } else {
-                            print("Error: \(dirPathStr): can't access directory")
+                            print("Error: \(dirPathStr.sanitizedForDisplay()): can't access directory")
                         }
                         skipDirPath = file.dirPath
                         downloadErrors += 1
@@ -437,7 +454,7 @@ struct Get: AsyncParsableCommand {
                 downloadedFiles += 1
 
                 // Show file completion
-                let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)" }
+                let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)".sanitizedForDisplay() }
                 if isInteractive {
                     TerminalProgress.showFileCompleted(
                         name: file.relativePath,
@@ -448,9 +465,9 @@ struct Get: AsyncParsableCommand {
                 } else {
                     let rsrcInfo = result.resourceFork.isEmpty ? "" : " +\(REPLHelpers.formatSize(Int64(result.resourceFork.count))) rsrc"
                     if let tc = typeCreator {
-                        print("  \(file.relativePath) (\(tc)) [\(REPLHelpers.formatSize(Int64(result.data.count)))\(rsrcInfo)]")
+                        print("  \(file.relativePath.sanitizedForDisplay()) (\(tc)) [\(REPLHelpers.formatSize(Int64(result.data.count)))\(rsrcInfo)]")
                     } else {
-                        print("  \(file.relativePath) [\(REPLHelpers.formatSize(Int64(result.data.count)))\(rsrcInfo)]")
+                        print("  \(file.relativePath.sanitizedForDisplay()) [\(REPLHelpers.formatSize(Int64(result.data.count)))\(rsrcInfo)]")
                     }
                 }
 
@@ -458,7 +475,7 @@ struct Get: AsyncParsableCommand {
                 if isInteractive {
                     TerminalProgress.showFileError(name: file.relativePath, error: "\(error)")
                 } else {
-                    print("Error: \(file.relativePath): \(error)")
+                    print("Error: \(file.relativePath.sanitizedForDisplay()): \(error)")
                 }
                 downloadErrors += 1
             }
@@ -492,6 +509,10 @@ struct Get: AsyncParsableCommand {
             if totalErrors > 0 {
                 print("\(totalErrors) item(s) failed")
             }
+        }
+        // Makes `aft afp connect --command "get ..."` exit with a failure status.
+        if downloadErrors + scan.skippedDirs.count > 0 {
+            throw CLIError.commandFailed("The download of '\(dirName.sanitizedForDisplay())' is incomplete.")
         }
     }
 

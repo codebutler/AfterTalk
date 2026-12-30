@@ -52,9 +52,9 @@ extension MCPToolRegistrar {
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
             let val = try await backend.listZones(
-                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 localOnly: args["local_only"]?.boolValue ?? false,
-                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 2.0
+                timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 2.0)
             )
             return MCPValueCodec.result(val)
         }
@@ -75,13 +75,13 @@ extension MCPToolRegistrar {
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
             let val = try await backend.discoverNetwork(
-                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 nbpObject: args["nbp_object"]?.stringValue,
                 nbpType: args["nbp_type"]?.stringValue,
                 zone: args["zone"]?.stringValue,
                 probeAFP: args["probe_afp"]?.boolValue ?? true,
                 groupByMachine: args["group_by_machine"]?.boolValue ?? true,
-                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0,
+                timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 3.0),
                 gamesOnly: args["games_only"]?.boolValue ?? false
             )
             return MCPValueCodec.result(val)
@@ -107,7 +107,7 @@ extension MCPToolRegistrar {
         )) { args, _ in
             let val = try await backend.probeTarget(
                 target: try reqString(args, "target"),
-                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 checks: args["checks"]?.arrayValue?.compactMap(\.stringValue),
                 pingCount: min(20, max(1, args["ping_count"]?.intValue ?? 3)),
                 payloadSize: min(512, max(0, args["payload_size"]?.intValue ?? 32)),
@@ -137,12 +137,12 @@ extension MCPToolRegistrar {
             let val = try await backend.queryTime(
                 protocolMode: proto,
                 target: args["target"]?.stringValue,
-                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 zone: args["zone"]?.stringValue,
                 port: args["port"]?.intValue.flatMap { UInt16(exactly: $0) },
                 ntpVersion: args["ntp_version"]?.intValue.flatMap { UInt8(exactly: $0) },
                 localTime: args["local_time"]?.boolValue ?? false,
-                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0
+                timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 3.0)
             )
             return MCPValueCodec.result(val)
         }
@@ -161,10 +161,10 @@ extension MCPToolRegistrar {
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
             let val = try await backend.sniffPackets(
-                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 protocols: args["protocols"]?.arrayValue?.compactMap(\.stringValue),
                 maxPackets: min(500, max(1, args["max_packets"]?.intValue ?? 50)),
-                durationSeconds: min(30.0, max(0.2, args["duration_seconds"]?.numericDoubleValue ?? 5.0)),
+                durationSeconds: min(30.0, max(0.2, MCPArgument.boundedSeconds(args["duration_seconds"]?.numericDoubleValue ?? 5.0))),
                 includeHex: args["include_hex"]?.boolValue ?? false,
                 redactCredentials: args["redact_credentials"]?.boolValue ?? true
             )

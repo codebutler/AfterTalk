@@ -34,7 +34,7 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         let lowerType = transport?.type?.lowercased()
         let effectivePort = port ?? transport?.port ?? ANAConstants.udpPort
-        let timeoutDur = Duration.milliseconds(max(300, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 300)
 
         let useUDP: Bool = {
             if lowerType == "udp" || lowerType == "tcp" || lowerType == "ip" { return true }
@@ -141,7 +141,7 @@ extension StandaloneMCPBackend {
                 throw AfterTalkMCPError.invalidArgument("Action 'wol' requires a 6-octet MAC address in 'target' or params.mac (e.g. '08:00:07:12:34:81').")
             }
             let bcast = p["broadcast"]?.stringValue ?? "255.255.255.255"
-            let port = UInt16(p["port"]?.intValue ?? Int(transport?.port ?? ANAConstants.udpPort))
+            let port = try MCPArgument.port(p["port"]?.intValue, name: "params.port", default: transport?.port ?? ANAConstants.udpPort)
             try await ANAClient.sendWakeOnLAN(macAddress: bytes, broadcastHost: bcast, port: port)
             return .object([
                 "action": .string("wol"),
@@ -154,7 +154,7 @@ extension StandaloneMCPBackend {
 
         if lowerAction == "status" && (anaSessionID == nil || anaSessionID!.isEmpty) {
             let host = try requireANATarget(target: target, transport: transport)
-            let timeoutDur = Duration.milliseconds(max(500, Int((timeoutSeconds * 1000.0).rounded())))
+            let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 500)
             if isANAUDP(target: host, transport: transport) {
                 let (h, port) = parseANAHostPort(host, defaultPort: transport?.port ?? ANAConstants.udpPort)
                 let status = try await ANAClient.pollStatusUDP(host: h, port: port, timeout: timeoutDur)
@@ -376,13 +376,14 @@ extension StandaloneMCPBackend {
         let effectivePassword: String
         if let pw = resolvedPassword, !pw.isEmpty {
             effectivePassword = pw
-        } else if let env = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"], !env.isEmpty {
-            effectivePassword = env
+        } else if let pw = credentials?.passwordWithoutUsername(), !pw.isEmpty {
+            // Classic ANA workstations have a password but no user name.
+            effectivePassword = pw
         } else {
             effectivePassword = ANAConstants.defaultClassicPassword
         }
         let effectiveUser = username ?? ""
-        let timeoutDur = Duration.milliseconds(max(500, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 500)
 
         let session: ANASession
         let transportLabel: String
@@ -715,7 +716,7 @@ extension StandaloneMCPBackend {
         sinceSequence: UInt64,
         maxSeconds: Double
     ) async {
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(max(50, Int((maxSeconds * 1000.0).rounded()))))
+        let deadline = ContinuousClock.now.advanced(by: MCPArgument.duration(seconds: maxSeconds, minimumMilliseconds: 50))
         let initialDraft = await chat.peerLiveText
         while ContinuousClock.now < deadline {
             let state = await chat.state

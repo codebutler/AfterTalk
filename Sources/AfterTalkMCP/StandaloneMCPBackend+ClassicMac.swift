@@ -45,17 +45,16 @@ extension StandaloneMCPBackend {
             }
             switch target {
             case .afp(let sid, let volume, let path):
-                let managed = try await requireSession(sid, ensuringVolume: volume)
-                let volName = await managed.session.volumeName ?? volume ?? ""
-                let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-                try await coordinator.withExclusiveAccess(for: sid) {
-                    try await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                        try await managed.session.setTypeCreator(leaf, type: ft, creator: cr)
+                let normPath = try await withAFPVolume(sid, volume: volume) { session, volName in
+                    let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
+                    try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                        try await session.setTypeCreator(leaf, type: ft, creator: cr)
                     }
+                    return normPath
                 }
                 return .object(["path": .string(normPath), "file_type": .string(ft), "creator": .string(cr), "ok": .bool(true)])
             case .local(let rawPath):
-                let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
+                let expanded = try resolveLocalPath(rawPath)
                 var fi = MetadataPreserver.getFinderInfo(at: expanded) ?? FinderInfo()
                 fi.fileType = FourCharCode(ft)
                 fi.creator = FourCharCode(cr)
@@ -72,17 +71,17 @@ extension StandaloneMCPBackend {
             guard let cr = creator, !cr.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'creator' is required for query_dtdb.")
             }
-            let managed = try await requireSession(sid, ensuringVolume: volume)
-            guard let volID = await managed.session.currentVolumeID else {
-                throw AfterTalkMCPError.invalidArgument("No volume is open on session '\(sid)'.")
+            let entries = try await withAFPVolume(sid, volume: volume) { session, _ in
+                guard let volID = await session.currentVolumeID else {
+                    throw AfterTalkMCPError.invalidArgument("No volume is open on session '\(sid)'.")
+                }
+                return try await DesktopDBInspector.queryIcons(
+                    client: await session.afpClient,
+                    volumeID: volID,
+                    creator: cr,
+                    fileType: fileType
+                )
             }
-            let client = await managed.session.afpClient
-            let entries = try await DesktopDBInspector.queryIcons(
-                client: client,
-                volumeID: volID,
-                creator: cr,
-                fileType: fileType
-            )
             return .object([
                 "creator": .string(cr),
                 "count": .int(entries.count),
@@ -98,12 +97,10 @@ extension StandaloneMCPBackend {
         let listing: ResourceForkListing
         switch target {
         case .afp(let sid, let volume, let path):
-            let managed = try await requireSession(sid, ensuringVolume: volume)
-            let volName = await managed.session.volumeName ?? volume ?? ""
-            let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-            listing = try await coordinator.withExclusiveAccess(for: sid) {
-                try await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                    try await ResourceForkInspector.listRemote(session: managed.session, path: leaf, filterType: resourceType)
+            listing = try await withAFPVolume(sid, volume: volume) { session, volName in
+                let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
+                return try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                    try await ResourceForkInspector.listRemote(session: session, path: leaf, filterType: resourceType)
                 }
             }
         default:
@@ -125,20 +122,13 @@ extension StandaloneMCPBackend {
 
         switch target {
         case .afp(let sid, let volume, let path):
-            let managed = try await requireSession(sid, ensuringVolume: volume)
-            let volName = await managed.session.volumeName ?? volume ?? ""
-            let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-            rawBytes = try await coordinator.withExclusiveAccess(for: sid) {
-                try await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                    try await ResourceForkInspector.readRemote(session: managed.session, path: leaf, type: resourceType, id: resourceID).data
+            (rawBytes, dataForkForStyl) = try await withAFPVolume(sid, volume: volume) { session, volName in
+                let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
+                return try await self.withRemoteParent(session: session, slashPath: normPath) { leaf -> (Data, Data?) in
+                    let bytes = try await ResourceForkInspector.readRemote(session: session, path: leaf, type: resourceType, id: resourceID).data
+                    let text = resourceType == "styl" ? try? await session.download(leaf).dataFork : nil
+                    return (bytes, text)
                 }
-            }
-            if resourceType == "styl" {
-                dataForkForStyl = try? await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                    try await managed.session.download(leaf).dataFork
-                }
-            } else {
-                dataForkForStyl = nil
             }
             siblingResources = []
         default:
@@ -424,19 +414,22 @@ extension StandaloneMCPBackend {
         let preferSmall = (size == 16)
 
         if let sid = sessionID, let cr = creator, let ft = fileType {
-            let managed = try await requireSession(sid, ensuringVolume: nil)
-            guard let volID = await managed.session.currentVolumeID else {
-                throw AfterTalkMCPError.invalidArgument("No volume is open on session '\(sid)'.")
+            let fetched = try await withAFPVolume(sid, volume: nil) { session, _ in
+                guard let volID = await session.currentVolumeID else {
+                    throw AfterTalkMCPError.invalidArgument("No volume is open on session '\(sid)'.")
+                }
+                let client = await session.afpClient
+                let dtRef = try await client.openDT(volumeID: volID)
+                let icon = await AFPIconFetcher.fetchFromDesktopDB(
+                    client: client,
+                    dtRefNum: dtRef,
+                    creator: FourCharCode(cr),
+                    fileType: FourCharCode(ft)
+                )
+                try? await client.closeDT(dtRefNum: dtRef)
+                return icon
             }
-            let client = await managed.session.afpClient
-            let dtRef = try await client.openDT(volumeID: volID)
-            defer { Task { try? await client.closeDT(dtRefNum: dtRef) } }
-            if let iconData = await AFPIconFetcher.fetchFromDesktopDB(
-                client: client,
-                dtRefNum: dtRef,
-                creator: FourCharCode(cr),
-                fileType: FourCharCode(ft)
-            ),
+            if let iconData = fetched,
                let icon = MacIconParser.parseIcon(data: iconData.data, type: iconData.type, maskData: iconData.maskData),
                let png = icon.toPNG() {
                 return (
@@ -498,7 +491,7 @@ extension StandaloneMCPBackend {
         default:
             throw AfterTalkMCPError.invalidArgument("Unsupported archive format '\(format)'. Use 'macbinary', 'binhex', or 'maczip'.")
         }
-        let expanded = MCPPathNormalizer.expandLocalPath(outputLocalPath)
+        let expanded = try resolveLocalPath(outputLocalPath)
         let dstURL = URL(fileURLWithPath: expanded)
         try FileManager.default.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try encoded.write(to: dstURL, options: .atomic)
@@ -601,7 +594,7 @@ extension StandaloneMCPBackend {
 
         switch destination {
         case .local(let rawPath):
-            let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
+            let expanded = try resolveLocalPath(rawPath)
             let destURL = URL(fileURLWithPath: expanded, isDirectory: true)
             let summary = try ClassicMacLocalUnpackWriter.write(
                 unpacked,
@@ -616,32 +609,29 @@ extension StandaloneMCPBackend {
             return .object(response)
 
         case .afp(let sid, let volume, let rawPath):
-            let managed = try await requireSession(sid, ensuringVolume: volume)
-            let volName = await managed.session.volumeName ?? volume ?? ""
-            let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
-            let comps = normPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-
-            let summary: ClassicMacUnpackWriteSummary = try await coordinator.withExclusiveAccess(for: sid) {
-                try await managed.session.changeDirectory("/")
+            let (normPath, summary) = try await withAFPVolume(sid, volume: volume) { session, volName -> (String, ClassicMacUnpackWriteSummary) in
+                let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
+                let comps = normPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+                try await session.changeDirectory("/")
                 for comp in comps {
                     do {
-                        try await managed.session.changeDirectory(comp)
+                        try await session.changeDirectory(comp)
                     } catch {
                         if createParents {
-                            try await managed.session.createDirectory(comp)
-                            try await managed.session.changeDirectory(comp)
+                            try await session.createDirectory(comp)
+                            try await session.changeDirectory(comp)
                         } else {
-                            try? await managed.session.changeDirectory("/")
+                            try? await session.changeDirectory("/")
                             throw error
                         }
                     }
                 }
-                guard let volumeID = await managed.session.currentVolumeID else {
-                    try? await managed.session.changeDirectory("/")
+                guard let volumeID = await session.currentVolumeID else {
+                    try? await session.changeDirectory("/")
                     throw AfterTalkMCPError.invalidArgument("No AFP volume is open on session '\(sid)'.")
                 }
-                let dirID = await managed.session.directoryID
-                let client = await managed.session.afpClient
+                let dirID = await session.directoryID
+                let client = await session.afpClient
                 let written = try await ClassicMacAFPUnpackUploader.upload(
                     unpacked,
                     client: client,
@@ -650,8 +640,8 @@ extension StandaloneMCPBackend {
                     wrapMultipleRoots: wrapMultipleRoots,
                     clearHasBeenInitedOnAPPL: clearHasBeenInited
                 )
-                try? await managed.session.changeDirectory("/")
-                return written
+                try? await session.changeDirectory("/")
+                return (normPath, written)
             }
 
             response["destination_kind"] = .string("afp")

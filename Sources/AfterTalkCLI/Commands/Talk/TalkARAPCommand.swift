@@ -46,7 +46,7 @@ struct DialInCLIOptions: ParsableArguments {
     @Option(name: .long, help: "TCP listener port for WiModem232 / emulator serial-over-TCP (e.g. 2323)")
     var tcpPort: UInt16?
 
-    @Option(name: .long, help: "TCP listener bind host (default: 0.0.0.0)")
+    @Option(name: .long, help: "TCP listener bind host (default: 127.0.0.1; use 0.0.0.0 to accept other computers)")
     var tcpHost: String = ARAPServerConfiguration.Defaults.tcpBindHost
 
     @Flag(name: .long, help: "Real physical modem answer mode (sends ATZ, answers RING with ATA)")
@@ -113,6 +113,12 @@ struct DialInCLIOptions: ParsableArguments {
 
     @Option(
         name: .long,
+        help: "Extra TCP/UDP port on this computer that PPP clients may reach, for example a Retro Proxy or AFP server on a non-standard port (repeatable, 1-65535). The standard service ports are always reachable."
+    )
+    var hostPort: [UInt16] = []
+
+    @Option(
+        name: .long,
         help: "Optional router port spec to bridge ARAP dial-in clients onto LAN (e.g. vmenet0:100-105:Engineering or ltoudp:200:LocalTalk)"
     )
     var bridgePort: [String] = []
@@ -130,6 +136,10 @@ struct DialInCLIOptions: ParsableArguments {
                 }
             }
             return
+        }
+
+        guard !hostPort.contains(0) else {
+            throw ValidationError("--host-port must be between 1 and 65535.")
         }
 
         let resolvedMode: DialInProtocolMode
@@ -169,6 +179,9 @@ struct DialInCLIOptions: ParsableArguments {
                 resolvedPassword = envPass
             } else {
                 throw ValidationError("Provide --password, --password-stdin, or AFTERTALK_ARAP_PASSWORD when using --user.")
+            }
+            guard !resolvedPassword.isEmpty else {
+                throw ValidationError("--user '\(rawUser)' needs a non-empty password.")
             }
             accounts.append(ARAPUserAccount(username: rawUser, password: resolvedPassword))
         }
@@ -254,7 +267,8 @@ struct DialInCLIOptions: ParsableArguments {
                 pppSecondaryDNS: effectiveSecondaryDNS,
                 pppAuthMode: resolvedPPPAuth,
                 pppMRU: pppMru,
-                pppEnableICMPProxy: !noIcmpProxy
+                pppEnableICMPProxy: !noIcmpProxy,
+                pppAdditionalHostPorts: hostPort
             )
         } catch {
             throw ValidationError(error.localizedDescription)

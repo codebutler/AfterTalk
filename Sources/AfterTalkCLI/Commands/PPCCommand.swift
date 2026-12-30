@@ -140,7 +140,7 @@ struct PPCTransportOptions: ParsableArguments {
 
 /// Shared Users & Groups / Guest authentication options for `aft ppc` subcommands.
 struct PPCAuthOptions: ParsableArguments {
-    @Option(name: [.short, .long], help: "Users & Groups username (omit for Guest access)")
+    @Option(name: [.short, .long], help: "Users & Groups username (omit for Guest access). Prefer this with --password-stdin over eppc://user:password@host, which is visible in the process list")
     var user: String?
 
     @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD environment variable)")
@@ -339,6 +339,8 @@ struct PPCCommand: AsyncParsableCommand {
 
             if let reply {
                 printReply(reply)
+                // `errn` is the application's result code; scripts need a failure status for it.
+                if let error = reply.errorNumber, error != 0 { throw ExitCode(1) }
             } else {
                 print("Sent \(cls.quotedDescription)/\(eid.quotedDescription) to \(app) on \(host).")
             }
@@ -444,6 +446,8 @@ struct PPCCommand: AsyncParsableCommand {
             print("Executed '\(remoteAction.rawValue)' (\(event.eventClass.quotedDescription)/\(event.eventID.quotedDescription)) on \(targetApp) @ \(host).")
             if let reply {
                 printReply(reply)
+                // `errn` is the application's result code; scripts need a failure status for it.
+                if let error = reply.errorNumber, error != 0 { throw ExitCode(1) }
             }
         }
     }

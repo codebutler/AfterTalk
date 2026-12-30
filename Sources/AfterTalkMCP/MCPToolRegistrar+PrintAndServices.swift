@@ -26,7 +26,7 @@ extension MCPToolRegistrar {
         )) { args, _ in
             MCPValueCodec.result(try await backend.queryPrinters(
                 printer: args["printer"]?.stringValue,
-                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 zone: args["zone"]?.stringValue,
                 printerTypes: args["printer_types"]?.arrayValue?.compactMap(\.stringValue),
                 queryStatus: args["query_status"]?.boolValue ?? true
@@ -57,7 +57,7 @@ extension MCPToolRegistrar {
                 textContent: args["text_content"]?.stringValue,
                 postscriptContent: args["postscript_content"]?.stringValue,
                 printerType: args["printer_type"]?.stringValue,
-                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 zone: args["zone"]?.stringValue,
                 color: args["color"]?.boolValue ?? false
             ))
@@ -87,7 +87,7 @@ extension MCPToolRegistrar {
                 printer: try reqString(args, "printer"),
                 action: try reqString(args, "action"),
                 params: args["params"]?.objectValue,
-                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 zone: args["zone"]?.stringValue
             ))
         }
@@ -109,11 +109,11 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "service_start",
-            description: "Start a host-side AfterTalk daemon using canonical shared library defaults: afp_server/file_sharing (shared folders, live read-only classic disk image volumes .dsk/.img/.iso/.toast/.hda/.smi, and bridged remote AFP-over-TCP proxy_volumes), backup (scheduled incremental AFP pull-backups with dual-fork/FinderInfo snapshots & overdue tracking), print_server/lpr (supports all 5 classic printer types + green_bar + pdf/png/raw/ps/cups), airprint_bridge/airprint (IPP 2.0 + Bonjour _ipp._tcp/_universal bridge to AppleTalk printers), router (EtherTalk, zero-root udp-eth QEMU UDP Ethernet, LToUDP, TashTalk, AURP), macip, time_server (TimeLord ATP + SNTP), netboot (PowerPC BSDP 2.0 + optional NetBoot 1.0 BOOTP + Apple IIgs/IIe a2boot ATP & AFP 1.1/2.0), retro_proxy (HTTP transform + TLS bridge presets/forwards), arap (unified ARAP & PPP dial-in over serial/TCP with auto-detect + router bridge + userspace NAT), adsp_bridge, or packet_monitor.",
+            description: "Start a host-side AfterTalk daemon using canonical shared library defaults: afp_server/file_sharing (shared folders, live read-only classic disk image volumes .dsk/.img/.iso/.toast/.hda/.smi, and bridged remote AFP-over-TCP proxy_volumes), backup (scheduled incremental AFP pull-backups with dual-fork/FinderInfo snapshots & overdue tracking), print_server/lpr (supports all 5 classic printer types + green_bar + pdf/png/raw/ps/cups), airprint_bridge/airprint (IPP 2.0 + Bonjour _ipp._tcp/_universal bridge to AppleTalk printers), router (EtherTalk, zero-root udp-eth QEMU UDP Ethernet, LToUDP, TashTalk, AURP), macip, time_server (TimeLord ATP + SNTP), netboot (PowerPC BSDP 2.0 + optional NetBoot 1.0 BOOTP + Apple IIgs/IIe a2boot ATP & AFP 1.1/2.0), retro_proxy (HTTP transform + TLS bridge presets/forwards), arap (unified ARAP & PPP dial-in over serial/TCP with auto-detect + router bridge + userspace NAT; for macip and arap, additional_host_ports lists non-standard ports on this computer that clients may reach), adsp_bridge, or packet_monitor.",
             inputSchema: objSchema(
                 properties: [
                     "kind": ["type": "string", "enum": ["packet_monitor", "afp_server", "file_sharing", "backup", "print_server", "print", "lpr", "airprint_bridge", "airprint", "router", "macip", "time_server", "netboot", "retro_proxy", "arap", "adsp_bridge"]],
-                    "config": ["type": "object", "description": "Kind-specific configuration object parsed by MCPServiceConfigParser with single-source-of-truth library defaults."],
+                    "config": ["type": "object", "description": "Kind-specific configuration object parsed by MCPServiceConfigParser with single-source-of-truth library defaults. afp_server: guests can only read unless guest_write is true (also per volume); uam_policy is uniform (no unencrypted passwords on TCP), all, strict-tcp or modern-tcp; proxy_volumes entries accept allow_cleartext_password; users need a non-empty password."],
                     "service_id": ["type": "string"],
                 ],
                 required: ["kind"]

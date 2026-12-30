@@ -374,8 +374,8 @@ struct SharedConfigAndParityTests {
         )
         let port = try #require(started.objectValue?["config"]?.objectValue?["tcp_port"]?.intValue)
 
-        let oldKey = "AFT_TEST_OLD_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
-        let newKey = "AFT_TEST_NEW_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let oldKey = "AFTERTALK_TEST_OLD_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let newKey = "AFTERTALK_TEST_NEW_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         setenv(oldKey, "oldpass1", 1)
         setenv(newKey, "newpass2", 1)
         defer {

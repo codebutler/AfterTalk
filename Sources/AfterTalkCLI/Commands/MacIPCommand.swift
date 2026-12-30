@@ -73,6 +73,18 @@ struct MacIPCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Disable ICMP echo proxy forwarding")
         var noIcmpProxy: Bool = false
 
+        @Option(
+            name: .long,
+            help: "Extra TCP/UDP port on this computer that MacIP clients may reach, for example a Retro Proxy or AFP server on a non-standard port (repeatable, 1-65535). The standard service ports are always reachable."
+        )
+        var hostPort: [UInt16] = []
+
+        func validate() throws {
+            guard !hostPort.contains(0) else {
+                throw ValidationError("--host-port must be between 1 and 65535.")
+            }
+        }
+
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
@@ -90,7 +102,8 @@ struct MacIPCommand: AsyncParsableCommand {
                     socket: socket,
                     mtu: mtu,
                     leaseDuration: leaseDuration,
-                    enableICMPProxy: !noIcmpProxy
+                    enableICMPProxy: !noIcmpProxy,
+                    additionalHostPorts: hostPort
                 )
             } catch {
                 throw ValidationError(error.localizedDescription)

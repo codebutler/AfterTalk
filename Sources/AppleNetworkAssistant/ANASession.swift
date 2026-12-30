@@ -44,6 +44,12 @@ public actor ANASession {
 
     /// Pending RPC reply continuations keyed by echoed opcode (`handlerID == 0x0000`).
     private var pendingRPCs: [UInt16: [CheckedContinuation<Data, any Error>]] = [:]
+    /// RPC opcodes whose pending request was retransmitted, so the workstation may answer twice.
+    private var retransmittedRPCs: Set<UInt16> = []
+    /// Opcodes for which one duplicate reply is still expected, with the time after which it no
+    /// longer is. A reply carries only the echoed opcode (`0x0000` envelope, `PROC_600.bin`
+    /// `FUN_10001888`), so without this a late duplicate would complete the next call.
+    private var duplicateReplyDeadlines: [UInt16: ContinuousClock.Instant] = [:]
     /// Pending direct-opcode continuations (e.g., `0x01` status reply, `0x2E` ping reply).
     private var pendingDirect: [UInt16: [CheckedContinuation<Data, any Error>]] = [:]
 
@@ -383,11 +389,19 @@ public actor ANASession {
         let timeout = self.requestTimeout
         let xport = self.transport
 
+        // `0x1E` Send Message has no transaction ID, so the workstation shows one dialog per copy it
+        // receives. A lost message is reported as a timeout instead of being sent again.
+        let mayRetransmit = datagram.handlerID != ANAOpcodes.sendMessage
+
         let retryTask = Task { [weak self] in
             // Retransmit datagram once halfway through timeout in case of DDP/UDP packet loss.
             try? await Task.sleep(for: timeout / 2)
             guard !Task.isCancelled else { return }
-            try? await xport.send(datagram)
+            if mayRetransmit {
+                if isRPCReply { await self?.noteRetransmission(opcode: key) }
+                guard !Task.isCancelled else { return }
+                try? await xport.send(datagram)
+            }
             try? await Task.sleep(for: timeout / 2)
             guard !Task.isCancelled else { return }
             await self?.failOldestPending(
@@ -418,8 +432,16 @@ public actor ANASession {
         }
     }
 
+    /// Records that the pending `opcode` request is being sent a second time.
+    private func noteRetransmission(opcode: UInt16) {
+        if pendingRPCs[opcode]?.isEmpty == false {
+            retransmittedRPCs.insert(opcode)
+        }
+    }
+
     private func failOldestPending(isRPCReply: Bool, key: UInt16, error: any Error) {
         if isRPCReply {
+            retransmittedRPCs.remove(key)
             if var list = pendingRPCs[key], !list.isEmpty {
                 let first = list.removeFirst()
                 if list.isEmpty { pendingRPCs.removeValue(forKey: key) } else { pendingRPCs[key] = list }
@@ -441,6 +463,15 @@ public actor ANASession {
         // 1. Synchronous RPC reply channel (`handlerID == 0x0000`).
         if datagram.handlerID == ANAOpcodes.rpcReply {
             guard let rpc = try? ANAWireCodec.decodeRPCReply(datagram.payload) else { return }
+            if let deadline = duplicateReplyDeadlines.removeValue(forKey: rpc.echoedOpcode),
+               ContinuousClock.now < deadline {
+                // Second answer to a retransmitted request that already completed. If the duplicate was
+                // in fact lost and this answers a new call, that call's own retransmission recovers.
+                return
+            }
+            if retransmittedRPCs.remove(rpc.echoedOpcode) != nil {
+                duplicateReplyDeadlines[rpc.echoedOpcode] = ContinuousClock.now.advanced(by: requestTimeout / 2)
+            }
             if var list = pendingRPCs[rpc.echoedOpcode], !list.isEmpty {
                 let cont = list.removeFirst()
                 if list.isEmpty {

@@ -144,6 +144,9 @@ struct AFPBackupCommand: AsyncParsableCommand {
                 throw ValidationError("Invalid --schedule '\(sched)'. Use 'hourly', 'daily', or 'weekly'.")
             }
         }
+        if let uam, AFPCommand.Connect.parseLoginMethod(uam) == nil {
+            throw ValidationError("Invalid --uam '\(uam)'. Use guest, cleartext, randnum, 2way, dhcast128, or dhx2.")
+        }
         if let k = keep, k < 1 {
             throw ValidationError("--keep must be at least 1.")
         }
@@ -454,10 +457,18 @@ struct AFPBackupCommand: AsyncParsableCommand {
                 transport: afpTransport
             )
             try await session.connect()
-            if job.isGuest || job.username.isEmpty {
+            let method = tx.uam.flatMap(AFPCommand.Connect.parseLoginMethod)
+            let password = credentials.password ?? ""
+            if job.isGuest || job.username.isEmpty || method == .guest {
                 try await session.loginGuest()
+            } else if let method {
+                let userBytes = Array(MacRomanCodec.encode(job.username) ?? Data(job.username.utf8))
+                let passwordBytes = Array(MacRomanCodec.encode(password) ?? Data(password.utf8))
+                try await session.login(method: method, user: userBytes, password: passwordBytes)
             } else {
-                try await session.login(username: job.username, password: credentials.password ?? "")
+                try await explainingCleartextRefusal(repeatWith: "--uam cleartext") {
+                    try await session.login(username: job.username, password: password)
+                }
             }
             return session
         }

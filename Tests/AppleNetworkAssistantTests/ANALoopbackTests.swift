@@ -373,4 +373,87 @@ struct ANALoopbackTests {
             try? await Task.sleep(for: step)
         }
     }
+
+    /// Records sent datagrams and replies only when the test says so.
+    private actor ScriptedTransport: ANADatagramTransport {
+        nonisolated var transportKind: ANATransportKind { .udpIPv4 }
+        nonisolated var maxPayloadSize: Int { 1450 }
+        nonisolated let localNetAddress: ANANetAddress = .ipv4(address: 0x7F00_0001, port: 3283)
+        private(set) var sent: [UInt16] = []
+        private var inbound: [ANADatagram] = []
+        private var isClosed = false
+        func send(_ datagram: ANADatagram) async throws { sent.append(datagram.handlerID) }
+        func receive() async throws -> ANADatagram? {
+            while inbound.isEmpty && !isClosed && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+            return inbound.isEmpty ? nil : inbound.removeFirst()
+        }
+        func close() async { isClosed = true }
+        func reply(to opcode: UInt16, status: Int16) {
+            // `0x0000` envelope: echoed opcode, then a 2-byte status (01-ana-ard.md; PROC_600 FUN_10001888).
+            var payload = Data([UInt8(opcode >> 8), UInt8(opcode & 0xFF)])
+            payload.append(contentsOf: [UInt8(UInt16(bitPattern: status) >> 8), UInt8(UInt16(bitPattern: status) & 0xFF)])
+            inbound.append(ANADatagram(handlerID: 0x0000, payload: payload))
+        }
+        func count(of opcode: UInt16) -> Int { sent.filter { $0 == opcode }.count }
+    }
+
+    private func makeSession(_ transport: ScriptedTransport, timeout: Duration) async -> ANASession {
+        let session = ANASession(
+            endpoint: ANAClientEndpoint(name: "Mac", host: "127.0.0.1"),
+            transport: transport,
+            authTier: .classicANA4,
+            loginReply: ANALoginReply(),
+            sessionCipher: nil,
+            requestTimeout: timeout
+        )
+        await session.startReaderLoop()
+        return session
+    }
+
+    @Test("Send Message is sent once even without a reply, because each copy shows a dialog")
+    func sendMessageIsNotRetransmitted() async throws {
+        let transport = ScriptedTransport()
+        let session = await makeSession(transport, timeout: .milliseconds(200))
+        await #expect(throws: (any Error).self) { _ = try await session.sendMessage("Hello") }
+        #expect(await transport.count(of: ANAOpcodes.sendMessage) == 1)
+        await #expect(throws: (any Error).self) { _ = try await session.emptyTrash() }
+        #expect(await transport.count(of: ANAOpcodes.emptyTrash) == 2)
+        await session.disconnect()
+    }
+
+    @Test("The second reply to a retransmitted request does not complete the next request")
+    func duplicateReplyIsDropped() async throws {
+        let transport = ScriptedTransport()
+        let session = await makeSession(transport, timeout: .seconds(1))
+        async let first = session.emptyTrash()
+        while await transport.count(of: ANAOpcodes.emptyTrash) < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        await transport.reply(to: ANAOpcodes.emptyTrash, status: 0)
+        #expect(try await first == .ok)
+
+        async let second = session.emptyTrash()
+        while await transport.count(of: ANAOpcodes.emptyTrash) < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        await transport.reply(to: ANAOpcodes.emptyTrash, status: 0)     // late duplicate for `first`
+        await transport.reply(to: ANAOpcodes.emptyTrash, status: 0x1E)  // the answer to `second`
+        let status = try? await second
+        #expect(status != .ok)
+        await session.disconnect()
+    }
+
+    @Test("Client sockets that share port 3283 all receive a reply")
+    func sharedClientPortDeliversToEverySocket() async throws {
+        // Broadcast targets accept replies from any host, so loopback can stand in for the workstations.
+        let broadcast: UInt32 = 0x0A00_00FF
+        let first = try ANAUDPSocket.openClientSocket(remoteIPv4: broadcast, remotePort: ANAConstants.udpPort)
+        let second = try ANAUDPSocket.openClientSocket(remoteIPv4: broadcast, remotePort: ANAConstants.udpPort)
+        defer {
+            first.closeSync()
+            second.closeSync()
+        }
+        try #require(first.boundPort == ANAConstants.udpPort && second.boundPort == ANAConstants.udpPort)
+        let sender = try ANAUDPSocket(bindHost: "127.0.0.1")
+        defer { sender.closeSync() }
+        try sender.send(Data("hello".utf8), toIPv4: 0x7F00_0001, port: ANAConstants.udpPort)
+        #expect(try await first.receiveOnceAsync(timeout: .seconds(3))?.data == Data("hello".utf8))
+        #expect(try await second.receiveOnceAsync(timeout: .seconds(3))?.data == Data("hello".utf8))
+    }
 }

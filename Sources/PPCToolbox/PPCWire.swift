@@ -81,6 +81,15 @@ public enum PPCConstants {
     /// verified in `nlib -20987` `FUN_100029fc @ 0x10002ac8` and `FUN_10002df0 @ 0x10002e90`).
     public static let eppcTrailerLength = 20
 
+    /// Local limit for one inbound PPC message or `eppc://` frame. Neither ADSP (*Inside AppleTalk*,
+    /// Ch. 12 p. 12-9) nor COBS-ZPE framing carries a length, so the receiver must bound it.
+    public static let maxInboundMessageBytes = 32 * 1024 * 1024
+
+    /// Default local deadline for one client phase: the `'PPCT'` handshake, `IPCListPorts`
+    /// (`'LPRT'`/`'LRSP'`), or `PPCStart` (`'SREQ'` through `'SAPT'`). Matches the default Apple
+    /// Event reply timeout; the PPC Toolbox itself defines none.
+    public static let phaseTimeout: Duration = .seconds(30)
+
     /// `HighLevelEventMsg` `what` field value (`kHighLevelEvent = 23`, *Macintosh Toolbox Essentials* p. 2-71).
     public static let highLevelEventWhat: UInt16 = 23
 

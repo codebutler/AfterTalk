@@ -269,9 +269,11 @@ public actor MCPApprovalStore {
         emitChange()
     }
 
-    /// Returns whether an approved client is constrained to read-only mode.
+    /// Returns whether a client is constrained to read-only mode.
+    ///
+    /// A client without an approval record, such as one that was just revoked, may change nothing.
     public func isClientReadOnly(_ name: String) -> Bool {
-        approved[Self.normalizeClientID(name)]?.readOnly ?? false
+        approved[Self.normalizeClientID(name)]?.readOnly ?? !autoApproveAll
     }
 
     /// Returns the persisted `displayName` for an approved client matching `name`, if any.
@@ -388,7 +390,7 @@ public actor MCPApprovalStore {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let list = try? decoder.decode([ApprovedMCPClient].self, from: data) else { return [:] }
-        return Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+        return Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     private func persist() {

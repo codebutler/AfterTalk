@@ -62,7 +62,7 @@ extension StandaloneMCPBackend {
         credentials: CredentialRef?
     ) async throws -> Value {
         _ = credentials
-        if let (eppcHost, eppcPort) = Self.parseEPPCTarget(target, transport: transport) {
+        if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(target, transport: transport) {
             let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
             do {
                 let ports = try await client.listPorts()
@@ -100,8 +100,8 @@ extension StandaloneMCPBackend {
         credentials: CredentialRef?,
         language: Int16
     ) async throws -> Value {
-        let auth = Self.resolvePPCAuth(credentials)
-        if let (eppcHost, eppcPort) = Self.parseEPPCTarget(target, transport: transport) {
+        let auth = try Self.resolvePPCAuth(credentials, target: target)
+        if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(target, transport: transport) {
             let portRec = try await EPPCClient.resolvePort(named: portName, host: eppcHost, port: eppcPort)
             let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
             do {
@@ -113,19 +113,13 @@ extension StandaloneMCPBackend {
                 )
                 let reply = try await client.sendAppleEvent(getAETE, expectReply: true)
                 await client.close()
-                var dicts: [AETEDictionary] = []
-                if let direct = reply?.parameter(for: AEConstants.keyDirectObject) {
-                    if case .raw(let code, let data) = direct, code == AEConstants.typeAETE {
-                        if let parsed = try? AETEDecoder.decode(data) { dicts.append(parsed) }
-                    } else if case .list(let items) = direct {
-                        for item in items {
-                            if case .raw(let code, let data) = item, code == AEConstants.typeAETE,
-                               let parsed = try? AETEDecoder.decode(data) {
-                                dicts.append(parsed)
-                            }
-                        }
-                    }
+                guard let reply else {
+                    throw AfterTalkMCPError.operationFailed("'\(portName)' did not reply to the Get AETE Apple Event.")
                 }
+                if let error = reply.errorNumber, error != 0 {
+                    throw PPCError.appleEventError(code: error, message: reply.errorString)
+                }
+                let dicts = try AETEDecoder.decodeFromReply(reply)
                 return Self.encodeAETEDictionaries(target: target, portName: portName, dicts: dicts)
             } catch {
                 await client.close()
@@ -176,7 +170,7 @@ extension StandaloneMCPBackend {
         guard eventClass.utf8.count == 4, eventID.utf8.count == 4 else {
             throw AfterTalkMCPError.invalidArgument("'event_class' and 'event_id' must be 4-character codes (e.g. 'aevt'/'oapp').")
         }
-        let auth = Self.resolvePPCAuth(credentials)
+        let auth = try Self.resolvePPCAuth(credentials, target: target)
         var aeParams: [AERecordField] = []
         if let params = parameters {
             for (k, v) in params.sorted(by: { $0.key < $1.key }) where k.utf8.count == 4 {
@@ -190,7 +184,7 @@ extension StandaloneMCPBackend {
         )
 
         return try await coordinator.withExclusiveAccess(for: "ppc:\(target)") {
-            if let (eppcHost, eppcPort) = Self.parseEPPCTarget(target, transport: transport) {
+            if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(target, transport: transport) {
                 let portRec = try await EPPCClient.resolvePort(named: portName, host: eppcHost, port: eppcPort)
                 let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
                 do {
@@ -237,20 +231,29 @@ extension StandaloneMCPBackend {
 
     // MARK: - PPC Helpers
 
-    private static func resolvePPCAuth(_ ref: CredentialRef?) -> PPCAuth {
-        guard let ref else { return .guest }
+    /// Credentials for a Program Linking session: the explicit `credentials` argument, else the user
+    /// name and password inside an `eppc://user:password@host` target, else guest.
+    private static func resolvePPCAuth(_ ref: CredentialRef?, target: String?) throws -> PPCAuth {
+        guard let ref else {
+            if let target, isEPPCURL(target), let user = try EPPCURL.parse(target).username, !user.isEmpty {
+                return .registeredUser(username: user, password: try EPPCURL.parse(target).password ?? "")
+            }
+            return .guest
+        }
         let r = ref.resolve()
         if r.isGuest { return .guest }
         return .registeredUser(username: r.username ?? "", password: r.password ?? "")
     }
 
-    private static func parseEPPCTarget(_ target: String, transport: TransportSpec?) -> (host: String, port: UInt16)? {
-        if target.lowercased().hasPrefix("eppc://") {
-            let trimmed = String(target.dropFirst(7))
-            let parts = trimmed.split(separator: ":", maxSplits: 1)
-            let host = String(parts[0])
-            let port = parts.count > 1 ? (UInt16(parts[1]) ?? PPCConstants.defaultEPPCPort) : PPCConstants.defaultEPPCPort
-            return (host, port)
+    private static func isEPPCURL(_ target: String) -> Bool {
+        target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("eppc://")
+    }
+
+    /// Host and port of an `eppc://` target or `tcp` transport, or `nil` for an AppleTalk target.
+    static func parseEPPCTarget(_ target: String, transport: TransportSpec?) throws -> (host: String, port: UInt16)? {
+        if isEPPCURL(target) {
+            let url = try EPPCURL.parse(target)
+            return (url.host, url.port)
         }
         if transport?.type?.lowercased() == "tcp" {
             return (transport?.host ?? target, transport?.port ?? PPCConstants.defaultEPPCPort)
@@ -339,13 +342,16 @@ extension StandaloneMCPBackend {
         }
     }
 
-    private static func encodeAppleEventReply(eventClass: String, eventID: String, reply: PPCToolbox.AppleEvent?) -> Value {
+    static func encodeAppleEventReply(eventClass: String, eventID: String, reply: PPCToolbox.AppleEvent?) -> Value {
         guard let reply else {
             return .object(["event_class": .string(eventClass), "event_id": .string(eventID), "reply": .null])
         }
-        let params: [String: Value] = Dictionary(uniqueKeysWithValues: reply.parameters.map {
-            ($0.keyword.description, .string("\($0.value)"))
-        })
+        // The remote Mac chooses the keywords and may repeat one; the first value wins, as in
+        // `AppleEvent.parameter(for:)`.
+        let params: [String: Value] = Dictionary(
+            reply.parameters.map { ($0.keyword.description, .string("\($0.value)")) },
+            uniquingKeysWith: { first, _ in first }
+        )
         return .object([
             "event_class": .string(eventClass),
             "event_id": .string(eventID),
@@ -382,14 +388,14 @@ extension StandaloneMCPBackend {
             }
         }
 
-        let auth = Self.resolvePPCAuth(credentials)
+        let auth = try Self.resolvePPCAuth(credentials, target: defaultTarget)
         let effectiveZone = (zone?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? zone!.trimmingCharacters(in: .whitespacesAndNewlines)
             : "*"
 
-        let effectiveDefaultHost: String? = {
+        let effectiveDefaultHost: String? = try {
             if let defaultTarget, !defaultTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                if let (eppcHost, eppcPort) = Self.parseEPPCTarget(defaultTarget, transport: transport) {
+                if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(defaultTarget, transport: transport) {
                     return "eppc://\(eppcHost):\(eppcPort)"
                 }
                 return defaultTarget.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -402,7 +408,7 @@ extension StandaloneMCPBackend {
         }()
 
         let transportSpec = transport
-        let replyTimeout = Duration.seconds(max(1.0, timeoutSeconds))
+        let replyTimeout = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let ppcTransport = PPCAppleScriptTransport(
             defaultTarget: PPCAppleScriptDefaultTarget(
                 host: effectiveDefaultHost,
@@ -505,8 +511,8 @@ extension StandaloneMCPBackend {
         timeoutSeconds: Double
     ) async throws -> (payload: Value, pngData: Data?) {
         let effectivePort = (portName?.isEmpty == false) ? portName! : "Finder"
-        let auth = Self.resolvePPCAuth(credentials)
-        let timeoutDur = Duration.milliseconds(max(1000, Int((timeoutSeconds * 1000.0).rounded())))
+        let auth = try Self.resolvePPCAuth(credentials, target: target)
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let reqType: AEFourCC?
         switch requestedType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case nil, "", "auto": reqType = nil
@@ -517,7 +523,7 @@ extension StandaloneMCPBackend {
         }
 
         let content: MacClipboardContent
-        if let (eppcHost, eppcPort) = Self.parseEPPCTarget(target, transport: transport) {
+        if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(target, transport: transport) {
             let portRec = try await EPPCClient.resolvePort(named: effectivePort, host: eppcHost, port: eppcPort)
             let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
             defer { Task { await client.close() } }
@@ -564,12 +570,12 @@ extension StandaloneMCPBackend {
         credentials: CredentialRef?,
         timeoutSeconds: Double
     ) async throws -> Value {
-        let content = try Self.buildMCPClipboardContent(text: text, imagePath: imagePath, imageBase64: imageBase64)
+        let content = try Self.buildMCPClipboardContent(text: text, imagePath: try imagePath.map(resolveLocalPath), imageBase64: imageBase64)
         let effectivePort = (portName?.isEmpty == false) ? portName! : "Finder"
-        let auth = Self.resolvePPCAuth(credentials)
-        let timeoutDur = Duration.milliseconds(max(1000, Int((timeoutSeconds * 1000.0).rounded())))
+        let auth = try Self.resolvePPCAuth(credentials, target: target)
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
 
-        if let (eppcHost, eppcPort) = Self.parseEPPCTarget(target, transport: transport) {
+        if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(target, transport: transport) {
             let portRec = try await EPPCClient.resolvePort(named: effectivePort, host: eppcHost, port: eppcPort)
             let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
             defer { Task { await client.close() } }
