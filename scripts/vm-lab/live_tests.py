@@ -265,7 +265,7 @@ def test_disconnect_mid_write(lab: Lab) -> None:
     time.sleep(3)
     mac.screenshot("replace-partial-file")
     mac.key("Return")
-    wait_until("the second upload to finish", lambda: upload.read_bytes() == data, 90, 1)
+    wait_until("the second upload to finish", lambda: upload.exists() and upload.read_bytes() == data, 90, 1)
     mac.wait_stable()
     mac.screenshot("uploaded-again")
     expect_same("Untouched file", lab.share.joinpath("Keep.bin").read_bytes(), payload(4, 200_000))
@@ -281,17 +281,35 @@ def test_explore81(lab: Lab) -> None:
             print(f, d.listing(f))
     lab.start_file_server()
     m.boot()
-    for t in range(6):
-        time.sleep(8); m.screenshot("boot")
-    m.drag((18, 10), (48, 106), shot="apple-menu"); time.sleep(4); m.screenshot("x")
-    m.drag((231, 10), (231, 24), shot="special-menu"); time.sleep(1); m.screenshot("x")
+    time.sleep(35)
+    m.drag((18, 10), (48, 124)); time.sleep(5); m.screenshot("chooser")
     m.click(150, 104); time.sleep(5); m.screenshot("click")
+    m.key("alt+w"); time.sleep(2); m.screenshot("closed")
+    m.click(400, 400); m.drag((181, 10), (181, 100), shot="special"); time.sleep(3); m.screenshot("x")
+
+
+def test_explore_copy(lab: Lab) -> None:
+    """Temporary."""
+    for n in ("Hello.txt", "Payload.bin"):
+        lab.share.joinpath(n).write_bytes(payload(1, 300_000))
+    server = lab.start_file_server(); lab.boot(); lab.mount(server)
+    m = lab.mac; vol = (598, 144)
+    at = server.size()
+    m.drag(vol, HARD_DISK_ICON)
+    for _ in range(6):
+        m.screenshot("copying"); time.sleep(0.5)
+    time.sleep(6); m.screenshot("done")
+    print("LOG-DRAG\n" + server.log_path.read_bytes()[at:].decode()[:60000]); at = server.size()
+    m.click(*vol, count=2); time.sleep(5); m.screenshot("volume-window")
+    m.click(*HARD_DISK_ICON, count=2); time.sleep(5); m.screenshot("disk-window")
+    print("LOG-OPEN\n" + server.log_path.read_bytes()[at:].decode()[:30000])
 
 
 TESTS: Dict[str, Callable[[Lab], None]] = {
     "copy": test_mount_and_copy,
     "print": test_print,
     "explore81": test_explore81,
+    "explorecopy": test_explore_copy,
     "disconnect": test_disconnect_mid_write,
 }
 
