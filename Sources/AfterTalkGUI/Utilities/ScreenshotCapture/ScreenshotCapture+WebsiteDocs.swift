@@ -40,7 +40,7 @@ extension ScreenshotCapture {
         appState.showMainWindow = false
         appState.showSettings = false
         appState.showCustomizeToolbar = false
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
 
         let fm = FileManager.default
         let lightDir = outputDir.appendingPathComponent("light", isDirectory: true)
@@ -202,12 +202,12 @@ extension ScreenshotCapture {
         appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
 
         func captureSuite(in themeDir: URL, mode: AppearanceMode) async {
-            appState.selectAppearanceMode(mode)
-            appState.selectScheme(10)
+            appState.selectAppearanceMode(mode, persist: false)
+            appState.selectScheme(10, persist: false)
             await waitFrames(300)
 
             // 1. Settings -> Application -> Appearance (French Blue sits cleanly mid-list with zero bottom clipping)
-            appState.selectScheme(7)
+            appState.selectScheme(7, persist: false)
             appState.selectedSettingsTab = 9
             appState.selectedApplicationSettingsTab = 1
             appState.showSettings = true
@@ -215,7 +215,7 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("settings-application.png", in: themeDir, focusedOnly: true)
             appState.showSettings = false
-            appState.selectScheme(10) // Restore Classic Mac OS 9 Lavender for remaining screens
+            appState.selectScheme(10, persist: false) // Restore Classic Mac OS 9 Lavender for remaining screens
             await waitFrames(150)
 
             // 2. Customize Toolbar dialog
@@ -343,7 +343,7 @@ extension ScreenshotCapture {
         ppc.isDemoMode = false
         ppc.hosts = []
         appState.pinnedToolbarServices = savedPinned
-        appState.selectAppearanceMode(initialMode)
+        appState.selectAppearanceMode(initialMode, persist: false)
         appState.appearanceOverride = initialAppearance
         appState.applyCurrentAppearance()
         await waitFrames(150)
@@ -365,7 +365,7 @@ extension ScreenshotCapture {
         appState.showMainWindow = false
         appState.showSettings = false
         appState.showBackupActivity = false
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.savedServerStore.seedDemo([
             SavedServer(
                 name: "Quadra 800",
@@ -396,8 +396,8 @@ extension ScreenshotCapture {
         try? fm.createDirectory(at: darkDir, withIntermediateDirectories: true)
 
         func capturePair(in themeDir: URL, mode: AppearanceMode) async {
-            appState.selectAppearanceMode(mode)
-            appState.selectScheme(10)
+            appState.selectAppearanceMode(mode, persist: false)
+            appState.selectScheme(10, persist: false)
             appState.backupService.seedDemo()
             await waitFrames(300)
 
@@ -424,7 +424,7 @@ extension ScreenshotCapture {
         await capturePair(in: darkDir, mode: .dark)
 
         appState.savedServerStore.seedDemo(initialSavedServers)
-        appState.selectAppearanceMode(initialMode)
+        appState.selectAppearanceMode(initialMode, persist: false)
         appState.appearanceOverride = initialAppearance
         appState.applyCurrentAppearance()
         await waitFrames(150)

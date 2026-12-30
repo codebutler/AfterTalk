@@ -25,7 +25,7 @@ extension ScreenshotCapture {
     /// Capture visual QA screenshots of non-intrusive inline Platinum AFP server
     /// message banners, shutdown countdown warning banner, and Connection & Volume Info history.
     static func runServerMessagesCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.discoveryError = ""
@@ -115,7 +115,7 @@ extension ScreenshotCapture {
 
     static func runInspectorCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         await waitFrames(250)
 
         let iface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
@@ -157,7 +157,7 @@ extension ScreenshotCapture {
 
     static func runPacketMonitorCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         await waitFrames(250)
 
         let iface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
@@ -176,7 +176,7 @@ extension ScreenshotCapture {
 
     static func runP2PCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10) // Lavender Platinum
+        appState.selectScheme(10, persist: false) // Lavender Platinum
         await waitFrames(250)
 
         let savedVolumes = appState.fileSharingService.volumes
@@ -420,7 +420,7 @@ extension ScreenshotCapture {
 
     static func runPingCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         await waitFrames(250)
 
         let iface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
@@ -479,7 +479,7 @@ extension ScreenshotCapture {
         let savedSelectedIdx = sharing.selectedVolumeIndex
 
         appState.showMainWindow = false
-        appState.selectScheme(10) // Lavender Platinum
+        appState.selectScheme(10, persist: false) // Lavender Platinum
         appState.p2pService.seedDemo()
 
         sharing.serverName = "Macintosh Quadra"
@@ -555,7 +555,7 @@ extension ScreenshotCapture {
         let savedSelectedIdx = sharing.selectedVolumeIndex
 
         appState.showMainWindow = false
-        appState.selectScheme(10) // Lavender Platinum
+        appState.selectScheme(10, persist: false) // Lavender Platinum
         appState.p2pService.seedDemo()
 
         sharing.serverName = "Macintosh Quadra"
@@ -640,7 +640,7 @@ extension ScreenshotCapture {
         let savedServersBackup = appState.savedServerStore.servers
 
         appState.showMainWindow = false
-        appState.selectScheme(10) // Lavender Platinum
+        appState.selectScheme(10, persist: false) // Lavender Platinum
         appState.p2pService.seedDemo()
 
         // Seed both compatible TCP saved servers and an incompatible EtherTalk saved server

@@ -19,7 +19,7 @@ import SwiftImGui
 extension ScreenshotCapture {
     static func runRemoteManagementCaptureSequence(appState: AppState, outputDir: URL) async {
         let initialAppearance = appState.appearanceOverride
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
 
         // Seed deterministic host-side Remote Management state (no personal info)
         let rm = appState.remoteManagementService

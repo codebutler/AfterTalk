@@ -290,7 +290,9 @@ MainActor.assumeIsolated {
             appState.openSettingsWindow()
         },
         onWillTerminate: {
-            appState.persistMainWindowExpandedSize()
+            if !ScreenshotCapture.isAutomatedCaptureSession && !appState.showWidgetGallery {
+                appState.persistMainWindowExpandedSize()
+            }
             statusBar.stop()
             appState.stopTelemetryHeartbeat()
             appState.updateService.stop()
@@ -1127,7 +1129,9 @@ MainActor.assumeIsolated {
             ScreenshotCapture.startIfRequested(appState: appState)
         },
         onWillTerminate: {
-            appState.persistMainWindowExpandedSize()
+            if !ScreenshotCapture.isAutomatedCaptureSession && !appState.showWidgetGallery {
+                appState.persistMainWindowExpandedSize()
+            }
             statusBar.stop()
             appState.stopTelemetryHeartbeat()
             appState.updateService.stop()

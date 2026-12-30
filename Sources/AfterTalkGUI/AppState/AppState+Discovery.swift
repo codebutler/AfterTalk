@@ -196,13 +196,15 @@ extension AppState {
         )
     }
 
-    func setBrowseScope(_ scope: AppleTalkBrowseScope) {
+    func setBrowseScope(_ scope: AppleTalkBrowseScope, persist: Bool = true) {
         guard browseScope != scope else { return }
         browseScope = scope
         if case .interfaces(let set) = scope, let first = availableInterfaces.first(where: { set.contains($0) }) ?? set.sorted().first {
             selectedInterfaceName = first
         }
-        persistAppleTalkPreferences()
+        if persist {
+            persistAppleTalkPreferences()
+        }
         selectedChooserRowID = nil
         selectedChooserIndex = -1
         if appleTalkBrowsingMode == 1 && isChooserBodyVisible {

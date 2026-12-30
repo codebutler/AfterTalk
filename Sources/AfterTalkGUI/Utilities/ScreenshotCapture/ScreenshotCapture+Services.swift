@@ -25,7 +25,7 @@ import Utilities
 extension ScreenshotCapture {
     static func runAirPrintCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
         let printing = appState.printSharingService
@@ -213,7 +213,7 @@ extension ScreenshotCapture {
 
     static func runPrintersConsistencyCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
         let printing = appState.printSharingService
@@ -392,7 +392,7 @@ extension ScreenshotCapture {
 
     static func runClassicPrintersCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
         let printing = appState.printSharingService
@@ -523,7 +523,7 @@ extension ScreenshotCapture {
 
     static func runLPRPrintingCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         await waitFrames(250)
 
         let printing = appState.printSharingService
@@ -609,7 +609,7 @@ extension ScreenshotCapture {
 
     static func runProxyCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         await waitFrames(250)
 
         // 1. Active Retro/Readability HTTP Proxy + TLS Bridge
@@ -726,7 +726,7 @@ extension ScreenshotCapture {
     }
     static func runMacIPCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         await waitFrames(250)
 
         let savedName = appState.macIPGatewayService.gatewayName
@@ -763,7 +763,7 @@ extension ScreenshotCapture {
 
     static func runTimeCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         await waitFrames(250)
 
         let savedName = appState.timeServerService.serverName
@@ -814,7 +814,7 @@ extension ScreenshotCapture {
 
     static func runRouterCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         await waitFrames(250)
 
         let iface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
@@ -865,7 +865,7 @@ extension ScreenshotCapture {
 
     static func runTashTalkCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         await waitFrames(250)
 
         let savedEnableTT = appState.enableTashTalk
@@ -960,7 +960,7 @@ extension ScreenshotCapture {
     /// AppleTalk Settings, Mounted Volumes, and Volume Select previews.
     static func runFuseSettingsCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
         let savedPlatformOverride = appState.mountUIPlatformOverride
@@ -1091,7 +1091,7 @@ extension ScreenshotCapture {
     /// Settings → Appearance (both active matched accent and no-theme-detected state).
     static func runOmarchyAppearanceCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
         let savedPlatformOverride = appState.mountUIPlatformOverride

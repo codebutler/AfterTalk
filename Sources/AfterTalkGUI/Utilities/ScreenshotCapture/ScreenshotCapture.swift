@@ -38,6 +38,17 @@ enum ScreenshotCapture {
             || CommandLine.arguments.contains("--mock")
     }
 
+    /// True when running an automated headless screenshot, idle-purity, Wayland demo,
+    /// or interactive mock session that must never overwrite the host's `UserDefaults`.
+    static var isAutomatedCaptureSession: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
+            || env["AFTERTALK_IDLE_PURITY_CHECK"] == "1"
+            || env["AFTERTALK_WAYLAND_DEMO"] == "1"
+            || env["AFTERTALK_WAYLAND_HERO"] == "1"
+            || isInteractiveMockMode
+    }
+
     static func startIfRequested(appState: AppState) {
         if appState.showWidgetGallery {
             appState.hasAutoStartedDiscovery = true

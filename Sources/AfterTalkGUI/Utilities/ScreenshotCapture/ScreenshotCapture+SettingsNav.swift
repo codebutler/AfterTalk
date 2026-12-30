@@ -18,7 +18,7 @@ extension ScreenshotCapture {
     static func runSettingsNavCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
         let initialAppearance = appState.appearanceOverride ?? .light
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         appState.appearanceOverride = initialAppearance
         appState.applyCurrentAppearance()
         await waitFrames(250)

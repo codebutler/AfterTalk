@@ -13,7 +13,7 @@ extension ScreenshotCapture {
     static func runMCPCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
         let initialAppearance = appState.appearanceOverride
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         appState.appearanceOverride = .light
         appState.applyCurrentAppearance()
         await waitFrames(250)
