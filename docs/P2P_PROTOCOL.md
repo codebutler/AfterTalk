@@ -661,7 +661,7 @@ Two friends running independent AppleTalk LANs frequently pick identical cable r
 #### Alias Allocation Algorithm (`updateMappings(remoteRanges:occupiedRanges:)`)
 
 - **Alias pool:** `40000...64999` (`aliasPoolStart = 40000`, `aliasPoolEnd = 64999`), intentionally avoiding common low LAN numbers (`1...9999`) and the link-local Phase 2 startup range (`65280...65534` / `0xFF00...0xFFFE`).
-- For each advertised `remoteRange` (with `claimed` initialized to `occupiedRanges` from all other router ports or attached peers):
+- For each advertised `remoteRange` (with `claimed` initialized to `occupiedRanges` from all other router ports or attached peers, including ranges another P2P port has chosen but the router has not installed yet):
   1. **Sticky preservation:** If an existing alias for `remoteRange` does not overlap `claimed`, keep it.
   2. **Identity preference:** If `remoteRange` itself does not overlap `claimed`, create a 1:1 identity mapping (`localAliasRange == remoteRange`).
   3. **Collision allocation:** Otherwise scan `40000...64999` for the lowest contiguous range of identical width `width = remoteRange.end - remoteRange.start` that does not overlap any range in `claimed` (jumping past overlapping blockers via `start = max(start + 1, blocker.end + 1)`).

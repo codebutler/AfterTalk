@@ -158,7 +158,52 @@ enum P2PNetworkOwnership {
 
 // MARK: - P2PRouterPort (Hot-Pluggable Exterior Router Port with Auto Network Remapping)
 
+/// The local network ranges chosen by the P2P ports of one router; all its ports share one object (`docs/P2P_PROTOCOL.md` §7.1).
+///
+/// A port chooses its ranges some time before the router installs them as routes. Two peers with
+/// the same LAN numbers that connect together would both choose the first free range, and the
+/// router would refuse the second peer's routes for good. Choosing and claiming in one step
+/// under a lock prevents that.
+public final class P2PAliasClaims: @unchecked Sendable {
+    private struct Claim {
+        let owner: UUID
+        let ranges: [AppleTalkNetworkRange]
+    }
+
+    private let lock = NSLock()
+    /// Port ID -> claim.
+    private var claims: [String: Claim] = [:]
+
+    public init() {}
+
+    /// Runs `choose` with the ranges that the router's other ports claimed, and claims its result
+    /// in place of this port's earlier claim.
+    func claim(
+        port: String, owner: UUID,
+        choose: ([AppleTalkNetworkRange]) -> [NetworkRangeAlias]
+    ) -> [NetworkRangeAlias] {
+        lock.withLock {
+            let others = claims.filter { $0.key != port }.flatMap(\.value.ranges)
+            let chosen = choose(others)
+            claims[port] = Claim(owner: owner, ranges: chosen.map(\.localAliasRange))
+            return chosen
+        }
+    }
+
+    /// Gives up the claim of `port`, unless a later port for the same peer has replaced it.
+    func release(port: String, owner: UUID) {
+        lock.withLock {
+            guard claims[port]?.owner == owner else { return }
+            claims[port] = nil
+        }
+    }
+}
+
 public actor P2PRouterPort: RouterPort {
+    /// Tells this port's claims from those of a later port for the same peer.
+    private let claimOwner = UUID()
+    /// Ranges chosen by the other P2P ports of the same router.
+    private let aliasClaims: P2PAliasClaims
     public nonisolated let id: String
     public nonisolated let config: RouterPortConfig
     public nonisolated var isExtended: Bool { true }
@@ -210,6 +255,7 @@ public actor P2PRouterPort: RouterPort {
         localZoneName: String,
         localVirtualNetwork: UInt16,
         closesLinkOnClose: Bool = true,
+        aliasClaims: P2PAliasClaims = P2PAliasClaims(),
         occupiedRangesProvider: @escaping @Sendable () async -> [AppleTalkNetworkRange] = { [] },
         onOwnedRangesChanged: (@Sendable ([AppleTalkNetworkRange]) -> Void)? = nil
     ) {
@@ -226,6 +272,7 @@ public actor P2PRouterPort: RouterPort {
         self.localDisplayName = localDisplayName
         self.localZoneName = localZoneName
         self.localVirtualNetwork = localVirtualNetwork
+        self.aliasClaims = aliasClaims
         self.occupiedRangesProvider = occupiedRangesProvider
         self.onOwnedRangesChanged = onOwnedRangesChanged
         self.address = AppleTalkAddress(network: localVirtualNetwork, node: 1, socket: 0)
@@ -350,6 +397,7 @@ public actor P2PRouterPort: RouterPort {
     public func close() async {
         guard isOpen else { return }
         isOpen = false
+        aliasClaims.release(port: id, owner: claimOwner)
         onOwnedRangesChanged?([])
         egressQueue.removeAll()
         if closesLinkOnClose {
@@ -435,7 +483,9 @@ public actor P2PRouterPort: RouterPort {
         let remoteRanges = adverts.map { AppleTalkNetworkRange(start: $0.networkStart, end: $0.networkEnd) }
         let occupied = await occupiedRangesProvider()
         guard isOpen else { return }
-        let aliases = remapper.updateMappings(remoteRanges: remoteRanges, occupiedRanges: occupied)
+        let aliases = aliasClaims.claim(port: id, owner: claimOwner) { claimedByOthers in
+            remapper.updateMappings(remoteRanges: remoteRanges, occupiedRanges: occupied + claimedByOthers)
+        }
         onOwnedRangesChanged?(aliases.map(\.localAliasRange))
 
         var tuples: [AURPRouteTuple] = []
@@ -492,6 +542,7 @@ public actor P2PRouterPort: RouterPort {
     private func handleLinkClosed() async {
         guard isOpen else { return }
         isOpen = false
+        aliasClaims.release(port: id, owner: claimOwner)
         onOwnedRangesChanged?([])
         await onExteriorEventCallback?(.peerDisconnected(portID: id))
     }
