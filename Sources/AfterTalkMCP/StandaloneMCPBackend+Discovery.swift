@@ -590,24 +590,8 @@ extension StandaloneMCPBackend {
     }
 
     public func networkTopologySnapshot() async -> Value {
-        let routerSnapshots: [Value] = await {
-            var list: [Value] = []
-            for entry in services.values {
-                if case .router(let r) = entry.handle {
-                    list.append(encodeRouterSnapshot(await r.snapshot(), serviceID: entry.id))
-                }
-            }
-            return list
-        }()
-        let macipSnapshots: [Value] = await {
-            var list: [Value] = []
-            for entry in services.values {
-                if case .macip(let g, _) = entry.handle {
-                    list.append(encodeMacIPSnapshot(await g.snapshot(), serviceID: entry.id))
-                }
-            }
-            return list
-        }()
+        let routerSnapshots: [Value] = await daemonSupervisor.routerSnapshots().map { $0.toMCPValue() }
+        let macipSnapshots: [Value] = await daemonSupervisor.macipSnapshots().map { $0.toMCPValue() }
         return .object([
             "last_discovery": lastDiscoverySummary,
             "routers": .array(routerSnapshots),
@@ -620,3 +604,4 @@ extension StandaloneMCPBackend {
 import AppleTalkP2P
 import AppleTalkRouter
 import MacIPGateway
+import AfterTalkDaemon

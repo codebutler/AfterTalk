@@ -309,6 +309,41 @@ var packageTargets: [Target] = [
         ]
     ),
 
+    // Shared headless daemon supervisor, versioned daemon.json config & remote control plane
+    .target(
+        name: "AfterTalkDaemon",
+        dependencies: [
+            "AFPProtocol",
+            "AFPServer",
+            "AFPSession",
+            "AfterTalkClient",
+            "AppleTalkCore",
+            "AppleTalkRouter",
+            "AppleTalkP2P",
+            "AppleNetworkAssistant",
+            "TimbuktuProtocol",
+            "ClassicMacArchives",
+            "MacIPGateway",
+            "PAPProtocol",
+            "AirPrintBridge",
+            "PPCToolbox",
+            "AppleScriptEngine",
+            "TimeServer",
+            "ARAPServer",
+            "NetBootServer",
+            "RetroProxy",
+            "Utilities",
+            "Shared",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOWebSocket", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
+        ]
+    ),
+
     // Model Context Protocol (MCP) server library built on modelcontextprotocol/swift-sdk
     .target(
         name: "AfterTalkMCP",
@@ -318,6 +353,7 @@ var packageTargets: [Target] = [
             "AFPSession",
             .target(name: "AFPFuse", condition: .when(platforms: nonWASI)),
             "AfterTalkClient",
+            "AfterTalkDaemon",
             "AppleTalkCore",
             "AppleTalkRouter",
             "AppleTalkP2P",
@@ -382,6 +418,7 @@ var packageTargets: [Target] = [
             "AFPSession",
             "AFPFuse",
             "AfterTalkClient",
+            "AfterTalkDaemon",
             "AfterTalkMCP",
             "AppleTalkCore",
             "AppleTalkRouter",
@@ -579,6 +616,24 @@ var packageTargets: [Target] = [
         ]
     ),
     .testTarget(
+        name: "AfterTalkDaemonTests",
+        dependencies: [
+            "AfterTalkDaemon",
+            "AfterTalkClient",
+            "AFPProtocol",
+            "AFPServer",
+            "AFPSession",
+            "AppleTalkCore",
+            "AppleTalkP2P",
+            "RetroProxy",
+            "TimeServer",
+            "Utilities",
+            "Shared",
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
+            .product(name: "Logging", package: "swift-log"),
+        ]
+    ),
+    .testTarget(
         name: "AfterTalkMCPTests",
         dependencies: [
             "AfterTalkMCP",
@@ -679,6 +734,7 @@ if enableGUI {
         "AFPSession",
         .target(name: "AFPFuse", condition: .when(platforms: [.linux])),
         "AfterTalkClient",
+        "AfterTalkDaemon",
         "AfterTalkMCP",
         "AppleTalkCore",
         "AppleTalkRouter",
@@ -946,6 +1002,11 @@ let package = Package(
         .library(
             name: "CrashReporting",
             targets: ["CrashReporting"]
+        ),
+        // Shared headless daemon supervisor & remote control plane
+        .library(
+            name: "AfterTalkDaemon",
+            targets: ["AfterTalkDaemon"]
         ),
         // Model Context Protocol (MCP) server library
         .library(

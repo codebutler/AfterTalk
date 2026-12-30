@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.codebutler.aftertalk.daemon</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/aft</string>
+        <string>daemon</string>
+        <string>run</string>
+        <string>--config</string>
+        <string>/Library/Application Support/AfterTalk/daemon.json</string>
+        <string>--auto-init</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>/var/log/aftertalk-daemon.out.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/var/log/aftertalk-daemon.err.log</string>
+
+    <key>WorkingDirectory</key>
+    <string>/Library/Application Support/AfterTalk</string>
+</dict>
+</plist>

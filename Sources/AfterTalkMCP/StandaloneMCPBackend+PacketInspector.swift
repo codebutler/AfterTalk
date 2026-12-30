@@ -9,6 +9,7 @@
 public import Foundation
 public import MCP
 public import AppleTalkCore
+import AfterTalkDaemon
 
 extension StandaloneMCPBackend {
 
@@ -92,23 +93,24 @@ extension StandaloneMCPBackend {
         includeHex: Bool,
         redactCredentials: Bool
     ) async throws -> Value {
+        let snap = await daemonSupervisor.packetBufferSnapshot()
         if let pidStr = packetID {
             let targetID: UInt64?
             if pidStr.lowercased() == "selected" {
-                targetID = packetBuffer.selectedPacketID
+                targetID = snap.selectedPacketID
             } else {
                 targetID = UInt64(pidStr)
             }
-            guard let id = targetID, let match = packetBuffer.packets.first(where: { $0.id == id }) else {
+            guard let id = targetID, let match = snap.packets.first(where: { $0.id == id }) else {
                 throw AfterTalkMCPError.invalidArgument("Packet '\(pidStr)' not found in ring buffer.")
             }
             return Self.encodePacket(match, includeDetails: true, includeHex: includeHex, redactCredentials: redactCredentials)
         }
 
         let explicitFilter = parseProtocolFilter(protocols)
-        let allowed = explicitFilter.isEmpty ? packetBuffer.activeProtocolFilter : explicitFilter
+        let allowed = explicitFilter.isEmpty ? snap.activeProtocolFilter : explicitFilter
         let query = search?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let filtered = packetBuffer.packets.filter { pkt in
+        let filtered = snap.packets.filter { pkt in
             if let since = sinceID, pkt.id <= since { return false }
             if !allowed.isEmpty && !allowed.contains(pkt.protocolKind) { return false }
             if !query.isEmpty && !pkt.matches(protocols: [], searchQuery: query) { return false }
@@ -118,12 +120,12 @@ extension StandaloneMCPBackend {
         }
         let slice = Array(filtered.suffix(limit))
         return .object([
-            "is_capturing": .bool(packetBuffer.isCapturing),
-            "interface": .string(packetBuffer.interface),
-            "total_captured": .int(Int(packetBuffer.totalCaptured)),
-            "buffered_count": .int(packetBuffer.packets.count),
+            "is_capturing": .bool(snap.isCapturing),
+            "interface": .string(snap.interface),
+            "total_captured": .int(Int(snap.totalCaptured)),
+            "buffered_count": .int(snap.packets.count),
             "matched_count": .int(filtered.count),
-            "selected_packet_id": packetBuffer.selectedPacketID.map { .int(Int($0)) } ?? .null,
+            "selected_packet_id": snap.selectedPacketID.map { .int(Int($0)) } ?? .null,
             "packets": .array(slice.map {
                 Self.encodePacket($0, includeDetails: includeDetails, includeHex: includeHex, redactCredentials: redactCredentials)
             }),
@@ -168,36 +170,10 @@ extension StandaloneMCPBackend {
     }
 
     public func packetsResourceSnapshot() async -> Value {
-        let recent = packetBuffer.packets.suffix(50).map {
-            Self.encodePacket($0, includeDetails: false, includeHex: false, redactCredentials: true)
-        }
-        return .object([
-            "is_capturing": .bool(packetBuffer.isCapturing),
-            "interface": .string(packetBuffer.interface),
-            "mode": .string(packetBuffer.modeLabel),
-            "active_filters": .array(packetBuffer.activeProtocolFilter.map(\.displayLabel).sorted().map { .string($0) }),
-            "total_captured": .int(Int(packetBuffer.totalCaptured)),
-            "buffered_count": .int(packetBuffer.packets.count),
-            "selected_packet_id": packetBuffer.selectedPacketID.map { .int(Int($0)) } ?? .null,
-            "recent_packets": .array(recent),
-        ])
+        await daemonSupervisor.packetsResourceSnapshot().toMCPValue()
     }
 
-    // MARK: - Ring Buffer & Formatting Helpers
-
-    func allocatePacketID() -> UInt64 {
-        let id = packetBuffer.nextID
-        packetBuffer.nextID += 1
-        return id
-    }
-
-    func appendBufferedPacket(_ pkt: DecodedAppleTalkPacket) {
-        packetBuffer.totalCaptured += 1
-        packetBuffer.packets.append(pkt)
-        if packetBuffer.packets.count > PacketBufferState.capacity {
-            packetBuffer.packets.removeFirst(packetBuffer.packets.count - PacketBufferState.capacity)
-        }
-    }
+    // MARK: - Formatting Helpers
 
     func parseProtocolFilter(_ list: [String]?) -> Set<AppleTalkPacketProtocol> {
         guard let list, !list.isEmpty else { return [] }

@@ -1,0 +1,152 @@
+// DaemonCoreTests.swift
+// AfterTalkDaemonTests
+//
+// Tests for `DaemonConfig`, `DaemonConfigStore`, `DaemonServiceConfigParser`
+// secret resolution, and `DaemonSupervisor` multi-service supervision + reload.
+
+#if !os(WASI)
+
+import Foundation
+import Testing
+import AfterTalkClient
+@testable import AfterTalkDaemon
+
+@Suite("AfterTalkDaemon Core Tests")
+struct DaemonCoreTests {
+
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-daemon-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test("Initializes, saves, loads, and validates versioned daemon.json")
+    func configLifecycleAndValidation() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let configURL = dir.appendingPathComponent("daemon.json")
+        let (cfg, store) = try DaemonConfigStore.initializeDefault(
+            at: configURL,
+            hostName: "Studio Pi",
+            defaultInterface: "eth0"
+        )
+        #expect(cfg.schemaVersion == DaemonConfig.currentSchemaVersion)
+        #expect(cfg.hostName == "Studio Pi")
+        #expect(cfg.defaultInterface == "eth0")
+        #expect(FileManager.default.fileExists(atPath: store.vaultURL.path))
+
+        // Re-initializing without --force must fail.
+        #expect(throws: DaemonError.self) {
+            _ = try DaemonConfigStore.initializeDefault(at: configURL, force: false)
+        }
+
+        // Unsupported future schema version must fail validation.
+        var future = cfg
+        future.schemaVersion = DaemonConfig.currentSchemaVersion + 1
+        #expect(throws: DaemonError.self) {
+            try future.validate()
+        }
+
+        // Duplicate service IDs must fail validation.
+        var dup = cfg
+        dup.services = [
+            DaemonServiceConfig(id: "proxy1", kind: .retroProxy),
+            DaemonServiceConfig(id: "proxy1", kind: .timeServer),
+        ]
+        #expect(throws: DaemonError.self) {
+            try dup.validate()
+        }
+    }
+
+    @Test("Supervises services, resolves vault secrets, and hot-reloads config")
+    func supervisorLifecycleAndReload() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let shareDir = dir.appendingPathComponent("Share", isDirectory: true)
+        try FileManager.default.createDirectory(at: shareDir, withIntermediateDirectories: true)
+
+        let configURL = dir.appendingPathComponent("daemon.json")
+        var (cfg, credStore) = try DaemonConfigStore.initializeDefault(at: configURL, hostName: "Lab Host")
+        try credStore.setSecret("vault-afp-pass", forKey: "afp.admin")
+
+        cfg.services = [
+            DaemonServiceConfig(
+                id: "proxy",
+                kind: .retroProxy,
+                enabled: true,
+                config: [
+                    "bind_host": .string("127.0.0.1"),
+                    "http_port": .int(0),
+                    "enable_http": .bool(true),
+                    "enable_tls": .bool(false),
+                ]
+            ),
+            DaemonServiceConfig(
+                id: "afp",
+                kind: .afpServer,
+                enabled: true,
+                config: [
+                    "server_name": .string("Lab AFP"),
+                    "enable_tcp": .bool(true),
+                    "enable_appletalk": .bool(false),
+                    "tcp_host": .string("127.0.0.1"),
+                    "tcp_port": .int(0),
+                    "allow_guest": .bool(false),
+                    "auth_user": .string("admin"),
+                    "auth_pass_secret": .string("afp.admin"),
+                    "volumes": .array([
+                        .object([
+                            "local_path": .string(shareDir.path),
+                            "name": .string("Share"),
+                        ])
+                    ]),
+                ]
+            ),
+        ]
+        try DaemonConfigStore.save(cfg, to: configURL)
+
+        let supervisor = DaemonSupervisor(config: cfg, credentialStore: credStore)
+        let startResults = await supervisor.startConfiguredServices()
+        #expect(startResults.count == 2)
+        let allStarted = startResults.allSatisfy(\.started)
+        #expect(allStarted)
+
+        let afpStatus = try await supervisor.serviceStatus(serviceID: "afp")
+        #expect(afpStatus["config"]?["auth_user"]?.stringValue == "admin")
+        #expect((afpStatus["config"]?["tcp_port"]?.intValue ?? 0) > 0)
+
+        let runtime = await supervisor.runtimeStatus(pid: 12345, configPath: configURL.path)
+        #expect(runtime.hostName == "Lab Host")
+        #expect(runtime.services.count == 2)
+
+        // Hot-reload: disable proxy, add SNTP time server on ephemeral port.
+        var updated = cfg
+        updated.services[0].enabled = false
+        updated.services.append(
+            DaemonServiceConfig(
+                id: "sntp",
+                kind: .timeServer,
+                enabled: true,
+                config: [
+                    "enable_timelord": .bool(false),
+                    "enable_sntp": .bool(true),
+                    "sntp_host": .string("127.0.0.1"),
+                    "sntp_port": .int(0),
+                ]
+            )
+        )
+        let reloadDiff = await supervisor.reloadConfig(updated)
+        #expect(reloadDiff.stoppedIDs == ["proxy"])
+        #expect(reloadDiff.startedIDs == ["sntp"])
+        #expect(reloadDiff.failed.isEmpty)
+
+        await supervisor.shutdown()
+        let remaining = await supervisor.listServiceSummaries()
+        #expect(remaining.isEmpty)
+    }
+}
+
+#endif

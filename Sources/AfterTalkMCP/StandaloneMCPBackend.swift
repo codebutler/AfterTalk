@@ -30,6 +30,7 @@ import AFPServer
 import AFPSession
 import AFPFuse
 import AfterTalkClient
+public import AfterTalkDaemon
 import AppleTalkRouter
 import AppleTalkP2P
 import AppleNetworkAssistant
@@ -53,6 +54,7 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
     public nonisolated let configuration: MCPConfiguration
     public nonisolated let eventBus: MCPEventBus
     public nonisolated let coordinator: MachineCoordinator
+    public nonisolated let daemonSupervisor: DaemonSupervisor
     let transferTracker: MCPTransferTracker
 
     let logger = Logger(label: "com.codebutler.aftertalk.mcp.backend")
@@ -90,59 +92,6 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
     var anaSessions: [String: ManagedANASession] = [:]
     var nextANASessionNumber: Int = 1
 
-    // MARK: - Packet Monitor Ring Buffer (2,000 packets)
-
-    struct PacketBufferState {
-        static let capacity = 2000
-        var isCapturing: Bool = false
-        var interface: String = ""
-        var modeLabel: String = ""
-        var activeProtocolFilter: Set<AppleTalkPacketProtocol> = []
-        var packets: [DecodedAppleTalkPacket] = []
-        var totalCaptured: UInt64 = 0
-        var nextID: UInt64 = 1
-        var selectedPacketID: UInt64? = nil
-        var task: Task<Void, Never>? = nil
-    }
-
-    var packetBuffer = PacketBufferState()
-
-    // MARK: - Managed Services Registry
-
-    enum RunningServiceHandle {
-        case packetMonitor
-        case afpServer(server: AFPServerCore, task: Task<Void, Never>, configSummary: Value)
-        case printServer(
-            multiServer: PAPMultiPrinterServer?,
-            lprServer: LPRServer?,
-            io: (any AppleTalkDatagramIO)?,
-            jobs: PrintJobRecorder,
-            configSummary: Value
-        )
-        case airPrintBridge(
-            bridge: AirPrintBridge,
-            io: (any AppleTalkDatagramIO)?
-        )
-        case router(router: AppleTalkRouter)
-        case macip(gateway: MacIPGateway, io: any AppleTalkDatagramIO)
-        case timeServer(timeLord: TimeLordServer?, sntp: SNTPServer?, io: (any AppleTalkDatagramIO)?)
-        case netboot(coordinator: NetBootServerCoordinator)
-        case retroProxy(http: RetroHTTPProxyServer?, tls: RetroTLSBridgeServer?, logBuffer: RetroProxyLogBuffer)
-        case arap(server: ARAPServer)
-        case adspBridge(task: Task<Void, Never>, summary: Value)
-        case backup(manager: AFPBackupManager)
-    }
-
-    struct ManagedServiceEntry {
-        let id: String
-        let kind: String
-        let startedAt: Date
-        let handle: RunningServiceHandle
-    }
-
-    var services: [String: ManagedServiceEntry] = [:]
-    var nextServiceNumber: Int = 1
-
     // MARK: - P2P Manager (lazy-initialized)
 
     var p2pManager: P2PManager?
@@ -161,12 +110,37 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
     public init(
         configuration: MCPConfiguration = MCPConfiguration(),
         eventBus: MCPEventBus = MCPEventBus(),
-        coordinator: MachineCoordinator? = nil
+        coordinator: MachineCoordinator? = nil,
+        daemonSupervisor: DaemonSupervisor? = nil
     ) {
         self.configuration = configuration
         self.eventBus = eventBus
         self.coordinator = coordinator ?? MachineCoordinator(pacingMilliseconds: configuration.perMachinePacingMilliseconds)
         self.transferTracker = MCPTransferTracker(eventBus: eventBus)
+        if let daemonSupervisor {
+            self.daemonSupervisor = daemonSupervisor
+        } else {
+            let bus = eventBus
+            self.daemonSupervisor = DaemonSupervisor(
+                options: DaemonSupervisorOptions(
+                    useXPC: configuration.useXPC,
+                    defaultInterface: configuration.defaultInterface,
+                    defaultTransportType: configuration.defaultTransportType,
+                    defaultReceiveInterface: configuration.defaultReceiveInterface,
+                    afterTalkVersion: configuration.serverVersion
+                ),
+                onServiceChanged: { sid in
+                    if sid == "packets" {
+                        await bus.notifyResourceUpdated("aftertalk://packets")
+                    } else {
+                        await bus.notifyResourceUpdated("aftertalk://services", "aftertalk://services/\(sid)/snapshot")
+                    }
+                },
+                onPacketCaptured: { _ in
+                    await bus.notifyResourceUpdated("aftertalk://packets")
+                }
+            )
+        }
     }
 
     public func transfersSnapshot() async -> Value {
@@ -330,13 +304,7 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
     public func shutdown() async {
         isShuttingDown = true
         p2pDesiredEnabled = false
-        let serviceIDs = Array(services.keys)
-        for sid in serviceIDs {
-            _ = try? await stopService(serviceID: sid, graceSeconds: nil, message: nil)
-        }
-        packetBuffer.task?.cancel()
-        packetBuffer.task = nil
-        packetBuffer.isCapturing = false
+        await daemonSupervisor.shutdown()
 
         if let p2p = p2pManager {
             p2pStarted = false
@@ -359,58 +327,6 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         }
 
         await closeAllANASessions()
-    }
-}
-
-/// Thread-safe recorder capturing received virtual printer jobs for MCP inspection.
-final class PrintJobRecorder: @unchecked Sendable {
-    struct Entry: Codable, Sendable {
-        let id: String
-        let title: String
-        let source: String
-        let byteCount: Int
-        let outputDetail: String
-        let receivedAt: Date
-    }
-
-    private let lock = NSLock()
-    private var entries: [Entry] = []
-
-    func record(title: String, source: String, byteCount: Int, outputDetail: String) {
-        lock.withLock {
-            entries.insert(
-                Entry(
-                    id: UUID().uuidString,
-                    title: title,
-                    source: source,
-                    byteCount: byteCount,
-                    outputDetail: outputDetail,
-                    receivedAt: Date()
-                ),
-                at: 0
-            )
-            if entries.count > 100 {
-                entries.removeLast(entries.count - 100)
-            }
-        }
-    }
-
-    func list() -> [Entry] {
-        lock.withLock { entries }
-    }
-}
-
-/// Thread-safe error box used to capture async startup failures before `waitUntilListening()` resumes.
-final class StartErrorBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: (any Error)?
-
-    func set(_ error: any Error) {
-        lock.withLock { stored = error }
-    }
-
-    var error: (any Error)? {
-        lock.withLock { stored }
     }
 }
 #endif

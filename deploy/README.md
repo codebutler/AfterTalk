@@ -1,0 +1,59 @@
+# Deploying the Headless AfterTalk Daemon (`aft daemon`)
+
+This directory contains reference service templates for running AfterTalk headlessly on Linux (Raspberry Pi, servers), macOS (headless Mac mini), and Docker.
+
+## Quick Start
+
+```bash
+# 1. Initialize daemon.json and its 0600 encrypted credential vault
+aft daemon init --host-name "Studio Pi"
+
+# 2. Store any service passwords securely in the encrypted vault (never plaintext in daemon.json)
+printf 'my-afp-password\n' | aft daemon config set-secret afp.admin --value-stdin
+
+# 3. Add a supervised service (for example, AFP File Sharing)
+aft daemon config add-service afp_server --config-json '{
+  "server_name": "Studio Pi",
+  "enable_tcp": true,
+  "tcp_port": 548,
+  "allow_guest": true,
+  "auth_user": "admin",
+  "auth_pass_secret": "afp.admin",
+  "volumes": [{"local_path": "/srv/shares/Vintage", "name": "Vintage"}]
+}'
+
+# 4. Run in the foreground (or install one of the templates below)
+aft daemon run
+```
+
+## Linux (`systemd`)
+
+```bash
+sudo useradd --system --home-dir /var/lib/aftertalk --shell /usr/sbin/nologin aftertalk
+sudo install -m 0755 aft /usr/local/bin/aft
+sudo install -m 0644 deploy/systemd/aftertalk-daemon.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now aftertalk-daemon
+sudo systemctl status aftertalk-daemon
+```
+
+Reload `daemon.json` without dropping unaffected services:
+
+```bash
+sudo systemctl reload aftertalk-daemon
+```
+
+## macOS (`launchd`)
+
+```bash
+sudo install -m 0755 aft /usr/local/bin/aft
+sudo install -m 0644 deploy/launchd/com.codebutler.aftertalk.daemon.plist /Library/LaunchDaemons/
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.codebutler.aftertalk.daemon.plist
+```
+
+## Docker
+
+```bash
+docker compose -f deploy/docker/docker-compose.yml up -d --build
+docker exec aftertalk-daemon aft daemon status
+```
