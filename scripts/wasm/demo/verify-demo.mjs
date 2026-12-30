@@ -1568,7 +1568,8 @@ async function main() {
         deviceScaleFactor: 2,
         mobile: false,
       });
-      // Intercept WebSocket strictly for the default Mercury relay URL so zero external network traffic runs in CI!
+      // Mock the default Mercury relay socket and leave Nostr off (`nonostr=1`), so this tab opens no
+      // connection to a public relay. Any other non-loopback socket is refused.
       await wispTabCdp.send('Page.addScriptToEvaluateOnNewDocument', {
         source: `
           (function() {
@@ -1591,13 +1592,18 @@ async function main() {
                 window.__wispMockSockets.push(sock);
                 return sock;
               }
+              const host = new URL(String(url), location.href).hostname;
+              if (host !== '127.0.0.1' && host !== 'localhost') {
+                window.__externalSockets = [...(window.__externalSockets || []), String(url)];
+                throw new Error('Refused external WebSocket in verification: ' + url);
+              }
               return protocols ? new NativeWS(url, protocols) : new NativeWS(url);
             };
             window.WebSocket.prototype = NativeWS.prototype;
           })();
         `,
       });
-      await wispTabCdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/?noautoboot=1&profile=wisp-default-test&ephemeral=1` });
+      await wispTabCdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/?noautoboot=1&nonostr=1&profile=wisp-default-test&ephemeral=1` });
       const wispWaitStart = Date.now();
       let wispTabReady = false;
       while (Date.now() - wispWaitStart < 45000) {
@@ -1626,9 +1632,13 @@ async function main() {
             connectedStatus,
             connectedText,
             dotBlue,
+            externalSockets: window.__externalSockets || [],
           };
         })()
       `);
+      if (defaultWispCheck.externalSockets.length) {
+        throw new Error(`Expected no external sockets, got: ${JSON.stringify(defaultWispCheck.externalSockets)}`);
+      }
       console.log('==> Default Wisp auto-connect E2E check:', JSON.stringify(defaultWispCheck));
       if (!defaultWispCheck.urls.some((u) => u.includes('wisp.mercurywork.shop'))) {
         throw new Error(`Expected default boot to attempt Mercury Wisp auto-connect, got URLs: ${JSON.stringify(defaultWispCheck.urls)}`);
