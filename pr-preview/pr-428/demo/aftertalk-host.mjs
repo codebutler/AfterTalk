@@ -842,7 +842,7 @@ function createWebSerialImports({ webSerial, getMemory, getExports, withWasmByte
   };
 }
 
-function createRemoteAdminImports({ onAdminConnectLAN, onAdminDisconnect, readUTF8 }) {
+function createRemoteAdminImports({ onAdminConnectLAN, onAdminConnectP2P, onAdminBrowsePath, onAdminDisconnect, readUTF8 }) {
   return {
     aftertalk_admin_connect_lan(urlPtr, urlLen, fpPtr, fpLen, keyPtr, keyLen) {
       if (typeof onAdminConnectLAN === 'function') {
@@ -850,6 +850,21 @@ function createRemoteAdminImports({ onAdminConnectLAN, onAdminDisconnect, readUT
         const tlsFingerprint = readUTF8(fpPtr, fpLen);
         const adminKey = readUTF8(keyPtr, keyLen);
         return onAdminConnectLAN({ url, tlsFingerprint, adminKey }) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_admin_connect_p2p(keyPtr, keyLen, peerPtr, peerLen) {
+      if (typeof onAdminConnectP2P === 'function') {
+        const adminKey = readUTF8(keyPtr, keyLen);
+        const daemonPeerID = readUTF8(peerPtr, peerLen);
+        return onAdminConnectP2P({ adminKey, daemonPeerID }) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_admin_browse_path(pathPtr, pathLen) {
+      if (typeof onAdminBrowsePath === 'function') {
+        const pathStr = readUTF8(pathPtr, pathLen);
+        return onAdminBrowsePath(pathStr) ? 1 : 0;
       }
       return 0;
     },
@@ -883,6 +898,8 @@ export async function startAfterTalkHost({
   onPrintJobReceived,
   onPrintJobOpen,
   onAdminConnectLAN,
+  onAdminConnectP2P,
+  onAdminBrowsePath,
   onAdminDisconnect,
   onYoreFSMount,
   onYoreFSUnmount,
@@ -987,6 +1004,8 @@ export async function startAfterTalkHost({
     onYoreFSUnmount,
     onYoreFSReveal,
     onAdminConnectLAN,
+    onAdminConnectP2P,
+    onAdminBrowsePath,
     onAdminDisconnect,
     onWakeRenderer: () => wakeRendererFn?.(),
     getMemory: () => memory,

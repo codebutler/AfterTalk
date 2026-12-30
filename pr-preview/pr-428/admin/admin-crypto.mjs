@@ -331,3 +331,162 @@ export async function deleteRemoteHost(id) {
   const db = await openAdminDB();
   await idbDelete(db, 'saved_hosts', id);
 }
+
+// MARK: - Nostr NIP-01 Topic & Pure-JS BIP-340 secp256k1 Schnorr Signing
+
+export async function sha256Bytes(bytes) {
+  const data = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+}
+
+export async function sha256Hex(input) {
+  return bytesToHex(await sha256Bytes(input));
+}
+
+/**
+ * Deterministic Nostr `#t` topic tag matching
+ * `P2PAdminSignalingConfig.topicTag(daemonPeerIDHex:)`.
+ */
+export async function computeAdminTopicTag(daemonPeerIDHex) {
+  return sha256Hex(`aftertalk.admin.v1:${String(daemonPeerIDHex || '').toLowerCase()}`);
+}
+
+const SECP_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2Fn;
+const SECP_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
+const SECP_GX = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798n;
+const SECP_GY = 0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8n;
+
+function mod(a, m) {
+  const r = a % m;
+  return r >= 0n ? r : r + m;
+}
+
+function modPow(base, exp, m) {
+  let result = 1n;
+  let b = mod(base, m);
+  let e = exp;
+  while (e > 0n) {
+    if (e & 1n) result = (result * b) % m;
+    b = (b * b) % m;
+    e >>= 1n;
+  }
+  return result;
+}
+
+function modInv(a, m) {
+  return modPow(a, m - 2n, m);
+}
+
+function pointAdd(p1, p2) {
+  if (!p1) return p2;
+  if (!p2) return p1;
+  if (p1.x === p2.x) {
+    if (p1.y !== p2.y) return null;
+    const lam = mod(3n * p1.x * p1.x * modInv(2n * p1.y, SECP_P), SECP_P);
+    const x3 = mod(lam * lam - 2n * p1.x, SECP_P);
+    const y3 = mod(lam * (p1.x - x3) - p1.y, SECP_P);
+    return { x: x3, y: y3 };
+  }
+  const lam = mod((p2.y - p1.y) * modInv(p2.x - p1.x, SECP_P), SECP_P);
+  const x3 = mod(lam * lam - p1.x - p2.x, SECP_P);
+  const y3 = mod(lam * (p1.x - x3) - p1.y, SECP_P);
+  return { x: x3, y: y3 };
+}
+
+function pointMul(k, point = { x: SECP_GX, y: SECP_GY }) {
+  let r = null;
+  let a = point;
+  let n = mod(k, SECP_N);
+  while (n > 0n) {
+    if (n & 1n) r = pointAdd(r, a);
+    a = pointAdd(a, a);
+    n >>= 1n;
+  }
+  return r;
+}
+
+function bytesToBigInt(bytes) {
+  let v = 0n;
+  for (const b of bytes) v = (v << 8n) | BigInt(b);
+  return v;
+}
+
+function bigIntTo32Bytes(v) {
+  const out = new Uint8Array(32);
+  let x = v;
+  for (let i = 31; i >= 0; i--) {
+    out[i] = Number(x & 0xffn);
+    x >>= 8n;
+  }
+  return out;
+}
+
+function concatBytes(...arrays) {
+  const total = arrays.reduce((sum, a) => sum + a.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const a of arrays) {
+    out.set(a, off);
+    off += a.length;
+  }
+  return out;
+}
+
+async function bip340TaggedHash(tag, msgBytes) {
+  const tagHash = await sha256Bytes(tag);
+  return sha256Bytes(concatBytes(tagHash, tagHash, msgBytes));
+}
+
+async function bip340Sign(msg32, secret32) {
+  let d = bytesToBigInt(secret32);
+  if (d <= 0n || d >= SECP_N) {
+    d = mod(d, SECP_N - 1n) + 1n;
+  }
+  const P = pointMul(d);
+  if ((P.y & 1n) !== 0n) d = SECP_N - d;
+  const pxBytes = bigIntTo32Bytes(P.x);
+
+  const aux = crypto.getRandomValues(new Uint8Array(32));
+  const t = d ^ bytesToBigInt(await bip340TaggedHash('BIP0340/aux', aux));
+  const rand = await bip340TaggedHash('BIP0340/nonce', concatBytes(bigIntTo32Bytes(t), pxBytes, msg32));
+  const k0 = mod(bytesToBigInt(rand), SECP_N);
+  if (k0 === 0n) throw new Error('BIP-340 nonce zero');
+  const R = pointMul(k0);
+  const k = (R.y & 1n) === 0n ? k0 : SECP_N - k0;
+  const rxBytes = bigIntTo32Bytes(R.x);
+  const e = mod(bytesToBigInt(await bip340TaggedHash('BIP0340/challenge', concatBytes(rxBytes, pxBytes, msg32))), SECP_N);
+  const s = mod(k + e * d, SECP_N);
+  return {
+    pubkeyHex: bytesToHex(pxBytes),
+    sigHex: bytesToHex(concatBytes(rxBytes, bigIntTo32Bytes(s))),
+  };
+}
+
+/**
+ * Builds a valid BIP-340 signed NIP-01 `["EVENT", {...}]` frame matching
+ * `NostrEventBuilder.makeSignedEventFrame` in `Sources/AppleTalkP2P/TrysteroSignaling.swift`.
+ */
+export async function makeSignedNostrEventFrame({ secretKey32, kind = 20000, topicTag, content }) {
+  let d = bytesToBigInt(secretKey32);
+  if (d <= 0n || d >= SECP_N) d = mod(d, SECP_N - 1n) + 1n;
+  const pubHex = bytesToHex(bigIntTo32Bytes(pointMul(d).x));
+  const createdAt = Math.floor(Date.now() / 1000);
+  const tags = [['t', topicTag]];
+  const canonical = JSON.stringify([0, pubHex, createdAt, kind, tags, content]);
+  const idBytes = await sha256Bytes(canonical);
+  const idHex = bytesToHex(idBytes);
+  const { sigHex } = await bip340Sign(idBytes, secretKey32);
+  const eventObj = {
+    id: idHex,
+    pubkey: pubHex,
+    created_at: createdAt,
+    kind,
+    tags,
+    content,
+    sig: sigHex,
+  };
+  return {
+    id: idHex,
+    frame: JSON.stringify(['EVENT', eventObj]),
+  };
+}
