@@ -569,6 +569,19 @@ export function isBenignEmulatorStderrInfo(text) {
   return /^\[\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+(?:INFO|WARN|DEBUG|TRACE)\s+snow(?:_core)?(?:::|\s|\])/.test(text);
 }
 
+/**
+ * The first uncaught page error thrown inside an emulator's WebAssembly module, or null.
+ * The machine's state stays "running" after such a crash, so the error is the only sign of it.
+ */
+export function findEmulatorCrash(pageErrors) {
+  return pageErrors.find(
+    (text) => text.startsWith('RuntimeError:') && /BasiliskII\.(wasm|mjs)/.test(text),
+  ) ?? null;
+}
+
+/** An emulator crashed while its Mac was booting, before AfterTalk could be checked against it. */
+export class EmulatorCrashError extends Error {}
+
 export async function runSmokeTest(opts) {
   const startTime = Date.now();
   const playwright = await loadPlaywright();
@@ -925,6 +938,13 @@ export async function runSmokeTest(opts) {
       });
       if (Array.isArray(snap?.machines)) {
         lastKnownMachines = snap.machines;
+      }
+
+      const emulatorCrash = findEmulatorCrash(telemetry.errors.pageErrors);
+      if (emulatorCrash) {
+        throw new EmulatorCrashError(
+          `Emulator crashed while booting: ${emulatorCrash.split('\n', 1)[0]}`,
+        );
       }
 
       const nm = snap?.status?.networkMap;
@@ -1294,7 +1314,15 @@ async function main() {
     printUsage();
     return;
   }
-  await runSmokeTest(opts);
+  try {
+    await runSmokeTest(opts);
+  } catch (err) {
+    if (!(err instanceof EmulatorCrashError)) throw err;
+    // Basilisk II occasionally crashes at startup and that Mac never recovers, so waiting longer
+    // can't help. Start over once in a new browser; a second crash fails the test.
+    console.log(`::warning title=Web Demo smoke test::${err.message}. Retrying once.`);
+    await runSmokeTest(opts);
+  }
 }
 
 const isDirectExecution =

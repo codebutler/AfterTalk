@@ -1234,6 +1234,9 @@ python3 -m http.server -d docs/test-matrix 8080
 
 # Validate the VM lab harness and catalog schema
 python3 -m unittest discover -s scripts/vm-lab
+
+# Drive real System 7.5.5 and Mac OS 8.1 guests against aft (Linux, root)
+sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft
 ```
 
 ## WebAssembly Browser App (WebGL2)

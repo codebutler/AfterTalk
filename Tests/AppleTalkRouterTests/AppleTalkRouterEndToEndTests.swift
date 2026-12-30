@@ -846,8 +846,10 @@ struct AppleTalkRouterEndToEndTests {
             io: macTTService,
             replySocket: 0x20,
             fetchZoneList: true,
-            probeTimeout: .seconds(2),
-            queryTimeout: .seconds(2)
+            // Upper bounds only: each query returns as soon as the router answers. If GetZoneList
+            // times out, discovery falls back to just the node's own zone.
+            probeTimeout: .seconds(10),
+            queryTimeout: .seconds(20)
         )
         #expect(macAddr.network == 300)
         #expect(macAddr.node == 42)
@@ -867,7 +869,7 @@ struct AppleTalkRouterEndToEndTests {
             io: ethClientService,
             replySocket: 0x22,
             fetchZoneList: false,
-            probeTimeout: .seconds(2)
+            probeTimeout: .seconds(10)
         )
         #expect((100...105).contains(ethAddr.network))
 
@@ -893,7 +895,14 @@ struct AppleTalkRouterEndToEndTests {
         #expect(pingResult.replies.count == 2)
         #expect(pingResult.replies.allSatisfy { $0.responder == AppleTalkAddress(network: 300, node: 42, socket: DDPConstants.aepSocket) })
 
-        let snap = await router.snapshot()
+        // The router counts a datagram after its send returns, so the last echo reply can reach
+        // the workstation before it is counted.
+        var snap = await router.snapshot()
+        let forwardedDeadline = ContinuousClock.now + .seconds(3)
+        while snap.stats.totalForwarded < 4 && ContinuousClock.now < forwardedDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+            snap = await router.snapshot()
+        }
         #expect(snap.ports.contains(where: { $0.kind == .tashTalk && $0.isActive }))
         #expect(snap.stats.totalForwarded >= 4)
 

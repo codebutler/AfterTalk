@@ -75,6 +75,8 @@ public struct ServerFileInfo: Sendable {
     public var nodeID: UInt32 = 0
     public var parentDirectoryID: UInt32 = 0
     public var isDirectory: Bool = false
+    /// Whether this is a symbolic link on the server's disk. AFP clients see its target.
+    public var isLink: Bool = false
     public var name: String = ""
 
     public var attributes: UInt16 = 0
@@ -1022,8 +1024,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         let contents: [URL]
         do {
+            // On Linux, a directory reached through a link lists as empty unless it is resolved
+            // first. `contained` has checked that the target is inside the share.
             contents = try FileManager.default.contentsOfDirectory(
-                at: fullPath,
+                at: fullPath.resolvingSymlinksInPath(),
                 includingPropertiesForKeys: [
                     .isDirectoryKey, .fileSizeKey, .creationDateKey,
                     .contentModificationDateKey
@@ -1078,6 +1082,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.proDOSInfo = (proDOSInfoCache[rootKey] ?? AFPProDOSInfo.defaultDirectory).wireData
             info.creationDate = afpTimestamp(from: Date())
             info.modificationDate = afpTimestamp(from: Date())
+            // The System 7.5 Finder trusts this count when a whole volume is dragged to another
+            // disk: with 0 it makes an empty folder and never asks for the contents.
+            info.offspringCount = offspringCount(ofDirectoryAt: rootPath, relativePath: "")
             logger.debug("getFileDirParams: returning root directory info")
             return info
         }
@@ -1682,7 +1689,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// with NFC canonical equivalence so NFC/NFD host filenames match seamlessly.
     private func findMatchingChild(in dirPath: String, macName: String) throws -> String? {
         let dirURL = try contained(dirPath)
-        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dirURL.path) else {
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dirURL.resolvingSymlinksInPath().path) else {
             return nil
         }
         let canonicalTarget = UnicodeCanonicalNormalizer.toNFC(macName)
@@ -1790,6 +1797,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         info.parentDirectoryID = parentID
         info.name = Self.macName(url.lastPathComponent)
         info.isDirectory = resourceValues.isDirectory ?? false
+        info.isLink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? false
 
         if let created = resourceValues.creationDate {
             info.creationDate = afpTimestamp(from: created)
@@ -1886,14 +1894,29 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             } else if let stored = storedFinderInfo(resolvedURL: resolvedURL, relativePath: relativePath) {
                 info.finderInfo = stored
             }
-            // Count offspring
-            if let contents = try? FileManager.default.contentsOfDirectory(atPath: url.path) {
-                // A 2-byte field (p. 13-84, bit 9); a larger folder reports the most it can hold.
-                info.offspringCount = UInt16(clamping: contents.count { !$0.hasPrefix(".") })
-            }
+            info.offspringCount = offspringCount(ofDirectoryAt: url, relativePath: relativePath)
         }
 
         return info
+    }
+
+    /// Offspring Count (directory bitmap bit 9): the files and directories directly inside a
+    /// directory, leaving out what ``enumerate(directoryID:path:)`` leaves out: dot files, and
+    /// links that dangle or lead out of the share
+    /// (*Inside AppleTalk*, 2nd Ed., Ch. 13, directory parameters, pp. 13-15–13-16).
+    ///
+    /// The field is two bytes, so larger directories report 65,535.
+    private func offspringCount(ofDirectoryAt url: URL, relativePath: String) -> UInt16 {
+        // On Linux, a directory reached through a link lists as empty unless it is resolved first.
+        let contents = (try? FileManager.default.contentsOfDirectory(
+            at: url.resolvingSymlinksInPath(), includingPropertiesForKeys: [.isSymbolicLinkKey])) ?? []
+        return UInt16(clamping: contents.count { item in
+            let name = item.lastPathComponent
+            if name.hasPrefix(".") { return false }
+            // Only a link can lead out, and checking every file would slow down large folders.
+            let isLink = (try? item.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? true
+            return !isLink || (try? contained(join(relativePath, name))) != nil
+        })
     }
 
     private func afpTimestamp(from date: Date) -> UInt32 {

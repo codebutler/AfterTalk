@@ -167,13 +167,15 @@ func forgedFrame(
 final class ScriptedDatagramIO: AppleTalkDatagramIO, @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [AppleTalkDatagram] = []
-    private(set) var sent: [(AppleTalkAddress, Data)] = []
+    private var sentLog: [(AppleTalkAddress, Data)] = []
+    /// Read under the lock: tests poll this while the client under test is still sending.
+    var sent: [(AppleTalkAddress, Data)] { lock.withLock { sentLog } }
     func deliver(_ datagram: AppleTalkDatagram) { lock.withLock { queue.append(datagram) } }
     func open(interface: String, promiscuous: Bool) async throws {}
     func close() async {}
     func setLocalAddress(network: UInt16, node: UInt8) async throws {}
     func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
-        lock.withLock { sent.append((destination, payload)) }
+        lock.withLock { sentLog.append((destination, payload)) }
     }
     func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {
         for payload in payloads { try await sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload) }

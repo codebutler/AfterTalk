@@ -1372,19 +1372,31 @@ public enum LANHTTPTransferClient {
             for (k, v) in headers { httpHeaders.add(name: k, value: v) }
 
             let reqHead = HTTPRequestHead(version: .http1_1, method: method, uri: uri, headers: httpHeaders)
-            try await ch.writeAndFlush(HTTPClientRequestPart.head(reqHead)).get()
-            if !body.isEmpty {
-                var offset = 0
-                while offset < body.count {
-                    let end = min(body.count, offset + 65_536)
-                    var buf = ch.allocator.buffer(capacity: end - offset)
-                    buf.writeBytes(body[offset..<end])
-                    try await ch.writeAndFlush(HTTPClientRequestPart.body(.byteBuffer(buf))).get()
-                    offset = end
+            let result: (HTTPResponseStatus, HTTPHeaders, Data)
+            do {
+                try await ch.writeAndFlush(HTTPClientRequestPart.head(reqHead)).get()
+                if !body.isEmpty {
+                    var offset = 0
+                    while offset < body.count {
+                        let end = min(body.count, offset + 65_536)
+                        var buf = ch.allocator.buffer(capacity: end - offset)
+                        buf.writeBytes(body[offset..<end])
+                        try await ch.writeAndFlush(HTTPClientRequestPart.body(.byteBuffer(buf))).get()
+                        offset = end
+                    }
                 }
+                try await ch.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
+                result = try await respPromise.futureResult.get()
+            } catch let requestError {
+                // RFC 9112 §6.3: the request is complete once `Content-Length` bytes arrive, so with
+                // `Connection: close` (§9.6) the server may answer and close before our zero-byte
+                // `.end` write runs, failing it with `ChannelError.ioOnClosedChannel`. The response
+                // decides the outcome if one arrived. Closing first (a no-op when already closed)
+                // guarantees `channelInactive` settles `respPromise`, so this cannot hang.
+                try? await ch.close().get()
+                guard let received = try? await respPromise.futureResult.get() else { throw requestError }
+                result = received
             }
-            try await ch.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
-            let result = try await respPromise.futureResult.get()
             try? await ch.close().get()
             try? await group.shutdownGracefully()
             return result

@@ -18,6 +18,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+env:
+  # Swift Testing starts every test in a target's run at once unless this is set (its
+  # default width is `Int.max`), and `swift test --num-workers` only limits XCTest. With
+  # ~3,200 tests sharing a 3-core runner, each `Task.sleep` / socket wakeup queued behind
+  # thousands of others, so tests with real protocol timeouts (ATP, NBP, ZIP, AURP) failed
+  # at random, worst under TSan. A test's own `.timeLimit` starts once it gets a slot.
+  SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "8"
+
 jobs:
   # Fast path-filter job so PRs only boot runners for affected targets while
   # emitting `conclusion: skipped` (satisfying GitHub Rulesets in 0s) for

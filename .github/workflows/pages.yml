@@ -324,6 +324,9 @@ jobs:
     concurrency:
       group: pages
       cancel-in-progress: false
+      # Without this, GitHub keeps one pending job per group and cancels the rest, so
+      # pushing a stack of PRs at once cancelled some of their previews.
+      queue: max
     permissions:
       contents: write
       pull-requests: write
@@ -465,6 +468,9 @@ jobs:
     concurrency:
       group: pages
       cancel-in-progress: false
+      # Without this, GitHub keeps one pending job per group and cancels the rest, so
+      # pushing a stack of PRs at once cancelled some of their previews.
+      queue: max
     permissions:
       contents: write
     steps:

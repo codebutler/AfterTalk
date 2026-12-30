@@ -84,7 +84,8 @@ struct NetBootWireAuditTests {
             blockNumber: 0,
             transactionID: 0x0042,
             exactlyOnce: false,
-            timeout: .seconds(10)
+            // Both replies are already queued, so only a broken filter gets near this limit.
+            timeout: .seconds(45)
         )
         #expect(result.data == blockPayload)
     }

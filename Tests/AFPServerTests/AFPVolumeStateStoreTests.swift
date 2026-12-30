@@ -427,6 +427,64 @@ struct AFPVolumeStateStoreTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.stores.path).count == 4)
     }
 
+    // MARK: - Links
+
+    @Test("A link and its target keep separate IDs, items reached through it too, before and after a restart")
+    func links() async throws {
+        let fixture = try Fixture()
+        let manager = FileManager.default
+        for folder in ["Photos", "Other"] {
+            try manager.createDirectory(at: fixture.share.appendingPathComponent(folder), withIntermediateDirectories: true)
+            try fixture.write(folder + "/One.jpg", folder)
+        }
+        let album = fixture.share.appendingPathComponent("Album").path
+        try manager.createSymbolicLink(atPath: album, withDestinationPath: "Photos")
+        try manager.createSymbolicLink(atPath: fixture.share.appendingPathComponent("Alias.jpg").path, withDestinationPath: "Photos/One.jpg")
+
+        let paths = ["Photos", "Album", "Alias.jpg", "Photos/One.jpg", "Album/One.jpg"]
+        func ids(_ volume: LocalFilesystemVolume) async throws -> [UInt32] {
+            var result: [UInt32] = []
+            for path in paths {
+                let parts = path.split(separator: "/").map(String.init)
+                let parent = parts.count > 1 ? try await id(volume, parts[0]) : 2
+                result.append(try await id(volume, parts[parts.count - 1], in: parent))
+            }
+            // Listing a folder gives the same IDs as asking for each item.
+            for (index, folder) in [(3, result[0]), (4, result[1])] {
+                for item in try await volume.enumerate(directoryID: folder, path: "") {
+                    #expect(item.nodeID == result[index] && item.parentDirectoryID == folder)
+                }
+            }
+            return result
+        }
+        let first = await fixture.volume()
+        let before = try await ids(first)
+        #expect(Set(before).count == paths.count)
+        let desktop = try #require(first.desktopDatabase)
+        try await desktop.setComment(nodeID: before[1], comment: Data("link".utf8))
+        await first.closeStateStore()
+
+        let second = await fixture.volume()
+        #expect(try await ids(second) == before)
+        let restored = try #require(second.desktopDatabase)
+        #expect(try await restored.comment(nodeID: before[1]) == Data("link".utf8))
+        #expect(try await restored.comment(nodeID: before[0]) == nil)
+        await second.closeStateStore()
+
+        // Pointed elsewhere while the server was stopped, the link shows other objects.
+        try manager.removeItem(atPath: album)
+        try manager.createSymbolicLink(atPath: album, withDestinationPath: "Other")
+        let third = await fixture.volume()
+        let after = try await ids(third)
+        #expect(after[0] == before[0] && after[2] == before[2] && after[3] == before[3])
+        #expect(!before.contains(after[1]) && !before.contains(after[4]) && Set(after).count == paths.count)
+
+        // Deleting the link leaves its target alone.
+        try await third.delete(directoryID: 2, path: "Album")
+        #expect(try await id(third, "One.jpg", in: after[0]) == before[3])
+        await third.closeStateStore()
+    }
+
     // MARK: - Guest Access
 
     @Test("Guests cannot write unless a share says so")

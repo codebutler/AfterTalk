@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""End-to-end tests: real emulated Classic Macs against real `aft` servers.
+
+Every test boots its own Mac from a pristine disk on its own network, works the
+way a person would (Chooser, Finder, Print), and checks files on disk.
+
+    sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft [test ...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import os
+import random
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_mac import (  # noqa: E402
+    HFSDisk,
+    LiveMacError,
+    Mac,
+    Network,
+    Server,
+    appledouble_resource,
+    log,
+    print_screenshots,
+    wait_until,
+)
+
+SERVER_NAME = "AfterTalk"
+VOLUME_NAME = "AfterTalk Shared"
+PRINTER_NAME = "AfterTalk LaserWriter"
+
+# The tests run as root, so their files stay out of /tmp, where any user could plant some first.
+ROOT = Path("/var/cache/aft-live")
+
+Point = Tuple[int, int]
+
+
+@dataclass(frozen=True)
+class Desktop:
+    """Where things are on one Mac's 640x480 screen."""
+
+    machine: str
+    ready_pixel: Point  # Yellow once Stickies, the last startup item, has drawn its note
+    chooser_item: Point  # Chooser in the Apple menu
+    chooser_open_pixel: Point  # White once the Chooser has drawn its window
+    chooser_moved: Tuple[Point, Point]  # Title bar drag that brings the whole window on screen
+    chooser_moved_pixel: Point  # Also white in the Chooser, once moved
+    chooser_close: Point
+    generic_ppd: Optional[Point]  # Generic in the dialog that follows Create, on Macs that have it
+    appleshare: Point
+    laserwriter: Point
+    first_choice: Tuple[int, int, int, int]  # First row of the Chooser's list
+    special_menu: Point
+    shut_down_item: Point
+    hard_disk: Point
+    upload: Point  # "Upload Me" on the desktop
+    shared_volume: Point  # The mounted volume, with "Upload Me" also on the desktop
+
+
+SYSTEM_755 = Desktop(
+    machine="system-7.5.5",
+    ready_pixel=(200, 190),
+    chooser_item=(48, 106),
+    chooser_open_pixel=(400, 250),
+    chooser_moved=((0, 0), (0, 0)),
+    chooser_moved_pixel=(400, 250),
+    chooser_close=(100, 70),
+    generic_ppd=None,
+    appleshare=(150, 104),
+    laserwriter=(245, 222),
+    first_choice=(332, 105, 520, 115),
+    special_menu=(231, 10),
+    shut_down_item=(231, 140),
+    hard_disk=(597, 50),
+    upload=(597, 100),
+    shared_volume=(598, 196),
+)
+
+MAC_OS_81 = Desktop(
+    machine="mac-os-8.1",
+    ready_pixel=(200, 210),
+    chooser_item=(48, 122),
+    chooser_open_pixel=(420, 400),
+    chooser_moved=((574, 162), (274, 112)),
+    chooser_moved_pixel=(150, 350),
+    chooser_close=(48, 112),
+    generic_ppd=(394, 260),
+    appleshare=(104, 154),
+    laserwriter=(201, 211),
+    first_choice=(292, 152, 420, 162),
+    special_menu=(181, 10),
+    shut_down_item=(181, 103),
+    hard_disk=(588, 50),
+    upload=(587, 108),
+    shared_volume=(592, 232),
+)
+
+APPLE_MENU = (18, 10)
+STICKY_YELLOW = (255, 255, 153)
+WHITE = (255, 255, 255)
+
+
+def payload(seed: int, size: int) -> bytes:
+    """Repeatable incompressible bytes, covering every byte value."""
+    return random.Random(seed).randbytes(size)
+
+
+class Lab:
+    """Everything one test uses: a network, the servers and a Mac."""
+
+    def __init__(self, name: str, desktop: Desktop, index: int, aft: Path, root: Path, cache: Path, shots: Path):
+        self.aft = aft
+        self.at = desktop
+        self.dir = root / name
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.share = self.dir / "share"
+        self.prints = self.dir / "prints"
+        self.share.mkdir(parents=True)
+        self.prints.mkdir()
+        self.network = Network(f"aft{index}")
+        self.shots = shots / name
+        self.mac = Mac(desktop.machine, self.network, self.dir, cache, self.shots, 70 + index)
+        self.servers: List[Server] = []
+
+    def __enter__(self) -> "Lab":
+        self.network.__enter__()
+        self.mac.prepare()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.mac.stop()
+        for server in self.servers:
+            server.stop()
+        self.network.__exit__()
+
+    def start_file_server(self) -> Server:
+        server = Server("file server", [
+            str(self.aft), "--log-level", "debug", "afp", "serve", "--name", SERVER_NAME,
+            "--volume", f"{self.share}:{VOLUME_NAME}", "--interface", self.network.add_host_port("fs"),
+            "--guest-write",  # The Macs log in as guests, who can otherwise only read
+        ], self.dir / "file-server.log")
+        self.servers.append(server)
+        server.wait_for("ready - listening", 30)
+        return server
+
+    def start_printer(self) -> Server:
+        server = Server("print server", [
+            str(self.aft), "--log-level", "debug", "print", "--interface", self.network.add_host_port("pr"),
+            "serve", "--name", PRINTER_NAME, "--no-pdf", "--output-dir", str(self.prints),
+        ], self.dir / "print-server.log")
+        self.servers.append(server)
+        server.wait_for("Press Ctrl+C", 30)
+        return server
+
+    # What a person does on the Mac
+
+    def boot(self) -> None:
+        self.mac.boot()
+        wait_until("the desktop", lambda: self.mac.shows(*self.at.ready_pixel, STICKY_YELLOW), 90)
+        self.mac.wait_stable(3)
+        self.mac.screenshot("desktop")
+
+    def chooser_in_place(self) -> bool:
+        return self.mac.shows(*self.at.chooser_moved_pixel, WHITE)
+
+    def open_chooser(self) -> None:
+        mac, at = self.mac, self.at
+        mac.choose_menu(APPLE_MENU, at.chooser_item, "apple-menu")
+        # The Chooser reopens where it was last left, so it may not need moving.
+        wait_until("the Chooser", lambda: mac.shows(*at.chooser_open_pixel, WHITE) or self.chooser_in_place(), 30)
+        mac.wait_stable(1)
+        if not self.chooser_in_place():
+            mac.drag(*at.chooser_moved)
+            wait_until("the Chooser to move", self.chooser_in_place, 30)
+            mac.wait_stable(1)
+
+    def close_chooser(self) -> None:
+        self.mac.click(*self.at.chooser_close)
+        self.mac.wait_stable()
+        if self.chooser_in_place():
+            self.mac.screenshot("chooser-alert")
+            self.mac.key("Return")  # "You have changed your current printer"
+        wait_until("the Chooser to close", lambda: not self.chooser_in_place(), 30)
+        self.mac.wait_stable()
+
+    def pick_first_choice(self) -> None:
+        left, top, right, bottom = self.at.first_choice
+        self.mac.click((left + right) // 2, (top + bottom) // 2)
+
+    def mount(self, server: Server) -> None:
+        mac, start = self.mac, server.size()
+        self.open_chooser()
+        mac.click(*self.at.appleshare)
+        mac.wait_ink(*self.at.first_choice)
+        mac.screenshot("server-in-chooser")
+        self.pick_first_choice()
+        mac.act(lambda: mac.key("Return"))
+        mac.screenshot("login")
+        mac.act(lambda: mac.key("Return"))
+        mac.screenshot("volume-list")
+        mac.act(lambda: mac.key("Return"))
+        server.wait_for(f"OpenVol: '{VOLUME_NAME}'", 30, since=start)
+        self.close_chooser()
+        mac.screenshot("mounted")
+
+    def shut_down(self) -> None:
+        """Shut down from the Finder so the guest writes its disk cache out."""
+        self.mac.click(400, 400)
+        self.mac.choose_menu(self.at.special_menu, self.at.shut_down_item, "special-menu")
+        self.mac.wait_power_off()
+
+
+def expect(condition: bool, message: str) -> None:
+    if not condition:
+        raise LiveMacError(message)
+
+
+def expect_same(what: str, actual: bytes, wanted: bytes) -> None:
+    if actual != wanted:
+        first = next((i for i, (a, b) in enumerate(zip(actual, wanted)) if a != b), min(len(actual), len(wanted)))
+        raise LiveMacError(f"{what}: got {len(actual)} bytes, wanted {len(wanted)}, first difference at {first}")
+    log(f"{what}: {len(actual)} bytes match")
+
+
+def test_mount_and_copy(lab: Lab) -> None:
+    """Mount in the Chooser, then copy both ways in the Finder, both forks intact."""
+    served = {"Hello.txt": b"Hello from AfterTalk\r", "Payload.bin": payload(1, 700_001)}
+    for name, data in served.items():
+        lab.share.joinpath(name).write_bytes(data)
+    photo = payload(6, 30_000)
+    lab.share.joinpath("Photos").mkdir()
+    lab.share.joinpath("Photos", "One.jpg").write_bytes(photo)
+    lab.share.joinpath("Album").symlink_to("Photos")
+    data, resource = payload(2, 500_003), payload(3, 40_001)
+    with HFSDisk(lab.mac.disk) as disk:
+        disk.add_file(":Desktop Folder:", "Upload Me", data, resource)
+
+    server = lab.start_file_server()
+    lab.boot()
+    lab.mount(server)
+
+    log("Copying the shared volume to the Mac's hard disk")
+    lab.mac.act(lambda: lab.mac.drag(lab.at.shared_volume, lab.at.hard_disk), 120)
+    lab.mac.wait_stable(6, 120)  # A progress bar can pause for a second or two
+    lab.mac.screenshot("downloaded")
+
+    log("Copying a file from the Mac to the shared volume")
+    uploaded, sidecar = lab.share / "Upload Me", lab.share / "._Upload Me"
+    lab.mac.act(lambda: lab.mac.drag(lab.at.upload, lab.at.shared_volume), 120)
+    lab.mac.wait_stable(6, 120)
+    lab.mac.screenshot("uploaded")
+    log(f"Share now holds: {sorted((p.name, p.stat().st_size) for p in lab.share.iterdir())}")
+    expect(uploaded.is_file(), "The Mac's file never reached the server")
+    expect_same("Uploaded data fork", uploaded.read_bytes(), data)
+    expect_same("Uploaded resource fork", appledouble_resource(sidecar.read_bytes()), resource)
+
+    lab.mac.act(lambda: lab.mac.click(*lab.at.hard_disk, count=2))
+    lab.mac.type("AfterT")  # Selects the copied folder by name
+    lab.mac.act(lambda: lab.mac.key("alt+o"))
+    lab.mac.screenshot("copied-folder")
+    lab.mac.type("Album")
+    lab.mac.act(lambda: lab.mac.key("alt+o"))
+    lab.mac.screenshot("copied-linked-folder")
+
+    lab.shut_down()
+    with HFSDisk(lab.mac.disk) as disk:
+        print(disk.listing(f":{VOLUME_NAME}:"))
+        for name, wanted in {**served, "Photos:One.jpg": photo, "Album:One.jpg": photo}.items():
+            expect_same(f"Downloaded {name}", disk.read_file(f":{VOLUME_NAME}:{name}")[0], wanted)
+    server.assert_alive()
+
+
+def test_print(lab: Lab) -> None:
+    """Pick the printer in the Chooser and print the Stickies note with LaserWriter 8."""
+    server = lab.start_printer()
+    lab.boot()
+    mac = lab.mac
+    lab.open_chooser()
+    mac.click(*lab.at.laserwriter)
+    mac.wait_ink(*lab.at.first_choice)
+    mac.wait_stable()
+    lab.pick_first_choice()
+    mac.wait_stable()
+    mac.screenshot("printer-in-chooser")
+    if lab.at.generic_ppd:
+        mac.act(lambda: mac.key("Return"))  # Create
+        mac.wait_stable(5)
+        mac.act(lambda: mac.click(*lab.at.generic_ppd))
+        mac.wait_stable(5)
+        mac.screenshot("printer-created")
+    lab.close_chooser()
+    mac.click(120, 100)
+    mac.act(lambda: mac.key("alt+p"))
+    mac.screenshot("print-dialog")
+    mac.key("Return")
+    server.wait_for("Received LaserWriter PAP job", 120)
+    mac.screenshot("printed")
+
+    jobs = [path for path in lab.prints.iterdir() if path.is_file()]
+    expect(len(jobs) == 1, f"Expected one print job, got {[p.name for p in jobs]}")
+    log(f"Received {jobs[0].name}, {jobs[0].stat().st_size} bytes")
+    lab.shots.mkdir(parents=True, exist_ok=True)
+    page = lab.shots / "printed-page.png"
+    subprocess.run(["gs", "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-sDEVICE=pnggray", "-r72",
+                    f"-sOutputFile={page}", str(jobs[0])], check=True)
+    text = subprocess.run(["gs", "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-sDEVICE=txtwrite",
+                           "-sOutputFile=-", str(jobs[0])], check=True, capture_output=True, text=True).stdout
+    print(text)
+    expect('mount "AfterTalk Shared"' in text, "The printed page does not contain the note's text")
+
+
+def test_disconnect_mid_write(lab: Lab) -> None:
+    """Pull the Mac's network cable during an upload; the server and Mac both recover."""
+    lab.share.joinpath("Keep.bin").write_bytes(payload(4, 200_000))
+    data = payload(5, 6_000_000)
+    with HFSDisk(lab.mac.disk) as disk:
+        disk.add_file(":Desktop Folder:", "Upload Me", data, b"")
+
+    server = lab.start_file_server()
+    lab.boot()
+    lab.mount(server)
+    mac, upload = lab.mac, lab.share / "Upload Me"
+
+    mac.drag(lab.at.upload, lab.at.shared_volume)
+    # The Finder sets the full length first, so progress is how far the contents match.
+    mark = 500_000
+
+    def under_way() -> bool:
+        if not upload.exists():
+            return False
+        with upload.open("rb") as handle:
+            handle.seek(mark)
+            return handle.read(512) == data[mark:mark + 512]
+
+    wait_until("the upload to be under way", under_way, 120, 0.05)
+    mac.set_cable(False)
+    unplugged = server.size()
+    time.sleep(2)
+    partial = upload.read_bytes()
+    written = next((i for i, (a, b) in enumerate(zip(partial, data)) if a != b), min(len(partial), len(data)))
+    log(f"Unplugged with {written} of {len(data)} bytes on the server")
+    expect(written < len(data), "The upload finished before the cable was pulled")
+    expect(not any(partial[written:]), "The server holds wrong bytes after the last complete write")
+    mac.screenshot("unplugged")
+
+    server.wait_for("nothing heard for", 200, since=unplugged)
+    server.assert_alive()
+    mac.screenshot("server-gave-up")
+    mac.set_cable(True)
+    time.sleep(5)
+    mac.screenshot("replugged")
+    for _ in range(3):
+        mac.key("Return")
+        mac.wait_stable()
+        mac.screenshot("after-return")
+
+    lab.mount(server)
+    mac.drag(lab.at.upload, lab.at.shared_volume)
+    # The question whether to replace the file covers part of the Stickies note.
+    wait_until("the Finder to ask about replacing", lambda: not mac.shows(200, 180, STICKY_YELLOW), 60)
+    mac.wait_stable(1)
+    mac.screenshot("replace-partial-file")
+    mac.key("Return")
+    wait_until("the second upload to finish", lambda: upload.exists() and upload.read_bytes() == data, 90, 1)
+    mac.wait_stable()
+    mac.screenshot("uploaded-again")
+    expect_same("Untouched file", lab.share.joinpath("Keep.bin").read_bytes(), payload(4, 200_000))
+
+
+TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
+    "copy-7.5.5": (test_mount_and_copy, SYSTEM_755),
+    "print-7.5.5": (test_print, SYSTEM_755),
+    "disconnect-7.5.5": (test_disconnect_mid_write, SYSTEM_755),
+    "copy-8.1": (test_mount_and_copy, MAC_OS_81),
+    "print-8.1": (test_print, MAC_OS_81),
+    "disconnect-8.1": (test_disconnect_mid_write, MAC_OS_81),
+}
+
+
+def run_test(name: str, index: int, args: argparse.Namespace) -> bool:
+    threading.current_thread().name = name
+    started = time.monotonic()
+    test, desktop = TESTS[name]
+    lab = Lab(name, desktop, index, args.aft.resolve(), args.work, args.cache, args.shots)
+    try:
+        with lab:
+            try:
+                test(lab)
+            except Exception:
+                try:
+                    lab.mac.screenshot("failure")
+                except Exception as error:  # The guest may already be gone
+                    log(f"No failure screenshot: {error}")
+                raise
+    except Exception:
+        log("FAILED\n" + traceback.format_exc())
+        for path in sorted(lab.dir.glob("*.log")):
+            tail = path.read_text(encoding="utf-8", errors="replace").splitlines()[-60:]
+            log(f"Last lines of {path.name}:\n" + "\n".join(tail))
+        return False
+    log(f"PASSED in {time.monotonic() - started:.0f}s")
+    return True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("tests", nargs="*", metavar="test", help=f"tests to run (default: all): {', '.join(TESTS)}")
+    parser.add_argument("--aft", type=Path, required=True, help="the aft binary to test")
+    parser.add_argument("--work", type=Path, default=ROOT / "work", help="scratch directory")
+    parser.add_argument("--cache", type=Path, default=ROOT / "assets", help="downloaded ROMs and disk images")
+    parser.add_argument("--shots", type=Path, default=ROOT / "shots", help="screenshot directory")
+    parser.add_argument("--print-screenshots", action="store_true", help="also write screenshots to the log as base64")
+    args = parser.parse_args()
+    names = args.tests or list(TESTS)
+    for name in names:
+        if name not in TESTS:
+            parser.error(f"unknown test '{name}'")
+    if os.geteuid() != 0:
+        parser.error("must run as root to create network interfaces")
+    shutil.rmtree(args.shots, ignore_errors=True)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(names)) as pool:
+        futures = [pool.submit(run_test, name, index, args) for index, name in enumerate(names)]
+        passed = [future.result() for future in futures]
+    if args.print_screenshots:
+        print_screenshots(sorted(args.shots.rglob("*.png")))
+    for name, ok in zip(names, passed):
+        print(f"{'PASS' if ok else 'FAIL'}  {name}: {(TESTS[name][0].__doc__ or '').strip()}")
+    return 0 if all(passed) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

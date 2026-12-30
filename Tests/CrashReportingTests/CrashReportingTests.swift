@@ -651,7 +651,9 @@ struct CrashReportingTests {
             crashDirectory: tempDir,
             dsn: dsn,
             environment: "production",
-            timeoutSeconds: 5,
+            // Not under test here. Under ThreadSanitizer in CI the whole process can stall for
+            // several seconds at startup, and 5 s once expired before the request was sent.
+            timeoutSeconds: 30,
             maxAgeSeconds: 7 * 24 * 60 * 60,
             maxRetries: 3
         )
