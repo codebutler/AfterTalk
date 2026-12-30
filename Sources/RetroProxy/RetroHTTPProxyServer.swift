@@ -206,10 +206,13 @@ public actor RetroHTTPProxyServer {
             .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 16)
             .childChannelInitializer { channel in
-                channel.pipeline.addHandlers([
-                    IdleStateHandler(allTimeout: serverRef.limits.clientIdle),
-                    HTTPProxyClientHandler(server: serverRef),
-                ])
+                channel.eventLoop.makeCompletedFuture {
+                    // Not Sendable, so it is added on the event loop itself.
+                    try channel.pipeline.syncOperations.addHandlers([
+                        IdleStateHandler(allTimeout: serverRef.limits.clientIdle),
+                        HTTPProxyClientHandler(server: serverRef),
+                    ])
+                }
             }
 
         do {
