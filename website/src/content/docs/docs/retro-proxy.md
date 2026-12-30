@@ -16,7 +16,7 @@ Both services require a TCP/IP connection from the vintage Mac to the computer r
 3. Choose a **Mode**:
    - **Retro / Readability:** Simplifies HTML to HTML 4.01, converts modern images (WebP, AVIF, PNG, SVG) to browser-friendly JPEG/GIF, and upgrades `http://` to `https://` upstream. Use this for most modern sites.
    - **Pass-through TLS Downgrade:** Rewrites HTTPS links and redirects without altering page markup.
-   - **Wayback Machine:** Serves historical snapshots from the Internet Archive pinned to **Date Pin** (for example `19991231`).
+   - **Wayback Machine:** Serves historical snapshots from the Internet Archive pinned to **Date Pin** (for example `1999-12-31`).
 4. Click **Start**. Click **Activity…** to watch requests in real time.
 
 ![Retro Proxy settings in AfterTalk with the proxy listening on port 1984](/AfterTalk/gui/light/proxy.png)
@@ -57,7 +57,7 @@ Classic Mac mail, chat, and news clients — such as **[Eudora](https://macintos
 
 1. Open **Settings → Proxy** (click **Stop** first if running).
 2. Select **Enable Retro TLS Bridge**.
-3. Pick a ready-made service from **Presets**, or add a custom **Local** port, upstream `host:port`, and TLS mode (`TLS`, `SMTP+TLS`, `IMAP+TLS`, or `POP3+TLS`).
+3. Click **Add…** to pick a ready-made service preset or enter a custom **Local** port, upstream `host:port`, and TLS mode (`TLS`, `SMTP+TLS`, `IMAP+TLS`, or `POP3+TLS`).
 4. Ensure **On** is checked for each rule and click **Start**.
 
 ![Retro TLS Bridge settings in AfterTalk forwarding five IRC, IMAP, POP3, SMTP STARTTLS, and Usenet ports](/AfterTalk/gui/light/tls-bridge.png)

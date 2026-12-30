@@ -21,17 +21,17 @@ Before configuring ports, it helps to know the concepts AppleTalk routers use:
 4. Add a second port. For a USB LocalTalk adapter, choose **TashTalk (LocalTalk)** and select the **USB Device**. For an emulator using **LocalTalk over UDP**, match its multicast address and port. For a zero-root QEMU Classic Mac VM (`-netdev dgram` / `l2_hub.py`), choose **UDP Ethernet (QEMU)**, enter its **UDP Endpoint** (such as `udp://127.0.0.1:15000`), and assign a Phase 2 network range (such as `110` to `115`) and zone. Assign a different single network number to each Phase 1 LocalTalk port, such as `200`, and a zone such as `Workshop`.
 5. Click **Start**, then **Activity…** to check the ports and zones. On the vintage Mac, open the Chooser, select AppleShare, and look for a server in the other zone.
 
-![Router settings in AfterTalk with an EtherTalk port, a LocalTalk over UDP port, and Phase 1 transition routing enabled](/AfterTalk/gui/light/12a-router-ports.png)
-![Router settings in AfterTalk with an EtherTalk port, a LocalTalk over UDP port, and Phase 1 transition routing enabled](/AfterTalk/gui/dark/12a-router-ports.png)
+![Router settings in AfterTalk showing EtherTalk, UDP Ethernet (QEMU), and LocalTalk over UDP ports](/AfterTalk/gui/light/12a-router-ports.png)
+![Router settings in AfterTalk showing EtherTalk, UDP Ethernet (QEMU), and LocalTalk over UDP ports](/AfterTalk/gui/dark/12a-router-ports.png)
 
-*Router ports and Phase 1 transition routing in AfterTalk*
+*Router Ports settings in AfterTalk*
 
 ### Phase 1 ↔ Phase 2 transition routing
 
 AfterTalk includes built-in AppleTalk Phase 1 ↔ Phase 2 transition routing so older System 6 / Phase 1 Macs can interoperate seamlessly with Phase 2 networks:
 
 - **LocalTalk ports are Phase 1 automatically:** **TashTalk (LocalTalk)** and **LocalTalk over UDP** ports always run as non-extended Phase 1 networks (single network number, single zone) and translate transparently to extended Phase 2 EtherTalk, AURP, and [Internet Peering](/AfterTalk/docs/peers/) segments.
-- **EtherTalk Phase 1 on Ethernet:** Enable **Phase 1 transition routing** under **Settings → Router → Ports** to serve **EtherTalk Phase 1** (Ethernet II `0x809B` DDP / `0x80F3` AARP) alongside Phase 2 (IEEE 802.3 LLC/SNAP) on your Ethernet ports.
+- **EtherTalk Phase 1 on Ethernet:** Enable **Phase 1 transition routing** under **Settings → Router → Advanced** to serve **EtherTalk Phase 1** (Ethernet II `0x809B` DDP / `0x80F3` AARP) alongside Phase 2 (IEEE 802.3 LLC/SNAP) on your Ethernet ports.
 
 ### Join a network that already has a router
 
