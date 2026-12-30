@@ -17,10 +17,12 @@ import { toMacKeyCode } from './basilisk-keymap.mjs';
  * Readdresses an EtherTalk Phase 2 zone multicast to the cable-wide AppleTalk broadcast
  * address (`09:00:07:ff:ff:ff`); any other frame is returned unchanged.
  *
- * AfterTalk's router sends NBP `LkUp`s to the zone multicast `09:00:07:00:00:00`..`:fc`
- * (Inside AppleTalk, 2nd Ed., Ch. 3 p. 3-10, Fig. 3-4). Snow's emulated DaynaPORT only ever
- * reports the System 6.0.8 guest joining `09:00:07:ff:ff:ff`, so those lookups never reached
- * the guest and it was missing from AfterTalk's Network Map and NBP browsing.
+ * Works around a Snow bug. AfterTalk's router sends NBP `LkUp`s to the zone multicast
+ * `09:00:07:00:00:00`..`:fc` (Inside AppleTalk, 2nd Ed., Ch. 3 p. 3-10, Fig. 3-4). The guest's
+ * DaynaPORT driver v1.2.2 (System file `DRVR` 62 `.ENET0`, code at 0x1662) subscribes with one
+ * SCSI command 0x0D carrying every group, 6 bytes each: `09:00:07:ff:ff:ff`, then the zone's.
+ * Snow joins only the first, so lookups never reached the guest and it was missing from
+ * AfterTalk's Network Map. Remove this once Snow honors the whole list.
  *
  * This widens only the link-level address. The NBP tuple still names its zone, and nodes
  * must already ignore lookups for other zones (Ch. 8 p. 8-10, "Zone multicasting").
