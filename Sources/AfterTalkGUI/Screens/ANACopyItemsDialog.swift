@@ -54,22 +54,31 @@ struct ANACopyItemsModal: Screen {
 
             Spacing()
 
+            // Shared label column relative to PlatinumGroupBox's inner origin (windowPadX + 10)
+            // so Local Path input, Choose File... button, Place items in combo, and radio buttons
+            // align to the exact pixel across both group boxes.
+            let relLabelCol = ceil(max(
+                max(UI.calcTextSize("Local Path:").x, UI.calcTextSize("Place items in:").x),
+                max(UI.calcTextSize("HFS Path:").x, UI.calcTextSize("If item exists:").x)
+            )) + 10
+            let fieldW = max(180, (modalW - 20) - relLabelCol)
+
             // Source item group box
             PlatinumGroupBox("Item to Copy", width: modalW) { [self] in
-                let labelCol: Float = 86
+                let groupOriginX = UI.cursorPos.x
                 Text("Local Path:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelCol)
+                SameLine(offsetFromStartX: relLabelCol)
                 if UI.isWindowAppearing {
                     SetKeyboardFocusHere()
                 }
-                SetNextItemWidth(modalW - labelCol - 24)
+                SetNextItemWidth(fieldW)
                 InputTextWithHint(
                     "##ana_copy_local_path",
                     hint: "/path/to/App.bin, .hqx, file, or folder",
                     text: ana.$copyItemsSourcePathDraft
                 )
 
-                SetCursorPosX(labelCol)
+                SetCursorPosX(groupOriginX + relLabelCol)
                 Button("Choose File...", size: ImVec2(114, 0)) { [self] in
                     let ana = self.ana
                     PlatformBridge.chooseOpenURLsAsync(
@@ -111,10 +120,9 @@ struct ANACopyItemsModal: Screen {
 
             // Destination & Conflict policy group box (authentic ANA 4.0 MENU 2900 + DITL 5800)
             PlatinumGroupBox("Destination & Options", width: modalW) { [self] in
-                let labelCol: Float = 112
                 Text("Place items in:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelCol)
-                SetNextItemWidth(modalW - labelCol - 24)
+                SameLine(offsetFromStartX: relLabelCol)
+                SetNextItemWidth(fieldW)
                 Combo(
                     "##ana_copy_dest_combo",
                     currentItem: ana.$copyItemsDestIndex,
@@ -125,8 +133,8 @@ struct ANACopyItemsModal: Screen {
                 let destChoice = ANACopyDestinationChoice(rawValue: ana.copyItemsDestIndex) ?? .desktopFolder
                 if destChoice == .customPath {
                     Text("HFS Path:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelCol)
-                    SetNextItemWidth(modalW - labelCol - 24)
+                    SameLine(offsetFromStartX: relLabelCol)
+                    SetNextItemWidth(fieldW)
                     InputTextWithHint(
                         "##ana_copy_custom_hfs",
                         hint: "Macintosh HD:Applications",
@@ -136,7 +144,7 @@ struct ANACopyItemsModal: Screen {
 
                 Spacing()
                 Text("If item exists:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelCol)
+                SameLine(offsetFromStartX: relLabelCol)
                 RadioButtonInt("Cancel copy", value: ana.$copyItemsConflictMode, buttonValue: 0)
                 SameLine(spacing: 14)
                 RadioButtonInt("Replace existing item", value: ana.$copyItemsConflictMode, buttonValue: 1)

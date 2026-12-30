@@ -456,6 +456,9 @@ struct WidgetGalleryScreen: Screen {
 
     private func captureIfNeeded() {
         guard let path = appState.widgetGalleryCapturePath, !state.captured else { return }
+        if appState.showMainWindow {
+            appState.showMainWindow = false
+        }
         state.captureFrames += 1
         guard state.captureFrames >= 24 else { return }
         state.captured = true

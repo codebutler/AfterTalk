@@ -190,6 +190,12 @@ extension ScreenshotCapture {
         // 5c. Copy Items & Quit Applications Platinum dialogs (Light + Dark Platinum)
         if let first = ana.machines.first {
             let prevAppearance = appState.effectiveAppearanceMode
+            appState.setMainWindowCompact(false, persist: false)
+            appState.setMainWindowViewMode(.chooser, persist: false)
+            appState.selectChooserService(.remoteControl)
+            appState.showMainWindow = true
+            SetWindowFocus.now(AfterTalkWindowID.main)
+            await waitFrames(200)
 
             appState.selectAppearanceMode(.light)
             ana.copyItemsSourcePathDraft = "/Users/Shared/MacLab/SimpleText_1.4.bin"
@@ -207,6 +213,8 @@ extension ScreenshotCapture {
             await waitFrames(200)
 
             appState.selectAppearanceMode(.light)
+            SetWindowFocus.now(AfterTalkWindowID.main)
+            await waitFrames(150)
             ana.openQuitAppsModal(for: first)
             await waitFrames(350)
             await snap("ana-quit-apps-light.png", in: outputDir, focusedOnly: true)

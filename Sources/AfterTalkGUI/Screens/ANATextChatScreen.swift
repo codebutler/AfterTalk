@@ -48,25 +48,11 @@ struct ANATextChatView: Screen {
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .anaTextChat(window) }
 
-            // Header bar: workstation identity & connection state (single fixed line, zero layout shift)
-            Text("Chatting with \(window.computerName)")
-            SameLine()
-            let rightLabel = window.zone.isEmpty || window.zone == "*"
-                ? window.addressString
-                : "\(window.zone), \(window.addressString)"
-            let labelWidth = UI.calcTextSize(rightLabel).x
-            let availX = UI.contentRegionAvail.x
-            if availX > labelWidth + 12 {
-                Dummy(size: ImVec2(availX - labelWidth - 8, 1))
-                SameLine()
-            }
-            TextDisabled(rightLabel)
-
-            Spacing()
-
             // Recessed Classic Mac Platinum scrolling transcript well
-            // Exact reserve: Spacing(8) + compose row(26) + Spacing/Separator/Spacing(13) + footer row(22) + 1pt default ring = 70
-            let footerReserve: Float = 70
+            // Exact reserve: Spacing + compose row + Spacing/Separator/Spacing + single Geneva status row
+            let itemGap = UI.itemSpacing.y
+            let statusRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y)
+            let footerReserve = (itemGap * 6 + UI.frameHeight + 1 + statusRowH + 2).rounded(.up)
             let transcriptHeight = max(120, UI.contentRegionAvail.y - footerReserve)
 
             Child(
@@ -142,9 +128,8 @@ struct ANATextChatView: Screen {
             Separator()
             Spacing()
 
-            // Fixed single-line footer: status on left, End Chat / Close on right (never shifts layout)
-            let actionTitle = window.isActive ? "End Chat" : "Close"
-            let actionButtonWidth: Float = 88
+            // Fixed single-line status footer: typing/connection status on left, subtle zone/address on right
+            // (Closing the window via the close box or Cmd+W cleanly ends the chat session.)
             let footerStatus: String = {
                 if !window.isActive {
                     return window.statusText
@@ -154,18 +139,24 @@ struct ANATextChatView: Screen {
                 }
                 return window.statusText
             }()
+            let addressMeta = window.zone.isEmpty || window.zone == "*"
+                ? window.addressString
+                : "\(window.zone), \(window.addressString)"
 
-            GenevaScope {
-                TextDisabled(footerStatus)
-            }
-            SameLine()
-            let rightSpace = UI.contentRegionAvail.x - actionButtonWidth - 8
-            if rightSpace > 0 {
-                Dummy(size: ImVec2(rightSpace, 1))
-                SameLine()
-            }
-            Button(actionTitle, size: ImVec2(actionButtonWidth, 0)) { [self] in
-                ana.closeChatWindow(window)
+            ContentRegion { avail in
+                let originX = UI.cursorPos.x
+                GenevaScope {
+                    TextDisabled(footerStatus)
+                    if !addressMeta.isEmpty {
+                        let metaW = UI.calcTextSize(addressMeta).x
+                        let targetX = originX + avail.x - metaW
+                        if targetX >= UI.cursorPos.x + 12 {
+                            SameLine(spacing: 0)
+                            SetCursorPosX(targetX)
+                            TextDisabled(addressMeta)
+                        }
+                    }
+                }
             }
         }
     }
