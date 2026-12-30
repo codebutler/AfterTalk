@@ -253,7 +253,7 @@ extension ScreenshotCapture {
     /// ResEdit Resource Viewer (DLOG/DITL wireframe, 68K Disassembler with A-line traps,
     /// CURS with hotspot crosshair, and clut color palette grid).
     static func runResEditCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.showMainWindow = false

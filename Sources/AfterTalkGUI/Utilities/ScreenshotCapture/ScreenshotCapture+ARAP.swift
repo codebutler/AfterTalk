@@ -12,7 +12,7 @@ import RetroProxy
 extension ScreenshotCapture {
     static func runARAPCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         await waitFrames(250)
 
         let savedSerialDevices = appState.availableSerialDevices

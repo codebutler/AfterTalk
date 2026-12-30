@@ -21,7 +21,7 @@ import PPCToolbox
 extension ScreenshotCapture {
     static func runToolbarCaptureSequence(appState: AppState, outputDir: URL) async {
         let initialAppearance = appState.appearanceOverride
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.slpBrowser.clearResults()

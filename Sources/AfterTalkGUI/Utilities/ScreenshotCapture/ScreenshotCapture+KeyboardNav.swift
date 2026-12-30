@@ -75,8 +75,8 @@ extension ScreenshotCapture {
         }
 
         // --- 1. Unified Main Window (Light Lavender) — Tab onto Server Address... button ---
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
-        appState.selectAppearanceMode(.light)
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.selectAppearanceMode(.light, persist: false)
         appState.setMainWindowViewMode(.chooser, persist: false)
         appState.setMainWindowCompact(false, persist: false)
         appState.showMainWindow = true
@@ -87,7 +87,7 @@ extension ScreenshotCapture {
         await snap("01-chooser-focus-light.png", in: outputDir, focusedOnly: true)
 
         // --- 2. Unified Main Window (Dark Lavender) — Tab onto OK default button ---
-        appState.selectAppearanceMode(.dark)
+        appState.selectAppearanceMode(.dark, persist: false)
         SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(250)
         await sendTabs(1)
@@ -95,8 +95,8 @@ extension ScreenshotCapture {
         appState.showMainWindow = false
 
         // --- 3. Settings (Light Lavender) — Tab onto controls in Application / Network ---
-        appState.selectScheme(10)
-        appState.selectAppearanceMode(.light)
+        appState.selectScheme(10, persist: false)
+        appState.selectAppearanceMode(.light, persist: false)
         appState.selectedSettingsTab = 0 // Network
         appState.selectedNetworkSettingsTab = 0
         appState.showSettings = true
@@ -111,22 +111,22 @@ extension ScreenshotCapture {
         await snap("04-settings-control-focus-light.png", in: outputDir, focusedOnly: true)
 
         // --- 4. Settings (Dark Lavender) ---
-        appState.selectAppearanceMode(.dark)
+        appState.selectAppearanceMode(.dark, persist: false)
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(250)
         await snap("05-settings-control-focus-dark.png", in: outputDir, focusedOnly: true)
 
         // --- 5. Settings (Light Bondi variation — verifies Platinum Variation accent focus ring) ---
-        appState.selectAppearanceMode(.light)
-        appState.selectScheme(1) // Bondi
+        appState.selectAppearanceMode(.light, persist: false)
+        appState.selectScheme(1, persist: false) // Bondi
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(250)
         await snap("06-settings-focus-bondi.png", in: outputDir, focusedOnly: true)
         appState.showSettings = false
 
         // --- 6. Setup Assistant (Light & Dark Lavender) ---
-        appState.selectScheme(10)
-        appState.selectAppearanceMode(.light)
+        appState.selectScheme(10, persist: false)
+        appState.selectAppearanceMode(.light, persist: false)
         appState.setupWizard.seedForQA(platform: .macOS)
         appState.setupWizard.draft.sharedFolderPath = "/Users/Shared/Public"
         appState.setupWizard.currentStep = .fileSharing
@@ -137,7 +137,7 @@ extension ScreenshotCapture {
         await sendTabs(2)
         await snap("07-wizard-focus-light.png", in: outputDir, focusedOnly: true)
 
-        appState.selectAppearanceMode(.dark)
+        appState.selectAppearanceMode(.dark, persist: false)
         SetWindowFocus.now(AfterTalkWindowID.setupWizard)
         await waitFrames(250)
         await snap("08-wizard-focus-dark.png", in: outputDir, focusedOnly: true)

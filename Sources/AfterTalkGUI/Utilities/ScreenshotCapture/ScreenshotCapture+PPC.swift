@@ -15,7 +15,7 @@ extension ScreenshotCapture {
     /// Capture Platinum visual QA screenshots of the Program Linking window
     /// (Remote Actions tab + GetAETE Scripting Dictionary tab).
     static func runPPCCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.discoveryError = ""
@@ -82,7 +82,7 @@ extension ScreenshotCapture {
     /// Capture Platinum visual QA screenshots of the Classic Mac OS Script Editor window
     /// in both Result and Event Log views (Light or Dark Platinum controlled via `--light`/`--dark`).
     static func runScriptEditorCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.discoveryError = ""

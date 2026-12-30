@@ -239,7 +239,7 @@ extension ScreenshotCapture {
     /// 4) SimpleText 'styl' Styled Text Viewer
     /// 5) Resource Viewer 'styl' Style Table inspector
     static func runRichViewersCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.showMainWindow = false
@@ -472,7 +472,7 @@ extension ScreenshotCapture {
     }
 
     static func runArchivesCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         appState.stopDiscovery()
         appState.showMainWindow = false
 
@@ -578,7 +578,7 @@ extension ScreenshotCapture {
     /// alongside File Browser (SimpleText, PICT, System 7 Sound waveform, Disk Image summary
     /// with "Open in Browser", and Fallback Info Card) plus Disk Image Browser Quick Look.
     static func runQuickLookCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(0) // Classic Mac OS 9 Platinum
+        appState.selectScheme(0, persist: false) // Classic Mac OS 9 Platinum
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.showMainWindow = false
@@ -649,7 +649,7 @@ extension ScreenshotCapture {
         ]
 
         for (mode, suffix) in modes {
-            appState.selectAppearanceMode(mode)
+            appState.selectAppearanceMode(mode, persist: false)
             await waitFrames(200)
 
             // 1. Quick Look SimpleText ('TEXT' + 'styl') alongside File Browser
@@ -700,7 +700,7 @@ extension ScreenshotCapture {
                 diskSession.rebuildListRows()
                 if let readme = diskSession.items.first(where: { $0.name == "Read Me First" }) {
                     for (mode, suffix) in modes {
-                        appState.selectAppearanceMode(mode)
+                        appState.selectAppearanceMode(mode, persist: false)
                         diskSession.selectedNodeIDs = [readme.nodeID]
                         diskSession.openQuickLook(for: readme)
                         SetWindowFocus.now("###dimg_text_\(diskSession.id)")
@@ -1064,7 +1064,7 @@ extension ScreenshotCapture {
     /// MacPaint ('PNTG') previewer and HyperCard ('STAK') previewer (Card view + HyperTalk Scripts view)
     /// open alongside the Platinum File Browser.
     static func runMacPaintHyperCardCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(0) // Classic Mac OS 9 Platinum
+        appState.selectScheme(0, persist: false) // Classic Mac OS 9 Platinum
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.showMainWindow = false
@@ -1121,7 +1121,7 @@ extension ScreenshotCapture {
         ]
 
         for (mode, suffix) in modes {
-            appState.selectAppearanceMode(mode)
+            appState.selectAppearanceMode(mode, persist: false)
             await waitFrames(250)
 
             // 1. MacPaint ('PNTG') Previewer open in Quick Look alongside File Browser
@@ -1162,7 +1162,7 @@ extension ScreenshotCapture {
     ///    context menu showing "Unpack All Layers Here"
     /// 2) File Browser empty-space context menu showing "Unpack Local Archive Here..."
     static func runRecursiveUnpackCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(0) // Classic Mac OS 9 Platinum
+        appState.selectScheme(0, persist: false) // Classic Mac OS 9 Platinum
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.showMainWindow = false
@@ -1214,7 +1214,7 @@ extension ScreenshotCapture {
         // 0. Classic Mac OS 9 Unpack Complete alert modal (Light & Dark)
         session.selectedNodeIDs = [10]
         for (mode, suffix) in modes {
-            appState.selectAppearanceMode(mode)
+            appState.selectAppearanceMode(mode, persist: false)
             SetWindowFocus.now("###unpack_complete_\(session.id)")
             await waitFrames(300)
             await snap("recursive-unpack-banner-\(suffix).png", in: outputDir, focusedOnly: true)
@@ -1224,7 +1224,7 @@ extension ScreenshotCapture {
         // 1. Remote archive context menu showing "Unpack All Layers Here" (Light & Dark)
         session.selectedNodeIDs = [11]
         for (mode, suffix) in modes {
-            appState.selectAppearanceMode(mode)
+            appState.selectAppearanceMode(mode, persist: false)
             SetWindowFocus.now("###browser_\(session.id)")
             await waitFrames(200)
             session.demoOpenContextMenuNodeID = 11
@@ -1235,7 +1235,7 @@ extension ScreenshotCapture {
         // 2. Empty-space context menu showing "Unpack Local Archive Here..." (Light & Dark)
         session.selectedNodeIDs = []
         for (mode, suffix) in modes {
-            appState.selectAppearanceMode(mode)
+            appState.selectAppearanceMode(mode, persist: false)
             SetWindowFocus.now("###browser_\(session.id)")
             await waitFrames(200)
             session.demoOpenEmptyContextMenu = true

@@ -588,7 +588,7 @@ final class AppState {
     func setMainWindowCompact(_ compact: Bool, persist: Bool = true) {
         let changed = (isMainWindowCompact != compact)
         if compact {
-            if !isMainWindowCompact {
+            if persist && !isMainWindowCompact {
                 persistMainWindowExpandedSize()
             }
             isMainWindowCompact = true
@@ -930,20 +930,24 @@ final class AppState {
         return PlatinumScheme.fromSystemAccent(rgb: PlatformBridge.systemAccentRGB())
     }
 
-    func selectScheme(_ index: Int) {
+    func selectScheme(_ index: Int, persist: Bool = true) {
         guard index >= 0, index < platinumSchemes.count else { return }
         useSystemAccentScheme = false
         currentSchemeIndex = index
         platinumSchemes[index].apply()
-        UserDefaults.standard.set(false, forKey: Self.useSystemSchemeDefaultsKey)
-        UserDefaults.standard.set(index, forKey: Self.schemeDefaultsKey)
+        if persist {
+            UserDefaults.standard.set(false, forKey: Self.useSystemSchemeDefaultsKey)
+            UserDefaults.standard.set(index, forKey: Self.schemeDefaultsKey)
+        }
     }
 
-    func selectSystemAccentScheme() {
+    func selectSystemAccentScheme(persist: Bool = true) {
         useSystemAccentScheme = true
         systemAccentScheme = resolveSystemAccentScheme()
         systemAccentScheme.apply()
-        UserDefaults.standard.set(true, forKey: Self.useSystemSchemeDefaultsKey)
+        if persist {
+            UserDefaults.standard.set(true, forKey: Self.useSystemSchemeDefaultsKey)
+        }
     }
 
     func refreshOmarchyThemeAccent(applyIfMatched: Bool = true) {
@@ -966,10 +970,12 @@ final class AppState {
         platinumSchemes[currentSchemeIndex].apply()
     }
 
-    func selectAppearanceMode(_ mode: AppearanceMode) {
+    func selectAppearanceMode(_ mode: AppearanceMode, persist: Bool = true) {
         appearanceOverride = nil
         appearanceMode = mode.rawValue
-        UserDefaults.standard.set(Int(mode.rawValue), forKey: Self.appearanceModeDefaultsKey)
+        if persist {
+            UserDefaults.standard.set(Int(mode.rawValue), forKey: Self.appearanceModeDefaultsKey)
+        }
         applyCurrentAppearance()
     }
 

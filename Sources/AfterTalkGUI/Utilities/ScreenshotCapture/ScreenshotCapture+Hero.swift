@@ -37,11 +37,11 @@ extension ScreenshotCapture {
         let serverOutDir = env["AFTERTALK_PAP_SERVER_OUT_DIR"] ?? outputDir.appendingPathComponent("received").path
         let expectedJobs = Int(env["AFTERTALK_PAP_EXPECTED_JOBS"] ?? "2") ?? 2
 
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.setMainWindowCompact(false, persist: false)
         appState.showMainWindow = true
         appState.appleTalkBrowsingMode = 1
-        appState.setBrowseScope(.interface(iface))
+        appState.setBrowseScope(.interface(iface), persist: false)
         appState.selectChooserService(.printers)
         appState.startDiscovery()
         SetWindowFocus.now(AfterTalkWindowID.main)
@@ -162,7 +162,7 @@ extension ScreenshotCapture {
         let pass = env["AFTERTALK_LIVE_PASSWORD"] ?? "test1234"
         let volumeName = env["AFTERTALK_LIVE_VOLUME"] ?? "Macintosh HD"
 
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.setMainWindowCompact(false, persist: false)
         appState.showMainWindow = true
         appState.appleTalkBrowsingMode = 1
@@ -342,7 +342,7 @@ extension ScreenshotCapture {
     }
 
     static func runHeroCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.showSetupWizard = false
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
@@ -454,7 +454,7 @@ extension ScreenshotCapture {
     /// manager (macOS Finder on macOS, GNOME Files / Nautilus on Linux) — no Platinum
     /// `Quadra 800 HD` browser window and no Get Info dialog are opened here.
     static func configureAlignedHeroState(appState: AppState) async {
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.showSetupWizard = false
         appState.browserSessions = []
         appState.getInfoWindows = []

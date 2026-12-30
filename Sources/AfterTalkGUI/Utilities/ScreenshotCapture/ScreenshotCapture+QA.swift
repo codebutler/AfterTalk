@@ -25,7 +25,7 @@ extension ScreenshotCapture {
     /// Populates a live multi-window demo desktop (Finder/Chooser resizable + Get Info/Toolbar fixed-size
     /// + overflowing Toolbar dropdown menu) without exiting, for interactive or Sway/Wayland QA.
     static func setupMultiWindowDemo(appState: AppState) async {
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.slpBrowser.clearResults()
@@ -98,7 +98,7 @@ extension ScreenshotCapture {
 
     static func runCaptureSequence(appState: AppState, outputDir: URL) async {
         // Ensure Lavender scheme initially
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.slpBrowser.clearResults()
@@ -330,7 +330,7 @@ extension ScreenshotCapture {
         session.closeResourceViewer()
 
         // 6. Quick Look Text Viewer + Bondi Platinum Appearance Scheme!
-        appState.selectScheme(3) // Bondi
+        appState.selectScheme(3, persist: false) // Bondi
         session.setContentViewerPlainText(readmeData, fileName: "Read Me First", encoding: 1)
         SetWindowFocus.now("###textviewer_\(session.id)")
         await waitFrames(350)
@@ -339,7 +339,7 @@ extension ScreenshotCapture {
 
         // Extra visual audit shots when AFTERTALK_AUDIT_ALL=1
         if ProcessInfo.processInfo.environment["AFTERTALK_AUDIT_ALL"] == "1" {
-            appState.selectScheme(10) // Lavender
+            appState.selectScheme(10, persist: false) // Lavender
 
             // 7. Login dialog (with Change Password... button enabled when server advertises SupportsChgPwd)
             appState.loginMode = 1
@@ -382,7 +382,7 @@ extension ScreenshotCapture {
             appState.volumeSelectState = nil
 
             // 9. Progress dialog (CDEF 5 progress bar in Bondi scheme)
-            appState.selectScheme(3) // Bondi
+            appState.selectScheme(3, persist: false) // Bondi
             session.isTransferring = true
             session.transferStatusLabel = "Downloading..."
             session.transferFileName = "Mac OS 9.2.2 Universal.img"
@@ -396,7 +396,7 @@ extension ScreenshotCapture {
             session.isTransferring = false
 
             // 10. Error Alert dialog (Stop sign + default OK button ring)
-            appState.selectScheme(10) // Lavender
+            appState.selectScheme(10, persist: false) // Lavender
             appState.showError(
                 title: "The connection could not be made.",
                 message: "The AFP server \"Quadra 840AV\" did not respond on EtherTalk interface en0."
@@ -778,7 +778,7 @@ extension ScreenshotCapture {
         }
 
         // Restore Lavender scheme before exiting
-        appState.selectScheme(10)
+        appState.selectScheme(10, persist: false)
         await waitFrames(150)
         Application.quit()
     }
@@ -787,7 +787,7 @@ extension ScreenshotCapture {
     /// flow in `LoginScreen` and `ChangePasswordDialog` (`FPChangePassword`, `0x24`, #91).
     static func runChangePasswordCaptureSequence(appState: AppState, outputDir: URL) async {
         await waitFrames(400)
-        appState.selectScheme(10) // Lavender Platinum
+        appState.selectScheme(10, persist: false) // Lavender Platinum
         appState.showMainWindow = false
 
         let demoServer = ServerSelection(

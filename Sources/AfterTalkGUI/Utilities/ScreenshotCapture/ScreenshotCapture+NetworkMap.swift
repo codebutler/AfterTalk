@@ -385,7 +385,7 @@ extension ScreenshotCapture {
         let initialViewMode = appState.mainWindowViewMode
         let savedPinned = appState.pinnedToolbarServices
 
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.showSettings = false
         appState.showCustomizeToolbar = false
         appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned

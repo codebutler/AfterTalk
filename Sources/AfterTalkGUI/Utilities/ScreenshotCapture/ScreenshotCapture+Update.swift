@@ -14,7 +14,7 @@ import SwiftImGui
 
 extension ScreenshotCapture {
     static func runUpdateCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
         appState.showMainWindow = false
         appState.showSetupWizard = false
