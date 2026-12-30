@@ -118,15 +118,13 @@ def appletalk_pram() -> bytes:
     return bytes(pram)
 
 
-def macbinary(name: str, data: bytes, resource: bytes, icon_at: Tuple[int, int]) -> bytes:
-    """Encode a file with both forks and a fixed Finder icon position as MacBinary II."""
+def macbinary(name: str, data: bytes, resource: bytes) -> bytes:
+    """Encode a file with both forks as MacBinary II."""
     encoded = name.encode("mac_roman")
     header = bytearray(128)
     header[1] = len(encoded)
     header[2:2 + len(encoded)] = encoded
     header[65:73] = b"BINAaftk"
-    header[73] = 0x01  # hasBeenInited: the Finder keeps our icon position
-    struct.pack_into(">HH", header, 75, icon_at[1], icon_at[0])
     struct.pack_into(">II", header, 83, len(data), len(resource))
     header[122] = header[123] = 129
     struct.pack_into(">H", header, 124, binascii.crc_hqx(bytes(header[:124]), 0))
@@ -163,9 +161,9 @@ class HFSDisk:
             raise LiveMacError(f"{' '.join(argv)}: {result.stderr.decode('mac_roman').strip()}")
         return result.stdout
 
-    def add_file(self, folder: str, name: str, data: bytes, resource: bytes, icon_at: Tuple[int, int]) -> None:
+    def add_file(self, folder: str, name: str, data: bytes, resource: bytes) -> None:
         local = self.image.parent / "transfer.bin"
-        local.write_bytes(macbinary(name, data, resource, icon_at))
+        local.write_bytes(macbinary(name, data, resource))
         self._run("hcopy", "-m", str(local), folder)
 
     def read_file(self, path: str) -> Tuple[bytes, bytes]:
@@ -398,6 +396,15 @@ class Mac:
             now = self.pixels()
             if now != last:
                 last, since = now, time.monotonic()
+
+    def wait_colour(self, x: int, y: int, colour: Tuple[int, int, int], timeout: float) -> None:
+        """Wait until one pixel is close to a colour."""
+        start = ((y - MENU_BAR_ROWS) * self.width + x) * 3
+
+        def matches() -> bool:
+            return all(abs(a - b) < 40 for a, b in zip(self.pixels()[start:start + 3], colour))
+
+        wait_until(f"{self.id} to draw colour {colour} at ({x},{y})", matches, timeout)
 
     def wait_ink(self, left: int, top: int, right: int, bottom: int, timeout: float = 30) -> None:
         """Wait until dark pixels appear in a region, such as a list's first row."""

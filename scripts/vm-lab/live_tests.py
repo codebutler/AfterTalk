@@ -41,9 +41,9 @@ PRINTER_NAME = "AfterTalk LaserWriter"
 
 # System 7.5.5 at 640x480, in screen coordinates.
 HARD_DISK_ICON = (597, 50)
-SHARED_VOLUME_ICON = (598, 144)
-UPLOAD_ICON_TOP_LEFT = (580, 220)
-UPLOAD_ICON = (596, 236)
+UPLOAD_ICON = (597, 100)  # A file on the desktop pushes the Trash down one place
+SHARED_VOLUME_ICON = (598, 196)
+STICKY_NOTE_CORNER, STICKY_YELLOW = (200, 190), (255, 255, 153)
 CHOOSER_FIRST_ROW = (332, 105, 520, 115)
 
 
@@ -101,8 +101,8 @@ class Lab:
 
     def boot(self) -> None:
         self.mac.boot()
-        # The desktop is up once the hard disk icon's label is drawn.
-        self.mac.wait_ink(HARD_DISK_ICON[0] - 25, 65, HARD_DISK_ICON[0] + 25, 72, 90)
+        # Stickies is the last thing to open at startup.
+        self.mac.wait_colour(*STICKY_NOTE_CORNER, STICKY_YELLOW, 90)
         self.mac.wait_stable(3)
         self.mac.screenshot("desktop")
 
@@ -153,7 +153,7 @@ def test_mount_and_copy(lab: Lab) -> None:
         lab.share.joinpath(name).write_bytes(data)
     data, resource = payload(2, 500_003), payload(3, 40_001)
     with HFSDisk(lab.mac.disk) as disk:
-        disk.add_file(":Desktop Folder:", "Upload Me", data, resource, UPLOAD_ICON_TOP_LEFT)
+        disk.add_file(":Desktop Folder:", "Upload Me", data, resource)
 
     server = lab.start_file_server()
     lab.boot()
@@ -221,7 +221,7 @@ def test_disconnect_mid_write(lab: Lab) -> None:
     lab.share.joinpath("Keep.bin").write_bytes(payload(4, 200_000))
     data = payload(5, 12_000_000)
     with HFSDisk(lab.mac.disk) as disk:
-        disk.add_file(":Desktop Folder:", "Upload Me", data, b"", UPLOAD_ICON_TOP_LEFT)
+        disk.add_file(":Desktop Folder:", "Upload Me", data, b"")
 
     server = lab.start_file_server()
     lab.boot()
