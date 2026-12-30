@@ -110,6 +110,20 @@ struct DaemonCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P remote management")
         var relays: String?
 
+        @Option(name: .long, help: "Optional direct LAN HTTP/HTTPS + WebSocket listen address (host:port, port 0 = ephemeral)")
+        var listen: String?
+
+        @Option(name: .long, help: "TLS mode for --listen: auto (self-signed), custom, or proxy (plain HTTP behind reverse proxy)")
+        var tlsMode: String?
+
+        @Option(name: .long, help: "Path to PEM certificate for --tls-mode custom")
+        var tlsCert: String?
+
+        @Option(name: .long, help: "Path to PEM private key for --tls-mode custom")
+        var tlsKey: String?
+
+        @Option(name: .long, help: "Optional directory of static Browser Admin assets to serve at /admin/")
+        var adminAssetsDir: String?
         @Flag(name: .long, help: "Auto-initialize a default daemon.json if the file does not exist")
         var autoInit: Bool = false
 
@@ -170,6 +184,19 @@ struct DaemonCommand: AsyncParsableCommand {
             )
 
             let protocolTunnelHandler = DaemonProtocolTunnelHandler(supervisor: supervisor)
+            let sharedTunnelHandler: LocalAdminControlServer.TunnelOpenHandler = { channel, req, role in
+                let cfg = await dispatcher.currentConfig()
+                if req.kind == .mcp {
+                    return DaemonMCPTunnelFactory.acceptMCPChannel(
+                        channel: channel,
+                        supervisor: supervisor,
+                        config: cfg,
+                        role: role
+                    )
+                }
+                return await protocolTunnelHandler.accept(channel: channel, request: req, role: role)
+            }
+
             var adminServer: LocalAdminControlServer? = nil
             var boundAdminPort: UInt16? = nil
             if let requestedAdminPort = adminPort {
@@ -181,18 +208,7 @@ struct DaemonCommand: AsyncParsableCommand {
                     daemonIdentity: daemonIdentity,
                     bindHost: adminBind,
                     port: UInt16(requestedAdminPort),
-                    onOpenTunnelChannel: { channel, req, role in
-                        let cfg = await dispatcher.currentConfig()
-                        if req.kind == .mcp {
-                            return DaemonMCPTunnelFactory.acceptMCPChannel(
-                                channel: channel,
-                                supervisor: supervisor,
-                                config: cfg,
-                                role: role
-                            )
-                        }
-                        return await protocolTunnelHandler.accept(channel: channel, request: req, role: role)
-                    }
+                    onOpenTunnelChannel: sharedTunnelHandler
                 )
                 boundAdminPort = try await srv.start()
                 adminServer = srv
@@ -209,30 +225,58 @@ struct DaemonCommand: AsyncParsableCommand {
                     dispatcher: dispatcher,
                     daemonIdentity: daemonIdentity,
                     relayURLs: relayList,
-                    onOpenTunnelChannel: { channel, req, role in
-                        guard req.kind == .mcp else {
-                            return BinaryTunnelOpenAck(ok: false, error: "Unsupported tunnel kind '\(req.kind.rawValue)'.")
-                        }
-                        let cfg = await dispatcher.currentConfig()
-                        return DaemonMCPTunnelFactory.acceptMCPChannel(
-                            channel: channel,
-                            supervisor: supervisor,
-                            config: cfg,
-                            role: role
-                        )
-                    }
+                    onOpenTunnelChannel: sharedTunnelHandler
                 )
                 await p2pSrv.start()
                 p2pAdminServer = p2pSrv
             }
 
+            // Optional direct LAN HTTP/HTTPS + WebSocket `/ws` + `/api/v1/transfers/{id}` listener
+            var lanConfig = daemonConfig.remoteManagement.lanFallback
+            if let listenSpec = listen, !listenSpec.isEmpty {
+                let (lHost, lPort) = try parseHostPortAllowZero(listenSpec)
+                lanConfig.enabled = true
+                lanConfig.bindHost = lHost
+                lanConfig.port = lPort
+            }
+            if let rawTLS = tlsMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !rawTLS.isEmpty {
+                switch rawTLS {
+                case "auto", "auto_self_signed", "self-signed":
+                    lanConfig.tlsMode = .autoSelfSigned
+                case "custom", "custom_cert", "custom_certificate":
+                    lanConfig.tlsMode = .customCertificate
+                case "proxy", "plain", "behind_reverse_proxy":
+                    lanConfig.tlsMode = .behindReverseProxy
+                default:
+                    throw ValidationError("Unknown --tls-mode '\(rawTLS)' (expected auto, custom, or proxy).")
+                }
+            }
+            if let tlsCert, !tlsCert.isEmpty { lanConfig.certificatePath = tlsCert }
+            if let tlsKey, !tlsKey.isEmpty { lanConfig.privateKeyPath = tlsKey }
+
+            var lanServer: LANWebSocketServer? = nil
+            var lanServerInfo: LANFallbackServerInfo? = nil
+            if lanConfig.enabled {
+                let assetsURL = adminAssetsDir.map { URL(fileURLWithPath: DaemonConfigStore.expandPath($0)) }
+                let srv = LANWebSocketServer(
+                    dispatcher: dispatcher,
+                    daemonIdentity: daemonIdentity,
+                    config: lanConfig,
+                    tlsDirectory: configURL.deletingLastPathComponent(),
+                    adminAssetsDirectory: assetsURL,
+                    onOpenTunnelChannel: sharedTunnelHandler
+                )
+                lanServerInfo = try await srv.start()
+                lanServer = srv
+            }
             let capturedAdminPort = boundAdminPort
+            let capturedLANInfo = lanServerInfo
             let writeStatusSnapshot: @Sendable () async -> Void = {
                 var status = await supervisor.runtimeStatus(pid: pid, configPath: configURL.path)
                 status.p2pPeerCode = status.p2pPeerCode ?? daemonIdentity.peerCode
                 status.p2pFingerprint = status.p2pFingerprint ?? daemonIdentity.fingerprint
+                var meta = status.services
                 if let ap = capturedAdminPort {
-                    var meta = status.services
                     meta.append(DaemonServiceSummary(
                         id: "_remote_admin",
                         kind: .p2p,
@@ -240,8 +284,31 @@ struct DaemonCommand: AsyncParsableCommand {
                         startedAt: status.startedAt,
                         details: ["admin_port": .int(Int(ap)), "admin_bind": .string(adminBind)]
                     ))
-                    status.services = meta
                 }
+                if let lan = capturedLANInfo {
+                    var details: [String: DaemonValue] = [
+                        "bind_host": .string(lan.bindHost),
+                        "port": .int(Int(lan.port)),
+                        "tls_enabled": .bool(lan.tlsEnabled),
+                        "tls_mode": .string(lan.tlsMode.rawValue),
+                        "http_base_url": .string(lan.httpBaseURL),
+                        "websocket_url": .string(lan.webSocketURL),
+                    ]
+                    if let fp = lan.tlsSHA256Fingerprint {
+                        details["tls_sha256_fingerprint"] = .string(fp)
+                    }
+                    if let sfp = lan.tlsShortFingerprint {
+                        details["tls_short_fingerprint"] = .string(sfp)
+                    }
+                    meta.append(DaemonServiceSummary(
+                        id: "_lan_fallback",
+                        kind: .p2p,
+                        state: .running,
+                        startedAt: status.startedAt,
+                        details: details
+                    ))
+                }
+                status.services = meta
                 try? DaemonConfigStore.writeStatus(status, to: statusURL)
             }
 
@@ -256,6 +323,12 @@ struct DaemonCommand: AsyncParsableCommand {
             if p2pAdminServer != nil {
                 let relayList = P2PAdminSignalingConfig.resolveRelays(explicit: relays)
                 writeStderr("  [P2P]  Admin peer: \(daemonIdentity.peerCode) (relays: \(relayList.joined(separator: ", ")))\n")
+            }
+            if let lan = lanServerInfo {
+                writeStderr("  [LAN]  \(lan.webSocketURL) (HTTP: \(lan.httpBaseURL))\n")
+                if let fp = lan.tlsSHA256Fingerprint {
+                    writeStderr("  [TLS]  SHA-256 fingerprint: \(fp)\n")
+                }
             }
             if results.isEmpty {
                 writeStderr("  No enabled services configured in daemon.json.\n")
@@ -318,6 +391,9 @@ struct DaemonCommand: AsyncParsableCommand {
             writeStderr("Shutting down AfterTalk daemon...\n")
             if let p2pAdminServer {
                 await p2pAdminServer.stop()
+            }
+            if let lanServer {
+                await lanServer.stop()
             }
             if let adminServer {
                 await adminServer.stop()
@@ -554,7 +630,16 @@ struct DaemonCommand: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "remote",
             abstract: "Pair with and control a remote AfterTalk host",
-            subcommands: [Pair.self, RemoteStatus.self, Browse.self, Upload.self, Download.self, TunneledAFPRoundTrip.self]
+            subcommands: [
+                Pair.self,
+                RemoteStatus.self,
+                Browse.self,
+                Upload.self,
+                Download.self,
+                TunneledAFPRoundTrip.self,
+                WSStatus.self,
+                MountProxy.self,
+            ]
         )
 
         struct Pair: AsyncParsableCommand {
@@ -809,6 +894,128 @@ struct DaemonCommand: AsyncParsableCommand {
                 }
                 try await afpClient.closeVolume(volID)
                 await afpClient.disconnect()
+                await mux.closeAll()
+                await client.close()
+            }
+        }
+
+        struct WSStatus: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(
+                commandName: "ws-status",
+                abstract: "Connect directly over LAN ws:// or fingerprint-pinned wss:// /ws and query daemon status"
+            )
+            @OptionGroup var root: AFTCommand
+            @Argument(help: "WebSocket URL (e.g. wss://192.168.1.50:8749/ws)") var wsURL: String
+            @Option(name: .long, help: "Daemon peer ID (aft1...) for authenticated reconnect") var peer: String?
+            @Option(name: .long, help: "Single-use aftadmin1... pairing key (first-time pairing over WSS)") var pair: String?
+            @Option(name: .long, help: "Expected SHA-256 TLS certificate fingerprint for pinning") var tlsFingerprint: String?
+            @Option(name: .long, help: "Client label shown in Authorized Admin Keys") var label: String = "LAN CLI Client"
+            @Option(name: .long, help: "Path to client Ed25519 identity JSON file") var identityPath: String
+
+            func run() async throws {
+                root.globalOptions.configureLogging()
+                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
+                let client: RemoteAdminClient
+                let ack: AdminDirectHandshakeAck
+                if let keyStr = pair, !keyStr.isEmpty {
+                    let parsed = try AdminPairingKey.parse(keyStr)
+                    (client, ack) = try await LANWebSocketClientConnector.connectAndPair(
+                        webSocketURL: wsURL,
+                        clientIdentity: clientIdentity,
+                        clientLabel: label,
+                        pairingKey: parsed,
+                        expectedTLSFingerprint: tlsFingerprint
+                    )
+                } else if let peerID = peer, !peerID.isEmpty {
+                    (client, ack) = try await LANWebSocketClientConnector.connectAuthenticated(
+                        webSocketURL: wsURL,
+                        clientIdentity: clientIdentity,
+                        daemonPeerID: peerID,
+                        expectedTLSFingerprint: tlsFingerprint
+                    )
+                } else {
+                    throw ValidationError("Pass either --pair <aftadmin1...> or --peer <aft1...>.")
+                }
+                defer { Task { await client.close() } }
+                let resp = try await client.call(.getStatus)
+                if case .accepted(let hostName, _, let daemonPeer, let role, _) = ack {
+                    print("LAN WSS connected to '\(hostName)' (\(daemonPeer)) as \(role.displayName).")
+                }
+                if case .status(let st) = resp {
+                    print("Remote host '\(st.hostName)' (\(st.platform), PID \(st.pid)): \(st.services.count) service(s)")
+                }
+            }
+        }
+
+        struct MountProxy: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(
+                commandName: "mount-proxy",
+                abstract: "Expose a remote daemon's AFP server on 127.0.0.1 for local macOS Finder FSKit or Linux FUSE 3 mounting"
+            )
+            @OptionGroup var root: AFTCommand
+            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
+            @Option(name: .long, help: "Direct host:port admin endpoint or ws:// / wss:// URL") var endpoint: String
+            @Option(name: .long, help: "Expected SHA-256 TLS fingerprint when endpoint is wss://") var tlsFingerprint: String?
+            @Option(name: .long, help: "Path to paired client Ed25519 identity JSON file") var identityPath: String
+            @Option(name: .long, help: "Remote AFP server host behind the daemon") var afpHost: String = "127.0.0.1"
+            @Option(name: .long, help: "Remote AFP server TCP port behind the daemon") var afpPort: UInt16 = 548
+            @Option(name: .long, help: "Local loopback port to bind (0 = ephemeral)") var localPort: UInt16 = 0
+            @Option(name: .long, help: "Optional volume name to include in the printed afp:// URL") var volume: String?
+
+            func run() async throws {
+                root.globalOptions.configureLogging()
+                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
+                let client: RemoteAdminClient
+                if endpoint.hasPrefix("ws://") || endpoint.hasPrefix("wss://") {
+                    (client, _) = try await LANWebSocketClientConnector.connectAuthenticated(
+                        webSocketURL: endpoint,
+                        clientIdentity: clientIdentity,
+                        daemonPeerID: peer,
+                        expectedTLSFingerprint: tlsFingerprint
+                    )
+                } else {
+                    let (host, port) = try parseHostPort(endpoint)
+                    (client, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
+                        host: host,
+                        port: port,
+                        clientIdentity: clientIdentity,
+                        daemonPeerID: peer
+                    )
+                }
+                let mux = await client.makeBinaryTunnelMultiplexer()
+                let forwarder = RemoteAFPMountForwarder(
+                    mux: mux,
+                    remoteHost: afpHost,
+                    remotePort: afpPort,
+                    bindHost: "127.0.0.1",
+                    localPort: localPort
+                )
+                let boundPort = try await forwarder.start()
+                let url = await forwarder.localMountURL(volume: volume) ?? "afp://127.0.0.1:\(boundPort)"
+                print("Remote AFP mount proxy listening at \(url)")
+                print("Mount in Finder (macOS FSKit) or Linux FUSE 3: aft afp mount 127.0.0.1 --port \(boundPort) --volume <Volume> <mountpoint>")
+                print("Press Ctrl-C to stop.")
+                fflush(nil)
+
+                var intSrc: (any DispatchSourceSignal)?
+                var termSrc: (any DispatchSourceSignal)?
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    let lock = NSLock()
+                    nonisolated(unsafe) var resumed = false
+                    let resumeOnce: @Sendable () -> Void = {
+                        let go = lock.withLock {
+                            if resumed { return false }
+                            resumed = true
+                            return true
+                        }
+                        if go { continuation.resume() }
+                    }
+                    intSrc = installSignalSource(signalNumber: SIGINT, onSignal: resumeOnce)
+                    termSrc = installSignalSource(signalNumber: SIGTERM, onSignal: resumeOnce)
+                }
+                intSrc?.cancel()
+                termSrc?.cancel()
+                await forwarder.stop()
                 await mux.closeAll()
                 await client.close()
             }
@@ -1080,6 +1287,14 @@ private func parseHostPort(_ spec: String) throws -> (String, UInt16) {
         throw ValidationError("Expected host:port endpoint, got '\(spec)'.")
     }
     return (String(parts[0]), port)
+}
+
+private func parseHostPortAllowZero(_ spec: String) throws -> (String, UInt16) {
+    let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasPrefix(":"), let port = UInt16(trimmed.dropFirst()) {
+        return ("0.0.0.0", port)
+    }
+    return try parseHostPort(trimmed)
 }
 
 private func writeStderr(_ message: String) {

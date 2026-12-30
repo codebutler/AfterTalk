@@ -57,3 +57,19 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.codebutler.aftertalk.
 docker compose -f deploy/docker/docker-compose.yml up -d --build
 docker exec aftertalk-daemon aft daemon status
 ```
+
+## Turnkey Raspberry Pi Appliance
+
+Run the turnkey installer on Raspberry Pi OS (Debian 12/13 arm64/armhf):
+
+```bash
+sudo ./deploy/raspberry-pi/install-pi-daemon.sh --host-name "Studio Pi" --interface eth0
+```
+
+Pass `--lan-port 8749` for direct LAN HTTPS/WSS connections (`wss://<pi-ip>:8749/ws` with an auto-generated persistent self-signed X.509 P-256 certificate and SHA-256 fingerprint pinning).
+
+To package a self-contained Debian `.deb` appliance from a release build:
+
+```bash
+./deploy/raspberry-pi/build-deb.sh .build/release/aft 1.0.0 arm64 dist/
+```

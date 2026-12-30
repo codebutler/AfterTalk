@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# build-deb.sh — Build an `aftertalk-daemon` Debian/Raspberry Pi OS .deb package
+#
+# Usage:
+#   ./deploy/raspberry-pi/build-deb.sh <path-to-aft-binary> <version> [arch] [out-dir]
+# Example:
+#   ./deploy/raspberry-pi/build-deb.sh .build/release/aft 1.0.0 arm64 dist/
+
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+  echo "Usage: $0 <path-to-aft-binary> <version> [arch=arm64] [out-dir=dist]" >&2
+  exit 2
+fi
+
+AFT_BIN="$1"
+VERSION="$2"
+ARCH="${3:-arm64}"
+OUT_DIR="${4:-dist}"
+
+if [[ ! -f "$AFT_BIN" ]]; then
+  echo "Error: aft binary not found at '$AFT_BIN'" >&2
+  exit 1
+fi
+
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+
+PKG_ROOT="$STAGE/aftertalk-daemon_${VERSION}_${ARCH}"
+mkdir -p \
+  "$PKG_ROOT/DEBIAN" \
+  "$PKG_ROOT/usr/bin" \
+  "$PKG_ROOT/lib/systemd/system" \
+  "$PKG_ROOT/etc/aftertalk" \
+  "$OUT_DIR"
+
+install -m 0755 "$AFT_BIN" "$PKG_ROOT/usr/bin/aft"
+install -m 0644 "$(dirname "$0")/../systemd/aftertalk-daemon.service" "$PKG_ROOT/lib/systemd/system/aftertalk-daemon.service"
+
+cat > "$PKG_ROOT/DEBIAN/control" <<EOF
+Package: aftertalk-daemon
+Version: ${VERSION}
+Section: net
+Priority: optional
+Architecture: ${ARCH}
+Maintainer: AfterTalk Maintainers <aftertalk@codebutler.com>
+Depends: libc6
+Description: AfterTalk headless Classic Mac and AppleTalk daemon
+ Supervises AFP File Sharing, AppleTalk routing, PAP/AirPrint printing,
+ Retro Proxy, NetBoot, MacIP, ARAP, and encrypted P2P/WSS remote control
+ on headless Linux and Raspberry Pi appliances.
+EOF
+
+cat > "$PKG_ROOT/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if ! id -u aftertalk >/dev/null 2>&1; then
+  useradd --system --home-dir /var/lib/aftertalk --create-home --shell /usr/sbin/nologin aftertalk
+fi
+mkdir -p /etc/aftertalk /var/lib/aftertalk /run/aftertalk
+chown -R aftertalk:aftertalk /etc/aftertalk /var/lib/aftertalk /run/aftertalk
+chmod 0750 /etc/aftertalk
+if [ ! -f /etc/aftertalk/daemon.json ]; then
+  su -s /bin/sh aftertalk -c "/usr/bin/aft daemon init --config /etc/aftertalk/daemon.json" || true
+fi
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+  systemctl enable aftertalk-daemon.service || true
+fi
+exit 0
+EOF
+chmod 0755 "$PKG_ROOT/DEBIAN/postinst"
+
+OUT_DEB="${OUT_DIR}/aftertalk-daemon_${VERSION}_${ARCH}.deb"
+dpkg-deb --build --root-owner-group "$PKG_ROOT" "$OUT_DEB"
+echo "Built $OUT_DEB"

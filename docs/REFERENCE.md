@@ -35,6 +35,7 @@ Complete technical, CLI, packaging, protocol, and repository reference for conne
   - [Scheduled Incremental AFP Backups (`aft afp backup`)](#scheduled-incremental-afp-backups-aft-afp-backup)
   - [Classic Mac NetBoot Server (`aft netboot`)](#classic-mac-netboot-server-aft-netboot)
   - [Classic Mac Archives, Disk Images & Resources (`aft mac`)](#classic-mac-archives-disk-images--resources-aft-mac)
+  - [Headless Daemon & Remote Management (`aft daemon`)](#headless-daemon--remote-management-aft-daemon)
   - [Software Updates (`aft update`)](#software-updates-aft-update)
   - [Mounting AFP Volumes on Linux (FUSE 3)](#mounting-afp-volumes-on-linux-fuse-3)
   - [Interactive REPL Commands](#interactive-repl-commands)
@@ -901,6 +902,46 @@ aft mac macpaint Sketch.pntg --output sketch.png
 aft mac hypercard Home.stak --card 1 --export-png home-card-1.png --export-scripts home-scripts.txt --no-overlays
 aft mac hypercard Home.stak --scripts
 ```
+
+### Headless Daemon & Remote Management (`aft daemon`)
+
+`AfterTalkDaemon` unifies multi-service supervision, versioned `daemon.json` persistence, cross-platform encrypted credential storage (`EncryptedFileCredentialStore`, ChaCha20-Poly1305 AEAD RFC 8439 + HKDF-SHA256 RFC 5869, atomic `0600` file permissions), and encrypted remote control across the native desktop app, static Browser Admin GUI (`/admin/`), CLI, and MCP (`aft mcp --remote`):
+
+- **Wire Protocol (Two Binary Planes, Zero Base64):**
+  - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed envelopes (`DaemonRequest`, `DaemonResponse`, `DaemonEvent`) over WebRTC ordered/reliable `"admin"` DataChannel (alongside untouched `"ddp"` & `"ctrl"`) or direct LAN RFC 6455 WebSocket `/ws`.
+  - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 BE channelID][u8 opcode][payload]`, 256 KiB window, 32 KiB chunks) supporting:
+    - `mcp` (standard MCP JSON-RPC 2.0 via `aft mcp --remote` / `--pair`)
+    - `file_upload` / `file_download` (streaming bidirectional transfers with incremental SHA-256 verification and `allowed_browse_roots` sandboxing)
+    - `afp` (CBOR `TunneledAFPTransport` preserving `AFPError.afpError(code:payload:)`, plus `mode: "raw_dsi"` for `RemoteAFPMountForwarder` local Finder FSKit / Linux FUSE 3 loopback mounting)
+    - `ddp` (`TunneledAppleTalkDatagramIO` for NBP, AEP, PAP / LaserWriter Utility)
+    - `timbuktu` (`TunneledTimbuktuTransportProvider` & `TunneledTimbuktuStreamTransport`)
+    - `eppc` (`TunneledEPPCByteStream` for Program Linking TCP 3031)
+    - `ana_udp` (`TunneledANADatagramTransport` for ANA UDP 3283 + audio)
+    - `packet_monitor` (`TunneledPacketMonitorStream` batched CBOR packet streaming)
+- **Single-Key Pairing (`aftadmin1…` / `aftertalk://admin/…`):** Encodes `daemonPeerID` + 256-bit `oneTimeSecret`. The daemon persists only `SHA256(oneTimeSecret)` + role (`admin` or `read_only`), verifies constant-time HMAC-SHA256 + Ed25519 signature, burns the invite immediately on use, and records the client's persistent Ed25519 `aft1…` key in `authorized_admins`.
+- **Direct LAN HTTPS/WSS Connections (`--listen`):** Serves `/ws` (identical CBOR + binary tunnel frames), Ed25519-signed streaming `PUT`/`GET /api/v1/transfers/{id}?path=...`, `/healthz`, and optional static Browser Admin GUI assets (`/admin/`) over TLS with persistent pure-Swift RFC 5280 self-signed X.509 v3 ECDSA P-256 certificates (`--tls-mode auto|custom|proxy`) and SHA-256 fingerprint pinning.
+
+```bash
+# Initialize daemon.json and 0600 encrypted vault, store a secret, add a service, and run
+aft daemon init --host-name "Studio Pi" --interface eth0
+printf 'secret\n' | aft daemon config set-secret afp.admin --value-stdin
+aft daemon config add-service afp_server --config-json '{"server_name":"Studio Pi","enable_tcp":true,"tcp_port":548,"allow_guest":true,"volumes":[{"local_path":"/srv/vintage","name":"Vintage"}]}'
+aft daemon run --listen 0.0.0.0:8749 --tls-mode auto
+
+# Manage single-use invites and paired admin keys
+aft daemon invite --role admin --label "MacBook Pro"
+aft daemon keys list
+aft daemon keys revoke <peer-id-or-fingerprint>
+
+# Remote CLI operations, MCP tunneling, and local AFP mount forwarding
+aft daemon remote pair aftadmin1... --endpoint 192.168.1.50:8749 --identity-path ~/.config/aftertalk/client-id.json
+aft daemon remote ws-status wss://192.168.1.50:8749/ws --peer aft1... --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json
+aft daemon remote upload ./MacOS9.iso /srv/vintage/MacOS9.iso --peer aft1... --endpoint 192.168.1.50:8749 --identity-path ~/.config/aftertalk/client-id.json
+aft daemon remote mount-proxy --peer aft1... --endpoint wss://192.168.1.50:8749/ws --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json --volume "Vintage"
+aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749 --identity-path ~/.config/aftertalk/client-id.json
+```
+
+Reference `systemd`, `launchd`, Docker (`Dockerfile` / `docker-compose.yml`), and turnkey Raspberry Pi installer / `.deb` appliance scripts live in [`deploy/`](../deploy/).
 
 ### Software Updates (`aft update`)
 

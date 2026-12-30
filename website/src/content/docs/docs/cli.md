@@ -528,3 +528,34 @@ For background services on macOS without keeping the desktop app open, save a La
 ```
 
 Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.codebutler.aftertalk.proxy.plist`.
+
+---
+
+## `aft daemon` — Headless daemon & remote management
+
+Run a single supervised multi-service headless daemon (`daemon.json` + `0600` encrypted credential vault) and control it remotely over encrypted P2P WebRTC `"admin"` channels or direct LAN HTTPS/WSS.
+
+| Subcommand | Description | Key flags |
+| --- | --- | --- |
+| `aft daemon init` | Initialize versioned `daemon.json` and `0600` ChaCha20-Poly1305 credential vault | `--config <path>`, `--host-name <name>`, `--interface <iface>`, `--force` |
+| `aft daemon run` | Run the multi-service daemon supervisor in the foreground (`SIGHUP` hot-reload, `SIGTERM` clean shutdown) | `--config <path>`, `--status-file <path>`, `--interface <iface>`, `--admin-port <port>`, `--admin-bind <host>`, `--listen <host:port>`, `--tls-mode <auto\|custom\|proxy>`, `--tls-cert <pem>`, `--tls-key <pem>`, `--admin-assets-dir <dir>`, `--auto-init` |
+| `aft daemon status` | Inspect live running daemon PID, supervised services, peer ID, and LAN endpoint | `--config <path>`, `--status-file <path>`, `--json` |
+| `aft daemon config` | Inspect, validate, edit supervised services, and store/read encrypted vault secrets (`path`, `show`, `validate`, `add-service`, `remove-service`, `enable-service`, `disable-service`, `set-secret`, `get-secret`) | `--config <path>`, `--config-json <json>`, `--value-stdin` |
+| `aft daemon invite` | Generate a single-use `aftadmin1…` pairing key (persists only `SHA256(secret)`, burned on first use) | `--config <path>`, `--role <admin\|read_only>`, `--label <name>`, `--ttl-minutes <n>`, `--json` |
+| `aft daemon keys` | List or revoke paired remote administrator Ed25519 keys (`list`, `revoke <peer-or-fp>`) | `--config <path>`, `--json` |
+| `aft daemon remote` | Pair and operate against a remote daemon (`pair`, `status`, `browse`, `upload`, `download`, `afp-check`, `ws-status`, `mount-proxy`) | `--peer <aft1…>`, `--endpoint <host:port\|wss://…>`, `--tls-fingerprint <sha256>`, `--identity-path <json>` |
+
+```bash
+# Initialize and run with direct LAN HTTPS/WSS enabled
+aft daemon init --host-name "Studio Pi" --interface eth0
+aft daemon invite --role admin --label "MacBook Pro"
+aft daemon run --listen 0.0.0.0:8749 --tls-mode auto
+
+# Verify remote status over fingerprint-pinned WSS and expose local AFP mount proxy
+aft daemon remote ws-status wss://192.168.1.50:8749/ws --peer aft1... \
+  --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json
+aft daemon remote mount-proxy --peer aft1... --endpoint wss://192.168.1.50:8749/ws \
+  --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json --volume "Vintage"
+```
+
+See [Headless Daemon & Remote Control](/AfterTalk/docs/remote-daemon/) for full setup, Browser Admin GUI (`/admin/`), and Raspberry Pi appliance packaging.

@@ -710,12 +710,10 @@ public enum LocalAdminControlClientConnector {
         return try await connect(host: host, port: port, handshake: .pair(req))
     }
 
-    public static func connectAuthenticated(
-        host: String,
-        port: UInt16,
+    internal static func makeAuthHandshake(
         clientIdentity: NodeIdentity,
         daemonPeerID: String
-    ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
+    ) throws -> AdminDirectHandshake {
         guard let daemonPub = resolvePeerPubKey(daemonPeerID) else {
             throw DaemonError.invalidArgument("Invalid daemon peer ID '\(daemonPeerID)'.")
         }
@@ -725,12 +723,21 @@ public enum LocalAdminControlClientConnector {
         transcript.append(daemonPub)
         transcript.append(nonce)
         let sig = try clientIdentity.sign(transcript)
-        let hs = AdminDirectHandshake.auth(
+        return AdminDirectHandshake.auth(
             clientPeerID: clientIdentity.peerCode,
             clientPublicKeyHex: clientIdentity.peerID,
             nonce: nonce,
             signature: sig
         )
+    }
+
+    public static func connectAuthenticated(
+        host: String,
+        port: UInt16,
+        clientIdentity: NodeIdentity,
+        daemonPeerID: String
+    ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
+        let hs = try makeAuthHandshake(clientIdentity: clientIdentity, daemonPeerID: daemonPeerID)
         return try await connect(host: host, port: port, handshake: hs)
     }
 
