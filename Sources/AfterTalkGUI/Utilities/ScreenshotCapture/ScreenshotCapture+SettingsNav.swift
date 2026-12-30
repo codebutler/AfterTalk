@@ -251,6 +251,7 @@ extension ScreenshotCapture {
                 appState.p2pService.selectedPeersTab = 2
                 appState.p2pService.selectedRequestIndex = 0
                 await waitFrames(250)
+                await snap("09c2-peers-requests.png", in: outputDir, focusedOnly: true)
                 if let firstReq = appState.p2pService.snapshot.incomingRequests.first {
                     appState.p2pService.detailRequestPeerID = firstReq.peerID
                     appState.p2pService.detailRequestDirection = .incoming
@@ -321,6 +322,11 @@ extension ScreenshotCapture {
                 await snap("12b2-router-aurp-modal.png", in: outputDir, focusedOnly: false)
                 NativeWindowManager.shared.dismissAllModals()
                 appState.routerService.showAURPModal = false
+
+                // Router Advanced tab (Phase 1 transition routing)
+                appState.routerService.selectedSettingsTab = 2
+                await waitFrames(250)
+                await snap("12c-router-advanced.png", in: outputDir, focusedOnly: true)
                 appState.routerService.selectedSettingsTab = 0
                 await waitFrames(200)
             }

@@ -147,18 +147,7 @@ extension SettingsScreen {
             Spacing()
             let gwIP = macip.gatewayIPDisplay
             let proxyPort = proxy.effectiveHTTPPort
-            let hostServicesCaption = proxy.isHTTPRunning
-                ? "Gateway \(gwIP) routes to this host, Retro Proxy active at \(gwIP):\(proxyPort) (AFP :548, LPR :515)."
-                : "Gateway \(gwIP) routes to this host (Retro Proxy \(gwIP):\(proxyPort), AFP :548, LPR :515)."
-            Caption(hostServicesCaption)
-
-            if macip.isRunning {
-                Spacing()
-                let totalBytes = Int64(min(macip.totalBytesRx &+ macip.totalBytesTx, UInt64(Int64.max)))
-                Caption(
-                    "Active NAT: \(macip.activeTCPConnections) TCP, \(macip.activeUDPFlows) UDP, Traffic: \(Formatters.formatSize(totalBytes))"
-                )
-            }
+            Caption("Gateway \(gwIP) routes to this host (Retro Proxy \(gwIP):\(proxyPort), AFP :548, LPR :515).")
         }
 
         renderPaneError(macip.errorMessage)

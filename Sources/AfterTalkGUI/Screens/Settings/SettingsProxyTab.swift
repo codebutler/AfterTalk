@@ -149,22 +149,15 @@ extension SettingsScreen {
                 }
             }
 
-            if proxy.isHTTPRunning {
-                let totalBytes = Int64(min(proxy.httpTotalBytes, UInt64(Int64.max)))
-                Caption(
-                    "Listening on :\(proxy.httpBoundPort), \(proxy.currentTransformMode.shortLabel), \(PlatinumForm.plural(Int(proxy.httpTotalRequests), "request")), \(Formatters.formatSize(totalBytes))"
-                )
-            }
             renderPaneError(proxy.httpErrorMessage)
         }
 
         Spacing()
 
         // Group 2: Retro TLS Bridge (Mini stunnel)
-        let tlsRunningReserve: Float = proxy.isTLSRunning ? 20 : 0
         let tlsErrorReserve: Float = proxy.tlsErrorMessage.isEmpty ? 0 : 24
         // TLS Bridge box chrome + checkbox (~60) + add/remove row (~30) + ClassicSoftwareLinks (~24)
-        let tlsRulesTableH = max(114, (UI.contentRegionAvail.y - 114 - tlsRunningReserve - tlsErrorReserve).rounded(.down))
+        let tlsRulesTableH = max(114, (UI.contentRegionAvail.y - 114 - tlsErrorReserve).rounded(.down))
 
         PlatinumGroupBox("Retro TLS Bridge", width: width) { [self] in
             BeginDisabled(locked) { [self] in
@@ -261,13 +254,6 @@ extension SettingsScreen {
             }
 
             renderProxyAddRuleModal()
-
-            if proxy.isTLSRunning {
-                let totalBytes = Int64(min(proxy.tlsTotalBytes, UInt64(Int64.max)))
-                Caption(
-                    "Forwarding \(PlatinumForm.plural(proxy.tlsActiveListeners, "port")), \(PlatinumForm.plural(proxy.tlsActiveSessions, "active session")), \(Formatters.formatSize(totalBytes))"
-                )
-            }
             renderPaneError(proxy.tlsErrorMessage)
         }
 

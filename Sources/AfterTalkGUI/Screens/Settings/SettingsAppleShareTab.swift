@@ -157,10 +157,50 @@ extension SettingsScreen {
 
         Spacing()
 
+        PlatinumGroupBox("Access", width: width) { [self] in
+            BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
+                let guestBinding = Binding<Bool>(
+                    get: { sharing.allowGuest },
+                    set: { sharing.allowGuest = $0; sharing.persistConfig() }
+                )
+                let roBinding = Binding<Bool>(
+                    get: { sharing.readOnly },
+                    set: { sharing.readOnly = $0; sharing.persistConfig() }
+                )
+                Checkbox("Allow guests", value: guestBinding)
+                SameLine(spacing: 24)
+                Checkbox("Read-only access", value: roBinding)
+
+                Spacing()
+
+                let halfGap: Float = 10
+                let passLabelW = UI.calcTextSize("Password:").x
+                let availForInputs = max(140, boxInnerWidth - labelColX - halfGap - passLabelW - 6)
+                let userW = (availForInputs * 0.5).rounded(.down)
+                let passW = max(70, availForInputs - userW)
+
+                let userBinding = Binding<String>(
+                    get: { sharing.authUsername },
+                    set: { sharing.authUsername = $0; sharing.persistConfig() }
+                )
+                Text("Username:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                SetNextItemWidth(userW)
+                InputTextWithHint("##fs_user", hint: sharing.allowGuest ? "optional" : "required", text: userBinding)
+                SameLine(spacing: halfGap)
+                Text("Password:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(passW)
+                InputText("##fs_pass", text: sharing.$authPassword,
+                          flags: Int32(ImGuiInputTextFlags_Password.rawValue))
+            }
+        }
+
+        Spacing()
+
         let shareErrorReserve: Float = sharing.errorMessage.isEmpty ? 0 : 24
-        // Shared Volumes box chrome + button row (~64)
-        // + Spacing (8) + Access box (~86) + software links (~24)
-        let foldersTableH = max(72, (UI.contentRegionAvail.y - 190 - shareErrorReserve).rounded(.down))
+        // Shared Volumes box chrome + button row (~68) + bottom ClassicSoftwareLinks (~26)
+        let foldersTableH = max(84, (UI.contentRegionAvail.y - 96 - shareErrorReserve).rounded(.down))
 
         PlatinumGroupBox("Shared Volumes", width: width) { [self] in
             ListFontScope { [self] in
@@ -409,47 +449,6 @@ extension SettingsScreen {
             renderProxyVolumeModal()
         }
 
-        Spacing()
-
-        PlatinumGroupBox("Access", width: width) { [self] in
-            BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
-                let guestBinding = Binding<Bool>(
-                    get: { sharing.allowGuest },
-                    set: { sharing.allowGuest = $0; sharing.persistConfig() }
-                )
-                let roBinding = Binding<Bool>(
-                    get: { sharing.readOnly },
-                    set: { sharing.readOnly = $0; sharing.persistConfig() }
-                )
-                Checkbox("Allow guests", value: guestBinding)
-                SameLine(spacing: 24)
-                Checkbox("Read-only access", value: roBinding)
-
-                Spacing()
-
-                let halfGap: Float = 10
-                let passLabelW = UI.calcTextSize("Password:").x
-                let availForInputs = max(140, boxInnerWidth - labelColX - halfGap - passLabelW - 6)
-                let userW = (availForInputs * 0.5).rounded(.down)
-                let passW = max(70, availForInputs - userW)
-
-                let userBinding = Binding<String>(
-                    get: { sharing.authUsername },
-                    set: { sharing.authUsername = $0; sharing.persistConfig() }
-                )
-                Text("Username:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(userW)
-                InputTextWithHint("##fs_user", hint: sharing.allowGuest ? "optional" : "required", text: userBinding)
-                SameLine(spacing: halfGap)
-                Text("Password:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(passW)
-                InputText("##fs_pass", text: sharing.$authPassword,
-                          flags: Int32(ImGuiInputTextFlags_Password.rawValue))
-            }
-        }
-
         renderPaneError(sharing.errorMessage)
 
         renderBottomSoftwareLinks(
@@ -694,24 +693,26 @@ extension SettingsScreen {
             }
             let usingSavedServer = selectedSavedServer != nil
 
-            let modalW: Float = 440
+            let padX: Float = UI.cursorPos.x
+            let modalW: Float = 456
             let lblX = PlatinumForm.labelColumnX(
                 labels: ["Server:", "Server Host:", "Remote Volume:", "Display Name:", "Access:", "Options:", "Username:", "Password:", "Peer Access:"],
-                startX: PlatinumForm.windowPadX,
+                startX: padX,
                 gap: 10
             )
-            let fldW = max(180, PlatinumForm.windowPadX + modalW - lblX)
+            let fldW = max(180, padX + modalW - lblX)
 
             Image(textureID: SystemIconTextures.shared.appleShare32, size: ImVec2(32, 32))
-            SameLine(spacing: 10)
+            SameLine(spacing: 12)
             Group {
+                Dummy(size: ImVec2(0, 1))
                 Text("Bridge an AFP-over-TCP server to Classic Macs and peers.")
-                TextDisabled("Zero host mounting, preserves resource forks and FinderInfo.")
+                Caption("Zero host mounting, preserves resource forks and FinderInfo.")
             }
 
-            Spacing()
+            Dummy(size: ImVec2(0, 4))
             Separator()
-            Spacing()
+            Dummy(size: ImVec2(0, 4))
 
             // Saved Server picker (shown whenever at least one compatible TCP AFP saved server exists)
             if !compatibleServers.isEmpty {
@@ -820,9 +821,13 @@ extension SettingsScreen {
             if !sharing.proxyModalError.isEmpty {
                 Spacing()
                 Text(sharing.proxyModalError)
+                    .wrapped()
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
-            Spacing()
+            Dummy(size: ImVec2(0, 6))
+            Separator()
+            Dummy(size: ImVec2(0, 6))
 
             let effectiveHost = (selectedSavedServer?.host ?? sharing.proxyHost).trimmingCharacters(in: .whitespacesAndNewlines)
             let effectivePort: UInt16 = selectedSavedServer?.port
@@ -891,7 +896,9 @@ extension SettingsScreen {
                 ],
                 width: modalW
             )
+            Dummy(size: ImVec2(0, 2))
         }
+        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(12, 12))
     }
 
     private var hasSelectedVolume: Bool {
