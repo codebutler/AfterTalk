@@ -69,9 +69,8 @@ struct SetupWizardScreen: Screen {
             // 3. Standard Platinum Footer Bar (`Skip Setup` / step counter + `Go Back` + `Continue`/`Finish`)
             renderFooterBar(width: availW)
 
-            // Help popover triggered by the header [?] button & [i] service info popup
+            // Help popover triggered by the header [?] button
             renderHelpPopup()
-            renderServiceInfoPopup()
         }
         .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
     }
@@ -716,7 +715,7 @@ struct SetupWizardScreen: Screen {
         ListFontScope { [self] in
             Table(
                 "##wiz_extras_table",
-                columns: 3,
+                columns: 2,
                 flags: PlatinumForm.tableFlags,
                 outerSize: ImVec2(width, tableHeight)
             ) { [self] in
@@ -730,14 +729,6 @@ struct SetupWizardScreen: Screen {
                     flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
                     initWidthOrWeight: 1.0
                 )
-                TableSetupColumn(
-                    "##wiz_extras_info",
-                    flags: ImGuiTableColumnFlags(
-                        ImGuiTableColumnFlags_WidthFixed.rawValue |
-                        ImGuiTableColumnFlags_NoResize.rawValue
-                    ),
-                    initWidthOrWeight: 32
-                )
                 TableSetupScrollFreeze(cols: 0, rows: 1)
                 TableHeadersRow()
 
@@ -745,8 +736,6 @@ struct SetupWizardScreen: Screen {
                     id: "time",
                     name: "Network Time Server",
                     configSummary: "Syncs Classic Mac clocks",
-                    infoTitle: "Network Time Server",
-                    infoDetail: "Keeps vintage Mac clocks accurate automatically using TimeLord (for System 6 through Mac OS 8.1) and network time (for Mac OS 8.5 and 9 Date & Time).",
                     checked: Binding<Bool>(
                         get: { wizard.draft.enableTimeServer },
                         set: { wizard.draft.enableTimeServer = $0 }
@@ -757,8 +746,6 @@ struct SetupWizardScreen: Screen {
                     id: "macip",
                     name: "MacIP Internet Gateway",
                     configSummary: "Internet access over AppleTalk",
-                    infoTitle: "MacIP Internet Gateway",
-                    infoDetail: "Gives Classic Macs without Ethernet internet access right over AppleTalk, using MacTCP or Open Transport with no special router setup.",
                     checked: Binding<Bool>(
                         get: { wizard.draft.enableMacIPGateway },
                         set: { wizard.draft.enableMacIPGateway = $0 }
@@ -769,8 +756,6 @@ struct SetupWizardScreen: Screen {
                     id: "arap",
                     name: "Dial-In Server (ARAP)",
                     configSummary: "Remote Access over serial or TCP",
-                    infoTitle: "Dial-In Server (AppleTalk Remote Access)",
-                    infoDetail: "Lets Classic Macs dial into your network using AppleTalk Remote Access over a USB serial cable, modem, or emulator serial link.",
                     checked: Binding<Bool>(
                         get: { wizard.draft.enableARAPServer },
                         set: { wizard.draft.enableARAPServer = $0 }
@@ -781,8 +766,6 @@ struct SetupWizardScreen: Screen {
                     id: "netboot",
                     name: "NetBoot Server",
                     configSummary: "Boot PowerPC Macs over Ethernet",
-                    infoTitle: "NetBoot Server",
-                    infoDetail: "Starts up PowerPC Macs (iMac G3, G3/G4 towers, iBook, PowerBook) directly over Ethernet by holding N at startup, using disk images stored in ~/NetBoot.",
                     checked: Binding<Bool>(
                         get: { wizard.draft.enableNetBootServer },
                         set: { wizard.draft.enableNetBootServer = $0 }
@@ -800,8 +783,6 @@ struct SetupWizardScreen: Screen {
         id: String,
         name: String,
         configSummary: String,
-        infoTitle: String,
-        infoDetail: String,
         checked: Binding<Bool>
     ) -> Void {
         TableNextRow()
@@ -813,19 +794,6 @@ struct SetupWizardScreen: Screen {
             Text(configSummary).alignTextToFramePadding()
         } else {
             TextDisabled(configSummary).alignTextToFramePadding()
-        }
-
-        TableSetColumnIndex(2)
-        let infoBtnSize: Float = 20
-        let cellW = UI.contentRegionAvail.x
-        if cellW > infoBtnSize {
-            SetCursorPosX(UI.cursorPos.x + floor((cellW - infoBtnSize) * 0.5))
-        }
-        WithFont(AppFonts.charcoalSmall ?? AppFonts.charcoal) {
-            Button("i##wiz_info_\(id)", size: ImVec2(infoBtnSize, infoBtnSize)) { [self] in
-                wizard.showServiceInfo(title: infoTitle, detail: infoDetail)
-            }
-            .tooltip("About \(name)")
         }
     }
 
@@ -1019,36 +987,6 @@ struct SetupWizardScreen: Screen {
                 Spacing()
                 Child("##setup_help_text", size: ImVec2(popupW, 0), childFlags: ImGuiChildFlags(ImGuiChildFlags_AutoResizeY.rawValue)) {
                     Caption(wizard.currentStep.helpText, wrapped: true)
-                }
-                Spacing()
-                DialogButtonBar(
-                    trailing: [
-                        DialogButton("OK", minWidth: 68, isDefault: true) {
-                            CloseCurrentPopup.now()
-                        }
-                    ],
-                    width: popupW
-                )
-            }
-        }
-        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(12, 10))
-    }
-
-    @UIBuilder
-    private func renderServiceInfoPopup() -> Void {
-        if wizard.showServiceInfoPopup {
-            OpenPopup("##setup_wizard_service_info")
-            let _ = { wizard.showServiceInfoPopup = false }()
-        }
-
-        Popup("##setup_wizard_service_info") { [self] in
-            let popupW: Float = 360
-            Group { [self] in
-                Text(wizard.infoPopupTitle)
-                Separator()
-                Spacing()
-                Child("##setup_info_text", size: ImVec2(popupW, 0), childFlags: ImGuiChildFlags(ImGuiChildFlags_AutoResizeY.rawValue)) {
-                    Caption(wizard.infoPopupDetail, wrapped: true)
                 }
                 Spacing()
                 DialogButtonBar(

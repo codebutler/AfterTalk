@@ -245,11 +245,13 @@ struct UpdateDialog: Screen {
 
     @UIBuilder private func renderButtonBar() -> Void {
         DialogButtonBar(
-            trailing: [
-                DialogButton("Open Release...", minWidth: 118) { [self] in
+            leading: [
+                DialogButton("More Info...", minWidth: 100) { [self] in
                     service.openReleasesPage()
-                },
-                DialogButton("OK", minWidth: 76, isDefault: true) { [self] in
+                }
+            ],
+            trailing: [
+                DialogButton("Close", minWidth: 76, isDefault: true) { [self] in
                     dismiss()
                 }
             ]
