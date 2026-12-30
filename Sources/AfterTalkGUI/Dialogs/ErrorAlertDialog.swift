@@ -37,8 +37,6 @@ struct ErrorAlertDialog: Screen {
                     dismiss()
                 }
 
-                Spacing()
-
                 // Stop sign icon from bundled PNG
                 Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(32, 32))
                 SameLine(spacing: 12)
@@ -51,19 +49,14 @@ struct ErrorAlertDialog: Screen {
                     }
                 }
 
-                Spacing()
-                Spacing()
-                Separator()
-                Spacing()
-
                 // Right-aligned default OK button (Mac OS 9 alert convention)
                 DialogButtonBar(trailing: [
                     DialogButton("OK", minWidth: 80, isDefault: true) { [self] in
                         dismiss()
                     }
                 ])
-                Spacing()
             }
+            .dialogPadding()
         }
     }
 

@@ -21,7 +21,7 @@ import CImGui
 struct UpdateDialog: Screen {
     let appState: AppState
 
-    private let windowWidth: Float = 476
+    private let windowWidth: Float = 484
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoCollapse.rawValue |
@@ -95,12 +95,9 @@ struct UpdateDialog: Screen {
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
-            Spacing()
-            Separator()
-            Spacing()
-
             renderButtonBar()
         }
+        .dialogPadding()
     }
 
     // MARK: - Header

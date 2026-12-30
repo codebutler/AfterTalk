@@ -193,6 +193,8 @@ private struct QueuedOverlay {
             size: ImVec2?,
             sizeCond: ImGuiCond,
             constraints: (min: ImVec2, max: ImVec2)?,
+            contentSize: ImVec2?,
+            styleOverrides: [WindowStyleOverride],
             flags: Int32
         )
     }
@@ -1010,6 +1012,8 @@ public final class NativeWindowManager {
         size: ImVec2?,
         sizeCond: ImGuiCond,
         constraints: (min: ImVec2, max: ImVec2)?,
+        contentSize: ImVec2? = nil,
+        styleOverrides: [WindowStyleOverride] = [],
         flags: Int32,
         content: @escaping () -> Void
     ) {
@@ -1025,6 +1029,8 @@ public final class NativeWindowManager {
                 size: size,
                 sizeCond: sizeCond,
                 constraints: constraints,
+                contentSize: contentSize,
+                styleOverrides: styleOverrides,
                 flags: flags
             ),
             content: content
@@ -1131,7 +1137,7 @@ public final class NativeWindowManager {
                 sharedFontAtlas: sharedFontAtlas
             )
 
-        case .modal(let name, let open, let size, let sizeCond, let constraints, let flags):
+        case .modal(let name, let open, let size, let sizeCond, let constraints, let contentSize, let styleOverrides, let flags):
             renderModalOverlay(
                 overlayKey: overlay.overlayKey,
                 parentKey: overlay.parentKey,
@@ -1140,6 +1146,8 @@ public final class NativeWindowManager {
                 size: size,
                 sizeCond: sizeCond,
                 constraints: constraints,
+                contentSize: contentSize,
+                styleOverrides: styleOverrides,
                 flags: flags,
                 content: overlay.content,
                 host: host,
@@ -1312,6 +1320,8 @@ public final class NativeWindowManager {
         size: ImVec2?,
         sizeCond: ImGuiCond,
         constraints: (min: ImVec2, max: ImVec2)?,
+        contentSize: ImVec2?,
+        styleOverrides: [WindowStyleOverride],
         flags: Int32,
         content: () -> Void,
         host: NativeWindowHost,
@@ -1389,6 +1399,10 @@ public final class NativeWindowManager {
             guard host.beginWindowFrame(handle) else { return }
             ImGui.NewFrame()
 
+            for ov in styleOverrides {
+                ov.push()
+            }
+
             ImGui.SetNextWindowPos(ImVec2(0, 0), Int32(ImGuiCond_Always.rawValue), ImVec2(0, 0))
             if isAutoResized {
                 if let size, size.x > 16 {
@@ -1396,6 +1410,9 @@ public final class NativeWindowManager {
                 }
             } else {
                 ImGui.SetNextWindowSize(handle.currentSize, Int32(ImGuiCond_Always.rawValue))
+            }
+            if let contentSize {
+                ImGui.SetNextWindowContentSize(contentSize)
             }
 
             let effectiveFlags = flags
@@ -1432,6 +1449,10 @@ public final class NativeWindowManager {
                 }
             }
             ImGui.End()
+
+            for ov in styleOverrides.reversed() {
+                ov.pop()
+            }
 
             currentRenderingOverlayKey = prevOverlayKey
             ImGui.Render()

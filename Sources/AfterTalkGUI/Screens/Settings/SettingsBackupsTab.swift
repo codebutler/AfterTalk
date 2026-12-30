@@ -172,13 +172,14 @@ extension SettingsScreen {
             }
             let usingSaved = selectedSaved != nil
 
+            let startX = UI.cursorPos.x
             let modalW: Float = 456
             let lblX = PlatinumForm.labelColumnX(
                 labels: ["Server:", "Target Name:", "Transport:", "Address:", "Volume:", "Destination:", "Schedule:", "Username:", "Subpath:"],
-                startX: PlatinumForm.windowPadX,
+                startX: startX,
                 gap: 10
             )
-            let fldW = max(180, PlatinumForm.windowPadX + modalW - lblX)
+            let fldW = max(180, startX + modalW - lblX)
 
             // Saved Mac / Server picker (when any saved servers exist)
             if !savedServers.isEmpty {
@@ -327,8 +328,6 @@ extension SettingsScreen {
                     .wrapped()
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
-
-            Spacing()
 
             let canSubmit = !backups.draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && !backups.draftHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

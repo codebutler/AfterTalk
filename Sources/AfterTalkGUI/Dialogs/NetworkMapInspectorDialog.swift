@@ -434,17 +434,18 @@ struct NetworkMapInspectorDialog: Screen {
             Text("Authenticate to query deep system info on \"\(node.title)\":")
             Dummy(size: ImVec2(0, 4))
 
-            let fieldLabelW: Float = 112
-            let fieldW = modalW - fieldLabelW - 8
+            let startX = UI.cursorPos.x
+            let labelColX = startX + 104
+            let fieldW = max(140, modalW - 104)
 
             if hasPPC || hasANA {
                 Text("User Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: fieldLabelW)
+                SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(fieldW)
                 InputText("##deep_user", text: inspector.$deepUsername)
 
                 Text(hasPPC ? "Password:" : "ARD Password:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: fieldLabelW)
+                SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(fieldW)
                 InputText(
                     "##deep_pass",
@@ -454,7 +455,7 @@ struct NetworkMapInspectorDialog: Screen {
             }
             if hasANA && hasPPC {
                 Text("ANA Password:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: fieldLabelW)
+                SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(fieldW)
                 InputText(
                     "##deep_ana_pass",
@@ -472,29 +473,25 @@ struct NetworkMapInspectorDialog: Screen {
                 )
             }
 
-            Dummy(size: ImVec2(0, 8))
-            Separator()
-            Dummy(size: ImVec2(0, 4))
-
-            let cancelW: Float = 76
-            let probeW: Float = 96
-            SetCursorPosX(max(8, modalW - cancelW - probeW - 8))
-            Button("Cancel", size: ImVec2(cancelW, 0)) {
-                inspector.showDeepProbeModal = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            Button("Probe", size: ImVec2(probeW, 0)) { [self] in
-                let creds = RemoteHostDeepProbeCredentials(
-                    username: inspector.deepUsername,
-                    password: inspector.deepPassword,
-                    anaPassword: inspector.deepANAPassword.isEmpty ? nil : inspector.deepANAPassword,
-                    tryGuestPPC: true
-                )
-                CloseCurrentPopup.now()
-                state.runDeepProbeForInspector(credentials: creds)
-            }
-            .isDefault(true)
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 76) {
+                        inspector.showDeepProbeModal = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Probe", minWidth: 96, isDefault: true) { [self] in
+                        let creds = RemoteHostDeepProbeCredentials(
+                            username: inspector.deepUsername,
+                            password: inspector.deepPassword,
+                            anaPassword: inspector.deepANAPassword.isEmpty ? nil : inspector.deepANAPassword,
+                            tryGuestPPC: true
+                        )
+                        CloseCurrentPopup.now()
+                        state.runDeepProbeForInspector(credentials: creds)
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 
@@ -1123,8 +1120,6 @@ struct NetworkMapInspectorDialog: Screen {
             ),
             dismissOnEscape: true
         ) { [self] in
-            Dummy(size: ImVec2(0, 2))
-
             // Single unified scrollable Platinum framed list (`Table`) with genuine `TableHeadersRow()` /
             // `TableHeader()` section bars so both sections scroll together as one list with pixel-identical
             // multi-column list header styling in both Light & Dark Platinum.
@@ -1198,30 +1193,27 @@ struct NetworkMapInspectorDialog: Screen {
                 .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             }
 
-            Dummy(size: ImVec2(0, 6))
-            Separator()
-            Dummy(size: ImVec2(0, 4))
-
             // Classic Mac Platinum dialog button bar: "Automatic" reset on left, "Close" on right
-            let barStartX = UI.cursorPos.x
             let autoLabel = isAutomatic ? "Automatic (Active)" : "Reset to Automatic"
-            let autoBtnW = max(124, UI.calcTextSize(autoLabel).x.rounded(.up) + 22)
-            BeginDisabled(isAutomatic) { [self] in
-                Button("\(autoLabel)##nm_icon_auto_reset", size: ImVec2(autoBtnW, 0)) { [self] in
-                    state.setHardwareIconOverride(nil, for: node)
-                    CloseCurrentPopup.now()
-                }
-            }
-            .tooltip("Reset to automatic hardware and OS-era detection.")
-
-            let closeW: Float = 76
-            SameLine(offsetFromStartX: barStartX + wellWidth - closeW - 3)
-            Button("Close##nm_icon_close", size: ImVec2(closeW, 0)) {
-                CloseCurrentPopup.now()
-            }
-            .isDefault(true)
-
-            Dummy(size: ImVec2(0, 2))
+            DialogButtonBar(
+                leading: [
+                    DialogButton(
+                        "\(autoLabel)##nm_icon_auto_reset",
+                        minWidth: 124,
+                        enabled: !isAutomatic,
+                        tooltip: "Reset to automatic hardware and OS-era detection."
+                    ) { [self] in
+                        state.setHardwareIconOverride(nil, for: node)
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                trailing: [
+                    DialogButton("Close##nm_icon_close", minWidth: 76, isDefault: true) {
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: wellWidth
+            )
         }
     }
 

@@ -534,10 +534,6 @@ struct LaserWriterUtilityScreen: Screen {
                 }
             }
 
-            Spacing()
-            Separator()
-            Spacing()
-
             let canSubmit = !utility.renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && byteCount <= LaserWriterPostScriptBuilder.maxNBPNameBytes
             DialogButtonBar(
@@ -546,13 +542,12 @@ struct LaserWriterUtilityScreen: Screen {
                         utility.renameError = ""
                         CloseCurrentPopup.now()
                     },
-                    DialogButton("Rename", minWidth: 86, enabled: canSubmit, isDefault: canSubmit) { [self] in
+                    DialogButton("Rename", minWidth: 86, enabled: canSubmit, isDefault: true) { [self] in
                         if utility.submitRename(appState: appState) {
                             CloseCurrentPopup.now()
                         }
                     },
-                ],
-                spacing: 8
+                ]
             )
         }
     }

@@ -246,7 +246,7 @@ struct PrintingActivityScreen: Screen {
             }()
             let showError = !combinedError.isEmpty
             // `avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`.
-            let bottomReserve: Float = showError ? 63 : 39
+            let bottomReserve: Float = DialogButtonBar.reservedHeight(hasDefaultButton: false) + (showError ? 24 : 0)
 
             // Main scrollable AppleShare IP–style multi-column table of recent print jobs
             ContentRegion { [self] avail in
@@ -408,10 +408,6 @@ struct PrintingActivityScreen: Screen {
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
-            Spacing()
-            Separator()
-            Spacing()
-
             let canOpenJob = (printing.selectedJob?.outputPath != nil)
             var leadingButtons: [DialogButton] = [
                 DialogButton("LaserWriter Utility...", minWidth: 136) { [self] in
@@ -437,8 +433,7 @@ struct PrintingActivityScreen: Screen {
                     DialogButton("Open Output", minWidth: 96, enabled: canOpenJob) { [self] in
                         printing.openSelectedJob()
                     },
-                ],
-                spacing: 8
+                ]
             )
         }
     }

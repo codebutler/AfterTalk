@@ -25,18 +25,16 @@ struct ConnectingDialog: Screen {
                     state.cancelLogin()
                 }
 
-                Spacing()
                 TextWrapped("Connecting to \"\(state.connectingServerName)\"...")
                 Spacing()
                 ProgressBar(fraction: -1.0, size: ImVec2(-1, 0))
-                Spacing()
                 DialogButtonBar(trailing: [
                     DialogButton("Cancel", minWidth: 76) { [self] in
                         state.cancelLogin()
                     }
                 ])
-                Spacing()
             }
+            .dialogPadding()
         }
     }
 }

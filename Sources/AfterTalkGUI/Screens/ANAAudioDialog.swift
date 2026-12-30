@@ -48,7 +48,7 @@ struct ANAAudioDialog: Screen {
         Window(
             title,
             open: audio.$isOpen,
-            size: ImVec2(contentW + 32, 0),
+            size: ImVec2(contentW + 37, 0),
             sizeCondition: .always,
             flags: windowFlags
         ) { [self] in
@@ -134,32 +134,30 @@ struct ANAAudioDialog: Screen {
                 Text(audio.statusLine)
             }
 
-            Spacing()
-
             // Standard Platinum Dialog Button Bar
-            let closeW: Float = 80
-            let actionW: Float = 128
-            SetCursorPosX(PlatinumForm.windowPadX + contentW - closeW - actionW - 12)
-            Button("Close", size: ImVec2(closeW, 0)) { [self] in
-                audio.stop()
-                audio.isOpen = false
-            }
-            SameLine(spacing: 8)
-            if audio.isStreaming {
-                Button("Stop", size: ImVec2(actionW, 0)) { [self] in
-                    audio.stop()
+            let primaryButton: DialogButton = {
+                if audio.isStreaming {
+                    return DialogButton("Stop", minWidth: 128, isDefault: true) { [self] in
+                        audio.stop()
+                    }
                 }
-                .isDefault(true)
-            } else {
                 let startLabel = audio.modeIndex == 1 ? "Start Talk" : "Start Announce"
                 let canStart = audio.sourceIndex != 1 || !audio.wavFilePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                BeginDisabled(!canStart) { [self] in
-                    Button(startLabel, size: ImVec2(actionW, 0)) { [self] in
-                        audio.start(using: ana, useHelper: useHelperForTarget())
-                    }
-                    .isDefault(true)
+                return DialogButton(startLabel, minWidth: 128, enabled: canStart, isDefault: true) { [self] in
+                    audio.start(using: ana, useHelper: useHelperForTarget())
                 }
-            }
+            }()
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Close", minWidth: 80) { [self] in
+                        audio.stop()
+                        audio.isOpen = false
+                    },
+                    primaryButton,
+                ],
+                width: contentW
+            )
         }
+        .dialogPadding()
     }
 }

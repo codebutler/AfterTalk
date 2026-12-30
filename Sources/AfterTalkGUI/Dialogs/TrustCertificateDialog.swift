@@ -18,7 +18,7 @@ struct TrustCertificateDialog: Screen {
     let appState: AppState
     let prompt: PendingTLSTrustPrompt
 
-    private let dialogWidth: Float = 512
+    private let dialogWidth: Float = 520
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
         ImGuiWindowFlags_NoCollapse.rawValue |
@@ -52,7 +52,7 @@ struct TrustCertificateDialog: Screen {
                 appState.cancelPendingTLSTrustPrompt()
             }
 
-            let innerW = dialogWidth - 28
+            let innerW = UI.contentRegionAvail.x
             let iconColW: Float = 44
 
             let rowOrigin = UI.cursorPos
@@ -109,7 +109,6 @@ struct TrustCertificateDialog: Screen {
                 renderCertificateDetailsBox(width: innerW)
             }
 
-            Spacing()
             DialogButtonBar(
                 leading: [
                     DialogButton(showDetails ? "Hide Certificate" : "View Certificate...", minWidth: 130) { [self] in
@@ -127,6 +126,7 @@ struct TrustCertificateDialog: Screen {
                 width: innerW
             )
         }
+        .dialogPadding()
     }
 
     @UIBuilder private func renderCertificateDetailsBox(width: Float) -> Void {
