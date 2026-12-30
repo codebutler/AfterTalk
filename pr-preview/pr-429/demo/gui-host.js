@@ -551,6 +551,20 @@ async function boot() {
       }
       return 0;
     },
+    aftertalk_admin_connect_lan(urlPtr, urlLen, fpPtr, fpLen, keyPtr, keyLen) {
+      if (typeof bootCfg.onAdminConnectLAN === 'function') {
+        const url = readUTF8(urlPtr, urlLen);
+        const fp = readUTF8(fpPtr, fpLen);
+        const key = readUTF8(keyPtr, keyLen);
+        return bootCfg.onAdminConnectLAN({ url, tlsFingerprint: fp, adminKey: key }) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_admin_disconnect() {
+      if (typeof bootCfg.onAdminDisconnect === 'function') {
+        bootCfg.onAdminDisconnect();
+      }
+    },
   };
 
   const bootCfg = window.__AFTERTALK_BOOT_CONFIG__ || {};
@@ -859,6 +873,44 @@ async function boot() {
     },
     isAdminConnected() {
       return Boolean(exports?.wasi_gui_admin_is_connected?.());
+    },
+    setAdminAdvancedLAN(open) {
+      if (typeof exports?.wasi_gui_admin_set_advanced_lan !== 'function') return;
+      exports.wasi_gui_admin_set_advanced_lan(open ? 1 : 0);
+      wakeRenderer();
+    },
+    setAdminLANDraft(url, tlsFingerprint = '') {
+      if (typeof exports?.wasi_gui_admin_set_lan_draft !== 'function') return;
+      const uBytes = encoder.encode(String(url || ''));
+      const fBytes = encoder.encode(String(tlsFingerprint || ''));
+      withWasmBytes(uBytes, (uPtr, uLen) =>
+        withWasmBytes(fBytes, (fPtr, fLen) => exports.wasi_gui_admin_set_lan_draft(uPtr, uLen, fPtr, fLen)),
+      );
+      wakeRenderer();
+    },
+    adminConnectLAN() {
+      if (typeof exports?.wasi_gui_admin_connect_lan !== 'function') return false;
+      const ok = exports.wasi_gui_admin_connect_lan() !== 0;
+      wakeRenderer();
+      return ok;
+    },
+    applyAdminLiveSession(sessionObj) {
+      if (typeof exports?.wasi_gui_admin_apply_live_session !== 'function') return false;
+      const bytes = encoder.encode(JSON.stringify(sessionObj || {}));
+      const ok = withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_admin_apply_live_session(ptr, len)) !== 0;
+      wakeRenderer();
+      return ok;
+    },
+    setAdminError(message) {
+      if (typeof exports?.wasi_gui_admin_set_error !== 'function') return;
+      const bytes = encoder.encode(String(message || ''));
+      withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_admin_set_error(ptr, len));
+      wakeRenderer();
+    },
+    adminDisconnect() {
+      if (typeof exports?.wasi_gui_admin_disconnect !== 'function') return;
+      exports.wasi_gui_admin_disconnect();
+      wakeRenderer();
     },
     dropFile(name, bytes) {
       deliverDroppedFile(name, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));

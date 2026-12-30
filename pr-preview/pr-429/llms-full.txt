@@ -1503,7 +1503,12 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 ![Host Switcher dialog in AfterTalk listing This Mac (Local) and paired remote daemons](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/host-switcher.png)
 ![Host Switcher dialog in AfterTalk listing This Mac (Local) and paired remote daemons](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/host-switcher.png)
 
-*AfterTalk → Switch Host… dialog*
+*AfterTalk → Switch Host… dialog (default single-box view)*
+
+![Host Switcher dialog with Direct LAN Connection (Advanced) expanded showing WebSocket URL and TLS SHA-256 fingerprint](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/host-switcher-advanced.png)
+![Host Switcher dialog with Direct LAN Connection (Advanced) expanded showing WebSocket URL and TLS SHA-256 fingerprint](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/host-switcher-advanced.png)
+
+*Switch Host… with Direct LAN Connection (Advanced) expanded*
 
 ![Choose Folder on Studio Pi remote path browser dialog in AfterTalk](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/remote-folder-browser.png)
 ![Choose Folder on Studio Pi remote path browser dialog in AfterTalk](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/remote-folder-browser.png)
@@ -1525,6 +1530,11 @@ Manage your headless daemon from any modern browser — including Chromebooks, t
 ![AfterTalk Browser Admin GUI pairing screen in Classic Platinum](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/browser-admin-pair.png)
 
 *Browser Admin GUI (`/admin/`) pairing screen*
+
+![AfterTalk Browser Admin GUI with Direct LAN Connection (Advanced) expanded](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/browser-admin-pair-advanced.png)
+![AfterTalk Browser Admin GUI with Direct LAN Connection (Advanced) expanded](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/browser-admin-pair-advanced.png)
+
+*Browser Admin GUI with Direct LAN Connection (Advanced) expanded*
 
 ![AfterTalk Browser Admin GUI connected to a remote headless daemon showing live supervised services](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/browser-admin-connected.png)
 ![AfterTalk Browser Admin GUI connected to a remote headless daemon showing live supervised services](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/browser-admin-connected.png)
