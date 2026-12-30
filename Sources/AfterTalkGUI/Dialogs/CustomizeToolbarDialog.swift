@@ -13,8 +13,7 @@ import CImGui
 struct CustomizeToolbarDialog: Screen {
     let appState: AppState
 
-    private let dialogWidth: Float = 388
-    private let contentWidth: Float = 359
+    private let dialogWidth: Float = 396
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
@@ -44,9 +43,10 @@ struct CustomizeToolbarDialog: Screen {
                 let icons = SystemIconTextures.shared
                 let services = ToolbarServiceButton.allCases
                 let halfCount = (services.count + 1) / 2
+                let availW = UI.contentRegionAvail.x
                 let col2OffsetX: Float = 178
 
-                PlatinumGroupBox("Toolbar Service Buttons", width: contentWidth) { [self] in
+                PlatinumGroupBox("Toolbar Service Buttons", width: availW) { [self] in
                     Caption("Choose which services always appear on the AfterTalk toolbar:", wrapped: true)
                     Spacing()
 
@@ -65,8 +65,6 @@ struct CustomizeToolbarDialog: Screen {
                     Caption("Unchecked services still appear automatically while running.", wrapped: true)
                 }
 
-                Spacing()
-
                 let isDefaultSet = appState.pinnedToolbarServices == ToolbarServiceButton.defaultPinned
                 DialogButtonBar(
                     leading: [
@@ -79,10 +77,10 @@ struct CustomizeToolbarDialog: Screen {
                             appState.showCustomizeToolbar = false
                         },
                     ],
-                    width: contentWidth
+                    width: availW
                 )
-                Spacing()
             }
+            .dialogPadding()
         }
     }
 

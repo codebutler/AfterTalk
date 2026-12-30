@@ -50,23 +50,19 @@ struct DeleteConfirmDialog: Screen {
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
-            Spacing()
-            Separator()
-            Spacing()
-            ContentRegion { avail in SetCursorPosX(max(8, avail.x - 188)) }
-
-            Button("Cancel", size: ImVec2(82, 0)) { [self] in
-                session.operationError = ""
-                CloseCurrentPopup.now()
-            }
-            .isDefault(true)
-            SameLine(spacing: 12)
-            BeginDisabled(session.isOperationRunning || targets.isEmpty) {
-                Button(session.isOperationRunning ? "Deleting..." : "Delete", size: ImVec2(88, 0)) { [self] in
+            DialogButtonBar(trailing: [
+                DialogButton("Cancel", minWidth: 82, isDefault: true) { [self] in
+                    session.operationError = ""
+                    CloseCurrentPopup.now()
+                },
+                DialogButton(
+                    session.isOperationRunning ? "Deleting..." : "Delete",
+                    minWidth: 88,
+                    enabled: !session.isOperationRunning && !targets.isEmpty
+                ) { [self] in
                     session.deleteItems(targets)
-                }
-            }
-            Spacing()
+                },
+            ])
         }
     }
 }

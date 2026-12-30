@@ -256,4 +256,9 @@ public struct Window: UIComponent {
         copy.styleOverrides.append(.color(idx, color))
         return copy
     }
+
+    /// Applies standard Classic Mac OS 8/9 Platinum dialog interior padding (`12pt` on all sides).
+    public func dialogPadding(_ padding: ImVec2 = DialogButtonBar.dialogWindowPadding) -> Window {
+        styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), padding)
+    }
 }

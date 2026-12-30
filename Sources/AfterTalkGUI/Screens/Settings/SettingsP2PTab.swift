@@ -651,41 +651,42 @@ extension SettingsScreen {
                     Checkbox("Bridge Local Macs", value: bridgeBinding)
                 }
 
-                Spacing()
-                BeginDisabled(!connState.isConnected) { [self] in
-                    Button("Open in Chooser", size: ImVec2(128, 0)) { [self] in
-                        p2p.showTrustedDetailModal = false
-                        CloseCurrentPopup.now()
-                        appState.openChooserForP2PPeer(peerID: peer.peerID, displayName: peer.displayName)
-                    }
-                }
-                SameLine(spacing: 8)
-                Button("Remove", size: ImVec2(76, 0)) { [self] in
-                    p2p.revokePeer(peer)
-                    p2p.showTrustedDetailModal = false
-                    CloseCurrentPopup.now()
-                }
-                SameLine(spacing: 8)
-                Button("Block", size: ImVec2(68, 0)) { [self] in
-                    p2p.blockPeer(peerID: peer.peerID, displayName: peer.displayName)
-                    p2p.showTrustedDetailModal = false
-                    CloseCurrentPopup.now()
-                }
-                let doneW: Float = 80
-                SameLine(offsetFromStartX: PlatinumForm.windowPadX + modalW - doneW)
-                Button("Done", size: ImVec2(doneW, 0)) { [self] in
-                    p2p.showTrustedDetailModal = false
-                    CloseCurrentPopup.now()
-                }
-                .isDefault(true)
+                DialogButtonBar(
+                    leading: [
+                        DialogButton("Open in Chooser", minWidth: 128, enabled: connState.isConnected) { [self] in
+                            p2p.showTrustedDetailModal = false
+                            CloseCurrentPopup.now()
+                            appState.openChooserForP2PPeer(peerID: peer.peerID, displayName: peer.displayName)
+                        },
+                        DialogButton("Remove", minWidth: 76) { [self] in
+                            p2p.revokePeer(peer)
+                            p2p.showTrustedDetailModal = false
+                            CloseCurrentPopup.now()
+                        },
+                        DialogButton("Block", minWidth: 68) { [self] in
+                            p2p.blockPeer(peerID: peer.peerID, displayName: peer.displayName)
+                            p2p.showTrustedDetailModal = false
+                            CloseCurrentPopup.now()
+                        },
+                    ],
+                    trailing: [
+                        DialogButton("Done", minWidth: 80, isDefault: true) { [self] in
+                            p2p.showTrustedDetailModal = false
+                            CloseCurrentPopup.now()
+                        },
+                    ],
+                    width: modalW
+                )
             } else {
                 TextDisabled("Peer is no longer in your Trusted list.")
-                Spacing()
-                Button("Done", size: ImVec2(80, 0)) { [self] in
-                    p2p.showTrustedDetailModal = false
-                    CloseCurrentPopup.now()
-                }
-                .isDefault(true)
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Done", minWidth: 80, isDefault: true) { [self] in
+                            p2p.showTrustedDetailModal = false
+                            CloseCurrentPopup.now()
+                        },
+                    ]
+                )
             }
         }
     }
@@ -727,6 +728,7 @@ extension SettingsScreen {
                         }
                     }
                     .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(8, 6))
                 }
 
                 Spacing()
@@ -773,36 +775,35 @@ extension SettingsScreen {
                         Checkbox("Bridge Local Macs", value: brBind)
                     }
 
-                    Spacing()
-                    Button("Block", size: ImVec2(68, 0)) { [self] in
-                        p2p.blockPeer(peerID: req.peerID, displayName: req.displayName)
-                        p2p.showRequestDetailModal = false
-                        CloseCurrentPopup.now()
-                    }
-                    SameLine(spacing: 8)
-                    Button("Ignore", size: ImVec2(72, 0)) { [self] in
-                        p2p.ignoreRequest(req)
-                        p2p.showRequestDetailModal = false
-                        CloseCurrentPopup.now()
-                    }
-                    let cancelW: Float = 76
-                    let approveW: Float = 88
-                    SameLine(offsetFromStartX: PlatinumForm.windowPadX + modalW - approveW - cancelW - 8)
-                    Button("Cancel", size: ImVec2(cancelW, 0)) { [self] in
-                        p2p.showRequestDetailModal = false
-                        CloseCurrentPopup.now()
-                    }
-                    SameLine(spacing: 8)
-                    Button("Approve", size: ImVec2(approveW, 0)) { [self] in
-                        p2p.approveRequest(req)
-                        p2p.showRequestDetailModal = false
-                        CloseCurrentPopup.now()
-                    }
-                    .isDefault(true)
+                    DialogButtonBar(
+                        leading: [
+                            DialogButton("Block", minWidth: 68) { [self] in
+                                p2p.blockPeer(peerID: req.peerID, displayName: req.displayName)
+                                p2p.showRequestDetailModal = false
+                                CloseCurrentPopup.now()
+                            },
+                            DialogButton("Ignore", minWidth: 72) { [self] in
+                                p2p.ignoreRequest(req)
+                                p2p.showRequestDetailModal = false
+                                CloseCurrentPopup.now()
+                            },
+                        ],
+                        trailing: [
+                            DialogButton("Cancel", minWidth: 76) { [self] in
+                                p2p.showRequestDetailModal = false
+                                CloseCurrentPopup.now()
+                            },
+                            DialogButton("Approve", minWidth: 88, isDefault: true) { [self] in
+                                p2p.approveRequest(req)
+                                p2p.showRequestDetailModal = false
+                                CloseCurrentPopup.now()
+                            },
+                        ],
+                        width: modalW
+                    )
                 } else {
                     Spacing()
                     Caption("Waiting for \(req.displayName) to approve your request.")
-                    Spacing()
                     DialogButtonBar(
                         leading: [
                             DialogButton("Cancel Request", minWidth: 118) {
@@ -822,12 +823,14 @@ extension SettingsScreen {
                 }
             } else {
                 TextDisabled("Request is no longer pending.")
-                Spacing()
-                Button("Done", size: ImVec2(80, 0)) { [self] in
-                    p2p.showRequestDetailModal = false
-                    CloseCurrentPopup.now()
-                }
-                .isDefault(true)
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Done", minWidth: 80, isDefault: true) { [self] in
+                            p2p.showRequestDetailModal = false
+                            CloseCurrentPopup.now()
+                        },
+                    ]
+                )
             }
         }
     }
@@ -957,7 +960,11 @@ extension SettingsScreen {
                     Child(
                         "##p2p_dir_fp_well",
                         size: ImVec2(modalW - 20, 44),
-                        childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                        childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
+                        windowFlags: ImGuiWindowFlags(
+                            ImGuiWindowFlags_NoScrollbar.rawValue |
+                            ImGuiWindowFlags_NoScrollWithMouse.rawValue
+                        )
                     ) {
                         GenevaScope {
                             Text(full.line1)
@@ -965,6 +972,7 @@ extension SettingsScreen {
                         }
                     }
                     .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(8, 6))
                 }
 
                 if !card.isPublicOpen && !isTrusted && !isPending {
@@ -974,9 +982,6 @@ extension SettingsScreen {
                     InputTextWithHint("##p2p_dir_req_note", hint: "Optional message included with your request...", text: p2p.$directoryRequestNoteDraft)
                 }
 
-                Spacing()
-                Separator()
-                Spacing()
                 if isTrusted || isPending {
                     DialogButtonBar(
                         trailing: [
@@ -1006,12 +1011,14 @@ extension SettingsScreen {
                 }
             } else {
                 TextDisabled("Peer is no longer listed in Directory.")
-                Spacing()
-                Button("Done", size: ImVec2(80, 0)) { [self] in
-                    p2p.showDirectoryDetailModal = false
-                    CloseCurrentPopup.now()
-                }
-                .isDefault(true)
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Done", minWidth: 80, isDefault: true) { [self] in
+                            p2p.showDirectoryDetailModal = false
+                            CloseCurrentPopup.now()
+                        },
+                    ]
+                )
             }
         }
     }
@@ -1081,7 +1088,6 @@ extension SettingsScreen {
                 )
             )
 
-            Spacing()
             DialogButtonBar(
                 trailing: [
                     DialogButton("Done", minWidth: 80) {
@@ -1149,7 +1155,6 @@ extension SettingsScreen {
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
-            Spacing()
             let canSend = !p2p.addPeerCodeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             DialogButtonBar(
                 trailing: [
@@ -1183,7 +1188,6 @@ extension SettingsScreen {
             Spacing()
             SetNextItemWidth(320)
             InputText("##p2p_backup_pass", text: p2p.$backupPassphraseDraft, flags: ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue))
-            Spacing()
             DialogButtonBar(
                 trailing: [
                     DialogButton("Cancel", minWidth: 80) {

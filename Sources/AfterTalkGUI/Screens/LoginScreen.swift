@@ -13,9 +13,7 @@ struct LoginScreen: Screen {
     let state: AppState
     let server: ServerSelection
 
-    // Outer 436pt -> usable content width = 436 - 29 = 407pt (room for leading Change Password... + trailing Cancel/Connect)
-    private let dialogWidth: Float = 436
-    private let contentWidth: Float = 407
+    private let dialogWidth: Float = 444
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoCollapse.rawValue |
@@ -55,7 +53,9 @@ struct LoginScreen: Screen {
                 }
             }
 
-            let rightEdgeX = PlatinumForm.windowPadX + contentWidth
+            let startX = UI.cursorPos.x
+            let availW = UI.contentRegionAvail.x
+            let rightEdgeX = startX + availW
 
             // Header with 32x32 AppleShare icon and black Geneva subtitle
             Image(textureID: SystemIconTextures.shared.appleShare32, size: ImVec2(32, 32))
@@ -73,7 +73,7 @@ struct LoginScreen: Screen {
             Spacing()
 
             // Indented under Registered User, aligned to one right edge
-            let indentX: Float = PlatinumForm.windowPadX + 20
+            let indentX: Float = startX + 20
 
             BeginDisabled(state.loginMode != 1 || state.showChangePasswordModal) { [self] in
                 FormGrid(labels: ["Name:", "Password:"], startX: indentX, rightEdgeX: rightEdgeX, gap: 10, minFieldWidth: 120) { [self] form in
@@ -110,10 +110,6 @@ struct LoginScreen: Screen {
                 Caption(state.loginStatusNote, wrapped: true)
             }
 
-            Spacing()
-            Separator()
-            Spacing()
-
             // Classic Mac OS 9 AppleShare Chooser layout: leading "Change Password..." when
             // server advertises SupportsChgPwd (0x0002), trailing "Cancel" & default "Connect".
             let leadingButtons: [DialogButton] = state.loginServerSupportsChangePassword
@@ -134,9 +130,9 @@ struct LoginScreen: Screen {
                         state.connectToServer(server)
                     }
                 ],
-                width: contentWidth
+                width: availW
             )
-            Spacing()
         }
+        .dialogPadding()
     }
 }

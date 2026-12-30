@@ -47,14 +47,16 @@ struct ProgressDialog: Screen {
                     return "\(doneStr)\(totalStr)\(rateStr)"
                 }()
 
+                let rowStartX = UI.cursorPos.x
+                let availW = UI.contentRegionAvail.x
                 Caption(statsText).alignTextToFramePadding()
                 let stopW: Float = 78
-                SameLine(offsetFromStartX: max(UI.cursorPos.x + 12, UI.windowSize.x - stopW - 18))
+                SameLine(offsetFromStartX: max(UI.cursorPos.x + 12, rowStartX + availW - stopW))
                 Button("Stop", size: ImVec2(stopW, 0)) { [self] in
                     session.cancelTransfer()
                 }
-                Spacing()
             }
+            .dialogPadding()
         }
     }
 }

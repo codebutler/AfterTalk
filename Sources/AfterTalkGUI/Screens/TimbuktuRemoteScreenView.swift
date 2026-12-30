@@ -35,7 +35,9 @@ struct TimbuktuActionModals: Screen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal("Connect to Timbuktu Host###timbuktu_auth_modal", flags: modalFlags) { [self] in
+            let startX = UI.cursorPos.x
             let modalW: Float = 368
+            let fieldColX = startX + 74
             let entry = tb.hosts.first(where: { $0.id == tb.authHostID })
             let name = entry?.endpoint.name ?? "Timbuktu Host"
 
@@ -58,13 +60,13 @@ struct TimbuktuActionModals: Screen {
             Spacing()
             BeginDisabled(tb.authUseGuest) { [self] in
                 Text("Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: 82)
-                SetNextItemWidth(modalW - 82)
+                SameLine(offsetFromStartX: fieldColX)
+                SetNextItemWidth(modalW - 74)
                 InputText("##tb_auth_user", text: tb.$authUsernameDraft)
 
                 Text("Password:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: 82)
-                SetNextItemWidth(modalW - 82)
+                SameLine(offsetFromStartX: fieldColX)
+                SetNextItemWidth(modalW - 74)
                 InputText(
                     "##tb_auth_pass",
                     text: tb.$authPasswordDraft,
@@ -77,19 +79,19 @@ struct TimbuktuActionModals: Screen {
                 Caption(tb.authErrorText)
             }
 
-            Spacing()
-            let btnW: Float = 84
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - btnW * 2 - 8)
-            Button("Cancel", size: ImVec2(btnW, 0)) { [self] in
-                tb.showAuthModal = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            Button("Connect", size: ImVec2(btnW, 0)) { [self] in
-                tb.submitAuthModal()
-                CloseCurrentPopup.now()
-            }
-            .isDefault(true)
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        tb.showAuthModal = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Connect", minWidth: 84, isDefault: true) { [self] in
+                        tb.submitAuthModal()
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 
@@ -112,25 +114,24 @@ struct TimbuktuActionModals: Screen {
             SetNextItemWidth(modalW)
             InputTextWithHint("##tb_fn_body", hint: "Message text...", text: tb.$flashNoteDraft)
 
-            Spacing()
-            let btnW: Float = 84
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - btnW * 2 - 8)
-            Button("Cancel", size: ImVec2(btnW, 0)) { [self] in
-                tb.showFlashNoteModal = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            BeginDisabled(tb.flashNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { [self] in
-                Button("Send", size: ImVec2(btnW, 0)) { [self] in
-                    if let entry {
-                        tb.sendFlashNote(to: entry, message: tb.flashNoteDraft)
-                    }
-                    tb.flashNoteDraft = ""
-                    tb.showFlashNoteModal = false
-                    CloseCurrentPopup.now()
-                }
-                .isDefault(true)
-            }
+            let canSend = !tb.flashNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        tb.showFlashNoteModal = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Send", minWidth: 84, enabled: canSend, isDefault: true) { [self] in
+                        if let entry {
+                            tb.sendFlashNote(to: entry, message: tb.flashNoteDraft)
+                        }
+                        tb.flashNoteDraft = ""
+                        tb.showFlashNoteModal = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 }
@@ -295,22 +296,22 @@ struct TimbuktuRemoteScreenView: Screen {
                 }
                 SetNextItemWidth(modalW)
                 InputTextWithHint("##tb_wfn_body", hint: "Message text...", text: window.$flashNoteDraft)
-                Spacing()
-                let btnW: Float = 84
-                SetCursorPosX(PlatinumForm.windowPadX + modalW - btnW * 2 - 8)
-                Button("Cancel", size: ImVec2(btnW, 0)) { [self] in
-                    window.showFlashNoteModal = false
-                    CloseCurrentPopup.now()
-                }
-                SameLine(spacing: 8)
-                Button("Send", size: ImVec2(btnW, 0)) { [self] in
-                    if let entry {
-                        tb.sendFlashNote(to: entry, message: window.flashNoteDraft)
-                    }
-                    window.showFlashNoteModal = false
-                    CloseCurrentPopup.now()
-                }
-                .isDefault(true)
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Cancel", minWidth: 84) { [self] in
+                            window.showFlashNoteModal = false
+                            CloseCurrentPopup.now()
+                        },
+                        DialogButton("Send", minWidth: 84, isDefault: true) { [self] in
+                            if let entry {
+                                tb.sendFlashNote(to: entry, message: window.flashNoteDraft)
+                            }
+                            window.showFlashNoteModal = false
+                            CloseCurrentPopup.now()
+                        },
+                    ],
+                    width: modalW
+                )
             }
         }
     }

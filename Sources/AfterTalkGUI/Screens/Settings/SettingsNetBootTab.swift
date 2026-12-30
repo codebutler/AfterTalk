@@ -457,11 +457,10 @@ extension SettingsScreen {
             }
 
             if !netBoot.reservationModalError.isEmpty {
+                Spacing()
                 Text(netBoot.reservationModalError)
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
-
-            Spacing()
 
             let canRemove = !locked
                 && netBoot.selectedReservationIndex >= 0
