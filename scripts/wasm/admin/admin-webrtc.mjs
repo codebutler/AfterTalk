@@ -23,6 +23,16 @@ export const DEFAULT_NOSTR_RELAYS = [
   'wss://relay.primal.net',
 ];
 
+/**
+ * Relays for the admin sign-in: those the hosting page sets in `__AFTERTALK_NOSTR_RELAYS__`, or
+ * the defaults. The URL does not count: a link could otherwise send the sign-in through relays
+ * that its author controls.
+ */
+export function configuredNostrRelays(win) {
+  const configured = win.__AFTERTALK_NOSTR_RELAYS__;
+  return Array.isArray(configured) && configured.length > 0 ? configured : DEFAULT_NOSTR_RELAYS;
+}
+
 export const DEFAULT_STUN_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },

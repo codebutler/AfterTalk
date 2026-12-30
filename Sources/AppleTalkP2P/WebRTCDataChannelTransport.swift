@@ -50,13 +50,32 @@ private enum LibDataChannelGlobalInit {
 private final class WebRTCCallbackBox: @unchecked Sendable {
     private let lock = NSLock()
     private weak var owner: WebRTCDataChannelTransport?
+    private let eventContinuation: AsyncStream<Event>.Continuation
 
+    typealias Event = @Sendable (isolated WebRTCDataChannelTransport) async -> Void
+
+    /// Delivers all callback events to the transport one after another in the order the
+    /// callbacks ran. A `Task` per callback would not keep that order, and `"ctrl"` and
+    /// `"admin"` are ordered channels whose messages carry no sequence number.
     init(owner: WebRTCDataChannelTransport) {
         self.owner = owner
+        let (events, continuation) = AsyncStream.makeStream(of: Event.self)
+        self.eventContinuation = continuation
+        Task { [weak owner] in
+            for await event in events {
+                guard let owner else { return }
+                await event(owner)
+            }
+        }
+    }
+
+    func enqueue(_ event: @escaping Event) {
+        eventContinuation.yield(event)
     }
 
     func detach() {
         lock.withLock { owner = nil }
+        eventContinuation.finish()
     }
 
     func transport() -> WebRTCDataChannelTransport? {
@@ -78,9 +97,9 @@ private enum WebRTCCallbackRegistry {
         lock.withLock { _ = boxesByHandle.removeValue(forKey: handle) }
     }
 
-    static func lookup(handle: Int32) -> WebRTCDataChannelTransport? {
+    static func lookup(handle: Int32) -> WebRTCCallbackBox? {
         let box: WebRTCCallbackBox? = lock.withLock { boxesByHandle[handle] }
-        return box?.transport()
+        return box?.transport() == nil ? nil : box
     }
 }
 
@@ -121,36 +140,36 @@ private func runOnRTCQueueNonThrowing<T: Sendable>(_ work: @escaping @Sendable (
 
 private func rtcOnStateChange(pc: Int32, state: rtcState, ptr: UnsafeMutableRawPointer?) {
     _ = ptr
-    guard let transport = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
-    Task { await transport.handlePCStateChange(state) }
+    guard let box = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
+    box.enqueue { $0.handlePCStateChange(state) }
 }
 
 private func rtcOnIceStateChange(pc: Int32, state: rtcIceState, ptr: UnsafeMutableRawPointer?) {
     _ = ptr
-    guard let transport = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
-    Task { await transport.handleICEStateChange(state) }
+    guard let box = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
+    box.enqueue { $0.handleICEStateChange(state) }
 }
 
 private func rtcOnGatheringStateChange(pc: Int32, state: rtcGatheringState, ptr: UnsafeMutableRawPointer?) {
     _ = ptr
-    guard let transport = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
-    Task { await transport.handleGatheringStateChange(state) }
+    guard let box = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
+    box.enqueue { $0.handleGatheringStateChange(state) }
 }
 
 private func rtcOnLocalDescription(pc: Int32, sdp: UnsafePointer<CChar>?, type: UnsafePointer<CChar>?, ptr: UnsafeMutableRawPointer?) {
     _ = ptr
-    guard let sdp, let type, let transport = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
+    guard let sdp, let type, let box = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
     let sdpStr = String(cString: sdp)
     let typeStr = String(cString: type)
-    Task { await transport.handleLocalDescription(sdp: sdpStr, type: typeStr) }
+    box.enqueue { $0.handleLocalDescription(sdp: sdpStr, type: typeStr) }
 }
 
 private func rtcOnLocalCandidate(pc: Int32, cand: UnsafePointer<CChar>?, mid: UnsafePointer<CChar>?, ptr: UnsafeMutableRawPointer?) {
     _ = ptr
-    guard let cand, let mid, let transport = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
+    guard let cand, let mid, let box = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
     let candStr = String(cString: cand)
     let midStr = String(cString: mid)
-    Task { await transport.handleLocalCandidate(candidate: candStr, mid: midStr) }
+    box.enqueue { $0.handleLocalCandidate(candidate: candStr, mid: midStr) }
 }
 
 /// Detaches all callbacks, closes, and deletes a `libdatachannel` DataChannel handle.
@@ -181,7 +200,7 @@ private func detachAndDeletePeerConnection(_ pc: Int32) {
 
 private func rtcOnDataChannel(pc: Int32, dc: Int32, ptr: UnsafeMutableRawPointer?) {
     _ = ptr
-    guard let transport = WebRTCCallbackRegistry.lookup(handle: pc) else {
+    guard let box = WebRTCCallbackRegistry.lookup(handle: pc) else {
         // Transport is already closing or closed — delete the incoming DataChannel
         // handle immediately so libdatachannel never retains a dangling handle at exit.
         rtcOpsQueue.async {
@@ -193,31 +212,31 @@ private func rtcOnDataChannel(pc: Int32, dc: Int32, ptr: UnsafeMutableRawPointer
     var labelBuf = [CChar](repeating: 0, count: 256)
     let len = rtcGetDataChannelLabel(dc, &labelBuf, Int32(labelBuf.count))
     let label = len > 0 ? decodeCStringBuffer(labelBuf) : ""
-    Task { await transport.handleIncomingDataChannel(dc: dc, label: label) }
+    box.enqueue { await $0.handleIncomingDataChannel(dc: dc, label: label) }
 }
 
 private func rtcOnDCOpen(dc: Int32, ptr: UnsafeMutableRawPointer?) {
     _ = ptr
-    guard let transport = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
-    Task { await transport.handleDataChannelOpen(dc: dc) }
+    guard let box = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
+    box.enqueue { await $0.handleDataChannelOpen(dc: dc) }
 }
 
 private func rtcOnDCClosed(dc: Int32, ptr: UnsafeMutableRawPointer?) {
     _ = ptr
-    guard let transport = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
-    Task { await transport.handleDataChannelClosed(dc: dc) }
+    guard let box = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
+    box.enqueue { $0.handleDataChannelClosed(dc: dc) }
 }
 
 private func rtcOnDCError(dc: Int32, error: UnsafePointer<CChar>?, ptr: UnsafeMutableRawPointer?) {
     _ = ptr
     let msg = error.map { String(cString: $0) } ?? "unknown error"
-    guard let transport = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
-    Task { await transport.handleDataChannelError(dc: dc, message: msg) }
+    guard let box = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
+    box.enqueue { $0.handleDataChannelError(dc: dc, message: msg) }
 }
 
 private func rtcOnDCMessage(dc: Int32, message: UnsafePointer<CChar>?, size: Int32, ptr: UnsafeMutableRawPointer?) {
     _ = ptr
-    guard let message, let transport = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
+    guard let message, let box = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
     let data: Data
     if size >= 0 {
         data = Data(bytes: message, count: Int(size))
@@ -225,7 +244,7 @@ private func rtcOnDCMessage(dc: Int32, message: UnsafePointer<CChar>?, size: Int
         // Negative size indicates a null-terminated UTF-8 text message in libdatachannel's C API.
         data = Data(String(cString: message).utf8)
     }
-    Task { await transport.handleDataChannelMessage(dc: dc, data: data) }
+    box.enqueue { $0.handleDataChannelMessage(dc: dc, data: data) }
 }
 
 // MARK: - WebRTCDataChannelTransport
@@ -328,7 +347,8 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         self.isRelayed = turnConfig?.relayOnly == true
         self.onTrickleCandidate = onTrickleCandidate
 
-        let (ddpStream, ddpCont) = AsyncStream.makeStream(of: Data.self)
+        // DDP is best effort: with a reader that falls behind, the oldest datagrams are lost.
+        let (ddpStream, ddpCont) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(2048))
         self.incomingDDP = ddpStream
         self.ddpContinuation = ddpCont
         let (ctrlStream, ctrlCont) = AsyncStream.makeStream(of: Data.self)
@@ -343,6 +363,19 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
     private var pcCreationTask: Task<Int32, any Error>?
 
+    /// `turn:` URL in the form libdatachannel parses. It percent-decodes user name and password,
+    /// so everything but unreserved characters (RFC 3986 §2.3) is encoded here; a plain "@", ":"
+    /// or "/" in a password would end the field early.
+    static func turnURL(for turn: TURNServerConfig) -> String {
+        let host = turn.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !turn.username.isEmpty else { return "turn:\(host):\(turn.port)" }
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        func encoded(_ field: String) -> String {
+            field.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
+        }
+        return "turn:\(encoded(turn.username)):\(encoded(turn.password))@\(host):\(turn.port)"
+    }
+
     /// Ensures the underlying `libdatachannel` `PeerConnection` is created and wired.
     private func ensurePeerConnection() async throws -> Int32 {
         if pc >= 0 { return pc }
@@ -356,12 +389,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             iceURLs.append(contentsOf: Self.defaultSTUNURLs)
         }
         if let turn = turnConfig, turn.isConfigured {
-            let host = turn.host.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !turn.username.isEmpty {
-                iceURLs.append("turn:\(turn.username):\(turn.password)@\(host):\(turn.port)")
-            } else {
-                iceURLs.append("turn:\(host):\(turn.port)")
-            }
+            iceURLs.append(Self.turnURL(for: turn))
         }
         let relayOnly = (turnConfig?.relayOnly == true)
         let box = WebRTCCallbackBox(owner: self)
@@ -674,10 +702,9 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         try await sendBinary(payload, on: adminDC)
     }
 
-    public func restartICE() async {
-        guard !isClosed, pc >= 0 else { return }
-        state = .connecting
-    }
+    /// Nothing to do here: ICE keeps checking the selected path (RFC 7675) and reports a dead one
+    /// as failed, and `P2PManager` then replaces the whole connection with a new offer.
+    public func restartICE() async {}
 
     public func close() async {
         guard !isClosed else { return }
@@ -859,19 +886,17 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
                 try? await sendBinary(pkt, on: dc)
             }
         } else if dc == ctrlDC {
-            ctrlOpen = true
-            let queued = pendingOutgoingCtrl
-            pendingOutgoingCtrl.removeAll()
-            for msg in queued {
-                try? await sendBinary(msg, on: dc)
+            // The channel counts as open only once the queue is empty, so that a message sent
+            // meanwhile joins the queue instead of overtaking it.
+            while !pendingOutgoingCtrl.isEmpty {
+                try? await sendBinary(pendingOutgoingCtrl.removeFirst(), on: dc)
             }
+            ctrlOpen = !isClosed && dc == ctrlDC
         } else if dc == adminDC {
-            adminOpen = true
-            let queued = pendingOutgoingAdmin
-            pendingOutgoingAdmin.removeAll()
-            for msg in queued {
-                try? await sendBinary(msg, on: dc)
+            while !pendingOutgoingAdmin.isEmpty {
+                try? await sendBinary(pendingOutgoingAdmin.removeFirst(), on: dc)
             }
+            adminOpen = !isClosed && dc == adminDC
         }
         refreshSelectedPairRelayStatus()
         updateEffectiveConnectionState()

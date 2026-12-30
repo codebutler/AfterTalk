@@ -34,6 +34,8 @@ public enum SVGRasterizer {
     /// Hard upper bound on rasterized output width or height (in pixels) to prevent
     /// unbounded framebuffer allocations on adversarial SVG dimensions.
     public static let hardMaxDimension = 1024
+    /// Upper bound on pixel and edge visits of the software rasterizer.
+    static let maxRasterWork = 200_000_000
 
     /// Rasterizes raw `image/svg+xml` bytes into a Classic-compatible CompuServe GIF89a
     /// (`image/gif`) image, scaling down to `maxWidth` while preserving aspect ratio.
@@ -77,6 +79,13 @@ public enum SVGRasterizer {
         }
         let rgba = rasterizeSoftwareRGBA(scene: scene)
         return encodeGIF89a(rgba: rgba, width: scene.pixelWidth, height: scene.pixelHeight)
+    }
+
+    /// Converts to `Int` within `range`. `Int(_:)` traps on NaN, infinity and values beyond
+    /// `Int`, all of which numbers in an SVG file can produce.
+    private static func clamped(_ value: Double, to range: ClosedRange<Int>) -> Int {
+        guard !value.isNaN else { return range.lowerBound }
+        return Int(max(Double(range.lowerBound), min(Double(range.upperBound), value)))
     }
 
     // MARK: - Parsed Scene Model
@@ -257,8 +266,8 @@ public enum SVGRasterizer {
             targetW *= scale
         }
 
-        let pixelW = max(1, min(hardMaxDimension, Int(targetW.rounded())))
-        let pixelH = max(1, min(hardMaxDimension, Int(targetH.rounded())))
+        let pixelW = clamped(targetW.rounded(), to: 1...hardMaxDimension)
+        let pixelH = clamped(targetH.rounded(), to: 1...hardMaxDimension)
 
         var shapes: [DrawableShape] = []
         collectShapes(from: svgRoot, inherited: PaintState(), into: &shapes)
@@ -281,23 +290,41 @@ public enum SVGRasterizer {
         inherited: PaintState,
         into shapes: inout [DrawableShape]
     ) {
+        // Not recursive: the file chooses the nesting depth (up to the parser's limit), and the
+        // proxy runs this on threads with small stacks. Children go on the list in reverse, so shapes keep document (paint) order.
+        var remaining = [(element, inherited)]
+        while let (current, state) = remaining.popLast() {
+            guard let childState = collectShape(from: current, inherited: state, into: &shapes) else { continue }
+            for child in current.children().array().reversed() {
+                remaining.append((child, childState))
+            }
+        }
+    }
+
+    /// Appends the shape `element` itself draws.
+    /// - Returns: The paint state its children inherit, or `nil` if they are not rendered.
+    private static func collectShape(
+        from element: Element,
+        inherited: PaintState,
+        into shapes: inout [DrawableShape]
+    ) -> PaintState? {
         let tag = element.tagName().lowercased()
         // Skip non-rendered definition/metadata containers (W3C SVG 1.1 §5.3.3).
         if tag == "defs" || tag == "clippath" || tag == "mask" || tag == "pattern" ||
            tag == "lineargradient" || tag == "radialgradient" || tag == "metadata" ||
            tag == "title" || tag == "desc" || tag == "style" || tag == "script" {
-            return
+            return nil
         }
 
         let state = applyPresentationAttributes(from: element, base: inherited)
-        if state.opacity <= 0.001 { return }
+        if state.opacity <= 0.001 { return nil }
 
         // Check `display: none` or `visibility: hidden` in attribute or inline style.
         let inlineStyle = parseInlineCSSDeclarations((try? element.attr("style")) ?? "")
         let displayVal = (inlineStyle["display"] ?? (try? element.attr("display")) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        if displayVal == "none" { return }
+        if displayVal == "none" { return nil }
         let visibilityVal = (inlineStyle["visibility"] ?? (try? element.attr("visibility")) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -341,9 +368,7 @@ public enum SVGRasterizer {
             }
         }
 
-        for child in element.children().array() {
-            collectShapes(from: child, inherited: state, into: &shapes)
-        }
+        return state
     }
 
     /// Merges presentation attributes and inline CSS `style="..."` properties on `element`
@@ -602,7 +627,7 @@ public enum SVGRasterizer {
             }
 
             let token = String(String.UnicodeScalarView(chars[start..<i]))
-            return Double(token)
+            return Double(token).flatMap { $0.isFinite ? $0 : nil }
         }
 
         /// Reads a single 1-bit SVG elliptical arc flag (`0` or `1`) per SVG 1.1 §8.3.9.
@@ -836,7 +861,7 @@ public enum SVGRasterizer {
         }
 
         // Split arc into <= 90-degree cubic Bezier segments.
-        let segCount = max(1, Int(ceil(abs(dTheta) / (.pi * 0.5))))
+        let segCount = clamped(ceil(abs(dTheta) / (.pi * 0.5)), to: 1...4)
         let delta = dTheta / Double(segCount)
         let alpha = (4.0 / 3.0) * tan(delta * 0.25)
 
@@ -903,7 +928,7 @@ public enum SVGRasterizer {
             }
             if !expDigit { idx = saved }
         }
-        guard let value = Double(String(String.UnicodeScalarView(scalars[0..<idx]))) else { return nil }
+        guard let value = Double(String(String.UnicodeScalarView(scalars[0..<idx]))), value.isFinite else { return nil }
         let unit = String(String.UnicodeScalarView(scalars[idx...]))
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -955,7 +980,7 @@ public enum SVGRasterizer {
                 }
                 if !expDigit { i = saved }
             }
-            if let num = Double(String(String.UnicodeScalarView(chars[start..<i]))) {
+            if let num = Double(String(String.UnicodeScalarView(chars[start..<i]))), num.isFinite {
                 out.append(num)
             }
         }
@@ -1018,9 +1043,9 @@ public enum SVGRasterizer {
             let inner = String(lower[lower.index(after: open)..<close])
             let nums = parseNumberList(inner)
             if nums.count >= 3 {
-                let r = UInt8(max(0, min(255, Int(nums[0].rounded()))))
-                let g = UInt8(max(0, min(255, Int(nums[1].rounded()))))
-                let b = UInt8(max(0, min(255, Int(nums[2].rounded()))))
+                let r = UInt8(clamped(nums[0].rounded(), to: 0...255))
+                let g = UInt8(clamped(nums[1].rounded(), to: 0...255))
+                let b = UInt8(clamped(nums[2].rounded(), to: 0...255))
                 let a = nums.count >= 4 ? max(0.0, min(1.0, nums[3])) : 1.0
                 return RGBAColor(r: r, g: g, b: b, a: a)
             }
@@ -1228,10 +1253,13 @@ public enum SVGRasterizer {
 
     /// Pure-Swift scanline polygon & stroke rasterizer producing non-premultiplied RGBA
     /// bytes (`width * height * 4`) with zero platform framework dependencies.
-    static func rasterizeSoftwareRGBA(scene: ParsedScene) -> [UInt8] {
+    static func rasterizeSoftwareRGBA(scene: ParsedScene, maxRasterWork: Int = maxRasterWork) -> [UInt8] {
         let w = scene.pixelWidth
         let h = scene.pixelHeight
         var buf = [UInt8](repeating: 0, count: w * h * 4)
+        // Pixels and edges looked at so far. A small file can ask for hours of drawing (many
+        // overlapping shapes over the whole image); what is done when the budget ends is used.
+        var work = 0
 
         func blendPixel(x: Int, y: Int, color: RGBAColor) {
             guard x >= 0 && x < w && y >= 0 && y < h else { return }
@@ -1244,10 +1272,10 @@ public enum SVGRasterizer {
             let r = (Double(color.r) * sa + Double(buf[off]) * da * (1.0 - sa)) / outA
             let g = (Double(color.g) * sa + Double(buf[off + 1]) * da * (1.0 - sa)) / outA
             let b = (Double(color.b) * sa + Double(buf[off + 2]) * da * (1.0 - sa)) / outA
-            buf[off] = UInt8(max(0, min(255, Int(r.rounded()))))
-            buf[off + 1] = UInt8(max(0, min(255, Int(g.rounded()))))
-            buf[off + 2] = UInt8(max(0, min(255, Int(b.rounded()))))
-            buf[off + 3] = UInt8(max(0, min(255, Int((outA * 255.0).rounded()))))
+            buf[off] = UInt8(clamped(r.rounded(), to: 0...255))
+            buf[off + 1] = UInt8(clamped(g.rounded(), to: 0...255))
+            buf[off + 2] = UInt8(clamped(b.rounded(), to: 0...255))
+            buf[off + 3] = UInt8(clamped((outA * 255.0).rounded(), to: 0...255))
         }
 
         if scene.shapes.isEmpty {
@@ -1311,6 +1339,8 @@ public enum SVGRasterizer {
                 if !edges.isEmpty {
                     var crossings: [(x: Double, dir: Int)] = []
                     for py in 0..<h {
+                        work += edges.count + w
+                        if work > maxRasterWork { return buf }
                         let scanY = Double(py) + 0.5
                         crossings.removeAll(keepingCapacity: true)
                         for edge in edges where scanY >= edge.yMin && scanY < edge.yMax {
@@ -1323,8 +1353,8 @@ public enum SVGRasterizer {
                         if shape.evenOddFill {
                             var idx = 0
                             while idx + 1 < crossings.count {
-                                let xStart = max(0, Int(ceil(crossings[idx].x - 0.5)))
-                                let xEnd = min(w - 1, Int(floor(crossings[idx + 1].x - 0.5)))
+                                let xStart = clamped(ceil(crossings[idx].x - 0.5), to: 0...w)
+                                let xEnd = clamped(floor(crossings[idx + 1].x - 0.5), to: -1...(w - 1))
                                 if xStart <= xEnd {
                                     for px in xStart...xEnd {
                                         blendPixel(x: px, y: py, color: fillColor)
@@ -1337,8 +1367,8 @@ public enum SVGRasterizer {
                             for idx in 0..<(crossings.count - 1) {
                                 winding += crossings[idx].dir
                                 if winding != 0 {
-                                    let xStart = max(0, Int(ceil(crossings[idx].x - 0.5)))
-                                    let xEnd = min(w - 1, Int(floor(crossings[idx + 1].x - 0.5)))
+                                    let xStart = clamped(ceil(crossings[idx].x - 0.5), to: 0...w)
+                                    let xEnd = clamped(floor(crossings[idx + 1].x - 0.5), to: -1...(w - 1))
                                     if xStart <= xEnd {
                                         for px in xStart...xEnd {
                                             blendPixel(x: px, y: py, color: fillColor)
@@ -1354,7 +1384,7 @@ public enum SVGRasterizer {
             // Thick line stroking across polyline edges.
             if let strokeColor = shape.stroke, shape.strokeWidth > 0 {
                 let halfWidth = max(0.5, shape.strokeWidth * matrix.approximateScale * 0.5)
-                let radiusCeil = Int(ceil(halfWidth))
+                let radiusCeil = clamped(ceil(halfWidth), to: 1...Int(Int32.max))
                 for sub in subpaths where sub.points.count >= 2 {
                     let pts = sub.points
                     let edgeCount = sub.closed ? pts.count : pts.count - 1
@@ -1364,11 +1394,13 @@ public enum SVGRasterizer {
                         let dx = p1.x - p0.x
                         let dy = p1.y - p0.y
                         let len2 = dx * dx + dy * dy
-                        let minX = max(0, Int(floor(min(p0.x, p1.x) - halfWidth)))
-                        let maxX = min(w - 1, Int(ceil(max(p0.x, p1.x) + halfWidth)))
-                        let minY = max(0, Int(floor(min(p0.y, p1.y) - halfWidth)))
-                        let maxY = min(h - 1, Int(ceil(max(p0.y, p1.y) + halfWidth)))
+                        let minX = clamped(floor(min(p0.x, p1.x) - halfWidth), to: 0...w)
+                        let maxX = clamped(ceil(max(p0.x, p1.x) + halfWidth), to: -1...(w - 1))
+                        let minY = clamped(floor(min(p0.y, p1.y) - halfWidth), to: 0...h)
+                        let maxY = clamped(ceil(max(p0.y, p1.y) + halfWidth), to: -1...(h - 1))
                         if minX > maxX || minY > maxY { continue }
+                        work += (maxX - minX + 1) * (maxY - minY + 1)
+                        if work > maxRasterWork { return buf }
                         let maxDist2 = halfWidth * halfWidth
                         for py in minY...maxY {
                             let cy = Double(py) + 0.5

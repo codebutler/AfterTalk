@@ -51,6 +51,9 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
 
     /// Update mappings for a remote peer's advertised ranges given the set of currently
     /// occupied ranges on other router ports. Non-colliding ranges map 1:1 (identity).
+    /// A colliding range for which the pool has no free alias of the same width gets **no**
+    /// mapping (`docs/P2P_PROTOCOL.md` §7.1): passing it through unchanged would hand the peer
+    /// network numbers that already belong to a local cable or to another peer.
     @discardableResult
     public func updateMappings(
         remoteRanges: [AppleTalkNetworkRange],
@@ -83,17 +86,18 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
                     let alias = NetworkRangeAlias(remoteRange: remote, localAliasRange: allocated)
                     nextAliases.append(alias)
                     claimed.append(allocated)
-                } else {
-                    // Exhausted fallback (extremely unlikely)
-                    let alias = NetworkRangeAlias(remoteRange: remote, localAliasRange: remote)
-                    nextAliases.append(alias)
-                    claimed.append(remote)
                 }
             }
 
             aliases = nextAliases
             return nextAliases
         }
+    }
+
+    /// Whether `network`, as written by the remote peer, lies in a range that has a mapping.
+    /// Datagrams from any other source network must be dropped (`docs/P2P_PROTOCOL.md` §7.3).
+    public func hasMapping(forRemoteNetwork network: UInt16) -> Bool {
+        lock.withLock { aliases.contains { $0.remoteRange.contains(network) } }
     }
 
     public func localRange(forRemote remote: AppleTalkNetworkRange) -> AppleTalkNetworkRange {

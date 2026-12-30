@@ -1,0 +1,393 @@
+// RetroProxySafetyTests.swift
+// RetroProxyTests
+//
+// Regression tests for hostile pages and clients: SVG numbers and nesting that used to stop the
+// process, requests for the proxy itself or for this computer, CONNECT, and request framing.
+
+import Foundation
+import Testing
+@testable import RetroProxy
+#if !os(WASI)
+import NIOCore
+import NIOPosix
+import NIOSSL
+#endif
+
+/// Runs `body` on a thread with the stack size of a Dispatch worker.
+private func onSmallStack<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
+    await withCheckedContinuation { continuation in
+        let thread = Thread { continuation.resume(returning: body()) }
+        thread.stackSize = 512 * 1024
+        thread.start()
+    }
+}
+
+@Suite("Retro Proxy: Hostile Documents")
+struct RetroProxyHostileDocumentTests {
+    @Test("Extreme and non-finite SVG numbers do not trap", arguments: [
+        "<svg width='10' height='10'><rect width='5' height='5' fill='rgb(1e300,-1e300,1e999)'/></svg>",
+        "<svg width='1e999' height='1e999'><rect width='5' height='5'/></svg>",
+        "<svg width='1e-300' height='1e300'><rect width='5' height='5'/></svg>",
+        "<svg viewBox='0 0 1e-300 1e300'><rect width='5' height='5'/></svg>",
+        "<svg width='10' height='10'><path d='M-1e300 0 L1e300 5 L1e999 9 Z' stroke='red' stroke-width='1e300'/></svg>",
+        "<svg width='10' height='10'><g transform='scale(1e200)'><g transform='scale(1e200)'><rect width='5' height='5' stroke='red'/></g></g></svg>",
+        "<svg width='10' height='10'><path d='M0 0 A1e200 1e-200 1e300 1 1 5 5 Z'/></svg>",
+        "<svg width='10' height='10' opacity='nan'><rect width='5' height='5' fill-opacity='inf'/></svg>",
+    ])
+    func extremeSVGNumbers(svg: String) {
+        #expect(SVGRasterizer.rasterizeSoftwareToGIF(data: Data(svg.utf8))?.starts(with: Data("GIF89a".utf8)) == true)
+    }
+
+    @Test("Drawing work is bounded", .timeLimit(.minutes(1)))
+    func boundedDrawing() throws {
+        let shape = "<path d='M0 0 L1024 1024' stroke='red' stroke-width='2000'/>"
+        let svg = "<svg width='1024' height='1024'>" + String(repeating: shape, count: 2000) + "</svg>"
+        let scene = try #require(SVGRasterizer.parseSVGDocument(data: Data(svg.utf8), maxWidth: 0))
+        // Without a limit this is 2 billion pixel visits.
+        #expect(SVGRasterizer.rasterizeSoftwareRGBA(scene: scene, maxRasterWork: 3_000_000).count == 1024 * 1024 * 4)
+    }
+
+    @Test("Deeply nested SVG and HTML do not exhaust the stack", arguments: [500, 20_000])
+    func deepNesting(depth: Int) async {
+        // Beyond 512 open elements the parser gives up, which must also end well.
+        let isParsed = depth <= 500
+        let svg = "<svg width='10' height='10'>" + String(repeating: "<g>", count: depth) + "<rect width='5' height='5'/>"
+            + String(repeating: "</g>", count: depth) + "</svg>"
+        #expect(await onSmallStack { SVGRasterizer.rasterizeSoftwareToGIF(data: Data(svg.utf8)) != nil } == isParsed)
+        let html = "<html><body>" + String(repeating: "<div>", count: depth) + "<!-- hidden -->text</body></html>"
+        let retro = await onSmallStack { HTMLRewriter.simplifyHTMLForRetroBrowser(html, pageURL: "http://a/") }
+        #expect(retro.contains("text"))
+        #expect(retro.contains("hidden") == !isParsed)
+        #expect(!retro.contains("<!--"))
+    }
+
+    @Test("Shapes keep their paint order")
+    func paintOrder() throws {
+        let svg = "<svg width='4' height='4'><g><rect width='4' height='4' fill='red'/></g><rect width='4' height='4' fill='blue'/></svg>"
+        let scene = try #require(SVGRasterizer.parseSVGDocument(data: Data(svg.utf8), maxWidth: 0))
+        #expect(scene.shapes.map { $0.fill?.b } == [0, 255])
+    }
+}
+
+@Suite("Retro Proxy: Request Reader")
+struct HTTPRequestReaderTests {
+    @Test("Any segmentation gives the same request as parsing it whole", arguments: [1, 3, 7, 4096])
+    func segmentation(size: Int) throws {
+        for text in [
+            "GET http://a/ HTTP/1.0\r\n\r\n",
+            "GET http://a/ HTTP/1.0\n\n",
+            "POST http://a/ HTTP/1.1\r\nContent-Length: 11\r\n\r\nhello world",
+            "POST http://a/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
+        ] {
+            let wire = Data(text.utf8)
+            var reader = HTTPRequestReader()
+            var result: HTTPRequest?
+            for start in stride(from: 0, to: wire.count, by: size) {
+                #expect(result == nil)
+                result = try reader.feed(wire[start..<min(wire.count, start + size)])
+            }
+            #expect(try result == HTTPWireParser.parseRequest(from: wire)?.request)
+        }
+    }
+
+    @Test("Bytes behind the request are kept, and limits apply")
+    func trailingAndLimits() throws {
+        var reader = HTTPRequestReader()
+        #expect(try reader.feed(Data("CONNECT a:443 HTTP/1.1\r\n\r\nEARLY".utf8))?.method == "CONNECT")
+        #expect(reader.buffer == Data("EARLY".utf8))
+        #expect(throws: HTTPParseError.self) {
+            var reader = HTTPRequestReader()
+            _ = try reader.feed(Data(repeating: 0x41, count: HTTPWireParser.maxHeaderBytes + 1))
+        }
+        #expect(throws: HTTPParseError.self) {
+            var reader = HTTPRequestReader(maxBodyBytes: 10)
+            _ = try reader.feed(Data("POST / HTTP/1.1\r\nContent-Length: 11\r\n\r\n".utf8))
+        }
+    }
+}
+
+#if !os(WASI)
+@Suite("Retro Proxy: Access Control", .serialized)
+struct RetroProxyAccessControlTests {
+    /// Accepts connections, sends `greeting`, and records what arrives. Answers HTTP requests,
+    /// or echoes `EARLY`, and closes.
+    private final class Origin: ChannelInboundHandler, @unchecked Sendable {
+        typealias InboundIn = ByteBuffer
+        typealias OutboundOut = ByteBuffer
+
+        final class Log: @unchecked Sendable {
+            private let lock = NSLock()
+            private var data = Data()
+            func append(_ bytes: Data) { lock.withLock { data.append(bytes) } }
+            var text: String { lock.withLock { String(decoding: data, as: UTF8.self) } }
+        }
+
+        let greeting: String
+        let page: String
+        let log: Log
+        init(greeting: String, page: String, log: Log) {
+            self.greeting = greeting
+            self.page = page
+            self.log = log
+        }
+
+        func channelActive(context: ChannelHandlerContext) {
+            if !greeting.isEmpty {
+                context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: greeting)), promise: nil)
+            }
+        }
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            let bytes = Data(unwrapInboundIn(data).readableBytesView)
+            log.append(bytes)
+            let reply = greeting.isEmpty ? "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\n\r\n\(page)" : "echo:" + String(decoding: bytes, as: UTF8.self)
+            let channel = context.channel
+            context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: reply))).whenComplete { _ in channel.close(promise: nil) }
+        }
+    }
+
+    private final class Collector: ChannelInboundHandler, @unchecked Sendable {
+        typealias InboundIn = ByteBuffer
+        let promise: EventLoopPromise<String>
+        var received = ""
+        init(promise: EventLoopPromise<String>) { self.promise = promise }
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) { received += String(buffer: unwrapInboundIn(data)) }
+        func channelInactive(context: ChannelHandlerContext) { promise.succeed(received) }
+        func errorCaught(context: ChannelHandlerContext, error: any Error) { context.close(promise: nil) }
+    }
+
+    /// Starts an origin and a proxy, and passes a function that sends raw bytes to the proxy and
+    /// returns everything it answers until it closes the connection.
+    private func withProxy(
+        greeting: String = "",
+        page: String = "origin",
+        allowLocal: Bool = false,
+        limits: (UInt16) -> RetroHTTPProxyServer.Limits = { _ in .init() },
+        connectPorts: (UInt16) -> Set<UInt16> = { _ in [443] },
+        _ body: (_ proxy: RetroHTTPProxyServer, _ proxyPort: UInt16, _ originPort: UInt16, _ log: Origin.Log, _ send: (String) async throws -> String) async throws -> Void
+    ) async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let log = Origin.Log()
+        let origin = try await ServerBootstrap(group: group)
+            .childChannelInitializer { $0.pipeline.addHandler(Origin(greeting: greeting, page: page, log: log)) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let originPort = UInt16(origin.localAddress!.port!)
+        let proxy = RetroHTTPProxyServer(configuration: RetroHTTPProxyConfiguration(
+            bindHost: "127.0.0.1", port: 0, allowLocalDestinations: allowLocal, allowedConnectPorts: connectPorts(originPort)
+        ), limits: limits(originPort))
+        let proxyPort = try await proxy.start()
+        do {
+            try await body(proxy, proxyPort, originPort, log) { text in
+                let promise = group.next().makePromise(of: String.self)
+                let channel = try await ClientBootstrap(group: group)
+                    .channelInitializer { $0.pipeline.addHandler(Collector(promise: promise)) }
+                    .connect(host: "127.0.0.1", port: Int(proxyPort)).get()
+                let timeout = channel.eventLoop.scheduleTask(in: .seconds(60)) { channel.close(promise: nil) }
+                defer { timeout.cancel() }
+                try await channel.writeAndFlush(ByteBuffer(string: text)).get()
+                return try await promise.futureResult.get()
+            }
+        } catch {
+            await proxy.stop()
+            try? await origin.close().get()
+            throw error
+        }
+        await proxy.stop()
+        try? await origin.close().get()
+    }
+
+    @Test("Services on this computer are refused under every spelling of the address")
+    func localDestinationsRefused() async throws {
+        try await withProxy { _, _, originPort, log, send in
+            for host in ["127.0.0.1", "localhost", "[::ffff:127.0.0.1]", "2130706433", "0.0.0.0"] {
+                let answer = try await send("GET http://\(host):\(originPort)/ HTTP/1.0\r\n\r\n")
+                #expect(answer.contains(" 403 "), "\(host)")
+            }
+            #expect(log.text.isEmpty)
+        }
+    }
+
+    @Test("Requests for the proxy itself get a status page instead of a loop")
+    func selfRequest() async throws {
+        for allowLocal in [false, true] {
+            try await withProxy(allowLocal: allowLocal) { proxy, proxyPort, _, _, send in
+                for request in [
+                    "GET / HTTP/1.0\r\n\r\n",
+                    "GET / HTTP/1.1\r\nHost: localhost:\(proxyPort)\r\n\r\n",
+                    "GET http://127.0.0.1:\(proxyPort)/ HTTP/1.0\r\n\r\n",
+                ] {
+                    let answer = try await send(request)
+                    #expect(answer.contains(" 200 ") && answer.contains("AfterTalk Retro Proxy"))
+                }
+                #expect(await proxy.stats().totalRequests == 3)
+            }
+        }
+    }
+
+    @Test("A request that comes back with the proxy's own Via header is refused")
+    func viaLoop() async throws {
+        try await withProxy(allowLocal: true) { _, _, originPort, log, send in
+            _ = try await send("GET http://127.0.0.1:\(originPort)/ HTTP/1.0\r\n\r\n")
+            let via = try #require(log.text.split(separator: "\r\n").first { $0.hasPrefix("Via: 1.0 aftertalk-") })
+            let answer = try await send("GET http://127.0.0.1:\(originPort)/ HTTP/1.0\r\n\(via)\r\n\r\n")
+            #expect(answer.contains(" 502 "))
+            let second = try await send("GET http://127.0.0.1:\(originPort)/ HTTP/1.0\r\nVia: 1.0 other\r\n\r\n")
+            #expect(second.contains("origin"))
+        }
+    }
+
+    @Test("A host known to use HTTPS never gets the request in the clear")
+    func noCleartextFallbackForHTTPSHost() async throws {
+        try await withProxy(allowLocal: true) { proxy, _, originPort, log, send in
+            await proxy.rememberHTTPSAuthority(HTTPSAuthorityKey(host: "127.0.0.1", port: originPort))
+            let answer = try await send("GET http://127.0.0.1:\(originPort)/ HTTP/1.0\r\nCookie: secret\r\n\r\n")
+            #expect(answer.contains(" 502 "))
+            #expect(!log.text.contains("secret"))
+        }
+    }
+
+    /// `2130706433` is 127.0.0.1 in a form that does not look local, so the proxy tries HTTPS
+    /// first, as for a public host.
+    @Test("After a failed certificate check the plain request carries no credentials")
+    func tlsFallbackWithoutCredentials() async throws {
+        let sslContext = try LoopbackTestCerts.makeServerSSLContext()
+        let tlsLog = Origin.Log()
+        let tlsOrigin = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers([
+                        NIOSSLServerHandler(context: sslContext),
+                        Origin(greeting: "", page: "secure", log: tlsLog),
+                    ])
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let tlsPort = UInt16(tlsOrigin.localAddress!.port!)
+        let closed = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton).bind(host: "127.0.0.1", port: 0).get()
+        let closedPort = UInt16(closed.localAddress!.port!)
+        try await closed.close().get()
+
+        func request(_ method: String, _ originPort: UInt16) -> String {
+            "\(method) http://2130706433:\(originPort)/ HTTP/1.0\r\nCookie: secret\r\nAuthorization: Basic secret\r\n\r\n"
+        }
+        for (httpsPort, keepsCredentials) in [(tlsPort, false), (closedPort, true)] {
+            try await withProxy(
+                allowLocal: true,
+                limits: { .init(httpPort: $0, httpsPort: httpsPort) }
+            ) { _, _, originPort, log, send in
+                let answer = try await send(request("GET", originPort))
+                #expect(answer.contains("origin"))
+                #expect(log.text.contains("secret") == keepsCredentials)
+                // A request with side effects is not sent a second time.
+                let post = try await send(request("POST", originPort))
+                #expect(post.contains(" 502 "))
+                #expect(!log.text.contains("POST"))
+            }
+        }
+        #expect(tlsLog.text.isEmpty)
+        try await tlsOrigin.close().get()
+    }
+
+    @Test("Rewriting a large page does not hold up the proxy")
+    func transformationOffActor() async throws {
+        let page = "<html><body>" + String(repeating: "<p><a href=\"https://example.test/\">x</a></p>", count: 40_000) + "</body></html>"
+        try await withProxy(page: page, allowLocal: true) { proxy, _, originPort, _, send in
+            let finished = Origin.Log()
+            async let longestWait: Duration = {
+                var longest = Duration.zero
+                while finished.text.isEmpty {
+                    let start = ContinuousClock.now
+                    _ = await proxy.stats()
+                    longest = max(longest, ContinuousClock.now - start)
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                return longest
+            }()
+            let start = ContinuousClock.now
+            let answer = try await send("GET http://127.0.0.1:\(originPort)/ HTTP/1.0\r\n\r\n")
+            let total = ContinuousClock.now - start
+            finished.append(Data("done".utf8))
+            #expect(answer.contains("http://example.test/"))
+            // On the actor, one call would wait for the whole rewriting, nearly all of `total`.
+            let longest = await longestWait
+            #expect(longest < total / 2, "waited \(longest) of \(total)")
+        }
+    }
+
+    @Test("Connections over the limit are refused until one closes, and silent ones are closed")
+    func connectionLimits() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        func open(_ port: UInt16, sending text: String) async throws -> (any Channel, EventLoopFuture<String>) {
+            let promise = group.next().makePromise(of: String.self)
+            let channel = try await ClientBootstrap(group: group)
+                .channelInitializer { $0.pipeline.addHandler(Collector(promise: promise)) }
+                .connect(host: "127.0.0.1", port: Int(port)).get()
+            try await channel.writeAndFlush(ByteBuffer(string: text)).get()
+            return (channel, promise.futureResult)
+        }
+        /// Asks until a connection is free again; the proxy notices a close a moment later.
+        func servedAgain(_ send: (String) async throws -> String) async throws -> Bool {
+            for _ in 0..<500 {
+                if try await send("GET / HTTP/1.0\r\n\r\n").contains(" 200 ") { return true }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return false
+        }
+        try await withProxy(limits: { _ in .init(clientConnections: 1) }) { _, proxyPort, _, _, send in
+            let (held, _) = try await open(proxyPort, sending: "GET ")
+            // The held connection counts once the proxy has accepted it, which happens in order.
+            #expect(try await send("GET / HTTP/1.0\r\n\r\n").contains(" 503 "))
+            try await held.close().get()
+            #expect(try await servedAgain(send))
+        }
+        try await withProxy(limits: { _ in .init(clientIdle: .milliseconds(300)) }) { _, proxyPort, _, _, _ in
+            let (_, silent) = try await open(proxyPort, sending: "GET ")
+            #expect(try await silent.get().isEmpty)
+        }
+        // The origin's greeting shows that the tunnel was open before it was closed for silence.
+        try await withProxy(
+            greeting: "220 ready\r\n", allowLocal: true, limits: { _ in .init(tunnelIdle: .milliseconds(300)) }, connectPorts: { [$0] }
+        ) { _, proxyPort, originPort, _, _ in
+            let (_, tunnel) = try await open(proxyPort, sending: "CONNECT 127.0.0.1:\(originPort) HTTP/1.0\r\n\r\n")
+            #expect(try await tunnel.get().hasSuffix("220 ready\r\n"))
+        }
+    }
+
+    @Test("CONNECT reaches only allowed ports and no service on this computer")
+    func connectRestrictions() async throws {
+        try await withProxy(allowLocal: true) { _, _, originPort, log, send in
+            let answer = try await send("CONNECT 127.0.0.1:\(originPort) HTTP/1.0\r\n\r\n")
+            #expect(answer.contains(" 403 "))
+            #expect(log.text.isEmpty)
+        }
+        try await withProxy(connectPorts: { [$0] }) { _, _, originPort, log, send in
+            let second = try await send("CONNECT localhost:\(originPort) HTTP/1.0\r\n\r\n")
+            #expect(second.contains(" 403 "))
+            #expect(log.text.isEmpty)
+        }
+    }
+
+    @Test("A CONNECT tunnel keeps the server's greeting and the client's early bytes")
+    func connectKeepsEarlyBytes() async throws {
+        try await withProxy(greeting: "220 ready\r\n", allowLocal: true, connectPorts: { [$0] }) { _, _, originPort, _, send in
+            for _ in 0..<20 {
+                let answer = try await send("CONNECT 127.0.0.1:\(originPort) HTTP/1.0\r\n\r\nEARLY")
+                #expect(answer == "HTTP/1.0 200 Connection Established\r\n\r\n220 ready\r\necho:EARLY")
+            }
+        }
+    }
+
+    @Test("Only clients on local networks are served by default")
+    func clientAddresses() throws {
+        func isLocal(_ ip: String) throws -> Bool {
+            ProxyAddressRules.isLocalClient(try SocketAddress(ipAddress: ip, port: 1))
+        }
+        for ip in ["127.0.0.1", "10.1.2.3", "172.31.0.1", "192.168.0.9", "169.254.3.4", "::1", "fe80::1", "fd00::1", "::ffff:10.0.0.1"] {
+            #expect(try isLocal(ip), "\(ip)")
+        }
+        for ip in ["203.0.113.7", "172.32.0.1", "2001:db8::7", "::ffff:203.0.113.7"] {
+            #expect(try !isLocal(ip), "\(ip)")
+        }
+    }
+}
+#endif

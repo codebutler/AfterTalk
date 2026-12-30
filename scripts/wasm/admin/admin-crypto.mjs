@@ -294,7 +294,9 @@ export async function loadOrCreateBrowserIdentity() {
   let algorithm = 'Ed25519';
 
   try {
-    const kp = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+    // Not extractable: page script can use the key but not copy it. IndexedDB stores it as is, and
+    // the public key can always be exported.
+    const kp = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign', 'verify']);
     publicKeyBytes = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
     privateKey = kp.privateKey;
   } catch {

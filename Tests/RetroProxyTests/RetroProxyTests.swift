@@ -845,7 +845,7 @@ struct STARTTLSAndConfigTests {
 #if !os(WASI)
 
 /// Embedded self-signed EC P-256 test certificate & private key for localhost loopback TLS tests.
-private enum LoopbackTestCerts {
+enum LoopbackTestCerts {
     static let certificatePEM = """
     -----BEGIN CERTIFICATE-----
     MIIBeTCCASCgAwIBAgIUEsPvFln/1l4PMV1INEvd/3lqOG8wCgYIKoZIzj0EAwIw
@@ -1024,7 +1024,8 @@ struct LoopbackIntegrationTests {
             transformMode: .passthrough,
             upgradeHTTPToHTTPS: false,
             waybackDate: "19991231",
-            waybackBaseURL: "http://127.0.0.1:\(originPort)"
+            waybackBaseURL: "http://127.0.0.1:\(originPort)",
+            allowLocalDestinations: true
         )
         let proxy = RetroHTTPProxyServer(configuration: proxyConfig)
         let proxyPort = try await proxy.start()
@@ -1104,7 +1105,8 @@ struct LoopbackIntegrationTests {
                 port: 0,
                 transformMode: .passthrough,
                 upgradeHTTPToHTTPS: false,
-                allowInsecureUpstreamTLS: true
+                allowInsecureUpstreamTLS: true,
+                allowLocalDestinations: true
             )
         )
         let proxyPort = try await proxy.start()
@@ -1242,7 +1244,8 @@ struct LoopbackIntegrationTests {
                 port: 0,
                 transformMode: .retro,
                 upgradeHTTPToHTTPS: true,
-                transcodeModernImages: true
+                transcodeModernImages: true,
+                allowLocalDestinations: true
             )
         )
         let proxyPort = try await proxy.start()

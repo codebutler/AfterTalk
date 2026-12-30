@@ -43,6 +43,8 @@ A node's entire cryptographic identity is derived deterministically from a singl
   ```json
   { "version": 1, "seedHex": "<64-lowercase-hex-chars>" }
   ```
+  The file is created with these permissions, never widened afterwards. If it exists but cannot be read or decoded, the node reports the error and leaves the file alone; it must not replace the identity with a new one.
+- **Canonical spelling:** Key fields accept ASCII hex digits only, so each key has exactly one `peerID`.
 - **Browser / WASI persistence:** Stored in browser IndexedDB (`DemoPersistenceStore` key `p2pIdentitySeedHex`), derived by `p2p-crypto.mjs`, and injected into WASI before `wasi_gui_init` (mirrored to `~/.config/aftertalk/p2p_identity_wasi.json`, `version: 2`).
 
 Derivations from `seed` (32 bytes):
@@ -104,7 +106,7 @@ Exported via `NodeIdentity.exportEncryptedBackup(passphrase:)` (GUI default file
 
 ### 2.4 Trust Store, Roles, Permissions & AFP Share ACLs (`TrustStore`)
 
-Persisted atomically at `~/.config/aftertalk/p2p_trust.json` (`version: 1`) containing `trustedPeers`, `pendingRequests`, `blockedPeers`, `inviteTokens`, and `ignoredCooldownUntil`.
+Persisted atomically at `~/.config/aftertalk/p2p_trust.json` (`version: 1`) with `0o600` permissions, containing `trustedPeers`, `pendingRequests`, `blockedPeers`, `inviteTokens`, `ignoredCooldownUntil`, and the optional `inboxMarks` (handled inbox messages, Section 3.4). A file that cannot be decoded is kept as `p2p_trust.json.unreadable`.
 
 #### Visibility & Request Privacy
 
@@ -114,7 +116,7 @@ Persisted atomically at `~/.config/aftertalk/p2p_trust.json` (`version: 1`) cont
 | `PeerVisibility.discoverable` | `"discoverable"` | Publishes signed Directory card with `accessMode = "approval"`. Strangers must request approval. |
 | `PeerVisibility.publicOpen` | `"public"` | Publishes signed Directory card with `accessMode = "public"`. Strangers may connect immediately as restricted Public Guests. |
 | `RequestPrivacyPolicy.directoryAndCodes` | `"directory_and_codes"` | Accepts incoming Trust Requests from Directory and Peer Codes. |
-| `RequestPrivacyPolicy.codesAndInvitesOnly` | `"codes_only"` | Restricts discovery intent to direct Peer Codes and Invite Links. |
+| `RequestPrivacyPolicy.codesAndInvitesOnly` | `"codes_only"` | Ignores Trust Requests that say they come from the Directory (`viaDirectory`, Section 3.4), and accepts those made with a Peer Code or Invite Link. The sender makes that statement, so this keeps ordinary Directory visitors away but not a modified client. |
 | `RequestPrivacyPolicy.paused` | `"paused"` | Silently ignores new non-invite, non-mutual incoming Trust Requests. |
 
 #### Roles & Permissions (`PeerPermissions` → `PortForwardingPolicy`)
@@ -132,6 +134,7 @@ AfterTalk defines two distinct P2P peer roles:
 2. **Public Guest (`AFPSessionOrigin.p2pPublicGuest`):**
    - Ephemeral session permitted only while the host's `visibility == .publicOpen` and the peer is not blocked.
    - Fixed permissions (`PeerPermissions.publicGuest`): `allowAppleShare = true`, `allowPrinting = false`, `allowRouterBridge = false` (`PortForwardingPolicy.publicGuest` always forces `allowLocalLANBridge = false` and `isPublicGuest = true`).
+   - At most **16** guests are served at once. A guest whose link is not up within **60 seconds** is dropped. All guests are disconnected when visibility changes from Public.
 
 #### Incoming Trust Request Disposition Order (`TrustStore.recordIncomingRequest`)
 
@@ -141,7 +144,7 @@ AfterTalk defines two distinct P2P peer roles:
 4. **Valid One-Time Invite Token:** purge expired tokens; if `inviteToken` matches an active `OneTimeInviteToken`, consume token, promote peer to `trustedPeers` with `presetPermissions` & `presetShareOverrides`, and return `.autoApprovedByInvite`.
 5. **Mutual Request Shortcut:** if an `.outgoing` request already exists for `peerID`, remove it, promote peer with `outgoing.draftPermissions`, and return `.autoApprovedByInvite`.
 6. **Paused Policy (`privacyPolicy == .paused`):** return `.ignored`.
-7. **Deduplicated Queue:** at most one `.incoming` request per `peerID` (refreshes metadata if already queued); return `.queued`.
+7. **Deduplicated Queue:** at most one `.incoming` request per `peerID` (refreshes metadata if already queued) and at most **100** in total (the oldest is dropped); return `.queued`.
 
 #### Effective AFP Share Access Resolution (`TrustStore.effectiveShareAccess`)
 
@@ -174,6 +177,7 @@ Verified P2P peers (`AFPSessionOrigin.isVerifiedP2PPeer == true`) are authentica
 - **Transport:**
   - Native (`NostrRelayPool` in `TrysteroSignaling.swift`): SwiftNIO + NIOSSL (`wss://` TLS with ALPN `["http/1.1"]`, 6-second connect timeout, 1 MiB max WebSocket frame, 15-second reconnect sweep).
   - Browser (`NostrRelayPool` in `p2p-nostr.mjs`): standard browser `WebSocket`, exponential reconnect backoff (`2 s` base, `×2` up to `15 s` max).
+- **Verification:** Relays are not trusted. A receiver recomputes the event `id` and checks the BIP-340 signature **before** it records the ID as seen, so a relay cannot suppress a genuine event by sending a forged one with the same ID. A WebSocket message is limited to **1 MiB** in total, across all its fragments.
 - **Deduplication:** Multi-relay fan-in deduplicates by NIP-01 event `id` using a bounded FIFO ring of **4,096** event IDs (`seenEventIDs` / `_seenIds`). Locally published event IDs are pre-recorded to suppress self-echo.
 - **Outer Nostr Identity (Metadata Unlinkability):** Each `NostrRelayPool` generates a fresh **ephemeral 32-byte secp256k1 secret key** in memory at startup. Outer NIP-01 events are signed with **BIP-340 secp256k1 Schnorr** (`Secp256k1Schnorr` in Swift / `bip340Sign` in JS) so relays accept the events without ever seeing the node's persistent Ed25519 identity.
 
@@ -208,8 +212,8 @@ To deter spam on public topics without central rate limiters, AfterTalk applies 
 
 - **Condition:** `leadingZeroBits(SHA256(canonicalBytes || UTF8(":" + decimal(powNonce)))) >= difficulty`
 - **Default mining difficulty:** `12` leading zero bits (~4,096 hashes, `< 5 ms` on desktop CPUs; configurable via `P2PNodeConfig.powDifficulty` / `--pow`).
-- **Verification threshold:** Receivers enforce `min(config.powDifficulty, 8)` leading zero bits on `SignedDirectoryCard` and non-invite `trust_request` inbox messages.
-- **Exemptions:** `powNonce = 0` (no PoW required) for `trust_request` carrying a non-empty `inviteToken`, and for `trust_accepted`, `trust_revoked`, and `public_hello`.
+- **Verification threshold:** Receivers enforce `min(config.powDifficulty, 8)` leading zero bits on `SignedDirectoryCard` and on `trust_request` and `public_hello` inbox messages.
+- **Exemptions:** `powNonce = 0` (no PoW required) for `trust_accepted` and `trust_revoked`. A `trust_request` with an `inviteToken` is **not** exempt: a receiver cannot know whether the token is valid before it has done the work of checking the message.
 
 ### 3.3 Public Directory Presence (`SignedDirectoryCard`)
 
@@ -258,13 +262,16 @@ Published on `inboxTag(recipientPeerID)` as a Base64-encoded X25519 ephemeral se
 
 ```json
 {
+  "version": 2,
   "kind": "trust_request",
   "fromPeerID": "<64-hex sender Ed25519 pubkey>",
+  "toPeerID": "<64-hex recipient Ed25519 pubkey>",
   "fromEncryptionPublicKeyHex": "<64-hex sender X25519 pubkey>",
   "displayName": "Bob's PowerBook",
   "zoneName": "Studio",
   "note": "Hey, met you on MacChat!",
   "inviteToken": null,
+  "viaDirectory": true,
   "timestamp": 1735387200,
   "powNonce": 1482,
   "signatureHex": "<128-hex Ed25519 signature>"
@@ -277,14 +284,22 @@ Published on `inboxTag(recipientPeerID)` as a Base64-encoded X25519 ephemeral se
   - `"trust_revoked"` — sender revoked or blocked the peer; triggers immediate session teardown.
   - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen`.
 - **Field bounds:** `displayName` max `48` chars, `zoneName` max `32` chars, `note` max `140` chars.
-- **Canonical signing preimage:**
+- **`viaDirectory`** (optional, `false` if absent): the sender picked the recipient from the public Directory instead of using a Peer Code or Invite Link.
+- **Canonical signing preimage:** each field is written as its UTF-8 length in decimal, a colon, and its bytes, so no field can run into the next.
   ```text
-  canonical = UTF8("inbox|" + kind + "|" + fromPeerID.lower + "|" + fromEncryptionPublicKeyHex.lower + "|"
-                   + displayName + "|" + zoneName + "|" + note + "|"
-                   + (inviteToken ?? "") + "|" + timestamp)
+  field(s)  = UTF8(decimal(len(UTF8(s))) + ":") || UTF8(s)
+  canonical = field("aftertalk.inbox") || field("2") || field(kind)
+              || field(fromPeerID.lower) || field(toPeerID.lower) || field(fromEncryptionPublicKeyHex.lower)
+              || field(displayName) || field(zoneName) || field(note)
+              || field(inviteToken ?? "") || field(viaDirectory ? "directory" : "") || field(decimal(timestamp))
   signedData = canonical || UTF8(":" + powNonce)
   signatureHex = hex(Ed25519.sign(signedData, seed))
   ```
+
+- **Receiver validation:** `version == 2`; `toPeerID` is the receiver's own `peerID`, so a recipient cannot pass a message on to somebody else as if it were addressed to them; the timestamp is at most **7 days** old (the inbox retention) and at most **300 seconds** in the future; PoW and signature are valid.
+- **Once only:** Relays keep inbox messages and deliver them again on every subscription. A receiver remembers what it has handled, across restarts, and ignores a message that it has seen or that is older than the newest one handled from the same peer. Otherwise an old `trust_accepted` could undo a later revocation.
+
+> **Compatibility:** Version 1 of this message (no `version`, `toPeerID` or `viaDirectory`; fields joined with `|`) had neither a recipient nor an expiry, so it could be replayed. Version 2 nodes reject it, and older nodes reject version 2. Both peers must be up to date to send trust requests, approvals, revocations and guest announcements. Peers that already trust each other are not affected: pairwise signaling, the DataChannels and Directory cards have not changed format.
 
 #### Outer X25519 Ephemeral Sealed Box (`NodeIdentity.seal` / `sealInboxBox`)
 
@@ -305,7 +320,7 @@ Because the sender generates a fresh ephemeral X25519 keypair per message, relay
 7. content = Base64(wire)                                          (wire length > 60 bytes)
 ```
 
-Decryption reverses steps 2–5 using `(myEncPriv, ephPub)` and `salt = ephPub || myEncPub`, parses JSON, rejects `fromPeerID == myPeerID`, and verifies PoW (for non-invite `trust_request`) and the inner Ed25519 signature.
+Decryption reverses steps 2–5 using `(myEncPriv, ephPub)` and `salt = ephPub || myEncPub`, parses JSON, rejects `fromPeerID == myPeerID`, and applies the receiver validation above.
 
 ### 3.5 Pairwise WebRTC Matchmaking Signaling (`PairwiseSignalMessage`)
 
@@ -350,7 +365,17 @@ Published on `pairwiseTopicHash(peerA, peerB)` as NIP-01 **kind `20000`** (ephem
 | `mid` | `String?` | Optional SDP media ID for trickle ICE (`"0"` default in browser) |
 | `ephemeralPublicKeyHex` | `String?` | Optional legacy field (unused by WebRTC DTLS-SCTP; omitted or `null`) |
 | `candidates` | `[EndpointCandidate]` | Optional legacy `{host, port, kind}` list (defaults to `[]` for WebRTC SDP signaling) |
-| `timestamp` | `Int64` | Unix epoch seconds |
+| `timestamp` | `Int64` | Unix epoch seconds. Required: a signal without it counts as expired. |
+
+#### Freshness & Replay
+
+`K_AB` is the same for every session of a pair, so a relay could store a signal and send it again later. A receiver therefore:
+
+1. accepts a signal only if `|now - timestamp| <= 300` seconds;
+2. remembers each signal it has handled for at least that long, and ignores a second copy;
+3. obeys `"bye"` only if its `sessionNonce` is the one of the current session.
+
+Peer clocks must agree to within five minutes, as for Directory cards.
 
 #### Glare Resolution (Simultaneous Offer Tie-Breaker)
 
@@ -388,13 +413,14 @@ Backed by vendored `libdatachannel` (`CLibDataChannel`, wrapping `libjuice` + `C
   - `maxMessageSize = 262_144` (256 KiB SCTP max message size; DDP frames are at most 599 bytes and never require SCTP fragmentation)
 - **Default ICE Servers:**
   - STUN (when `enableSTUN == true && !turnConfig.relayOnly`): `stun:stun.l.google.com:19302`, `stun:stun.cloudflare.com:3478`
-  - Optional TURN (`TURNServerConfig`): `turn:<username>:<password>@<host>:<port>` (or `turn:<host>:<port>`, default port `3478`). Setting `relayOnly = true` suppresses all host and STUN reflexive candidates so peer IP addresses are never exposed.
+  - Optional TURN (`TURNServerConfig`): `turn:<username>:<password>@<host>:<port>` with user name and password percent-encoded (RFC 3986 §3.2.1) (or `turn:<host>:<port>`, default port `3478`). Setting `relayOnly = true` suppresses all host and STUN reflexive candidates so peer IP addresses are never exposed.
 - **Vanilla ICE Gathering Window:** Waits until `RTC_GATHERING_COMPLETE` or `gatherTimeoutMs` (`2500 ms` with STUN enabled; `800 ms` when `--no-stun` / localhost testing), then fetches the gathered SDP via `rtcGetLocalDescription`. Additional trickle candidates are supported via `onTrickleCandidate` and `addRemoteCandidate(candidate:mid:)`.
 - **Stand-alone RFC 5389 STUN Codec (`STUNClient` in `PeerTransport.swift`):** Provides a pure-Swift 20-byte Binding Request (`0x0001`, magic cookie `0x2112A442`, 12-byte random `txID`) and Binding Success Response (`0x0101`) parser supporting `XOR-MAPPED-ADDRESS` (`0x0020`, IPv4) with fallback to `MAPPED-ADDRESS` (`0x0001`).
 - **Connection State & Relay Detection:**
   - Reports `.connectedDirect(latencyMs:)` or `.connectedRelayed(latencyMs:)` once `"ddp"` opens, inspecting `rtcGetSelectedCandidatePair` for `"typ relay"` (or `turnConfig.relayOnly`).
   - Transitions to `.natBlockedTurnNeeded` on `RTC_FAILED` / `RTC_ICE_FAILED` if no TURN server is configured.
   - On Darwin, `P2PManager` runs an `NWPathMonitor` and calls `restartAllTransports()` when the active interface signature changes (e.g., Wi-Fi roam or sleep/wake).
+- **Reconnection:** A failed link to a Trusted Peer gets 10 seconds to recover. It is then replaced by a fresh offer, with pauses that double from 10 seconds up to 5 minutes. A peer that is still waiting for an answer sends its stored offer again for at most 60 seconds, after which its ICE candidates are stale and it creates a new one.
 - **Concurrency Safety:** All C callbacks resolve the owning actor via an integer-handle registry (`WebRTCCallbackRegistry`, never dereferencing raw `void*`), and all synchronous `rtc*` setup/teardown calls execute on a dedicated serial `DispatchQueue` (`com.codebutler.aftertalk.p2p.webrtc.ops`) off Swift's cooperative thread pool.
 
 ### 4.2 WebRTC DataChannel Parameters (`"ddp"` and `"ctrl"`)
@@ -644,6 +670,9 @@ Two friends running independent AppleTalk LANs frequently pick identical cable r
   2. **Identity preference:** If `remoteRange` itself does not overlap `claimed`, create a 1:1 identity mapping (`localAliasRange == remoteRange`).
   3. **Collision allocation:** Otherwise scan `40000...64999` for the lowest contiguous range of identical width `width = remoteRange.end - remoteRange.start` that does not overlap any range in `claimed` (jumping past overlapping blockers via `start = max(start + 1, blocker.end + 1)`).
   4. Append the chosen `localAliasRange` to `claimed` so subsequent ranges never collide with it.
+  5. If no free range is wide enough, the route gets **no** mapping and is not installed. It must not be passed through unchanged, because its numbers already belong to a local cable or another peer.
+- **Per-peer limits:** at most 512 ranges and 8,192 network numbers in total. Ranges containing network 0 are ignored.
+- **Standalone nodes** (Section 7.2) do not know the cables around them, so they never use an identity mapping for `1...9999` or `65000...65535`; these ranges always get an alias.
 
 #### Directional Packet Rewriting Rules
 
@@ -667,7 +696,7 @@ When a peer has any non-identity alias (`!alias.isIdentity`):
 | **Activation** | Always active whenever `P2PManager` is running | Hot-plugged dynamically via `router.attachPort(_:)` when a Trusted Peer has `allowRouterBridge == true` (never for Public Guests) |
 | **Interface / Role** | Implements `AppleTalkDatagramIO` + `AppleTalkSelfAddressingIO` on `(defaultVirtualNetwork, defaultVirtualNode)` | Implements `RouterPort` with `kind = .p2p`, `isExterior = true`, `isExtended = true`, `supportsMulticast = false`, `seedMode = .nonSeed`, `id = "p2p-<peerID[0..12]>"` |
 | **Who can communicate** | Local AfterTalk app's `AFPServerCore`, `AFPClient`, `PAPClient`, `PAPServer`, `NBPBrowseService` ↔ remote P2P peers | Local Classic Macs on EtherTalk / UDP Ethernet / LToUDP / TashTalk / ARAP ports ↔ remote P2P peers (and remote bridged LANs) |
-| **Multiplexing / Learning** | Broadcasts (`dest.net == 0 \|\| dest.node == 0xFF`) fan out to all peers; unicasts route by `knownNetworks` + remapper aliases; dynamically learns remote source networks (e.g., browser `0xFF00..0xFFFE`) | Full Phase 2 RTMP + ZIP + NBP `BrRq`↔`LkUp`↔`FwdReq` routing across local ports and each attached `P2PRouterPort` |
+| **Multiplexing / Learning** | Broadcasts (`dest.net == 0 \|\| dest.node == 0xFF`) fan out to all peers; unicasts route by the networks each peer advertised on `"ctrl"`, plus its key-derived virtual network, after remapping; never learns networks from datagrams | Full Phase 2 RTMP + ZIP + NBP `BrRq`↔`LkUp`↔`FwdReq` routing across local ports and each attached `P2PRouterPort` |
 
 #### Safe `.softSeed` Probing & Link-Local Startup Range (`0xFF00...0xFFFE`)
 
@@ -723,7 +752,10 @@ Executed on every inbound DDP datagram in both `P2PRouterPort` and `P2PAppleTalk
 #### Invariant 4 — Fail-Closed Exterior Export & Synchronous AFP Origin Attribution
 
 - During `P2PRouterPort.open()` (before `activePorts[port.id]` is registered), `AppleTalkRouter.attachPort` passes `fallbackKind` and `fallbackPolicy` into `exportRoutesAndZones` so initial `routesSync` enforces identical isolation rules (and unknown ports fail closed with `([], [:])`).
-- `P2PManager.PeerOriginTable` maintains a lock-protected synchronous map from each active peer's virtual network, remapped alias ranges, and dynamically learned source networks to `AFPSessionOrigin`, powering both `AFPServerConfig.sessionOriginResolver` and `dynamicAccessResolver`.
+- **Source ownership:** An inbound datagram is dropped unless its source is a unicast node on a network that this peer advertised on `"ctrl"`, after remapping (standalone mode also accepts its key-derived virtual network). Source network 0 is dropped as well. Without this rule a guest could write the address of a trusted peer, or of the local LAN, into the source field and get that origin's access. The one addition is a router-bridged peer's own router, which sends NBP and ZIP datagrams, and only those, from its key-derived network although it advertises just the cables behind it.
+  > **Compatibility:** Older browser nodes answer NBP lookups with the address of their in-page machine, usually one in the startup range `65280...65534`, which they never advertised. A node that follows this rule still lists such a service but cannot reach it. Current browser nodes write their own virtual address into `LkUp` and `LkUp-Reply` tuples. If a browser peer's services appear but do not open, reload its page to get the current version.
+- **Reaching a standalone peer's server from a browser node:** The in-page machine answers AARP for the networks of standalone peers itself, although it also has a router. It treats the key-derived network of each connected peer, and only that one, as directly reachable, so the check that ties an AFP session to a verified hardware address asks for the peer's address and not the router's. The entry goes when the peer disconnects. Networks that a peer merely advertises are not included, so an AFP session to a server on one of them is refused in this mode.
+- `P2PManager.PeerOriginTable` maintains a lock-protected synchronous map from each peer's virtual network and remapped alias ranges to `AFPSessionOrigin`. The networks of a departed peer stay attributed to it for 10 minutes, because an ASP session can outlive the link. It powers both `AFPServerConfig.sessionOriginResolver` and `dynamicAccessResolver`.
 
 ---
 
@@ -828,3 +860,67 @@ Alice's Mac SE/30 now opens an ASP/AFP session directly to `40000.77:250`, and e
 - **DDP-Only Tunneling (Non-Goal: Raw TCP/IP):** AfterTalk P2P tunnels AppleTalk Layer-3 DDP datagrams only. AFP-over-TCP (DSI port 548), HTTP, and general IPv4/IPv6 traffic are intentionally out of scope.
 - **No Transitive Multi-Hop P2P Mesh:** Exterior-to-exterior transit (`.p2p ↔ .p2p`, `.p2p ↔ .aurp`) is unconditionally disabled to preserve pairwise trust boundaries and prevent GlobalTalk routing loops.
 - **Browser WASI Identity Backup Export/Import:** `.aftkey` PBKDF2 + AES-GCM export/import is currently supported only in native Swift builds (`P2PIdentityError.unavailableOnWASI` on WASI).
+
+---
+
+## 10. Remote Admin Handshake & Signaling (`aft daemon`)
+
+Remote management of a daemon uses the ordered, reliable `"admin"` DataChannel, a WebSocket (`/ws`), or the local control socket. All three start with the same handshake. Implementation: `Sources/AfterTalkDaemon/AdminHandshake.swift`, `P2PAdminSignaling.swift` and `AdminPairing.swift`; browser client: `scripts/wasm/admin/`.
+
+### 10.1 Handshake Version 2
+
+Each frame is one CBOR value (RFC 8949). The client knows the daemon's Ed25519 key beforehand, from the `aftadmin1…` key or an earlier pairing.
+
+| # | Direction | Content |
+|---|---|---|
+| 1 | client → daemon | `handshake_version` = 2, `client_public_key_hex`, `client_nonce` (32 random bytes) |
+| 2 | daemon → client | `handshake_version` = 2, `daemon_public_key_hex`, `daemon_nonce` (32 random bytes), `channel_binding`, `signature` |
+| 3 | client → daemon | `pair` (first connection) or `auth` (paired key) |
+| 4 | daemon → client | `accepted` or `rejected` |
+
+```
+transcript = SHA256("aftertalk-admin-handshake-v2" || clientKey || daemonKey
+                    || clientNonce || daemonNonce || channelBinding)
+frame 2 signature = Ed25519(daemon, "aftertalk-admin-challenge-v2" || transcript)
+auth signature    = Ed25519(client, "aftertalk-admin-auth-v2" || transcript)
+pair hmac_proof   = HMAC-SHA256(SHA256(oneTimeSecret), clientKey || daemonKey || nonce || transcript)
+pair signature    = Ed25519(client, SHA256("aftertalk-admin-pair-v2" || clientKey || daemonKey
+                                           || nonce || hmac_proof || transcript))
+```
+
+- The client sends frame 3 only if the signature of frame 2 verifies with the key that it already trusts and `channel_binding` names the channel that it sees.
+- The daemon takes the role from the key that signed. `clientPeerID` in the frame is only information.
+- The one-time secret is never sent.
+- There is no fallback to version 1. Both sides refuse a peer that does not speak version 2.
+
+**Channel binding** (in the sense of RFC 5056) makes a forwarded handshake fail:
+
+| Channel | `channel_binding` |
+|---|---|
+| WebRTC | `"webrtc:" + hex(SHA256("aftertalk-admin-webrtc-v2" LF hex(SHA256(offerSDP)) LF hex(SHA256(answerSDP))))` |
+| `wss://` | `"tls:" + hex(SHA256(server certificate))` |
+| `ws://`, local control socket, TLS ended by a reverse proxy | `"none"` |
+
+A browser page cannot read the certificate of its own TLS connection. The browser client therefore accepts any `tls:` value on `wss://` and relies on the browser's certificate check.
+
+### 10.2 Signaling Messages
+
+SDP offers and answers are JSON in kind `20000` events on the topic `SHA256("aftertalk.admin.v1:" + daemonPeerID)`, with the fields `v` = 2, `kind` (`admin_offer` or `admin_answer`), `session_id`, `from_peer_id`, `to_peer_id`, `sdp`, `offer_sha256` (hex digest of the answered offer, empty in an offer) and `signature` (Base64):
+
+```
+signature = Ed25519(sender, "aftertalk-admin-signal-v2" LF kind LF session_id LF from_peer_id
+                            LF to_peer_id LF offer_sha256 LF sdp)
+```
+
+The SDP contains the DTLS certificate fingerprint, so a valid signature means that the DTLS channel ends at the owner of that key. Unsigned messages, and answers to another offer, are ignored. The daemon answers an unknown key only while an invite is open, and the key that signed the offer is the only one that may complete the handshake.
+
+### 10.3 Signed HTTP Transfers
+
+`GET` and `PUT /api/v1/transfers/{id}?path=…` carry `X-AfterTalk-Peer`, `-Timestamp` (Unix seconds, at most 120 seconds off), `-Nonce` (32 random bytes as hex, accepted once), `-Signature` (Base64) and, for `PUT`, `-SHA256` (digest of the body):
+
+```
+signature = Ed25519(client, "aftertalk-admin-http-v2" LF METHOD LF URI LF timestamp LF nonce
+                            LF hex(daemonKey) LF bodySHA256)
+```
+
+An upload is stored in a temporary file and replaces the target only when length and digest match.

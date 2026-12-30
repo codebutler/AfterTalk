@@ -273,17 +273,18 @@ test('SignedDirectoryCard, X25519 Sealed Inbox, PairwiseSignalMessage, and BIP-3
   const inboxMsg = createSignedInboxMessage({
     kind: 'trust_request',
     identity: alice,
+    recipientPeerID: bob.peerID,
     displayName: 'Alice Golden',
     zoneName: 'GoldenZone',
     note: 'Hello Bob!',
     powDifficulty: 8,
     nowSeconds: fixedTs,
   });
-  assert.equal(verifySignedInboxMessage(inboxMsg, { minRequestPowDifficulty: 8 }), true);
+  assert.equal(verifySignedInboxMessage(inboxMsg, { recipientPeerID: bob.peerID, minRequestPowDifficulty: 8, nowSeconds: fixedTs }), true);
   const sealedB64 = await sealSignedInboxMessage(inboxMsg, bob.encryptionPublicKeyHex);
-  const unsealed = await unsealSignedInboxMessage(sealedB64, bob, { minRequestPowDifficulty: 8 });
+  const unsealed = await unsealSignedInboxMessage(sealedB64, bob, { minRequestPowDifficulty: 8, nowSeconds: fixedTs });
   assert.deepEqual(unsealed, inboxMsg);
-  const eveAttempt = await unsealSignedInboxMessage(sealedB64, eve, { minRequestPowDifficulty: 8 });
+  const eveAttempt = await unsealSignedInboxMessage(sealedB64, eve, { minRequestPowDifficulty: 8, nowSeconds: fixedTs });
   assert.equal(eveAttempt, null);
 
   // Pairwise ECDH Signal
@@ -365,6 +366,12 @@ test('NostrRelayPool deduplicates events across multiple relays and respects dis
 // 3. Full BrowserP2PBridge Over Mock Nostr + WebRTC DataChannel (ZERO Wisp!)
 // ---------------------------------------------------------------------------
 
+/** Waits until `condition` holds, at most 10 s, however slow the pure-JS cryptography is. */
+async function until(condition) {
+  const deadline = Date.now() + 10_000;
+  while (!condition() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+}
+
 test('BrowserP2PBridge discovers Directory, exchanges Trust Inbox, negotiates WebRTC DataChannel, and bridges raw DDP', async () => {
   const { MockNostrWebSocket } = createMockNostrRelayFactory();
   const MockRTC = createMockRTCClass();
@@ -420,6 +427,7 @@ test('BrowserP2PBridge discovers Directory, exchanges Trust Inbox, negotiates We
   bridgeA.start();
   bridgeB.start();
   await new Promise((r) => setTimeout(r, 40));
+  await until(() => bridgeA.snapshot().directoryPeers.length > 0);
 
   // Unlisted Alice MUST NOT appear in Bob's Directory; Public Bob MUST appear in Alice's Directory!
   assert.equal(bridgeB.snapshot().directoryPeers.length, 0, 'Unlisted peer must not publish Directory card');
@@ -435,6 +443,7 @@ test('BrowserP2PBridge discovers Directory, exchanges Trust Inbox, negotiates We
     displayName: 'Browser Bob',
   });
   await new Promise((r) => setTimeout(r, 80));
+  await until(() => bridgeA.snapshot().peers.length > 0 && bridgeB.snapshot().peers.length > 0);
 
   assert.equal(inboxB.length, 1);
   assert.equal(inboxB[0].kind, 'public_hello');
@@ -460,6 +469,7 @@ test('BrowserP2PBridge discovers Directory, exchanges Trust Inbox, negotiates We
   );
   swA.send('aftertalk', ethOut);
   await new Promise((r) => setTimeout(r, 40));
+  await until(() => rxOnB.length > 0);
 
   assert.equal(rxOnB.length, 1, 'EtherTalk DDP frame must traverse WebRTC DataChannel to peer switch');
   const extracted = extractRawDDPFromEtherTalkFrame(rxOnB[0]);
@@ -467,4 +477,185 @@ test('BrowserP2PBridge discovers Directory, exchanges Trust Inbox, negotiates We
 
   bridgeA.stop();
   bridgeB.stop();
+});
+
+// ---------------------------------------------------------------------------
+// 4. Forged, Replayed and Excess Signaling (`docs/P2P_PROTOCOL.md` §2.4, §3)
+// ---------------------------------------------------------------------------
+
+function makeBridge(identity, MockNostrWebSocket, extra = {}) {
+  return new BrowserP2PBridge({
+    ethSwitch: new L2EthernetSwitch(),
+    identity,
+    visibility: 'unlisted',
+    relays: ['ws://mock-nostr.local'],
+    powDifficulty: 4,
+    BroadcastChannelImpl: null,
+    WebSocketImpl: MockNostrWebSocket,
+    iceServers: [],
+    ...extra,
+  });
+}
+
+function seededIdentity(byte) {
+  return deriveNodeIdentity(new Uint8Array(32).fill(byte));
+}
+
+test('Directory cards without a usable timestamp are rejected', () => {
+  const card = createSignedDirectoryCard({ identity: seededIdentity(1), displayName: 'X', powDifficulty: 0, nowSeconds: NaN });
+  assert.equal(verifySignedDirectoryCard(card), false);
+});
+
+test('an inbox message is valid only for its recipient, within its lifetime and with its fields intact', () => {
+  const alice = seededIdentity(1);
+  const bob = seededIdentity(2);
+  const now = 1_800_000_000;
+  const make = (extra = {}) => createSignedInboxMessage({
+    kind: 'trust_accepted', identity: alice, recipientPeerID: bob.peerID, displayName: 'A', zoneName: 'B', nowSeconds: now, ...extra,
+  });
+  const ok = (msg, opts = {}) => verifySignedInboxMessage(msg, { recipientPeerID: bob.peerID, nowSeconds: now, ...opts });
+  assert.equal(ok(make()), true);
+  assert.equal(ok(make(), { recipientPeerID: seededIdentity(3).peerID }), false);
+  assert.equal(ok({ ...make(), version: 1 }), false);
+  assert.equal(ok(make(), { nowSeconds: now + 8 * 24 * 3600 }), false);
+  assert.equal(ok(make(), { nowSeconds: now - 301 }), false);
+  assert.equal(ok(make({ kind: 'public_hello', powDifficulty: 0 }), { nowSeconds: now + 301 }), false);
+  // Text cannot move from one field to the next.
+  assert.equal(ok({ ...make({ displayName: 'A|B', zoneName: '' }), displayName: 'A', zoneName: 'B|' }), false);
+  // Neither a hello nor an invite token is free of proof of work.
+  for (const extra of [{ kind: 'public_hello' }, { kind: 'trust_request', inviteToken: 'guess' }]) {
+    assert.equal(ok(make({ ...extra, powDifficulty: 8 }), { minRequestPowDifficulty: 8 }), true);
+    assert.equal(ok(make({ ...extra, powDifficulty: 0 }), { minRequestPowDifficulty: 30 }), false);
+  }
+});
+
+test('a forged event does not suppress the real event with the same id', () => {
+  const sockets = [];
+  class FakeSocket { constructor() { this.readyState = 1; sockets.push(this); } send() {} close() {} }
+  const received = [];
+  const pool = new NostrRelayPool({ relays: ['ws://one.local'], WebSocketImpl: FakeSocket, onEvent: (ev) => received.push(ev.content) });
+  pool.start();
+  sockets[0].onopen();
+  const { event } = buildSignedNostrEvent({
+    secretKey32: new Uint8Array(32).fill(7), kind: 20000, topicTag: 'topic', content: 'real "quoted"\n\u0001 text',
+  });
+  const deliver = (ev) => sockets[0].onmessage({ data: JSON.stringify(['EVENT', 'sub', ev]) });
+  deliver({ ...event, content: 'forged' });
+  deliver({ ...event, sig: '00'.repeat(64) });
+  assert.deepEqual(received, []);
+  deliver(event);
+  deliver(event);
+  assert.deepEqual(received, [event.content]);
+  pool.stop();
+});
+
+test('a stored inbox message is handled once, also after a restart', async () => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const alice = seededIdentity(1);
+  const bob = seededIdentity(2);
+  const items = new Map();
+  const storage = { getItem: (k) => items.get(k) ?? null, setItem: (k, v) => items.set(k, v) };
+  const now = Math.floor(Date.now() / 1000);
+  const seal = (kind, nowSeconds) => sealSignedInboxMessage(createSignedInboxMessage({
+    kind, identity: alice, recipientPeerID: bob.peerID, displayName: 'A', powDifficulty: 4, nowSeconds,
+  }), bob.encryptionPublicKeyHex);
+  const revoked = await seal('trust_revoked', now - 60);
+  const accepted = await seal('trust_accepted', now);
+  for (const expected of [['trust_revoked', 'trust_accepted'], []]) {
+    const got = [];
+    const bridge = makeBridge(bob, MockNostrWebSocket, { storage, onInboxMessage: (m) => got.push(m.kind) });
+    bridge.start();
+    for (const content of [revoked, accepted, revoked, accepted]) await bridge._handleInboxEvent(content);
+    assert.deepEqual(got, expected);
+    bridge.stop();
+  }
+});
+
+test('expired and replayed pairwise signals are ignored and bye needs the session nonce', async () => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const alice = seededIdentity(1);
+  const bob = seededIdentity(2);
+  const bridge = makeBridge(bob, MockNostrWebSocket, { RTCPeerConnectionImpl: createMockRTCClass(), storage: null });
+  bridge.start();
+  bridge._registerPairwisePeer(alice.peerID, alice.encryptionPublicKeyHex, 'Alice', false);
+  const info = bridge._pairwisePeers.get(alice.peerID);
+  const key = derivePairwiseKey(alice, bob.encryptionPublicKeyHex);
+  const now = Math.floor(Date.now() / 1000);
+  const send = async (fields) => {
+    const sealed = await encryptPairwiseSignal({ fromPeerID: alice.peerID, candidates: [], timestamp: now, ...fields }, key);
+    await bridge._handlePairwiseEvent(info, sealed);
+    return sealed;
+  };
+  const nonce = () => bridge._webrtcSessions.get(alice.peerID)?.sessionNonce;
+
+  await send({ kind: 'offer', sessionNonce: 'old', sdp: 'v=0', timestamp: now - 301 });
+  await send({ kind: 'offer', sessionNonce: 'none', sdp: 'v=0', timestamp: undefined });
+  assert.equal(nonce(), undefined);
+  const first = await send({ kind: 'offer', sessionNonce: 'one', sdp: 'v=0' });
+  await send({ kind: 'offer', sessionNonce: 'two', sdp: 'v=0' });
+  assert.equal(nonce(), 'two');
+  await bridge._handlePairwiseEvent(info, first);
+  assert.equal(nonce(), 'two', 'a replayed offer must not replace the session');
+  await send({ kind: 'bye', sessionNonce: 'one' });
+  assert.equal(nonce(), 'two', 'a bye for an earlier session must be ignored');
+  await send({ kind: 'bye', sessionNonce: 'two' });
+  assert.equal(nonce(), undefined);
+  assert.equal(bridge._reconnects.size, 0);
+  bridge.stop();
+});
+
+test('public guests are limited, never replace a trusted peer and leave with public visibility', async () => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const bridge = makeBridge(seededIdentity(2), MockNostrWebSocket, {
+    RTCPeerConnectionImpl: createMockRTCClass(), storage: null, visibility: 'public',
+  });
+  bridge.start();
+  const trusted = seededIdentity(99);
+  bridge._registerPairwisePeer(trusted.peerID, trusted.encryptionPublicKeyHex, 'Trusted', false);
+  const accept = (identity) => bridge.handleAction({
+    action: 'accept_public_guest', peerID: identity.peerID, encryptionPublicKeyHex: identity.encryptionPublicKeyHex, displayName: 'G',
+  });
+  await accept(trusted);
+  for (let i = 10; i < 30; i++) await accept(seededIdentity(i));
+  const guests = () => Array.from(bridge._pairwisePeers.values()).filter((p) => p.isPublicGuest).length;
+  assert.equal(guests(), 16);
+  assert.equal(bridge._pairwisePeers.get(trusted.peerID).isPublicGuest, false);
+  bridge.updateConfig({ visibility: 'discoverable' });
+  assert.equal(guests(), 0);
+  assert.ok(bridge._webrtcSessions.has(trusted.peerID));
+  await accept(seededIdentity(10));
+  assert.equal(guests(), 0);
+
+  bridge.updateConfig({ visibility: 'public' });
+  await accept(seededIdentity(10));
+  bridge._pairwisePeers.get(seededIdentity(10).peerID).registeredAtMs -= 61_000;
+  bridge._pruneUnconnectedGuests();
+  assert.equal(guests(), 0, 'a guest that never connects is dropped');
+  bridge.stop();
+});
+
+test('a failed trusted link is offered again with growing pauses', async (t) => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const peer = seededIdentity(1);
+  const bridge = makeBridge(seededIdentity(2), MockNostrWebSocket, { RTCPeerConnectionImpl: createMockRTCClass(), storage: null });
+  bridge.start();
+  await bridge.initiateWebRTCConnection(peer.peerID, peer.encryptionPublicKeyHex, 'P', false);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const session = () => bridge._webrtcSessions.get(peer.peerID);
+  const fail = () => { const { pc } = session(); pc.connectionState = 'failed'; pc.onconnectionstatechange(); };
+  const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+  const firstNonce = session().sessionNonce;
+  fail();
+  assert.equal(session(), undefined);
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.ok(session() && session().sessionNonce !== firstNonce);
+  fail();
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.equal(session(), undefined);
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.ok(session());
+  bridge.stop();
 });

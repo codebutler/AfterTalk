@@ -1,8 +1,12 @@
 // p2p-client.js
 // Static browser client pairing `trystero/nostr` with `AfterTalkEmbed.wasm`.
 // Uses the exact same Trystero Nostr topics (`aftertalk.directory.v1`, `aftertalk.inbox.v1`,
-// `aftertalk.pair.v1`), signed presence cards, and WebRTC DataChannels (`ddp` + `ctrl`)
+// `aftertalk.pair.v1`), presence cards, and WebRTC DataChannels (`ddp` + `ctrl`)
 // as the native AfterTalk Swift implementation.
+//
+// This is a small sample. It does not sign or verify presence cards and trust messages, so names
+// and requests shown here are unproven. The Web Demo (`scripts/wasm/demo/p2p-*.mjs`) implements
+// the protocol of docs/P2P_PROTOCOL.md.
 
 import { joinRoom } from 'https://esm.sh/trystero@0.20.1/nostr';
 
@@ -31,6 +35,9 @@ const state = {
   directory: new Map(),
   pairRooms: new Map(),
 };
+
+/** Peers asked for trust since the page was opened. */
+const sentRequests = new Set();
 
 function log(msg) {
   const ts = new Date().toLocaleTimeString();
@@ -84,7 +91,7 @@ function renderUI() {
         <td>${escapeHTML(p.displayName)}</td>
         <td>${escapeHTML(p.zoneName || '—')}</td>
         <td>${p.connected ? 'Connected · WebRTC' : 'Offline'}</td>
-        <td><button data-revoke="${p.peerID}">Remove</button></td>
+        <td><button data-revoke="${escapeHTML(p.peerID)}">Remove</button></td>
       </tr>
     `).join('');
   }
@@ -97,8 +104,8 @@ function renderUI() {
         <strong>${escapeHTML(r.displayName)}</strong> (${escapeHTML(r.fingerprint)})
         <div class="muted">${escapeHTML(r.note || '')}</div>
         <div class="btn-row">
-          <button class="default-btn" data-approve="${r.peerID}">Approve</button>
-          <button data-ignore="${r.peerID}">Ignore</button>
+          <button class="default-btn" data-approve="${escapeHTML(r.peerID)}">Approve</button>
+          <button data-ignore="${escapeHTML(r.peerID)}">Ignore</button>
         </div>
       </div>
     `).join('');
@@ -113,10 +120,15 @@ function renderUI() {
         <td>${escapeHTML(c.displayName)}</td>
         <td>${escapeHTML(c.zoneName || '—')}</td>
         <td>${c.accessMode === 'public' ? 'Public' : 'Approval'}</td>
-        <td><button data-dir-connect="${c.peerID}">${c.accessMode === 'public' ? 'Connect' : 'Request'}</button></td>
+        <td><button data-dir-connect="${escapeHTML(c.peerID)}">${c.accessMode === 'public' ? 'Connect' : 'Request'}</button></td>
       </tr>
     `).join('');
   }
+}
+
+/** A peer ID as this client creates them: 32 bytes in lowercase hex. */
+function isPeerID(value) {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 }
 
 function escapeHTML(s) {
@@ -178,13 +190,13 @@ async function main() {
   };
 
   onCard((card) => {
-    if (!card || !card.peerID || card.peerID === state.peerID) return;
+    if (!isPeerID(card?.peerID) || card.peerID === state.peerID) return;
     state.directory.set(card.peerID, card);
     renderUI();
   });
 
   onTrust((msg) => {
-    if (!msg || msg.toPeerID !== state.peerID) return;
+    if (msg?.toPeerID !== state.peerID || !isPeerID(msg.fromPeerID)) return;
     if (msg.kind === 'trust_request') {
       if (!state.requests.some((r) => r.peerID === msg.fromPeerID)) {
         state.requests.unshift({
@@ -198,7 +210,8 @@ async function main() {
         renderUI();
       }
     } else if (msg.kind === 'trust_accepted') {
-      if (!state.trusted.some((p) => p.peerID === msg.fromPeerID)) {
+      // Only an answer to our own request makes somebody trusted.
+      if (sentRequests.delete(msg.fromPeerID) && !state.trusted.some((p) => p.peerID === msg.fromPeerID)) {
         const peer = { peerID: msg.fromPeerID, displayName: msg.displayName, zoneName: msg.zoneName, connected: false };
         state.trusted.unshift(peer);
         saveState();
@@ -240,6 +253,7 @@ async function main() {
   document.getElementById('add-peer-btn').addEventListener('click', () => {
     const raw = document.getElementById('peer-code-input').value.trim();
     if (!raw) return;
+    sentRequests.add(raw);
     sendTrust({
       kind: 'trust_request',
       toPeerID: raw,
@@ -281,6 +295,7 @@ async function main() {
         if (card.accessMode === 'public') {
           openPairwiseChannel({ peerID: card.peerID, displayName: card.displayName, zoneName: card.zoneName, connected: false });
         } else {
+          sentRequests.add(card.peerID);
           sendTrust({ kind: 'trust_request', toPeerID: card.peerID, fromPeerID: state.peerID, displayName: state.displayName, zoneName: state.zoneName });
           log(`Sent trust request to ${card.displayName}.`);
         }

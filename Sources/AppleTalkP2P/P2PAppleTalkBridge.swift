@@ -113,6 +113,49 @@ public enum P2PPacketPolicyFilter {
     }
 }
 
+// MARK: - Peer Network Ownership
+
+/// Decides which AppleTalk network numbers a peer may use as a source, on both the
+/// router-bridged (`P2PRouterPort`) and standalone (`P2PAppleTalkService`) paths.
+///
+/// AFP share access depends on which peer a source network belongs to
+/// (`docs/P2P_PROTOCOL.md` §7.3 Invariant 4), so ownership comes only from the peer's
+/// authenticated `"ctrl"` route advertisements after collision remapping, never from the
+/// source field of a datagram or an NBP tuple, which the sender can fill in freely.
+enum P2PNetworkOwnership {
+    /// Most network numbers one peer may advertise in total. The alias pool has 25 000
+    /// numbers, so a single peer cannot use it up.
+    static let maxNetworksPerPeer = 8192
+    /// Most separate ranges one peer may advertise.
+    static let maxRangesPerPeer = 512
+
+    /// Drops advertisements naming network 0 (which means "this network" and is never a
+    /// routable number, *Inside AppleTalk, 2nd Ed.*, Ch. 4) and everything beyond the
+    /// per-peer limits.
+    static func usableAdvertisements(_ adverts: [P2PRouteAdvertisement]) -> [P2PRouteAdvertisement] {
+        var total = 0
+        var kept: [P2PRouteAdvertisement] = []
+        for adv in adverts {
+            let range = AppleTalkNetworkRange(start: adv.networkStart, end: adv.networkEnd)
+            guard range.start != 0, range.end != 0xFFFF, kept.count < maxRangesPerPeer else { continue }
+            let width = Int(range.end - range.start) + 1
+            guard total + width <= maxNetworksPerPeer else { continue }
+            total += width
+            kept.append(adv)
+        }
+        return kept
+    }
+
+    /// Whether a datagram from the peer carries a source address the peer is entitled to:
+    /// a unicast node on a network it advertised. Source network 0 is refused because the
+    /// AFP layer treats an unknown network as the local LAN.
+    static func ownsSource(of datagram: DDPDatagram, remapper: NetworkNumberRemapper) -> Bool {
+        let source = datagram.source
+        guard source.network != 0, source.node != 0, source.node != 0xFF else { return false }
+        return remapper.hasMapping(forRemoteNetwork: source.network)
+    }
+}
+
 // MARK: - P2PRouterPort (Hot-Pluggable Exterior Router Port with Auto Network Remapping)
 
 public actor P2PRouterPort: RouterPort {
@@ -134,13 +177,16 @@ public actor P2PRouterPort: RouterPort {
     private let localDisplayName: String
     private let localZoneName: String
     private let localVirtualNetwork: UInt16
+    /// The network derived from the peer's public key, which its router uses as its own address.
+    private let peerVirtualNetwork: UInt16?
     private let occupiedRangesProvider: @Sendable () async -> [AppleTalkNetworkRange]
+    /// Called with the peer's local (remapped) ranges whenever they change, and with an empty
+    /// list on close, before the router learns the routes.
+    private let onOwnedRangesChanged: (@Sendable ([AppleTalkNetworkRange]) -> Void)?
 
     public nonisolated let remapper = NetworkNumberRemapper()
     private var policy: PortForwardingPolicy
     private var address: AppleTalkAddress
-    private var remoteVirtualNetwork: UInt16 = 0
-    private var remoteZoneName: String = ""
     private var remoteRoutes: [P2PRouteAdvertisement] = []
 
     private var isOpen = false
@@ -164,7 +210,8 @@ public actor P2PRouterPort: RouterPort {
         localZoneName: String,
         localVirtualNetwork: UInt16,
         closesLinkOnClose: Bool = true,
-        occupiedRangesProvider: @escaping @Sendable () async -> [AppleTalkNetworkRange] = { [] }
+        occupiedRangesProvider: @escaping @Sendable () async -> [AppleTalkNetworkRange] = { [] },
+        onOwnedRangesChanged: (@Sendable ([AppleTalkNetworkRange]) -> Void)? = nil
     ) {
         let portID = "p2p-\(peerID.prefix(12))"
         self.id = portID
@@ -174,11 +221,13 @@ public actor P2PRouterPort: RouterPort {
         self.policy = policy
         self.link = link
         self.closesLinkOnClose = closesLinkOnClose
+        self.peerVirtualNetwork = Data(canonicalPeerID: peerID).map { NodeIdentity.defaultVirtualNetwork(for: $0) }
         self.localPeerID = localPeerID.lowercased()
         self.localDisplayName = localDisplayName
         self.localZoneName = localZoneName
         self.localVirtualNetwork = localVirtualNetwork
         self.occupiedRangesProvider = occupiedRangesProvider
+        self.onOwnedRangesChanged = onOwnedRangesChanged
         self.address = AppleTalkAddress(network: localVirtualNetwork, node: 1, socket: 0)
         self.config = RouterPortConfig(
             id: portID,
@@ -211,14 +260,10 @@ public actor P2PRouterPort: RouterPort {
         remapper.activeAliases
     }
 
-    /// Returns true if `network` belongs to this P2P peer (either its remapped local alias
-    /// range or its remote virtual network).
+    /// Returns true if `network` lies in one of this peer's remapped local ranges.
     public func ownsLocalNetwork(_ network: UInt16) -> Bool {
         if network == 0 { return false }
-        for alias in remapper.activeAliases where alias.localAliasRange.contains(network) {
-            return true
-        }
-        return remoteVirtualNetwork != 0 && network == remoteVirtualNetwork
+        return remapper.activeAliases.contains { $0.localAliasRange.contains(network) }
     }
 
     public func open(
@@ -305,6 +350,7 @@ public actor P2PRouterPort: RouterPort {
     public func close() async {
         guard isOpen else { return }
         isOpen = false
+        onOwnedRangesChanged?([])
         egressQueue.removeAll()
         if closesLinkOnClose {
             try? await sendControl(.goodbye)
@@ -360,8 +406,6 @@ public actor P2PRouterPort: RouterPort {
         }
         switch msg {
         case .hello(_, _, let zoneName, let virtualNet, _):
-            remoteVirtualNetwork = virtualNet
-            remoteZoneName = zoneName
             if remoteRoutes.isEmpty {
                 let fallback = P2PRouteAdvertisement(
                     networkStart: virtualNet,
@@ -393,17 +437,24 @@ public actor P2PRouterPort: RouterPort {
         }
     }
 
-    private func applyRemoteRoutes(_ adverts: [P2PRouteAdvertisement]) async {
+    private func applyRemoteRoutes(_ advertised: [P2PRouteAdvertisement]) async {
+        let adverts = P2PNetworkOwnership.usableAdvertisements(advertised)
         let remoteRanges = adverts.map { AppleTalkNetworkRange(start: $0.networkStart, end: $0.networkEnd) }
         let occupied = await occupiedRangesProvider()
+        guard isOpen else { return }
         let aliases = remapper.updateMappings(remoteRanges: remoteRanges, occupiedRanges: occupied)
+        onOwnedRangesChanged?(aliases.map(\.localAliasRange))
 
         var tuples: [AURPRouteTuple] = []
         var zonesByNet: [UInt16: [String]] = [:]
 
         for adv in adverts {
             let remoteRange = AppleTalkNetworkRange(start: adv.networkStart, end: adv.networkEnd)
-            let mapped = aliases.first(where: { $0.remoteRange == remoteRange })?.localAliasRange ?? remoteRange
+            // No alias left for a colliding range: the route is not installed.
+            guard let mapped = aliases.first(where: { $0.remoteRange == remoteRange })?.localAliasRange else {
+                bridgeLogger.warning("No free network range for \(remoteRange.start)-\(remoteRange.end) advertised by '\(displayName)'; route ignored")
+                continue
+            }
             let isExtended = mapped.start != mapped.end || true
             let tuple = AURPRouteTuple(
                 rangeStart: mapped.start,
@@ -422,6 +473,8 @@ public actor P2PRouterPort: RouterPort {
 
     private func handleIncomingDDP(_ raw: Data) async {
         guard isOpen, let parsed = DDPHelper.parse(raw, lapType: 2) else { return }
+        // Ingress filter: only sources on networks this peer advertised (§7.3 Invariant 4).
+        guard P2PNetworkOwnership.ownsSource(of: parsed, remapper: remapper) || isFromPeerRouter(parsed) else { return }
         guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: policy) else { return }
         let rewritten = remapper.rewriteIngress(parsed)
         let incoming = IncomingRouterPacket(
@@ -433,9 +486,20 @@ public actor P2PRouterPort: RouterPort {
         onPacketCallback?(incoming)
     }
 
+    /// Whether the peer's router itself sent `datagram`. A router that bridges a LAN advertises
+    /// only the cables behind it, not its own virtual network, but sends NBP `FwdReq`
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 7) and ZIP Queries (Ch. 8) from there. Nothing else is
+    /// accepted from that network, so it can never be the client of a service.
+    private func isFromPeerRouter(_ datagram: DDPDatagram) -> Bool {
+        guard let peerVirtualNetwork, datagram.source.network == peerVirtualNetwork,
+              (1...0xFD).contains(datagram.source.node) else { return false }
+        return datagram.protocolType == DDPConstants.protocolNBP || datagram.protocolType == ZIPConstants.ddpProtocolType
+    }
+
     private func handleLinkClosed() async {
         guard isOpen else { return }
         isOpen = false
+        onOwnedRangesChanged?([])
         await onExteriorEventCallback?(.peerDisconnected(portID: id))
     }
 }
@@ -453,14 +517,29 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         let link: any PeerChannelLink
         let remapper: NetworkNumberRemapper
         var policy: PortForwardingPolicy
-        var knownNetworks: Set<UInt16>
+        /// The network derived from the peer's public key; it always belongs to the peer.
+        let virtualNetwork: UInt16
+        /// The peer's latest `"ctrl"` route advertisements.
+        var adverts: [P2PRouteAdvertisement] = []
         var rxTask: Task<Void, Never>?
+        var ctrlTask: Task<Void, Never>?
+        /// Distinguishes this attachment from a later one for the same peer.
+        let attachID = UUID()
+
+        func cancelTasks() {
+            rxTask?.cancel()
+            ctrlTask?.cancel()
+        }
     }
 
     private var localAddress: AppleTalkAddress
     private var localZone: String
     private var peers: [String: AttachedPeer] = [:]
+    /// Received datagrams nobody has read yet, oldest first.
     private var pendingDatagrams: [AppleTalkDatagram] = []
+    /// Most unread datagrams kept. DDP is best effort, so the oldest is dropped when no
+    /// service reads the queue.
+    static let maxPendingDatagrams = 1024
     private var readWaiters: [(id: UUID, cont: CheckedContinuation<AppleTalkDatagram?, any Error>)] = []
     private var pendingReadWaiterIDs: Set<UUID> = []
     private var cancelledReadWaiterIDs: Set<UUID> = []
@@ -468,7 +547,8 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var gameLobbySockets: Set<UInt8> = []
     private var egressQueue = P2PGameModePriorityQueue<(link: any PeerChannelLink, wire: Data)>(maxDepth: 256)
     private var isDrainingEgress = false
-    private var onLearnedPeerNetwork: (@Sendable (String, UInt16) -> Void)?
+    private var onPeerRangesChanged: (@Sendable (String, [AppleTalkNetworkRange], AppleTalkNetworkRange?) -> Void)?
+    private var externallyOccupiedRanges: (@Sendable (String) async -> [AppleTalkNetworkRange])?
 
     public init(virtualNetwork: UInt16, localNode: UInt8 = 1, localZone: String = "AfterTalk") {
         self.localAddress = AppleTalkAddress(network: virtualNetwork, node: localNode, socket: 0)
@@ -503,10 +583,21 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         egressQueue.stats
     }
 
-    /// Installs a callback fired whenever a P2P peer's inbound DDP header reveals a new
-    /// source AppleTalk network (e.g. a browser peer's startup network `65280..65534`).
-    public func setLearnedNetworkCallback(_ callback: (@Sendable (String, UInt16) -> Void)?) {
-        self.onLearnedPeerNetwork = callback
+    /// Installs a callback fired with a peer's complete set of local (remapped) network ranges
+    /// whenever its attachment or route advertisements change them, and with an empty list when
+    /// the peer is detached. The last argument is the local range of the peer's own network, which
+    /// follows from its public key; the other ranges are the peer's claims (`docs/P2P_PROTOCOL.md`
+    /// §6). It is nil when the peer is detached.
+    public func setPeerRangesCallback(
+        _ callback: (@Sendable (String, [AppleTalkNetworkRange], AppleTalkNetworkRange?) -> Void)?
+    ) {
+        self.onPeerRangesChanged = callback
+    }
+
+    /// Installs a provider of ranges in use outside this service (local router cables and other
+    /// peers' router ports), given the peer whose own ranges to leave out.
+    public func setOccupiedRangesProvider(_ provider: (@Sendable (String) async -> [AppleTalkNetworkRange])?) {
+        self.externallyOccupiedRanges = provider
     }
 
     public func acquiredLocalAddress() async -> AppleTalkAddress? {
@@ -520,8 +611,9 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     public func close() async {
         isOpen = false
         egressQueue.removeAll()
-        for (_, peer) in peers {
-            peer.rxTask?.cancel()
+        for (key, peer) in peers {
+            peer.cancelTasks()
+            onPeerRangesChanged?(key, [], nil)
         }
         peers.removeAll()
         let waiters = readWaiters
@@ -545,37 +637,112 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         link: any PeerChannelLink
     ) {
         let key = peerID.lowercased()
-        peers[key]?.rxTask?.cancel()
-
-        let remapper = NetworkNumberRemapper()
-        let occupied = allOccupiedRanges()
-        let remoteRange = AppleTalkNetworkRange(start: remoteVirtualNetwork, end: remoteVirtualNetwork)
-        let aliases = remapper.updateMappings(remoteRanges: [remoteRange], occupiedRanges: occupied)
-        let mappedNet = aliases.first?.localAliasRange.start ?? remoteVirtualNetwork
+        peers.removeValue(forKey: key)?.cancelTasks()
 
         var entry = AttachedPeer(
             peerID: key,
             displayName: displayName,
             isPublicGuest: isPublicGuest,
             link: link,
-            remapper: remapper,
+            remapper: NetworkNumberRemapper(),
             policy: policy,
-            knownNetworks: [mappedNet],
-            rxTask: nil
+            virtualNetwork: remoteVirtualNetwork
         )
+        let attachID = entry.attachID
         let stream = link.incomingDDP
         entry.rxTask = Task { [weak self] in
             for await raw in stream {
                 guard let self else { break }
-                await self.handlePeerDDP(peerID: key, raw: raw)
+                await self.handlePeerDDP(peerID: key, attachID: attachID, raw: raw)
+            }
+        }
+        let control = link.incomingControl
+        entry.ctrlTask = Task { [weak self] in
+            for await raw in control {
+                guard let self else { break }
+                await self.handlePeerControl(peerID: key, attachID: attachID, raw: raw)
             }
         }
         peers[key] = entry
+        // Map the peer's own virtual network now, before any datagram can be handled.
+        updateMappings(peerID: key, external: [])
     }
 
     public func detachPeer(peerID: String) {
         let key = peerID.lowercased()
-        peers.removeValue(forKey: key)?.rxTask?.cancel()
+        guard let removed = peers.removeValue(forKey: key) else { return }
+        removed.cancelTasks()
+        onPeerRangesChanged?(key, [], nil)
+    }
+
+    /// Recomputes a peer's network mappings, for example after a router port for the peer (and
+    /// with it a set of local cable ranges) has been attached.
+    public func refreshPeerMappings(peerID: String) async {
+        let key = peerID.lowercased()
+        guard let attachID = peers[key]?.attachID else { return }
+        let external = await externallyOccupiedRanges?(key) ?? []
+        guard peers[key]?.attachID == attachID else { return }
+        updateMappings(peerID: key, external: external)
+    }
+
+    /// Ranges in use on this service by the node itself and by every peer except `peerID`.
+    public func occupiedRanges(excludingPeer peerID: String) -> [AppleTalkNetworkRange] {
+        let key = peerID.lowercased()
+        var ranges = [AppleTalkNetworkRange(start: localAddress.network, end: localAddress.network)]
+        for (other, peer) in peers where other != key {
+            ranges.append(contentsOf: peer.remapper.activeAliases.map(\.localAliasRange))
+        }
+        return ranges
+    }
+
+    /// Tracks the peer's `hello` / `routesSync` / `routesDelta` messages (`docs/P2P_PROTOCOL.md`
+    /// §6), so hosts on a LAN the peer bridges can reach this node's services.
+    private func handlePeerControl(peerID: String, attachID: UUID, raw: Data) async {
+        guard isOpen, var peer = peers[peerID], peer.attachID == attachID,
+              let message = try? JSONDecoder().decode(P2PControlMessage.self, from: raw) else { return }
+        switch message {
+        case .routesSync(let routes):
+            peer.adverts = routes
+        case .routesDelta(let added, let removedStarts):
+            peer.adverts.removeAll { adv in
+                removedStarts.contains(adv.networkStart) || added.contains { $0.networkStart == adv.networkStart }
+            }
+            peer.adverts.append(contentsOf: added)
+        case .hello, .serviceCapabilities, .keepalive, .goodbye:
+            // The virtual network in `hello` is a claim; the real one follows from the peer's
+            // public key and is already mapped.
+            return
+        }
+        peer.adverts = P2PNetworkOwnership.usableAdvertisements(peer.adverts)
+        peers[peerID] = peer
+        await refreshPeerMappings(peerID: peerID)
+    }
+
+    /// Networks a standalone node never uses unchanged for a peer: the low numbers private LANs
+    /// normally use and the startup range `65280...65534` (*Inside AppleTalk, 2nd Ed.*, Ch. 4).
+    /// This node does not know the cables around it, so an identity mapping there could take
+    /// over the numbers of a real local network. Peers' virtual networks lie between the two.
+    private static let neverIdentityRanges = [
+        AppleTalkNetworkRange(start: 1, end: 9999),
+        AppleTalkNetworkRange(start: 65000, end: 65535),
+    ]
+
+    private func updateMappings(peerID key: String, external: [AppleTalkNetworkRange]) {
+        guard let peer = peers[key] else { return }
+        // The key-derived network comes first, so advertised routes cannot displace it.
+        var remote = [AppleTalkNetworkRange(start: peer.virtualNetwork, end: peer.virtualNetwork)]
+        for adv in peer.adverts {
+            let range = AppleTalkNetworkRange(start: adv.networkStart, end: adv.networkEnd)
+            if !remote.contains(range) { remote.append(range) }
+        }
+        let aliases = peer.remapper.updateMappings(
+            remoteRanges: remote,
+            occupiedRanges: occupiedRanges(excludingPeer: key) + external + Self.neverIdentityRanges
+        )
+        onPeerRangesChanged?(
+            key, aliases.map(\.localAliasRange),
+            aliases.first { $0.remoteRange == remote[0] }?.localAliasRange
+        )
     }
 
     public func updatePeerPolicy(peerID: String, policy: PortForwardingPolicy) {
@@ -587,7 +754,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     public func resolveOrigin(for address: AppleTalkAddress?) -> (peerID: String, displayName: String, isPublicGuest: Bool)? {
         guard let net = address?.network, net != 0 else { return nil }
         for peer in peers.values {
-            if peer.knownNetworks.contains(net) || peer.remapper.activeAliases.contains(where: { $0.localAliasRange.contains(net) }) {
+            if peer.remapper.activeAliases.contains(where: { $0.localAliasRange.contains(net) }) {
                 return (peer.peerID, peer.displayName, peer.isPublicGuest)
             }
         }
@@ -606,7 +773,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             source: src,
             destination: destination,
             protocolType: protocolType,
-            payload: payload
+            payload: protocolType == DDPConstants.protocolNBP ? namingThisNode(inNBP: payload) : payload
         )
 
         // Broadcast / NBP lookup -> fan out to all connected peers
@@ -627,8 +794,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
 
         // Unicast -> route to the peer owning destination.network
         if let target = peers.values.first(where: {
-            $0.knownNetworks.contains(destination.network)
-                || $0.remapper.activeAliases.contains(where: { $0.localAliasRange.contains(destination.network) })
+            $0.remapper.activeAliases.contains(where: { $0.localAliasRange.contains(destination.network) })
         }) {
             let rewritten = target.remapper.rewriteEgress(datagram)
             let wire = DDPHelper.buildLongHeader(
@@ -642,7 +808,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             return
         }
 
-        // Fallback fan-out if destination network hasn't been learned yet
+        // Fallback fan-out if no peer has advertised the destination network yet
         let priority = P2PGameModeClassifier.classify(datagram, gameLobbySockets: gameLobbySockets)
         for peer in peers.values {
             let wire = DDPHelper.buildLongHeader(
@@ -653,6 +819,35 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             )
             try? await dispatchEgress(wire: wire, to: peer.link, priority: priority)
         }
+    }
+
+    /// Makes an outgoing NBP `LkUp` or `LkUp-Reply` name this node's own address.
+    ///
+    /// A browser host mirrors both here from its in-page node, whose address (usually in the
+    /// startup range) means nothing to the peer. The datagram's source is this service's
+    /// address, so the tuples (*Inside AppleTalk, 2nd Ed.*, Ch. 7, Fig. 7-2) must name it too:
+    /// a peer only routes to, and only accepts, networks that were advertised to it.
+    private func namingThisNode(inNBP payload: Data) -> Data {
+        var bytes = [UInt8](payload)
+        guard bytes.count >= 2 else { return payload }
+        // Byte 0: function in the high nibble, tuple count in the low nibble; byte 1: NBP ID.
+        let function = bytes[0] >> 4
+        guard function == NBPConstants.lookup || function == NBPConstants.lookupReply else { return payload }
+        var offset = 2
+        for _ in 0..<Int(bytes[0] & 0x0F) {
+            // Tuple: network (2), node (1), socket (1), enumerator (1), then three
+            // length-prefixed strings (object, type, zone).
+            guard offset + 5 <= bytes.count else { return payload }
+            bytes[offset] = UInt8(localAddress.network >> 8)
+            bytes[offset + 1] = UInt8(localAddress.network & 0xFF)
+            bytes[offset + 2] = localAddress.node
+            offset += 5
+            for _ in 0..<3 {
+                guard offset < bytes.count else { return payload }
+                offset += 1 + Int(bytes[offset])
+            }
+        }
+        return Data(bytes)
     }
 
     private func dispatchEgress(
@@ -721,14 +916,13 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         }
     }
 
-    private func handlePeerDDP(peerID: String, raw: Data) {
-        guard isOpen, var peer = peers[peerID], let parsed = DDPHelper.parse(raw, lapType: 2) else { return }
+    private func handlePeerDDP(peerID: String, attachID: UUID, raw: Data) {
+        guard isOpen, let peer = peers[peerID], peer.attachID == attachID,
+              let parsed = DDPHelper.parse(raw, lapType: 2) else { return }
+        // Ingress filter: only sources on networks this peer advertised (§7.3 Invariant 4).
+        guard P2PNetworkOwnership.ownsSource(of: parsed, remapper: peer.remapper) else { return }
         guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: peer.policy) else { return }
         let rewritten = peer.remapper.rewriteIngress(parsed)
-        var learnedNets: [UInt16] = []
-        if rewritten.source.network != 0 {
-            learnedNets.append(rewritten.source.network)
-        }
 
         // Virtual router boundary for standalone P2P nodes (*Inside AppleTalk, 2nd Ed.*,
         // Ch. 8 pp. 8-19–8-20): when a bridged remote peer's `AppleTalkRouter` forwards an
@@ -741,23 +935,9 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
            rewritten.destination.socket == NBPConstants.nisSocket,
            (rewritten.destination.network == localAddress.network || rewritten.destination.network == 0),
            let nbpReq = NBPParser.parseSingleTupleRequest(rewritten.payload) {
-            if nbpReq.tuple.network != 0 {
-                learnedNets.append(nbpReq.tuple.network)
-            }
             if nbpReq.function == NBPConstants.fwdReq || nbpReq.function == NBPConstants.brRq,
                let lkUpPayload = NBPBuilder.rewriteFunction(rewritten.payload, to: NBPConstants.lookup) {
                 effectivePayload = lkUpPayload
-            }
-        }
-
-        var newlyLearned: [UInt16] = []
-        for net in learnedNets where peer.knownNetworks.insert(net).inserted {
-            newlyLearned.append(net)
-        }
-        if !newlyLearned.isEmpty {
-            peers[peerID] = peer
-            for net in newlyLearned {
-                onLearnedPeerNetwork?(peerID, net)
             }
         }
 
@@ -776,16 +956,11 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             let w = readWaiters.removeFirst()
             w.cont.resume(returning: dgram)
         } else {
+            if pendingDatagrams.count >= Self.maxPendingDatagrams {
+                pendingDatagrams.removeFirst()
+            }
             pendingDatagrams.append(dgram)
         }
-    }
-
-    private func allOccupiedRanges() -> [AppleTalkNetworkRange] {
-        var ranges = [AppleTalkNetworkRange(start: localAddress.network, end: localAddress.network)]
-        for p in peers.values {
-            ranges.append(contentsOf: p.remapper.activeAliases.map(\.localAliasRange))
-        }
-        return ranges
     }
 }
 
@@ -817,7 +992,7 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
             self.parent = parent
             self.peerID = parent.upstream.peerID
             self.isRelayed = parent.upstream.isRelayed
-            let (dStream, dCont) = AsyncStream.makeStream(of: Data.self)
+            let (dStream, dCont) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(2048))
             let (cStream, cCont) = AsyncStream.makeStream(of: Data.self)
             self.incomingDDP = dStream
             self.ddpCont = dCont

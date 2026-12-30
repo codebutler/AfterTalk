@@ -248,6 +248,30 @@ test('AppleDouble ._* resource fork and FinderInfo preserve each other across wr
   assert.deepEqual(await bridge.listDir(handleId, ''), []);
 });
 
+test('a case-only rename keeps the file and its resource fork, also when writing the new name fails', async () => {
+  const dirHandle = createVirtualDirectoryHandle('Case', { Readme: 'precious' });
+  const bridge = new FileSystemAccessBridge({ windowObj: {} });
+  const { handleId } = bridge.registerDirectoryHandle(dirHandle);
+  await bridge.writeResourceFork(handleId, 'Readme', 0, enc.encode('RSRC'), true);
+
+  await bridge.renameEntry(handleId, 'Readme', 'README');
+  assert.deepEqual((await bridge.listDir(handleId, '')).map((e) => e.name), ['README']);
+  assert.equal((await bridge.stat(handleId, 'README')).resourceForkSize, 4);
+
+  // The disk fills up (or the permission is revoked) before the new name exists.
+  const getFileHandle = dirHandle.getFileHandle.bind(dirHandle);
+  dirHandle.getFileHandle = async (name, options) => {
+    if (name === 'ReadMe' && options?.create) throw new DOMException('full', 'QuotaExceededError');
+    return getFileHandle(name, options);
+  };
+  await assert.rejects(() => bridge.renameEntry(handleId, 'README', 'ReadMe'));
+  const contents = [];
+  for await (const [name, handle] of dirHandle.entries()) {
+    if (!name.startsWith('._')) contents.push(await (await handle.getFile()).text());
+  }
+  assert.ok(contents.includes('precious'), 'the data must still be on disk');
+});
+
 test('read-only directory handle blocks all mutations while permitting reads', async () => {
   const dirHandle = createVirtualDirectoryHandle('ReadOnly', {
     'Info.txt': 'immutable',

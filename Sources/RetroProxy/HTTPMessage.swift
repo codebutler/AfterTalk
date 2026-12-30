@@ -142,10 +142,12 @@ public struct HTTPRequest: Sendable, Equatable {
     ///   - stripCredentials: When `true` (e.g. Wayback Machine rerouting to a third-party
     ///     archive host), strips origin-specific credential headers (`Cookie`, `Authorization`,
     ///     `Proxy-Authorization`) so private session tokens never leak to `web.archive.org`.
+    ///   - via: This proxy's `Via` pseudonym (RFC 9110 §7.6.3), appended to the client's own.
     public func serializeUpstreamRequest(
         endpoint: HTTPTargetEndpoint,
         acceptEncoding: String = "gzip, deflate",
-        stripCredentials: Bool = false
+        stripCredentials: Bool = false,
+        via: String? = nil
     ) -> Data {
         var lines: [String] = []
         lines.append("\(method) \(endpoint.pathAndQuery) HTTP/1.1")
@@ -186,6 +188,9 @@ public struct HTTPRequest: Sendable, Equatable {
         // Request only encodings our pure-Swift inflater decodes (never brotli/zstd).
         if !acceptEncoding.isEmpty {
             lines.append("Accept-Encoding: \(acceptEncoding)")
+        }
+        if let via {
+            lines.append("Via: \(isHTTP10 ? "1.0" : "1.1") \(via)")
         }
         lines.append("Connection: close")
         if !body.isEmpty || method.uppercased() == "POST" || method.uppercased() == "PUT" {
@@ -565,6 +570,84 @@ public enum HTTPWireParser {
             }
         }
         return nil
+    }
+}
+
+// MARK: - Incremental HTTP Request Reader
+
+/// Collects one HTTP request from a TCP stream (RFC 9112 §3, §6), scanning every byte once.
+///
+/// ``HTTPWireParser/parseRequest(from:maxBodyBytes:)`` starts over on each call, which costs
+/// quadratic time for a large body arriving in small segments.
+struct HTTPRequestReader {
+    private enum State {
+        case head
+        /// `Content-Length` framing: complete once `total` bytes are buffered.
+        case fixed(total: Int)
+        /// Chunked framing, decoded by the incremental response parser, which shares it
+        /// (RFC 9112 §7.1).
+        case chunked(HTTPRequest, IncrementalHTTPResponseParser)
+    }
+
+    private let maxBodyBytes: Int
+    private var state = State.head
+    /// Received bytes. After a complete request, those that follow it.
+    private(set) var buffer = Data()
+
+    init(maxBodyBytes: Int = 32 * 1024 * 1024) {
+        self.maxBodyBytes = maxBodyBytes
+    }
+
+    /// Adds bytes that belong to whatever follows the request.
+    mutating func appendTrailing(_ bytes: Data) {
+        buffer.append(bytes)
+    }
+
+    /// Adds received bytes and returns the request once it is complete.
+    mutating func feed(_ bytes: Data) throws -> HTTPRequest? {
+        if case .chunked(let request, var parser) = state {
+            let response = try parser.feed(bytes)
+            state = .chunked(request, parser)
+            return response.map { Self.request(request, body: $0.body) }
+        }
+
+        // A header terminator can begin in the last three bytes of the previous segment.
+        let scanStart = max(0, buffer.count - 3)
+        buffer.append(bytes)
+        if case .head = state {
+            guard HTTPWireParser.findHeaderEnd(in: buffer[scanStart...]) != nil else {
+                if buffer.count > HTTPWireParser.maxHeaderBytes { throw HTTPParseError.headerTooLarge }
+                return nil
+            }
+            guard let (head, bodyStart) = HTTPWireParser.findHeaderEnd(in: buffer) else { return nil }
+            if bodyStart > HTTPWireParser.maxHeaderBytes { throw HTTPParseError.headerTooLarge }
+            let headers = try HTTPWireParser.parseHeaders(Array(HTTPWireParser.splitHeaderLines(buffer[head]).dropFirst()))
+            if HTTPWireParser.isChunked(headers: headers) {
+                let body = Data(buffer[bodyStart...])
+                // Parse the head alone, as a request with an empty chunked body.
+                guard let request = try HTTPWireParser.parseRequest(
+                    from: buffer[..<bodyStart] + Data("0\r\n\r\n".utf8)
+                )?.request else { return nil }
+                buffer = Data()
+                var parser = IncrementalHTTPResponseParser(maxBodyBytes: maxBodyBytes)
+                _ = try parser.feed(Data("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".utf8))
+                state = .chunked(request, parser)
+                return try feed(body)
+            }
+            let length = HTTPWireParser.parseContentLength(headers: headers) ?? 0
+            if length > maxBodyBytes { throw HTTPParseError.bodyTooLarge }
+            state = .fixed(total: bodyStart + length)
+        }
+        guard case .fixed(let total) = state, buffer.count >= total,
+              let parsed = try HTTPWireParser.parseRequest(from: buffer, maxBodyBytes: maxBodyBytes) else { return nil }
+        buffer = Data(buffer.dropFirst(parsed.bytesConsumed))
+        return parsed.request
+    }
+
+    private static func request(_ head: HTTPRequest, body: Data) -> HTTPRequest {
+        var request = head
+        request.body = body
+        return request
     }
 }
 

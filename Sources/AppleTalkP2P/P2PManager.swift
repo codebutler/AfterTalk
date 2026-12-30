@@ -198,49 +198,89 @@ public struct P2PSnapshot: Equatable, Sendable {
 
 // MARK: - Shared Peer Origin Resolution Table
 
-/// Thread-safe synchronous map from P2P virtual/aliased AppleTalk networks to verified
-/// ``AFPSessionOrigin`` so `AFPServerConfig.sessionOriginResolver` can resolve origins
+/// Thread-safe synchronous map from the AppleTalk networks each peer owns on this host to its
+/// verified ``AFPSessionOrigin``, so `AFPServerConfig.sessionOriginResolver` can resolve origins
 /// synchronously inside `ASPGetStatus` and `FPLogin` on both native and WASI builds
 /// (`docs/P2P_PROTOCOL.md` §7.3 Invariant 4).
-private final class PeerOriginTable: @unchecked Sendable {
-    private let lock = NSLock()
-    private var entries: [String: (networks: Set<UInt16>, ranges: [AppleTalkNetworkRange], origin: AFPSessionOrigin)] = [:]
+///
+/// The ranges are the collision-free local ones reported by `P2PAppleTalkService` and
+/// `P2PRouterPort`. Both drop datagrams from any other source network, so an address outside
+/// the table did not come from a peer.
+final class PeerOriginTable: @unchecked Sendable {
+    private struct Entry {
+        var origin: AFPSessionOrigin?
+        var serviceRanges: [AppleTalkNetworkRange] = []
+        var portRanges: [AppleTalkNetworkRange] = []
+        /// Set once the peer's link has been torn down.
+        var departedAt: ContinuousClock.Instant?
 
-    func set(peerID: String, networks: Set<UInt16>, ranges: [AppleTalkNetworkRange], origin: AFPSessionOrigin) {
-        lock.lock()
-        let key = peerID.lowercased()
-        let existingNets = entries[key]?.networks ?? []
-        entries[key] = (existingNets.union(networks), ranges, origin)
-        lock.unlock()
+        func owns(_ network: UInt16) -> Bool {
+            serviceRanges.contains { $0.contains(network) } || portRanges.contains { $0.contains(network) }
+        }
     }
 
-    func addNetwork(peerID: String, network: UInt16) {
-        guard network != 0 else { return }
-        lock.lock()
+    /// How long a departed peer's networks stay attributed to it. An ASP session outlives the
+    /// link by up to its two-minute tickle timeout (*Inside AppleTalk, 2nd Ed.*, Ch. 11), and
+    /// must not turn into a local-LAN session in that time.
+    private static let departedRetention: Duration = .seconds(600)
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+
+    func setOrigin(_ origin: AFPSessionOrigin, for peerID: String) {
+        updateLive(peerID) { $0.origin = origin }
+    }
+
+    /// Ranges the standalone datagram service assigned to the peer.
+    func setServiceRanges(_ ranges: [AppleTalkNetworkRange], for peerID: String) {
+        updateLive(peerID, isRelease: ranges.isEmpty) { $0.serviceRanges = ranges }
+    }
+
+    /// Ranges the peer's router port assigned to it.
+    func setPortRanges(_ ranges: [AppleTalkNetworkRange], for peerID: String) {
+        updateLive(peerID, isRelease: ranges.isEmpty) { $0.portRanges = ranges }
+    }
+
+    /// `isRelease` marks the empty-range notice of a closing link, which must not erase what a
+    /// departed peer owned.
+    private func updateLive(_ peerID: String, isRelease: Bool = false, _ change: (inout Entry) -> Void) {
         let key = peerID.lowercased()
-        if var cur = entries[key] {
-            cur.networks.insert(network)
-            entries[key] = cur
+        lock.lock()
+        defer { lock.unlock() }
+        var entry = entries[key]
+        if entry == nil || entry?.departedAt != nil {
+            if isRelease { return }
+            entry = Entry()
         }
-        lock.unlock()
+        guard var updated = entry else { return }
+        change(&updated)
+        entries[key] = updated
     }
 
     func remove(peerID: String) {
+        let now = ContinuousClock.now
         lock.lock()
-        entries.removeValue(forKey: peerID.lowercased())
-        lock.unlock()
+        defer { lock.unlock() }
+        entries = entries.filter { _, entry in
+            entry.departedAt.map { now - $0 < Self.departedRetention } ?? true
+        }
+        entries[peerID.lowercased()]?.departedAt = now
     }
 
     func resolve(_ address: AppleTalkAddress?) -> AFPSessionOrigin {
         guard let net = address?.network, net != 0 else { return .localLAN }
         lock.lock()
-        defer { lock.unlock() }
-        for entry in entries.values {
-            if entry.networks.contains(net) || entry.ranges.contains(where: { $0.contains(net) }) {
-                return entry.origin
-            }
+        let owners = entries.filter { $0.value.owns(net) }
+        lock.unlock()
+        let live = owners.filter { $0.value.departedAt == nil }
+        let candidates = live.isEmpty ? owners : live
+        guard let owner = candidates.first else { return .localLAN }
+        // A network that a peer owns while its session is still being set up, or that two peers
+        // own (which remapping prevents), gets the least access rather than a guess.
+        guard candidates.count == 1, let origin = owner.value.origin else {
+            return .p2pPublicGuest(peerID: owner.key, displayName: "Guest")
         }
-        return .localLAN
+        return origin
     }
 }
 
@@ -277,6 +317,21 @@ public actor P2PManager {
         var routerPort: P2PRouterPort?
         var remoteVirtualNetwork: UInt16
         var state: PeerConnectionState
+        let startedAt = ContinuousClock.now
+    }
+
+    /// A peer connected, or connecting, without mutual trust.
+    private struct PublicGuest {
+        let encryptionPublicKeyHex: String
+        let displayName: String
+        /// True for a peer that sent us `public_hello`, false for one we chose to visit.
+        let isInbound: Bool
+    }
+
+    /// A trusted link that is down and being offered again.
+    private struct LinkFailure {
+        var nextAttempt: ContinuousClock.Instant
+        var attempts = 0
     }
 
     public nonisolated let identity: NodeIdentity
@@ -320,6 +375,7 @@ public actor P2PManager {
         let isOfferer: Bool
         var localOfferSDP: String?
         var answered: Bool
+        let createdAt = ContinuousClock.now
     }
 
     private struct TrackedRouterPort {
@@ -334,7 +390,10 @@ public actor P2PManager {
     private var pendingPresenceReplyTask: Task<Void, Never>?
     private var directoryCards: [String: DirectoryPeerCard] = [:]
     private var activeSessions: [String: ActivePeerSession] = [:]
-    private var publicGuests: [String: (encryptionPublicKeyHex: String, displayName: String)] = [:]
+    private var publicGuests: [String: PublicGuest] = [:]
+    private var linkFailures: [String: LinkFailure] = [:]
+    /// Digests of signals already handled, per peer, with the time each may be forgotten.
+    private var handledSignals: [String: [Data: ContinuousClock.Instant]] = [:]
     private var pendingWebRTCTransports: [String: PendingWebRTC] = [:]
     private var inMemoryEstablishingPeers: Set<String> = []
     /// Per-peer monotonic generation bumped on every disconnect/revoke/stop so an in-flight
@@ -361,6 +420,15 @@ public actor P2PManager {
 
     private static let directoryTTLSeconds: TimeInterval = 180
     private static let directoryMaxEntries = 500
+    /// Most guests served at once while visibility is Public.
+    static let maxInboundGuests = 16
+    /// A guest whose link is not up by then is dropped.
+    private static let guestConnectTimeout: Duration = .seconds(60)
+    /// An own offer older than this is replaced, not sent again: its ICE candidates are stale.
+    private static let offerLifetime: Duration = .seconds(60)
+    /// Time a failed link gets to recover by itself, or to be closed by the peer's `bye`.
+    private static let linkFailureGrace: Duration = .seconds(10)
+    private static let maxHandledSignalsPerPeer = 1024
 
     public init(
         identity: NodeIdentity,
@@ -726,6 +794,8 @@ public actor P2PManager {
             await router.detachPort(id: port.id)
             return false
         }
+        // The service can now see the router's cable ranges; keep its aliases clear of them.
+        await datagramService.refreshPeerMappings(peerID: key)
         return true
     }
 
@@ -847,25 +917,7 @@ public actor P2PManager {
 
     /// Resolve an ASP workstation address back to `.p2pTrusted` or `.p2pPublicGuest` for `AFPServerConfig.sessionOriginResolver`.
     public func resolveAFPSessionOrigin(for address: AppleTalkAddress?) async -> AFPSessionOrigin {
-        if let hit = await datagramService.resolveOrigin(for: address) {
-            return hit.isPublicGuest
-                ? .p2pPublicGuest(peerID: hit.peerID, displayName: hit.displayName)
-                : .p2pTrusted(peerID: hit.peerID, displayName: hit.displayName)
-        }
-        guard let net = address?.network, net != 0 else { return .localLAN }
-        for session in activeSessions.values {
-            if let port = session.routerPort, await port.ownsLocalNetwork(net) {
-                return session.isPublicGuest
-                    ? .p2pPublicGuest(peerID: session.peerID, displayName: session.displayName)
-                    : .p2pTrusted(peerID: session.peerID, displayName: session.displayName)
-            }
-            if session.remoteVirtualNetwork == net {
-                return session.isPublicGuest
-                    ? .p2pPublicGuest(peerID: session.peerID, displayName: session.displayName)
-                    : .p2pTrusted(peerID: session.peerID, displayName: session.displayName)
-            }
-        }
-        return .localLAN
+        peerOriginTable.resolve(address)
     }
 
     // MARK: - Lifecycle
@@ -879,8 +931,11 @@ public actor P2PManager {
         let gen = lifecycleGeneration
 
         let table = peerOriginTable
-        await datagramService.setLearnedNetworkCallback { peerID, net in
-            table.addNetwork(peerID: peerID, network: net)
+        await datagramService.setPeerRangesCallback { peerID, ranges, _ in
+            table.setServiceRanges(ranges, for: peerID)
+        }
+        await datagramService.setOccupiedRangesProvider { [weak self] peerKey in
+            await self?.routerRanges(excludingPeer: peerKey) ?? []
         }
         await propagateGameLobbySockets()
         await signaling.start()
@@ -921,7 +976,7 @@ public actor P2PManager {
         await publishPresenceIfVisible()
         guard isRunning, lifecycleGeneration == gen else { return }
         for peer in trustStore.trustedPeers {
-            await initiatePeerConnection(peerID: peer.peerID, encryptionPublicKeyHex: peer.encryptionPublicKeyHex, displayName: peer.displayName, isPublicGuest: false)
+            await launchPeerConnection(peerID: peer.peerID, encryptionPublicKeyHex: peer.encryptionPublicKeyHex, displayName: peer.displayName, isPublicGuest: false)
             guard isRunning, lifecycleGeneration == gen else { return }
         }
 
@@ -991,6 +1046,7 @@ public actor P2PManager {
         pendingWebRTCTransports.removeAll()
         inMemoryEstablishingPeers.removeAll()
         publicGuests.removeAll()
+        linkFailures.removeAll()
         subscribedTopics.removeAll()
         await signaling.stop()
         // Wait for cancelled background tasks (especially any in-flight `handleSignalingEvent`)
@@ -1016,6 +1072,7 @@ public actor P2PManager {
             }
         }
         if isRunning && config.visibility != oldVis {
+            await dropInboundGuestsUnlessPublic()
             await publishPresenceIfVisible()
         }
         if config.autoLANBridge != oldBridge || config.zoneName != oldZone {
@@ -1047,9 +1104,18 @@ public actor P2PManager {
     public func setVisibility(_ visibility: PeerVisibility) async {
         config.visibility = visibility
         if isRunning {
+            await dropInboundGuestsUnlessPublic()
             await publishPresenceIfVisible()
         }
         notifCont.yield(.snapshotChanged)
+    }
+
+    /// Ends all guest sessions once this node no longer offers Public access.
+    private func dropInboundGuestsUnlessPublic() async {
+        guard config.visibility != .publicOpen else { return }
+        for key in publicGuests.filter({ $0.value.isInbound }).keys {
+            await disconnectPeerImmediately(peerID: key)
+        }
     }
 
     public func currentConfig() -> P2PNodeConfig {
@@ -1109,10 +1175,14 @@ public actor P2PManager {
             zoneName: zoneHint,
             note: note,
             permissions: permissions,
-            inviteToken: parsed.inviteToken
+            inviteToken: parsed.inviteToken,
+            // A bare peer ID only works for peers listed in the Directory.
+            viaDirectory: parsed.encryptionPublicKey == nil
         )
     }
 
+    /// Sends a Trust Request to a peer known by its keys. `viaDirectory` tells the recipient that
+    /// it was picked from the public Directory, which `.codesAndInvitesOnly` nodes refuse.
     @discardableResult
     public func sendTrustRequest(
         peerID: String,
@@ -1121,7 +1191,8 @@ public actor P2PManager {
         zoneName: String = "",
         note: String = "",
         permissions: PeerPermissions = .defaultTrusted,
-        inviteToken: String? = nil
+        inviteToken: String? = nil,
+        viaDirectory: Bool = true
     ) async throws -> PendingTrustRequest {
         let req = trustStore.recordOutgoingRequest(
             peerID: peerID,
@@ -1141,7 +1212,8 @@ public actor P2PManager {
             toPeerID: peerID,
             recipientEncPubHex: encryptionPublicKeyHex,
             note: note,
-            inviteToken: inviteToken
+            inviteToken: inviteToken,
+            viaDirectory: viaDirectory
         )
         notifCont.yield(.snapshotChanged)
         return req
@@ -1153,7 +1225,11 @@ public actor P2PManager {
         guard let card = directoryCards[key], card.isPublicOpen else {
             throw P2PIdentityError.invalidPeerCode("Peer is not advertising Public access.")
         }
-        publicGuests[key] = (card.encryptionPublicKeyHex, card.displayName)
+        publicGuests[key] = PublicGuest(
+            encryptionPublicKeyHex: card.encryptionPublicKeyHex,
+            displayName: card.displayName,
+            isInbound: false
+        )
         await subscribeOnce(topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, key), since: nil)
         try await sendSealedInboxMessage(
             kind: .publicHello,
@@ -1216,6 +1292,14 @@ public actor P2PManager {
     /// its WebRTC transport, router port, and active AFP sessions cleanly.
     public func disconnectPeer(peerID: String) async {
         let key = peerID.lowercased()
+        if inMemoryPeerNetwork == nil, let session = activeSessions[key] {
+            // Tell the peer this is deliberate; it would otherwise try to reconnect.
+            await publishSignal(
+                PairwiseSignalMessage(kind: .bye, fromPeerID: identity.peerID, sessionNonce: session.sessionNonce),
+                to: key,
+                encryptionPublicKeyHex: session.encryptionPublicKeyHex
+            )
+        }
         await disconnectPeerImmediately(peerID: key)
         notifCont.yield(.snapshotChanged)
     }
@@ -1350,11 +1434,79 @@ public actor P2PManager {
         notifCont.yield(.snapshotChanged)
     }
 
-    /// Trigger ICE restart on all active peer links (called automatically on sleep/wake or network switch).
+    /// Replaces every trusted link that is down now, without waiting for its next scheduled
+    /// attempt (called on sleep/wake or network switch). Links that survived the change are kept;
+    /// ICE consent checks (RFC 7675) report the others as failed within about 30 seconds, and
+    /// `recoverLinks` then replaces those too.
     public func restartAllTransports() async {
-        for session in activeSessions.values {
-            await session.linkFanout.restartICE()
+        linkFailures.removeAll()
+        await recoverLinks(grace: .zero)
+    }
+
+    /// Looks after links that are not up: replaces failed trusted ones, with growing pauses, and
+    /// drops guests that failed or never connected. In-memory links have no failure state.
+    func recoverLinks(
+        grace: Duration = P2PManager.linkFailureGrace,
+        guestTimeout: Duration = P2PManager.guestConnectTimeout
+    ) async {
+        guard inMemoryPeerNetwork == nil else { return }
+        for key in Array(activeSessions.keys) {
+            guard isRunning, let session = activeSessions[key] else { continue }
+            let state = await session.linkFanout.connectionState()
+            guard activeSessions[key]?.sessionNonce == session.sessionNonce else { continue }
+            let now = ContinuousClock.now
+            switch state {
+            case .connectedDirect, .connectedRelayed:
+                linkFailures.removeValue(forKey: key)
+            case .connecting:
+                // A trusted peer may simply be offline; the offer stays open for it.
+                if session.isPublicGuest, now - session.startedAt > guestTimeout {
+                    await disconnectPeerImmediately(peerID: key)
+                }
+            case .offline, .natBlockedTurnNeeded:
+                var failure = linkFailures[key] ?? LinkFailure(nextAttempt: now + grace)
+                if now >= failure.nextAttempt {
+                    guard !session.isPublicGuest, let peer = trustStore.trustedPeer(for: key) else {
+                        await disconnectPeerImmediately(peerID: key)
+                        continue
+                    }
+                    failure.attempts += 1
+                    // 10 s, 20 s, 40 s ... up to 5 minutes.
+                    failure.nextAttempt = now + .seconds(min(300, 5 << min(failure.attempts, 6)))
+                    linkFailures[key] = failure
+                    p2pLogger.info("Link to \(key.prefix(12)) is down; offering again (attempt \(failure.attempts))")
+                    await replaceLink(
+                        peerID: key,
+                        encryptionPublicKeyHex: peer.encryptionPublicKeyHex,
+                        displayName: peer.displayName,
+                        isPublicGuest: false
+                    )
+                } else {
+                    linkFailures[key] = failure
+                }
+            }
         }
+    }
+
+    /// Discards a peer's link and sends a fresh offer.
+    private func replaceLink(
+        peerID key: String,
+        encryptionPublicKeyHex: String,
+        displayName: String,
+        isPublicGuest: Bool
+    ) async {
+        if let pending = pendingWebRTCTransports.removeValue(forKey: key) {
+            await pending.transport.close()
+        }
+        if let session = activeSessions.removeValue(forKey: key) {
+            await teardownSession(session)
+        }
+        await launchPeerConnection(
+            peerID: key,
+            encryptionPublicKeyHex: encryptionPublicKeyHex,
+            displayName: displayName,
+            isPublicGuest: isPublicGuest
+        )
     }
 
     // MARK: - Snapshot
@@ -1367,17 +1519,14 @@ public actor P2PManager {
 
         for (pid, session) in activeSessions {
             states[pid] = await session.linkFanout.connectionState()
-            var aliasRanges: [AppleTalkNetworkRange] = []
             if let port = session.routerPort {
-                let portAliases = await port.activeAliases()
-                aliases[pid] = portAliases
-                aliasRanges = portAliases.map(\.localAliasRange)
+                aliases[pid] = await port.activeAliases()
                 priorityStats = priorityStats + (await port.gameModeQueueStats())
             }
             let origin: AFPSessionOrigin = session.isPublicGuest
                 ? .p2pPublicGuest(peerID: session.peerID, displayName: session.displayName)
                 : .p2pTrusted(peerID: session.peerID, displayName: session.displayName)
-            peerOriginTable.set(peerID: pid, networks: [session.remoteVirtualNetwork], ranges: aliasRanges, origin: origin)
+            peerOriginTable.setOrigin(origin, for: pid)
             if session.isPublicGuest {
                 guests.append(pid)
             }
@@ -1525,7 +1674,7 @@ public actor P2PManager {
         if let trusted = trustStore.trustedPeer(for: dirCard.peerID) {
             trustStore.touchLastSeen(peerID: trusted.peerID, displayName: dirCard.displayName, zoneName: dirCard.zoneName)
             if activeSessions[trusted.peerID] == nil {
-                await initiatePeerConnection(
+                await launchPeerConnection(
                     peerID: trusted.peerID,
                     encryptionPublicKeyHex: trusted.encryptionPublicKeyHex,
                     displayName: trusted.displayName,
@@ -1543,7 +1692,21 @@ public actor P2PManager {
             return
         }
         guard msg.fromPeerID != identity.peerID else { return }
-        guard msg.verify(minRequestPowDifficulty: min(config.powDifficulty, 8)) else { return }
+        guard msg.verify(recipientPeerID: identity.peerID, minRequestPowDifficulty: min(config.powDifficulty, 8)) else {
+            return
+        }
+        guard !trustStore.isBlocked(msg.fromPeerID) else { return }
+        // Handle each message once (§3.4). A `public_hello` is short-lived and never stored, so
+        // memory is enough for it.
+        if msg.kind == .publicHello {
+            guard markSignalHandled(Data(msg.signatureHex.lowercased().utf8), from: msg.fromPeerID) else { return }
+        } else {
+            guard trustStore.markInboxMessageHandled(
+                peerID: msg.fromPeerID,
+                timestamp: msg.timestamp,
+                signatureHex: msg.signatureHex
+            ) else { return }
+        }
 
         switch msg.kind {
         case .trustRequest:
@@ -1554,7 +1717,8 @@ public actor P2PManager {
                 zoneName: msg.zoneName,
                 note: msg.note,
                 inviteToken: msg.inviteToken,
-                privacyPolicy: config.privacyPolicy
+                privacyPolicy: config.privacyPolicy,
+                viaDirectory: msg.viaDirectory == true
             )
             switch outcome {
             case .queued(let req):
@@ -1572,7 +1736,7 @@ public actor P2PManager {
                     note: "",
                     inviteToken: nil
                 )
-                await initiatePeerConnection(
+                await launchPeerConnection(
                     peerID: peer.peerID,
                     encryptionPublicKeyHex: peer.encryptionPublicKeyHex,
                     displayName: peer.displayName,
@@ -1603,7 +1767,7 @@ public actor P2PManager {
                 if peer.permissions.allowRouterBridge {
                     await reconcileAutoLANBridge()
                 }
-                await initiatePeerConnection(
+                await launchPeerConnection(
                     peerID: peer.peerID,
                     encryptionPublicKeyHex: peer.encryptionPublicKeyHex,
                     displayName: peer.displayName,
@@ -1621,12 +1785,31 @@ public actor P2PManager {
             }
 
         case .publicHello:
-            guard config.visibility == .publicOpen, !trustStore.isBlocked(msg.fromPeerID) else { return }
-            let key = msg.fromPeerID.lowercased()
+            guard config.visibility == .publicOpen else { return }
+            let key = msg.fromPeerID
+            if let trusted = trustStore.trustedPeer(for: key) {
+                // Never downgrade a trusted peer to a guest.
+                await launchPeerConnection(
+                    peerID: key,
+                    encryptionPublicKeyHex: trusted.encryptionPublicKeyHex,
+                    displayName: trusted.displayName,
+                    isPublicGuest: false
+                )
+                return
+            }
+            guard publicGuests[key] != nil
+                    || publicGuests.values.count(where: \.isInbound) < Self.maxInboundGuests else {
+                p2pLogger.info("Refusing guest \(key.prefix(12)): \(Self.maxInboundGuests) guests are connected")
+                return
+            }
             let guestName = msg.displayName.isEmpty ? "Guest" : msg.displayName
-            publicGuests[key] = (msg.fromEncryptionPublicKeyHex, guestName)
+            publicGuests[key] = PublicGuest(
+                encryptionPublicKeyHex: msg.fromEncryptionPublicKeyHex,
+                displayName: guestName,
+                isInbound: true
+            )
             await subscribeOnce(topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, key), since: nil)
-            await initiatePeerConnection(
+            await launchPeerConnection(
                 peerID: key,
                 encryptionPublicKeyHex: msg.fromEncryptionPublicKeyHex,
                 displayName: guestName,
@@ -1634,6 +1817,34 @@ public actor P2PManager {
             )
             notifCont.yield(.snapshotChanged)
         }
+    }
+
+    /// Remembers a signal or hello from `peerID`.
+    /// - Returns: false if it was handled before.
+    private func markSignalHandled(_ identifier: Data, from peerID: String) -> Bool {
+        let now = ContinuousClock.now
+        var handled = (handledSignals[peerID] ?? [:]).filter { $0.value > now }
+        let digest = Data(SHA256.hash(data: identifier))
+        guard handled[digest] == nil, handled.count < Self.maxHandledSignalsPerPeer else { return false }
+        // A signal dated up to the tolerance ahead stays acceptable for twice the tolerance.
+        handled[digest] = now + .seconds(2 * PairwiseSignalMessage.maxAgeSeconds)
+        handledSignals[peerID] = handled
+        return true
+    }
+
+    private func publishSignal(
+        _ signal: PairwiseSignalMessage,
+        to peerID: String,
+        encryptionPublicKeyHex: String
+    ) async {
+        guard let theirEnc = Data(p2pHexString: encryptionPublicKeyHex),
+              let pairKey = try? identity.derivePairwiseKey(peerEncryptionPublicKey: theirEnc),
+              let encrypted = try? signal.encrypt(with: pairKey) else { return }
+        try? await signaling.publish(
+            topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peerID),
+            content: encrypted,
+            ephemeral: true
+        )
     }
 
     private func handlePairwiseEvent(
@@ -1646,7 +1857,12 @@ public actor P2PManager {
         guard let theirEncPub = Data(p2pHexString: encryptionPublicKeyHex),
               let pairKey = try? identity.derivePairwiseKey(peerEncryptionPublicKey: theirEncPub),
               let signal = try? PairwiseSignalMessage.decrypt(content, with: pairKey),
-              signal.fromPeerID == peerID.lowercased() else {
+              signal.fromPeerID == peerID.lowercased(),
+              signal.isFresh(),
+              let sealed = Data(base64Encoded: content),
+              // Every signal is sealed with a new AES-GCM nonce, so the same ciphertext twice is
+              // a replay. The base64 text itself is not unique.
+              markSignalHandled(sealed, from: peerID) else {
             return
         }
         p2pLogger.debug("Pairwise signal \(signal.kind.rawValue) nonce=\(signal.sessionNonce) from \(peerID.prefix(12))")
@@ -1680,6 +1896,16 @@ public actor P2PManager {
                 if existing.isOfferer && !existing.answered {
                     let iAmInitiator = TrysteroTopics.isInitiator(localPeerID: identity.peerID, remotePeerID: peerID)
                     if iAmInitiator {
+                        if ContinuousClock.now - existing.createdAt > Self.offerLifetime {
+                            // The peer was offline when this offer was made.
+                            await replaceLink(
+                                peerID: peerID,
+                                encryptionPublicKeyHex: encryptionPublicKeyHex,
+                                displayName: displayName,
+                                isPublicGuest: isPublicGuest
+                            )
+                            return
+                        }
                         if let myOffer = existing.localOfferSDP {
                             let reOffer = PairwiseSignalMessage(
                                 kind: .offer,
@@ -1722,58 +1948,18 @@ public actor P2PManager {
                 answered: true
             )
 
-            do {
-                let answerSDP = try await transport.acceptOfferAndCreateAnswerSDP(
+            // Gathering ICE candidates can take seconds. Do it outside the signaling loop, so
+            // that other peers' messages are not held up.
+            Task {
+                await self.answerOffer(
                     remoteSDP,
-                    gatherTimeoutMs: enableSTUN ? 2500 : 800
-                )
-                guard isRunning,
-                      !trustStore.isBlocked(peerID),
-                      (isPublicGuest || trustStore.trustedPeer(for: peerID) != nil),
-                      pendingWebRTCTransports[peerID]?.nonce == signal.sessionNonce else {
-                    await transport.close()
-                    if pendingWebRTCTransports[peerID]?.nonce == signal.sessionNonce {
-                        pendingWebRTCTransports.removeValue(forKey: peerID)
-                    }
-                    return
-                }
-                let reply = PairwiseSignalMessage(
-                    kind: .answer,
-                    fromPeerID: identity.peerID,
                     sessionNonce: signal.sessionNonce,
-                    sdp: answerSDP
-                )
-                if let enc = try? reply.encrypt(with: pairKey) {
-                    try? await signaling.publish(
-                        topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peerID),
-                        content: enc,
-                        ephemeral: true
-                    )
-                }
-                guard isRunning,
-                      !trustStore.isBlocked(peerID),
-                      (isPublicGuest || trustStore.trustedPeer(for: peerID) != nil),
-                      pendingWebRTCTransports[peerID]?.nonce == signal.sessionNonce else {
-                    await transport.close()
-                    if pendingWebRTCTransports[peerID]?.nonce == signal.sessionNonce {
-                        pendingWebRTCTransports.removeValue(forKey: peerID)
-                    }
-                    return
-                }
-                await activateSession(
+                    transport: transport,
                     peerID: peerID,
                     encryptionPublicKeyHex: encryptionPublicKeyHex,
                     displayName: displayName,
-                    isPublicGuest: isPublicGuest,
-                    sessionNonce: signal.sessionNonce,
-                    link: transport
+                    isPublicGuest: isPublicGuest
                 )
-            } catch {
-                p2pLogger.warning("Failed to answer WebRTC offer from \(peerID.prefix(12)): \(error.localizedDescription)")
-                await transport.close()
-                if pendingWebRTCTransports[peerID]?.nonce == signal.sessionNonce {
-                    pendingWebRTCTransports.removeValue(forKey: peerID)
-                }
             }
 
         case .answer:
@@ -1813,11 +1999,97 @@ public actor P2PManager {
             }
 
         case .bye:
+            // Only for the session it was sent in; a late one must not end its successor.
+            let current = activeSessions[peerID]?.sessionNonce ?? pendingWebRTCTransports[peerID]?.nonce
+            guard signal.sessionNonce == current else { return }
             await disconnectPeerImmediately(peerID: peerID)
+            notifCont.yield(.snapshotChanged)
+        }
+    }
+
+    /// Answers a peer's offer on a transport already registered as pending.
+    private func answerOffer(
+        _ remoteSDP: String,
+        sessionNonce: String,
+        transport: WebRTCDataChannelTransport,
+        peerID: String,
+        encryptionPublicKeyHex: String,
+        displayName: String,
+        isPublicGuest: Bool
+    ) async {
+        do {
+            let answerSDP = try await transport.acceptOfferAndCreateAnswerSDP(
+                remoteSDP,
+                gatherTimeoutMs: enableSTUN ? 2500 : 800
+            )
+            guard isRunning,
+                  !trustStore.isBlocked(peerID),
+                  (isPublicGuest || trustStore.trustedPeer(for: peerID) != nil),
+                  pendingWebRTCTransports[peerID]?.nonce == sessionNonce else {
+                await transport.close()
+                if pendingWebRTCTransports[peerID]?.nonce == sessionNonce {
+                    pendingWebRTCTransports.removeValue(forKey: peerID)
+                }
+                return
+            }
+            let reply = PairwiseSignalMessage(
+                kind: .answer,
+                fromPeerID: identity.peerID,
+                sessionNonce: sessionNonce,
+                sdp: answerSDP
+            )
+            await publishSignal(reply, to: peerID, encryptionPublicKeyHex: encryptionPublicKeyHex)
+            guard isRunning,
+                  !trustStore.isBlocked(peerID),
+                  (isPublicGuest || trustStore.trustedPeer(for: peerID) != nil),
+                  pendingWebRTCTransports[peerID]?.nonce == sessionNonce else {
+                await transport.close()
+                if pendingWebRTCTransports[peerID]?.nonce == sessionNonce {
+                    pendingWebRTCTransports.removeValue(forKey: peerID)
+                }
+                return
+            }
+            await activateSession(
+                peerID: peerID,
+                encryptionPublicKeyHex: encryptionPublicKeyHex,
+                displayName: displayName,
+                isPublicGuest: isPublicGuest,
+                sessionNonce: sessionNonce,
+                link: transport
+            )
+        } catch {
+            p2pLogger.warning("Failed to answer WebRTC offer from \(peerID.prefix(12)): \(error.localizedDescription)")
+            await transport.close()
+            if pendingWebRTCTransports[peerID]?.nonce == sessionNonce {
+                pendingWebRTCTransports.removeValue(forKey: peerID)
+            }
         }
     }
 
     // MARK: - Connection Establishment & Teardown
+
+    /// Starts connecting to a peer. Creating a WebRTC offer takes up to 2.5 seconds, so it runs in
+    /// its own task and does not hold up the caller, usually the signaling loop.
+    private func launchPeerConnection(
+        peerID: String,
+        encryptionPublicKeyHex: String,
+        displayName: String,
+        isPublicGuest: Bool
+    ) async {
+        let connect: @Sendable () async -> Void = { [weak self] in
+            await self?.initiatePeerConnection(
+                peerID: peerID,
+                encryptionPublicKeyHex: encryptionPublicKeyHex,
+                displayName: displayName,
+                isPublicGuest: isPublicGuest
+            )
+        }
+        if inMemoryPeerNetwork != nil {
+            await connect()
+        } else {
+            Task { await connect() }
+        }
+    }
 
     private func initiatePeerConnection(
         peerID: String,
@@ -1982,7 +2254,7 @@ public actor P2PManager {
         // Multiplex the single PeerChannelLink safely between P2PAppleTalkService and
         // dynamically attached/detached P2PRouterPort instances without AsyncStream contention.
         let fanout = PeerChannelLinkFanout(upstream: link)
-        let serviceLink = fanout.makeSubscriber(replayControl: false)
+        let serviceLink = fanout.makeSubscriber(replayControl: true)
 
         // Attach to standalone P2PAppleTalkService (always active for direct Chooser/AFP/PAP!)
         await datagramService.attachPeer(
@@ -2078,7 +2350,7 @@ public actor P2PManager {
         let origin: AFPSessionOrigin = isPublicGuest
             ? .p2pPublicGuest(peerID: key, displayName: displayName)
             : .p2pTrusted(peerID: key, displayName: displayName)
-        peerOriginTable.set(peerID: key, networks: [remoteVNet], ranges: [], origin: origin)
+        peerOriginTable.setOrigin(origin, for: key)
         trustStore.touchLastSeen(peerID: key)
         notifCont.yield(.peerConnected(peerID: key, displayName: displayName, relayed: fanout.isRelayed))
         notifCont.yield(.snapshotChanged)
@@ -2122,6 +2394,9 @@ public actor P2PManager {
         let routerRef = router ?? effectiveRouter
         let portLink = session.linkFanout.makeSubscriber(replayControl: true)
         let selfPortID = "p2p-\(session.peerID.prefix(12).lowercased())"
+        let peerKey = session.peerID.lowercased()
+        let table = peerOriginTable
+        let service = datagramService
         return P2PRouterPort(
             peerID: session.peerID,
             displayName: session.displayName,
@@ -2138,9 +2413,20 @@ public actor P2PManager {
                 // Exclude this P2PRouterPort's own previously installed ranges so repeated
                 // `routesSync`/`routesDelta` updates never self-collide and ping-pong aliases
                 // (`docs/P2P_PROTOCOL.md` §7.1).
+                // Networks the standalone service gave other peers are taken as well.
                 return await routerRef.usedNetworkRanges(excludingPortID: selfPortID)
+                    + service.occupiedRanges(excludingPeer: peerKey)
+            },
+            onOwnedRangesChanged: { ranges in
+                table.setPortRanges(ranges, for: peerKey)
             }
         )
+    }
+
+    /// Ranges routed by the active router, except those of `peerKey`'s own port.
+    private func routerRanges(excludingPeer peerKey: String) async -> [AppleTalkNetworkRange] {
+        guard let router = effectiveRouter else { return [] }
+        return await router.usedNetworkRanges(excludingPortID: "p2p-\(peerKey.prefix(12))")
     }
 
     private func disconnectPeerImmediately(peerID: String) async {
@@ -2148,7 +2434,13 @@ public actor P2PManager {
         // Bump synchronously before any `await` so in-flight `activateSession` or
         // `attachPeerRouterPort` calls for this peer abort and never resurrect a port.
         peerLifecycleGenerations[key, default: 0] &+= 1
-        publicGuests.removeValue(forKey: key)
+        linkFailures.removeValue(forKey: key)
+        if publicGuests.removeValue(forKey: key) != nil, trustStore.trustedPeer(for: key) == nil {
+            let topic = TrysteroTopics.pairwiseTopicHash(identity.peerID, key)
+            if subscribedTopics.remove(topic) != nil {
+                await signaling.unsubscribe(topicTag: topic)
+            }
+        }
         if let pending = pendingWebRTCTransports.removeValue(forKey: key) {
             await pending.transport.close()
         }
@@ -2219,7 +2511,8 @@ public actor P2PManager {
         toPeerID: String,
         recipientEncPubHex: String,
         note: String,
-        inviteToken: String?
+        inviteToken: String?,
+        viaDirectory: Bool = false
     ) async throws {
         guard let recipientEncPub = Data(p2pHexString: recipientEncPubHex), recipientEncPub.count == 32 else {
             throw P2PIdentityError.invalidKeyLength
@@ -2227,10 +2520,12 @@ public actor P2PManager {
         let msg = try SignedInboxMessage(
             kind: kind,
             identity: identity,
+            recipientPeerID: toPeerID,
             displayName: config.displayName,
             zoneName: config.zoneName,
             note: note,
             inviteToken: inviteToken,
+            viaDirectory: viaDirectory,
             powDifficulty: config.powDifficulty
         )
         let plaintext = try JSONEncoder().encode(msg)
@@ -2244,6 +2539,9 @@ public actor P2PManager {
     private func periodicMaintenance(publishPresence: Bool) async {
         let now = Date()
         directoryCards = directoryCards.filter { now.timeIntervalSince($0.value.seenAt) <= Self.directoryTTLSeconds }
+        let instant = ContinuousClock.now
+        handledSignals = handledSignals.filter { _, signals in signals.values.contains { $0 > instant } }
+        await recoverLinks()
         if publishPresence {
             await publishPresenceIfVisible()
         }
@@ -2274,7 +2572,7 @@ public actor P2PManager {
     private func handleNetworkPathChange(_ signature: String) async {
         #if canImport(Network)
         if let prev = lastPathSignature, prev != signature {
-            p2pLogger.info("Network path changed (\(prev) -> \(signature)); triggering ICE restart on active peers")
+            p2pLogger.info("Network path changed (\(prev) -> \(signature)); checking peer links")
             await restartAllTransports()
         }
         lastPathSignature = signature
@@ -2329,6 +2627,8 @@ public struct WASIIncomingInboxMessage: Sendable, Equatable {
     public let zoneName: String
     public let note: String
     public let inviteToken: String?
+    /// The sender says it found this node in the public Directory.
+    public let viaDirectory: Bool
 
     public init(
         kind: String,
@@ -2337,8 +2637,10 @@ public struct WASIIncomingInboxMessage: Sendable, Equatable {
         displayName: String,
         zoneName: String,
         note: String = "",
-        inviteToken: String? = nil
+        inviteToken: String? = nil,
+        viaDirectory: Bool = false
     ) {
+        self.viaDirectory = viaDirectory
         self.kind = kind
         self.fromPeerID = fromPeerID.lowercased()
         self.fromEncryptionPublicKeyHex = fromEncryptionPublicKeyHex.lowercased()
@@ -2425,7 +2727,7 @@ private final class WASIBrowserPeerChannelLink: PeerChannelLink, @unchecked Send
         self.peerID = peerID.lowercased()
         self._isRelayed = isRelayed
         self._latencyMs = latencyMs
-        let (dStream, dCont) = AsyncStream.makeStream(of: Data.self)
+        let (dStream, dCont) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(2048))
         let (cStream, cCont) = AsyncStream.makeStream(of: Data.self)
         self.incomingDDP = dStream
         self.ddpCont = dCont
@@ -2525,56 +2827,51 @@ public actor P2PManager {
     public nonisolated let datagramService: P2PAppleTalkService
     private nonisolated let peerOriginTable = PeerOriginTable()
 
-    /// Synchronous O(1) cache of standalone (non-router-bridged) peer virtual/learned
+    /// Synchronous O(1) cache of standalone (non-router-bridged) peers' local
     /// AppleTalk networks so `WASIVirtualEnvironment.frameDevice`'s synchronous TX path can
     /// intercept packets targeting standalone peers without ever sending them onto `wasm0`.
     private final class StandaloneNetworkCache: @unchecked Sendable {
         private let lock = NSLock()
-        private var peerNetworks: [String: Set<UInt16>] = [:]
+        private var peerRanges: [String: [AppleTalkNetworkRange]] = [:]
+        /// Each peer's own network, which follows from its public key.
+        private var ownRanges: [String: AppleTalkNetworkRange] = [:]
 
-        func setPeer(_ peerID: String, network: UInt16) {
+        /// Replaces the ranges a peer owns; an empty list removes the peer.
+        func setRanges(_ ranges: [AppleTalkNetworkRange], own: AppleTalkNetworkRange?, for peerID: String) {
             lock.lock()
-            var nets = peerNetworks[peerID] ?? []
-            if network != 0 { nets.insert(network) }
-            peerNetworks[peerID] = nets
-            lock.unlock()
-        }
-
-        func addNetwork(_ network: UInt16, for peerID: String) {
-            guard network != 0 else { return }
-            lock.lock()
-            if peerNetworks[peerID] != nil {
-                peerNetworks[peerID]?.insert(network)
-            }
+            peerRanges[peerID.lowercased()] = ranges.isEmpty ? nil : ranges
+            ownRanges[peerID.lowercased()] = own
             lock.unlock()
         }
 
         func removePeer(_ peerID: String) {
-            lock.lock()
-            peerNetworks.removeValue(forKey: peerID)
-            lock.unlock()
+            setRanges([], own: nil, for: peerID)
         }
 
         func removeAll() {
             lock.lock()
-            peerNetworks.removeAll()
+            peerRanges.removeAll()
+            ownRanges.removeAll()
             lock.unlock()
         }
 
         var hasAnyPeers: Bool {
             lock.lock()
             defer { lock.unlock() }
-            return !peerNetworks.isEmpty
+            return !peerRanges.isEmpty
         }
 
         func contains(network: UInt16) -> Bool {
             guard network != 0 else { return false }
             lock.lock()
             defer { lock.unlock() }
-            for nets in peerNetworks.values where nets.contains(network) {
-                return true
-            }
-            return false
+            return peerRanges.values.contains { ranges in ranges.contains { $0.contains(network) } }
+        }
+
+        func containsOwn(network: UInt16) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return ownRanges.values.contains { $0.contains(network) }
         }
     }
 
@@ -2776,26 +3073,7 @@ public actor P2PManager {
 
     /// Resolves an ASP workstation address back to `.p2pTrusted` or `.p2pPublicGuest`.
     public func resolveAFPSessionOrigin(for address: AppleTalkAddress?) async -> AFPSessionOrigin {
-        if let hit = await datagramService.resolveOrigin(for: address) {
-            return hit.isPublicGuest
-                ? .p2pPublicGuest(peerID: hit.peerID, displayName: hit.displayName)
-                : .p2pTrusted(peerID: hit.peerID, displayName: hit.displayName)
-        }
-        guard let net = address?.network, net != 0 else { return .localLAN }
-        for session in activeSessions.values {
-            let isTrusted = trustStore.isTrusted(session.peerID)
-            if let port = session.routerPort, await port.ownsLocalNetwork(net) {
-                return isTrusted
-                    ? .p2pTrusted(peerID: session.peerID, displayName: session.displayName)
-                    : .p2pPublicGuest(peerID: session.peerID, displayName: session.displayName)
-            }
-            if session.remoteVirtualNetwork == net {
-                return isTrusted
-                    ? .p2pTrusted(peerID: session.peerID, displayName: session.displayName)
-                    : .p2pPublicGuest(peerID: session.peerID, displayName: session.displayName)
-            }
-        }
-        return .localLAN
+        peerOriginTable.resolve(address)
     }
 
     /// Returns `true` when at least one connected browser peer is operating in standalone
@@ -2815,6 +3093,13 @@ public actor P2PManager {
     /// ever touching `wasm0` or local Classic Mac VMs.
     public nonisolated func isStandalonePeerNetwork(_ network: UInt16) -> Bool {
         standaloneNetworkCache.contains(network: network)
+    }
+
+    /// Whether `network` is the own network of a standalone peer that is connected now. Unlike
+    /// `isStandalonePeerNetwork`, this leaves out networks that peers only advertise, so it can
+    /// decide which servers are reached without the router (`AppleTalkNode`'s `isDirectNetwork`).
+    public nonisolated func isStandalonePeerOwnNetwork(_ network: UInt16) -> Bool {
+        standaloneNetworkCache.containsOwn(network: network)
     }
 
     // MARK: - Config & Lifecycle
@@ -2885,9 +3170,12 @@ public actor P2PManager {
 
         let table = peerOriginTable
         let netCache = standaloneNetworkCache
-        await datagramService.setLearnedNetworkCallback { peerID, net in
-            table.addNetwork(peerID: peerID, network: net)
-            netCache.addNetwork(net, for: peerID.lowercased())
+        await datagramService.setPeerRangesCallback { peerID, ranges, ownRange in
+            table.setServiceRanges(ranges, for: peerID)
+            netCache.setRanges(ranges, own: ownRange, for: peerID)
+        }
+        await datagramService.setOccupiedRangesProvider { [weak self] peerKey in
+            await self?.routerRanges(excludingPeer: peerKey) ?? []
         }
         await datagramService.setLocalZone(resolvedLocalZoneName())
         await datagramService.updateGameLobbySockets(activeGameLobbySockets)
@@ -3090,7 +3378,8 @@ public actor P2PManager {
                 zoneName: msg.zoneName,
                 note: msg.note,
                 inviteToken: msg.inviteToken,
-                privacyPolicy: config.privacyPolicy
+                privacyPolicy: config.privacyPolicy,
+                viaDirectory: msg.viaDirectory
             )
             switch outcome {
             case .queued(let req):
@@ -3191,7 +3480,8 @@ public actor P2PManager {
         zoneName: String,
         note: String = "",
         permissions: PeerPermissions = .defaultTrusted,
-        inviteToken: String? = nil
+        inviteToken: String? = nil,
+        viaDirectory: Bool = true
     ) throws -> PendingTrustRequest {
         let req = trustStore.recordOutgoingRequest(
             peerID: peerID,
@@ -3212,6 +3502,9 @@ public actor P2PManager {
         ]
         if let inviteToken, !inviteToken.isEmpty {
             payload["inviteToken"] = inviteToken
+        }
+        if viaDirectory {
+            payload["viaDirectory"] = "true"
         }
         emitAction(payload)
         notifContinuation.yield(.snapshotChanged)
@@ -3263,7 +3556,8 @@ public actor P2PManager {
             zoneName: zone,
             note: note,
             permissions: permissions,
-            inviteToken: parsed.inviteToken
+            inviteToken: parsed.inviteToken,
+            viaDirectory: parsed.encryptionPublicKey == nil
         )
     }
 
@@ -3438,24 +3732,17 @@ public actor P2PManager {
         let trustedIDs = Set(trustStore.trustedPeers.map(\.peerID))
 
         for (pid, session) in activeSessions {
-            var aliasRanges: [AppleTalkNetworkRange] = []
             if let port = session.routerPort {
                 let portAliases = await port.activeAliases()
                 if !portAliases.isEmpty {
                     activeAliases[pid] = portAliases
-                    aliasRanges = portAliases.map(\.localAliasRange)
                 }
                 priorityStats = priorityStats + (await port.gameModeQueueStats())
             }
             let origin: AFPSessionOrigin = trustedIDs.contains(pid)
                 ? .p2pTrusted(peerID: pid, displayName: session.displayName)
                 : .p2pPublicGuest(peerID: pid, displayName: session.displayName)
-            peerOriginTable.set(
-                peerID: pid,
-                networks: [session.remoteVirtualNetwork],
-                ranges: aliasRanges,
-                origin: origin
-            )
+            peerOriginTable.setOrigin(origin, for: pid)
         }
 
         for peer in browserPeers.values {
@@ -3601,7 +3888,7 @@ public actor P2PManager {
         let origin: AFPSessionOrigin = trustStore.isTrusted(key)
             ? .p2pTrusted(peerID: key, displayName: info.displayName)
             : .p2pPublicGuest(peerID: key, displayName: info.displayName)
-        peerOriginTable.set(peerID: key, networks: [remoteVNet], ranges: [], origin: origin)
+        peerOriginTable.setOrigin(origin, for: key)
 
         await syncSessionBridging(for: key)
         trustStore.touchLastSeen(peerID: key, displayName: info.displayName, zoneName: info.zoneName)
@@ -3638,6 +3925,8 @@ public actor P2PManager {
             } else {
                 let portLink = session.linkFanout.makeSubscriber(replayControl: true)
                 let selfPortID = "p2p-\(session.peerID.prefix(12).lowercased())"
+                let table = peerOriginTable
+                let service = datagramService
                 let port = P2PRouterPort(
                     peerID: session.peerID,
                     displayName: session.displayName,
@@ -3651,6 +3940,10 @@ public actor P2PManager {
                     closesLinkOnClose: false,
                     occupiedRangesProvider: {
                         await router.usedNetworkRanges(excludingPortID: selfPortID)
+                            + service.occupiedRanges(excludingPeer: key)
+                    },
+                    onOwnedRangesChanged: { ranges in
+                        table.setPortRanges(ranges, for: key)
                     }
                 )
                 await port.updateGameLobbySockets(activeGameLobbySockets)
@@ -3678,10 +3971,9 @@ public actor P2PManager {
             }
 
             if session.serviceLink == nil {
-                let svcLink = session.linkFanout.makeSubscriber(replayControl: false)
+                let svcLink = session.linkFanout.makeSubscriber(replayControl: true)
                 session.serviceLink = svcLink
                 activeSessions[key] = session
-                standaloneNetworkCache.setPeer(key, network: session.remoteVirtualNetwork)
                 await datagramService.attachPeer(
                     peerID: key,
                     displayName: session.displayName,
@@ -3695,6 +3987,12 @@ public actor P2PManager {
                 await datagramService.updatePeerPolicy(peerID: key, policy: policy)
             }
         }
+    }
+
+    /// Ranges routed by the active router, except those of `peerKey`'s own port.
+    private func routerRanges(excludingPeer peerKey: String) async -> [AppleTalkNetworkRange] {
+        guard let router = effectiveRouter else { return [] }
+        return await router.usedNetworkRanges(excludingPortID: "p2p-\(peerKey.prefix(12))")
     }
 
     private func sendStandaloneControlAnnouncement(on fanout: PeerChannelLinkFanout) async {

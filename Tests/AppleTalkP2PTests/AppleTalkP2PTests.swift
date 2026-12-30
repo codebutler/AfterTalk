@@ -591,6 +591,7 @@ struct PeerTransportTests {
         let inboxMsg = try SignedInboxMessage(
             kind: .trustRequest,
             identity: alice,
+            recipientPeerID: bob.peerID,
             displayName: "Alice Golden",
             zoneName: "GoldenZone",
             note: "Hello Bob from Swift!",
@@ -598,7 +599,7 @@ struct PeerTransportTests {
             powDifficulty: 8,
             now: fixedDate
         )
-        #expect(inboxMsg.verify(minRequestPowDifficulty: 8))
+        #expect(inboxMsg.verify(recipientPeerID: bob.peerID, minRequestPowDifficulty: 8, now: fixedDate))
         let sealed = try NodeIdentity.seal(
             plaintext: try JSONEncoder().encode(inboxMsg),
             toRecipientEncryptionKey: bob.encryptionPublicKey

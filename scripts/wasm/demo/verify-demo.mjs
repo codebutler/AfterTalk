@@ -849,13 +849,13 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '09e-webmcp-activity-dark.png'));
     console.log('==> Captured 09e-webmcp-activity-dark.png');
 
-    // Close MCP Activity, toggle from Network Map -> Chooser via the real bottom-left `Map | Chooser` button,
+    // Close MCP Activity, toggle from Network Map -> Chooser via the real Chooser toolbar button,
     // and double-click "Quadra 650" directly in AfterTalk's floating Chooser window!
     await cdp.eval(`window.aftertalkMCP.callTool('gui_action', { action: 'close_window', window: 'mcp_activity' })`);
     await setColorScheme('light');
     await waitFrames(cdp, 12);
 
-    // Click the "Chooser" segment in the bottom-left `Map | Chooser` toggle of the AfterTalk window
+    // Click the Chooser button at the right end of the AfterTalk window's toolbar
     const mainWinRect = await cdp.eval(`
       (function() {
         const rects = window.afterTalkDemo.getAfterTalkWindowRects();
@@ -863,11 +863,11 @@ async function main() {
       })()
     `);
     if (!mainWinRect) throw new Error('Main AfterTalk window rect not found before toggling Map -> Chooser');
-    // Window padding left = 8, Map segment = 52pt, Chooser segment = 66pt (center x ≈ x + 8 + 52 + 33 = x + 93);
-    // Platinum WDEF bottom grow gutter = 15pt + padding 6pt + half button height 11pt => y ≈ y + h - 32.
-    const chooserToggleX = Math.round(mainWinRect.x + 93);
-    const chooserToggleY = Math.round(mainWinRect.y + mainWinRect.h - 32);
-    console.log(`==> Clicking bottom-left "Chooser" toggle at (${chooserToggleX}, ${chooserToggleY})...`);
+    // The view buttons (Network Map, Chooser) end the toolbar: the Chooser button's center is 36pt
+    // from the window's right edge and 46pt below its top (title bar 18pt plus half the toolbar).
+    const chooserToggleX = Math.round(mainWinRect.x + mainWinRect.w - 36);
+    const chooserToggleY = Math.round(mainWinRect.y + 46);
+    console.log(`==> Clicking the Chooser toolbar button at (${chooserToggleX}, ${chooserToggleY})...`);
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: chooserToggleX, y: chooserToggleY, buttons: 0 });
     await sleep(40);
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: chooserToggleX, y: chooserToggleY, button: 'left', buttons: 1, clickCount: 1 });
@@ -877,7 +877,7 @@ async function main() {
     const toggledMode = await cdp.eval(`window.afterTalkDemo.getAfterTalkStatus()?.mainWindowViewMode`);
     console.log('==> After clicking Chooser toggle, mainWindowViewMode =', JSON.stringify(toggledMode));
     if (toggledMode !== 'chooser') {
-      throw new Error(`Expected clicking bottom-left Chooser segment to switch to 'chooser', got ${JSON.stringify(toggledMode)}`);
+      throw new Error(`Expected clicking the Chooser toolbar button to switch to 'chooser', got ${JSON.stringify(toggledMode)}`);
     }
 
     // Step C: Double-click "Quadra 650" directly in AfterTalk's floating Chooser window
