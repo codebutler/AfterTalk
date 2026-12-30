@@ -192,99 +192,11 @@ extension SettingsScreen {
 
         Spacing()
 
-        // Group 2: Discovered NetBoot Images (.nbi / Mac OS ROM + .img)
+        // Group 2: Optional Classic NetBoot 1.0 BOOTP (macnc) — Disabled by default
         let nb1Caption = netBoot.enableNetBoot1
             ? "Strictly ignores non-Apple DHCP/BOOTP traffic. Configure only a non-overlapping IP range or MAC reservations outside your router's DHCP pool."
             : "Disabled by default for LAN safety. Only needed for 1999 B&W G3 / early iMac G3 Open Firmware lacking BSDP."
-        let nb1CaptionH = ceil(UI.calcTextSize(nb1Caption, font: AppFonts.geneva, wrapWidth: boxInnerWidth).y)
-        let rowStep = UI.frameHeight + UI.itemSpacing.y
-        // Group 2 chrome: group top (21) + folder row + Spacing (8) + table spacing + group bottom (16)
-        let nbGroup2Chrome: Float = 21 + rowStep + 8 + UI.itemSpacing.y + 16
-        let nbEmptyReserve: Float = netBoot.discoveredImages.isEmpty ? 18 : 0
-        // Spacing between groups (8) + Group 3 chrome (21 top + rows + wrapped caption + 14 bottom/margin)
-        let nb1RowsH: Float = netBoot.enableNetBoot1 ? (rowStep * 3) : rowStep
-        let nb1Reserve: Float = 8 + 21 + nb1RowsH + nb1CaptionH + 14
-        let nbErrorReserve: Float = netBoot.errorMessage.isEmpty ? 0 : 24
-        let nbImagesTableH = max(
-            68,
-            (UI.contentRegionAvail.y - nbGroup2Chrome - nbEmptyReserve - nb1Reserve - nbErrorReserve).rounded(.down)
-        )
 
-        PlatinumGroupBox("NetBoot Images", width: innerWidth) { [self] in
-            let chooseW: Float = 76
-            let rescanW: Float = 66
-            let folderFieldW = max(120, imgFieldWidth - chooseW - rescanW - 12)
-
-            BeginDisabled(ppcDisabled) { [self] in
-                let dirBinding = Binding<String>(
-                    get: { netBoot.imagesDirectory },
-                    set: { netBoot.imagesDirectory = $0; netBoot.persistConfig() }
-                )
-                Text("Images Folder:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: imgLabelColX)
-                SetNextItemWidth(folderFieldW)
-                InputText("##netboot_images_dir", text: dirBinding)
-                SameLine(spacing: 6)
-                Button("Choose...##netboot_choose", size: ImVec2(chooseW, 0)) { [self] in
-                    appState.chooseNetBootImagesDirectory()
-                }
-            }
-            SameLine(spacing: 6)
-            Button("Rescan##netboot_rescan", size: ImVec2(rescanW, 0)) { [self] in
-                netBoot.rescanImages()
-            }
-
-            Spacing()
-
-            ListFontScope { [self] in
-                Table(
-                    "##netboot_images_table",
-                    columns: 4,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, nbImagesTableH)
-                ) { [self] in
-                    TableSetupColumn("Image Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupColumn("Kind / Arch", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
-                    TableSetupColumn("Booter / System", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.10)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
-
-                    let images = netBoot.discoveredImages
-                    ForEachIndex(0..<images.count) { i in
-                        let img = images[i]
-                        TableNextRow()
-
-                        TableNextColumn()
-                        Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        Text(img.name)
-
-                        TableNextColumn()
-                        let kindText = img.id.kind?.displayName ?? "Mac OS 9"
-                        Text("\(kindText) (\(img.architecture))")
-
-                        TableNextColumn()
-                        let sysSize = Formatters.formatSize(Int64(min(img.systemImageSizeBytes, UInt64(Int64.max))))
-                        Text("\(img.folderName), \(sysSize)")
-
-                        TableNextColumn()
-                        Text(img.isDefault ? "Default" : (img.isEnabled ? "Ready" : "Off"))
-                    }
-                }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
-            }
-
-            if netBoot.discoveredImages.isEmpty {
-                Caption("No .nbi bundles or 'Mac OS ROM' + '*.img' sets found in the selected folder.")
-            }
-        }
-
-        Spacing()
-
-        // Group 3: Optional Classic NetBoot 1.0 BOOTP (macnc) — Disabled by default
         PlatinumGroupBox("Classic NetBoot 1.0 BOOTP (macnc — 1999 B&W G3 / Early iMac G3)", width: innerWidth) { [self] in
             BeginDisabled(ppcDisabled) { [self] in
                 let nb1Binding = Binding<Bool>(
@@ -358,6 +270,90 @@ extension SettingsScreen {
             }
 
             Caption(nb1Caption, wrapped: true)
+        }
+
+        Spacing()
+
+        // Group 3: Discovered NetBoot Images (.nbi / Mac OS ROM + .img) — stretches cleanly to fill remaining height
+        let nbEmptyReserve: Float = netBoot.discoveredImages.isEmpty ? 18 : 0
+        let nbErrorReserve: Float = netBoot.errorMessage.isEmpty ? 0 : 24
+
+        PlatinumGroupBox("NetBoot Images", width: innerWidth) { [self] in
+            let chooseW: Float = 76
+            let rescanW: Float = 66
+            let folderFieldW = max(120, imgFieldWidth - chooseW - rescanW - 12)
+
+            BeginDisabled(ppcDisabled) { [self] in
+                let dirBinding = Binding<String>(
+                    get: { netBoot.imagesDirectory },
+                    set: { netBoot.imagesDirectory = $0; netBoot.persistConfig() }
+                )
+                Text("Images Folder:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: imgLabelColX)
+                SetNextItemWidth(folderFieldW)
+                InputText("##netboot_images_dir", text: dirBinding)
+                SameLine(spacing: 6)
+                Button("Choose...##netboot_choose", size: ImVec2(chooseW, 0)) { [self] in
+                    appState.chooseNetBootImagesDirectory()
+                }
+            }
+            SameLine(spacing: 6)
+            Button("Rescan##netboot_rescan", size: ImVec2(rescanW, 0)) { [self] in
+                netBoot.rescanImages()
+            }
+
+            Spacing()
+
+            // Reserve 14pt for PlatinumGroupBox bottom pad (10) + crisp Platinum bottom margin (4)
+            let nbImagesTableH = max(
+                68,
+                (UI.contentRegionAvail.y - 14 - nbEmptyReserve - nbErrorReserve).rounded(.down)
+            )
+
+            ListFontScope { [self] in
+                Table(
+                    "##netboot_images_table",
+                    columns: 4,
+                    flags: PlatinumForm.tableFlags,
+                    outerSize: ImVec2(boxInnerWidth, nbImagesTableH)
+                ) { [self] in
+                    TableSetupColumn("Image Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                    TableSetupColumn("Kind / Arch", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
+                    TableSetupColumn("Booter / System", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.10)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
+
+                    let images = netBoot.discoveredImages
+                    ForEachIndex(0..<images.count) { i in
+                        let img = images[i]
+                        TableNextRow()
+
+                        TableNextColumn()
+                        Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(14, 14))
+                        SameLine(spacing: 5)
+                        Text(img.name)
+
+                        TableNextColumn()
+                        let kindText = img.id.kind?.displayName ?? "Mac OS 9"
+                        Text("\(kindText) (\(img.architecture))")
+
+                        TableNextColumn()
+                        let sysSize = Formatters.formatSize(Int64(min(img.systemImageSizeBytes, UInt64(Int64.max))))
+                        Text("\(img.folderName), \(sysSize)")
+
+                        TableNextColumn()
+                        Text(img.isDefault ? "Default" : (img.isEnabled ? "Ready" : "Off"))
+                    }
+                }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
+            }
+
+            if netBoot.discoveredImages.isEmpty {
+                Caption("No .nbi bundles or 'Mac OS ROM' + '*.img' sets found in the selected folder.")
+            }
         }
 
         renderNetBootReservationsModal(locked: ppcDisabled)
