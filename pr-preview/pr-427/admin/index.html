@@ -2,315 +2,87 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <title>AfterTalk — Remote Admin</title>
   <style>
-    :root {
-      --desktop: #666699;
-      --surface: #dddddd;
-      --surface-recessed: #d4d4d4;
-      --well: #ffffff;
-      --text: #000000;
-      --muted: #555555;
-      --border: #000000;
-      --bevel-light: #ffffff;
-      --bevel-dark: #888888;
-      --accent: #333366;
-      --accent-text: #ffffff;
-      --stripe: #888888;
-      --error: #990000;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --desktop: #20202e;
-        --surface: #2d2d34;
-        --surface-recessed: #26262c;
-        --well: #1b1b20;
-        --text: #f0f0f4;
-        --muted: #a6a6b4;
-        --border: #0e0e12;
-        --bevel-light: #4a4a55;
-        --bevel-dark: #16161b;
-        --accent: #5c5ca0;
-        --accent-text: #ffffff;
-        --stripe: #4e4e5a;
-        --error: #ff7b7b;
-      }
-    }
-    * { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
-      min-height: 100vh;
-      background: var(--desktop);
-      color: var(--text);
-      font-family: "Charcoal", "Chicago", -apple-system, BlinkMacSystemFont, "Geneva", sans-serif;
-      font-size: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .platinum-window {
-      width: min(560px, calc(100vw - 24px));
-      background: var(--surface);
-      border: 2px solid var(--border);
-      box-shadow: inset 1px 1px 0 var(--bevel-light), inset -1px -1px 0 var(--bevel-dark), 4px 4px 0 rgba(0,0,0,0.35);
-    }
-    .titlebar {
-      height: 24px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 0 8px;
-      border-bottom: 1px solid var(--border);
-      background: repeating-linear-gradient(
-        to bottom,
-        var(--surface) 0px,
-        var(--surface) 1px,
-        var(--stripe) 1px,
-        var(--stripe) 2px
-      );
-      position: relative;
-    }
-    .titlebar-label {
-      background: var(--surface);
-      padding: 0 10px;
-      font-weight: 700;
-      font-size: 12px;
-      letter-spacing: 0.1px;
-    }
-    .remote-header-bar {
-      display: none;
-      align-items: center;
-      justify-content: space-between;
-      height: 32px;
-      padding: 0 12px;
-      background: var(--surface-recessed);
-      border-bottom: 1px solid var(--bevel-dark);
-      box-shadow: inset 0 1px 0 var(--bevel-dark), inset 0 -1px 0 var(--bevel-light);
-      font-family: "Geneva", -apple-system, sans-serif;
-      gap: 10px;
-    }
-    .remote-header-bar.visible { display: flex; }
-    .remote-header-left {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-width: 0;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .remote-header-icon {
-      width: 16px;
-      height: 16px;
-      image-rendering: pixelated;
-      flex: 0 0 16px;
-    }
-    .window-body { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
-    fieldset.platinum-group {
-      border: 1px solid var(--bevel-dark);
-      box-shadow: 1px 1px 0 var(--bevel-light), inset 1px 1px 0 var(--bevel-light);
-      padding: 10px 12px 12px;
-      margin: 0;
-    }
-    fieldset.platinum-group legend {
-      font-weight: 700;
-      padding: 0 6px;
-    }
-    .field-label {
-      display: block;
-      font-weight: 700;
-      margin: 8px 0 4px;
-    }
-    .row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
-    .row label { min-width: 104px; text-align: right; font-weight: 700; }
-    input[type="text"] {
-      flex: 1;
-      height: 24px;
-      padding: 2px 7px;
-      background: var(--well);
-      color: var(--text);
-      border: 1px solid var(--border);
-      box-shadow: inset 1px 1px 0 var(--bevel-dark);
-      font-family: "Geneva", -apple-system, sans-serif;
-      font-size: 12px;
-    }
-    button.platinum-btn {
-      height: 24px;
-      padding: 0 14px;
-      background: var(--surface);
-      color: var(--text);
-      border: 1px solid var(--border);
-      box-shadow: inset 1px 1px 0 var(--bevel-light), inset -1px -1px 0 var(--bevel-dark);
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 700;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    button.platinum-btn.primary {
-      box-shadow: 0 0 0 1px var(--border), inset 1px 1px 0 var(--bevel-light), inset -1px -1px 0 var(--bevel-dark);
-    }
-    button.platinum-btn.small {
-      height: 20px;
-      padding: 0 8px;
-      font-size: 11px;
-    }
-    button.platinum-btn:active:not(:disabled) {
-      box-shadow: inset 1px 1px 0 var(--bevel-dark), inset -1px -1px 0 var(--bevel-light);
-    }
-    button.platinum-btn:disabled { opacity: 0.45; cursor: default; }
-    details.advanced-lan {
-      margin-top: 10px;
-      font-family: "Geneva", -apple-system, sans-serif;
-    }
-    details.advanced-lan summary {
-      cursor: pointer;
-      color: var(--muted);
-      font-size: 11px;
-      user-select: none;
-      list-style: none;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-    }
-    details.advanced-lan summary::-webkit-details-marker { display: none; }
-    details.advanced-lan summary::before {
-      content: "▸";
-      display: inline-block;
-      font-size: 12px;
-      line-height: 1;
-      color: var(--text);
-    }
-    details.advanced-lan[open] summary::before {
-      content: "▾";
-    }
-    .advanced-lan-body {
-      margin-top: 8px;
-      padding-left: 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    table.platinum-table {
       width: 100%;
-      border-collapse: collapse;
-      background: var(--well);
-      border: 1px solid var(--border);
-      font-family: "Geneva", -apple-system, sans-serif;
+      height: 100%;
+      overflow: hidden;
+      background: #666699;
+      user-select: none;
+      -webkit-user-select: none;
     }
-    table.platinum-table th {
-      text-align: left;
-      background: var(--surface);
-      border-bottom: 1px solid var(--border);
-      border-right: 1px solid var(--bevel-dark);
-      padding: 4px 8px;
-      font-weight: 700;
+    @media (prefers-color-scheme: dark) {
+      html, body { background: #20202e; }
     }
-    table.platinum-table td {
-      padding: 4px 8px;
-      border-bottom: 1px solid var(--surface-recessed);
+    #aftertalk-canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      outline: none;
+      touch-action: none;
     }
-    table.platinum-table td.actions {
-      text-align: right;
-      white-space: nowrap;
-    }
-    .caption { color: var(--muted); font-family: "Geneva", -apple-system, sans-serif; font-size: 11px; margin: 2px 0 0; }
-    .error-text { color: var(--error); font-family: "Geneva", -apple-system, sans-serif; font-size: 11px; margin-top: 6px; }
-    .error-text:empty { display: none; }
-    .caps-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 6px; font-family: "Geneva", -apple-system, sans-serif; }
-    .identity-footer {
+    #loading-overlay {
+      position: fixed;
+      inset: 0;
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      border-top: 1px solid var(--bevel-dark);
-      box-shadow: inset 0 1px 0 var(--bevel-light);
-      padding-top: 8px;
-      font-family: "Geneva", -apple-system, sans-serif;
-      font-size: 11px;
-      color: var(--muted);
+      justify-content: center;
+      background: #666699;
+      font-family: -apple-system, BlinkMacSystemFont, "Geneva", sans-serif;
+      z-index: 20;
+      transition: opacity 0.18s ease-out;
     }
-    .hidden { display: none !important; }
+    @media (prefers-color-scheme: dark) {
+      #loading-overlay { background: #20202e; }
+    }
+    #loading-overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .splash-box {
+      background: #dddddd;
+      color: #000000;
+      border: 2px solid #000000;
+      box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #888888, 3px 3px 0 rgba(0, 0, 0, 0.35);
+      padding: 18px 26px;
+      min-width: 320px;
+      text-align: center;
+    }
+    @media (prefers-color-scheme: dark) {
+      .splash-box {
+        background: #2d2d34;
+        color: #f0f0f4;
+        border-color: #0e0e12;
+        box-shadow: inset 1px 1px 0 #4a4a55, inset -1px -1px 0 #16161b, 3px 3px 0 rgba(0, 0, 0, 0.45);
+      }
+      .splash-box p { color: #b4b4c0; }
+    }
+    .splash-box h1 {
+      margin: 0 0 8px 0;
+      font-size: 16px;
+      font-weight: 700;
+    }
+    .splash-box p {
+      margin: 0;
+      font-size: 12px;
+      color: #333333;
+    }
   </style>
 </head>
 <body>
-  <div class="platinum-window" id="admin-window">
-    <div class="titlebar">
-      <span class="titlebar-label" id="window-title">AfterTalk</span>
-    </div>
+  <canvas id="aftertalk-canvas" tabindex="0"></canvas>
 
-    <div class="remote-header-bar" id="remote-header-bar">
-      <div class="remote-header-left">
-        <img class="remote-header-icon" src="./remoteManagement_16.png" alt="" />
-        <span id="remote-header-text">Remote Host: Disconnected</span>
-      </div>
-      <button class="platinum-btn" id="btn-sign-out" type="button">Sign Out</button>
-    </div>
-
-    <div class="window-body">
-      <fieldset class="platinum-group" id="connect-group">
-        <legend>Connect to Remote Host</legend>
-        <p class="caption">Run <code>aft daemon invite</code> on your headless host and paste the key or link below.</p>
-        <label class="field-label" for="admin-key-input">Admin Key or Link:</label>
-        <div class="row" style="margin-top: 0;">
-          <input id="admin-key-input" type="text" placeholder="aftadmin1... or aftertalk://admin/..." autocomplete="off" spellcheck="false" />
-          <button class="platinum-btn primary" id="btn-connect-key" type="button">Connect</button>
-        </div>
-
-        <details class="advanced-lan" id="advanced-lan-details">
-          <summary>Direct LAN Connection (Advanced)</summary>
-          <div class="advanced-lan-body">
-            <div class="row" style="margin-top: 0;">
-              <label for="lan-ws-input">WebSocket URL:</label>
-              <input id="lan-ws-input" type="text" placeholder="wss://192.168.1.50:8749/ws" autocomplete="off" spellcheck="false" />
-            </div>
-            <div class="row">
-              <label for="lan-fp-input">TLS Fingerprint:</label>
-              <input id="lan-fp-input" type="text" placeholder="Optional SHA-256 pin (AA:BB:...)" autocomplete="off" spellcheck="false" />
-            </div>
-            <div class="row">
-              <label for="lan-token-input">Admin Key:</label>
-              <input id="lan-token-input" type="text" placeholder="Optional aftadmin1... pairing key" autocomplete="off" spellcheck="false" />
-              <button class="platinum-btn" id="btn-connect-lan" type="button">Connect LAN</button>
-            </div>
-          </div>
-        </details>
-
-        <div class="error-text" id="connect-error"></div>
-      </fieldset>
-
-      <fieldset class="platinum-group hidden" id="saved-hosts-group">
-        <legend>Saved Hosts</legend>
-        <table class="platinum-table" aria-label="Saved Hosts">
-          <thead>
-            <tr>
-              <th>Host</th>
-              <th>Transport</th>
-              <th>Role</th>
-              <th style="text-align: right;">Actions</th>
-            </tr>
-          </thead>
-          <tbody id="saved-hosts-tbody"></tbody>
-        </table>
-      </fieldset>
-
-      <fieldset class="platinum-group hidden" id="connected-panel">
-        <legend>Remote Host Capabilities</legend>
-        <p class="caption" id="connected-summary">Connected over WebRTC "admin" DataChannel (CBOR control plane + binary tunnels).</p>
-        <div class="caps-grid" id="caps-grid"></div>
-        <div class="row" style="justify-content: flex-end; margin-top: 10px;">
-          <button class="platinum-btn primary" id="btn-launch-wasm" type="button">Open Full Platinum GUI</button>
-        </div>
-      </fieldset>
-
-      <div class="identity-footer">
-        <span id="browser-identity-summary">Browser Key: Generating...</span>
-        <button class="platinum-btn small" id="btn-copy-peer" type="button">Copy Peer Code</button>
-      </div>
+  <div id="loading-overlay">
+    <div class="splash-box">
+      <h1 id="loading-title">Starting AfterTalk...</h1>
+      <p id="loading-status">Initializing WebAssembly &amp; WebGL2...</p>
     </div>
   </div>
 
-  <script type="module" src="./admin.js"></script>
+  <script type="module" src="./admin-boot.js"></script>
 </body>
 </html>
