@@ -430,9 +430,9 @@ final class DiskImageSession: Identifiable {
 
     /// Extract one or more files/folders (recursively) into a local directory with ResourceFork + FinderInfo preserved.
     func extractItems(_ targetItems: [AFPFileInfo], to destinationDirectory: URL) {
+        let volume = self.volume
         let hfsItems = targetItems.compactMap { volume.item(nodeID: $0.nodeID) }
         guard !hfsItems.isEmpty else { return }
-        let volume = self.volume
         runExport {
             try Self.extract(hfsItems, of: volume, into: destinationDirectory)
             PlatformBridge.finalizeExportDirectory(at: destinationDirectory)
