@@ -221,14 +221,9 @@ class Mac:
         self._spawn(["Xvfb", self.display, "-screen", "0", f"{self.width}x{self.height}x24", "-ac", "-noreset"], "xvfb")
         wait_until("Xvfb", lambda: self._x(["xdotool", "getdisplaygeometry"], check=False).returncode == 0, 15)
         self._spawn(["BasiliskII", "--config", str(self.dir / "prefs")], "emulator")
-        window = wait_until(
-            "the emulator window",
-            lambda: self._x(["xdotool", "search", "--name", "Basilisk"], check=False).stdout.split(),
-            30,
-        )[-1].decode()
-        # There is no window manager, so place and focus the window directly.
-        self._x(["xdotool", "windowmove", window, "0", "0"])
-        self._x(["xdotool", "windowfocus", window])
+        # No window manager runs here, so focus the window directly once it is mapped.
+        find = ["xdotool", "search", "--onlyvisible", "--name", "^Basilisk II", "windowmove", "0", "0", "windowfocus"]
+        wait_until("the emulator window", lambda: self._x(find, check=False).returncode == 0, 30)
 
     def _spawn(self, argv: Sequence[str], name: str) -> None:
         env = {**self._env, "HOME": str(self.dir)}
