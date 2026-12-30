@@ -1,0 +1,2190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AfterTalk — Full-App Screenshot Review &amp; Annotation Tool</title>
+<style>
+  :root {
+    --bg-app: #111318;
+    --bg-panel: #171a21;
+    --bg-elev: #1e222b;
+    --bg-hover: #252a36;
+    --bg-active: #2b3347;
+    --bg-stage: #0d0f14;
+    --border: #2a2f3c;
+    --border-strong: #394154;
+    --text: #e8ecf4;
+    --text-muted: #939db2;
+    --text-dim: #687389;
+    --accent: #6c8cff;
+    --accent-hover: #839eff;
+    --accent-bg: rgba(108, 140, 255, 0.16);
+    --green: #38c976;
+    --green-bg: rgba(56, 201, 118, 0.15);
+    --amber: #f59e0b;
+    --amber-bg: rgba(245, 158, 11, 0.16);
+    --red: #ef4444;
+    --red-bg: rgba(239, 68, 68, 0.16);
+    --pin-color: #ff4d2e;
+    --pin-active: #00d2ff;
+    --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    overflow: hidden;
+    background: var(--bg-app);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Layout */
+  .app {
+    display: grid;
+    grid-template-columns: 310px 1fr 336px;
+    grid-template-rows: 52px 1fr;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  /* Top bar */
+  .topbar {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 14px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    z-index: 20;
+    user-select: none;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 14px;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+  .brand-badge {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--accent-bg);
+    color: var(--accent-hover);
+    border: 1px solid rgba(108, 140, 255, 0.32);
+  }
+  .topbar-sep {
+    width: 1px;
+    height: 22px;
+    background: var(--border);
+    flex-shrink: 0;
+  }
+  .seg {
+    display: inline-flex;
+    background: var(--bg-app);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg button {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 9px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+    white-space: nowrap;
+  }
+  .seg button:hover:not(:disabled) { color: var(--text); background: var(--bg-hover); }
+  .seg button.active { background: var(--bg-active); color: #fff; box-shadow: inset 0 0 0 1px rgba(108,140,255,0.4); }
+  .seg button:disabled { opacity: 0.32; cursor: not-allowed; }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elev);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .btn:hover:not(:disabled) { background: var(--bg-hover); border-color: #4f5972; }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-approve.active { background: var(--green-bg); border-color: var(--green); color: var(--green); }
+  .btn-changes.active { background: var(--amber-bg); border-color: var(--amber); color: var(--amber); }
+  .btn-danger { color: #fca5a5; border-color: rgba(239,68,68,0.35); }
+  .btn-danger:hover { background: var(--red-bg); border-color: var(--red); }
+
+  .count-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.22);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .topbar-spacer { flex: 1; }
+  .kbd {
+    font-family: var(--mono);
+    font-size: 10px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.12);
+    color: var(--text-muted);
+  }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--bg-panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .sidebar-controls {
+    padding: 10px 10px 8px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .stats-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .stats-row b { color: var(--text); }
+  .progress-track {
+    height: 5px;
+    background: var(--bg-app);
+    border-radius: 999px;
+    overflow: hidden;
+    display: flex;
+  }
+  .progress-approved { background: var(--green); height: 100%; transition: width 0.2s; }
+  .progress-changes { background: var(--amber); height: 100%; transition: width 0.2s; }
+
+  .search-wrap { position: relative; }
+  .search-input {
+    width: 100%;
+    padding: 6px 26px 6px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-app);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 12.5px;
+    outline: none;
+  }
+  .search-input:focus { border-color: var(--accent); }
+  .search-clear {
+    position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    border: none; background: transparent; color: var(--text-dim); cursor: pointer;
+    font-size: 14px; padding: 0 3px; display: none;
+  }
+  .search-clear.visible { display: block; }
+
+  .filter-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .pill {
+    border: 1px solid var(--border);
+    background: var(--bg-app);
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 3px 7px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.12s;
+  }
+  .pill:hover { color: var(--text); border-color: var(--border-strong); }
+  .pill.active { background: var(--accent-bg); border-color: var(--accent); color: var(--accent-hover); }
+
+  .sidebar-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 6px 18px;
+  }
+  .cat-group { margin-bottom: 6px; }
+  .cat-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+    cursor: pointer;
+    border-radius: 6px;
+    user-select: none;
+  }
+  .cat-header:hover { background: var(--bg-hover); color: var(--text); }
+  .cat-chevron { display: inline-block; width: 12px; transition: transform 0.14s; }
+  .cat-group.collapsed .cat-chevron { transform: rotate(-90deg); }
+  .cat-group.collapsed .cat-items { display: none; }
+
+  .screen-row {
+    display: grid;
+    grid-template-columns: 44px 1fr auto;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 7px;
+    border-radius: 7px;
+    cursor: pointer;
+    border: 1px solid transparent;
+    margin-bottom: 2px;
+    transition: background 0.1s;
+  }
+  .screen-row:hover { background: var(--bg-hover); }
+  .screen-row.selected {
+    background: var(--bg-active);
+    border-color: rgba(108, 140, 255, 0.45);
+  }
+  .thumb-box {
+    width: 44px;
+    height: 30px;
+    border-radius: 4px;
+    background: #0a0c10;
+    border: 1px solid var(--border);
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .thumb-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .row-meta { min-width: 0; }
+  .row-title {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .row-sub {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 2px;
+    font-size: 10.5px;
+    color: var(--text-dim);
+  }
+  .td-badge {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    padding: 0 4px;
+    border-radius: 3px;
+    border: 1px solid var(--border-strong);
+    color: var(--text-muted);
+  }
+  .row-right {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .note-badge {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: rgba(255, 77, 46, 0.22);
+    color: #ff8c77;
+    border: 1px solid rgba(255, 77, 46, 0.45);
+  }
+  .status-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: #3a4254;
+    flex-shrink: 0;
+  }
+  .status-dot.approved { background: var(--green); box-shadow: 0 0 6px rgba(56,201,118,0.5); }
+  .status-dot.needs-changes { background: var(--amber); box-shadow: 0 0 6px rgba(245,158,11,0.5); }
+
+  /* Center viewer */
+  .main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--bg-stage);
+  }
+  .viewer-header {
+    padding: 8px 14px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .viewer-title-block { min-width: 0; flex: 1; }
+  .viewer-title {
+    font-size: 14px;
+    font-weight: 650;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .cat-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border-strong);
+    color: var(--text-muted);
+  }
+  .dim-badge {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--bg-app);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+  .viewer-sources {
+    margin-top: 3px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .viewer-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .stage-scroll {
+    position: relative;
+    flex: 1;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    background-image:
+      radial-gradient(rgba(255,255,255,0.04) 1px, transparent 0);
+    background-size: 20px 20px;
+  }
+  .stage-scroll.panning-ready { cursor: grab; }
+  .stage-scroll.panning-ready .img-surface { cursor: grab; }
+  .stage-scroll.panning-active { cursor: grabbing; }
+  .stage-scroll.panning-active .img-surface { cursor: grabbing; }
+  .stage-grid {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: 0 0;
+    will-change: transform;
+    display: flex;
+    gap: 24px;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 4px;
+  }
+  .stage-grid.crisp-pixels .img-surface img {
+    image-rendering: pixelated;
+  }
+  .pane-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+  }
+  .pane-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+  }
+  .img-surface {
+    position: relative;
+    display: inline-block;
+    line-height: 0;
+    border-radius: 6px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255,255,255,0.08);
+    user-select: none;
+    cursor: crosshair;
+    overflow: visible;
+  }
+  .img-surface img {
+    display: block;
+    border-radius: 6px;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+  .stage-hint {
+    position: absolute;
+    right: 12px;
+    bottom: 10px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(15, 18, 24, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--text-muted);
+    font-size: 10.5px;
+    pointer-events: none;
+    backdrop-filter: blur(6px);
+    z-index: 20;
+  }
+  .zoom-readout {
+    min-width: 48px;
+    font-family: var(--mono);
+    font-size: 11px !important;
+    color: var(--text-muted) !important;
+  }
+
+  /* Annotation overlays */
+  .overlay-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .ann-pin {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    margin-left: -12px;
+    margin-top: -12px;
+    border-radius: 50%;
+    background: var(--pin-color);
+    color: #fff;
+    border: 2px solid #fff;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.65);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto;
+    cursor: grab;
+    transform: scale(var(--ann-inv-scale, 1));
+    transition: transform 0.08s, background 0.1s;
+    z-index: 5;
+  }
+  .ann-pin:active { cursor: grabbing; }
+  .ann-pin:hover, .ann-pin.highlighted {
+    transform: scale(calc(var(--ann-inv-scale, 1) * 1.22));
+    background: var(--pin-active);
+    color: #09131a;
+    z-index: 12;
+  }
+  .ann-box {
+    position: absolute;
+    border: 2.5px solid var(--pin-color);
+    background: rgba(255, 77, 46, 0.14);
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.8), 0 2px 10px rgba(0,0,0,0.45);
+    border-radius: 3px;
+    pointer-events: auto;
+    cursor: pointer;
+    z-index: 4;
+  }
+  .ann-box:hover, .ann-box.highlighted {
+    border-color: var(--pin-active);
+    background: rgba(0, 210, 255, 0.18);
+    z-index: 11;
+  }
+  .ann-box-tag {
+    position: absolute;
+    top: -11px;
+    left: -11px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--pin-color);
+    color: #fff;
+    border: 2px solid #fff;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 1px 5px rgba(0,0,0,0.55);
+    transform: scale(var(--ann-inv-scale, 1));
+    transform-origin: center center;
+  }
+  .ann-box:hover .ann-box-tag, .ann-box.highlighted .ann-box-tag {
+    background: var(--pin-active);
+    color: #09131a;
+  }
+  .draft-box {
+    position: absolute;
+    border: 2px dashed var(--pin-active);
+    background: rgba(0, 210, 255, 0.16);
+    pointer-events: none;
+    z-index: 15;
+  }
+
+  /* Right panel */
+  .notes-panel {
+    background: var(--bg-panel);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .notes-section {
+    padding: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 7px;
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+  }
+  textarea {
+    width: 100%;
+    background: var(--bg-app);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: 7px;
+    padding: 8px 9px;
+    font-family: var(--sans);
+    font-size: 12.5px;
+    line-height: 1.45;
+    resize: vertical;
+    outline: none;
+  }
+  textarea:focus { border-color: var(--accent); }
+
+  .annotations-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .empty-notes {
+    color: var(--text-dim);
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 14px 8px;
+    text-align: center;
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+  }
+  .ann-card {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 9px;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .ann-card:hover, .ann-card.highlighted {
+    border-color: var(--pin-active);
+    background: #222938;
+  }
+  .ann-card-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .ann-num {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--pin-color);
+    color: #fff;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .ann-card.highlighted .ann-num { background: var(--pin-active); color: #09131a; }
+  .ann-type {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .ann-theme-pill {
+    font-family: var(--mono);
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--bg-app);
+    border: 1px solid var(--border-strong);
+    color: var(--text-muted);
+    text-transform: capitalize;
+  }
+  .ann-coords {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--text-dim);
+    margin-left: auto;
+  }
+  .ann-del {
+    border: none;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+    padding: 2px 4px;
+    border-radius: 4px;
+  }
+  .ann-del:hover { color: #fca5a5; background: var(--red-bg); }
+
+  .shortcuts-footer {
+    padding: 8px 12px;
+    border-top: 1px solid var(--border);
+    background: #13161d;
+    font-size: 11px;
+    color: var(--text-dim);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 7, 12, 0.75);
+    backdrop-filter: blur(3px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+    padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: min(880px, 94vw);
+    max-height: 88vh;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.7);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .modal-head {
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .modal-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
+  .modal-options {
+    padding: 10px 16px;
+    background: var(--bg-elev);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    align-items: center;
+    font-size: 12px;
+  }
+  .modal-options label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    color: var(--text);
+  }
+  .modal-body {
+    flex: 1;
+    padding: 14px 16px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .prompt-output {
+    flex: 1;
+    min-height: 340px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.5;
+    resize: none;
+  }
+  .modal-foot {
+    padding: 12px 16px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .toast {
+    position: fixed;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%) translateY(20px);
+    background: #1f2937;
+    color: #fff;
+    border: 1px solid var(--accent);
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.5);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.16s, transform 0.16s;
+    z-index: 200;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <span>AfterTalk Review</span>
+      <span class="brand-badge">__REPO_COMMIT_BADGE__</span>
+    </div>
+    <div class="topbar-sep"></div>
+
+    <!-- Theme Switcher -->
+    <div class="seg" role="group" aria-label="Theme mode">
+      <button id="theme-light" data-theme="light" title="Light Platinum (T)">Light</button>
+      <button id="theme-dark" data-theme="dark" title="Dark Platinum (T)">Dark</button>
+      <button id="theme-side" data-theme="side" title="Side-by-Side Light + Dark (T)">Side-by-Side</button>
+    </div>
+
+    <!-- Zoom Switcher -->
+    <div class="seg" role="group" aria-label="Zoom">
+      <button id="zoom-fit" data-zoom="fit" title="Fit to viewport (0)">Fit</button>
+      <button id="zoom-100" data-zoom="100" title="100% logical Retina size">100%</button>
+      <button id="zoom-200" data-zoom="200" title="200% native 2x Retina pixels">200%</button>
+      <button id="zoom-readout" class="zoom-readout" title="Current zoom — click or press 0 to fit">100%</button>
+    </div>
+
+    <!-- Annotation Tool Switcher -->
+    <div class="seg" role="group" aria-label="Annotation tool">
+      <button id="tool-pin" data-tool="pin" title="Click image to place numbered pin (1)">Pin <span class="kbd">1</span></button>
+      <button id="tool-box" data-tool="box" title="Click-drag image to draw highlight box (2)">Box <span class="kbd">2</span></button>
+    </div>
+
+    <div class="topbar-spacer"></div>
+
+    <button id="btn-dl-png" class="btn" title="Download current screenshot with pins/boxes rendered onto PNG">Download PNG</button>
+    <button id="btn-save-json" class="btn" title="Save annotations & review statuses to JSON">Save JSON</button>
+    <button id="btn-load-json" class="btn" title="Restore annotations & review statuses from JSON">Load JSON</button>
+    <input id="file-load-json" type="file" accept="application/json,.json" style="display:none">
+
+    <button id="btn-export" class="btn btn-primary" title="Generate copy-ready Markdown prompt for coding agent (E)">
+      Export Prompt <span id="export-count" class="count-pill">0</span>
+    </button>
+  </header>
+
+  <!-- Left Sidebar -->
+  <aside class="sidebar">
+    <div class="sidebar-controls">
+      <div class="stats-row">
+        <span id="stats-summary">0 / 0 reviewed</span>
+        <span id="stats-breakdown"></span>
+      </div>
+      <div class="progress-track">
+        <div id="prog-approved" class="progress-approved" style="width:0%"></div>
+        <div id="prog-changes" class="progress-changes" style="width:0%"></div>
+      </div>
+      <div class="search-wrap">
+        <input id="search-input" class="search-input" type="text" placeholder="Search screens, files, or notes...">
+        <button id="search-clear" class="search-clear" aria-label="Clear search">&times;</button>
+      </div>
+      <div class="filter-pills" id="filter-pills">
+        <button class="pill active" data-filter="all">All</button>
+        <button class="pill" data-filter="notes">Has Notes</button>
+        <button class="pill" data-filter="needs-changes">Needs Changes</button>
+        <button class="pill" data-filter="approved">Approved</button>
+        <button class="pill" data-filter="unreviewed">Unreviewed</button>
+      </div>
+    </div>
+    <div class="sidebar-list" id="sidebar-list"></div>
+  </aside>
+
+  <!-- Center Stage -->
+  <main class="main">
+    <div class="viewer-header">
+      <div class="viewer-title-block">
+        <div class="viewer-title">
+          <span id="cur-title">Loading...</span>
+          <span id="cur-category" class="cat-tag"></span>
+          <span id="cur-dims" class="dim-badge"></span>
+        </div>
+        <div id="cur-sources" class="viewer-sources"></div>
+      </div>
+      <div class="viewer-actions">
+        <button id="btn-prev" class="btn" title="Previous screen (K / ←)">&larr;</button>
+        <button id="btn-next" class="btn" title="Next screen (J / →)">&rarr;</button>
+        <button id="btn-approve" class="btn btn-approve" title="Mark Approved (A)">Approve <span class="kbd">A</span></button>
+        <button id="btn-changes" class="btn btn-changes" title="Mark Needs Changes (N)">Needs Changes <span class="kbd">N</span></button>
+        <button id="btn-clear-status" class="btn" title="Clear status">Clear</button>
+      </div>
+    </div>
+    <div class="stage-scroll" id="stage-scroll">
+      <div class="stage-grid" id="stage-grid"></div>
+      <div class="stage-hint">Pinch to zoom · Two-finger pan · Space+drag · 0 to fit</div>
+    </div>
+  </main>
+
+  <!-- Right Notes Panel -->
+  <aside class="notes-panel">
+    <div class="notes-section">
+      <div class="section-head">
+        <span>Screen Note</span>
+        <span id="cur-slug-label" style="font-family:var(--mono);font-size:10px;text-transform:none;font-weight:500;"></span>
+      </div>
+      <textarea id="screen-note" rows="3" placeholder="Overall feedback for this screen (copy, layout, missing controls, alignment)..."></textarea>
+    </div>
+    <div class="notes-section" style="padding-bottom:6px;border-bottom:none;">
+      <div class="section-head" style="margin-bottom:0;">
+        <span>Annotations (<span id="ann-count">0</span>)</span>
+        <button id="btn-clear-anns" class="btn btn-danger" style="padding:2px 7px;font-size:11px;display:none;">Clear All</button>
+      </div>
+    </div>
+    <div class="annotations-list" id="annotations-list"></div>
+    <div class="shortcuts-footer">
+      <span><span class="kbd">J</span>/<span class="kbd">K</span> Nav</span>
+      <span><span class="kbd">T</span> Theme</span>
+      <span><span class="kbd">1</span> Pin</span>
+      <span><span class="kbd">2</span> Box</span>
+      <span><span class="kbd">A</span> Approve</span>
+      <span><span class="kbd">N</span> Changes</span>
+      <span><span class="kbd">E</span> Export</span>
+    </div>
+  </aside>
+</div>
+
+<!-- Export Modal -->
+<div class="modal-backdrop" id="export-modal" role="dialog" aria-modal="true" aria-labelledby="export-title">
+  <div class="modal">
+    <div class="modal-head">
+      <h2 id="export-title">Export Prompt for Coding Agent</h2>
+      <button id="btn-close-modal" class="btn" style="padding:3px 9px;">Close <span class="kbd">Esc</span></button>
+    </div>
+    <div class="modal-options">
+      <label><input type="radio" name="export-scope" value="feedback" checked> Only Annotated / Needs Changes</label>
+      <label><input type="radio" name="export-scope" value="all"> All Reviewed</label>
+      <label><input type="checkbox" id="opt-coords" checked> Exact pixel &amp; % coordinates</label>
+      <label><input type="checkbox" id="opt-paths" checked> Absolute file:// paths &amp; Swift sources</label>
+    </div>
+    <div class="modal-body">
+      <textarea id="prompt-output" class="prompt-output" readonly></textarea>
+    </div>
+    <div class="modal-foot">
+      <span id="export-summary" style="font-size:12px;color:var(--text-muted);"></span>
+      <div style="display:flex;gap:8px;">
+        <button id="btn-dl-md" class="btn">Download .md</button>
+        <button id="btn-copy-prompt" class="btn btn-primary">Copy Prompt</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const MANIFEST = __MANIFEST_JSON__;
+const STORAGE_KEY = "aftertalk-screenshot-review-v1";
+const REPO_COMMIT = __REPO_COMMIT_LABEL__;
+
+// State
+let reviewData = loadStorage(); // { [slug]: { status: ''|'approved'|'needs-changes', note: '', annotations: [] } }
+let state = {
+  selectedSlug: MANIFEST[0]?.slug || null,
+  themeMode: "side", // 'light' | 'dark' | 'side'
+  zoomMode: "fit",   // 'fit' | '100' | '200' | 'custom'
+  view: { scale: 1, tx: 0, ty: 0 },
+  tool: "pin",       // 'pin' | 'box'
+  filter: "all",
+  search: "",
+  collapsedCats: {},
+  highlightedAnnId: null,
+};
+
+let spaceHeld = false;
+let activeTouchPinch = null;
+let safariGestureBaseScale = null;
+let cancelActiveDraftBox = null;
+
+const MIN_ZOOM = 0.15;
+const MAX_ZOOM = 8.0;
+
+function clampZoom(s) {
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, s));
+}
+
+function applyCameraTransform() {
+  const grid = document.getElementById("stage-grid");
+  if (!grid) return;
+  const { scale, tx, ty } = state.view;
+  grid.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+  // Keep pins and box badges crisp and reasonably sized across zoom levels
+  const inv = Math.max(0.35, Math.min(1.6, 1 / scale));
+  grid.style.setProperty("--ann-inv-scale", inv.toFixed(4));
+  grid.classList.toggle("crisp-pixels", scale >= 1.5);
+  const readout = document.getElementById("zoom-readout");
+  if (readout) readout.textContent = Math.round(scale * 100) + "%";
+  for (const z of ["fit", "100", "200"]) {
+    const el = document.getElementById("zoom-" + z);
+    if (el) el.classList.toggle("active", state.zoomMode === z);
+  }
+}
+
+function centerGridAtScale(scale) {
+  const vp = document.getElementById("stage-scroll");
+  const grid = document.getElementById("stage-grid");
+  if (!vp || !grid) return;
+  const vpW = vp.clientWidth;
+  const vpH = vp.clientHeight;
+  const gw = grid.offsetWidth;
+  const gh = grid.offsetHeight;
+  const s = clampZoom(scale);
+  state.view.scale = s;
+  state.view.tx = Math.round((vpW - gw * s) / 2);
+  state.view.ty = Math.round((vpH - gh * s) / 2);
+  applyCameraTransform();
+}
+
+function fitToViewport() {
+  const vp = document.getElementById("stage-scroll");
+  const grid = document.getElementById("stage-grid");
+  if (!vp || !grid) return;
+  const pad = 36;
+  const availW = Math.max(100, vp.clientWidth - pad * 2);
+  const availH = Math.max(100, vp.clientHeight - pad * 2);
+  const gw = Math.max(1, grid.offsetWidth);
+  const gh = Math.max(1, grid.offsetHeight);
+  const fitScale = clampZoom(Math.min(availW / gw, availH / gh, 1.5));
+  state.zoomMode = "fit";
+  centerGridAtScale(fitScale);
+}
+
+function applyZoomPreset(mode) {
+  if (mode === "fit") {
+    fitToViewport();
+  } else if (mode === "100") {
+    state.zoomMode = "100";
+    centerGridAtScale(1.0);
+  } else if (mode === "200") {
+    state.zoomMode = "200";
+    centerGridAtScale(2.0);
+  }
+}
+
+function zoomAtClientPoint(newScale, clientX, clientY) {
+  const vp = document.getElementById("stage-scroll");
+  if (!vp) return;
+  const rect = vp.getBoundingClientRect();
+  const vx = clientX - rect.left;
+  const vy = clientY - rect.top;
+  const oldScale = state.view.scale;
+  const clamped = clampZoom(newScale);
+  if (Math.abs(clamped - oldScale) < 1e-5) return;
+  const ratio = clamped / oldScale;
+  state.view.tx = vx - (vx - state.view.tx) * ratio;
+  state.view.ty = vy - (vy - state.view.ty) * ratio;
+  state.view.scale = clamped;
+  state.zoomMode = "custom";
+  applyCameraTransform();
+}
+
+function panBy(dx, dy) {
+  state.view.tx += dx;
+  state.view.ty += dy;
+  if (state.zoomMode === "fit") {
+    state.zoomMode = "custom";
+  }
+  applyCameraTransform();
+}
+
+function loadStorage() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveStorage() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(reviewData));
+  } catch (e) {
+    console.warn("localStorage save failed:", e);
+  }
+}
+
+function getEntryData(slug) {
+  if (!reviewData[slug]) {
+    reviewData[slug] = { status: "", note: "", annotations: [] };
+  }
+  return reviewData[slug];
+}
+
+function hasFeedback(slug) {
+  const d = reviewData[slug];
+  if (!d) return false;
+  return d.status === "needs-changes" || (d.note && d.note.trim().length > 0) || (d.annotations && d.annotations.length > 0);
+}
+
+function hasNotes(slug) {
+  const d = reviewData[slug];
+  if (!d) return false;
+  return (d.note && d.note.trim().length > 0) || (d.annotations && d.annotations.length > 0);
+}
+
+function getScreenBySlug(slug) {
+  return MANIFEST.find(m => m.slug === slug) || MANIFEST[0];
+}
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove("show"), 2200);
+}
+
+function getFilteredScreens() {
+  const q = state.search.trim().toLowerCase();
+  return MANIFEST.filter(item => {
+    const d = reviewData[item.slug] || { status: "", note: "", annotations: [] };
+    if (state.filter === "notes" && !hasNotes(item.slug)) return false;
+    if (state.filter === "needs-changes" && d.status !== "needs-changes") return false;
+    if (state.filter === "approved" && d.status !== "approved") return false;
+    if (state.filter === "unreviewed" && (d.status === "approved" || d.status === "needs-changes")) return false;
+    if (q) {
+      const hay = [
+        item.title,
+        item.category,
+        item.slug,
+        ...(item.sources || []),
+        d.note || "",
+        ...(d.annotations || []).map(a => a.note || "")
+      ].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderStats() {
+  let approved = 0, changes = 0, annotated = 0, feedbackCount = 0;
+  for (const m of MANIFEST) {
+    const d = reviewData[m.slug];
+    if (!d) continue;
+    if (d.status === "approved") approved++;
+    if (d.status === "needs-changes") changes++;
+    if (hasNotes(m.slug)) annotated++;
+    if (hasFeedback(m.slug)) feedbackCount++;
+  }
+  const total = MANIFEST.length;
+  const reviewed = approved + changes;
+  document.getElementById("stats-summary").innerHTML = `<b>${reviewed}</b> / ${total} reviewed`;
+  document.getElementById("stats-breakdown").textContent = `${approved} ok · ${changes} chg · ${annotated} noted`;
+  document.getElementById("prog-approved").style.width = `${(approved / total) * 100}%`;
+  document.getElementById("prog-changes").style.width = `${(changes / total) * 100}%`;
+  document.getElementById("export-count").textContent = String(feedbackCount);
+}
+
+function renderSidebar() {
+  renderStats();
+  const listEl = document.getElementById("sidebar-list");
+  const filtered = getFilteredScreens();
+
+  // Group preserving manifest category order
+  const groups = [];
+  const map = new Map();
+  for (const item of filtered) {
+    if (!map.has(item.category)) {
+      const g = { name: item.category, items: [] };
+      map.set(item.category, g);
+      groups.push(g);
+    }
+    map.get(item.category).items.push(item);
+  }
+
+  listEl.innerHTML = "";
+  if (groups.length === 0) {
+    listEl.innerHTML = `<div class="empty-notes" style="margin:12px 6px;">No matching screens.</div>`;
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const g of groups) {
+    const groupEl = document.createElement("div");
+    const isCollapsed = !!state.collapsedCats[g.name] && !state.search.trim();
+    groupEl.className = "cat-group" + (isCollapsed ? " collapsed" : "");
+
+    const head = document.createElement("div");
+    head.className = "cat-header";
+    head.innerHTML = `<span><span class="cat-chevron">▾</span>${escapeHtml(g.name)}</span><span>${g.items.length}</span>`;
+    head.addEventListener("click", () => {
+      state.collapsedCats[g.name] = !state.collapsedCats[g.name];
+      groupEl.classList.toggle("collapsed");
+    });
+
+    const itemsWrap = document.createElement("div");
+    itemsWrap.className = "cat-items";
+
+    for (const item of g.items) {
+      const d = reviewData[item.slug] || { status: "", note: "", annotations: [] };
+      const row = document.createElement("div");
+      row.className = "screen-row" + (item.slug === state.selectedSlug ? " selected" : "");
+      row.dataset.slug = item.slug;
+
+      const thumbSrc = (item.light || item.dark || item.other).rel;
+      const annTotal = (d.annotations?.length || 0) + (d.note?.trim() ? 1 : 0);
+      const tdBadges = [
+        item.light ? '<span class="td-badge">L</span>' : "",
+        item.dark ? '<span class="td-badge">D</span>' : "",
+        item.other ? '<span class="td-badge">S</span>' : "",
+      ].join("");
+
+      row.innerHTML = `
+        <div class="thumb-box"><img src="${thumbSrc}" loading="lazy" alt=""></div>
+        <div class="row-meta">
+          <div class="row-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+          <div class="row-sub">${tdBadges}<span>${escapeHtml(item.slug)}</span></div>
+        </div>
+        <div class="row-right">
+          ${annTotal > 0 ? `<span class="note-badge">${annTotal}</span>` : ""}
+          <span class="status-dot ${d.status || ""}"></span>
+        </div>
+      `;
+      row.addEventListener("click", () => selectScreen(item.slug));
+      itemsWrap.appendChild(row);
+    }
+
+    groupEl.appendChild(head);
+    groupEl.appendChild(itemsWrap);
+    frag.appendChild(groupEl);
+  }
+  listEl.appendChild(frag);
+}
+
+function effectiveThemeMode(screen) {
+  const hasL = !!screen.light;
+  const hasD = !!screen.dark;
+  if (state.themeMode === "side") {
+    if (hasL && hasD) return "side";
+    return hasL ? "light" : (hasD ? "dark" : "other");
+  }
+  if (state.themeMode === "light") return hasL ? "light" : (hasD ? "dark" : "other");
+  if (state.themeMode === "dark") return hasD ? "dark" : (hasL ? "light" : "other");
+  return hasL ? "light" : (hasD ? "dark" : "other");
+}
+
+function updateTopbarControls(screen) {
+  const hasL = !!screen.light;
+  const hasD = !!screen.dark;
+  const eff = effectiveThemeMode(screen);
+
+  const bLight = document.getElementById("theme-light");
+  const bDark = document.getElementById("theme-dark");
+  const bSide = document.getElementById("theme-side");
+  bLight.disabled = !hasL;
+  bDark.disabled = !hasD;
+  bSide.disabled = !(hasL && hasD);
+  bLight.classList.toggle("active", eff === "light");
+  bDark.classList.toggle("active", eff === "dark");
+  bSide.classList.toggle("active", eff === "side");
+
+  for (const z of ["fit", "100", "200"]) {
+    document.getElementById("zoom-" + z).classList.toggle("active", state.zoomMode === z);
+  }
+  for (const t of ["pin", "box"]) {
+    document.getElementById("tool-" + t).classList.toggle("active", state.tool === t);
+  }
+
+  const d = getEntryData(screen.slug);
+  document.getElementById("btn-approve").classList.toggle("active", d.status === "approved");
+  document.getElementById("btn-changes").classList.toggle("active", d.status === "needs-changes");
+}
+
+function renderStage() {
+  const screen = getScreenBySlug(state.selectedSlug);
+  if (!screen) return;
+
+  updateTopbarControls(screen);
+
+  document.getElementById("cur-title").textContent = screen.title;
+  document.getElementById("cur-category").textContent = screen.category;
+  document.getElementById("cur-slug-label").textContent = screen.slug;
+  document.getElementById("cur-sources").textContent = (screen.sources || []).join("  ·  ");
+
+  const eff = effectiveThemeMode(screen);
+  const panes = [];
+  if (eff === "side") {
+    panes.push({ theme: "light", label: "Light Platinum", info: screen.light });
+    panes.push({ theme: "dark", label: "Dark Platinum", info: screen.dark });
+  } else if (eff === "light" && screen.light) {
+    panes.push({ theme: "light", label: "Light Platinum", info: screen.light });
+  } else if (eff === "dark" && screen.dark) {
+    panes.push({ theme: "dark", label: "Dark Platinum", info: screen.dark });
+  } else if (screen.other) {
+    panes.push({ theme: "other", label: "Single Theme", info: screen.other });
+  }
+
+  const firstInfo = panes[0]?.info;
+  document.getElementById("cur-dims").textContent = firstInfo
+    ? `${firstInfo.width}×${firstInfo.height} px (${Math.round(firstInfo.width/2)}×${Math.round(firstInfo.height/2)} pt)`
+    : "";
+
+  const grid = document.getElementById("stage-grid");
+  grid.className = "stage-grid" + (eff === "side" ? " side-by-side" : "");
+  grid.innerHTML = "";
+
+  for (const p of panes) {
+    const card = document.createElement("div");
+    card.className = "pane-card";
+
+    const lbl = document.createElement("div");
+    lbl.className = "pane-label";
+    lbl.innerHTML = `<span>${p.label}</span><span style="font-family:var(--mono);font-weight:400;opacity:0.7;">${p.info.width}×${p.info.height}</span>`;
+
+    const surface = document.createElement("div");
+    surface.className = "img-surface";
+    surface.dataset.theme = p.theme;
+
+    const img = document.createElement("img");
+    img.src = p.info.rel;
+    img.alt = `${screen.title} (${p.label})`;
+    // Logical 1x Retina dimensions so scale=1 is 100% logical and scale=2 is native 2x Retina
+    const logicalW = Math.max(1, Math.round(p.info.width / 2));
+    const logicalH = Math.max(1, Math.round(p.info.height / 2));
+    img.style.width = `${logicalW}px`;
+    img.style.height = `${logicalH}px`;
+
+    const overlay = document.createElement("div");
+    overlay.className = "overlay-layer";
+    overlay.dataset.theme = p.theme;
+
+    surface.appendChild(img);
+    surface.appendChild(overlay);
+    attachSurfaceInteraction(surface, screen, p.theme, p.info);
+
+    card.appendChild(lbl);
+    card.appendChild(surface);
+    grid.appendChild(card);
+  }
+
+  renderOverlays();
+  renderNotesPanel();
+  if (state.zoomMode === "100" || state.zoomMode === "200") {
+    applyZoomPreset(state.zoomMode);
+  } else {
+    fitToViewport();
+  }
+}
+
+function attachSurfaceInteraction(surface, screen, theme, info) {
+  let dragBox = null;
+  let startClient = null;
+  let rectSnap = null;
+
+  const abortDraft = () => {
+    if (dragBox) {
+      dragBox.remove();
+      dragBox = null;
+    }
+    startClient = null;
+    rectSnap = null;
+  };
+
+  surface.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    if (spaceHeld || activeTouchPinch) return;
+    if (e.target.closest(".ann-pin") || e.target.closest(".ann-box")) return;
+
+    const rect = surface.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const rx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+
+    if (state.tool === "pin") {
+      e.preventDefault();
+      const ann = {
+        id: "a_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+        type: "pin",
+        theme,
+        xPct: +(rx * 100).toFixed(2),
+        yPct: +(ry * 100).toFixed(2),
+        xPx: Math.round(rx * info.width),
+        yPx: Math.round(ry * info.height),
+        note: "",
+      };
+      const d = getEntryData(screen.slug);
+      d.annotations.push(ann);
+      saveStorage();
+      state.highlightedAnnId = ann.id;
+      renderOverlays();
+      renderNotesPanel(ann.id);
+      renderSidebar();
+    } else if (state.tool === "box") {
+      e.preventDefault();
+      surface.setPointerCapture(e.pointerId);
+      startClient = { x: e.clientX, y: e.clientY };
+      rectSnap = rect;
+      dragBox = document.createElement("div");
+      dragBox.className = "draft-box";
+      surface.querySelector(".overlay-layer").appendChild(dragBox);
+      cancelActiveDraftBox = abortDraft;
+    }
+  });
+
+  surface.addEventListener("pointermove", (e) => {
+    if (!dragBox || !startClient || !rectSnap) return;
+    if (activeTouchPinch) { abortDraft(); return; }
+    const x1 = Math.max(rectSnap.left, Math.min(rectSnap.right, startClient.x));
+    const y1 = Math.max(rectSnap.top, Math.min(rectSnap.bottom, startClient.y));
+    const x2 = Math.max(rectSnap.left, Math.min(rectSnap.right, e.clientX));
+    const y2 = Math.max(rectSnap.top, Math.min(rectSnap.bottom, e.clientY));
+    const leftPct = ((Math.min(x1, x2) - rectSnap.left) / rectSnap.width) * 100;
+    const topPct = ((Math.min(y1, y2) - rectSnap.top) / rectSnap.height) * 100;
+    const wPct = (Math.abs(x2 - x1) / rectSnap.width) * 100;
+    const hPct = (Math.abs(y2 - y1) / rectSnap.height) * 100;
+    dragBox.style.left = leftPct + "%";
+    dragBox.style.top = topPct + "%";
+    dragBox.style.width = wPct + "%";
+    dragBox.style.height = hPct + "%";
+  });
+
+  surface.addEventListener("pointerup", (e) => {
+    if (!dragBox || !startClient || !rectSnap) return;
+    const x1 = Math.max(rectSnap.left, Math.min(rectSnap.right, startClient.x));
+    const y1 = Math.max(rectSnap.top, Math.min(rectSnap.bottom, startClient.y));
+    const x2 = Math.max(rectSnap.left, Math.min(rectSnap.right, e.clientX));
+    const y2 = Math.max(rectSnap.top, Math.min(rectSnap.bottom, e.clientY));
+    const left = (Math.min(x1, x2) - rectSnap.left) / rectSnap.width;
+    const top = (Math.min(y1, y2) - rectSnap.top) / rectSnap.height;
+    const w = Math.abs(x2 - x1) / rectSnap.width;
+    const h = Math.abs(y2 - y1) / rectSnap.height;
+    const minScreenPx = Math.min(Math.abs(x2 - x1), Math.abs(y2 - y1));
+    abortDraft();
+    if (cancelActiveDraftBox === abortDraft) cancelActiveDraftBox = null;
+
+    if (minScreenPx < 6) return;
+
+    const ann = {
+      id: "a_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+      type: "box",
+      theme,
+      xPct: +(left * 100).toFixed(2),
+      yPct: +(top * 100).toFixed(2),
+      wPct: +(w * 100).toFixed(2),
+      hPct: +(h * 100).toFixed(2),
+      xPx: Math.round(left * info.width),
+      yPx: Math.round(top * info.height),
+      wPx: Math.round(w * info.width),
+      hPx: Math.round(h * info.height),
+      note: "",
+    };
+    const d = getEntryData(screen.slug);
+    d.annotations.push(ann);
+    saveStorage();
+    state.highlightedAnnId = ann.id;
+    renderOverlays();
+    renderNotesPanel(ann.id);
+    renderSidebar();
+  });
+}
+
+function renderOverlays() {
+  const screen = getScreenBySlug(state.selectedSlug);
+  const d = getEntryData(screen.slug);
+  const overlays = document.querySelectorAll(".overlay-layer");
+
+  for (const ov of overlays) {
+    const theme = ov.dataset.theme;
+    const surface = ov.parentElement;
+    const info = screen[theme];
+    ov.innerHTML = "";
+
+    d.annotations.forEach((ann, idx) => {
+      if (ann.theme !== theme) return;
+      const num = idx + 1;
+      if (ann.type === "pin") {
+        const pin = document.createElement("div");
+        pin.className = "ann-pin" + (state.highlightedAnnId === ann.id ? " highlighted" : "");
+        pin.dataset.annId = ann.id;
+        pin.style.left = ann.xPct + "%";
+        pin.style.top = ann.yPct + "%";
+        pin.textContent = String(num);
+        pin.title = ann.note ? `#${num}: ${ann.note}` : `Pin #${num} (drag to move)`;
+
+        // Drag pin support
+        let dragging = false;
+        let moved = false;
+        pin.addEventListener("pointerdown", (e) => {
+          e.stopPropagation();
+          dragging = true;
+          moved = false;
+          pin.setPointerCapture(e.pointerId);
+          setHighlight(ann.id, false);
+        });
+        pin.addEventListener("pointermove", (e) => {
+          if (!dragging) return;
+          const rect = surface.getBoundingClientRect();
+          const rx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+          moved = true;
+          ann.xPct = +(rx * 100).toFixed(2);
+          ann.yPct = +(ry * 100).toFixed(2);
+          ann.xPx = Math.round(rx * info.width);
+          ann.yPx = Math.round(ry * info.height);
+          pin.style.left = ann.xPct + "%";
+          pin.style.top = ann.yPct + "%";
+        });
+        pin.addEventListener("pointerup", () => {
+          if (!dragging) return;
+          dragging = false;
+          if (moved) {
+            saveStorage();
+            renderNotesPanel();
+          } else {
+            focusNoteCard(ann.id);
+          }
+        });
+        pin.addEventListener("mouseenter", () => setHighlight(ann.id, false));
+        pin.addEventListener("mouseleave", () => clearHoverHighlight());
+        ov.appendChild(pin);
+      } else if (ann.type === "box") {
+        const box = document.createElement("div");
+        box.className = "ann-box" + (state.highlightedAnnId === ann.id ? " highlighted" : "");
+        box.dataset.annId = ann.id;
+        box.style.left = ann.xPct + "%";
+        box.style.top = ann.yPct + "%";
+        box.style.width = ann.wPct + "%";
+        box.style.height = ann.hPct + "%";
+        box.innerHTML = `<div class="ann-box-tag">${num}</div>`;
+        box.addEventListener("click", (e) => {
+          e.stopPropagation();
+          focusNoteCard(ann.id);
+        });
+        box.addEventListener("mouseenter", () => setHighlight(ann.id, false));
+        box.addEventListener("mouseleave", () => clearHoverHighlight());
+        ov.appendChild(box);
+      }
+    });
+  }
+}
+
+function setHighlight(annId, scrollIntoView = false) {
+  state.highlightedAnnId = annId;
+  document.querySelectorAll("[data-ann-id]").forEach(el => {
+    el.classList.toggle("highlighted", el.dataset.annId === annId);
+  });
+  if (scrollIntoView) {
+    const card = document.querySelector(`.ann-card[data-ann-id="${annId}"]`);
+    if (card) card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
+function clearHoverHighlight() {
+  const activeEl = document.activeElement;
+  const activeCard = activeEl?.closest?.(".ann-card");
+  const keepId = activeCard ? activeCard.dataset.annId : null;
+  setHighlight(keepId, false);
+}
+
+function focusNoteCard(annId) {
+  setHighlight(annId, true);
+  const ta = document.querySelector(`.ann-card[data-ann-id="${annId}"] textarea`);
+  if (ta) ta.focus();
+}
+
+function renderNotesPanel(focusAnnId = null) {
+  const screen = getScreenBySlug(state.selectedSlug);
+  const d = getEntryData(screen.slug);
+
+  const noteEl = document.getElementById("screen-note");
+  if (noteEl.value !== (d.note || "")) {
+    noteEl.value = d.note || "";
+  }
+
+  document.getElementById("ann-count").textContent = String(d.annotations.length);
+  document.getElementById("btn-clear-anns").style.display = d.annotations.length > 0 ? "inline-flex" : "none";
+
+  const list = document.getElementById("annotations-list");
+  list.innerHTML = "";
+  if (d.annotations.length === 0) {
+    list.innerHTML = `
+      <div class="empty-notes">
+        Click anywhere on the screenshot with <b>Pin (1)</b> or click-and-drag with <b>Box (2)</b> to drop numbered visual feedback.
+      </div>
+    `;
+    return;
+  }
+
+  d.annotations.forEach((ann, idx) => {
+    const num = idx + 1;
+    const card = document.createElement("div");
+    card.className = "ann-card" + (state.highlightedAnnId === ann.id ? " highlighted" : "");
+    card.dataset.annId = ann.id;
+
+    const coordStr = ann.type === "pin"
+      ? `${ann.xPx},${ann.yPx}px (${ann.xPct}%,${ann.yPct}%)`
+      : `${ann.xPx},${ann.yPx} ${ann.wPx}×${ann.hPx}px`;
+
+    card.innerHTML = `
+      <div class="ann-card-head">
+        <span class="ann-num">${num}</span>
+        <span class="ann-type">${ann.type === "pin" ? "Pin" : "Box"}</span>
+        <span class="ann-theme-pill">${ann.theme}</span>
+        <span class="ann-coords" title="Pixel coordinates">${coordStr}</span>
+        <button class="ann-del" title="Delete annotation">&times;</button>
+      </div>
+      <textarea rows="2" placeholder="Describe the UI change or issue here..."></textarea>
+    `;
+
+    const ta = card.querySelector("textarea");
+    ta.value = ann.note || "";
+    ta.addEventListener("input", () => {
+      ann.note = ta.value;
+      saveStorage();
+      renderSidebar();
+    });
+    ta.addEventListener("focus", () => setHighlight(ann.id, false));
+    card.addEventListener("mouseenter", () => setHighlight(ann.id, false));
+    card.addEventListener("mouseleave", () => clearHoverHighlight());
+    card.querySelector(".ann-del").addEventListener("click", () => {
+      d.annotations = d.annotations.filter(a => a.id !== ann.id);
+      saveStorage();
+      renderOverlays();
+      renderNotesPanel();
+      renderSidebar();
+    });
+
+    list.appendChild(card);
+  });
+
+  if (focusAnnId) {
+    const ta = list.querySelector(`.ann-card[data-ann-id="${focusAnnId}"] textarea`);
+    if (ta) {
+      ta.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      ta.focus({ preventScroll: true });
+      requestAnimationFrame(() => ta.focus({ preventScroll: true }));
+    }
+  }
+}
+
+function selectScreen(slug) {
+  state.selectedSlug = slug;
+  state.highlightedAnnId = null;
+  renderStage();
+  renderSidebar();
+  const row = document.querySelector(`.screen-row[data-slug="${CSS.escape(slug)}"]`);
+  if (row) row.scrollIntoView({ block: "nearest" });
+}
+
+function stepScreen(delta) {
+  const list = getFilteredScreens();
+  if (list.length === 0) return;
+  const idx = list.findIndex(m => m.slug === state.selectedSlug);
+  const next = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
+  selectScreen(list[next].slug);
+}
+
+function setStatus(newStatus) {
+  const screen = getScreenBySlug(state.selectedSlug);
+  if (!screen) return;
+  const d = getEntryData(screen.slug);
+  d.status = d.status === newStatus ? "" : newStatus;
+  saveStorage();
+  updateTopbarControls(screen);
+  renderSidebar();
+}
+
+function cycleTheme() {
+  const screen = getScreenBySlug(state.selectedSlug);
+  const modes = [];
+  if (screen.light) modes.push("light");
+  if (screen.dark) modes.push("dark");
+  if (screen.light && screen.dark) modes.push("side");
+  if (modes.length <= 1) return;
+  const cur = effectiveThemeMode(screen);
+  const idx = modes.indexOf(cur);
+  state.themeMode = modes[(idx + 1) % modes.length];
+  renderStage();
+}
+
+// Export Prompt Generation
+function generatePromptMarkdown() {
+  const scope = document.querySelector('input[name="export-scope"]:checked')?.value || "feedback";
+  const includeCoords = document.getElementById("opt-coords").checked;
+  const includePaths = document.getElementById("opt-paths").checked;
+
+  const items = MANIFEST.filter(m => {
+    const d = reviewData[m.slug];
+    if (!d) return false;
+    if (scope === "feedback") return hasFeedback(m.slug);
+    return d.status === "approved" || hasFeedback(m.slug);
+  });
+
+  if (items.length === 0) {
+    return {
+      count: 0,
+      text: "No screens match the current export filter yet.\n\nAdd pins, boxes, screen notes, or mark screens as Needs Changes / Approved to generate an agent prompt.",
+    };
+  }
+
+  const lines = [];
+  lines.push("# AfterTalk GUI Visual Review Feedback");
+  lines.push("");
+  lines.push(`Reviewed off \`${REPO_COMMIT}\`. Please address the UI feedback below across the listed Swift source files, then re-capture 2× Retina Light & Dark Platinum headless Metal screenshots to verify every fix.`);
+  lines.push("");
+
+  for (const m of items) {
+    const d = reviewData[m.slug];
+    const statusLabel = d.status === "needs-changes" ? "NEEDS CHANGES" : (d.status === "approved" ? "APPROVED" : "ANNOTATED");
+    lines.push(`## ${m.title} (\`${m.slug}\`) — [${statusLabel}]`);
+    lines.push(`- **Category:** ${m.category}`);
+    if (includePaths) {
+      if (m.sources?.length) {
+        lines.push(`- **Swift Source(s):** ${m.sources.map(s => "`" + s + "`").join(", ")}`);
+      }
+      if (m.light) {
+        lines.push(`- **Light Screenshot (${m.light.width}×${m.light.height} px):** \`file://${m.light.abs}\``);
+      }
+      if (m.dark) {
+        lines.push(`- **Dark Screenshot (${m.dark.width}×${m.dark.height} px):** \`file://${m.dark.abs}\``);
+      }
+      if (m.other) {
+        lines.push(`- **Screenshot (${m.other.width}×${m.other.height} px):** \`file://${m.other.abs}\``);
+      }
+    }
+    if (d.note && d.note.trim()) {
+      lines.push(`- **Screen Note:** ${d.note.trim().replace(/\n/g, "\n  ")}`);
+    }
+    if (d.annotations && d.annotations.length > 0) {
+      lines.push("- **Visual Annotations:**");
+      d.annotations.forEach((a, i) => {
+        const themeName = a.theme === "light" ? "Light" : (a.theme === "dark" ? "Dark" : "Single");
+        let loc = "";
+        if (includeCoords) {
+          loc = a.type === "pin"
+            ? ` at \`(${a.xPx}, ${a.yPx}) px\` / \`(${a.xPct}%, ${a.yPct}%)\``
+            : ` rect \`x=${a.xPx}, y=${a.yPx}, w=${a.wPx}, h=${a.hPx} px\` / \`(${a.xPct}%, ${a.yPct}%, ${a.wPct}%×${a.hPct}%)\``;
+        }
+        const kind = a.type === "pin" ? "Pin" : "Box";
+        const comment = (a.note || "").trim() || "(no comment entered)";
+        lines.push(`  ${i + 1}. **[${kind} · ${themeName}]**${loc}: ${comment}`);
+      });
+    }
+    lines.push("");
+  }
+
+  return { count: items.length, text: lines.join("\n").trim() + "\n" };
+}
+
+function openExportModal() {
+  refreshExportModal();
+  document.getElementById("export-modal").classList.add("open");
+}
+
+function closeExportModal() {
+  document.getElementById("export-modal").classList.remove("open");
+}
+
+function refreshExportModal() {
+  const { count, text } = generatePromptMarkdown();
+  document.getElementById("prompt-output").value = text;
+  document.getElementById("export-summary").textContent = `${count} screen${count === 1 ? "" : "s"} included`;
+}
+
+async function copyPromptToClipboard() {
+  const ta = document.getElementById("prompt-output");
+  const text = ta.value;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      showToast("Copied Markdown prompt to clipboard!");
+      return;
+    }
+  } catch {}
+  // Reliable file:// fallback
+  ta.focus();
+  ta.select();
+  try {
+    document.execCommand("copy");
+    showToast("Copied Markdown prompt to clipboard!");
+  } catch {
+    showToast("Select all and press Cmd+C to copy");
+  }
+}
+
+function downloadBlob(filename, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Download Annotated Image (.png) via offscreen canvas
+function downloadAnnotatedPNG() {
+  const screen = getScreenBySlug(state.selectedSlug);
+  if (!screen) return;
+  const eff = effectiveThemeMode(screen);
+  const panes = [];
+  if (eff === "side") {
+    panes.push({ theme: "light", info: screen.light });
+    panes.push({ theme: "dark", info: screen.dark });
+  } else if (screen[eff]) {
+    panes.push({ theme: eff, info: screen[eff] });
+  }
+  const imgs = Array.from(document.querySelectorAll(".img-surface img"));
+  if (!panes.length || !imgs.length) return;
+
+  const gap = panes.length > 1 ? 24 : 0;
+  const totalW = panes.reduce((s, p) => s + p.info.width, 0) + gap;
+  const maxH = Math.max(...panes.map(p => p.info.height));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = totalW;
+  canvas.height = maxH;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#111318";
+  ctx.fillRect(0, 0, totalW, maxH);
+
+  const d = getEntryData(screen.slug);
+  let xOff = 0;
+  panes.forEach((p, idx) => {
+    const imgEl = imgs[idx];
+    if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
+      ctx.drawImage(imgEl, xOff, 0, p.info.width, p.info.height);
+    }
+    // Draw annotations for this theme
+    d.annotations.forEach((ann, aIdx) => {
+      if (ann.theme !== p.theme) return;
+      const num = String(aIdx + 1);
+      if (ann.type === "box") {
+        const bx = xOff + ann.xPx;
+        const by = ann.yPx;
+        ctx.save();
+        ctx.fillStyle = "rgba(255, 77, 46, 0.16)";
+        ctx.fillRect(bx, by, ann.wPx, ann.hPx);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = "#ffffff";
+        ctx.strokeRect(bx - 1, by - 1, ann.wPx + 2, ann.hPx + 2);
+        ctx.strokeStyle = "#ff4d2e";
+        ctx.strokeRect(bx, by, ann.wPx, ann.hPx);
+        drawBadge(ctx, bx, by, num);
+        ctx.restore();
+      } else {
+        drawBadge(ctx, xOff + ann.xPx, ann.yPx, num);
+      }
+    });
+    xOff += p.info.width + gap;
+  });
+
+  try {
+    const dataUrl = canvas.toDataURL("image/png");
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = `${screen.slug}-${eff}-annotated.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast(`Downloaded ${screen.slug}-${eff}-annotated.png`);
+  } catch (err) {
+    // Fallback if browser blocks file:// canvas export
+    showToast("Browser blocked file:// PNG canvas export; use Save JSON or Export Prompt");
+  }
+}
+
+function drawBadge(ctx, x, y, text) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, 20, 0, Math.PI * 2);
+  ctx.fillStyle = "#ff4d2e";
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "#ffffff";
+  ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 20px -apple-system, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, y + 1);
+  ctx.restore();
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// Wire controls
+document.querySelectorAll("[data-theme]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    state.themeMode = btn.dataset.theme;
+    renderStage();
+  });
+});
+
+document.querySelectorAll("[data-zoom]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    applyZoomPreset(btn.dataset.zoom);
+  });
+});
+
+document.getElementById("zoom-readout").addEventListener("click", () => {
+  fitToViewport();
+});
+
+// Trackpad pinch-to-zoom, 2-finger pan, Safari gesture events, 2-finger touch, and Space/Middle-mouse drag pan
+const stageViewport = document.getElementById("stage-scroll");
+
+stageViewport.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  if (e.ctrlKey || e.metaKey) {
+    // macOS trackpad pinch-to-zoom (Chrome/Firefox/Edge) or Ctrl+wheel
+    const rawDy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    const clampedDy = Math.max(-120, Math.min(120, rawDy));
+    const factor = Math.exp(-clampedDy * 0.01);
+    zoomAtClientPoint(state.view.scale * factor, e.clientX, e.clientY);
+  } else {
+    // macOS trackpad 2-finger pan (deltaX / deltaY)
+    const mult = e.deltaMode === 1 ? 24 : 1;
+    panBy(-e.deltaX * mult, -e.deltaY * mult);
+  }
+}, { passive: false });
+
+// Safari macOS native trackpad pinch gestures
+stageViewport.addEventListener("gesturestart", (e) => {
+  e.preventDefault();
+  safariGestureBaseScale = state.view.scale;
+}, { passive: false });
+
+stageViewport.addEventListener("gesturechange", (e) => {
+  e.preventDefault();
+  if (safariGestureBaseScale == null) safariGestureBaseScale = state.view.scale;
+  zoomAtClientPoint(safariGestureBaseScale * e.scale, e.clientX, e.clientY);
+}, { passive: false });
+
+stageViewport.addEventListener("gestureend", (e) => {
+  e.preventDefault();
+  safariGestureBaseScale = null;
+}, { passive: false });
+
+// Touch 2-finger pinch & pan
+stageViewport.addEventListener("touchstart", (e) => {
+  if (e.touches.length === 2) {
+    e.preventDefault();
+    if (cancelActiveDraftBox) { cancelActiveDraftBox(); cancelActiveDraftBox = null; }
+    const [t0, t1] = e.touches;
+    activeTouchPinch = {
+      dist: Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY) || 1,
+      mx: (t0.clientX + t1.clientX) / 2,
+      my: (t0.clientY + t1.clientY) / 2,
+    };
+  }
+}, { passive: false });
+
+stageViewport.addEventListener("touchmove", (e) => {
+  if (e.touches.length === 2 && activeTouchPinch) {
+    e.preventDefault();
+    const [t0, t1] = e.touches;
+    const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY) || 1;
+    const mx = (t0.clientX + t1.clientX) / 2;
+    const my = (t0.clientY + t1.clientY) / 2;
+    panBy(mx - activeTouchPinch.mx, my - activeTouchPinch.my);
+    zoomAtClientPoint(state.view.scale * (dist / activeTouchPinch.dist), mx, my);
+    activeTouchPinch = { dist, mx, my };
+  }
+}, { passive: false });
+
+stageViewport.addEventListener("touchend", (e) => {
+  if (e.touches.length < 2) activeTouchPinch = null;
+});
+stageViewport.addEventListener("touchcancel", () => {
+  activeTouchPinch = null;
+});
+
+// Spacebar + left-drag OR middle-mouse drag pan
+let dragPanState = null;
+stageViewport.addEventListener("pointerdown", (e) => {
+  const isMiddle = e.button === 1;
+  const isSpacePan = e.button === 0 && spaceHeld;
+  if (!isMiddle && !isSpacePan) return;
+  e.preventDefault();
+  e.stopPropagation();
+  stageViewport.setPointerCapture(e.pointerId);
+  stageViewport.classList.add("panning-active");
+  dragPanState = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+}, true);
+
+stageViewport.addEventListener("pointermove", (e) => {
+  if (!dragPanState || e.pointerId !== dragPanState.pointerId) return;
+  e.preventDefault();
+  const dx = e.clientX - dragPanState.lastX;
+  const dy = e.clientY - dragPanState.lastY;
+  dragPanState.lastX = e.clientX;
+  dragPanState.lastY = e.clientY;
+  panBy(dx, dy);
+});
+
+const endDragPan = (e) => {
+  if (!dragPanState || e.pointerId !== dragPanState.pointerId) return;
+  dragPanState = null;
+  stageViewport.classList.remove("panning-active");
+};
+stageViewport.addEventListener("pointerup", endDragPan);
+stageViewport.addEventListener("pointercancel", endDragPan);
+
+// Double-click empty stage background to fit
+stageViewport.addEventListener("dblclick", (e) => {
+  if (e.target.closest(".img-surface")) return;
+  fitToViewport();
+});
+
+// Re-fit smoothly on viewport resize while in Fit mode
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(() => {
+    if (state.zoomMode === "fit") fitToViewport();
+  }).observe(stageViewport);
+}
+
+document.querySelectorAll("[data-tool]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    state.tool = btn.dataset.tool;
+    updateTopbarControls(getScreenBySlug(state.selectedSlug));
+  });
+});
+
+document.getElementById("btn-prev").addEventListener("click", () => stepScreen(-1));
+document.getElementById("btn-next").addEventListener("click", () => stepScreen(1));
+document.getElementById("btn-approve").addEventListener("click", () => setStatus("approved"));
+document.getElementById("btn-changes").addEventListener("click", () => setStatus("needs-changes"));
+document.getElementById("btn-clear-status").addEventListener("click", () => {
+  const screen = getScreenBySlug(state.selectedSlug);
+  const d = getEntryData(screen.slug);
+  d.status = "";
+  saveStorage();
+  updateTopbarControls(screen);
+  renderSidebar();
+});
+
+document.getElementById("screen-note").addEventListener("input", (e) => {
+  const screen = getScreenBySlug(state.selectedSlug);
+  const d = getEntryData(screen.slug);
+  d.note = e.target.value;
+  saveStorage();
+  renderSidebar();
+});
+
+document.getElementById("btn-clear-anns").addEventListener("click", () => {
+  const screen = getScreenBySlug(state.selectedSlug);
+  const d = getEntryData(screen.slug);
+  d.annotations = [];
+  saveStorage();
+  renderOverlays();
+  renderNotesPanel();
+  renderSidebar();
+});
+
+const searchInput = document.getElementById("search-input");
+const searchClear = document.getElementById("search-clear");
+searchInput.addEventListener("input", () => {
+  state.search = searchInput.value;
+  searchClear.classList.toggle("visible", state.search.length > 0);
+  renderSidebar();
+});
+searchClear.addEventListener("click", () => {
+  searchInput.value = "";
+  state.search = "";
+  searchClear.classList.remove("visible");
+  renderSidebar();
+});
+
+document.getElementById("filter-pills").addEventListener("click", (e) => {
+  const pill = e.target.closest(".pill");
+  if (!pill) return;
+  state.filter = pill.dataset.filter;
+  document.querySelectorAll("#filter-pills .pill").forEach(p => p.classList.toggle("active", p === pill));
+  renderSidebar();
+});
+
+document.getElementById("btn-export").addEventListener("click", openExportModal);
+document.getElementById("btn-close-modal").addEventListener("click", closeExportModal);
+document.getElementById("export-modal").addEventListener("click", (e) => {
+  if (e.target.id === "export-modal") closeExportModal();
+});
+document.querySelectorAll('input[name="export-scope"], #opt-coords, #opt-paths').forEach(el => {
+  el.addEventListener("change", refreshExportModal);
+});
+document.getElementById("btn-copy-prompt").addEventListener("click", copyPromptToClipboard);
+document.getElementById("btn-dl-md").addEventListener("click", () => {
+  const { text } = generatePromptMarkdown();
+  downloadBlob("aftertalk-screenshot-feedback.md", new Blob([text], { type: "text/markdown;charset=utf-8" }));
+  showToast("Downloaded aftertalk-screenshot-feedback.md");
+});
+document.getElementById("btn-dl-png").addEventListener("click", downloadAnnotatedPNG);
+
+document.getElementById("btn-save-json").addEventListener("click", () => {
+  const payload = { version: 1, commit: REPO_COMMIT, savedAt: new Date().toISOString(), reviewData };
+  downloadBlob("aftertalk-review-session.json", new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
+  showToast("Saved review session JSON");
+});
+document.getElementById("btn-load-json").addEventListener("click", () => {
+  document.getElementById("file-load-json").click();
+});
+document.getElementById("file-load-json").addEventListener("change", (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result));
+      const incoming = parsed.reviewData || parsed;
+      if (typeof incoming === "object" && incoming !== null) {
+        reviewData = incoming;
+        saveStorage();
+        renderStage();
+        renderSidebar();
+        showToast("Loaded review session JSON!");
+      }
+    } catch {
+      showToast("Invalid JSON file");
+    }
+  };
+  reader.readAsText(file);
+  e.target.value = "";
+});
+
+// Keyboard shortcuts
+window.addEventListener("keydown", (e) => {
+  const modalOpen = document.getElementById("export-modal").classList.contains("open");
+  if (e.key === "Escape") {
+    if (modalOpen) {
+      closeExportModal();
+    } else if (document.activeElement && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "TEXTAREA")) {
+      document.activeElement.blur();
+    } else {
+      setHighlight(null, false);
+    }
+    return;
+  }
+  if (modalOpen) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA") return;
+
+  const k = e.key.toLowerCase();
+  if (e.code === "Space" && !e.repeat) {
+    e.preventDefault();
+    spaceHeld = true;
+    stageViewport.classList.add("panning-ready");
+    return;
+  }
+  if (k === "j" || e.key === "ArrowRight") { e.preventDefault(); stepScreen(1); }
+  else if (k === "k" || e.key === "ArrowLeft") { e.preventDefault(); stepScreen(-1); }
+  else if (k === "t") { e.preventDefault(); cycleTheme(); }
+  else if (k === "1") { state.tool = "pin"; updateTopbarControls(getScreenBySlug(state.selectedSlug)); }
+  else if (k === "2") { state.tool = "box"; updateTopbarControls(getScreenBySlug(state.selectedSlug)); }
+  else if (k === "a") { setStatus("approved"); }
+  else if (k === "n") { setStatus("needs-changes"); }
+  else if (k === "e") { e.preventDefault(); openExportModal(); }
+  else if (k === "0") { e.preventDefault(); fitToViewport(); }
+  else if (k === "=" || k === "+") {
+    e.preventDefault();
+    const r = stageViewport.getBoundingClientRect();
+    zoomAtClientPoint(state.view.scale * 1.25, r.left + r.width / 2, r.top + r.height / 2);
+  }
+  else if (k === "-") {
+    e.preventDefault();
+    const r = stageViewport.getBoundingClientRect();
+    zoomAtClientPoint(state.view.scale / 1.25, r.left + r.width / 2, r.top + r.height / 2);
+  }
+});
+
+window.addEventListener("keyup", (e) => {
+  if (e.code === "Space") {
+    spaceHeld = false;
+    stageViewport.classList.remove("panning-ready");
+  }
+});
+window.addEventListener("blur", () => {
+  spaceHeld = false;
+  stageViewport.classList.remove("panning-ready", "panning-active");
+});
+
+// Initial render
+renderStage();
+renderSidebar();
+</script>
+</body>
+</html>
