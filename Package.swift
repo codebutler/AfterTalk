@@ -4,7 +4,8 @@
 import PackageDescription
 import Foundation
 
-#if compiler(<6.4)
+// Swift 6.4 is the supported version. Xcode 26.6 has 6.3.3, which works too; 6.2 does not.
+#if compiler(<6.3)
 #error("AfterTalk needs Swift 6.4 or newer. See CLAUDE.md for how to install it.")
 #endif
 
