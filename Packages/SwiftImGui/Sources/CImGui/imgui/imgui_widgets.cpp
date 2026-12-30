@@ -4948,10 +4948,14 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
     ImGuiWindow* draw_window = window;
     ImVec2 inner_size = frame_size;
     ImGuiLastItemData item_data_backup;
+    // PLATINUM_HOOK: match single-line InputText's CDEF 17 3D recessed outer bevel & focus ring
+    const bool platinum_multiline_bevel = is_multiline && (style.FrameBorderSize > 0.0f);
+    ImVec2 multiline_after_item_cursor = window->DC.CursorPos;
     if (is_multiline)
     {
         ImVec2 backup_pos = window->DC.CursorPos;
         ItemSize(total_bb, style.FramePadding.y);
+        multiline_after_item_cursor = window->DC.CursorPos;
         bool no_clip = (g.InputTextDeactivatedState.ID == id) || (g.ActiveId == id) || (id == g.NavActivateId); // Mimic some of ItemAdd() logic + add InputTextDeactivatedState.ID check.
         if (!ItemAdd(total_bb, id, &frame_bb, ImGuiItemFlags_Inputable) && !no_clip)
         {
@@ -4959,7 +4963,7 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
             return false;
         }
         item_data_backup = g.LastItemData;
-        window->DC.CursorPos = backup_pos;
+        window->DC.CursorPos = platinum_multiline_bevel ? (backup_pos + ImVec2(2.0f, 2.0f)) : backup_pos;
 
         // Prevent NavActivation from explicit Tabbing when our widget accepts Tab inputs: this allows cycling through widgets without stopping.
         if (g.NavActivateId == id && (g.NavActivateFlags & ImGuiActivateFlags_FromTabbing) && !(g.NavActivateFlags & ImGuiActivateFlags_FromFocusApi) && (flags & ImGuiInputTextFlags_AllowTabInput))
@@ -4971,23 +4975,32 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
             g.NavActivateId = 0;
 
         // We reproduce the contents of BeginChildFrame() in order to provide 'label' so our window internal data are easier to read/debug.
-        PushStyleColor(ImGuiCol_ChildBg, style.Colors[ImGuiCol_FrameBg]);
+        // When Platinum recessed bevel is active, inset the borderless transparent child by 2px on each side
+        // so the CDEF 17 3D outer bevel + inner black border + 2px focus ring draw identically to single-line InputText.
+        PushStyleColor(ImGuiCol_ChildBg, platinum_multiline_bevel ? ImVec4(0, 0, 0, 0) : style.Colors[ImGuiCol_FrameBg]);
         PushStyleVar(ImGuiStyleVar_ChildRounding, style.FrameRounding);
-        PushStyleVar(ImGuiStyleVar_ChildBorderSize, style.FrameBorderSize);
+        PushStyleVar(ImGuiStyleVar_ChildBorderSize, platinum_multiline_bevel ? 0.0f : style.FrameBorderSize);
         PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0)); // Ensure no clip rect so mouse hover can reach FramePadding edges
-        bool child_visible = BeginChildEx(label, id, frame_bb.GetSize(), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoMove);
+        const ImVec2 child_size = platinum_multiline_bevel ? ImMax(ImVec2(1.0f, 1.0f), frame_bb.GetSize() - ImVec2(4.0f, 4.0f)) : frame_bb.GetSize();
+        const ImGuiChildFlags child_flags = platinum_multiline_bevel ? ImGuiChildFlags_None : ImGuiChildFlags_Borders;
+        bool child_visible = BeginChildEx(label, id, child_size, child_flags, ImGuiWindowFlags_NoMove);
         g.NavActivateId = backup_activate_id;
         PopStyleVar(3);
         PopStyleColor();
         if (!child_visible && !no_clip)
         {
             EndChild();
+            if (platinum_multiline_bevel)
+                window->DC.CursorPos = multiline_after_item_cursor;
             EndGroup();
             return false;
         }
         draw_window = g.CurrentWindow; // Child window
         draw_window->DC.NavLayersActiveMaskNext |= (1 << draw_window->DC.NavLayerCurrent); // This is to ensure that EndChild() will display a navigation highlight so we can "enter" into it.
-        draw_window->DC.CursorPos += style.FramePadding;
+        draw_window->DC.CursorPos += platinum_multiline_bevel
+            ? ImVec2(ImMax(0.0f, style.FramePadding.x - 2.0f), ImMax(0.0f, style.FramePadding.y - 2.0f))
+            : style.FramePadding;
+        inner_size = platinum_multiline_bevel ? child_size : frame_size;
         inner_size.x -= draw_window->ScrollbarSizes.x;
 
         // FIXME: Could this be a ImGuiChildFlags to affect the SetLastItemDataForWindow() call?
@@ -5914,6 +5927,11 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
         Dummy(ImVec2(0.0f, text_size_y + style.FramePadding.y));
         g.NextItemData.ItemFlagsSet |= (ImGuiItemFlags)ImGuiItemFlags_Inputable | ImGuiItemFlags_NoTabStop;
         EndChild();
+        if (platinum_multiline_bevel)
+        {
+            PlatinumRenderMultilineEditFrame(window, frame_bb, id);
+            window->DC.CursorPos = multiline_after_item_cursor;
+        }
         item_data_backup.StatusFlags |= (g.LastItemData.StatusFlags & ImGuiItemStatusFlags_HoveredWindow);
 
         // ...and then we need to undo the group overriding last item data, which gets a bit messy as EndGroup() tries to forward scrollbar being active...

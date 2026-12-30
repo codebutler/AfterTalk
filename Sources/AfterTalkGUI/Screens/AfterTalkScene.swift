@@ -231,6 +231,20 @@ struct AfterTalkScene: Scene {
         }
         state.connectionInfoWindows.removeAll { !$0.isOpen }
 
+        // Render Host Switcher, Add Admin Key, TOFU Trust Certificate, and Remote Folder Browser modals
+        if state.showHostSwitcher {
+            HostSwitcherDialog(appState: state).render()
+        }
+        if state.remoteManagementService.showAddAdminKeyModal {
+            AddAdminKeyDialog(appState: state).render()
+        }
+        if let trustPrompt = state.pendingTLSTrustPrompt {
+            TrustCertificateDialog(appState: state, prompt: trustPrompt).render()
+        }
+        if state.remoteFolderBrowser.isOpen {
+            RemoteFolderBrowserDialog(appState: state).render()
+        }
+
         // Global dialogs (shown on top of any screen)
         ServerAddressDialog(state: state).render()
         if state.loginServer == nil {

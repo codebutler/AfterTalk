@@ -127,6 +127,8 @@ public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable
     private let ddpCont: AsyncStream<Data>.Continuation
     public let incomingControl: AsyncStream<Data>
     private let ctrlCont: AsyncStream<Data>.Continuation
+    public let incomingAdmin: AsyncStream<Data>
+    private let adminCont: AsyncStream<Data>.Continuation
 
     private init(peerID: String, isRelayed: Bool, latencyMs: Int) {
         self.peerID = peerID.lowercased()
@@ -138,6 +140,9 @@ public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable
         let (ctrlS, ctrlC) = AsyncStream.makeStream(of: Data.self)
         self.incomingControl = ctrlS
         self.ctrlCont = ctrlC
+        let (adminS, adminC) = AsyncStream.makeStream(of: Data.self)
+        self.incomingAdmin = adminS
+        self.adminCont = adminC
     }
 
     public static func makePair(
@@ -169,6 +174,12 @@ public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable
         target.deliverControl(payload)
     }
 
+    public func sendAdmin(_ payload: Data) async throws {
+        let target: InMemoryPeerChannelLink? = lock.withLock { closed ? nil : counterpart }
+        guard let target else { throw PeerTransportError.closed }
+        target.deliverAdmin(payload)
+    }
+
     public func restartICE() async {
         // Always connected in-memory
     }
@@ -184,6 +195,7 @@ public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable
         }
         ddpCont.finish()
         ctrlCont.finish()
+        adminCont.finish()
         if let other {
             other.peerClosed()
         }
@@ -197,6 +209,7 @@ public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable
         }
         ddpCont.finish()
         ctrlCont.finish()
+        adminCont.finish()
     }
 
     private func deliverDDP(_ data: Data) {
@@ -207,6 +220,11 @@ public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable
     private func deliverControl(_ data: Data) {
         let ok = lock.withLock { !closed }
         if ok { ctrlCont.yield(data) }
+    }
+
+    private func deliverAdmin(_ data: Data) {
+        let ok = lock.withLock { !closed }
+        if ok { adminCont.yield(data) }
     }
 }
 

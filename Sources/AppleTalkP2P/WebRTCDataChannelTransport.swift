@@ -153,9 +153,42 @@ private func rtcOnLocalCandidate(pc: Int32, cand: UnsafePointer<CChar>?, mid: Un
     Task { await transport.handleLocalCandidate(candidate: candStr, mid: midStr) }
 }
 
+/// Detaches all callbacks, closes, and deletes a `libdatachannel` DataChannel handle.
+/// Must be called on `rtcOpsQueue` so blocking C teardown never touches Swift's cooperative pool.
+private func detachAndDeleteDataChannel(_ dc: Int32) {
+    guard dc >= 0 else { return }
+    rtcSetOpenCallback(dc, nil)
+    rtcSetClosedCallback(dc, nil)
+    rtcSetErrorCallback(dc, nil)
+    rtcSetMessageCallback(dc, nil)
+    _ = rtcClose(dc)
+    _ = rtcDeleteDataChannel(dc)
+}
+
+/// Detaches all callbacks, closes, and deletes a `libdatachannel` PeerConnection handle.
+/// Must be called on `rtcOpsQueue`.
+private func detachAndDeletePeerConnection(_ pc: Int32) {
+    guard pc >= 0 else { return }
+    rtcSetDataChannelCallback(pc, nil)
+    rtcSetStateChangeCallback(pc, nil)
+    rtcSetIceStateChangeCallback(pc, nil)
+    rtcSetGatheringStateChangeCallback(pc, nil)
+    rtcSetLocalDescriptionCallback(pc, nil)
+    rtcSetLocalCandidateCallback(pc, nil)
+    _ = rtcClosePeerConnection(pc)
+    _ = rtcDeletePeerConnection(pc)
+}
+
 private func rtcOnDataChannel(pc: Int32, dc: Int32, ptr: UnsafeMutableRawPointer?) {
     _ = ptr
-    guard let transport = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
+    guard let transport = WebRTCCallbackRegistry.lookup(handle: pc) else {
+        // Transport is already closing or closed — delete the incoming DataChannel
+        // handle immediately so libdatachannel never retains a dangling handle at exit.
+        rtcOpsQueue.async {
+            detachAndDeleteDataChannel(dc)
+        }
+        return
+    }
     // Read label synchronously on the libdatachannel callback thread while handle is valid.
     var labelBuf = [CChar](repeating: 0, count: 256)
     let len = rtcGetDataChannelLabel(dc, &labelBuf, Int32(labelBuf.count))
@@ -200,14 +233,18 @@ private func rtcOnDCMessage(dc: Int32, message: UnsafePointer<CChar>?, size: Int
 /// Standard WebRTC DataChannel transport conforming to ``PeerChannelLink`` for both
 /// Native ↔ Native and Native ↔ Browser (`/demo/`) P2P AppleTalk tunnels.
 ///
-/// Opens two standard WebRTC DataChannels over ICE + DTLS 1.2 + SCTP/DCEP:
+/// Opens standard WebRTC DataChannels over ICE + DTLS 1.2 + SCTP/DCEP:
 /// - `"ddp"` (unordered, `maxRetransmits: 0`, binary) for AppleTalk DDP datagrams
 /// - `"ctrl"` (ordered, reliable, binary) for P2P route sync & control messages
+/// - `"admin"` (ordered, reliable, binary, optional/on-demand) for remote daemon CBOR
+///   control plane and multiplexed binary protocol tunnels (Issue #409)
 public actor WebRTCDataChannelTransport: PeerChannelLink {
     /// Standard DataChannel label for unordered AppleTalk DDP datagrams.
     public static let ddpChannelLabel = "ddp"
     /// Standard DataChannel label for ordered reliable P2P control messages.
     public static let ctrlChannelLabel = "ctrl"
+    /// Standard DataChannel label for ordered reliable remote daemon admin & tunnels.
+    public static let adminChannelLabel = "admin"
 
     /// Default public STUN servers used when STUN discovery is enabled.
     public static let defaultSTUNURLs: [String] = [
@@ -229,10 +266,12 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     private var pc: Int32 = -1
     private var ddpDC: Int32 = -1
     private var ctrlDC: Int32 = -1
+    private var adminDC: Int32 = -1
     private var extraDCs: [Int32] = []
 
     private var ddpOpen = false
     private var ctrlOpen = false
+    private var adminOpen = false
     private var pcState: rtcState = RTC_NEW
     private var gatheringComplete = false
     private var lastLocalDescriptionSDP: String?
@@ -242,6 +281,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
     private var pendingOutgoingDDP: [Data] = []
     private var pendingOutgoingCtrl: [Data] = []
+    private var pendingOutgoingAdmin: [Data] = []
     private var gatherWaiters: [(id: UUID, cont: CheckedContinuation<Void, Never>)] = []
     private var pendingGatherWaiterIDs: Set<UUID> = []
     private var cancelledGatherWaiterIDs: Set<UUID> = []
@@ -251,6 +291,8 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     private let ddpContinuation: AsyncStream<Data>.Continuation
     public nonisolated let incomingControl: AsyncStream<Data>
     private let ctrlContinuation: AsyncStream<Data>.Continuation
+    public nonisolated let incomingAdmin: AsyncStream<Data>
+    private let adminContinuation: AsyncStream<Data>.Continuation
 
     /// Creates a new WebRTC DataChannel transport bound to a remote peer and session nonce.
     ///
@@ -292,6 +334,9 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         let (ctrlStream, ctrlCont) = AsyncStream.makeStream(of: Data.self)
         self.incomingControl = ctrlStream
         self.ctrlContinuation = ctrlCont
+        let (adminStream, adminCont) = AsyncStream.makeStream(of: Data.self)
+        self.incomingAdmin = adminStream
+        self.adminContinuation = adminCont
     }
 
     // MARK: - PeerConnection Setup & Vanilla ICE SDP Offer / Answer
@@ -379,8 +424,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             box.detach()
             WebRTCCallbackRegistry.unregister(handle: createdPC)
             try? await runOnRTCQueue {
-                _ = rtcClosePeerConnection(createdPC)
-                _ = rtcDeletePeerConnection(createdPC)
+                detachAndDeletePeerConnection(createdPC)
             }
             throw PeerTransportError.closed
         }
@@ -388,17 +432,18 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         return createdPC
     }
 
-    /// Creates the `"ddp"` (unordered) and `"ctrl"` (ordered) WebRTC DataChannels,
+    /// Creates the `"ddp"` (unordered) and `"ctrl"` (ordered) WebRTC DataChannels
+    /// (plus an optional ordered/reliable `"admin"` channel when `includeAdminChannel` is `true`),
     /// generates a local SDP offer, waits for ICE candidate gathering to finish (or
     /// `gatherTimeoutMs`), and returns the complete SDP offer string ready to send over Nostr.
-    public func createOfferSDP(gatherTimeoutMs: Int = 2500) async throws -> String {
+    public func createOfferSDP(gatherTimeoutMs: Int = 2500, includeAdminChannel: Bool = false) async throws -> String {
         let handle = try await ensurePeerConnection()
         guard let box = callbackBox else { throw PeerTransportError.closed }
 
         gatheringComplete = false
         lastLocalDescriptionSDP = nil
 
-        let (ddpHandle, ctrlHandle): (Int32, Int32) = try await runOnRTCQueue {
+        let (ddpHandle, ctrlHandle, adminHandle): (Int32, Int32, Int32) = try await runOnRTCQueue {
             var ddpInit = rtcDataChannelInit()
             ddpInit.reliability.unordered = true
             ddpInit.reliability.unreliable = true
@@ -432,28 +477,100 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             rtcSetErrorCallback(ctrl, rtcOnDCError)
             rtcSetMessageCallback(ctrl, rtcOnDCMessage)
 
+            var admin: Int32 = -1
+            if includeAdminChannel {
+                var adminInit = rtcDataChannelInit()
+                adminInit.reliability.unordered = false
+                adminInit.reliability.unreliable = false
+                admin = Self.adminChannelLabel.withCString { cLabel in
+                    rtcCreateDataChannelEx(handle, cLabel, &adminInit)
+                }
+                guard admin >= 0 else {
+                    WebRTCCallbackRegistry.unregister(handle: ddp)
+                    WebRTCCallbackRegistry.unregister(handle: ctrl)
+                    _ = rtcDeleteDataChannel(ddp)
+                    _ = rtcDeleteDataChannel(ctrl)
+                    throw PeerTransportError.stunFailed("rtcCreateDataChannelEx(admin) failed (\(admin))")
+                }
+                WebRTCCallbackRegistry.register(handle: admin, box: box)
+                rtcSetOpenCallback(admin, rtcOnDCOpen)
+                rtcSetClosedCallback(admin, rtcOnDCClosed)
+                rtcSetErrorCallback(admin, rtcOnDCError)
+                rtcSetMessageCallback(admin, rtcOnDCMessage)
+            }
+
             let res = "offer".withCString { rtcSetLocalDescription(handle, $0) }
             guard res == RTC_ERR_SUCCESS else {
                 throw PeerTransportError.stunFailed("rtcSetLocalDescription(offer) failed (\(res))")
             }
-            return (ddp, ctrl)
+            return (ddp, ctrl, admin)
         }
 
         guard !isClosed else {
             WebRTCCallbackRegistry.unregister(handle: ddpHandle)
             WebRTCCallbackRegistry.unregister(handle: ctrlHandle)
+            if adminHandle >= 0 {
+                WebRTCCallbackRegistry.unregister(handle: adminHandle)
+            }
             try? await runOnRTCQueue {
-                _ = rtcDeleteDataChannel(ddpHandle)
-                _ = rtcDeleteDataChannel(ctrlHandle)
+                detachAndDeleteDataChannel(ddpHandle)
+                detachAndDeleteDataChannel(ctrlHandle)
+                if adminHandle >= 0 {
+                    detachAndDeleteDataChannel(adminHandle)
+                }
             }
             throw PeerTransportError.closed
         }
 
         self.ddpDC = ddpHandle
         self.ctrlDC = ctrlHandle
+        if adminHandle >= 0 {
+            self.adminDC = adminHandle
+        }
 
         await waitForGatheringComplete(timeoutMs: gatherTimeoutMs)
         return try await fetchCurrentLocalDescription(handle: handle)
+    }
+
+    /// Opens the ordered/reliable `"admin"` DataChannel dynamically over an already-connected
+    /// WebRTC PeerConnection via SCTP/DCEP (RFC 8832) without disturbing `"ddp"` or `"ctrl"`.
+    public func openAdminChannel() async throws {
+        guard !isClosed, pc >= 0, let box = callbackBox else { throw PeerTransportError.closed }
+        if adminDC >= 0 { return }
+        let handle = pc
+        let (dcHandle, alreadyOpen): (Int32, Bool) = try await runOnRTCQueue {
+            var adminInit = rtcDataChannelInit()
+            adminInit.reliability.unordered = false
+            adminInit.reliability.unreliable = false
+            let dc = Self.adminChannelLabel.withCString { cLabel in
+                rtcCreateDataChannelEx(handle, cLabel, &adminInit)
+            }
+            guard dc >= 0 else {
+                throw PeerTransportError.stunFailed("rtcCreateDataChannelEx(admin) failed (\(dc))")
+            }
+            WebRTCCallbackRegistry.register(handle: dc, box: box)
+            rtcSetOpenCallback(dc, rtcOnDCOpen)
+            rtcSetClosedCallback(dc, rtcOnDCClosed)
+            rtcSetErrorCallback(dc, rtcOnDCError)
+            rtcSetMessageCallback(dc, rtcOnDCMessage)
+            return (dc, rtcIsOpen(dc))
+        }
+        guard !isClosed else {
+            WebRTCCallbackRegistry.unregister(handle: dcHandle)
+            await runOnRTCQueueNonThrowing {
+                detachAndDeleteDataChannel(dcHandle)
+            }
+            throw PeerTransportError.closed
+        }
+        self.adminDC = dcHandle
+        if alreadyOpen {
+            await handleDataChannelOpen(dc: dcHandle)
+        }
+    }
+
+    /// Returns `true` when the `"admin"` DataChannel is open and ready for CBOR/tunnel frames.
+    public func isAdminChannelOpen() -> Bool {
+        adminOpen && adminDC >= 0 && !isClosed
     }
 
     /// Applies a remote peer's SDP offer, generates a local SDP answer, waits for ICE
@@ -542,6 +659,21 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         try await sendBinary(payload, on: ctrlDC)
     }
 
+    public func sendAdmin(_ payload: Data) async throws {
+        guard !isClosed else { throw PeerTransportError.closed }
+        if adminDC < 0 && pc >= 0 {
+            try await openAdminChannel()
+        }
+        guard adminOpen, adminDC >= 0 else {
+            if pendingOutgoingAdmin.count < 128 {
+                pendingOutgoingAdmin.append(payload)
+                return
+            }
+            throw PeerTransportError.handshakeTimeout
+        }
+        try await sendBinary(payload, on: adminDC)
+    }
+
     public func restartICE() async {
         guard !isClosed, pc >= 0 else { return }
         state = .connecting
@@ -553,8 +685,10 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         state = .offline
         ddpOpen = false
         ctrlOpen = false
+        adminOpen = false
         pendingOutgoingDDP.removeAll()
         pendingOutgoingCtrl.removeAll()
+        pendingOutgoingAdmin.removeAll()
 
         let waiters = gatherWaiters
         gatherWaiters.removeAll()
@@ -569,29 +703,47 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         let pcHandle = pc
         let ddpHandle = ddpDC
         let ctrlHandle = ctrlDC
+        let adminHandle = adminDC
         let extras = extraDCs
         let box = callbackBox
         pc = -1
         ddpDC = -1
         ctrlDC = -1
+        adminDC = -1
         extraDCs.removeAll()
         callbackBox = nil
 
         box?.detach()
         if ddpHandle >= 0 { WebRTCCallbackRegistry.unregister(handle: ddpHandle) }
         if ctrlHandle >= 0 { WebRTCCallbackRegistry.unregister(handle: ctrlHandle) }
+        if adminHandle >= 0 { WebRTCCallbackRegistry.unregister(handle: adminHandle) }
         for h in extras { WebRTCCallbackRegistry.unregister(handle: h) }
         if pcHandle >= 0 { WebRTCCallbackRegistry.unregister(handle: pcHandle) }
 
         await runOnRTCQueueNonThrowing {
-            if ddpHandle >= 0 { _ = rtcDeleteDataChannel(ddpHandle) }
-            if ctrlHandle >= 0 { _ = rtcDeleteDataChannel(ctrlHandle) }
-            for h in extras { _ = rtcDeleteDataChannel(h) }
-            if pcHandle >= 0 { _ = rtcDeletePeerConnection(pcHandle) }
+            // Detach the PeerConnection's onDataChannel callback first so libdatachannel
+            // cannot hand us any new IncomingDataChannel handles mid-teardown.
+            if pcHandle >= 0 {
+                rtcSetDataChannelCallback(pcHandle, nil)
+                rtcSetStateChangeCallback(pcHandle, nil)
+                rtcSetIceStateChangeCallback(pcHandle, nil)
+                rtcSetGatheringStateChangeCallback(pcHandle, nil)
+                rtcSetLocalDescriptionCallback(pcHandle, nil)
+                rtcSetLocalCandidateCallback(pcHandle, nil)
+            }
+            detachAndDeleteDataChannel(ddpHandle)
+            detachAndDeleteDataChannel(ctrlHandle)
+            detachAndDeleteDataChannel(adminHandle)
+            for h in extras { detachAndDeleteDataChannel(h) }
+            if pcHandle >= 0 {
+                _ = rtcClosePeerConnection(pcHandle)
+                _ = rtcDeletePeerConnection(pcHandle)
+            }
         }
 
         ddpContinuation.finish()
         ctrlContinuation.finish()
+        adminContinuation.finish()
     }
 
     // MARK: - Internal C Callback Handlers
@@ -612,8 +764,14 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             } else {
                 state = .offline
             }
+            adminOpen = false
+            adminContinuation.finish()
         case RTC_DISCONNECTED, RTC_CLOSED:
             state = .offline
+            if newState == RTC_CLOSED {
+                adminOpen = false
+                adminContinuation.finish()
+            }
         default:
             break
         }
@@ -659,23 +817,26 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
     fileprivate func handleIncomingDataChannel(dc: Int32, label: String) async {
         guard !isClosed, let box = callbackBox else {
-            await runOnRTCQueueNonThrowing { _ = rtcDeleteDataChannel(dc) }
+            await runOnRTCQueueNonThrowing { detachAndDeleteDataChannel(dc) }
             return
         }
         let lower = label.lowercased()
         let isDDP = (lower == Self.ddpChannelLabel || lower == "aftertalk-l2")
         let isCtrl = (lower == Self.ctrlChannelLabel)
+        let isAdmin = (lower == Self.adminChannelLabel)
 
         if isDDP && ddpDC < 0 {
             ddpDC = dc
         } else if isCtrl && ctrlDC < 0 {
             ctrlDC = dc
+        } else if isAdmin && adminDC < 0 {
+            adminDC = dc
         } else {
             extraDCs.append(dc)
         }
 
+        WebRTCCallbackRegistry.register(handle: dc, box: box)
         let alreadyOpen: Bool = await runOnRTCQueueNonThrowing {
-            WebRTCCallbackRegistry.register(handle: dc, box: box)
             rtcSetOpenCallback(dc, rtcOnDCOpen)
             rtcSetClosedCallback(dc, rtcOnDCClosed)
             rtcSetErrorCallback(dc, rtcOnDCError)
@@ -704,6 +865,13 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             for msg in queued {
                 try? await sendBinary(msg, on: dc)
             }
+        } else if dc == adminDC {
+            adminOpen = true
+            let queued = pendingOutgoingAdmin
+            pendingOutgoingAdmin.removeAll()
+            for msg in queued {
+                try? await sendBinary(msg, on: dc)
+            }
         }
         refreshSelectedPairRelayStatus()
         updateEffectiveConnectionState()
@@ -713,7 +881,11 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         guard !isClosed else { return }
         if dc == ddpDC { ddpOpen = false }
         if dc == ctrlDC { ctrlOpen = false }
-        if !ddpOpen && !ctrlOpen {
+        if dc == adminDC {
+            adminOpen = false
+            adminContinuation.finish()
+        }
+        if !ddpOpen && !ctrlOpen && !adminOpen {
             state = .offline
         }
     }
@@ -728,6 +900,8 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             ddpContinuation.yield(data)
         } else if dc == ctrlDC {
             ctrlContinuation.yield(data)
+        } else if dc == adminDC {
+            adminContinuation.yield(data)
         }
     }
 

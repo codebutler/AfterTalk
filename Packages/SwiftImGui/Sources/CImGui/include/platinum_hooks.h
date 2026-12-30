@@ -87,6 +87,7 @@ void PlatinumPushComboPopupStyle(void);
 void PlatinumPopComboPopupStyle(void);
 void PlatinumRenderSlider(ImGuiWindow* window, const ImRect& frame_bb, const ImRect& grab_bb, bool is_active_id, bool horizontal);
 void PlatinumRenderDisclosureTriangle(ImGuiWindow* window, const ImVec2& pos, float size, bool is_open, bool depressed);
+void PlatinumRenderMultilineEditFrame(ImGuiWindow* window, const ImRect& frame_bb, ImGuiID id);
 void PlatinumRenderSelectableText(ImGuiWindow* window, const ImVec2& pos, const ImVec2& size, const ImRect& bb, const char* label, const char* label_end, const ImVec2& label_size, bool is_platinum_combo_item, bool selected, bool show_highlight_text, bool disabled, bool sel_win_active);
 
 #endif /* PLATINUM_HOOKS_H */

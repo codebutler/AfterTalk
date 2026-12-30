@@ -13,6 +13,14 @@ import AppleTalkRouter
 import RetroProxy
 import SwiftImGui
 
+/// Setup flow chosen on the Welcome step of the AfterTalk Setup Assistant.
+enum SetupWizardMode: Int {
+    /// Set up AfterTalk services locally on this computer.
+    case local = 0
+    /// Connect directly to a remote headless AfterTalk host (Raspberry Pi, Linux server, or headless Mac).
+    case remote = 1
+}
+
 /// Ordered steps in the AfterTalk Setup Assistant.
 enum SetupWizardStep: Int, CaseIterable {
     case welcome = 0
@@ -25,6 +33,12 @@ enum SetupWizardStep: Int, CaseIterable {
     case mcp = 7
     case extras = 8
     case summary = 9
+    case remoteHost = 10
+
+    /// Steps belonging to the normal local setup flow.
+    static let localSteps: [SetupWizardStep] = [
+        .welcome, .systemNetwork, .router, .fileSharing, .printing, .retroProxy, .p2p, .mcp, .extras, .summary
+    ]
 
     var title: String {
         switch self {
@@ -38,6 +52,7 @@ enum SetupWizardStep: Int, CaseIterable {
         case .mcp: return "AI Assistants (MCP)"
         case .extras: return "Additional Services"
         case .summary: return "Ready to Go"
+        case .remoteHost: return "Connect to Remote Host"
         }
     }
 
@@ -53,13 +68,14 @@ enum SetupWizardStep: Int, CaseIterable {
         case .mcp: return "Connect AI assistants (MCP)"
         case .extras: return "Choose optional services"
         case .summary: return "Review and start"
+        case .remoteHost: return "Pair with a remote AfterTalk host"
         }
     }
 
     var helpText: String {
         switch self {
         case .welcome:
-            return "This assistant sets up AfterTalk with recommended defaults for your Classic Macs. You can change any setting later in Settings (Cmd+,), or run this assistant again from the File menu."
+            return "Choose whether to run services on this computer, or connect to AfterTalk on a Raspberry Pi, Linux server, or another Mac. You can switch hosts anytime from AfterTalk > Switch Host."
         case .systemNetwork:
             return "On macOS, the AfterTalk Helper lets AfterTalk talk directly to Macs on your Ethernet network, and the Finder Driver lets shared Classic Mac disks appear on your Desktop. On Linux, shared disks mount into ~/AfterTalk."
         case .router:
@@ -78,6 +94,8 @@ enum SetupWizardStep: Int, CaseIterable {
             return "These optional services start off by default. Check any you want running now, or click [i] for more details. You can turn them on anytime later in Settings."
         case .summary:
             return "Clicking Finish saves your choices, starts every enabled service right away, and remembers what is running so it starts again automatically next time you open AfterTalk."
+        case .remoteHost:
+            return "Run 'aft daemon invite' on your remote host, then paste the key or link into the box. Expand Direct LAN Connection (Advanced) to connect directly over your local network."
         }
     }
 
@@ -95,15 +113,21 @@ enum SetupWizardStep: Int, CaseIterable {
         case .mcp: return icons.mcp32
         case .extras: return icons.suitcase32
         case .summary: return icons.chooser32
+        case .remoteHost: return icons.remoteManagement32
         }
     }
 
-    var previous: SetupWizardStep? {
-        SetupWizardStep(rawValue: rawValue - 1)
+    func previous(mode: SetupWizardMode) -> SetupWizardStep? {
+        if self == .remoteHost { return .welcome }
+        guard let idx = Self.localSteps.firstIndex(of: self), idx > 0 else { return nil }
+        return Self.localSteps[idx - 1]
     }
 
-    var next: SetupWizardStep? {
-        SetupWizardStep(rawValue: rawValue + 1)
+    func next(mode: SetupWizardMode) -> SetupWizardStep? {
+        if self == .welcome && mode == .remote { return .remoteHost }
+        if self == .remoteHost { return nil }
+        guard let idx = Self.localSteps.firstIndex(of: self), idx + 1 < Self.localSteps.count else { return nil }
+        return Self.localSteps[idx + 1]
     }
 }
 
@@ -111,6 +135,7 @@ enum SetupWizardStep: Int, CaseIterable {
 @MainActor
 final class SetupWizardState {
     @State var currentStep: SetupWizardStep = .welcome
+    @State var setupMode: SetupWizardMode = .local
     @State var draft: SetupWizardDraft = SetupWizardDefaults.makeRecommendedDraft(
         hostName: Host.current().localizedName
     )
@@ -132,6 +157,7 @@ final class SetupWizardState {
     /// Populate wizard draft with recommended defaults (preserving user-specific paths if already configured).
     func prepare(from appState: AppState) {
         currentStep = .welcome
+        setupMode = .local
         mcpCommandPathOverride = nil
         showHelpPopover = false
         proxyCopyFeedback = ""
@@ -588,5 +614,29 @@ final class SetupWizardState {
 
     func skip(appState: AppState) {
         appState.completeSetupWizard()
+    }
+
+    /// Pairs with the remote host entered on `.remoteHost` (key or Advanced LAN URL),
+    /// skips local service startup, and opens AfterTalk directly on the remote host.
+    func connectRemoteHostAndFinish(appState: AppState) {
+        let connected: Bool
+        if appState.hostSwitcherShowAdvancedLAN && !appState.hostSwitcherLANURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            connected = appState.connectViaDirectLAN(
+                urlString: appState.hostSwitcherLANURLDraft,
+                adminKey: appState.hostSwitcherKeyDraft,
+                onConnected: { [weak appState] in
+                    appState?.completeSetupWizard()
+                }
+            )
+            return
+        } else if !appState.hostSwitcherKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            connected = appState.connectWithAdminKey(appState.hostSwitcherKeyDraft)
+        } else {
+            appState.hostSwitcherError = "Paste an admin key or link to connect."
+            connected = false
+        }
+        if connected {
+            appState.completeSetupWizard()
+        }
     }
 }

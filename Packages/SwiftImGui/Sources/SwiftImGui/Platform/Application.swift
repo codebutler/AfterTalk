@@ -42,6 +42,27 @@ public final class Application {
     /// Callback invoked on the main thread when the Dock icon is clicked with no visible windows (or on app reopen).
     @MainActor public static var onReopen: ((Bool) -> Void)?
 
+    /// Callback invoked on the main thread when macOS opens custom URL schemes (e.g. `aftertalk://admin/...`).
+    @MainActor public static var onOpenURLs: (([URL]) -> Void)? {
+        didSet {
+            if let handler = onOpenURLs, !pendingOpenURLs.isEmpty {
+                let queued = pendingOpenURLs
+                pendingOpenURLs.removeAll()
+                handler(queued)
+            }
+        }
+    }
+    @MainActor private static var pendingOpenURLs: [URL] = []
+
+    @MainActor internal static func dispatchOpenURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if let handler = onOpenURLs {
+            handler(urls)
+        } else {
+            pendingOpenURLs.append(contentsOf: urls)
+        }
+    }
+
     /// Optional callback to veto or confirm application termination (e.g., when background services are running).
     @MainActor public static var onShouldTerminate: (() -> NSApplication.TerminateReply)?
 
@@ -568,6 +589,12 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated {
+            Application.dispatchOpenURLs(urls)
+        }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
             Application.onShouldTerminate?() ?? .terminateNow
@@ -815,6 +842,7 @@ public final class Application {
     @MainActor public static var onDropFiles: ((ExternalFileDropEvent) -> Void)?
     @MainActor public static var externalFileDragState: ExternalFileDragState = .inactive
     @MainActor public static var onReopen: ((Bool) -> Void)?
+    @MainActor public static var onOpenURLs: (([URL]) -> Void)?
     @MainActor public static private(set) var needsAnimationFrame: Bool = false
     private static let redrawLock = NSLock()
     nonisolated(unsafe) private static var pendingRedrawFlag: Bool = false

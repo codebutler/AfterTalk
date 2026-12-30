@@ -28,6 +28,7 @@ public final class Application {
     @MainActor public static var onDropFiles: ((ExternalFileDropEvent) -> Void)?
     @MainActor public static var externalFileDragState: ExternalFileDragState = .inactive
     @MainActor public static var onReopen: ((Bool) -> Void)?
+    @MainActor public static var onOpenURLs: (([URL]) -> Void)?
 
     /// True whenever a rendered view (e.g., Network Map packet pulses, transceiver LEDs, or
     /// smooth camera panning) requires another animation frame; resets cleanly to `false` at rest.

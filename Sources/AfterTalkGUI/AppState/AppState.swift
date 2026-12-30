@@ -8,6 +8,7 @@
 import Foundation
 import SwiftImGui
 import AfterTalkClient
+import AfterTalkDaemon
 import AFPProtocol
 import AppleTalkCore
 import ClassicMacArchives
@@ -103,6 +104,24 @@ final class AppState {
     @State var showMCPActivity: Bool = false
     @State var showMCPAgentInstructions: Bool = false
     let mcpAgentInstructions = MCPAgentInstructionsState()
+
+    // MARK: - Remote Daemon Host & Host Switcher State
+
+    var hostSessionMode: HostSessionMode = .local
+    var savedRemoteHosts: [SavedRemoteHost] = []
+    @State var showHostSwitcher: Bool = false
+    @State var hostSwitcherSelectedIndex: Int32 = 0
+    @State var hostSwitcherKeyDraft: String = ""
+    @State var hostSwitcherShowAdvancedLAN: Bool = false
+    @State var hostSwitcherLANURLDraft: String = ""
+    @State var hostSwitcherError: String = ""
+    var pendingTLSTrustPrompt: PendingTLSTrustPrompt? = nil
+    var pendingTLSTrustOnConnected: (() -> Void)? = nil
+    let remoteFolderBrowser = RemoteFolderBrowserState()
+    let remoteManagementService = RemoteManagementService()
+    #if !os(WASI)
+    var activeRemoteAdminClient: RemoteAdminClient? = nil
+    #endif
 
     /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
     @State var showServerAddressModal: Bool = false

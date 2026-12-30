@@ -686,6 +686,9 @@ struct NetworkMapView: Screen {
                     MenuItem("P2P Peering...") {
                         state.openP2PSettingsWindow()
                     }
+                    MenuItem("Switch Host...") {
+                        state.openHostSwitcherDialog()
+                    }
                     Separator()
                     MenuItem("Rescan All Networks") {
                         state.refreshNetworkMapDiscovery()

@@ -54,7 +54,7 @@ struct MainWindowScreen: Screen {
         let initialPosition = PlatformBridge.initialWindowPosition(for: .mainChooser, viewportWidth: vpWidth)
 
         Window(
-            "AfterTalk\(AfterTalkWindowID.main)",
+            state.windowTitle("AfterTalk", windowID: AfterTalkWindowID.main),
             open: state.$showMainWindow,
             size: isCompact ? nil : targetExpandedSize,
             sizeCondition: restoreSizeNow ? .always : .firstUseEver,
@@ -92,18 +92,36 @@ struct MainWindowScreen: Screen {
                 }
             }
 
+            let contentOrigin = UI.cursorPos
+            var offsetY: Float = 0
+
+            // When attached to a remote daemon, place the sunken Remote Host bar ABOVE the toolbar
+            // directly beneath the window titlebar so it scopes the entire toolbar + content below.
+            if case .remote(let remoteSession) = state.hostSessionMode {
+                let barW = max(200, UI.contentRegionAvail.x)
+                RemoteHostHeaderBar(
+                    session: remoteSession,
+                    width: barW,
+                    onDisconnect: { [self] in
+                        state.disconnectRemoteHost()
+                    }
+                )
+                offsetY += RemoteHostHeaderBar.barHeight
+            }
+
             // Always-visible unified 48x42 icon-only Platinum top toolbar strip
-            let toolbarOrigin = UI.cursorPos
+            SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + offsetY))
             MainToolbarStrip(
                 appState: state,
                 isCompact: isCompact,
                 visibleServices: visibleServices,
                 serviceStates: serviceStates
             )
+            offsetY += MainToolbarStrip.stripHeight
 
             if !isCompact {
-                // Edge-to-edge frameless body directly beneath the unified top toolbar (no dividers or footer!)
-                SetCursorPos(ImVec2(toolbarOrigin.x, toolbarOrigin.y + MainToolbarStrip.stripHeight))
+                // Edge-to-edge frameless body directly beneath the unified top toolbar
+                SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + offsetY))
                 switch state.mainWindowViewMode {
                 case .map:
                     NetworkMapView(state: state)
