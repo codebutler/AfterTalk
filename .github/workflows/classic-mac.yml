@@ -56,4 +56,4 @@ jobs:
           sudo apt-get install -y --no-install-recommends basilisk2 hfsutils xvfb xdotool imagemagick ghostscript
 
       - name: Run tests
-        run: sudo python3 -u scripts/vm-lab/live_tests.py --aft aft-bin/aft --print-screenshots
+        run: sudo python3 -u scripts/vm-lab/live_tests.py --aft aft-bin/aft --print-screenshots copy-8.1

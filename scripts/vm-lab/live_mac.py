@@ -403,11 +403,14 @@ class Mac:
                 last, since = now, time.monotonic()
 
     def wait_colour(self, x: int, y: int, colour: Tuple[int, int, int], timeout: float) -> None:
-        """Wait until one pixel is close to a colour."""
-        start = ((y - MENU_BAR_ROWS) * self.width + x) * 3
-
+        """Wait until a 4x4 block is close to one colour (a single pixel could be desktop pattern)."""
         def matches() -> bool:
-            return all(abs(a - b) < 40 for a, b in zip(self.pixels()[start:start + 3], colour))
+            pixels = self.pixels()
+            for row in range(y - MENU_BAR_ROWS, y - MENU_BAR_ROWS + 4):
+                start = (row * self.width + x) * 3
+                if any(abs(value - colour[i % 3]) > 40 for i, value in enumerate(pixels[start:start + 12])):
+                    return False
+            return True
 
         wait_until(f"{self.id} to draw colour {colour} at ({x},{y})", matches, timeout)
 

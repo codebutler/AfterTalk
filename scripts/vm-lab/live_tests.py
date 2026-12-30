@@ -50,6 +50,7 @@ class Desktop:
     machine: str
     ready_pixel: Point  # Yellow once Stickies, the last startup item, has drawn its note
     chooser_item: Point  # Chooser in the Apple menu
+    chooser_open_pixel: Point  # White once the Chooser has drawn its window
     chooser_moved: Tuple[Point, Point]  # Title bar drag that brings the whole window on screen
     chooser_close: Point
     appleshare: Point
@@ -66,6 +67,7 @@ SYSTEM_755 = Desktop(
     machine="system-7.5.5",
     ready_pixel=(200, 190),
     chooser_item=(48, 106),
+    chooser_open_pixel=(400, 250),
     chooser_moved=((0, 0), (0, 0)),
     chooser_close=(100, 70),
     appleshare=(150, 104),
@@ -82,6 +84,7 @@ MAC_OS_81 = Desktop(
     machine="mac-os-8.1",
     ready_pixel=(200, 210),
     chooser_item=(48, 122),
+    chooser_open_pixel=(420, 400),
     chooser_moved=((574, 162), (274, 112)),
     chooser_close=(48, 112),
     appleshare=(104, 154),
@@ -95,6 +98,7 @@ MAC_OS_81 = Desktop(
 )
 
 STICKY_YELLOW = (255, 255, 153)
+WHITE = (255, 255, 255)
 
 
 def payload(seed: int, size: int) -> bytes:
@@ -158,7 +162,9 @@ class Lab:
         self.mac.screenshot("desktop")
 
     def open_chooser(self) -> None:
-        self.mac.act(lambda: self.mac.drag((18, 10), self.at.chooser_item))
+        self.mac.drag((18, 10), self.at.chooser_item)
+        self.mac.wait_colour(*self.at.chooser_open_pixel, WHITE, 30)
+        self.mac.wait_stable(1)
         start, end = self.at.chooser_moved
         if start != end:
             self.mac.act(lambda: self.mac.drag(start, end))
