@@ -310,10 +310,11 @@ extension ScreenshotCapture {
 
                 // 10. Remote Quit Applications confirmation dialog
                 appState.setMainWindowCompact(false, persist: false)
+                appState.setMainWindowViewMode(.chooser, persist: false)
                 appState.selectChooserService(.remoteControl)
                 appState.showMainWindow = true
                 SetWindowFocus.now(AfterTalkWindowID.main)
-                await waitFrames(200)
+                await waitFrames(250)
                 ana.openQuitAppsModal(for: first)
                 await waitFrames(350)
                 await snap("remote-quit-apps.png", in: themeDir, focusedOnly: true)

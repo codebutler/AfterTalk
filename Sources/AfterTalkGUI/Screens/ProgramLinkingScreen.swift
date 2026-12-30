@@ -51,7 +51,7 @@ struct ProgramLinkingScreen: Screen {
                 // Exact height below ContentRegion: ItemSpacing.y + Spacing() + Separator(1 + ItemSpacing.y) + Spacing() + statusRowH
                 let footerHeight = (itemGap * 4 + 1 + statusRowH).rounded(.up)
                 let bodyHeight = max(280, avail.y - footerHeight)
-                let leftWidth: Float = 252
+                let leftWidth: Float = 276
                 let rightWidth = max(440, avail.x - leftWidth - 10)
 
                 Child("##ppc_left_col", size: ImVec2(leftWidth, bodyHeight)) { [self] in
@@ -141,93 +141,189 @@ struct ProgramLinkingScreen: Screen {
 
     @UIBuilder private func renderLeftColumn(width: Float, height: Float) -> Void {
         let icons = SystemIconTextures.shared
-        let hostsListHeight: Float = max(120, (height - 86) * 0.44)
-        let appsListHeight: Float = max(140, height - hostsListHeight - 86)
+        let itemGap = UI.itemSpacing.y
+        let hostsLabelH = ceil(UI.calcTextSize("Ag").y) + itemGap
+        let appsHeaderH = UI.frameHeight + itemGap
+        // Match the right column's `PlatinumTabView(height: -2)` bottom edge exactly.
+        let tablesTotalH = max(200, height - hostsLabelH - itemGap * 2 - appsHeaderH - 2)
+        let hostsTableH: Float = max(108, floor(tablesTotalH * 0.44))
+        let appsTableH: Float = max(120, tablesTotalH - hostsTableH)
 
-        // 1. Program Linking Hosts
+        // 1. Program Linking Hosts (standard Platinum recessed framed multi-column table)
         Text("Program Linking Hosts:")
-        Spacing()
-        Child(
-            "##ppc_hosts_well",
-            size: ImVec2(width, hostsListHeight),
-            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
-        ) { [self] in
-            if ppc.hosts.isEmpty {
-                TextDisabled(ppc.activeTransportMode == .eppcTCP ? "Using direct TCP (eppc://)" : "No PPCToolBox hosts found")
-            } else {
-                let hostSelection = Binding<Int32>(
-                    get: { ppc.selectedHostIndex },
-                    set: { newIdx in
-                        if newIdx != ppc.selectedHostIndex {
-                            ppc.selectedHostIndex = newIdx
-                            ppc.listPorts { appState.shouldUseHelper(forInterface: $0) }
-                        }
-                    }
+        ListFontScope { [self] in
+            Table(
+                "##ppc_hosts_table",
+                columns: 2,
+                flags: PlatinumForm.tableFlags,
+                outerSize: ImVec2(width, hostsTableH)
+            ) { [self] in
+                TableSetupColumn(
+                    "Host",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                    initWidthOrWeight: 0.62
                 )
-                ListFontScope { [self] in
-                    SelectableList(count: ppc.hosts.count, selection: hostSelection) { i in
+                TableSetupColumn(
+                    "Address",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                    initWidthOrWeight: 94
+                )
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
+
+                if ppc.hosts.isEmpty {
+                    TableNextRow()
+                    TableNextColumn()
+                    TextDisabled(
+                        ppc.activeTransportMode == .eppcTCP
+                            ? "Using direct TCP (eppc://)"
+                            : "No PPCToolBox hosts found"
+                    )
+                    TableNextColumn()
+                    TextDisabled("—")
+                } else {
+                    ForEachIndex(0..<ppc.hosts.count) { [self] i in
                         let host = ppc.hosts[i]
+                        let isSelected = Int(ppc.selectedHostIndex) == i
+                        let textCol = UI.platinumRowTextColor(selected: isSelected)
+                        let tip = "\(host.name)\nZone: \(host.zone)\nAddress: \(host.addressString)\nInterface: \(NetworkInterfaceDisplay.label(for: host.interface))"
+
+                        TableNextRow()
+                        if isSelected {
+                            TableSetBgColor(
+                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                color: UI.platinumRowHighlightU32()
+                            )
+                        }
+
+                        TableNextColumn()
                         if icons.monitor16 != ImTextureID_Invalid {
                             Image(textureID: icons.monitor16, size: ImVec2(14, 14))
                             SameLine(spacing: 5)
                         }
-                        Text("\(host.name) (\(host.addressString))")
-                            .tooltip("\(host.name)\nZone: \(host.zone)\nAddress: \(host.addressString)\nInterface: \(NetworkInterfaceDisplay.label(for: host.interface))")
+                        let selFlags = ImGuiSelectableFlags(
+                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                            ImGuiSelectableFlags_AllowOverlap.rawValue
+                        )
+                        let selBinding = Binding<Bool>(
+                            get: { isSelected },
+                            set: { selected in
+                                if selected && Int(ppc.selectedHostIndex) != i {
+                                    ppc.selectedHostIndex = Int32(i)
+                                    ppc.listPorts { appState.shouldUseHelper(forInterface: $0) }
+                                }
+                            }
+                        )
+                        Selectable("\(host.name)##ppc_host_row_\(i)", selected: selBinding, flags: selFlags)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            .tooltip(tip)
+
+                        TableNextColumn()
+                        Text(host.addressString)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            .tooltip(tip)
                     }
-                    .typeAheadLabels { i in ppc.hosts[i].name }
                 }
             }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
         Spacing()
 
-        // 2. Linkable Applications
+        // 2. Linkable Applications (standard Platinum recessed framed multi-column table)
+        let originX = UI.cursorPos.x
+        let refreshW: Float = 72
         Text("Linkable Applications:").alignTextToFramePadding()
-        SameLine(offsetFromStartX: max(160, width - 74))
+        SameLine(spacing: 0)
+        SetCursorPosX(max(UI.cursorPos.x + 8, originX + width - refreshW))
         BeginDisabled(ppc.isListingPorts || (ppc.activeTransportMode != .eppcTCP && ppc.selectedHost == nil)) { [self] in
-            Button("Refresh##ppc_apps", size: ImVec2(72, 0)) { [self] in
+            Button("Refresh##ppc_apps", size: ImVec2(refreshW, 0)) { [self] in
                 ppc.listPorts { appState.shouldUseHelper(forInterface: $0) }
             }
         }
 
-        Spacing()
-        Child(
-            "##ppc_apps_well",
-            size: ImVec2(width, appsListHeight),
-            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
-        ) { [self] in
-            if ppc.ports.isEmpty {
-                TextDisabled("No linkable apps listed")
-            } else {
-                let portSelection = Binding<Int32>(
-                    get: { ppc.selectedPortIndex },
-                    set: { newIdx in
-                        ppc.selectedPortIndex = newIdx
-                        if newIdx >= 0, Int(newIdx) < ppc.ports.count,
-                           ppc.ports[Int(newIdx)].authRequired, ppc.authMode == 0 {
-                            ppc.authMode = 1
-                        }
-                    }
+        ListFontScope { [self] in
+            Table(
+                "##ppc_apps_table",
+                columns: 2,
+                flags: PlatinumForm.tableFlags,
+                outerSize: ImVec2(width, appsTableH)
+            ) { [self] in
+                TableSetupColumn(
+                    "Application",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                    initWidthOrWeight: 0.72
                 )
-                ListFontScope { [self] in
-                    SelectableList(count: ppc.ports.count, selection: portSelection) { i in
+                TableSetupColumn(
+                    "Access",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                    initWidthOrWeight: 62
+                )
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
+
+                if ppc.ports.isEmpty {
+                    TableNextRow()
+                    TableNextColumn()
+                    TextDisabled("No linkable apps listed")
+                    TableNextColumn()
+                    TextDisabled("—")
+                } else {
+                    ForEachIndex(0..<ppc.ports.count) { [self] i in
                         let info = ppc.ports[i]
+                        let isSelected = Int(ppc.selectedPortIndex) == i
+                        let textCol = UI.platinumRowTextColor(selected: isSelected)
                         let icon = (info.port.kind.creatorCode == AEConstants.finderSignature || info.port.name.lowercased() == "finder")
                             ? icons.finder16
                             : icons.application16
+                        let accessLabel = info.authRequired ? "Auth" : "Guest"
+                        let tip = "\(info.port.name) (\(info.port.kind.summary))\nAccess: \(info.authRequired ? "Authentication required" : "Guest allowed")"
+
+                        TableNextRow()
+                        if isSelected {
+                            TableSetBgColor(
+                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                color: UI.platinumRowHighlightU32()
+                            )
+                        }
+
+                        TableNextColumn()
                         if icon != ImTextureID_Invalid {
                             Image(textureID: icon, size: ImVec2(14, 14))
                             SameLine(spacing: 5)
                         }
-                        let suffix = info.authRequired ? "  (Auth)" : ""
-                        Text("\(info.port.name)\(suffix)")
+                        let selFlags = ImGuiSelectableFlags(
+                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                            ImGuiSelectableFlags_AllowOverlap.rawValue
+                        )
+                        let selBinding = Binding<Bool>(
+                            get: { isSelected },
+                            set: { selected in
+                                if selected {
+                                    ppc.selectedPortIndex = Int32(i)
+                                    if info.authRequired && ppc.authMode == 0 {
+                                        ppc.authMode = 1
+                                    }
+                                }
+                            }
+                        )
+                        Selectable("\(info.port.name)##ppc_app_row_\(i)", selected: selBinding, flags: selFlags)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            .tooltip(tip)
+
+                        TableNextColumn()
+                        Text(accessLabel)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            .tooltip(tip)
                     }
-                    .typeAheadLabels { i in ppc.ports[i].port.name }
                 }
             }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     // MARK: - Right Column: Authentication + Tabs (Remote Actions / Scripting Dictionary)

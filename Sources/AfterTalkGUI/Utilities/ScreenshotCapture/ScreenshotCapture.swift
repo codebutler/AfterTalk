@@ -39,6 +39,11 @@ enum ScreenshotCapture {
     }
 
     static func startIfRequested(appState: AppState) {
+        if appState.showWidgetGallery {
+            appState.hasAutoStartedDiscovery = true
+            appState.showMainWindow = false
+            return
+        }
         if isInteractiveMockMode {
             appState.hasAutoStartedDiscovery = true
             Task { @MainActor in

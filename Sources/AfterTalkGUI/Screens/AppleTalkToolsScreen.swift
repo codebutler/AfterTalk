@@ -509,7 +509,8 @@ struct AppleTalkToolsScreen: Screen {
 
         ContentRegion { [self] avail in
             let originX = UI.cursorPos.x
-            let btnW: Float = 114
+            let btnLabel = "Router Activity..."
+            let btnW: Float = max(140, ceil(UI.calcTextSize(btnLabel).x + 28))
             Image(textureID: SystemIconTextures.shared.appleTalk32, size: ImVec2(32, 32))
             SameLine(spacing: 10)
             Group {
@@ -524,7 +525,7 @@ struct AppleTalkToolsScreen: Screen {
             }
             SameLine(spacing: 0)
             SetCursorPosX(max(UI.cursorPos.x + 12, originX + avail.x - btnW))
-            Button("Router Activity...", size: ImVec2(btnW, 0)) { [self] in
+            Button(btnLabel, size: ImVec2(btnW, 0)) { [self] in
                 appState.openRouterActivityWindow()
             }
         }
@@ -905,14 +906,12 @@ struct AppleTalkToolsScreen: Screen {
             Text(pingService.errorMessage)
                 .wrapped()
                 .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-        } else if !pingService.statusMessage.isEmpty {
-            Caption(pingService.statusMessage)
         }
 
         Spacing()
 
         if pingService.replies.isEmpty {
-            Child("##aep_replies_empty", size: ImVec2(-1, -54),
+            Child("##aep_replies_empty", size: ImVec2(-1, -34),
                   childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
                 if pingService.isPinging {
                     TextDisabled("Waiting for AEP echo replies...")
@@ -927,7 +926,7 @@ struct AppleTalkToolsScreen: Screen {
                     "##aep_replies_table",
                     columns: 5,
                     flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(-1, -54)
+                    outerSize: ImVec2(-1, -34)
                 ) { [self] in
                     TableSetupColumn("Seq", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 48)
                     TableSetupColumn("From", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
@@ -981,27 +980,45 @@ struct AppleTalkToolsScreen: Screen {
             }
         }
 
-        let statsLine = pingService.formattedStatsLine()
-        if !statsLine.isEmpty {
-            GenevaScope {
-                Caption(statsLine)
-            }
-        } else {
-            GenevaScope {
-                Caption("AEP Echo (DDP type 4, socket 4)")
-            }
-        }
-
         Spacing()
 
-        BeginDisabled(pingService.replies.isEmpty) { [self] in
-            Button("Copy Log", size: ImVec2(88, 0)) { [self] in
-                pingService.copyToClipboard(pingService.exportLogText())
+        ContentRegion { [self] avail in
+            let originX = UI.cursorPos.x
+            BeginDisabled(pingService.replies.isEmpty) { [self] in
+                Button("Copy Log", size: ImVec2(88, 0)) { [self] in
+                    pingService.copyToClipboard(pingService.exportLogText())
+                }
             }
-        }
-        SameLine(spacing: 8)
-        Button("Clear", size: ImVec2(72, 0)) { [self] in
-            pingService.clear()
+            SameLine(spacing: 8)
+            Button("Clear", size: ImVec2(72, 0)) { [self] in
+                pingService.clear()
+            }
+
+            let statusText: String = {
+                let statsLine = pingService.formattedStatsLine()
+                if !statsLine.isEmpty {
+                    let prefix: String
+                    if pingService.isPinging {
+                        prefix = "Pinging"
+                    } else if pingService.statusMessage == "Stopped." {
+                        prefix = "Stopped"
+                    } else {
+                        prefix = "Done"
+                    }
+                    let compactStats = statsLine.replacingOccurrences(of: "  —  ", with: ", ")
+                    return "\(prefix) — \(compactStats)"
+                }
+                if !pingService.statusMessage.isEmpty {
+                    return pingService.statusMessage
+                }
+                return "AEP Echo (DDP type 4, socket 4)"
+            }()
+
+            let statusW = UI.calcTextSize(statusText, font: AppFonts.geneva).x
+            let targetX = max(UI.cursorPos.x + 12, originX + avail.x - statusW)
+            SameLine(spacing: 0)
+            SetCursorPosX(targetX)
+            Caption(statusText).alignTextToFramePadding()
         }
     }
 
