@@ -668,6 +668,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// In-memory cache of AFP Backup Dates (bit 4 `0x0010`; *Inside AppleTalk* p. 13-22)
     /// set via `FPSetFileParms`/`FPSetDirParms`/`FPSetFileDirParms`, keyed by folded path.
     private var backupDateCache: [[UInt8]: UInt32] = [:]
+    /// Creation dates set by clients (bit 2 `0x0004`; *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-22),
+    /// keyed by folded path. Only macOS lets a file's creation date be set, so elsewhere it is kept
+    /// here and reported instead of the host's. Always empty on macOS.
+    private var creationDateCache: [[UInt8]: UInt32] = [:]
     /// Monotonic counter incremented on every catalog mutation so `FPCatSearch` / `FPCatSearchExt`
     /// detects stale `CatPosition` cursors and returns `kFPCatalogChanged` (`-5037`).
     private var catalogMutationCount: UInt64 = 0
@@ -676,7 +680,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     private var nextNodeID: UInt32 = 3
     /// What each ID stands for on the host. Kept only while there is a store.
     private var identities: [UInt32: AFPHostIdentity] = [:]
-    /// Where the IDs, attributes, backup dates, ProDOS info and Desktop database are saved; nil
+    /// Where the IDs, attributes, dates, ProDOS info and Desktop database are saved; nil
     /// keeps them in memory only.
     private var stateStore: AFPVolumeStateStore?
     /// A save is scheduled (``stateChanged()``).
@@ -792,7 +796,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         pathToNodeID = [foldedPathKey(""): 2]
         nodeIDToPath = [2: ""]
         identities = [:]
-        (attributesCache, backupDateCache, proDOSInfoCache) = ([:], [:], [:])
+        (attributesCache, backupDateCache, creationDateCache, proDOSInfoCache) = ([:], [:], [:], [:])
         var desktopContents = contents.desktop
         var renumbered: [UInt32: UInt32] = [:]
         for node in contents.nodes {
@@ -814,6 +818,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             }
             attributesCache[key] = node.attributes
             backupDateCache[key] = node.backupDate
+            creationDateCache[key] = node.creationDate
             proDOSInfoCache[key] = node.proDOSInfo.flatMap { AFPProDOSInfo(wireData: $0) }
         }
         desktopContents.comments = [:]
@@ -879,7 +884,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     private func savedState(_ desktop: AFPDesktopContents) -> AFPVolumeState {
         AFPVolumeState(
             nodeIDs: pathToNodeID, paths: nodeIDToPath, identities: identities, attributes: attributesCache,
-            backupDates: backupDateCache, proDOSInfo: proDOSInfoCache, desktop: desktop
+            backupDates: backupDateCache, creationDates: creationDateCache, proDOSInfo: proDOSInfoCache, desktop: desktop
         )
     }
 
@@ -934,6 +939,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         drop(&proDOSInfoCache)
         drop(&attributesCache)
         drop(&backupDateCache)
+        drop(&creationDateCache)
         stateChanged()
         return gone
     }
@@ -1375,6 +1381,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         remap(&proDOSInfoCache)
         remap(&attributesCache)
         remap(&backupDateCache)
+        remap(&creationDateCache)
         stateChanged()
         return replaced
     }
@@ -1392,6 +1399,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         proDOSInfoCache[key] = nil
         attributesCache[key] = nil
         backupDateCache[key] = nil
+        creationDateCache[key] = nil
         stateChanged()
         return nodeID.map { [$0] } ?? []
     }
@@ -1497,7 +1505,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         // Bits 2 & 3 (0x0004 / 0x0008): Creation and Modification dates (seconds since Jan 1, 2000 UTC).
         var fsAttrs: [FileAttributeKey: Any] = [:]
         if params.bitmap & SettableFileDirParams.creationDateBit != 0 {
+            #if canImport(Darwin)
             fsAttrs[.creationDate] = dateFromAFPTimestamp(params.creationDate)
+            #else
+            creationDateCache[foldedKey] = params.creationDate
+            #endif
         }
         if params.bitmap & SettableFileDirParams.modificationDateBit != 0 {
             fsAttrs[.modificationDate] = dateFromAFPTimestamp(params.modificationDate)
@@ -1506,7 +1518,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             try? FileManager.default.setAttributes(fsAttrs, ofItemAtPath: resolvedURL.path)
         }
         catalogMutationCount &+= 1
-        // Attributes, backup date and ProDOS info are saved with the object's ID, so it needs one.
+        // Attributes, dates and ProDOS info are saved with the object's ID, so it needs one.
         // Setting dates can change the creation time, which is part of its identity.
         if stateStore != nil {
             _ = try getOrCreateNodeID(for: relativePath, refresh: true)
@@ -1799,7 +1811,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         info.isDirectory = resourceValues.isDirectory ?? false
         info.isLink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? false
 
-        if let created = resourceValues.creationDate {
+        if let created = creationDateCache[foldedPathKey(relativePath)] {
+            info.creationDate = created
+        } else if let created = resourceValues.creationDate {
             info.creationDate = afpTimestamp(from: created)
         }
         if let modified = resourceValues.contentModificationDate {

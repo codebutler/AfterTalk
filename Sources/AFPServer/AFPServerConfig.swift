@@ -119,7 +119,7 @@ public struct AFPServerConfig: Sendable {
     /// virtual or remapped AppleTalk network) to `.p2pTrusted` or `.p2pPublicGuest`.
     public var sessionOriginResolver: (@Sendable (AppleTalkAddress?) -> AFPSessionOrigin)?
 
-    /// Directory where shared folders keep their file IDs, AFP attributes, backup dates, ProDOS
+    /// Directory where shared folders keep their file IDs, AFP attributes, dates, ProDOS
     /// info and Desktop database between runs (``AFPVolumeStateStore/defaultDirectory``). It is
     /// private to the user and must not lie inside a shared folder. Nil keeps them in memory: they
     /// are lost when the server stops, and aliases on client Macs stop working.

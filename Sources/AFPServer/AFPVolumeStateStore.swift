@@ -104,6 +104,8 @@ struct AFPVolumeState: Sendable {
     var attributes: [[UInt8]: UInt16] = [:]
     /// Backup dates (p. 13-22), by folded path key.
     var backupDates: [[UInt8]: UInt32] = [:]
+    /// Creation dates the host cannot store (p. 13-22), by folded path key.
+    var creationDates: [[UInt8]: UInt32] = [:]
     /// ProDOS info (p. 13-18), by folded path key.
     var proDOSInfo: [[UInt8]: AFPProDOSInfo] = [:]
     var desktop = AFPDesktopContents()
@@ -116,6 +118,7 @@ struct AFPStoredNode: Sendable, Equatable {
     var identity: AFPHostIdentity
     var attributes: UInt16?
     var backupDate: UInt32?
+    var creationDate: UInt32?
     var proDOSInfo: Data?
 }
 
@@ -215,6 +218,15 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
     /// p. 13-15), so IDs a client may still hold are unlikely to mean something else. Below 2^30
     /// because HFS directory IDs are signed (*Inside Macintosh: Files*, Ch. 2).
     static func freshStart() -> UInt32 { UInt32.random(in: 0x1_0000..<0x4000_0000) }
+
+    /// A random start with none of `used` within 16 million IDs of it, on either side.
+    static func freshStart(awayFrom used: [UInt32]) -> UInt32 {
+        let distance: UInt32 = 1 << 24
+        var start = freshStart()
+        // A damaged store might leave no such place, so the search ends.
+        for _ in 0..<100 where used.contains(where: { max($0, start) - min($0, start) < distance }) { start = freshStart() }
+        return start
+    }
 
     /// Opens, or creates, the store of the folder `root` in `directory`.
     static func open(root: URL, directory: URL, limits: Limits = Limits()) throws -> (store: AFPVolumeStateStore, contents: Contents) {
@@ -345,9 +357,11 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
             contents.problems.append("\(path) is not a usable file; kept as \(baseName).db.damaged")
             try setAside()
         }
-        // IDs saved after the record was lost or replaced by an older copy were issued as well.
-        if let last = contents.nodes.lazy.map(\.nodeID).max(), last >= contents.nextID {
-            contents.nextID = last + 1
+        // With the record lost, or an older copy in its place, more IDs were issued than were
+        // saved, and nobody knows how many. Numbering then starts far away from all saved ones.
+        let last = contents.nodes.lazy.map(\.nodeID).max() ?? 0
+        if record == nil || last >= contents.nextID {
+            contents.nextID = Self.freshStart(awayFrom: contents.nodes.map(\.nodeID))
         }
         try reserve(upTo: contents.nextID + Self.reservationBlock)
         return contents
@@ -451,7 +465,8 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
 
     // MARK: - Format
 
-    private static let hasAttributes: UInt8 = 1, hasBackupDate: UInt8 = 2, hasProDOSInfo: UInt8 = 4
+    private static let hasAttributes: UInt8 = 1, hasBackupDate: UInt8 = 2, hasProDOSInfo: UInt8 = 4,
+        hasCreationDate: UInt8 = 8
 
     /// Layout of `<hash>.db`, big-endian: magic (8); node, icon, APPL and comment counts (4 each);
     /// then the records; then a checksum of all before it (8). A node is ID (4), flags (1), kind
@@ -468,10 +483,11 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
                   let identity = state.identities[nodeID] ?? (nodeID == 2 ? AFPHostIdentity(inode: 0, created: 0, kind: 4) : nil),
                   path.utf8.count <= Int(UInt16.max), bytes.count + path.utf8.count + 64 <= limits.maxFileBytes else { return }
             let attributes = state.attributes[key], backupDate = state.backupDates[key]
+            let creationDate = state.creationDates[key]
             let proDOSInfo = state.proDOSInfo[key]?.wireData
             bytes.appendInteger(nodeID)
             bytes.append((attributes == nil ? 0 : hasAttributes) | (backupDate == nil ? 0 : hasBackupDate)
-                | (proDOSInfo == nil ? 0 : hasProDOSInfo))
+                | (proDOSInfo == nil ? 0 : hasProDOSInfo) | (creationDate == nil ? 0 : hasCreationDate))
             bytes.append(identity.kind)
             bytes.appendInteger(identity.inode)
             bytes.appendInteger(identity.created)
@@ -480,6 +496,7 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
             if let attributes { bytes.appendInteger(attributes) }
             if let backupDate { bytes.appendInteger(backupDate) }
             if let proDOSInfo { bytes.append(contentsOf: proDOSInfo) }
+            if let creationDate { bytes.appendInteger(creationDate) }
             count += 1
         }
         if state.nodeIDs.count <= limits.maxNodes {
@@ -489,6 +506,7 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
             func matters(_ key: [UInt8], _ nodeID: UInt32) -> Bool {
                 nodeID == 2 || state.identities[nodeID]?.kind == 4 || state.desktop.comments[nodeID] != nil
                     || state.attributes[key] != nil || state.backupDates[key] != nil || state.proDOSInfo[key] != nil
+                    || state.creationDates[key] != nil
             }
             for (key, nodeID) in state.nodeIDs where matters(key, nodeID) { append(key, nodeID) }
             for (key, nodeID) in state.nodeIDs where !matters(key, nodeID) { append(key, nodeID) }
@@ -554,6 +572,10 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
             if flags & hasProDOSInfo != 0 {
                 guard let value = reader.take(AFPProDOSInfo.wireLength) else { return nil }
                 node.proDOSInfo = Data(value)
+            }
+            if flags & hasCreationDate != 0 {
+                guard let value: UInt32 = reader.integer() else { return nil }
+                node.creationDate = value
             }
             nodes.append(node)
         }

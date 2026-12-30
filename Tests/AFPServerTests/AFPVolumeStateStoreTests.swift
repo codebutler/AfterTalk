@@ -67,6 +67,10 @@ struct AFPVolumeStateStoreTests {
         try await first.createFile(directoryID: folder, name: "Tëst 1/2")
         var set = SettableFileDirParams()
         set.bitmap = SettableFileDirParams.attributesBit | SettableFileDirParams.backupDateBit | SettableFileDirParams.proDOSInfoBit
+            | SettableFileDirParams.creationDateBit | SettableFileDirParams.modificationDateBit
+        // 1995 and 1997, as seconds from 2000.
+        set.creationDate = UInt32(bitPattern: -130_000_000)
+        set.modificationDate = UInt32(bitPattern: -80_000_000)
         set.attributes = 0x8000 | 0x0100 // set DeleteInhibit
         set.backupDate = 0x1234_5678
         set.proDOSInfo = Data([0x04, 0x00, 0x34, 0x12, 0, 0])
@@ -93,6 +97,8 @@ struct AFPVolumeStateStoreTests {
         let after = try await second.getFileDirParams(directoryID: folder, path: "Tëst 1/2")
         #expect(after.nodeID == before.nodeID && folder > 2 && before.nodeID > 2 && before.nodeID != folder)
         #expect(after.attributes == 0x0100 && after.backupDate == 0x1234_5678)
+        #expect(before.creationDate == set.creationDate && after.creationDate == set.creationDate)
+        #expect(after.modificationDate == set.modificationDate)
         #expect(after.proDOSInfo == before.proDOSInfo && after.proDOSInfo == set.proDOSInfo)
         #expect(try await second.getFileDirParams(directoryID: 2, path: "").backupDate == 77)
         await #expect(throws: AFPVolumeError.self) { try await second.delete(directoryID: folder, path: "Tëst 1/2") }
@@ -242,9 +248,16 @@ struct AFPVolumeStateStoreTests {
         let copy = try fixture.crashCopy()
         try Data("not a record".utf8).write(to: fixture.storeFile(".ids", in: copy))
 
-        let second = await fixture.volume(stores: copy)
-        #expect(try await id(second, "a") == old)
-        #expect(try await second.createDirectory(directoryID: 2, name: "next") != unsaved)
+        // The new start is random, so one attempt could be right by luck.
+        for attempt in 0..<20 {
+            let again = fixture.base.appendingPathComponent("attempt \(attempt)")
+            try FileManager.default.copyItem(at: copy, to: again)
+            let second = await fixture.volume(stores: again)
+            #expect(try await id(second, "a") == old)
+            let next = try await second.createDirectory(directoryID: 2, name: "next \(attempt)")
+            #expect(max(next, unsaved) - min(next, unsaved) > AFPVolumeStateStore.reservationBlock)
+            await second.closeStateStore()
+        }
     }
 
     @Test("A well-formed store with impossible contents is refused")
