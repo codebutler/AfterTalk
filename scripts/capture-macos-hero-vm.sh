@@ -4,8 +4,18 @@
 # capture script designed to run inside a dedicated macOS UTM VM (never touching a
 # developer's daily-driver desktop).
 #
-# Usage (inside macOS 27 UTM VM at repo root):
-#   ./scripts/capture-macos-hero-vm.sh [--skip-build] [--mount-path <mounted-volume-dir>] [--app <AfterTalk.app>]
+# Usage (inside macOS 27 UTM VM at repo root, or 100% headless on host macOS with --reuse-vm-captures):
+#   ./scripts/capture-macos-hero-vm.sh [--skip-build] [--reuse-vm-captures] [--mount-path <mounted-volume-dir>] [--app <AfterTalk.app>]
+#
+# Options:
+#   --skip-build          Reuse existing .build/debug/AfterTalkGUI without rebuilding
+#   --reuse-vm-captures   100% headless host-safe mode: capture fresh Light & Dark AfterTalk
+#                         Platinum windows via offscreen Metal and recomposite with the committed
+#                         real VM-captured Finder windows (`website/public/gui/{light,dark}/macos-finder-mounted.png`)
+#                         and 54px AfterTalk menu bar strips (`docs/screenshots/aftertalk-action{,-dark}.png`),
+#                         touching ZERO host desktop windows, Finder prefs, or Dark Mode settings.
+#   --mount-path <dir>    Use an already-mounted volume path instead of creating a temp DMG (VM mode)
+#   --app <AfterTalk.app> Capture live macOS menu bar from AfterTalk.app (VM mode)
 #
 # Produces pixel-aligned 2720x1530 (1360x765 @ 2x) Retina hero composites matching
 # docs/screenshots/aftertalk-linux{,-dark}.png, plus standalone window-only Finder PNGs
@@ -30,61 +40,77 @@ fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SKIP_BUILD=0
+REUSE_VM_CAPTURES=0
 CUSTOM_MOUNT_PATH=""
 AFTERTALK_APP_PATH=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;
+    --reuse-vm-captures|--platinum-only) REUSE_VM_CAPTURES=1; shift ;;
     --mount-path) CUSTOM_MOUNT_PATH="$2"; shift 2 ;;
     --app) AFTERTALK_APP_PATH="$2"; shift 2 ;;
-    -h|--help) sed -n '3,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '3,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
-if [[ -z "$AFTERTALK_APP_PATH" && -d "/tmp/AfterTalk.app" ]]; then
+# Explicitly ensure AFTERTALK_VISIBLE_CAPTURE is never inherited
+unset AFTERTALK_VISIBLE_CAPTURE
+
+if [[ "$REUSE_VM_CAPTURES" != "1" && -z "$AFTERTALK_APP_PATH" && -d "/tmp/AfterTalk.app" ]]; then
   AFTERTALK_APP_PATH="/tmp/AfterTalk.app"
 fi
 
 WORK_DIR="$(mktemp -d /tmp/aftertalk-macos-hero.XXXXXX)"
 ATTACHED_DEV=""
-caffeinate -u -t 300 >/dev/null 2>&1 &
-CAFF_PID=$!
-ORIG_DARK="$(osascript -e 'tell application "System Events" to tell appearance preferences to get dark mode')"
-ORIG_APP="$(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>/dev/null || true)"
-ORIG_PLACES="$(defaults read com.apple.finder SidebarPlacesSectionDisclosedState 2>/dev/null || echo "__UNSET__")"
-ORIG_TAGS="$(defaults read com.apple.finder SidebarTagsSctionDisclosedState 2>/dev/null || echo "__UNSET__")"
-ORIG_FOLDERS_FIRST="$(defaults read com.apple.finder _FXSortFoldersFirst 2>/dev/null || echo "__UNSET__")"
+CAFF_PID=""
+ORIG_DARK=""
+ORIG_APP=""
+ORIG_PLACES=""
+ORIG_TAGS=""
+ORIG_FOLDERS_FIRST=""
+
+if [[ "$REUSE_VM_CAPTURES" != "1" ]]; then
+  caffeinate -u -t 300 >/dev/null 2>&1 &
+  CAFF_PID=$!
+  ORIG_DARK="$(osascript -e 'tell application "System Events" to tell appearance preferences to get dark mode')"
+  ORIG_APP="$(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>/dev/null || true)"
+  ORIG_PLACES="$(defaults read com.apple.finder SidebarPlacesSectionDisclosedState 2>/dev/null || echo "__UNSET__")"
+  ORIG_TAGS="$(defaults read com.apple.finder SidebarTagsSctionDisclosedState 2>/dev/null || echo "__UNSET__")"
+  ORIG_FOLDERS_FIRST="$(defaults read com.apple.finder _FXSortFoldersFirst 2>/dev/null || echo "__UNSET__")"
+fi
 
 cleanup() {
-  kill "$CAFF_PID" >/dev/null 2>&1 || true
-  if [[ -n "$AFTERTALK_APP_PATH" ]]; then
-    osascript -e 'tell application "AfterTalk" to quit' >/dev/null 2>&1 || true
-    pkill -f "${AFTERTALK_APP_PATH}/Contents/MacOS/AfterTalk" >/dev/null 2>&1 || true
-  fi
-  osascript -e 'tell application "Finder" to close (every Finder window whose name is "Quadra 800 HD")' >/dev/null 2>&1 || true
-  if [[ -n "$ATTACHED_DEV" ]]; then
-    hdiutil detach -force "$ATTACHED_DEV" >/dev/null 2>&1 || true
-  fi
-  if [[ "$ORIG_PLACES" == "__UNSET__" ]]; then
-    defaults delete com.apple.finder SidebarPlacesSectionDisclosedState >/dev/null 2>&1 || true
-  else
-    defaults write com.apple.finder SidebarPlacesSectionDisclosedState -int "$ORIG_PLACES" >/dev/null 2>&1 || true
-  fi
-  if [[ "$ORIG_TAGS" == "__UNSET__" ]]; then
-    defaults delete com.apple.finder SidebarTagsSctionDisclosedState >/dev/null 2>&1 || true
-  else
-    defaults write com.apple.finder SidebarTagsSctionDisclosedState -int "$ORIG_TAGS" >/dev/null 2>&1 || true
-  fi
-  if [[ "$ORIG_FOLDERS_FIRST" == "__UNSET__" ]]; then
-    defaults delete com.apple.finder _FXSortFoldersFirst >/dev/null 2>&1 || true
-  else
-    defaults write com.apple.finder _FXSortFoldersFirst -int "$ORIG_FOLDERS_FIRST" >/dev/null 2>&1 || true
-  fi
-  killall Finder >/dev/null 2>&1 || true
-  osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to ${ORIG_DARK}" >/dev/null 2>&1 || true
-  if [[ -n "$ORIG_APP" && "$ORIG_APP" != "Finder" ]]; then
-    osascript -e "tell application \"${ORIG_APP}\" to activate" >/dev/null 2>&1 || true
+  if [[ "$REUSE_VM_CAPTURES" != "1" ]]; then
+    [[ -n "$CAFF_PID" ]] && kill "$CAFF_PID" >/dev/null 2>&1 || true
+    if [[ -n "$AFTERTALK_APP_PATH" ]]; then
+      osascript -e 'tell application "AfterTalk" to quit' >/dev/null 2>&1 || true
+      pkill -f "${AFTERTALK_APP_PATH}/Contents/MacOS/AfterTalk" >/dev/null 2>&1 || true
+    fi
+    osascript -e 'tell application "Finder" to close (every Finder window whose name is "Quadra 800 HD")' >/dev/null 2>&1 || true
+    if [[ -n "$ATTACHED_DEV" ]]; then
+      hdiutil detach -force "$ATTACHED_DEV" >/dev/null 2>&1 || true
+    fi
+    if [[ "$ORIG_PLACES" == "__UNSET__" ]]; then
+      defaults delete com.apple.finder SidebarPlacesSectionDisclosedState >/dev/null 2>&1 || true
+    else
+      defaults write com.apple.finder SidebarPlacesSectionDisclosedState -int "$ORIG_PLACES" >/dev/null 2>&1 || true
+    fi
+    if [[ "$ORIG_TAGS" == "__UNSET__" ]]; then
+      defaults delete com.apple.finder SidebarTagsSctionDisclosedState >/dev/null 2>&1 || true
+    else
+      defaults write com.apple.finder SidebarTagsSctionDisclosedState -int "$ORIG_TAGS" >/dev/null 2>&1 || true
+    fi
+    if [[ "$ORIG_FOLDERS_FIRST" == "__UNSET__" ]]; then
+      defaults delete com.apple.finder _FXSortFoldersFirst >/dev/null 2>&1 || true
+    else
+      defaults write com.apple.finder _FXSortFoldersFirst -int "$ORIG_FOLDERS_FIRST" >/dev/null 2>&1 || true
+    fi
+    killall Finder >/dev/null 2>&1 || true
+    osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to ${ORIG_DARK}" >/dev/null 2>&1 || true
+    if [[ -n "$ORIG_APP" && "$ORIG_APP" != "Finder" ]]; then
+      osascript -e "tell application \"${ORIG_APP}\" to activate" >/dev/null 2>&1 || true
+    fi
   fi
   rm -rf "$WORK_DIR"
 }
@@ -95,7 +121,7 @@ cd "$REPO_ROOT"
 if [[ "$SKIP_BUILD" != "1" ]]; then
   echo "==> Building AfterTalkGUI..."
   rm -f .build/out/Products/Debug/AfterTalkGUI .build/debug/AfterTalkGUI
-  swift build --product AfterTalkGUI >"$WORK_DIR/build.log" 2>&1 || {
+  swift build --disable-index-store --product AfterTalkGUI >"$WORK_DIR/build.log" 2>&1 || {
     echo "Build failed:" >&2
     tail -n 30 "$WORK_DIR/build.log" >&2
     exit 1
@@ -179,25 +205,42 @@ APPLESCRIPT
   pkill -f "${app_path}/Contents/MacOS/AfterTalk" >/dev/null 2>&1 || true
 }
 
-if [[ -n "$AFTERTALK_APP_PATH" && -d "$AFTERTALK_APP_PATH" ]]; then
-  capture_aftertalk_menubars "$AFTERTALK_APP_PATH"
+if [[ "$REUSE_VM_CAPTURES" == "1" ]]; then
+  echo "==> [--reuse-vm-captures] Reusing committed VM-captured Finder windows and 54px AfterTalk menu bar strips..."
+  for mode in light dark; do
+    finder_src="$REPO_ROOT/website/public/gui/${mode}/macos-finder-mounted.png"
+    if [[ ! -f "$finder_src" ]]; then
+      echo "Error: Missing committed VM-captured Finder PNG at $finder_src" >&2
+      exit 1
+    fi
+    cp "$finder_src" "$WORK_DIR/finder-${mode}.png"
+  done
+  for hero_src in "$REPO_ROOT/docs/screenshots/aftertalk-action.png" "$REPO_ROOT/docs/screenshots/aftertalk-action-dark.png"; do
+    if [[ ! -f "$hero_src" ]]; then
+      echo "Error: Missing existing hero PNG (for 54px AfterTalk menu bar strip) at $hero_src" >&2
+      exit 1
+    fi
+  done
 else
-  echo "==> Note: --app <AfterTalk.app> not provided; reusing existing 54px AfterTalk menu bar strip."
-fi
+  if [[ -n "$AFTERTALK_APP_PATH" && -d "$AFTERTALK_APP_PATH" ]]; then
+    capture_aftertalk_menubars "$AFTERTALK_APP_PATH"
+  else
+    echo "==> Note: --app <AfterTalk.app> not provided; reusing existing 54px AfterTalk menu bar strip."
+  fi
 
-# Mount a real local HFS+ disk image volume named "Quadra 800 HD" (unless --mount-path
-# points to an already-mounted FSKit / AFP volume) so Finder's sidebar clearly contrasts
-# local "Macintosh HD" above and remote "Quadra 800 HD" with an eject icon below.
-if [[ -n "$CUSTOM_MOUNT_PATH" ]]; then
-  STAGE_DIR="$CUSTOM_MOUNT_PATH"
-  echo "==> Using existing mounted volume at $STAGE_DIR"
-else
-  echo "==> Creating and attaching temporary HFS+ volume 'Quadra 800 HD'..."
-  DMG_PATH="$WORK_DIR/Quadra800HD.dmg"
-  hdiutil create -size 32m -fs HFS+ -volname "Quadra 800 HD" "$DMG_PATH" >/dev/null
-  ATTACH_PLIST="$WORK_DIR/attach.plist"
-  hdiutil attach -readwrite -plist "$DMG_PATH" >"$ATTACH_PLIST"
-  IFS=$'\t' read -r ATTACHED_DEV STAGE_DIR < <(python3 - "$ATTACH_PLIST" <<'PY'
+  # Mount a real local HFS+ disk image volume named "Quadra 800 HD" (unless --mount-path
+  # points to an already-mounted FSKit / AFP volume) so Finder's sidebar clearly contrasts
+  # local "Macintosh HD" above and remote "Quadra 800 HD" with an eject icon below.
+  if [[ -n "$CUSTOM_MOUNT_PATH" ]]; then
+    STAGE_DIR="$CUSTOM_MOUNT_PATH"
+    echo "==> Using existing mounted volume at $STAGE_DIR"
+  else
+    echo "==> Creating and attaching temporary HFS+ volume 'Quadra 800 HD'..."
+    DMG_PATH="$WORK_DIR/Quadra800HD.dmg"
+    hdiutil create -size 32m -fs HFS+ -volname "Quadra 800 HD" "$DMG_PATH" >/dev/null
+    ATTACH_PLIST="$WORK_DIR/attach.plist"
+    hdiutil attach -readwrite -plist "$DMG_PATH" >"$ATTACH_PLIST"
+    IFS=$'\t' read -r ATTACHED_DEV STAGE_DIR < <(python3 - "$ATTACH_PLIST" <<'PY'
 import plistlib, sys
 data = plistlib.load(open(sys.argv[1], "rb"))
 dev = ""
@@ -210,14 +253,14 @@ for ent in data.get("system-entities", []):
 print(f"{dev}\t{mp}")
 PY
 )
-  if [[ -z "$STAGE_DIR" || ! -d "$STAGE_DIR" ]]; then
-    echo "Error: failed to attach temporary Quadra 800 HD disk image" >&2
-    exit 1
-  fi
-  echo "==> Attached $ATTACHED_DEV at $STAGE_DIR"
+    if [[ -z "$STAGE_DIR" || ! -d "$STAGE_DIR" ]]; then
+      echo "Error: failed to attach temporary Quadra 800 HD disk image" >&2
+      exit 1
+    fi
+    echo "==> Attached $ATTACHED_DEV at $STAGE_DIR"
 
-  echo "==> Populating Quadra 800 HD volume with authentic Mac OS 8.1 items..."
-  swift - "$STAGE_DIR" <<'SWIFT'
+    echo "==> Populating Quadra 800 HD volume with authentic Mac OS 8.1 items..."
+    swift - "$STAGE_DIR" <<'SWIFT'
 import AppKit
 import Foundation
 import UniformTypeIdentifiers
@@ -260,10 +303,10 @@ try writeFile("AppleCD Audio Player", data: appStub, typeCode: "APPL", creatorCo
 try writeFile("Drive Setup", data: appStub, typeCode: "APPL", creatorCode: "dSet", icon: appIcon)
 SWIFT
 
-  # Write a clean spec-compliant .DS_Store with icvp (gridSpacing=58, iconSize=48, textSize=11,
-  # arrangeBy=name) so Finder natively lays out a symmetric 4x2 grid with equal left/right margins
-  # and wraps "Applications (Mac OS 9)" / "QuickTime READ ME" cleanly onto 2 lines.
-  python3 - "$STAGE_DIR/.DS_Store" <<'PY'
+    # Write a clean spec-compliant .DS_Store with icvp (gridSpacing=58, iconSize=48, textSize=11,
+    # arrangeBy=name) so Finder natively lays out a symmetric 4x2 grid with equal left/right margins
+    # and wraps "Applications (Mac OS 9)" / "QuickTime READ ME" cleanly onto 2 lines.
+    python3 - "$STAGE_DIR/.DS_Store" <<'PY'
 import plistlib, struct, sys
 
 icvp_blob = plistlib.dumps({
@@ -313,17 +356,17 @@ with open(sys.argv[1], "wb") as f:
     f.write(buf)
 PY
 
-  defaults write com.apple.finder _FXSortFoldersFirst -bool true
-  defaults write com.apple.finder SidebarPlacesSectionDisclosedState -bool false
-  defaults write com.apple.finder SidebarDevicesSectionDisclosedState -bool true
-  defaults write com.apple.finder SidebarTagsSctionDisclosedState -bool false
-  defaults write com.apple.finder SidebarWidth2 -int 204
-  killall Finder >/dev/null 2>&1 || true
-  sleep 1.5
-fi
+    defaults write com.apple.finder _FXSortFoldersFirst -bool true
+    defaults write com.apple.finder SidebarPlacesSectionDisclosedState -bool false
+    defaults write com.apple.finder SidebarDevicesSectionDisclosedState -bool true
+    defaults write com.apple.finder SidebarTagsSctionDisclosedState -bool false
+    defaults write com.apple.finder SidebarWidth2 -int 204
+    killall Finder >/dev/null 2>&1 || true
+    sleep 1.5
+  fi
 
-find_finder_wid() {
-  swift -e '
+  find_finder_wid() {
+    swift -e '
 import CoreGraphics
 let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
 for w in list {
@@ -337,19 +380,19 @@ for w in list {
     }
 }
 '
-}
+  }
 
-capture_focused_finder() {
-  local mode="$1"
-  local out_png="$2"
-  local dark_bool="false"
-  [[ "$mode" == "dark" ]] && dark_bool="true"
+  capture_focused_finder() {
+    local mode="$1"
+    local out_png="$2"
+    local dark_bool="false"
+    [[ "$mode" == "dark" ]] && dark_bool="true"
 
-  echo "==> Capturing focused native macOS Finder (${mode})..."
-  osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to ${dark_bool}"
-  sleep 0.5
+    echo "==> Capturing focused native macOS Finder (${mode})..."
+    osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to ${dark_bool}"
+    sleep 0.5
 
-  osascript - "$STAGE_DIR" <<'APPLESCRIPT'
+    osascript - "$STAGE_DIR" <<'APPLESCRIPT'
 on run argv
     set stagePath to item 1 of argv
     tell application "Finder"
@@ -372,27 +415,28 @@ on run argv
 end run
 APPLESCRIPT
 
-  sleep 0.7
-  local wid
-  wid="$(osascript -e 'tell application "Finder" to get id of front Finder window' 2>/dev/null | tr -d '\r\n')"
-  if [[ -z "$wid" ]]; then
-    wid="$(find_finder_wid)"
-  fi
-  if [[ -z "$wid" ]]; then
-    echo "Error: could not locate active Finder window for Quadra 800 HD" >&2
-    exit 1
-  fi
-  screencapture -l "$wid" -o -x "$out_png"
-  osascript -e 'tell application "Finder" to close (every Finder window whose name is "Quadra 800 HD")' >/dev/null 2>&1 || true
-}
+    sleep 0.7
+    local wid
+    wid="$(osascript -e 'tell application "Finder" to get id of front Finder window' 2>/dev/null | tr -d '\r\n')"
+    if [[ -z "$wid" ]]; then
+      wid="$(find_finder_wid)"
+    fi
+    if [[ -z "$wid" ]]; then
+      echo "Error: could not locate active Finder window for Quadra 800 HD" >&2
+      exit 1
+    fi
+    screencapture -l "$wid" -o -x "$out_png"
+    osascript -e 'tell application "Finder" to close (every Finder window whose name is "Quadra 800 HD")' >/dev/null 2>&1 || true
+  }
 
-capture_focused_finder light "$WORK_DIR/finder-light.png"
-capture_focused_finder dark "$WORK_DIR/finder-dark.png"
+  capture_focused_finder light "$WORK_DIR/finder-light.png"
+  capture_focused_finder dark "$WORK_DIR/finder-dark.png"
 
-mkdir -p "$REPO_ROOT/website/public/gui/light" "$REPO_ROOT/website/public/gui/dark"
-cp "$WORK_DIR/finder-light.png" "$REPO_ROOT/website/public/gui/light/macos-finder-mounted.png"
-cp "$WORK_DIR/finder-dark.png" "$REPO_ROOT/website/public/gui/dark/macos-finder-mounted.png"
-echo "==> Saved standalone Finder windows to website/public/gui/{light,dark}/macos-finder-mounted.png"
+  mkdir -p "$REPO_ROOT/website/public/gui/light" "$REPO_ROOT/website/public/gui/dark"
+  cp "$WORK_DIR/finder-light.png" "$REPO_ROOT/website/public/gui/light/macos-finder-mounted.png"
+  cp "$WORK_DIR/finder-dark.png" "$REPO_ROOT/website/public/gui/dark/macos-finder-mounted.png"
+  echo "==> Saved standalone Finder windows to website/public/gui/{light,dark}/macos-finder-mounted.png"
+fi
 
 echo "==> Compositing docs/screenshots/aftertalk-action{,-dark}.png (2720x1530)..."
 swift - "$WORK_DIR" "$REPO_ROOT" <<'SWIFT'
@@ -503,4 +547,8 @@ composite(mode: "light", outPath: "\(repoRoot)/docs/screenshots/aftertalk-action
 composite(mode: "dark", outPath: "\(repoRoot)/docs/screenshots/aftertalk-action-dark.png")
 SWIFT
 
-echo "==> Done! Updated docs/screenshots/aftertalk-action{,-dark}.png and website/public/gui/{light,dark}/macos-finder-mounted.png"
+if [[ "$REUSE_VM_CAPTURES" == "1" ]]; then
+  echo "==> Done! Updated docs/screenshots/aftertalk-action{,-dark}.png (reused committed VM-captured Finder windows & menu bars)"
+else
+  echo "==> Done! Updated docs/screenshots/aftertalk-action{,-dark}.png and website/public/gui/{light,dark}/macos-finder-mounted.png"
+fi

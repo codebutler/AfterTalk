@@ -381,51 +381,334 @@ def capture_wasm_browser_admin(
     out_dark: Path,
 ) -> bool:
     """Rebuild AfterTalkGUI.wasm via Docker and capture live Browser /admin/ Light & Dark."""
-    wasm_dist = scratch_root / "wasm-dist"
+    # build-wasm-gui.sh --docker copies outputs into /work/<rel-out>, so stage under repo_root
+    rel_wasm_dist = Path(".build-wasm-gui") / "review-dist"
+    wasm_dist = repo_root / rel_wasm_dist
     admin_shots = scratch_root / "admin-shots"
     wasm_dist.mkdir(parents=True, exist_ok=True)
     admin_shots.mkdir(parents=True, exist_ok=True)
 
-    print("==> [--with-wasm] Building AfterTalkGUI.wasm via Docker...")
-    build_cmd = [
-        str(repo_root / "scripts/build-wasm-gui.sh"),
-        "--docker",
-        str(wasm_dist),
-    ]
-    proc = subprocess.run(build_cmd, cwd=str(repo_root))
+    try:
+        print("==> [--with-wasm] Building AfterTalkGUI.wasm via Docker...")
+        build_cmd = [
+            str(repo_root / "scripts/build-wasm-gui.sh"),
+            "--debug",
+            "--docker",
+            str(rel_wasm_dist),
+        ]
+        proc = subprocess.run(build_cmd, cwd=str(repo_root))
+        if proc.returncode != 0:
+            print("WARNING: build-wasm-gui.sh --docker failed; falling back to committed browser-admin PNGs.", file=sys.stderr)
+            return False
+
+        # admin-boot.js imports `${assetBase}/gui-host.js` while build-wasm-gui.sh emits `main.js`
+        main_js = wasm_dist / "main.js"
+        gui_host_js = wasm_dist / "gui-host.js"
+        if main_js.exists() and not gui_host_js.exists():
+            shutil.copy2(main_js, gui_host_js)
+
+        verify_script = repo_root / "scripts/wasm/admin/verify-admin-browser.mjs"
+        if not verify_script.exists():
+            print(f"WARNING: Missing {verify_script}; falling back to committed browser-admin PNGs.", file=sys.stderr)
+            return False
+
+        print("==> [--with-wasm] Capturing live Browser /admin/ Light & Dark via headless Chromium...")
+        env = os.environ.copy()
+        env["DEMO_DIST_DIR"] = str(wasm_dist)
+        env["ADMIN_SHOT_DIR"] = str(admin_shots)
+
+        # Auto-discover cached Playwright / Chromium if not explicitly configured
+        if not env.get("PLAYWRIGHT_PATH"):
+            npx_cache = Path.home() / ".npm" / "_npx"
+            if npx_cache.is_dir():
+                for cand in sorted(npx_cache.glob("*/node_modules/playwright")):
+                    if cand.is_dir():
+                        env["PLAYWRIGHT_PATH"] = str(cand)
+                        break
+        if not env.get("CHROMIUM_PATH"):
+            pw_cache = Path.home() / "Library" / "Caches" / "ms-playwright"
+            if pw_cache.is_dir():
+                shells = sorted(pw_cache.glob("chromium_headless_shell-*/**/chrome-headless-shell"), reverse=True)
+                if shells:
+                    env["CHROMIUM_PATH"] = str(shells[0])
+
+        proc = subprocess.run(["node", str(verify_script)], cwd=str(repo_root), env=env)
+        if proc.returncode != 0:
+            print("WARNING: verify-admin-browser.mjs failed; falling back to committed browser-admin PNGs.", file=sys.stderr)
+            return False
+
+        copied = 0
+        for slug in ("browser-admin-pair", "browser-admin-connected"):
+            for theme, dest_dir in (("light", out_light), ("dark", out_dark)):
+                src = admin_shots / f"{slug}-{theme}.png"
+                if src.exists():
+                    shutil.copy2(src, dest_dir / f"{slug}.png")
+                    copied += 1
+        print(f"==> [--with-wasm] Captured {copied} live Browser /admin/ PNGs")
+        return copied == 4
+    finally:
+        shutil.rmtree(wasm_dist, ignore_errors=True)
+        # Clean empty parent .build-wasm-gui if we created it
+        parent_wasm = repo_root / ".build-wasm-gui"
+        if parent_wasm.is_dir():
+            try:
+                next(parent_wasm.iterdir())
+            except StopIteration:
+                parent_wasm.rmdir()
+
+
+# ---------------------------------------------------------------------------
+# Website screenshot & icon synchronization (--sync-website)
+# ---------------------------------------------------------------------------
+
+def _crop_png_stdlib(src: Path, dst: Path, pad_px: int) -> None:
+    """Pure-stdlib RGBA/RGB 8-bit PNG cropper (fallback when Pillow is unavailable)."""
+    import zlib
+
+    data = src.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"Invalid PNG: {src}")
+    pos = 8
+    idat = bytearray()
+    w = h = bd = ct = 0
+    while pos < len(data):
+        ln, typ = struct.unpack(">I4s", data[pos:pos + 8])
+        chunk = data[pos + 8:pos + 8 + ln]
+        pos += 12 + ln
+        if typ == b"IHDR":
+            w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b"IDAT":
+            idat.extend(chunk)
+        elif typ == b"IEND":
+            break
+    if bd != 8 or ct not in (2, 6):
+        raise ValueError(f"Unsupported PNG format (bd={bd}, ct={ct}) in {src}; install Pillow or uv")
+    bpp = 3 if ct == 2 else 4
+    stride = w * bpp
+    raw = zlib.decompress(bytes(idat))
+    rows: list[bytearray] = []
+    prev = bytearray(stride)
+    idx = 0
+    for _ in range(h):
+        flt = raw[idx]
+        idx += 1
+        row = bytearray(raw[idx:idx + stride])
+        idx += stride
+        if flt == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif flt == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif flt == 3:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif flt == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 0xFF
+        rows.append(row)
+        prev = row
+
+    nw, nh = w - pad_px * 2, h - pad_px * 2
+    if nw <= 0 or nh <= 0:
+        raise ValueError(f"Image {src} ({w}x{h}) too small for pad_px={pad_px}")
+    out_raw = bytearray()
+    x0, x1 = pad_px * bpp, (w - pad_px) * bpp
+    for y in range(pad_px, h - pad_px):
+        out_raw.append(0)
+        out_raw.extend(rows[y][x0:x1])
+
+    def make_chunk(typ: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(typ + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + typ + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", nw, nh, 8, ct, 0, 0, 0)
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n"
+        + make_chunk(b"IHDR", ihdr)
+        + make_chunk(b"IDAT", zlib.compress(bytes(out_raw), level=9))
+        + make_chunk(b"IEND", b"")
+    )
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(png_bytes)
+
+
+def batch_crop_pngs(pairs: list[tuple[Path, Path]], pad_px: int) -> None:
+    """Crop `pad_px` from every edge of each (src, dst) PNG pair and save optimized PNGs."""
+    if not pairs:
+        return
+    if pad_px <= 0:
+        for src, dst in pairs:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        return
+
+    crop_script = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from PIL import Image\n"
+        "pad = int(sys.argv[1])\n"
+        "items = json.loads(sys.stdin.read())\n"
+        "for src_s, dst_s in items:\n"
+        "    im = Image.open(src_s)\n"
+        "    w, h = im.size\n"
+        "    if w <= pad * 2 or h <= pad * 2:\n"
+        "        raise ValueError(f'{src_s} ({w}x{h}) too small for pad={pad}')\n"
+        "    tl = im.getpixel((0, 0))[:3]\n"
+        "    if not (abs(tl[0] - 102) <= 25 and abs(tl[1] - 102) <= 25 and abs(tl[2] - 153) <= 25):\n"
+        "        raise ValueError(f'{src_s} missing expected offscreen lavender backdrop at (0,0): {tl}')\n"
+        "    cropped = im.crop((pad, pad, w - pad, h - pad))\n"
+        "    Path(dst_s).parent.mkdir(parents=True, exist_ok=True)\n"
+        "    cropped.save(dst_s, 'PNG', optimize=True)\n"
+    )
+    payload = json.dumps([[str(s), str(d)] for s, d in pairs])
+
+    has_pil = subprocess.run([sys.executable, "-c", "import PIL"], capture_output=True).returncode == 0
+    if has_pil:
+        cmd = [sys.executable, "-c", crop_script, str(pad_px)]
+    elif shutil.which("uv"):
+        cmd = ["uv", "run", "--with", "pillow", "python3", "-c", crop_script, str(pad_px)]
+    else:
+        for src, dst in pairs:
+            _crop_png_stdlib(src, dst, pad_px)
+        return
+
+    proc = subprocess.run(cmd, input=payload, text=True, capture_output=True)
     if proc.returncode != 0:
-        print("WARNING: build-wasm-gui.sh --docker failed; falling back to committed browser-admin PNGs.", file=sys.stderr)
-        return False
+        raise RuntimeError(f"PNG batch crop failed:\n{proc.stderr or proc.stdout}")
 
-    # admin-boot.js imports `${assetBase}/gui-host.js` while build-wasm-gui.sh emits `main.js`
-    main_js = wasm_dist / "main.js"
-    gui_host_js = wasm_dist / "gui-host.js"
-    if main_js.exists() and not gui_host_js.exists():
-        shutil.copy2(main_js, gui_host_js)
 
-    verify_script = repo_root / "scripts/wasm/admin/verify-admin-browser.mjs"
-    if not verify_script.exists():
-        print(f"WARNING: Missing {verify_script}; falling back to committed browser-admin PNGs.", file=sys.stderr)
-        return False
+def sync_website_assets(
+    repo_root: Path,
+    out_light: Path,
+    out_dark: Path,
+    metadata: dict[str, Any],
+    with_wasm: bool,
+    wasm_captured: bool,
+) -> int:
+    """Sync freshly captured Light & Dark GUI screenshots and shared icons into website/public/."""
+    cfg = metadata.get("website_sync")
+    if not cfg:
+        print("ERROR: metadata.json is missing 'website_sync' configuration.", file=sys.stderr)
+        return 1
 
-    print("==> [--with-wasm] Capturing live Browser /admin/ Light & Dark via headless Chromium...")
-    env = os.environ.copy()
-    env["DEMO_DIST_DIR"] = str(wasm_dist)
-    env["ADMIN_SHOT_DIR"] = str(admin_shots)
-    proc = subprocess.run(["node", str(verify_script)], cwd=str(repo_root), env=env)
-    if proc.returncode != 0:
-        print("WARNING: verify-admin-browser.mjs failed; falling back to committed browser-admin PNGs.", file=sys.stderr)
-        return False
+    pad_px = int(cfg.get("crop_offscreen_pad_px", 56))
+    external_preserved = set(cfg.get("external_preserved", []))
+    metal_gui: dict[str, str] = dict(cfg.get("metal_gui", {}))
+    wasm_admin: dict[str, str] = dict(cfg.get("wasm_admin", {}))
+    icons_skip = set(cfg.get("icons_skip", []))
 
-    copied = 0
-    for slug in ("browser-admin-pair", "browser-admin-connected"):
-        for theme, dest_dir in (("light", out_light), ("dark", out_dark)):
-            src = admin_shots / f"{slug}-{theme}.png"
-            if src.exists():
-                shutil.copy2(src, dest_dir / f"{slug}.png")
-                copied += 1
-    print(f"==> [--with-wasm] Captured {copied} live Browser /admin/ PNGs")
-    return copied > 0
+    web_light = repo_root / "website" / "public" / "gui" / "light"
+    web_dark = repo_root / "website" / "public" / "gui" / "dark"
+    if not web_light.is_dir() or not web_dark.is_dir():
+        print(f"ERROR: Website GUI screenshot directories not found under {repo_root / 'website/public/gui'}", file=sys.stderr)
+        return 1
+
+    # 1. Validate committed website PNG inventory (ignore gitignored prepare.mjs hero copies `aftertalk-*.png`)
+    light_files = {p.name for p in web_light.glob("*.png") if not p.name.startswith("aftertalk-")}
+    dark_files = {p.name for p in web_dark.glob("*.png") if not p.name.startswith("aftertalk-")}
+    if light_files != dark_files:
+        only_l = sorted(light_files - dark_files)
+        only_d = sorted(dark_files - light_files)
+        print(f"ERROR: website/public/gui Light/Dark mismatch! only_light={only_l}, only_dark={only_d}", file=sys.stderr)
+        return 1
+
+    all_mapped = set(metal_gui.keys()) | set(wasm_admin.keys()) | external_preserved
+    unmapped = sorted(light_files - all_mapped)
+    if unmapped:
+        print(
+            "ERROR: Unmapped committed GUI screenshot(s) found in website/public/gui/{light,dark}/.\n"
+            "Add them to 'website_sync.metal_gui' (or 'external_preserved') in scripts/screenshot-review/metadata.json:\n  - "
+            + "\n  - ".join(unmapped),
+            file=sys.stderr,
+        )
+        return 1
+
+    # 2. Validate & prepare all Metal GUI Light & Dark pairs
+    crop_tasks: list[tuple[Path, Path]] = []
+    missing_sources: list[str] = []
+    for web_name, slug in sorted(metal_gui.items()):
+        l_src = out_light / f"{slug}.png"
+        d_src = out_dark / f"{slug}.png"
+        if not l_src.exists():
+            missing_sources.append(f"{web_name} -> light/{slug}.png")
+            continue
+        if not d_src.exists():
+            missing_sources.append(f"{web_name} -> dark/{slug}.png")
+            continue
+        l_info = read_png_info(l_src)
+        d_info = read_png_info(d_src)
+        if (l_info["width"], l_info["height"]) != (d_info["width"], d_info["height"]):
+            print(
+                f"ERROR: Light/Dark dimension mismatch for {web_name} ({slug}): "
+                f"light={l_info['width']}x{l_info['height']} vs dark={d_info['width']}x{d_info['height']}",
+                file=sys.stderr,
+            )
+            return 1
+        crop_tasks.append((l_src, web_light / web_name))
+        crop_tasks.append((d_src, web_dark / web_name))
+
+    if missing_sources:
+        print(
+            "ERROR: Missing captured PNG source(s) required for --sync-website:\n  - "
+            + "\n  - ".join(missing_sources),
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"==> [--sync-website] Cropping ({pad_px}px offscreen pad) and syncing {len(metal_gui)} Metal Light & Dark pairs...")
+    batch_crop_pngs(crop_tasks, pad_px)
+
+    # 3. Sync Browser /admin/ WASM screenshots when --with-wasm was requested
+    wasm_synced = 0
+    if with_wasm:
+        if not wasm_captured:
+            print("ERROR: --with-wasm was requested with --sync-website, but Browser /admin/ capture failed.", file=sys.stderr)
+            return 1
+        for web_name, slug in sorted(wasm_admin.items()):
+            for src_dir, dst_dir in ((out_light, web_light), (out_dark, web_dark)):
+                src = src_dir / f"{slug}.png"
+                if not src.exists():
+                    print(f"ERROR: Missing captured WASM screenshot {src}", file=sys.stderr)
+                    return 1
+                shutil.copy2(src, dst_dir / web_name)
+                wasm_synced += 1
+
+    # 4. Sync shared icons from Sources/AfterTalkGUI/Resources/Icons/ -> website/public/icons/
+    src_icons_dir = repo_root / "Sources" / "AfterTalkGUI" / "Resources" / "Icons"
+    web_icons_dir = repo_root / "website" / "public" / "icons"
+    icons_updated: list[str] = []
+    icons_checked = 0
+    if src_icons_dir.is_dir() and web_icons_dir.is_dir():
+        for web_icon in sorted(web_icons_dir.glob("*.png")):
+            if web_icon.name in icons_skip:
+                continue
+            src_icon = src_icons_dir / web_icon.name
+            if not src_icon.exists():
+                continue
+            icons_checked += 1
+            if web_icon.read_bytes() != src_icon.read_bytes():
+                shutil.copy2(src_icon, web_icon)
+                icons_updated.append(web_icon.name)
+
+    print(
+        f"==> [--sync-website] Sync complete:\n"
+        f"    Metal GUI screenshots synced : {len(metal_gui)} pairs ({len(metal_gui) * 2} PNGs)\n"
+        f"    Browser /admin/ WASM synced  : {wasm_synced // 2} pairs ({wasm_synced} PNGs)"
+        + ("" if with_wasm else "  (pass --with-wasm to rebuild & refresh browser-admin*.png)")
+        + f"\n    External platform preserved  : {len(external_preserved)} pairs ({', '.join(sorted(external_preserved))})\n"
+        f"    Shared website icons checked : {icons_checked} ({len(icons_updated)} updated"
+        + (f": {', '.join(icons_updated)}" if icons_updated else ", all already in sync")
+        + ")"
+    )
+    return 0
 
 
 def run_icons_renderer(repo_root: Path, out_dir: Path) -> None:
@@ -575,8 +858,13 @@ def main() -> int:
     parser.add_argument("--icons-only", action="store_true", help="Only render Icons plates and HTML")
     parser.add_argument("--no-icons", action="store_true", help="Skip Icons plate rendering")
     parser.add_argument("--with-wasm", action="store_true", help="Rebuild AfterTalkGUI.wasm via Docker and capture live Browser /admin/")
+    parser.add_argument("--sync-website", action="store_true", help="Sync captured Light & Dark GUI screenshots and shared icons into website/public/")
     parser.add_argument("--jobs", type=int, default=3, help="Max concurrent headless AfterTalkGUI capture passes (default: 3)")
     args = parser.parse_args()
+
+    if args.icons_only and args.sync_website:
+        print("ERROR: --icons-only cannot be combined with --sync-website.", file=sys.stderr)
+        return 1
 
     repo_root = args.repo_root.resolve()
     out_dir = args.output.resolve()
@@ -588,6 +876,7 @@ def main() -> int:
     metadata = json.loads(METADATA_PATH.read_text(encoding="utf-8"))
     known_screens: dict[str, dict[str, Any]] = metadata.get("screens", {})
     discovered_meta: dict[str, dict[str, Any]] = {}
+    wasm_captured = False
 
     if not args.icons_only:
         if args.binary is None or not args.binary.exists():
@@ -667,10 +956,23 @@ def main() -> int:
 
             # Optional live WASM rebuild + headless Chrome capture for Browser /admin/
             if args.with_wasm:
-                capture_wasm_browser_admin(repo_root, scratch_root, out_light, out_dark)
+                wasm_captured = capture_wasm_browser_admin(repo_root, scratch_root, out_light, out_dark)
 
         if failures > 0:
             print(f"WARNING: {failures} capture pass(es) exited non-zero (see stderr above).", file=sys.stderr)
+
+    # Optional website screenshot & shared icon synchronization
+    if args.sync_website:
+        sync_rc = sync_website_assets(
+            repo_root=repo_root,
+            out_light=out_light,
+            out_dark=out_dark,
+            metadata=metadata,
+            with_wasm=args.with_wasm,
+            wasm_captured=wasm_captured,
+        )
+        if sync_rc != 0:
+            return sync_rc
 
     # Render Light & Dark Platinum Icon Inspection Plates
     if not args.no_icons:

@@ -223,16 +223,39 @@ try {
     }
     console.log('LIVE_BROWSER_PEER_CODE:', secondID.peerCode);
   } else {
-    // 3B. Offline static `#key=` pre-fill & UI transition verification
+    // 3B. Offline static `#key=` pre-fill & connected UI verification (strictly offline; no Nostr relay traffic)
     const sampleLink = `aftertalk://admin/${sampleKey}?name=Studio%20Pi`;
     await page.evaluate((link) => {
       window.location.hash = `key=${encodeURIComponent(link)}`;
     }, sampleLink);
     await page.waitForTimeout(250);
 
-    const connected = await page.evaluate((link) => window.afterTalkGUI.adminConnectKey(link), sampleLink);
+    const connected = await page.evaluate(() => window.afterTalkGUI.applyAdminLiveSession({
+      hostName: 'Studio Pi',
+      hostID: 'studio-pi-host',
+      daemonPeerID: 'aft1studiopiexample00000000000000000000000000000000000000000',
+      role: 'admin',
+      transport: 'p2p_direct',
+      lanAddress: '',
+      platform: 'Linux',
+      afterTalkVersion: '1.0.0',
+      supportsEtherTalk: true,
+      supportsNetBoot: true,
+      supportsAirPrint: true,
+      supportsFUSE: true,
+      supportsFSKit: false,
+      supportsMCPTunnel: true,
+      supportsP2P: true,
+      supportsLANFallback: true,
+      services: [
+        { id: 'appleshare', kind: 'appleshare', state: 'running', serverName: 'Studio Pi' },
+        { id: 'printing', kind: 'printing', state: 'running', serverName: 'LaserWriter' },
+        { id: 'peers', kind: 'peers', state: 'running', serverName: 'Studio Pi' },
+        { id: 'mcp', kind: 'mcp', state: 'running', serverName: 'MCP' },
+      ],
+    }));
     if (!connected || !(await page.evaluate(() => window.afterTalkGUI.isAdminConnected()))) {
-      throw new Error('Expected adminConnectKey to connect in static UI check');
+      throw new Error('Expected applyAdminLiveSession to connect in static UI check');
     }
     for (const scheme of ['light', 'dark']) {
       await page.evaluate((m) => window.afterTalkGUI.setAppearanceMode(m), scheme);

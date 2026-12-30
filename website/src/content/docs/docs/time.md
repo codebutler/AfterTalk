@@ -10,7 +10,7 @@ AfterTalk can set a vintage Mac’s clock over the network. Mac OS 8.5 through 9
 1. Open **Settings → Time** in AfterTalk and select **Enable Local SNTP / NTP Responder**.
 2. Leave **UDP Port** at `123` for the Mac’s built-in client. If you only need this service, clear **Enable TimeLord over AppleTalk**. Click **Start**.
 3. On the vintage Mac, open the **Date & Time** control panel. Select **Use a Network Time Server**, click **Server Options…**, choose **Edit list…** from the server pop-up menu, and add the local IP address of the computer running AfterTalk.
-4. Click **Set Time Now** (or request an update). In AfterTalk, look under **Recent Syncs** for the Mac’s address.
+4. Click **Set Time Now** (or request an update). In AfterTalk, click **Activity…** to verify the Mac’s sync in **Time Activity**.
 
 ![The Date & Time control panel on Mac OS 9.2.2 with Use a Network Time Server enabled and AfterTalk selected as the time server](/AfterTalk/classic/date-time.png)
 
@@ -24,10 +24,10 @@ AfterTalk can set a vintage Mac’s clock over the network. Mac OS 8.5 through 9
 
 You can enable both services if your Macs span several generations.
 
-![Time Server settings in AfterTalk with TimeLord over AppleTalk and the local SNTP responder running alongside recent client syncs](/AfterTalk/gui/light/time.png)
-![Time Server settings in AfterTalk with TimeLord over AppleTalk and the local SNTP responder running alongside recent client syncs](/AfterTalk/gui/dark/time.png)
+![Time Server settings in AfterTalk with TimeLord over AppleTalk and the local SNTP responder running](/AfterTalk/gui/light/time.png)
+![Time Server settings in AfterTalk with TimeLord over AppleTalk and the local SNTP responder running](/AfterTalk/gui/dark/time.png)
 
-*Time Server settings and recent syncs in AfterTalk*
+*Time Server settings in AfterTalk*
 
 ## Check the server from Terminal
 
