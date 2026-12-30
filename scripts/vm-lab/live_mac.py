@@ -354,8 +354,11 @@ class Mac:
             self._x(["xdotool", "mouseup", "1"])
             time.sleep(0.08)
 
-    def drag(self, start: Tuple[int, int], end: Tuple[int, int], steps: int = 12) -> None:
-        """Press at `start`, travel to `end`, release. Also opens and picks from menus."""
+    def drag(self, start: Tuple[int, int], end: Tuple[int, int], steps: int = 12, shot: str = "") -> None:
+        """Press at `start`, travel to `end`, release. Also opens and picks from menus.
+
+        `shot` names a screenshot to take just before the release.
+        """
         self.move(*start)
         self._x(["xdotool", "mousedown", "1"])
         time.sleep(0.4)
@@ -365,6 +368,8 @@ class Mac:
             self._x(["xdotool", "mousemove", str(x), str(y)])
             time.sleep(0.05)
         time.sleep(0.4)
+        if shot:
+            self.screenshot(shot)
         self._x(["xdotool", "mouseup", "1"])
         time.sleep(0.2)
 

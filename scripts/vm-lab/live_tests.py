@@ -130,7 +130,7 @@ class Lab:
     def shut_down(self) -> None:
         """Shut down from the Finder so the guest writes its disk cache out."""
         self.mac.click(400, 400)
-        self.mac.drag((515, 10), (515, 140))
+        self.mac.drag((515, 10), (515, 140), shot="shut-down-menu")
         self.mac.wait_power_off()
 
 
@@ -200,7 +200,6 @@ def test_print(lab: Lab) -> None:
     mac.screenshot("print-dialog")
     mac.key("Return")
     server.wait_for("Received LaserWriter PAP job", 120)
-    mac.wait_stable()
     mac.screenshot("printed")
 
     jobs = [path for path in lab.prints.iterdir() if path.is_file()]
@@ -219,7 +218,7 @@ def test_print(lab: Lab) -> None:
 def test_disconnect_mid_write(lab: Lab) -> None:
     """Pull the Mac's network cable during an upload; the server and Mac both recover."""
     lab.share.joinpath("Keep.bin").write_bytes(payload(4, 200_000))
-    data = payload(5, 12_000_000)
+    data = payload(5, 6_000_000)
     with HFSDisk(lab.mac.disk) as disk:
         disk.add_file(":Desktop Folder:", "Upload Me", data, b"")
 
@@ -229,14 +228,25 @@ def test_disconnect_mid_write(lab: Lab) -> None:
     mac, upload = lab.mac, lab.share / "Upload Me"
 
     mac.drag(UPLOAD_ICON, SHARED_VOLUME_ICON)
-    wait_until("the upload to be under way", lambda: upload.exists() and upload.stat().st_size > 1_000_000, 120, 0.05)
+    # The Finder sets the full length first, so progress is how far the contents match.
+    mark = 500_000
+
+    def under_way() -> bool:
+        if not upload.exists():
+            return False
+        with upload.open("rb") as handle:
+            handle.seek(mark)
+            return handle.read(512) == data[mark:mark + 512]
+
+    wait_until("the upload to be under way", under_way, 120, 0.05)
     mac.set_cable(False)
     unplugged = server.size()
     time.sleep(2)
     partial = upload.read_bytes()
-    log(f"Unplugged with {len(partial)} of {len(data)} bytes on the server")
-    expect(partial != data, "The upload finished before the cable was pulled")
-    expect_same("Bytes written before the disconnect", partial, data[:len(partial)])
+    written = next((i for i, (a, b) in enumerate(zip(partial, data)) if a != b), min(len(partial), len(data)))
+    log(f"Unplugged with {written} of {len(data)} bytes on the server")
+    expect(written < len(data), "The upload finished before the cable was pulled")
+    expect(not any(partial[written:]), "The server holds wrong bytes after the last complete write")
     mac.screenshot("unplugged")
 
     server.wait_for("nothing heard for", 200, since=unplugged)
