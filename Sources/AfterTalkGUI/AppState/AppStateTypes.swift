@@ -189,14 +189,14 @@ final class VolumeSelectState {
 struct FileClipboard {
     let client: AFPClient
     let volumeID: UInt16
-    let sourceDirectoryID: UInt32
+    /// Copied items. Each one's `parentDirectoryID` is the folder it was copied from.
     let items: [AFPFileInfo]
 }
 
 /// Source window kind for an active in-app drag-and-drop operation.
 @MainActor
 enum ActiveDragSource {
-    case afpBrowser(session: BrowserSession, sourceDirectoryID: UInt32)
+    case afpBrowser(session: BrowserSession)
     case diskImage(session: DiskImageSession)
 }
 
@@ -211,18 +211,14 @@ struct ActiveDragPayload {
         self.items = items
     }
 
-    init(sourceSession: BrowserSession, sourceDirectoryID: UInt32, items: [AFPFileInfo]) {
-        self.source = .afpBrowser(session: sourceSession, sourceDirectoryID: sourceDirectoryID)
-        self.items = items
+    /// Drag from a Finder window. Each payload item's `parentDirectoryID` is the folder it is in.
+    init(sourceSession: BrowserSession, items: [AFPFileInfo]) {
+        self.source = .afpBrowser(session: sourceSession)
+        self.items = sourceSession.operationItems(items)
     }
 
     var sourceSession: BrowserSession? {
-        if case .afpBrowser(let session, _) = source { return session }
-        return nil
-    }
-
-    var sourceDirectoryID: UInt32? {
-        if case .afpBrowser(_, let dirID) = source { return dirID }
+        if case .afpBrowser(let session) = source { return session }
         return nil
     }
 
@@ -262,6 +258,8 @@ enum FocusedWindowKind {
     case getInfo(GetInfoEntry)
     case connectionInfo(ConnectionInfoEntry)
     case errorAlert
+    case cleartextPassword
+    case closeDuringTransfer
     case widgetGallery
     case settings
     case appleShareActivity
@@ -301,6 +299,8 @@ enum AfterTalkWindowID {
     static let serverAddress = "###server_address"
     static let login = "###login_dialog"
     static let changePassword = "###change_password"
+    static let cleartextPassword = "###cleartext_password"
+    static let closeDuringTransfer = "###close_during_transfer"
     static let volumeSelect = "###volume_select"
     static let settings = "###settings"
     static let appleShareActivity = "###appleshare_activity"

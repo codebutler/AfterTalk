@@ -85,6 +85,7 @@ jobs:
                   - 'Packages/SwiftImGui/**'
                   - 'Packages/CLibDataChannel/**'
                   - 'Tests/SwiftImGuiTests/**'
+                  - 'Tests/AfterTalkGUITests/**'
                   - 'scripts/test-wayland-headless.sh'
                   - '.github/workflows/swift.yml'
                   - '.github/scripts/**'
@@ -338,7 +339,7 @@ jobs:
 
       - name: Build AfterTalkGUI & run SwiftImGuiTests
         env:
-          # Only register SwiftImGuiTests in this job so `swift test --filter SwiftImGuiTests`
+          # Only register the GUI tests in this job so `swift test`
           # does not waste ~4.5 minutes compiling all 23 non-GUI test targets (already tested in
           # `Build & Test (Linux)`).
           AFTERTALK_ONLY_GUI_TESTS: "1"
@@ -348,7 +349,7 @@ jobs:
             trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
             swift build --product AfterTalkGUI --disable-index-store
           )
-          python3 .github/scripts/annotate-swift-test.py --title "SwiftImGuiTests (Linux)" -- swift test --disable-index-store --filter SwiftImGuiTests
+          python3 .github/scripts/annotate-swift-test.py --title "SwiftImGuiTests (Linux)" -- swift test --disable-index-store --filter "SwiftImGuiTests|AfterTalkGUITests"
 
       - name: Run headless Wayland (Sway) multi-window verification
         run: python3 .github/scripts/annotate-swift-test.py --title "Headless Wayland (Sway)" -- ./scripts/test-wayland-headless.sh --skip-build --out /tmp/wayland-sway-multiwindow.png

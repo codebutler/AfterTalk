@@ -661,6 +661,7 @@ enum WASIP2PBridge {
         let zoneName: String?
         let note: String?
         let inviteToken: String?
+        let viaDirectory: Bool?
     }
 
     private static func encodeConfigJSON(
@@ -894,7 +895,8 @@ enum WASIP2PBridge {
             displayName: decoded.displayName ?? "",
             zoneName: decoded.zoneName ?? "",
             note: decoded.note ?? "",
-            inviteToken: decoded.inviteToken
+            inviteToken: decoded.inviteToken,
+            viaDirectory: decoded.viaDirectory == true
         )
         Task {
             await mgr.applyBrowserInboxMessage(msg)

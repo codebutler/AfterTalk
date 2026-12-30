@@ -49,6 +49,8 @@ private struct PersistedARAPConfig: Codable {
     var physicalModemAnswer: Bool
     var enableTCP: Bool
     var tcpPortText: String
+    /// Missing in settings from older versions, which always listened on every interface.
+    var tcpBindHost: String?
     var serverName: String
     var networkText: String
     var zoneName: String
@@ -94,7 +96,7 @@ enum ARAPBaudRatePreset: Int32, CaseIterable {
 
 @MainActor
 final class ARAPSharingService {
-    private static let defaultsKey = "AfterTalkGUI.ARAPConfig.v1"
+    static let defaultsKey = "AfterTalkGUI.ARAPConfig.v1"
     var runToken: UInt64 = 0
 
     // MARK: - User Configuration State
@@ -120,12 +122,17 @@ final class ARAPSharingService {
     @State var pppPrimaryDNS: String = ARAPServerConfiguration.Defaults.pppPrimaryDNS.description
     @State var pppSecondaryDNS: String = ARAPServerConfiguration.Defaults.pppSecondaryDNS.description
 
-    @State var allowGuest: Bool = ARAPServerConfiguration.Defaults.allowGuest
+    @State var allowGuest: Bool = false
     @State var registeredUsername: String = ""
     @State var registeredPassword: String = ""
 
+    /// Address the TCP listener binds to. See `acceptsOtherComputers`.
+    @State var tcpBindHost: String = ARAPServerConfiguration.Defaults.tcpBindHost
+
+    /// Ports of AfterTalk's own services, reachable at the PPP gateway besides the standard ones.
+    var hostPortsProvider: (() -> [UInt16])?
+
     /// Non-UI advanced options wired to `ARAPServerConfiguration.build` for MCP parity.
-    var tcpBindHost: String = ARAPServerConfiguration.Defaults.tcpBindHost
     var physicalModemInit: String = ARAPServerConfiguration.Defaults.physicalModemInit
     var banner: String = ARAPServerConfiguration.Defaults.banner
     var maxConnectTimeSeconds: UInt32 = ARAPServerConfiguration.Defaults.maxConnectTimeSeconds
@@ -148,6 +155,9 @@ final class ARAPSharingService {
     @State var selectedClientIndex: Int32 = -1
     @State var logEntries: [ARAPActivityLogEntry] = []
 
+    /// Password as last read from or written to the credential store, so an unreadable entry is
+    /// not erased by the next unrelated settings change.
+    private var storedPassword = ""
     var platformRuntime: AnyObject?
     var serviceTask: Task<Void, Never>?
     var lastClientPhases: [String: ARAPSessionPhase] = [:]
@@ -169,6 +179,20 @@ final class ARAPSharingService {
             protocolModeIndex = Int32(idx)
         }
     }
+
+    /// Bind host that makes the TCP listener reachable from other computers.
+    static let anyInterfaceHost = "0.0.0.0"
+
+    /// Whether other computers, such as a Mac behind a WiModem232, can reach the TCP listener.
+    var acceptsOtherComputers: Bool {
+        get { !["127.0.0.1", "::1", "localhost"].contains(tcpBindHost.lowercased()) }
+        set {
+            tcpBindHost = newValue ? Self.anyInterfaceHost : ARAPServerConfiguration.Defaults.tcpBindHost
+        }
+    }
+
+    /// Shown instead of starting a server that nobody could sign in to.
+    static let noAccessMessage = "Enter a username and password, or allow guests, before starting the Dial-In Server."
 
     var selectedBaudRate: UInt32 {
         (ARAPBaudRatePreset(rawValue: baudRateIndex) ?? .b57600).bps
@@ -221,6 +245,14 @@ final class ARAPSharingService {
         return true
     }
 
+    /// Why the registered accounts cannot be used, or `nil` when each has a password.
+    var missingPasswordMessage: String? {
+        SharingAccounts.firstMissingPassword(
+            [(name: registeredUsername, password: registeredPassword)]
+                + additionalUsers.map { (name: $0.username, password: $0.password) }
+        ).map { SharingAccounts.missingPasswordMessage(account: $0, service: "the Dial-In Server") }
+    }
+
     var canStart: Bool {
         let trimmedSerial = serialDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let serialOK = !enableSerial || !trimmedSerial.isEmpty
@@ -229,11 +261,20 @@ final class ARAPSharingService {
         let mode = selectedProtocolMode
         let netOK = (mode == .ppp) || (parsedNetwork != nil)
         let pppOK = (mode == .arap) || (parsedPPPSubnet != nil && parsedPPPPrimaryDNS != nil && parsedPPPSecondaryDNSValid)
-        let authOK = allowGuest || !registeredUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return hasTransport && serialOK && tcpOK && netOK && pppOK && authOK
+        // Missing accounts are reported by `start`, because a dimmed button does not say why.
+        return hasTransport && serialOK && tcpOK && netOK && pppOK
+    }
+
+    /// Keep the account password in the Keychain (or the encrypted vault on Linux), never in preferences.
+    private func persistPassword() {
+        guard registeredPassword != storedPassword else { return }
+        if GUIKeychain.saveServiceSecret(registeredPassword, for: .dialIn) {
+            storedPassword = registeredPassword
+        }
     }
 
     func persistConfig() {
+        persistPassword()
         let cfg = PersistedARAPConfig(
             protocolModeRaw: selectedProtocolMode.rawValue,
             enableSerial: enableSerial,
@@ -243,6 +284,7 @@ final class ARAPSharingService {
             physicalModemAnswer: physicalModemAnswer,
             enableTCP: enableTCP,
             tcpPortText: tcpPortText,
+            tcpBindHost: tcpBindHost,
             serverName: serverName,
             networkText: networkText,
             zoneName: zoneName,
@@ -263,6 +305,8 @@ final class ARAPSharingService {
               let cfg = try? JSONDecoder().decode(PersistedARAPConfig.self, from: data) else {
             return
         }
+        registeredPassword = GUIKeychain.loadServiceSecret(.dialIn) ?? ""
+        storedPassword = registeredPassword
         if let raw = cfg.protocolModeRaw, let mode = DialInProtocolMode.parse(raw) {
             setProtocolMode(mode)
         }
@@ -273,6 +317,7 @@ final class ARAPSharingService {
         physicalModemAnswer = cfg.physicalModemAnswer
         enableTCP = cfg.enableTCP
         tcpPortText = cfg.tcpPortText
+        tcpBindHost = cfg.tcpBindHost ?? Self.anyInterfaceHost
         serverName = cfg.serverName
         networkText = cfg.networkText
         zoneName = cfg.zoneName
@@ -414,7 +459,7 @@ final class ARAPSharingService {
                 ),
                 ARAPClientSnapshot(
                     id: "demo-ppp-2",
-                    transportDescription: "tcp://192.168.1.94:51422",
+                    transportDescription: "tcp://127.0.0.1:51422",
                     phase: .active,
                     username: "Guest",
                     isGuest: true,
@@ -437,7 +482,7 @@ final class ARAPSharingService {
                 protocolMode: .auto,
                 serialDevice: "/dev/cu.usbserial-FT232R",
                 serialActive: true,
-                tcpBoundAddress: "0.0.0.0:2323",
+                tcpBoundAddress: "\(tcpBindHost):2323",
                 tcpBoundPort: 2323,
                 network: 500,
                 zone: "Dial-In",
@@ -454,13 +499,13 @@ final class ARAPSharingService {
                 ARAPActivityLogEntry(
                     timestamp: now.addingTimeInterval(-95),
                     event: "Connected",
-                    clientLabel: "tcp://192.168.1.94:51422",
+                    clientLabel: "tcp://127.0.0.1:51422",
                     detail: "Guest: PPP (Guest) connected, assigned 192.168.200.10 (DNS 1.1.1.1)"
                 ),
                 ARAPActivityLogEntry(
                     timestamp: now.addingTimeInterval(-96),
                     event: "LCP Handshake",
-                    clientLabel: "tcp://192.168.1.94:51422",
+                    clientLabel: "tcp://127.0.0.1:51422",
                     detail: "Auto-detected PPP (0x7E) after ATDT (57,600 bps), LCP & IPCP open"
                 ),
                 ARAPActivityLogEntry(

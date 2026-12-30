@@ -29,7 +29,18 @@ struct FileBrowserScreen: Screen {
                 : session.windowTitle
 
             Window(displayTitle + "###browser_\(session.id)",
-                   open: session.$isOpen,
+                   open: Binding(
+                    get: { session.isOpen },
+                    set: { isOpen in
+                        if isOpen {
+                            session.isOpen = true
+                        } else if let appState {
+                            appState.requestClose([session])
+                        } else {
+                            session.isOpen = false
+                        }
+                    }
+                   ),
                    size: initialGeometry?.size,
                    sizeCondition: .firstUseEver,
                    position: initialGeometry?.pos,
@@ -107,7 +118,7 @@ struct FileBrowserScreen: Screen {
     private var shouldSkipFrameForInitialPosition: Bool {
         if session.windowPositionApplied { return false }
         if let rect = session.directoryFinderInfo?.windowRect,
-           rect.bottom - rect.top > 0 && rect.right - rect.left > 0 {
+           StoredWindowGeometry.size(of: rect) != nil {
             return false
         }
         return session.isLoading
@@ -117,9 +128,9 @@ struct FileBrowserScreen: Screen {
         guard !session.windowPositionApplied else { return nil }
         session.windowPositionApplied = true
         if let rect = session.directoryFinderInfo?.windowRect,
-           rect.bottom - rect.top > 0 && rect.right - rect.left > 0 {
-            let width = max(280, Float(rect.right - rect.left))
-            let height = max(200, Float(rect.bottom - rect.top))
+           let stored = StoredWindowGeometry.size(of: rect) {
+            let width = max(280, Float(stored.width))
+            let height = max(200, Float(stored.height))
             return (ImVec2(width, height), ImVec2(Float(rect.left), Float(rect.top)))
         }
         let openIndex = max(0, (appState?.browserSessions.filter(\.isOpen).count ?? 1) - 1)
@@ -171,12 +182,12 @@ struct FileBrowserScreen: Screen {
             session.toggleQuickLook()
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
-            if session.selectedItems.count == 1 {
+            if session.selectedItems.count == 1, !session.refuseIfReadOnly() {
                 session.showRenameDialog = true
             }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_Delete.rawValue)) { [self] in
-            if !session.selectedItems.isEmpty { session.showDeleteDialog = true }
+            if !session.selectedItems.isEmpty, !session.refuseIfReadOnly() { session.showDeleteDialog = true }
         }
     }
 
@@ -426,7 +437,7 @@ struct FileBrowserScreen: Screen {
             if item.isDirectory {
                 return item.offspringCount > 0 ? "\(item.offspringCount) items" : "—"
             }
-            return Formatters.formatSize(item.dataForkLength + item.resourceForkLength)
+            return Formatters.formatSize(item.totalForkLength)
         }()
         let colW = UI.contentRegionAvail.x
         let sizeTextW = UI.calcTextSize(sizeText).x
@@ -478,10 +489,9 @@ struct FileBrowserScreen: Screen {
                 }
                 let items = session.selectedItems
                 if !items.isEmpty {
-                    let srcDirID = session.directoryID(for: items[0])
                     session.isDraggingFromListView = true
                     appState?.activeDrag = ActiveDragPayload(
-                        source: .afpBrowser(session: session, sourceDirectoryID: srcDirID),
+                        sourceSession: session,
                         items: items
                     )
                 }
@@ -739,31 +749,26 @@ struct FileBrowserScreen: Screen {
             }
         }
         MenuItem(isMulti ? "Duplicate \(selected.count) Items" : "Duplicate",
-                 enabled: !session.isTransferring) { [self] in
+                 enabled: !session.isTransferring && !session.isReadOnly) { [self] in
             session.duplicateItems(selected)
         }
         MenuItem("Copy") { [self] in
-            appState?.fileClipboard = FileClipboard(
-                client: session.client,
-                volumeID: session.volumeID,
-                sourceDirectoryID: session.directoryID(for: item),
-                items: selected
-            )
+            appState?.fileClipboard = session.makeClipboard(for: selected)
         }
         Separator()
         if !isMulti {
-            MenuItem("Rename...") { [self] in session.showRenameDialog = true }
+            MenuItem("Rename...", enabled: !session.isReadOnly) { [self] in session.showRenameDialog = true }
         }
-        MenuItem(isMulti ? "Delete \(selected.count) Items..." : "Delete...") { [self] in
+        MenuItem(isMulti ? "Delete \(selected.count) Items..." : "Delete...", enabled: !session.isReadOnly) { [self] in
             session.showDeleteDialog = true
         }
     }
 
     @UIBuilder private func emptySpaceContextMenuItems() -> Void {
-        MenuItem("New Folder...") { [self] in
+        MenuItem("New Folder...", enabled: !session.isReadOnly) { [self] in
             session.showNewFolderDialog = true
         }
-        MenuItem("Upload Files...", enabled: !session.isTransferring) { [self] in
+        MenuItem("Upload Files...", enabled: !session.isTransferring && !session.isReadOnly) { [self] in
             let session = self.session
             let autoDecode = appState?.autoDecodeArchivesOnUpload ?? true
             PlatformBridge.chooseOpenURLsAsync(

@@ -167,6 +167,17 @@ final class P2PService {
     @State var statusFeedback: String = ""
     @State var peerCodeCopied: Bool = false
     @State var errorMessage: String = ""
+    /// Why this node has no identity. Peer Sharing cannot start until the file is restored or moved.
+    private var identityError = ""
+
+    /// The error to show with the service status: the last failed action, else a damaged identity
+    /// file, else a trust store that could not be read or saved.
+    var statusError: String {
+        if !errorMessage.isEmpty { return errorMessage }
+        if demoMode { return "" }
+        if !identityError.isEmpty { return identityError }
+        return manager?.trustStore.lastStorageError ?? ""
+    }
 
     // Passphrase modal state for Export/Import Identity
     @State var showBackupPassphraseModal: Bool = false
@@ -200,9 +211,10 @@ final class P2PService {
         return (idx >= 0 && idx < all.count) ? all[idx] : .directoryAndCodes
     }
 
-    init() {
+    init(loadIdentity: () throws -> NodeIdentity = { try NodeIdentity.loadOrCreate() }) {
         loadPreferences()
-        if let id = try? NodeIdentity.loadOrCreate() {
+        do {
+            let id = try loadIdentity()
             self.identity = id
             let store = TrustStore()
             self.snapshot = P2PSnapshot(
@@ -233,6 +245,8 @@ final class P2PService {
                 }
             )
             self.manager = mgr
+        } catch {
+            identityError = error.localizedDescription
         }
     }
 
@@ -271,7 +285,13 @@ final class P2PService {
         )
     }
 
+    /// Password as last read from or written to the credential store.
+    private var storedTURNPassword = ""
+
     func persistPreferences() {
+        if turnPassword != storedTURNPassword, GUIKeychain.saveServiceSecret(turnPassword, for: .turnServer) {
+            storedTURNPassword = turnPassword
+        }
         let prefs = PersistedP2PPreferences(
             enabled: isEnabled,
             displayName: displayName,
@@ -283,7 +303,7 @@ final class P2PService {
             turnHost: turnHost,
             turnPort: turnPort,
             turnUsername: turnUsername,
-            turnPassword: turnPassword,
+            turnPassword: "", // Kept in the credential store, see above.
             turnRelayOnly: turnRelayOnly,
             autoLANBridgeEnabled: autoLANBridgeEnabled
         )
@@ -311,9 +331,15 @@ final class P2PService {
         turnHost = prefs.turnHost
         turnPort = prefs.turnPort
         turnUsername = prefs.turnUsername
-        turnPassword = prefs.turnPassword
+        storedTURNPassword = GUIKeychain.loadServiceSecret(.turnServer) ?? ""
+        turnPassword = storedTURNPassword
         turnRelayOnly = prefs.turnRelayOnly
         autoLANBridgeEnabled = prefs.autoLANBridgeEnabled
+        if !prefs.turnPassword.isEmpty {
+            // Older versions wrote this password into preferences: move it out.
+            turnPassword = prefs.turnPassword
+            persistPreferences()
+        }
     }
 
     // MARK: - Lifecycle
@@ -966,6 +992,7 @@ final class P2PService {
                 let restored = try NodeIdentity.importEncryptedBackup(data, passphrase: pass)
                 try restored.save()
                 self.identity = restored
+                self.identityError = ""
                 let wasRunning = snapshot.isRunning
                 let store = TrustStore()
                 let newMgr = P2PManager(identity: restored, trustStore: store, config: buildNodeConfig())

@@ -138,6 +138,9 @@ final class FileSharingService {
     var slpActive: Bool = false
     var startedAt: Date?
 
+    /// Password as last read from or written to the credential store, so an unreadable entry is
+    /// not erased by the next unrelated settings change.
+    private var storedPassword = ""
     var serverCore: AFPServerCore?
     var serverTask: Task<Void, Never>?
     /// Maps each `SharedVolumeConfig.id` to its live AFP `VolumeID` while `serverCore` is running.
@@ -151,7 +154,16 @@ final class FileSharingService {
         loadPersistedConfig()
     }
 
+    /// Keep the account password in the Keychain (or the encrypted vault on Linux), never in preferences.
+    private func persistPassword() {
+        guard authPassword != storedPassword else { return }
+        if GUIKeychain.saveServiceSecret(authPassword, for: .appleShare) {
+            storedPassword = authPassword
+        }
+    }
+
     func persistConfig() {
+        persistPassword()
         let sanitizedVolumes: [SharedVolumeConfig] = volumes.map { vol in
             var copy = vol
             copy.remoteAFPConfig = copy.remoteAFPConfig?.withoutSecrets()
@@ -184,6 +196,8 @@ final class FileSharingService {
               let cfg = try? JSONDecoder().decode(PersistedFileSharingConfig.self, from: data) else {
             return
         }
+        authPassword = GUIKeychain.loadServiceSecret(.appleShare) ?? ""
+        storedPassword = authPassword
         serverName = cfg.serverName
         selectedInterface = cfg.selectedInterface
         networkNumber = cfg.networkNumber
@@ -208,6 +222,15 @@ final class FileSharingService {
         readOnly || volume.isReadOnly || volume.isDiskImage
     }
 
+    /// Who may open `volume`, and whether guests may change files on it.
+    func access(for volume: SharedVolumeConfig) -> AFPVolumeAccess {
+        AFPVolumeAccess(
+            guestAllowed: allowGuest,
+            guestReadOnly: effectiveReadOnly(for: volume) || volume.guestReadOnly,
+            p2pAudience: volume.p2pAudience
+        )
+    }
+
     /// Resolve the stored password for a bridged Remote AFP volume from the in-memory cache
     /// or macOS Keychain (never stored in UserDefaults JSON).
     func resolveProxyPassword(for volumeID: UUID) -> String? {
@@ -229,8 +252,7 @@ final class FileSharingService {
             proxyPassword = ""
             proxyHasSavedPassword = false
         } else {
-            let stored = GUIKeychain.loadLoginPassword(account: server.key)
-                ?? GUIKeychain.loadLoginPassword(account: server.legacyKey)
+            let stored = PasswordSlots.login.password(for: server)
             proxyPassword = stored ?? ""
             proxyHasSavedPassword = (stored?.isEmpty == false) || server.hasSavedPassword
         }
@@ -304,8 +326,7 @@ final class FileSharingService {
         }) {
             proxySelectedSavedServerKey = matching.key
             if !cfg.isGuest && !proxyHasSavedPassword {
-                let stored = GUIKeychain.loadLoginPassword(account: matching.key)
-                    ?? GUIKeychain.loadLoginPassword(account: matching.legacyKey)
+                let stored = PasswordSlots.login.password(for: matching)
                 proxyHasSavedPassword = (stored?.isEmpty == false) || matching.hasSavedPassword
             }
         } else {
@@ -356,7 +377,8 @@ final class FileSharingService {
     func addProxyVolumeLive(
         config rawConfig: RemoteAFPProxyConfig,
         password: String? = nil,
-        p2pAudience: AFPP2PAudience = .localLANOnly
+        p2pAudience: AFPP2PAudience = .localLANOnly,
+        guestReadOnly: Bool = false
     ) async -> (volume: SharedVolumeConfig, volumeID: UInt16?) {
         let sanitized = rawConfig.withoutSecrets()
         let vol = SharedVolumeConfig(
@@ -365,7 +387,8 @@ final class FileSharingService {
             kind: .remoteAFP,
             p2pAudience: p2pAudience,
             isReadOnly: sanitized.isReadOnly,
-            remoteAFPConfig: sanitized
+            remoteAFPConfig: sanitized,
+            guestReadOnly: guestReadOnly
         )
         let effectivePassword = password ?? rawConfig.password
         if !sanitized.isGuest, let effectivePassword, !effectivePassword.isEmpty {
@@ -547,7 +570,8 @@ final class FileSharingService {
         isReadOnly: Bool = false,
         p2pAudience: AFPP2PAudience = .localLANOnly,
         isTimeMachineTarget: Bool = false,
-        quotaMegabytes: UInt64? = nil
+        quotaMegabytes: UInt64? = nil,
+        guestReadOnly: Bool = false
     ) async -> (volume: SharedVolumeConfig, volumeID: UInt16?)? {
         guard !volumes.contains(where: { $0.path == path }) else { return nil }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -577,7 +601,8 @@ final class FileSharingService {
             p2pAudience: p2pAudience,
             isReadOnly: effectiveRO,
             isTimeMachineTarget: (kind == .diskImage) ? false : (isTimeMachineTarget && !effectiveRO),
-            quotaMegabytes: (kind == .diskImage) ? nil : quotaMegabytes
+            quotaMegabytes: (kind == .diskImage) ? nil : quotaMegabytes,
+            guestReadOnly: guestReadOnly
         )
         errorMessage = ""
         volumes.append(vol)
@@ -715,11 +740,7 @@ final class FileSharingService {
                 isReadOnly: effectiveRO
             )
         }
-        let access = AFPVolumeAccess(
-            guestAllowed: allowGuest,
-            guestReadOnly: effectiveRO,
-            p2pAudience: updated.p2pAudience
-        )
+        let access = self.access(for: updated)
         let effectiveTM = updated.isTimeMachineTarget && !effectiveRO
         let quotaUpdate: UInt64?? = quotaMegabytes != nil ? .some(updated.quotaMegabytes) : nil
         Task { @MainActor in
@@ -743,7 +764,8 @@ final class FileSharingService {
         isReadOnly: Bool? = nil,
         p2pAudience: AFPP2PAudience? = nil,
         isTimeMachineTarget: Bool? = nil,
-        quotaMegabytes: UInt64?? = nil
+        quotaMegabytes: UInt64?? = nil,
+        guestReadOnly: Bool? = nil
     ) async -> Bool {
         let matchIndex: Int? = {
             if let vid = volumeID, let uuid = liveVolumeIDs.first(where: { $0.value == vid })?.key {
@@ -762,6 +784,7 @@ final class FileSharingService {
         }
         if let isReadOnly { volumes[idx].isReadOnly = isImage ? true : isReadOnly }
         if let p2pAudience { volumes[idx].p2pAudience = p2pAudience }
+        if let guestReadOnly { volumes[idx].guestReadOnly = guestReadOnly }
         if let isTimeMachineTarget { volumes[idx].isTimeMachineTarget = isImage ? false : isTimeMachineTarget }
         if let quotaMegabytes {
             volumes[idx].quotaMegabytes = isImage ? nil : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
@@ -779,11 +802,7 @@ final class FileSharingService {
             defaultAudience: updated.p2pAudience,
             isReadOnly: effectiveRO
         )
-        let access = AFPVolumeAccess(
-            guestAllowed: allowGuest,
-            guestReadOnly: effectiveRO,
-            p2pAudience: updated.p2pAudience
-        )
+        let access = self.access(for: updated)
         let effectiveTM = updated.isTimeMachineTarget && !effectiveRO
         let quotaUpdate: UInt64?? = quotaMegabytes != nil ? .some(updated.quotaMegabytes) : nil
         return await core.updateVolume(
@@ -807,11 +826,7 @@ final class FileSharingService {
                 volumeID: UInt16(idx + 1),
                 name: vol.name,
                 isReadOnly: effectiveRO,
-                access: AFPVolumeAccess(
-                    guestAllowed: allowGuest,
-                    guestReadOnly: effectiveRO,
-                    p2pAudience: vol.p2pAudience
-                ),
+                access: access(for: vol),
                 isTimeMachineTarget: vol.isTimeMachineTarget && !effectiveRO,
                 quotaMegabytes: (vol.isDiskImage || vol.isRemoteAFP) ? nil : vol.quotaMegabytes,
                 isDiskImage: vol.isDiskImage,
@@ -861,6 +876,13 @@ final class FileSharingService {
         }
 
         let trimmedUser = authUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let account = SharingAccounts.firstMissingPassword(
+            [(name: trimmedUser, password: authPassword)]
+                + additionalUsers.map { (name: $0.username, password: $0.password) }
+        ) {
+            errorMessage = SharingAccounts.missingPasswordMessage(account: account, service: "AppleShare")
+            return
+        }
         let users = AFPServerConfig.makeUsers(
             username: trimmedUser.isEmpty ? nil : trimmedUser,
             password: authPassword,

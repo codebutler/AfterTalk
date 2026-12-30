@@ -531,13 +531,7 @@ MainActor.assumeIsolated {
                 if UI.isWantTextInput {
                     UI.sendTextEditShortcut(ImGuiKey_C)
                 } else if let session = appState.focusedSession, !session.selectedItems.isEmpty {
-                    let first = session.selectedItems[0]
-                    appState.fileClipboard = FileClipboard(
-                        client: session.client,
-                        volumeID: session.volumeID,
-                        sourceDirectoryID: session.directoryID(for: first),
-                        items: session.selectedItems
-                    )
+                    appState.fileClipboard = session.makeClipboard(for: session.selectedItems)
                 }
             }
             NativeMenuItem("Paste", shortcut: "v", isEnabled: {

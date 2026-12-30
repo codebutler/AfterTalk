@@ -191,6 +191,17 @@ extension SettingsScreen {
                     InputText("##arap_tcp_port", text: portBinding)
                     SameLine(spacing: 10)
                     Caption("Default 2323 (emulates ATDT / direct ARAP & PPP over TCP)").alignTextToFramePadding()
+
+                    let otherComputersBinding = Binding<Bool>(
+                        get: { arap.acceptsOtherComputers },
+                        set: { val in
+                            guard arap.acceptsOtherComputers != val else { return }
+                            arap.acceptsOtherComputers = val
+                            arap.persistConfig()
+                        }
+                    )
+                    SetCursorPosX(UI.cursorPos.x + labelColX)
+                    Checkbox("Allow connections from other computers", value: otherComputersBinding)
                 }
             }
         }

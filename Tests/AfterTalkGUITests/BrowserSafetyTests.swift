@@ -1,0 +1,88 @@
+// BrowserSafetyTests.swift
+// AfterTalkGUITests
+
+import Foundation
+import Testing
+import AFPProtocol
+@testable import AfterTalkGUI
+
+@Suite("Finder window safety helpers")
+struct BrowserSafetyTests {
+    private func item(_ id: UInt32, parent: UInt32, folder: Bool = false) -> AFPFileInfo {
+        AFPFileInfo(nodeID: id, parentDirectoryID: parent, isDirectory: folder, name: "item \(id)")
+    }
+
+    @Test("Fork totals saturate instead of trapping on bad server lengths")
+    func forkTotals() {
+        #expect(ForkLengths.sum(3, 4) == 7)
+        #expect(ForkLengths.sum(.max, 1) == .max)
+        #expect(ForkLengths.sum(-5, 4) == 4)
+        #expect(ForkLengths.initialCapacity(for: .max) == 1024 * 1024)
+        #expect(ForkLengths.initialCapacity(for: -1) == 0)
+    }
+
+    @Test("A corrupt saved window rectangle does not overflow Int16")
+    func windowGeometry() throws {
+        let corrupt = try #require(StoredWindowGeometry.size(
+            of: (top: .min, left: .min, bottom: .max, right: .max)
+        ))
+        #expect(corrupt.width == StoredWindowGeometry.maximumExtent)
+        #expect(corrupt.height == StoredWindowGeometry.maximumExtent)
+        #expect(StoredWindowGeometry.size(of: (top: 10, left: 10, bottom: 10, right: 50)) == nil)
+    }
+
+    @Test("Items inside a selected folder are left to that folder")
+    func selectionScope() {
+        let folder = item(20, parent: 2, folder: true)
+        let nested = item(22, parent: 21)
+        let other = item(30, parent: 2)
+        let parents: [UInt32: UInt32] = [20: 2, 21: 20, 22: 21, 30: 2]
+        let kept = SelectionScope.topLevel([folder, nested, other], parents: parents)
+        #expect(kept.map(\.nodeID) == [20, 30])
+    }
+
+    @Test("A parent cycle reported by a server ends the search")
+    func selectionScopeCycle() {
+        let kept = SelectionScope.topLevel(
+            [item(5, parent: 6), item(9, parent: 2, folder: true)], parents: [5: 6, 6: 7, 7: 6]
+        )
+        #expect(kept.map(\.nodeID) == [5, 9])
+    }
+
+    @Test("Remote names fit the 31 byte limit and never collide")
+    func remoteNames() {
+        let long = String(repeating: "a", count: 31)
+        var used: Set<String> = [long]
+        let first = RemoteNaming.copyName(base: long, used: &used)
+        let second = RemoteNaming.copyName(base: long, used: &used)
+        #expect(first != second)
+        #expect(first.hasSuffix(" copy"))
+        #expect(second.hasSuffix(" copy 2"))
+        #expect(first.count <= 31 && second.count <= 31)
+
+        var taken: Set<String> = ["readme"]
+        #expect(RemoteNaming.unique(base: "ReadMe", used: &taken) == "ReadMe 2")
+        #expect(RemoteNaming.transferName(base: "Notes", used: &taken, longNames: true) == "Notes")
+    }
+
+    @Test("Local names keep the extension and skip taken names")
+    func localNames() throws {
+        #expect(LocalNaming.uniqueName(for: "a.txt") { ["a.txt", "a 2.txt"].contains($0) } == "a 3.txt")
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // A broken link must count as taken, or a write would go through it.
+        try FileManager.default.createSymbolicLink(
+            atPath: folder.appendingPathComponent("link").path, withDestinationPath: "/nonexistent/target"
+        )
+        #expect(LocalNaming.uniqueName(for: "link", in: folder) == "link 2")
+        #expect(LocalNaming.uniqueName(for: "free", in: folder) == "free")
+    }
+
+    @Test("Sharing accounts without a password are found")
+    func sharingAccounts() {
+        #expect(SharingAccounts.firstMissingPassword([("alex", "x"), ("  ", ""), ("sam", "")]) == "sam")
+        #expect(SharingAccounts.firstMissingPassword([("alex", "x"), ("", "")]) == nil)
+    }
+}

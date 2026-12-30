@@ -439,18 +439,18 @@ extension PlatformBridge {
         readOnly: Bool,
         completion: @escaping @MainActor ([(name: String, path: String, readOnly: Bool)]) -> Void
     ) {
-        let urls = chooseOpenURLs(
+        chooseOpenURLsAsync(
             title: "Share Folder",
             prompt: "Share Folder",
             canChooseFiles: false,
             canChooseDirectories: true,
             allowsMultipleSelection: true
-        )
-        let picked = urls.map { url in
-            let name = url.lastPathComponent.isEmpty ? "Shared" : url.lastPathComponent
-            return (name: name, path: url.path, readOnly: readOnly)
+        ) { urls in
+            completion(urls.map { url in
+                let name = url.lastPathComponent.isEmpty ? "Shared" : url.lastPathComponent
+                return (name: name, path: url.path, readOnly: readOnly)
+            })
         }
-        completion(picked)
     }
 
     static var supportsDiskImagePicker: Bool { true }
@@ -473,40 +473,7 @@ extension PlatformBridge {
         let urls = panel.runModal() == .OK ? panel.urls : []
         completion(urls)
         #else
-        let urls = runZenityFileDialog(
-            title: "Share Classic Disk Image",
-            isSave: false,
-            directoryOnly: false,
-            multiple: true,
-            defaultName: nil
-        )
-        completion(urls)
-        #endif
-    }
-
-    static func chooseOpenURLs(
-        title: String,
-        prompt: String? = nil,
-        canChooseFiles: Bool = true,
-        canChooseDirectories: Bool = false,
-        allowsMultipleSelection: Bool = false
-    ) -> [URL] {
-        #if os(macOS)
-        let panel = NSOpenPanel()
-        panel.title = title
-        if let prompt { panel.prompt = prompt }
-        panel.canChooseFiles = canChooseFiles
-        panel.canChooseDirectories = canChooseDirectories
-        panel.allowsMultipleSelection = allowsMultipleSelection
-        return panel.runModal() == .OK ? panel.urls : []
-        #else
-        return runZenityFileDialog(
-            title: title,
-            isSave: false,
-            directoryOnly: canChooseDirectories && !canChooseFiles,
-            multiple: allowsMultipleSelection,
-            defaultName: nil
-        )
+        runZenityFileDialog(title: "Share Classic Disk Image", multiple: true, completion: completion)
         #endif
     }
 
@@ -518,30 +485,21 @@ extension PlatformBridge {
         allowsMultipleSelection: Bool = false,
         completion: @escaping @MainActor ([URL]) -> Void
     ) {
-        let urls = chooseOpenURLs(
-            title: title,
-            prompt: prompt,
-            canChooseFiles: canChooseFiles,
-            canChooseDirectories: canChooseDirectories,
-            allowsMultipleSelection: allowsMultipleSelection
-        )
-        completion(urls)
-    }
-
-    static func chooseSaveURL(title: String, defaultName: String) -> URL? {
         #if os(macOS)
-        let panel = NSSavePanel()
+        let panel = NSOpenPanel()
         panel.title = title
-        panel.nameFieldStringValue = defaultName
-        return panel.runModal() == .OK ? panel.url : nil
+        if let prompt { panel.prompt = prompt }
+        panel.canChooseFiles = canChooseFiles
+        panel.canChooseDirectories = canChooseDirectories
+        panel.allowsMultipleSelection = allowsMultipleSelection
+        completion(panel.runModal() == .OK ? panel.urls : [])
         #else
-        return runZenityFileDialog(
+        runZenityFileDialog(
             title: title,
-            isSave: true,
-            directoryOnly: false,
-            multiple: false,
-            defaultName: defaultName
-        ).first
+            directoryOnly: canChooseDirectories && !canChooseFiles,
+            multiple: allowsMultipleSelection,
+            completion: completion
+        )
         #endif
     }
 
@@ -550,7 +508,18 @@ extension PlatformBridge {
         defaultName: String,
         completion: @escaping @MainActor (URL?) -> Void
     ) {
-        completion(chooseSaveURL(title: title, defaultName: defaultName))
+        #if os(macOS)
+        let panel = NSSavePanel()
+        panel.title = title
+        panel.nameFieldStringValue = defaultName
+        completion(panel.runModal() == .OK ? panel.url : nil)
+        #else
+        runZenityFileDialog(
+            title: title,
+            isSave: true,
+            defaultName: DiskImageSession.safeLocalName(defaultName)
+        ) { completion($0.first) }
+        #endif
     }
 
     static func chooseExportDirectoryAsync(
@@ -558,14 +527,12 @@ extension PlatformBridge {
         prompt: String? = nil,
         completion: @escaping @MainActor (URL?) -> Void
     ) {
-        let urls = chooseOpenURLs(
+        chooseOpenURLsAsync(
             title: title,
             prompt: prompt,
             canChooseFiles: false,
-            canChooseDirectories: true,
-            allowsMultipleSelection: false
-        )
-        completion(urls.first)
+            canChooseDirectories: true
+        ) { completion($0.first) }
     }
 
     nonisolated static func finalizeExportFile(at url: URL) {
@@ -738,15 +705,25 @@ extension PlatformBridge {
         guard n > 0 else { return nil }
         return n < sz ? buf.prefix(n) : buf
         #else
-        return nil
+        // Linux keeps these two macOS attributes in the file's AppleDouble companion.
+        switch name {
+        case ClassicMacMetadata.resourceFork: return MetadataPreserver.readResourceFork(at: path)
+        case ClassicMacMetadata.finderInfo: return MetadataPreserver.getFinderInfo(at: path)?.data
+        default: return nil
+        }
         #endif
     }
 
-    nonisolated static func writeXattr(_ path: String, name: String, data: Data) {
+    /// - Returns: `false` when the attribute was not stored. Off macOS nothing is stored: use
+    ///   `DiskImageSession.writeLocalMetadata`, which writes the AppleDouble companion.
+    @discardableResult
+    nonisolated static func writeXattr(_ path: String, name: String, data: Data) -> Bool {
         #if os(macOS)
-        data.withUnsafeBytes { ptr in
-            _ = setxattr(path, name, ptr.baseAddress, ptr.count, 0, 0)
+        return data.withUnsafeBytes { ptr in
+            setxattr(path, name, ptr.baseAddress, ptr.count, 0, 0) == 0
         }
+        #else
+        return false
         #endif
     }
 
@@ -935,55 +912,55 @@ extension PlatformBridge {
     }
 
     #if !os(macOS)
-    private static func runQuickOutput(_ executable: String, arguments: [String]) -> String {
+    /// Run a program and collect its output. The pipe is read to its end before waiting: a program
+    /// that writes more than the pipe holds would otherwise never exit.
+    nonisolated private static func collectOutput(
+        of executable: String, arguments: [String]
+    ) throws -> (status: Int32, output: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return "" }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            return String(data: data, encoding: .utf8) ?? ""
-        } catch {
-            return ""
-        }
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
     }
 
+    private static func runQuickOutput(_ executable: String, arguments: [String]) -> String {
+        guard let result = try? collectOutput(of: executable, arguments: arguments), result.status == 0 else {
+            return ""
+        }
+        return result.output
+    }
+
+    /// Show a zenity file panel without blocking the app, then call `completion` with the chosen
+    /// files, or with none when the panel was cancelled or could not be shown.
     private static func runZenityFileDialog(
         title: String,
-        isSave: Bool,
-        directoryOnly: Bool,
-        multiple: Bool,
-        defaultName: String?
-    ) -> [URL] {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        isSave: Bool = false,
+        directoryOnly: Bool = false,
+        multiple: Bool = false,
+        defaultName: String? = nil,
+        completion: @escaping @MainActor ([URL]) -> Void
+    ) {
         var args = ["zenity", "--file-selection", "--title=\(title)"]
         if isSave { args.append("--save"); args.append("--confirm-overwrite") }
         if directoryOnly { args.append("--directory") }
         if multiple { args.append("--multiple"); args.append("--separator=\n") }
         if let defaultName { args.append("--filename=\(defaultName)") }
-        process.arguments = args
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return [] }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            guard let output = String(data: data, encoding: .utf8) else { return [] }
-            return output
-                .split(separator: "\n")
-                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .map { URL(fileURLWithPath: $0) }
-        } catch {
-            return []
+        DispatchQueue.global(qos: .userInitiated).async { [args] in
+            let result = try? collectOutput(of: "/usr/bin/env", arguments: args)
+            Task { @MainActor in
+                // 127 is env's status for a program that was not found.
+                if result == nil || result?.status == 127 {
+                    reportFileError?("The file panel needs the \"zenity\" program. Install it and try again.")
+                }
+                let paths = result?.status == 0 ? result?.output.split(separator: "\n") ?? [] : []
+                completion(paths.map { URL(fileURLWithPath: String($0)) })
+            }
         }
     }
     #endif

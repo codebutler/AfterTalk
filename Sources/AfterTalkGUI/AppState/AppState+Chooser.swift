@@ -331,12 +331,17 @@ extension AppState {
         }
     }
 
-    func printFile(_ fileURL: URL, to printer: DiscoveredServer) {
-        guard !isSendingPrintJob else { return }
+    /// - Parameter fileRead: called when `fileURL` is no longer needed, also when nothing is printed.
+    func printFile(_ fileURL: URL, to printer: DiscoveredServer, fileRead: (@MainActor () -> Void)? = nil) {
+        guard !isSendingPrintJob else {
+            fileRead?()
+            return
+        }
 
         let iface = printer.interface.isEmpty ? selectedInterfaceName : printer.interface
         guard !iface.isEmpty else {
             showError(title: "No Network Interface", message: "No active network interface is available.")
+            fileRead?()
             return
         }
         let useXPC = shouldUseHelper(forInterface: iface)
@@ -350,11 +355,16 @@ extension AppState {
         printJobStatusText = "Preparing \(fileName)..."
 
         printJobTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self else {
+                fileRead?()
+                return
+            }
             let jobData: Data
             do {
                 jobData = try await PrintOutputBackend.prepareJobAsync(from: fileURL, for: printerType)
+                fileRead?()
             } catch {
+                fileRead?()
                 self.isSendingPrintJob = false
                 self.printJobStatusText = ""
                 self.showError(title: "Could Not Prepare File for Printing", message: "\(error)")

@@ -77,7 +77,11 @@ extension ARAPSharingService {
             : [ARAPUserAccount(username: trimmedUser, password: registeredPassword)]
         accounts.append(contentsOf: additionalUsers)
         guard allowGuest || !accounts.isEmpty else {
-            errorMessage = "Enable Guest access or specify a registered user account."
+            errorMessage = Self.noAccessMessage
+            return
+        }
+        if let message = missingPasswordMessage {
+            errorMessage = message
             return
         }
 

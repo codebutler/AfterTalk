@@ -60,7 +60,7 @@ extension FileSharingService {
     ) async -> UInt16 {
         let access = AFPVolumeAccess(
             guestAllowed: guestAllowed,
-            guestReadOnly: effectiveReadOnly || vol.isDiskImage,
+            guestReadOnly: effectiveReadOnly || vol.isDiskImage || vol.guestReadOnly,
             p2pAudience: vol.p2pAudience
         )
         if vol.isDiskImage {
@@ -136,11 +136,7 @@ extension FileSharingService {
                let primaryVol = WASIVirtualEnvironment.shared.primaryVolume {
                 let vid = primaryVol.volumeID
                 serverVolumes.append(primaryVol)
-                volumeAccess[vid] = AFPVolumeAccess(
-                    guestAllowed: allowGuest,
-                    guestReadOnly: effectiveRO,
-                    p2pAudience: vol.p2pAudience
-                )
+                volumeAccess[vid] = access(for: vol)
                 volMetaByID[vid] = (vol.name, vol.p2pAudience, effectiveRO)
                 assignedIDs[vol.id] = vid
             } else if vol.path.hasPrefix("fsa://") {
@@ -153,11 +149,7 @@ extension FileSharingService {
                     readOnly: effectiveRO
                 )
                 serverVolumes.append(fsaVol)
-                volumeAccess[vid] = AFPVolumeAccess(
-                    guestAllowed: allowGuest,
-                    guestReadOnly: effectiveRO,
-                    p2pAudience: vol.p2pAudience
-                )
+                volumeAccess[vid] = access(for: vol)
                 volMetaByID[vid] = (vol.name, vol.p2pAudience, effectiveRO)
                 assignedIDs[vol.id] = vid
             } else if vol.path.hasPrefix("/") {
@@ -170,11 +162,7 @@ extension FileSharingService {
                     isReadOnly: effectiveRO
                 )
                 serverVolumes.append(vfsVol)
-                volumeAccess[vid] = AFPVolumeAccess(
-                    guestAllowed: allowGuest,
-                    guestReadOnly: effectiveRO,
-                    p2pAudience: vol.p2pAudience
-                )
+                volumeAccess[vid] = access(for: vol)
                 volMetaByID[vid] = (vol.name, vol.p2pAudience, effectiveRO)
                 assignedIDs[vol.id] = vid
             }

@@ -16,8 +16,7 @@ extension AppState {
     // MARK: - Saved Server Helpers
 
     func loadLoginPassword(for saved: SavedServer) -> String? {
-        GUIKeychain.loadLoginPassword(account: saved.key)
-            ?? GUIKeychain.loadLoginPassword(account: saved.legacyKey)
+        PasswordSlots.login.password(for: saved)
     }
 
     func loadVolumePassword(for saved: SavedServer) -> String? {

@@ -57,6 +57,7 @@ extension BrowserSession {
     }
 
     func setTypeCreator(_ item: AFPFileInfo, type: String, creator: String, completion: (@MainActor (AFPFileInfo?) -> Void)? = nil) {
+        guard !refuseIfReadOnly() else { completion?(nil); return }
         let targetDirID = directoryID(for: item)
         Task { @MainActor in
             do {
@@ -81,6 +82,7 @@ extension BrowserSession {
     }
 
     func setLabelColor(_ item: AFPFileInfo, colorIndex: Int, completion: (@MainActor (AFPFileInfo?) -> Void)? = nil) {
+        guard !refuseIfReadOnly() else { completion?(nil); return }
         let targetDirID = directoryID(for: item)
         Task { @MainActor in
             do {
@@ -104,6 +106,7 @@ extension BrowserSession {
     }
 
     func setLocked(_ item: AFPFileInfo, locked: Bool, completion: (@MainActor (AFPFileInfo?) -> Void)? = nil) {
+        guard !refuseIfReadOnly() else { completion?(nil); return }
         guard !item.isDirectory else { completion?(nil); return }
         let targetDirID = directoryID(for: item)
         Task { @MainActor in
@@ -129,6 +132,7 @@ extension BrowserSession {
     }
 
     func setInvisible(_ item: AFPFileInfo, invisible: Bool, completion: (@MainActor (AFPFileInfo?) -> Void)? = nil) {
+        guard !refuseIfReadOnly() else { completion?(nil); return }
         let targetDirID = directoryID(for: item)
         Task { @MainActor in
             do {

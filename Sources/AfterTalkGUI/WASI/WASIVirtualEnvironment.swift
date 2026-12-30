@@ -532,7 +532,11 @@ final class WASIVirtualEnvironment {
         limits.aarpProbeIntervalSeconds = 0.04
         // 256-datagram per-socket queue ensures ANA 32-packet screen bursts never overflow in WASM.
         limits.socketQueue = 256
-        return AppleTalkNode(device: frameDevice, mac: virtualMAC, limits: limits)
+        // Standalone P2P peers are reached through `interceptStandaloneP2PTransmit`, which answers
+        // AARP for them, and not through the in-page router.
+        return AppleTalkNode(device: frameDevice, mac: virtualMAC, limits: limits) {
+            P2PManager.activeInstance?.isStandalonePeerOwnNetwork($0) ?? false
+        }
     }()
 
     static let sharedVolumePath = "/home/aftertalk/Shared"

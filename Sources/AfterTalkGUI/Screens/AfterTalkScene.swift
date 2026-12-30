@@ -256,6 +256,8 @@ struct AfterTalkScene: Scene {
         if state.loginServer == nil {
             ConnectingDialog(state: state).render()
         }
+        CleartextPasswordAlert(state: state).render()
+        CloseDuringTransferAlert(state: state).render()
         ErrorAlertDialog(state: state).render()
     }
 }

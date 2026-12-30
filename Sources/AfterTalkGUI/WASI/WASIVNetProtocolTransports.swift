@@ -557,6 +557,9 @@ final class WASIAURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     private var rxTask: Task<Void, Never>?
     private var activePeerHost: String
     private var activePeerPort: UInt16
+    /// Whether a `listen` link has been introduced to its peer. AURP has no authentication, so
+    /// only a valid `Open-Req` may do that, and later datagrams must come from the same sender.
+    private var hasLearnedPeer = false
     private let isWildcardPassive: Bool
 
     /// Creates an AURP virtual UDP wire link targeting `peerHost:peerPort` from local UDP `localPort`.
@@ -610,11 +613,16 @@ final class WASIAURPUDPWireLink: AURPWireLink, @unchecked Sendable {
             for await dg in opened.incoming {
                 guard let self else { break }
                 if passive {
-                    if !dg.sourceHost.isEmpty {
+                    if self.hasLearnedPeer {
+                        guard dg.sourceHost == self.activePeerHost,
+                              dg.sourcePort == self.activePeerPort else { continue }
+                    } else {
+                        guard !dg.sourceHost.isEmpty, dg.sourcePort != 0,
+                              let packet = AURPPacket.decode(dg.data),
+                              AURPPeerSession.isValidOpenRequest(packet) else { continue }
                         self.activePeerHost = dg.sourceHost
-                        if dg.sourcePort != 0 {
-                            self.activePeerPort = dg.sourcePort
-                        }
+                        self.activePeerPort = dg.sourcePort
+                        self.hasLearnedPeer = true
                     }
                     onPacket(dg.data)
                 } else if let expected = expectedLiteralIP,
@@ -638,6 +646,13 @@ final class WASIAURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         guard socket.send(to: activePeerHost, port: activePeerPort, data: data) else {
             throw AURPError.socketFailed(operation: "sendto(\(activePeerHost):\(activePeerPort))", errno: -1)
         }
+    }
+
+    /// Forgets the peer of a `listen` link, so that another router may introduce itself.
+    func releaseLearnedPeer() async {
+        guard isWildcardPassive else { return }
+        hasLearnedPeer = false
+        activePeerHost = ""
     }
 
     /// Closes the virtual UDP socket and stops the receive loop.

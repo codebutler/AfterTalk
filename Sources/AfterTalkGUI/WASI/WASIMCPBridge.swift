@@ -773,7 +773,10 @@ final class WASIMCPBridge {
         do {
             try await session.connect()
             if useRegisteredLogin, let u = username, !u.isEmpty {
-                try await session.login(username: u, password: password ?? "")
+                try await session.login(
+                    username: u, password: password ?? "",
+                    allowCleartext: creds?["allow_cleartext_password"]?.boolValue ?? false
+                )
             } else {
                 try await session.loginGuest()
             }
@@ -803,7 +806,10 @@ final class WASIMCPBridge {
                 do {
                     try await guiClient.connect()
                     if useRegisteredLogin, let u = username, !u.isEmpty {
-                        try await guiClient.login(username: u, password: password ?? "")
+                        try await guiClient.login(
+                            username: u, password: password ?? "",
+                            allowCleartext: creds?["allow_cleartext_password"]?.boolValue ?? false
+                        )
                     } else {
                         try await guiClient.loginGuest()
                     }
@@ -1906,7 +1912,10 @@ final class WASIMCPBridge {
             do {
                 try await session.connect()
                 if useRegisteredLogin, let u = username, !u.isEmpty {
-                    try await session.login(username: u, password: password ?? "")
+                    try await session.login(
+                        username: u, password: password ?? "",
+                        allowCleartext: creds?["allow_cleartext_password"]?.boolValue ?? false
+                    )
                 } else {
                     try await session.loginGuest()
                 }

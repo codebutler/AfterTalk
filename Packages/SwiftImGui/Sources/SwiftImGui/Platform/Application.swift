@@ -846,7 +846,7 @@ public final class Application {
     @MainActor public static private(set) var needsAnimationFrame: Bool = false
     private static let redrawLock = NSLock()
     nonisolated(unsafe) private static var pendingRedrawFlag: Bool = false
-    @MainActor private static var pendingSnapshot: (url: URL, focusedOnly: Bool, completion: (() -> Void)?)?
+    @MainActor private static var pendingSnapshots: [(url: URL, focusedOnly: Bool, completion: (() -> Void)?)] = []
 
     @MainActor
     public static func requestAnimationFrame() {
@@ -890,7 +890,7 @@ public final class Application {
         if NativeWindowManager.shared.isEnabled {
             NativeWindowManager.shared.requestSnapshot(to: url, focusedOnly: focusedOnly, completion: completion)
         } else {
-            pendingSnapshot = (url, focusedOnly, completion)
+            pendingSnapshots.append((url, focusedOnly, completion))
         }
     }
 
@@ -953,8 +953,9 @@ public final class Application {
                 }
                 SDL_GL_SwapWindow(window)
 
-                if let snap = Application.pendingSnapshot {
-                    Application.pendingSnapshot = nil
+                let snapshots = Application.pendingSnapshots
+                Application.pendingSnapshots.removeAll()
+                for snap in snapshots {
                     captureGLFramebuffer(displayW: displayW, displayH: displayH, to: snap.url.path)
                     snap.completion?()
                 }

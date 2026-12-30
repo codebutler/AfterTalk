@@ -86,7 +86,9 @@ extension BrowserSession {
                 } else if let localDir = toLocalDirectory {
                     try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
                     let canonicalRoot = localDir.standardizedFileURL.resolvingSymlinksInPath().path
-                    let safeName = DiskImageSession.safeLocalName(decoded.filename)
+                    let safeName = LocalNaming.uniqueName(
+                        for: DiskImageSession.safeLocalName(decoded.filename), in: localDir
+                    )
                     let outURL = try DiskImageSession.resolveSafeExtractionURL(
                         canonicalRootPath: canonicalRoot,
                         parentURL: localDir,
@@ -256,7 +258,9 @@ extension BrowserSession {
                     let rootURL = try DiskImageSession.resolveSafeExtractionURL(
                         canonicalRootPath: canonicalParent,
                         parentURL: localParent,
-                        componentName: DiskImageSession.safeLocalName(baseFolderName),
+                        componentName: LocalNaming.uniqueName(
+                            for: DiskImageSession.safeLocalName(baseFolderName), in: localParent
+                        ),
                         isDirectory: true
                     )
                     try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
@@ -332,7 +336,7 @@ extension BrowserSession {
     /// Export any AFP file (data fork + resource fork + FinderInfo + dates) cleanly as MacBinary III (`.bin`).
     func exportAsMacBinary(_ item: AFPFileInfo, to localURL: URL) {
         guard !item.isDirectory, !isTransferring else { return }
-        let total = max(0, item.dataForkLength) + max(0, item.resourceForkLength)
+        let total = item.totalForkLength
 
         isTransferring = true
         operationError = ""
@@ -424,8 +428,8 @@ extension BrowserSession {
 
         let client = self.client
         let volumeID = self.volumeID
-        let pairs: [(item: AFPFileInfo, parentDirID: UInt32)] = targetItems.map {
-            ($0, directoryID(for: $0))
+        let pairs: [(item: AFPFileInfo, parentDirID: UInt32)] = operationItems(targetItems).map {
+            ($0, $0.parentDirectoryID)
         }
         let startTime = Date()
 
@@ -453,11 +457,12 @@ extension BrowserSession {
                     let children = try await client.enumerate(volumeID: volumeID, directoryID: item.nodeID)
                     var sum: Int64 = 0
                     for child in children {
-                        sum += try await measureItem(child, depth: depth + 1, visited: &visited)
+                        let childBytes = try await measureItem(child, depth: depth + 1, visited: &visited)
+                        sum = ForkLengths.sum(sum, childBytes)
                     }
                     return sum
                 }
-                return max(0, item.dataForkLength) + max(0, item.resourceForkLength)
+                return item.totalForkLength
             }
 
             func collectEntries(
@@ -466,7 +471,7 @@ extension BrowserSession {
                 prefix: [String],
                 depth: Int,
                 visited: inout Set<UInt32>,
-                entries: inout [MacZipEntry],
+                append: (MacZipEntry) throws -> Void,
                 totalBytes: Int64,
                 doneBytes: inout Int64
             ) async throws {
@@ -479,7 +484,7 @@ extension BrowserSession {
 
                 if item.isDirectory {
                     guard visited.insert(item.nodeID).inserted else { return }
-                    entries.append(MacZipEntry(
+                    try append(MacZipEntry(
                         pathComponents: components,
                         isDirectory: true,
                         finderInfo: item.finderInfo,
@@ -494,7 +499,7 @@ extension BrowserSession {
                             prefix: components,
                             depth: depth + 1,
                             visited: &visited,
-                            entries: &entries,
+                            append: append,
                             totalBytes: totalBytes,
                             doneBytes: &doneBytes
                         )
@@ -517,7 +522,7 @@ extension BrowserSession {
                     doneBytes = afterDataDone + Int64(rsrcFork.count)
                     onStatus(itemName, doneBytes, totalBytes)
 
-                    entries.append(MacZipEntry(
+                    try append(MacZipEntry(
                         pathComponents: components,
                         isDirectory: false,
                         dataFork: dataFork,
@@ -533,10 +538,18 @@ extension BrowserSession {
                 var totalBytes: Int64 = 0
                 var measureVisited: Set<UInt32> = []
                 for pair in pairs {
-                    totalBytes += try await measureItem(pair.item, depth: 0, visited: &measureVisited)
+                    let itemBytes = try await measureItem(pair.item, depth: 0, visited: &measureVisited)
+                    totalBytes = ForkLengths.sum(totalBytes, itemBytes)
                 }
 
-                var entries: [MacZipEntry] = []
+                // One entry at a time goes to disk, so an export is not limited by memory. The browser
+                // hands its download over as one piece and has to collect it first.
+                #if os(WASI)
+                var archive = Data()
+                var writer = MacZipWriter { archive.append($0) }
+                #else
+                let writer = try MacZipFileWriter(destination: localURL)
+                #endif
                 var collectVisited: Set<UInt32> = []
                 var doneBytes: Int64 = 0
                 for pair in pairs {
@@ -546,15 +559,17 @@ extension BrowserSession {
                         prefix: [],
                         depth: 0,
                         visited: &collectVisited,
-                        entries: &entries,
+                        append: { try writer.append($0) },
                         totalBytes: max(1, totalBytes),
                         doneBytes: &doneBytes
                     )
                 }
 
                 try Task.checkCancellation()
-                let zipData = try MacZipArchive.encode(entries, compress: true)
-                try PlatformBridge.writeExportFile(data: zipData, to: localURL)
+                try writer.finish()
+                #if os(WASI)
+                try PlatformBridge.writeExportFile(data: archive, to: localURL)
+                #endif
             } catch is CancellationError {
                 // Cancelled
             } catch {
@@ -891,7 +906,7 @@ extension BrowserSession {
 
     /// Copy items from an open read-only HFS Disk Image directly into this writable AFP folder.
     func uploadHFSItems(_ hfsItems: [HFSCatalogItem], from volume: HFSVolume) {
-        guard !hfsItems.isEmpty, !isReadOnly, !isTransferring else { return }
+        guard !hfsItems.isEmpty, !isTransferring, !refuseIfReadOnly() else { return }
 
         isTransferring = true
         operationError = ""
@@ -927,9 +942,9 @@ extension BrowserSession {
                 var sum: Int64 = 0
                 for it in list {
                     if it.isDirectory {
-                        sum += measureHFS(volume.contents(ofDirectoryID: it.nodeID), depth: depth + 1)
+                        sum = ForkLengths.sum(sum, measureHFS(volume.contents(ofDirectoryID: it.nodeID), depth: depth + 1))
                     } else {
-                        sum += it.dataForkLength + it.resourceForkLength
+                        sum = ForkLengths.sum(sum, ForkLengths.sum(it.dataForkLength, it.resourceForkLength))
                     }
                 }
                 return sum
@@ -1112,7 +1127,7 @@ extension BrowserSession {
     func unpackAllLayersRemoteItem(_ item: AFPFileInfo, toLocalDirectory: URL? = nil) {
         guard !item.isDirectory, !isTransferring else { return }
         let maxBytes: Int64 = 128 * 1024 * 1024
-        let combinedRemoteLen = max(0, item.dataForkLength) + max(0, item.resourceForkLength)
+        let combinedRemoteLen = item.totalForkLength
         guard combinedRemoteLen > 0, combinedRemoteLen <= maxBytes else {
             onError?("Archive is empty or exceeds the 128 MB in-memory unpack limit.")
             return
@@ -1281,7 +1296,9 @@ extension BrowserSession {
             extractionRoot = try DiskImageSession.resolveSafeExtractionURL(
                 canonicalRootPath: canonicalParent,
                 parentURL: localParent,
-                componentName: DiskImageSession.safeLocalName(result.suggestedWrapperFolderName),
+                componentName: LocalNaming.uniqueName(
+                    for: DiskImageSession.safeLocalName(result.suggestedWrapperFolderName), in: localParent
+                ),
                 isDirectory: true
             )
             try FileManager.default.createDirectory(at: extractionRoot, withIntermediateDirectories: true)
@@ -1299,7 +1316,9 @@ extension BrowserSession {
                 let fileURL = try DiskImageSession.resolveSafeExtractionURL(
                     canonicalRootPath: canonicalRoot,
                     parentURL: parentURL,
-                    componentName: DiskImageSession.safeLocalName(macFile.filename),
+                    componentName: LocalNaming.uniqueName(
+                        for: DiskImageSession.safeLocalName(macFile.filename), in: parentURL
+                    ),
                     isDirectory: false
                 )
                 try DiskImageSession.writeClassicMacFileLocally(macFile, to: fileURL)
@@ -1311,7 +1330,9 @@ extension BrowserSession {
                 let dirURL = try DiskImageSession.resolveSafeExtractionURL(
                     canonicalRootPath: canonicalRoot,
                     parentURL: parentURL,
-                    componentName: DiskImageSession.safeLocalName(dir.name),
+                    componentName: LocalNaming.uniqueName(
+                        for: DiskImageSession.safeLocalName(dir.name), in: parentURL
+                    ),
                     isDirectory: true
                 )
                 try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)

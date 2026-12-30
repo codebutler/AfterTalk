@@ -264,7 +264,9 @@ extension AppState {
                     try await created.connect()
                     try Task.checkCancellation()
                     do {
-                        try await created.login(username: currentUsername, password: oldPwd)
+                        try await self.login(
+                            created, serverName: selection.name, username: currentUsername, password: oldPwd
+                        )
                     } catch let err as AFPError {
                         guard await created.requiresPasswordChange else { throw err }
                     }
@@ -291,6 +293,8 @@ extension AppState {
 
                 if isForcedFlow {
                     self.pendingPasswordChangeClient = nil
+                    // From here on this flow owns the connection and must close it on any error.
+                    temporaryClient = client
                     try await self.finishAuthenticatedLogin(
                         client: client,
                         selection: selection,
@@ -341,6 +345,46 @@ extension AppState {
         return error.localizedDescription
     }
 
+    /// Log in, asking first when the server takes passwords only unencrypted. The answer holds for
+    /// this connection only. Cancelling the alert throws `CancellationError`.
+    private func login(
+        _ client: AFPClient, serverName: String, username: String, password: String
+    ) async throws {
+        do {
+            try await client.login(username: username, password: password)
+        } catch AFPError.cleartextPasswordRequired {
+            guard await confirmCleartextPassword(serverName: serverName) else { throw CancellationError() }
+            try Task.checkCancellation()
+            try await client.login(username: username, password: password, allowCleartext: true)
+        }
+    }
+
+    /// Ask whether `serverName` may receive the password unencrypted.
+    func confirmCleartextPassword(serverName: String) async -> Bool {
+        answerCleartextPasswordPrompt(false)
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                cleartextPasswordPrompt = CleartextPasswordPrompt(
+                    id: id, serverName: serverName, answer: continuation
+                )
+                SetWindowFocus.now(AfterTalkWindowID.cleartextPassword)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, self.cleartextPasswordPrompt?.id == id else { return }
+                self.answerCleartextPasswordPrompt(false)
+            }
+        }
+    }
+
+    /// Close the unencrypted password alert, if it is open, and resume the login that waits for it.
+    func answerCleartextPasswordPrompt(_ allowed: Bool) {
+        guard let prompt = cleartextPasswordPrompt else { return }
+        cleartextPasswordPrompt = nil
+        prompt.answer.resume(returning: allowed)
+    }
+
     func connectToServer(_ selection: ServerSelection) {
         loginProbeTask?.cancel()
         loginProbeTask = nil
@@ -373,7 +417,10 @@ extension AppState {
                     try await client.loginGuest()
                 } else {
                     do {
-                        try await client.login(username: currentUsername, password: currentPassword)
+                        try await self.login(
+                            client, serverName: selection.name,
+                            username: currentUsername, password: currentPassword
+                        )
                     } catch let err as AFPError {
                         // AFP 2.1 p. 9 / AppleShare 3.8.8 PACK -4096 @ 0x0c62:
                         // -5041/-5042/-5045 keep the session open for immediate FPChangePassword.
@@ -548,7 +595,6 @@ extension AppState {
             guard let self else { return }
             var openedVolumeID: UInt16?
             do {
-                await client.setReadOnly(requestedReadOnly)
                 let volumeID = try await client.openVolume(name: volName, password: volPass)
                 openedVolumeID = volumeID
                 guard !Task.isCancelled, self.openVolumeGeneration == myOpenGen, self.volumeSelectState === vs else {
@@ -571,6 +617,7 @@ extension AppState {
                     throw CancellationError()
                 }
                 self.browserSessions.append(session)
+                self.syncReadOnlyFlag(of: client)
                 self.consumePendingNetworkMapAFPDropIfMatching(session: session)
 
                 // Save server to history using the authenticated session's own credentials
@@ -629,6 +676,9 @@ extension AppState {
 
     func handleClosedSessions(_ closed: [BrowserSession]) {
         guard !closed.isEmpty else { return }
+        if let prompt = closeDuringTransferPrompt, prompt.sessions.allSatisfy({ !$0.isOpen }) {
+            closeDuringTransferPrompt = nil
+        }
         for session in closed {
             let clientID = ObjectIdentifier(session.client)
             let stillOpenSameVolume = browserSessions.contains {
@@ -651,9 +701,22 @@ extension AppState {
             }
             Task { @MainActor in
                 await session.close(closeVolume: !stillOpenSameVolume)
+                self.syncReadOnlyFlag(of: session.client)
                 self.releaseClientIfUnused(session.client)
             }
         }
+    }
+
+    /// The client's read-only switch covers its whole connection, so it may be on only while every
+    /// open window of that connection is read-only. `BrowserSession.refuseIfReadOnly` enforces the
+    /// choice for each volume.
+    private func syncReadOnlyFlag(of client: AFPClient) {
+        let sessions = browserSessions.filter {
+            $0.isOpen && ObjectIdentifier($0.client) == ObjectIdentifier(client)
+        }
+        guard !sessions.isEmpty else { return }
+        let readOnly = sessions.allSatisfy(\.isReadOnly)
+        Task { await client.setReadOnly(readOnly) }
     }
 
     private func releaseClientIfUnused(_ client: AFPClient) {
@@ -718,9 +781,9 @@ extension AppState {
         guard let session = focusedSession else { return }
         let clientID = ObjectIdentifier(session.client)
         let volID = session.volumeID
-        for s in browserSessions where ObjectIdentifier(s.client) == clientID && s.volumeID == volID {
-            s.isOpen = false
-        }
+        requestClose(browserSessions.filter {
+            ObjectIdentifier($0.client) == clientID && $0.volumeID == volID
+        })
     }
 
     /// Mount the active Platinum Finder browser session's volume in the host OS (FSKit on macOS, FUSE on Linux).

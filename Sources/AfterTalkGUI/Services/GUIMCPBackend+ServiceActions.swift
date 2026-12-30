@@ -391,7 +391,8 @@ extension GUIMCPBackend {
                     let added = await appState.fileSharingService.addProxyVolumeLive(
                         config: proxyCfg,
                         password: proxyCfg.password,
-                        p2pAudience: audience
+                        p2pAudience: audience,
+                        guestReadOnly: parsedProxy.guestReadOnly
                     )
                     return .object([
                         "service_id": .string(serviceID),
@@ -435,7 +436,8 @@ extension GUIMCPBackend {
                     isReadOnly: readOnly,
                     p2pAudience: audience,
                     isTimeMachineTarget: timeMachine,
-                    quotaMegabytes: quotaMB
+                    quotaMegabytes: quotaMB,
+                    guestReadOnly: p["guest_write"]?.boolValue != true
                 ) else {
                     throw AfterTalkMCPError.invalidArgument("Could not add volume (missing/invalid path or duplicate): \(localPath)")
                 }
@@ -488,7 +490,8 @@ extension GUIMCPBackend {
                     isReadOnly: readOnly,
                     p2pAudience: audience,
                     isTimeMachineTarget: timeMachine,
-                    quotaMegabytes: quotaMB
+                    quotaMegabytes: quotaMB,
+                    guestReadOnly: p["guest_write"]?.boolValue.map { !$0 }
                 )
                 return .object(["service_id": .string(serviceID), "updated": .bool(updated), "ok": .bool(updated)])
 
@@ -721,8 +724,7 @@ extension GUIMCPBackend {
 
             case ("gui:backup", "add_job"):
                 let parsed = try MCPServiceConfigParser.parseBackupJob(p)
-                let manager = await MainActor.run { appState.backupService.manager }
-                let saved = try await manager.upsertJob(parsed.job, credentials: parsed.credentials)
+                let saved = try await appState.backupService.upsertJob(parsed.job, credentials: parsed.credentials)
                 return .object([
                     "service_id": .string(serviceID),
                     "gui_service_id": .string(guiID),
@@ -734,8 +736,7 @@ extension GUIMCPBackend {
                 guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
                     throw AfterTalkMCPError.invalidArgument("'job_id' is required for remove_job.")
                 }
-                let manager = await MainActor.run { appState.backupService.manager }
-                await manager.removeJob(id: jobID)
+                await appState.backupService.removeJob(id: jobID)
                 return .object(["service_id": .string(serviceID), "job_id": .string(jobID), "removed": .bool(true), "ok": .bool(true)])
 
             case ("gui:backup", "run_now"):

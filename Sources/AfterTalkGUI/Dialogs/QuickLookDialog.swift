@@ -202,7 +202,7 @@ struct QuickLookDialog: Screen {
                 let countStr = item.offspringCount == 1 ? "1 item" : "\(item.offspringCount) items"
                 values.append(countStr)
             } else {
-                let totalBytes = item.dataForkLength + item.resourceForkLength
+                let totalBytes = item.totalForkLength
                 values.append("\(Formatters.formatSize(totalBytes)) (\(Formatters.formatNumber(totalBytes)) bytes)")
                 values.append("Data \(Formatters.formatSize(item.dataForkLength)), Resource \(Formatters.formatSize(item.resourceForkLength))")
                 values.append("'XXXX' / 'XXXX'")
@@ -1193,7 +1193,7 @@ struct QuickLookDialog: Screen {
                 infoRow("Size:", countStr,
                         labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
             } else {
-                let totalBytes = item.dataForkLength + item.resourceForkLength
+                let totalBytes = item.totalForkLength
                 infoRow("Size:", "\(Formatters.formatSize(totalBytes)) (\(Formatters.formatNumber(totalBytes)) bytes)",
                         labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
                 infoRow("Forks:", "Data \(Formatters.formatSize(item.dataForkLength)), Resource \(Formatters.formatSize(item.resourceForkLength))",

@@ -537,6 +537,14 @@ final class LinuxNativeWindowHost: NativeWindowHost {
             ImGui.SetCurrentContext(nil)
         }
 
+        // SDL_DestroyWindow also destroys child windows. A dialog can outlive the window it was opened
+        // over, so detach it first instead of leaving its handle with a freed SDL window.
+        for child in handlesByKey.values where child.parentKey == linux.key && !child.isPopup {
+            _ = SDL_SetWindowModal(child.sdlWindow, false)
+            _ = SDL_SetWindowParent(child.sdlWindow, nil)
+            child.parentKey = nil
+        }
+
         SDL_DestroyWindow(linux.sdlWindow)
         // Re-bind shared GL context to the hidden bootstrap window and restore SDL3-backed GL
         // function pointers (ImGui_ImplOpenGL3_Shutdown clears imgl3wProcs; reloading via

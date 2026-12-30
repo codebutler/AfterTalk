@@ -32,6 +32,9 @@ final class MacIPGatewayService {
     @State var dnsServer: String = ""
     @State var autoStart: Bool = false
 
+    /// Ports of AfterTalk's own services, reachable at the gateway address besides the standard ones.
+    var hostPortsProvider: (() -> [UInt16])?
+
     /// Non-UI advanced options wired to `MacIPGatewayConfiguration.build` for MCP parity.
     var zone: String = MacIPGatewayConfiguration.Defaults.zone
     var socket: UInt8 = MacIPGatewayConfiguration.Defaults.socket

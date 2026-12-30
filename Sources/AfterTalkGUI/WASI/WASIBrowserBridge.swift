@@ -628,13 +628,7 @@ private struct BrowserDesktopScene: Scene {
                 if UI.isWantTextInput {
                     UI.sendTextEditShortcut(ImGuiKey_C)
                 } else if let session = focusedSession, !session.selectedItems.isEmpty {
-                    let first = session.selectedItems[0]
-                    appState.fileClipboard = FileClipboard(
-                        client: session.client,
-                        volumeID: session.volumeID,
-                        sourceDirectoryID: session.directoryID(for: first),
-                        items: session.selectedItems
-                    )
+                    appState.fileClipboard = session.makeClipboard(for: session.selectedItems)
                 }
             }
             if ImGui.MenuItem("Paste", "Cmd+V", false, UI.isWantTextInput || (hasBrowser && appState.fileClipboard != nil)) {
@@ -1719,8 +1713,7 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
     if idSuffix.hasPrefix("###browser_") {
         let key = String(idSuffix.dropFirst("###browser_".count))
         if let session = appState.browserSessions.first(where: { "\($0.id)" == key }) {
-            session.isOpen = false
-            if appState._focusedSession === session { appState._focusedSession = nil }
+            appState.requestClose([session])
             return true
         }
     } else if idSuffix.hasPrefix("###textviewer_") {

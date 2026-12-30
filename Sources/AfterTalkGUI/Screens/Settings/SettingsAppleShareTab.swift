@@ -856,8 +856,7 @@ extension SettingsScreen {
                         let resolvedPassword: String?
                         if let srv = selectedSavedServer {
                             resolvedPassword = srv.isGuest ? nil : (
-                                GUIKeychain.loadLoginPassword(account: srv.key)
-                                ?? GUIKeychain.loadLoginPassword(account: srv.legacyKey)
+                                PasswordSlots.login.password(for: srv)
                                 ?? (sharing.proxyPassword.isEmpty ? nil : sharing.proxyPassword)
                             )
                         } else {

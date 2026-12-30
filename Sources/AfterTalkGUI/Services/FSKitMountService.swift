@@ -241,7 +241,12 @@ final class FSKitMountService {
             if !fm.fileExists(atPath: parentDir.path) {
                 try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
             }
-            if fm.fileExists(atPath: symlinkPath) || (try? fm.attributesOfItem(atPath: symlinkPath)) != nil {
+            if let existing = try? fm.attributesOfItem(atPath: symlinkPath) {
+                // Only an earlier link may be replaced, never a program installed some other way.
+                guard existing[.type] as? FileAttributeType == .typeSymbolicLink else {
+                    cliInstallError = "\(symlinkPath) already exists and is not a link. Move it away and try again."
+                    return
+                }
                 try fm.removeItem(atPath: symlinkPath)
             }
             try fm.createSymbolicLink(atPath: symlinkPath, withDestinationPath: sourcePath)
@@ -362,13 +367,18 @@ final class FSKitMountService {
         let fm = FileManager.default
 
         var installedDirectly = false
+        // Copy beside the destination first, so a copy that fails partway replaces nothing.
+        let partialURL = destURL.deletingLastPathComponent()
+            .appendingPathComponent(".AfterTalk-\(UUID().uuidString).app")
         do {
+            try fm.copyItem(at: sourceURL, to: partialURL)
             if fm.fileExists(atPath: destURL.path) {
                 try fm.trashItem(at: destURL, resultingItemURL: nil)
             }
-            try fm.copyItem(at: sourceURL, to: destURL)
+            try fm.moveItem(at: partialURL, to: destURL)
             installedDirectly = true
         } catch {
+            try? fm.removeItem(at: partialURL)
             // Fall back to authenticated macOS copy when /Applications requires administrator permission.
             installedDirectly = Self.copyAppWithAdminPrivileges(from: sourcePath, to: destPath)
             if !installedDirectly {
@@ -409,7 +419,10 @@ final class FSKitMountService {
     private static func copyAppWithAdminPrivileges(from sourcePath: String, to destPath: String) -> Bool {
         let src = shellSingleQuoted(sourcePath)
         let dst = shellSingleQuoted(destPath)
-        let shellCmd = "rm -rf \(dst) && ditto \(src) \(dst) && xattr -dr com.apple.quarantine \(dst) 2>/dev/null || true"
+        let tmp = shellSingleQuoted(destPath + ".partial-\(UUID().uuidString)")
+        // Every step up to the final move must succeed. Only clearing the quarantine flag may fail.
+        let shellCmd = "{ ditto \(src) \(tmp) && rm -rf \(dst) && mv \(tmp) \(dst); } || { rm -rf \(tmp); exit 1; }; "
+            + "xattr -dr com.apple.quarantine \(dst) 2>/dev/null || true"
         let escapedForAppleScript = shellCmd
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -558,22 +571,47 @@ final class FSKitMountService {
             comps.queryItems = [URLQueryItem(name: "readonly", value: "1")]
         }
 
+        // The mount helper reads passwords from the Keychain. Without "keep password" they are put
+        // there only for the mount, and whatever was saved before has to come back afterwards.
+        let storesLogin = !isGuest && !username.isEmpty && !password.isEmpty
+        let previousLogin = storesLogin
+            ? AFPKeychainStore.loadPassword(serverKey: keychainKey, username: username) : nil
+        let previousVolumePassword = volumePassword?.isEmpty == false
+            ? AFPKeychainStore.loadVolumePassword(serverKey: keychainKey, volumeName: volumeName) : nil
+        let storesVolumePassword = volumePassword?.isEmpty == false
+        func restoreKeychain() {
+            guard !keepPasswordInKeychain else { return }
+            if storesLogin {
+                if let previousLogin {
+                    AFPKeychainStore.savePassword(previousLogin, serverKey: keychainKey, username: username)
+                } else {
+                    AFPKeychainStore.deletePassword(serverKey: keychainKey, username: username)
+                }
+            }
+            if storesVolumePassword {
+                if let previousVolumePassword {
+                    AFPKeychainStore.saveVolumePassword(
+                        previousVolumePassword, serverKey: keychainKey, volumeName: volumeName
+                    )
+                } else {
+                    AFPKeychainStore.deleteVolumePassword(serverKey: keychainKey, volumeName: volumeName)
+                }
+            }
+        }
+
         if !isGuest && !username.isEmpty {
             comps.user = username
-            if !password.isEmpty {
+            if storesLogin {
                 AFPKeychainStore.savePassword(password, serverKey: keychainKey, username: username)
             }
         }
 
-        let storedVolPassword = (volumePassword?.isEmpty == false)
         if let volPass = volumePassword, !volPass.isEmpty {
             AFPKeychainStore.saveVolumePassword(volPass, serverKey: keychainKey, volumeName: volumeName)
         }
 
         guard let mountURL = comps.url else {
-            if storedVolPassword && !keepPasswordInKeychain {
-                AFPKeychainStore.deleteVolumePassword(serverKey: keychainKey, volumeName: volumeName)
-            }
+            restoreKeychain()
             isMounting = false
             errorMessage = "Could not construct a valid AFP mount address."
             statusMessage = ""
@@ -584,12 +622,7 @@ final class FSKitMountService {
             guard let self else { return }
             do {
                 let mountPoint = try await Self.performMount(url: mountURL, volumeName: volumeName, readOnly: readOnly)
-                if !isGuest && !keepPasswordInKeychain && !username.isEmpty {
-                    AFPKeychainStore.deletePassword(serverKey: keychainKey, username: username)
-                }
-                if storedVolPassword && !keepPasswordInKeychain {
-                    AFPKeychainStore.deleteVolumePassword(serverKey: keychainKey, volumeName: volumeName)
-                }
+                restoreKeychain()
                 self.statusMessage = readOnly
                     ? "Mounted \"\(volumeName)\" read-only in Finder."
                     : "Mounted \"\(volumeName)\" in Finder."
@@ -598,12 +631,7 @@ final class FSKitMountService {
                     PlatformBridge.openURL(mountPoint)
                 }
             } catch {
-                if !isGuest && !keepPasswordInKeychain && !username.isEmpty {
-                    AFPKeychainStore.deletePassword(serverKey: keychainKey, username: username)
-                }
-                if storedVolPassword && !keepPasswordInKeychain {
-                    AFPKeychainStore.deleteVolumePassword(serverKey: keychainKey, volumeName: volumeName)
-                }
+                restoreKeychain()
                 self.errorMessage = PlatinumForm.friendlyError(error)
                 self.statusMessage = ""
             }

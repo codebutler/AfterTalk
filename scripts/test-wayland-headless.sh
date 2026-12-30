@@ -196,7 +196,7 @@ if [[ "$SKIP_BUILD" != "1" ]]; then
   swift build --product AfterTalkGUI
   if [[ "$HERO_MODE" != "1" ]]; then
     echo "==> Running SwiftImGuiTests (Linux)..."
-    swift test --filter SwiftImGuiTests
+    swift test --filter "SwiftImGuiTests|AfterTalkGUITests"
   fi
 fi
 

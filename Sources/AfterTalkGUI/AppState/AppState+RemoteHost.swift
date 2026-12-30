@@ -121,10 +121,21 @@ extension AppState {
         return true
     }
 
+    /// Shown whenever no live remote session can be opened. The host is never presented as connected
+    /// in that case: every control in this window would still act on this computer.
+    static var remoteControlUnavailableMessage: String {
+        #if os(WASI)
+        "This page cannot open a connection to the remote host. Reload it and try again."
+        #else
+        "This app cannot control remote hosts yet. Open the host's admin page in a web browser, "
+            + "or use \"aft daemon remote\"."
+        #endif
+    }
+
     /// Connects (or pairs) to a remote daemon using a single-use `aftadmin1...`
-    /// or `aftertalk://admin/...` pairing key. Returns `true` if connected.
+    /// or `aftertalk://admin/...` pairing key. Returns `true` if a connection was started.
     @discardableResult
-    func connectWithAdminKey(_ rawKey: String, customLabel: String = "") -> Bool {
+    func connectWithAdminKey(_ rawKey: String) -> Bool {
         // Strip internal whitespace/newlines from pasted multi-line wrapped keys
         let trimmed = rawKey.filter { !$0.isWhitespace && !$0.isNewline }
         guard !trimmed.isEmpty else {
@@ -132,52 +143,15 @@ extension AppState {
             return false
         }
         do {
-            let parsed = try AdminPairingKey.parse(trimmed)
+            _ = try AdminPairingKey.parse(trimmed)
             #if os(WASI)
             if WASIAssetRegistry.requestAdminConnectP2P(adminKey: trimmed, daemonPeerID: "") {
                 hostSwitcherError = ""
                 return true
             }
             #endif
-            let displayName = !customLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? customLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-                : (parsed.hostNameHint ?? "Remote Host")
-            let peerCode = Bech32.encode(hrp: "aft", data: parsed.daemonPublicKeyBytes)
-            let fp = String(parsed.daemonPeerID.prefix(8)).uppercased()
-            let saved = SavedRemoteHost(
-                hostName: displayName,
-                hostID: parsed.daemonPeerID,
-                daemonPeerID: peerCode,
-                daemonFingerprint: fp,
-                role: .admin,
-                preferredTransport: .p2pDirect
-            )
-            upsertSavedRemoteHost(saved)
-            attachRemoteSession(
-                savedHost: saved,
-                connectionState: .connected,
-                capabilities: DaemonHostCapabilities(
-                    platform: "Linux",
-                    hostName: displayName,
-                    hostID: parsed.daemonPeerID,
-                    afterTalkVersion: "1.0.0",
-                    supportsEtherTalk: true,
-                    supportsNetBoot: true,
-                    supportsAirPrint: true,
-                    supportsFUSE: true,
-                    supportsFSKit: false,
-                    supportsMCPTunnel: true,
-                    supportsP2P: true,
-                    supportsLANFallback: false
-                )
-            )
-            hostSwitcherKeyDraft = ""
-            hostSwitcherError = ""
-            showHostSwitcher = false
-            showAddRemoteHostModal = false
-            showMainWindow = true
-            SetWindowFocus.now(AfterTalkWindowID.main)
-            return true
+            hostSwitcherError = Self.remoteControlUnavailableMessage
+            return false
         } catch {
             hostSwitcherError = error.localizedDescription
             return false
@@ -208,127 +182,32 @@ extension AppState {
             hostSwitcherError = "Enter a valid ws:// or wss:// URL."
             return false
         }
-        let port = url.port ?? (scheme == "wss" ? 443 : 80)
         let cleanedKey = adminKey.filter { !$0.isWhitespace && !$0.isNewline }
-        var displayHost = host
-        var peerCode = ""
         if !cleanedKey.isEmpty {
             do {
-                let parsed = try AdminPairingKey.parse(cleanedKey)
-                if let hint = parsed.hostNameHint, !hint.isEmpty {
-                    displayHost = hint
-                }
-                peerCode = Bech32.encode(hrp: "aft", data: parsed.daemonPublicKeyBytes)
+                _ = try AdminPairingKey.parse(cleanedKey)
             } catch {
                 hostSwitcherError = error.localizedDescription
                 return false
             }
         }
-        let lanAddr = "\(host):\(port)"
-        let savedPin = savedRemoteHosts.first(where: { $0.lanAddress == lanAddr })?.pinnedTLSFingerprint
-        #if !os(WASI)
-        // Native Trust-On-First-Use (TOFU) for `wss://`: probe the server's leaf certificate
-        // SHA-256 fingerprint before attaching whenever the user hasn't just confirmed this cert.
-        if scheme == "wss" && pinnedFingerprint == nil {
-            hostSwitcherError = ""
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                do {
-                    let certInfo = try await LANWebSocketClientConnector.probeServerCertificateInfo(
-                        webSocketURL: trimmedURL
-                    )
-                    let observedFP = certInfo.sha256Fingerprint
-                    if let savedPin, !savedPin.isEmpty {
-                        if SelfSignedTLSIdentity.normalizeFingerprint(savedPin) == SelfSignedTLSIdentity.normalizeFingerprint(observedFP) {
-                            _ = self.connectViaDirectLAN(
-                                urlString: trimmedURL,
-                                adminKey: cleanedKey,
-                                pinnedFingerprint: observedFP,
-                                onConnected: onConnected
-                            )
-                        } else {
-                            self.presentTLSTrustPrompt(
-                                host: host,
-                                port: port,
-                                webSocketURL: trimmedURL,
-                                adminKey: cleanedKey,
-                                observedFingerprint: observedFP,
-                                previousPinnedFingerprint: savedPin,
-                                certInfo: certInfo,
-                                onConnected: onConnected
-                            )
-                        }
-                    } else {
-                        self.presentTLSTrustPrompt(
-                            host: host,
-                            port: port,
-                            webSocketURL: trimmedURL,
-                            adminKey: cleanedKey,
-                            observedFingerprint: observedFP,
-                            previousPinnedFingerprint: nil,
-                            certInfo: certInfo,
-                            onConnected: onConnected
-                        )
-                    }
-                } catch {
-                    self.hostSwitcherError = "Could not verify certificate for \(host):\(port): \(error.localizedDescription)"
-                }
-            }
-            return false
-        }
-        #endif
-        let existingPin = pinnedFingerprint ?? savedPin
         #if os(WASI)
         // Delegate live ws:// / wss:// CBOR pairing & mutual Ed25519 RPC to the
         // browser admin host shim (`admin-boot.js`), which calls back
         // `wasi_gui_admin_apply_live_session` or `wasi_gui_admin_set_error`.
+        let port = url.port ?? (scheme == "wss" ? 443 : 80)
+        let savedPin = savedRemoteHosts.first(where: { $0.lanAddress == "\(host):\(port)" })?.pinnedTLSFingerprint
         if WASIAssetRegistry.requestAdminConnectLAN(
             url: trimmedURL,
-            tlsFingerprint: existingPin ?? "",
+            tlsFingerprint: pinnedFingerprint ?? savedPin ?? "",
             adminKey: cleanedKey
         ) {
             hostSwitcherError = ""
             return true
         }
         #endif
-        let saved = SavedRemoteHost(
-            hostName: displayHost,
-            hostID: "lan-\(host)-\(port)",
-            daemonPeerID: peerCode,
-            daemonFingerprint: existingPin.map { String($0.prefix(11)).uppercased() } ?? "LAN",
-            role: .admin,
-            preferredTransport: .lanHTTPS,
-            lanAddress: lanAddr,
-            pinnedTLSFingerprint: existingPin
-        )
-        upsertSavedRemoteHost(saved)
-        attachRemoteSession(
-            savedHost: saved,
-            connectionState: .connected,
-            capabilities: DaemonHostCapabilities(
-                platform: "Linux",
-                hostName: displayHost,
-                hostID: saved.hostID,
-                afterTalkVersion: "1.0.0",
-                supportsEtherTalk: true,
-                supportsNetBoot: true,
-                supportsAirPrint: true,
-                supportsFUSE: true,
-                supportsFSKit: false,
-                supportsMCPTunnel: true,
-                supportsP2P: true,
-                supportsLANFallback: true
-            )
-        )
-        hostSwitcherKeyDraft = ""
-        hostSwitcherLANURLDraft = ""
-        hostSwitcherError = ""
-        showHostSwitcher = false
-        showAddRemoteHostModal = false
-        showMainWindow = true
-        SetWindowFocus.now(AfterTalkWindowID.main)
-        onConnected?()
-        return true
+        hostSwitcherError = Self.remoteControlUnavailableMessage
+        return false
     }
 
     /// Presents the Classic Mac Platinum `Trust Certificate` TOFU confirmation modal
@@ -369,37 +248,6 @@ extension AppState {
         SetWindowFocus.now(AfterTalkWindowID.trustCertificate)
     }
 
-    #if !os(WASI)
-    /// Convenience overload populating `PendingTLSTrustPrompt` directly from a parsed `TLSCertificateSummary`.
-    func presentTLSTrustPrompt(
-        host: String,
-        port: Int,
-        webSocketURL: String,
-        adminKey: String,
-        observedFingerprint: String,
-        previousPinnedFingerprint: String?,
-        certInfo: TLSCertificateSummary,
-        onConnected: (() -> Void)? = nil
-    ) {
-        presentTLSTrustPrompt(
-            host: host,
-            port: port,
-            webSocketURL: webSocketURL,
-            adminKey: adminKey,
-            observedFingerprint: observedFingerprint,
-            previousPinnedFingerprint: previousPinnedFingerprint,
-            subjectCommonName: certInfo.subjectCommonName,
-            issuerCommonName: certInfo.issuerCommonName,
-            publicKeyAlgorithm: certInfo.publicKeyAlgorithm,
-            validFrom: certInfo.validFrom,
-            validUntil: certInfo.validUntil,
-            serialNumber: certInfo.serialNumber,
-            isSelfSigned: certInfo.isSelfSigned,
-            onConnected: onConnected
-        )
-    }
-    #endif
-
     /// Saves the observed SHA-256 TLS certificate fingerprint for the host (TOFU)
     /// and completes the direct LAN connection.
     func acceptPendingTLSTrustPrompt() {
@@ -432,29 +280,7 @@ extension AppState {
             return
         }
         #endif
-        var updated = host
-        updated.lastConnectedAt = Date()
-        upsertSavedRemoteHost(updated)
-        attachRemoteSession(
-            savedHost: updated,
-            connectionState: .connected,
-            capabilities: DaemonHostCapabilities(
-                platform: "Linux",
-                hostName: updated.hostName,
-                hostID: updated.hostID.isEmpty ? updated.daemonPeerID : updated.hostID,
-                afterTalkVersion: "1.0.0",
-                supportsEtherTalk: true,
-                supportsNetBoot: true,
-                supportsAirPrint: true,
-                supportsFUSE: true,
-                supportsFSKit: false,
-                supportsMCPTunnel: true,
-                supportsP2P: true,
-                supportsLANFallback: updated.preferredTransport == .lanHTTPS
-            )
-        )
-        hostSwitcherError = ""
-        showHostSwitcher = false
+        hostSwitcherError = Self.remoteControlUnavailableMessage
     }
 
     /// Activates a remote daemon session in `AppState` (also used by live RPC connectors and QA capture).

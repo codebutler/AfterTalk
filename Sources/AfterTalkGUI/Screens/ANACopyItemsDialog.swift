@@ -37,7 +37,7 @@ struct ANACopyItemsModal: Screen {
             ImGuiWindowFlags_NoResize.rawValue |
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
-        PopupModal(popupID, flags: modalFlags) { [self] in
+        PopupModal(popupID, flags: modalFlags, onDismiss: { ana.discardStagedCopyItem() }) { [self] in
             let modalW: Float = 468
             let resolvedMachine = targetMachine
                 ?? ana.machines.first(where: { $0.id == ana.copyItemsTargetMachineID })
@@ -169,6 +169,7 @@ struct ANACopyItemsModal: Screen {
             SetCursorPosX(PlatinumForm.windowPadX + modalW - totalBtnsW)
 
             Button("Cancel", size: ImVec2(cancelW, 0)) { [self] in
+                ana.discardStagedCopyItem()
                 trigger.value = false
                 CloseCurrentPopup.now()
             }

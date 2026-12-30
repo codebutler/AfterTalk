@@ -681,6 +681,9 @@ extension RetroProxyService {
 
 private final class ARAPNativeState {
     var server: ARAPServer?
+    /// Shutdown still in progress. A new server waits for it, because the old one may hold the TCP
+    /// port or serial device until then.
+    var stoppingTask: Task<Void, Never>?
 }
 
 extension ARAPSharingService {
@@ -737,7 +740,11 @@ extension ARAPSharingService {
             : [ARAPUserAccount(username: trimmedUser, password: registeredPassword)]
         accounts.append(contentsOf: additionalUsers)
         guard allowGuest || !accounts.isEmpty else {
-            errorMessage = "Enable Guest access or specify a registered user account."
+            errorMessage = Self.noAccessMessage
+            return
+        }
+        if let message = missingPasswordMessage {
+            errorMessage = message
             return
         }
 
@@ -770,7 +777,8 @@ extension ARAPSharingService {
                 pppSecondaryDNS: pppSecondaryDNS,
                 pppAuthMode: pppAuthMode,
                 pppMRU: pppMRU,
-                pppEnableICMPProxy: pppEnableICMPProxy
+                pppEnableICMPProxy: pppEnableICMPProxy,
+                pppAdditionalHostPorts: hostPortsProvider?() ?? []
             )
         } catch {
             errorMessage = error.localizedDescription
@@ -798,8 +806,11 @@ extension ARAPSharingService {
         )
         self.server = arapServer
 
+        let previousStop = nativeState.stoppingTask
         serviceTask = Task { [weak self] in
+            await previousStop?.value
             do {
+                try Task.checkCancellation()
                 try await arapServer.start()
                 let stillActive = await MainActor.run { [weak self] in
                     guard let self else { return false }
@@ -866,7 +877,9 @@ extension ARAPSharingService {
         }
 
         if let running {
-            Task {
+            let previousStop = nativeState.stoppingTask
+            nativeState.stoppingTask = Task {
+                await previousStop?.value
                 await running.stop()
             }
         }
@@ -1883,7 +1896,8 @@ extension MacIPGatewayService {
                 socket: socket,
                 mtu: mtu,
                 leaseDuration: leaseDuration,
-                enableICMPProxy: enableICMPProxy
+                enableICMPProxy: enableICMPProxy,
+                additionalHostPorts: hostPortsProvider?() ?? []
             )
         } catch {
             errorMessage = error.localizedDescription
@@ -2315,7 +2329,7 @@ extension FileSharingService {
         }
         let access = AFPVolumeAccess(
             guestAllowed: guestAllowed,
-            guestReadOnly: effectiveReadOnly || vol.isDiskImage,
+            guestReadOnly: effectiveReadOnly || vol.isDiskImage || vol.guestReadOnly,
             p2pAudience: vol.p2pAudience
         )
         await core.addVolume(serverVol, access: access)
@@ -2353,11 +2367,7 @@ extension FileSharingService {
                 return
             }
             serverVolumes.append(createdVol)
-            volumeAccess[nextVolID] = AFPVolumeAccess(
-                guestAllowed: allowGuest,
-                guestReadOnly: effectiveRO,
-                p2pAudience: vol.p2pAudience
-            )
+            volumeAccess[nextVolID] = access(for: vol)
             volMetaByID[nextVolID] = (vol.name, vol.p2pAudience, effectiveRO)
             assignedIDs[vol.id] = nextVolID
             nextVolID += 1

@@ -406,6 +406,22 @@ extension ScreenshotCapture {
             await snap("10-error-alert.png", in: outputDir, focusedOnly: true)
             appState.showErrorAlert = false
 
+            // 10b. Caution alert before a password is sent unencrypted
+            let login = Task { await appState.confirmCleartextPassword(serverName: "PowerMac G4") }
+            await waitFrames(300)
+            await snap("10b-cleartext-password-alert.png", in: outputDir, focusedOnly: true)
+            appState.answerCleartextPasswordPrompt(false)
+            _ = await login.value
+
+            // 10c. Caution alert when closing a window would stop its transfer
+            session.isTransferring = true
+            session.transferFileName = "Mac OS 9.2.2 Universal.img"
+            appState.requestClose([session])
+            await waitFrames(300)
+            await snap("10c-close-during-transfer-alert.png", in: outputDir, focusedOnly: true)
+            appState.answerCloseDuringTransferPrompt(false)
+            session.isTransferring = false
+
             // 11. Server Address standalone dialog (TCP/IP, LToUDP, and AURP modes)
             appState.browserSessions = []
             appState.showMainWindow = false

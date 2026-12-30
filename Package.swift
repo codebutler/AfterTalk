@@ -833,6 +833,18 @@ if enableGUI {
             ]
         )
     )
+    packageTargets.append(
+        .testTarget(
+            name: "AfterTalkGUITests",
+            dependencies: ["AfterTalkGUI", "AFPProtocol"],
+            swiftSettings: [
+                .interoperabilityMode(.Cxx),
+            ],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "--allow-multiple-definition"], .when(platforms: [.linux])),
+            ]
+        )
+    )
 }
 
 /// Pure-Swift protocol, codec, and archive libraries hardened with SE-0458
@@ -872,7 +884,7 @@ let nonisolatedNonsendingTargets: Set<String> = [
 /// `swift test --filter SwiftImGuiTests` does not spend ~4.5 minutes building unrelated
 /// test bundles just to run `SwiftImGuiTests`.
 if ProcessInfo.processInfo.environment["AFTERTALK_ONLY_GUI_TESTS"] == "1" {
-    packageTargets.removeAll { $0.type == .test && $0.name != "SwiftImGuiTests" }
+    packageTargets.removeAll { $0.type == .test && !["SwiftImGuiTests", "AfterTalkGUITests"].contains($0.name) }
 }
 
 // Enforce warnings-as-errors (SE-0443) and Swift 6.2 compile-time hardening

@@ -299,8 +299,12 @@ final class QuickLookController {
                     ? await reader.readResourceFork(item, 4 * 1024 * 1024)
                     : nil
                 guard !Task.isCancelled, gen == self.loadGeneration else { return }
-                if let customContent = await customProvider.decode(item: item, dataFork: data, resourceFork: rsrc),
-                   !Task.isCancelled, gen == self.loadGeneration {
+                let customContent = await customProvider.decode(item: item, dataFork: data, resourceFork: rsrc)
+                guard !Task.isCancelled, gen == self.loadGeneration else {
+                    if let customContent { Self.releaseResources(of: customContent) }
+                    return
+                }
+                if let customContent {
                     self.content = customContent
                     return
                 }
@@ -400,7 +404,7 @@ final class QuickLookController {
             }
             guard !Task.isCancelled, gen == loadGeneration else { return }
             if !soundEntries.isEmpty {
-                let totalBytes = item.dataForkLength + item.resourceForkLength
+                let totalBytes = item.totalForkLength
                 content = .sound(QuickLookSoundPreview(entries: soundEntries, totalBytes: totalBytes))
             } else {
                 content = .fallbackInfo(QuickLookFallbackInfo(item: item, wherePath: wherePath, note: nil))
@@ -500,9 +504,8 @@ final class QuickLookController {
 
         // 4. QuickDraw PICT (v1/v2)
         if (category == .pict || MacPICTDecoder.looksLikePICT(data)),
-           let decoded = await Self.decodeAndUploadPICTAsync(data, hasFileHeader: nil),
-           !Task.isCancelled, gen == loadGeneration {
-            content = .image(QuickLookImagePreview(
+           let decoded = await Self.decodeAndUploadPICTAsync(data, hasFileHeader: nil) {
+            let preview = QuickLookPreviewContent.image(QuickLookImagePreview(
                 textureID: decoded.texID,
                 width: decoded.width,
                 height: decoded.height,
@@ -510,8 +513,14 @@ final class QuickLookController {
                 formatLabel: decoded.formatLabel,
                 totalBytes: item.dataForkLength
             ))
+            guard !Task.isCancelled, gen == loadGeneration else {
+                Self.releaseResources(of: preview)
+                return
+            }
+            content = preview
             return
         }
+        guard !Task.isCancelled, gen == loadGeneration else { return }
 
         // 5. Standard raster images (PNG, JPEG, GIF, WebP, BMP, TIFF)
         let detectedImgFmt = QuickLookClassifier.detectStandardImageFormat(data)
@@ -529,6 +538,7 @@ final class QuickLookController {
             ))
             return
         }
+        guard !Task.isCancelled, gen == loadGeneration else { return }
         if let imgFmt = detectedImgFmt,
            let (rgba, w, h) = await PlatformBridge.decodeImageAsync(data),
            !Task.isCancelled, gen == loadGeneration,
@@ -543,6 +553,8 @@ final class QuickLookController {
             ))
             return
         }
+
+        guard !Task.isCancelled, gen == loadGeneration else { return }
 
         // 6. Content-sniffed archive on untyped files
         if category == .binaryFallback,
@@ -621,6 +633,8 @@ final class QuickLookController {
                 return
             }
         }
+
+        guard !Task.isCancelled, gen == loadGeneration else { return }
 
         // 9. Classic Mac Fallback Info Card for unknown/binary files
         content = .fallbackInfo(QuickLookFallbackInfo(item: item, wherePath: wherePath, note: nil))
@@ -898,6 +912,11 @@ final class QuickLookController {
     }
 
     private func releaseActiveResources() {
+        Self.releaseResources(of: content)
+    }
+
+    /// Free the textures of a preview that is being replaced or was never shown.
+    private static func releaseResources(of content: QuickLookPreviewContent) {
         switch content {
         case .image(let img):
             if img.textureID != ImTextureID_Invalid {

@@ -92,6 +92,25 @@ extension AppState {
             || connectionInfoWindows.contains(where: \.isOpen)
     }
 
+    /// Close Finder windows, asking first when that would stop a transfer.
+    func requestClose(_ sessions: [BrowserSession]) {
+        if let prompt = CloseDuringTransferPrompt(closing: sessions) {
+            closeDuringTransferPrompt = prompt
+            SetWindowFocus.now(AfterTalkWindowID.closeDuringTransfer)
+            return
+        }
+        for session in sessions { session.isOpen = false }
+    }
+
+    /// Answer the alert opened by `requestClose(_:)`.
+    func answerCloseDuringTransferPrompt(_ close: Bool) {
+        guard let prompt = closeDuringTransferPrompt else { return }
+        closeDuringTransferPrompt = nil
+        if close {
+            for session in prompt.sessions { session.isOpen = false }
+        }
+    }
+
     /// Close whichever window is currently focused
     func closeCurrentWindow() {
         switch _focusedWindow {
@@ -104,6 +123,12 @@ extension AppState {
             _focusedWindow = nil
         case .errorAlert:
             dismissErrorAlert()
+            _focusedWindow = nil
+        case .cleartextPassword:
+            answerCleartextPasswordPrompt(false)
+            _focusedWindow = nil
+        case .closeDuringTransfer:
+            answerCloseDuringTransferPrompt(false)
             _focusedWindow = nil
         case .textViewer(let session):
             session.closeContentViewer()
@@ -119,9 +144,7 @@ extension AppState {
             entry.isOpen = false
             _focusedWindow = nil
         case .browser(let session):
-            session.isOpen = false
-            if _focusedSession === session { _focusedSession = nil }
-            _focusedWindow = nil
+            requestClose([session])
         case .diskImage(let session):
             session.isOpen = false
             _focusedWindow = nil

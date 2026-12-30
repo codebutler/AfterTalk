@@ -283,7 +283,7 @@ public final class NativeWindowManager {
     private var pendingFocusKey: String?
     private var pendingPositions: [String: ImVec2] = [:]
     private var pendingCollapseStates: [String: Bool] = [:]
-    private var pendingSnapshot: (url: URL, focusedOnly: Bool, completion: (() -> Void)?)?
+    private var pendingSnapshots: [(url: URL, focusedOnly: Bool, completion: (() -> Void)?)] = []
 
     /// Most recently focused non-popup top-level window key (fallback for Edit menu & modals).
     public private(set) var lastFocusedWindowKey: String?
@@ -346,7 +346,10 @@ public final class NativeWindowManager {
         pendingFocusKey = nil
         pendingPositions.removeAll()
         pendingCollapseStates.removeAll()
-        pendingSnapshot = nil
+        // Nothing is captured any more, but callers may be waiting for their completion.
+        let abandonedSnapshots = pendingSnapshots
+        pendingSnapshots.removeAll()
+        for request in abandonedSnapshots { request.completion?() }
         currentRenderingWindowKey = nil
         currentRenderingOverlayKey = nil
         lastFocusedWindowKey = nil
@@ -451,17 +454,22 @@ public final class NativeWindowManager {
             ImGui.SetCurrentContext(rootContext)
         }
 
-        // Fulfill any pending Retina snapshot request after all windows + popups have rendered.
-        if let req = pendingSnapshot {
-            pendingSnapshot = nil
+        // Fulfill every pending Retina snapshot request after all windows + popups have rendered.
+        if !pendingSnapshots.isEmpty {
+            let requests = pendingSnapshots
+            pendingSnapshots.removeAll()
             var handles: [NativeWindowHandle] = windowOrder.compactMap { windows[$0]?.handle }
             // Append visible overlays on top of top-level windows (e.g. Toolbar dropdown menu!).
             for (_, overlay) in overlays where overlay.handle.isVisible {
                 handles.append(overlay.handle)
             }
             let focusedKey = host.focusedWindowKey ?? lastFocusedWindowKey
-            host.captureSnapshot(handles: handles, focusedKey: focusedKey, focusedOnly: req.focusedOnly, to: req.url)
-            req.completion?()
+            for request in requests {
+                host.captureSnapshot(
+                    handles: handles, focusedKey: focusedKey, focusedOnly: request.focusedOnly, to: request.url
+                )
+                request.completion?()
+            }
         }
     }
 
@@ -1526,7 +1534,7 @@ public final class NativeWindowManager {
 
     /// Schedules an offscreen composited snapshot of managed native windows (and open child popups).
     public func requestSnapshot(to url: URL, focusedOnly: Bool = false, completion: (() -> Void)? = nil) {
-        pendingSnapshot = (url, focusedOnly, completion)
+        pendingSnapshots.append((url, focusedOnly, completion))
     }
 
     /// Returns whether the currently focused native window's `ImGuiContext` has an active text input.
