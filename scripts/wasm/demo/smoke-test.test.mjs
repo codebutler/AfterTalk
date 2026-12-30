@@ -10,6 +10,7 @@ import {
   createLineRingBuffer,
   evaluateIdleSamples,
   evaluateRafSamples,
+  findEmulatorCrash,
   isBenignEmulatorStderrInfo,
   parseArgs,
   resolveDistDemoPath,
@@ -194,6 +195,16 @@ test('isBenignEmulatorStderrInfo only matches Snow env_logger non-error diagnost
     isBenignEmulatorStderrInfo('Uncaught TypeError: Cannot read properties of null'),
     false,
   );
+});
+
+test('findEmulatorCrash matches Basilisk II WebAssembly traps but not the app\'s own errors', () => {
+  const crash = 'RuntimeError: memory access out of bounds\n' +
+    '    at BasiliskII.wasm.op_4228_0_ff(unsigned int) (https://example.test/BasiliskII.wasm:wasm-function[2246]:0xe6f1a)';
+  const appTrap = 'RuntimeError: unreachable\n    at AfterTalkGUI.wasm.main (http://127.0.0.1/demo/AfterTalkGUI.wasm)';
+  const hostBug = 'TypeError: x is undefined\n    at start (http://127.0.0.1/demo/basilisk-host.mjs:10:1)';
+  assert.equal(findEmulatorCrash([hostBug, crash]), crash);
+  assert.equal(findEmulatorCrash([appTrap, hostBug]), null);
+  assert.equal(findEmulatorCrash([]), null);
 });
 
 test('buildChromiumLaunchOptions defaults to full chromium channel with GPU sandbox disabled and stderr crash logging', () => {

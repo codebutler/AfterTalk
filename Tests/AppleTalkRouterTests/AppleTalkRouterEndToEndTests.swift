@@ -846,8 +846,10 @@ struct AppleTalkRouterEndToEndTests {
             io: macTTService,
             replySocket: 0x20,
             fetchZoneList: true,
-            probeTimeout: .seconds(2),
-            queryTimeout: .seconds(2)
+            // Upper bounds only: each query returns as soon as the router answers. If GetZoneList
+            // times out, discovery falls back to just the node's own zone.
+            probeTimeout: .seconds(10),
+            queryTimeout: .seconds(20)
         )
         #expect(macAddr.network == 300)
         #expect(macAddr.node == 42)
@@ -867,7 +869,7 @@ struct AppleTalkRouterEndToEndTests {
             io: ethClientService,
             replySocket: 0x22,
             fetchZoneList: false,
-            probeTimeout: .seconds(2)
+            probeTimeout: .seconds(10)
         )
         #expect((100...105).contains(ethAddr.network))
 

@@ -16,6 +16,7 @@
 #if !os(WASI)
 
 import Foundation
+import Synchronization
 import Testing
 @testable import AppleTalkCore
 @testable import MacIPGateway
@@ -41,6 +42,40 @@ struct AUXMacIPInteropTests {
             }
             lock.withLock { ports.append((myID, device)) }
             return device
+        }
+    }
+
+    /// Collects every datagram a socket receives, so a test can wait for one without cancelling a
+    /// read. Racing `readDDP()` against a timer drops a datagram that arrives as the timer fires.
+    private final class SocketInbox: Sendable {
+        private let received = Mutex<[AppleTalkDatagram]>([])
+        private let pump = Mutex<Task<Void, Never>?>(nil)
+
+        func start(reading socket: AppleTalkSocket) {
+            let task = Task { [weak self] in
+                while !Task.isCancelled, let datagram = try? await socket.readDDP() {
+                    self?.received.withLock { $0.append(datagram) }
+                }
+            }
+            pump.withLock { $0 = task }
+        }
+
+        func stop() {
+            pump.withLock { $0?.cancel() }
+        }
+
+        /// Returns the first match among the datagrams received so far, or nil after `timeout`.
+        func first<T: Sendable>(
+            timeout: Duration = .seconds(15),
+            _ match: @Sendable (AppleTalkDatagram) -> T?
+        ) async throws -> T? {
+            let deadline = ContinuousClock.now + timeout
+            while true {
+                let expired = ContinuousClock.now >= deadline
+                if let found = received.withLock({ $0.lazy.compactMap(match).first }) { return found }
+                if expired { return nil }
+                try await Task.sleep(for: .milliseconds(10))
+            }
         }
     }
 
@@ -78,14 +113,24 @@ struct AUXMacIPInteropTests {
         }
 
         // 1. NBP discovery: MacTCP findKIP queries =:IPGATEWAY@* and requires dotted-decimal gateway IP object
-        let gwTuples = try await auxNode.lookup(object: "=", type: MacIPConstants.nbpGatewayType, zone: "*", timeout: .milliseconds(400))
+        //    A lookup always runs for its full timeout, so repeat a short one until the gateway answers.
+        var gwTuples: [NBPTuple] = []
+        let lookupDeadline = ContinuousClock.now + .seconds(15)
+        while gwTuples.isEmpty && ContinuousClock.now < lookupDeadline {
+            gwTuples = try await auxNode.lookup(object: "=", type: MacIPConstants.nbpGatewayType, zone: "*", timeout: .milliseconds(400))
+        }
         #expect(gwTuples.contains(where: { $0.object == "192.168.199.1" && $0.socket == MacIPConstants.defaultSocket }))
         let gwTuple = try #require(gwTuples.first(where: { $0.object == "192.168.199.1" }))
         let gwAddr = AppleTalkAddress(network: gwTuple.network, node: gwTuple.node, socket: gwTuple.socket)
 
         // Open A/UX MacIP socket 72 (0x48)
         let auxSock = try await auxNode.openSocket(MacIPConstants.defaultSocket)
-        defer { auxSock.closeNow() }
+        let inbox = SocketInbox()
+        inbox.start(reading: auxSock)
+        defer {
+            inbox.stop()
+            auxSock.closeNow()
+        }
 
         func sendATPAndReadReply(tid: UInt16, opcode: KIPOpcode, ip: IPv4Address = .zero) async throws -> KIPControlMessage {
             let req = KIPATPHeader.buildRequest(
@@ -93,24 +138,14 @@ struct AUXMacIPInteropTests {
                 data: KIPControlMessage.encodeRequest(opcode: opcode, ipAddress: ip)
             )
             try await auxSock.sendDDP(destination: gwAddr, sourceSocket: auxSock.number, protocolType: DDPConstants.protocolATP, payload: req)
-            let deadline = ContinuousClock.now + .seconds(3)
-            while ContinuousClock.now < deadline {
-                let maybe: AppleTalkDatagram? = try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
-                    group.addTask { try await auxSock.readDDP() }
-                    group.addTask { try await Task.sleep(for: .milliseconds(250)); return nil }
-                    let first = try await group.next() ?? nil
-                    group.cancelAll()
-                    return first
-                }
-                if let dgram = maybe,
-                   dgram.protocolType == DDPConstants.protocolATP,
-                   let atp = KIPATPHeader.parse(dgram.payload),
-                   atp.isResponse,
-                   atp.transactionID == tid,
-                   let msg = KIPControlMessage.parse(atp.data) {
-                    return msg
-                }
+            let reply = try await inbox.first { dgram -> KIPControlMessage? in
+                guard dgram.protocolType == DDPConstants.protocolATP,
+                      let atp = KIPATPHeader.parse(dgram.payload),
+                      atp.isResponse,
+                      atp.transactionID == tid else { return nil }
+                return KIPControlMessage.parse(atp.data)
             }
+            if let reply { return reply }
             throw NSError(domain: "AUXMacIP", code: 1, userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for ATP reply \(opcode)"])
         }
 
@@ -145,30 +180,18 @@ struct AUXMacIPInteropTests {
         #expect(rawIP.count <= MacIPMTU.defaultMTU)
         try await auxSock.sendDDP(destination: gwAddr, sourceSocket: auxSock.number, protocolType: MacIPConstants.ddpProtocolIP, payload: rawIP)
 
-        var gotPong = false
-        let icmpDeadline = ContinuousClock.now + .seconds(3)
-        while ContinuousClock.now < icmpDeadline {
-            let maybe: AppleTalkDatagram? = try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
-                group.addTask { try await auxSock.readDDP() }
-                group.addTask { try await Task.sleep(for: .milliseconds(250)); return nil }
-                let first = try await group.next() ?? nil
-                group.cancelAll()
-                return first
-            }
-            if let dgram = maybe,
-               dgram.protocolType == MacIPConstants.ddpProtocolIP,
-               let ip = IPv4Packet.parse(dgram.payload, validateChecksum: true),
-               let icmp = ICMPPacket.parse(ip.payload, validateChecksum: true),
-               icmp.type == ICMPPacket.typeEchoReply {
-                #expect(ip.source == config.gatewayIP)
-                #expect(ip.destination == clientIP)
-                #expect(icmp.identifier == 0x3111)
-                #expect(icmp.payload == echoPayload)
-                gotPong = true
-                break
-            }
+        let pong = try await inbox.first { dgram -> (ip: IPv4Packet, icmp: ICMPPacket)? in
+            guard dgram.protocolType == MacIPConstants.ddpProtocolIP,
+                  let ip = IPv4Packet.parse(dgram.payload, validateChecksum: true),
+                  let icmp = ICMPPacket.parse(ip.payload, validateChecksum: true),
+                  icmp.type == ICMPPacket.typeEchoReply else { return nil }
+            return (ip, icmp)
         }
-        #expect(gotPong)
+        let (ip, icmp) = try #require(pong, "The gateway must answer an ICMP echo request")
+        #expect(ip.source == config.gatewayIP)
+        #expect(ip.destination == clientIP)
+        #expect(icmp.identifier == 0x3111)
+        #expect(icmp.payload == echoPayload)
 
         // 5. Explicit IPGP_RELEASE (opcode 5) releases lease cleanly
         let releaseReply = try await sendATPAndReadReply(tid: 3, opcode: .ipRelease, ip: clientIP)
