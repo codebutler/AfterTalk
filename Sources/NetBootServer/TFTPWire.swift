@@ -42,6 +42,10 @@ public enum TFTPConstants {
     /// Maximum legal `timeout` option in seconds (RFC 2349 §2).
     public static let maxTimeoutSeconds: Int = 255
 
+    /// Longest `timeout` this server accepts. A longer one would let a client hold a socket
+    /// and an open file for many minutes without acknowledging anything.
+    public static let maxAcceptedTimeoutSeconds: Int = 30
+
     /// Default retransmission interval in seconds when the client does not negotiate `timeout`.
     public static let defaultTimeoutSeconds: Int = 3
 
@@ -379,7 +383,8 @@ public struct TFTPNegotiatedOptions: Sendable, Equatable {
     /// - `blksize` outside `8...65464` is ignored; values above `maxBlockSize` are clamped downward
     ///   to `maxBlockSize` as explicitly permitted by RFC 2348 §2 ("the server may respond with a
     ///   smaller value than the one requested").
-    /// - `timeout` outside `1...255` is omitted; RFC 2349 §2 requires echoing the client's exact value.
+    /// - `timeout` outside `1...30` is omitted; RFC 2349 §2 requires echoing the client's exact
+    ///   value, so a longer one (up to 255 is legal) can only be accepted or declined.
     /// - `tsize` on RRQ (typically `"0"` from Open Firmware) returns the exact decimal `fileSize`.
     ///
     /// - Parameters:
@@ -420,10 +425,10 @@ public struct TFTPNegotiatedOptions: Sendable, Equatable {
                 }
 
             case "timeout":
-                // RFC 2349 §2: valid range 1..255 seconds; server must echo exact value if accepted.
+                // RFC 2349 §2: server must echo the exact value if accepted.
                 if let parsed = Int(opt.value),
                    parsed >= TFTPConstants.minTimeoutSeconds,
-                   parsed <= TFTPConstants.maxTimeoutSeconds {
+                   parsed <= TFTPConstants.maxAcceptedTimeoutSeconds {
                     timeoutSeconds = parsed
                     oack.append(TFTPOption(name: "timeout", value: "\(parsed)"))
                 }
@@ -629,13 +634,16 @@ public struct TFTPReadTransfer: Sendable, Equatable {
             // RFC 1350 §6: No options negotiated -> immediately transmit DATA block 1.
             let firstLen = Int(min(UInt64(negotiated.blockSize), fileSize))
             let chunk = firstLen > 0 ? readChunk(0, firstLen) : Data()
-            let packet = TFTPPacket.data(blockNumber: 1, payload: chunk)
+            let isReadable = chunk.count == firstLen
+            let packet = isReadable
+                ? TFTPPacket.data(blockNumber: 1, payload: chunk)
+                : TFTPPacket.error(code: .notDefined, message: readFailedMessage)
             let isFinal = chunk.count < negotiated.blockSize
             let transfer = TFTPReadTransfer(
                 negotiated: negotiated,
                 fileSize: fileSize,
                 maxRetries: maxRetries,
-                phase: .awaitingDataAck,
+                phase: isReadable ? .awaitingDataAck : .failed,
                 currentBlockNumber: 1,
                 nextByteOffset: UInt64(chunk.count),
                 bytesAcknowledged: 0,
@@ -646,6 +654,9 @@ public struct TFTPReadTransfer: Sendable, Equatable {
             return (transfer, packet)
         }
     }
+
+    /// ERROR text when the file cannot be read to the size it had at the start.
+    private static let readFailedMessage = "File read failed"
 
     /// Process an incoming client `ACK(blockNumber)` and return the next wire action.
     ///
@@ -712,6 +723,12 @@ public struct TFTPReadTransfer: Sendable, Equatable {
         let length = Int(min(UInt64(negotiated.blockSize), remaining))
         // When remaining == 0 (exact multiple of blksize), RFC 1350 §6 requires a 0-byte final DATA block.
         let payload = length > 0 ? readChunk(nextByteOffset, length) : Data()
+        // A short DATA block means end of file (RFC 1350 §2), so sending what a failed read
+        // returned would leave the client with a truncated file that looks complete.
+        guard payload.count == length else {
+            phase = .failed
+            return .sendError(.notDefined, Self.readFailedMessage)
+        }
         let packet = TFTPPacket.data(blockNumber: nextBlock, payload: payload)
 
         phase = .awaitingDataAck

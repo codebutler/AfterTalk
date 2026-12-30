@@ -38,6 +38,9 @@ public struct PPPSessionConfiguration: Equatable, Sendable {
     public var mru: UInt16
     /// Restart timer interval in milliseconds (default `3000` ms per RFC 1661 §4.6).
     public var restartTimerMilliseconds: Int
+    /// Milliseconds without a frame from the peer before an LCP Echo-Request is sent
+    /// (RFC 1661 §5.8), or `0` to send none.
+    public var echoIntervalMilliseconds: Int
 
     public init(
         serverName: String = ARAPConstants.defaultServerName,
@@ -47,8 +50,10 @@ public struct PPPSessionConfiguration: Equatable, Sendable {
         baudRate: UInt32 = ARAPConstants.defaultBaudRate,
         physicalModemInit: String = "ATZ\r",
         mru: UInt16 = PPPConstants.defaultMRU,
-        restartTimerMilliseconds: Int = PPPConstants.restartTimerMilliseconds
+        restartTimerMilliseconds: Int = PPPConstants.restartTimerMilliseconds,
+        echoIntervalMilliseconds: Int = 30_000
     ) {
+        self.echoIntervalMilliseconds = max(0, echoIntervalMilliseconds)
         self.serverName = serverName
         self.authPolicy = authPolicy
         self.authMode = authMode
@@ -297,6 +302,13 @@ public actor PPPSession {
     private var isStopped = false
     private var completionWaiters: [CheckedContinuation<Void, Never>] = []
 
+    /// When the last valid frame arrived, or the last Echo-Request was sent.
+    private var lastKeepaliveAt = Date()
+    /// Echo-Requests sent since the last frame from the peer.
+    private var unansweredEchoes = 0
+    /// Unanswered Echo-Requests after which the caller counts as gone.
+    private static let maxUnansweredEchoes = 4
+
     /// Create a PPP dial-in session over `stream`.
     ///
     /// - Parameters:
@@ -347,16 +359,17 @@ public actor PPPSession {
     ) -> LCPAuthProtocol? {
         switch mode {
         case .none:
-            return nil
+            // "No authentication" makes every caller a guest, so it needs guest access.
+            return policy.allowGuest ? nil : .chapMD5
         case .pap:
             return .pap
         case .chap:
             return .chapMD5
         case .auto:
-            // When Guest access is allowed, skip mandatory LCP auth so Classic Macs with
-            // blank/guest credentials connect immediately. When Guest is disabled, propose
-            // CHAP-MD5 first and fall back to PAP if the peer Naks/Rejects CHAP.
-            return policy.allowGuest ? nil : .chapMD5
+            // With guests only, skip LCP auth so Classic Macs with blank credentials connect
+            // immediately. Once accounts exist, propose CHAP-MD5 first and fall back to PAP if
+            // the peer Naks/Rejects CHAP; a peer that rejects both is a guest, if allowed.
+            return policy.allowGuest && policy.users.isEmpty ? nil : .chapMD5
         }
     }
 
@@ -466,6 +479,7 @@ public actor PPPSession {
         readTask?.cancel()
         readTask = nil
 
+        var finalFrame = Data()
         if sendTerminate && (phase == .lcpNegotiation || phase == .authenticating || phase == .ipcpNegotiation || phase == .active) {
             let termID = allocateLCPID()
             let term = PPPControlPacket(
@@ -473,7 +487,7 @@ public actor PPPSession {
                 identifier: termID,
                 data: Data(reason.utf8)
             )
-            await sendFrame(protocolID: PPPProtocol.lcp, information: term.encode())
+            finalFrame = framer.encodeFrame(protocolID: PPPProtocol.lcp, information: term.encode())
         }
 
         if let bridge = networkBridge {
@@ -482,7 +496,7 @@ public actor PPPSession {
         assignedIP = nil
         assignment = nil
 
-        await stream.close()
+        await stream.close(afterWriting: finalFrame)
         phase = .disconnected
         publishSnapshot()
         onEnded?(id)
@@ -538,6 +552,11 @@ public actor PPPSession {
         let frames = framer.feed(data)
         if framer.badFCSCount > beforeBad {
             pppLogger.debug("PPP dropped \(framer.badFCSCount - beforeBad) frame(s) with bad FCS (total badFCS=\(framer.badFCSCount))")
+        }
+        if !frames.isEmpty {
+            // Any valid frame shows that the caller is still there, not only an Echo-Reply.
+            lastKeepaliveAt = Date()
+            unansweredEchoes = 0
         }
         for frame in frames {
             guard !isStopped else { break }
@@ -700,6 +719,9 @@ public actor PPPSession {
                         if configuration.authMode == .auto && proposedAuthProtocol == .chapMD5 {
                             // Legacy peer rejected CHAP-MD5; fall back to PAP.
                             proposedAuthProtocol = .pap
+                        } else if configuration.authMode == .auto && configuration.authPolicy.allowGuest {
+                            // Peer has no credentials at all: continue as Guest.
+                            proposedAuthProtocol = nil
                         } else if proposedAuthProtocol != nil {
                             // Peer refused mandatory authentication.
                             pppLogger.warning("PPP peer rejected mandatory authentication protocol")
@@ -968,15 +990,20 @@ public actor PPPSession {
         chapSentAt = nil
 
         let trimmedUser = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let account = configuration.authPolicy.account(forUsername: trimmedUser),
+        // Same guest names as PAP. An account named "Guest" still needs its password.
+        let account = configuration.authPolicy.account(forUsername: trimmedUser)
+        let isGuestLogin = account == nil && configuration.authPolicy.allowGuest
+            && (trimmedUser.isEmpty || trimmedUser.caseInsensitiveCompare("guest") == .orderedSame)
+        if isGuestLogin || account.map({ account in
            CHAPMD5.verify(
                response: respValue,
                identifier: chapChallengeID,
                secret: account.password,
                challenge: chapChallengeValue
-           ) {
-            username = account.username
-            isGuest = false
+           )
+        }) == true {
+            username = account?.username ?? "Guest"
+            isGuest = isGuestLogin
             authCompleted = true
             authMethod = "CHAP-MD5"
             let success = CHAPPacket.success(
@@ -1255,6 +1282,26 @@ public actor PPPSession {
                 return
             }
             await sendIPCPConfigureRequest()
+            return
+        }
+
+        // RFC 1661 §5.8: probe a silent peer. A serial line reports no hangup here (it is opened
+        // with CLOCAL), so without this a caller that dropped would hold the line forever.
+        let echoInterval = TimeInterval(configuration.echoIntervalMilliseconds) / 1000.0
+        if phase == .active, echoInterval > 0, now.timeIntervalSince(lastKeepaliveAt) >= echoInterval {
+            guard unansweredEchoes < Self.maxUnansweredEchoes else {
+                await stop(sendTerminate: true, reason: "No reply from peer")
+                return
+            }
+            unansweredEchoes += 1
+            lastKeepaliveAt = now
+            let echo = PPPControlPacket.echo(
+                isReply: false,
+                identifier: allocateLCPID(),
+                magicNumber: proposeMagic ? localMagicNumber : 0,
+                payload: Data()
+            )
+            await sendFrame(protocolID: PPPProtocol.lcp, information: echo.encode())
         }
     }
 

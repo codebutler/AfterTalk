@@ -188,13 +188,17 @@ public struct ImageWriterDecodeResult: Equatable, Sendable {
     public let graphicsColumnsDecoded: Int
     /// Whether any non-black ribbon color (`ESC K 1..6`) was used in the job.
     public let usedColorRibbon: Bool
+    /// True when decoding stopped early because the job reached its ``RasterJobLimits``.
+    public let isTruncated: Bool
 
     public init(
         pages: [RasterPage],
         extractedText: String,
         graphicsColumnsDecoded: Int,
-        usedColorRibbon: Bool
+        usedColorRibbon: Bool,
+        isTruncated: Bool = false
     ) {
+        self.isTruncated = isTruncated
         self.pages = pages
         self.extractedText = extractedText
         self.graphicsColumnsDecoded = graphicsColumnsDecoded
@@ -262,15 +266,41 @@ public struct ImageWriterDecoder: Sendable {
     }
 
     /// Decode a complete ImageWriter II or ImageWriter LQ byte stream into rendered RGBA pages.
+    ///
+    /// Keeps every page in memory, within ``RasterJobLimits/collected``. Use
+    /// ``decode(_:limits:onPage:)`` for long jobs.
     public func decode(_ data: Data) -> ImageWriterDecodeResult {
+        var pages: [RasterPage] = []
+        let result = decode(data, limits: .collected) { pages.append($0) }
+        return ImageWriterDecodeResult(
+            pages: pages,
+            extractedText: result.extractedText,
+            graphicsColumnsDecoded: result.graphicsColumnsDecoded,
+            usedColorRibbon: result.usedColorRibbon,
+            isTruncated: result.isTruncated
+        )
+    }
+
+    /// Decode a byte stream page by page: `onPage` receives each ejected page in document order
+    /// and the returned result has an empty `pages` array.
+    ///
+    /// Decoding stops when the job exceeds `limits` (`isTruncated`) or `onPage` throws.
+    public func decode(
+        _ data: Data,
+        limits: RasterJobLimits,
+        onPage: (RasterPage) throws -> Void
+    ) rethrows -> ImageWriterDecodeResult {
         let dpi = options.model.canvasDPI
         let pageWidth = max(16, Int((options.pageWidthInches * Double(dpi)).rounded()))
         let pageHeight = max(16, Int((options.pageHeightInches * Double(dpi)).rounded()))
         let baseLeftX = options.marginLeftInches * Double(dpi)
         let baseTopY = options.marginTopInches * Double(dpi)
 
-        var pages: [RasterPage] = []
-        var currentPage = makeBlankPage(width: pageWidth, height: pageHeight, dpi: dpi)
+        var budget = RasterJobBudget(limits: limits)
+        // Every page starts as a copy-on-write copy of this blank sheet, so a page that receives
+        // no ink (a bare form feed) costs no pixel memory.
+        let blankPage = makeBlankPage(width: pageWidth, height: pageHeight, dpi: dpi)
+        var currentPage = blankPage
 
         // Printer mechanical & formatting state (ImageWriter II Tech Ref Ch. 3–5 defaults)
         var pitch: ImageWriterPitch = .pica80
@@ -293,21 +323,23 @@ public struct ImageWriterDecoder: Sendable {
             baseLeftX + (Double(leftMarginCols) / pitch.charactersPerInch) * Double(dpi)
         }
 
-        func commitPageAndAdvance() {
-            pages.append(currentPage)
-            currentPage = makeBlankPage(width: pageWidth, height: pageHeight, dpi: dpi)
+        func commitPageAndAdvance() throws {
+            if budget.reservePage(width: pageWidth, height: pageHeight) {
+                try onPage(currentPage)
+            }
+            currentPage = blankPage
             cursorX = effectiveLeftMarginX()
             cursorY = baseTopY
         }
 
-        func performLineFeed() {
+        func performLineFeed() throws {
             let deltaY = lineSpacingInches * Double(dpi)
             if reverseFeed {
                 cursorY = max(0.0, cursorY - deltaY)
             } else {
                 cursorY += deltaY
                 if cursorY >= Double(pageHeight) - baseTopY && currentPage.hasInk {
-                    commitPageAndAdvance()
+                    try commitPageAndAdvance()
                 }
             }
         }
@@ -396,6 +428,8 @@ public struct ImageWriterDecoder: Sendable {
 
         // Main byte-by-byte state machine loop
         for byte in data {
+            // Stop at the job's page or pixel limit instead of rendering without bound.
+            if budget.isExhausted { break }
             switch state {
             case .normal:
                 switch byte {
@@ -405,9 +439,9 @@ public struct ImageWriterDecoder: Sendable {
                     cursorX = effectiveLeftMarginX()
                     extractedChars.append(0x0A)
                 case 0x0A: // LF - advance paper by current line spacing
-                    performLineFeed()
+                    try performLineFeed()
                 case 0x0C: // FF - eject current page
-                    commitPageAndAdvance()
+                    try commitPageAndAdvance()
                     extractedChars.append(0x0A)
                 case 0x08: // BS - backspace one character cell
                     let charAdvance = (Double(dpi) / pitch.charactersPerInch) * (doubleWidth ? 2.0 : 1.0)
@@ -429,7 +463,7 @@ public struct ImageWriterDecoder: Sendable {
                         // Wrap to next line if character would extend past right margin
                         if cursorX + charAdvance > Double(pageWidth) - baseLeftX {
                             cursorX = effectiveLeftMarginX()
-                            performLineFeed()
+                            try performLineFeed()
                         }
                         let scaleX = max(1, Int((charAdvance / 8.0).rounded()))
                         let scaleY = max(1, dpi / 72) // 8x8 glyph -> ~1/9" tall (16px @ 144 dpi, 24px @ 216 dpi)
@@ -624,17 +658,18 @@ public struct ImageWriterDecoder: Sendable {
         }
 
         // Flush final page if it has ink, or if no pages were emitted yet for a non-empty stream.
-        if currentPage.hasInk || (pages.isEmpty && !data.isEmpty) {
-            pages.append(currentPage)
+        if !budget.isExhausted, currentPage.hasInk || (budget.pageCount == 0 && !data.isEmpty) {
+            try commitPageAndAdvance()
         }
 
         let text = String(decoding: extractedChars, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return ImageWriterDecodeResult(
-            pages: pages,
+            pages: [],
             extractedText: text,
             graphicsColumnsDecoded: graphicsColumns,
-            usedColorRibbon: usedColor
+            usedColorRibbon: usedColor,
+            isTruncated: budget.isExhausted
         )
     }
 

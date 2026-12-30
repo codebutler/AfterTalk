@@ -23,9 +23,11 @@ public actor PPPNATBridge: PPPNetworkBridge {
     private var pool: PPPIPAddressPool
     private let maxTCPMSS: UInt16
     private let enableICMPProxy: Bool
+    private let hostServices: NATHostServices
 
     private var natEngine: UserspaceNATEngine?
-    private var outboundByIP: [IPv4Address: @Sendable (Data) async -> Void] = [:]
+    /// One queue per client, so a stalled client does not delay replies to the others.
+    private var outboundByIP: [IPv4Address: DialInPacketQueue<Data>] = [:]
     private var ipBySessionID: [String: IPv4Address] = [:]
     private var isStopped = false
 
@@ -36,8 +38,10 @@ public actor PPPNATBridge: PPPNetworkBridge {
         primaryDNS: IPv4Address = .cloudflareDNS,
         secondaryDNS: IPv4Address? = IPv4Address(8, 8, 8, 8),
         mru: UInt16 = PPPConstants.defaultMRU,
-        enableICMPProxy: Bool = true
+        enableICMPProxy: Bool = true,
+        hostServices: NATHostServices = .standard
     ) {
+        self.hostServices = hostServices
         self.pool = PPPIPAddressPool(
             subnet: subnet,
             gatewayIP: gatewayIP,
@@ -59,6 +63,7 @@ public actor PPPNATBridge: PPPNetworkBridge {
             dnsServer: pool.primaryDNS,
             maxTCPMSS: maxTCPMSS,
             enableICMPProxy: enableICMPProxy,
+            hostServices: hostServices,
             emitIPv4: { [weak self] packetData in
                 await self?.deliverOutboundFromNAT(packetData)
             }
@@ -103,7 +108,7 @@ public actor PPPNATBridge: PPPNetworkBridge {
             return nil
         }
         ipBySessionID[sessionID] = assigned.clientIP
-        outboundByIP[assigned.clientIP] = deliverOutboundIPv4
+        outboundByIP[assigned.clientIP] = DialInPacketQueue(capacity: 256, deliver: deliverOutboundIPv4)
         return assigned
     }
 
@@ -131,7 +136,7 @@ public actor PPPNATBridge: PPPNetworkBridge {
 
         // Direct PPP-to-PPP forwarding if the destination belongs to another connected PPP peer.
         if let peerDeliver = outboundByIP[packet.destination], packet.destination != packet.source {
-            await peerDeliver(packetData)
+            peerDeliver.send(packetData)
             return
         }
 
@@ -148,7 +153,7 @@ public actor PPPNATBridge: PPPNetworkBridge {
               let deliver = outboundByIP[dstIP] else {
             return
         }
-        await deliver(packetData)
+        deliver.send(packetData)
     }
 }
 

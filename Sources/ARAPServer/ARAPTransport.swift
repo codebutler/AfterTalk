@@ -42,6 +42,15 @@ public enum DialInSessionHandle: Sendable {
         }
     }
 
+    /// Current lifecycle phase of the underlying session.
+    func phase() async -> ARAPSessionPhase {
+        switch self {
+        case .arap(let s): return await s.snapshot().phase
+        case .ppp(let s): return await s.snapshot().phase
+        case .auto(let s): return await s.snapshot().phase
+        }
+    }
+
     /// Cleanly stop the underlying dial-in session.
     public func stop(reason: ARAPResultCode = .serverDisconnect, message: String = "Disconnected by server.") async {
         switch self {
@@ -60,8 +69,11 @@ final class NIOChannelSerialStream: SerialByteStream, @unchecked Sendable {
     let deviceDescription: String
 
     private let channel: any Channel
-    private let incoming: AsyncStream<Data>
-    private let continuation: AsyncStream<Data>.Continuation
+    /// Received bytes. Reading from the socket stops while the session is behind, so TCP flow
+    /// control (RFC 9293 §3.8.6) holds the peer back and no byte of the stream is lost.
+    private let incoming: DialInByteQueue
+    /// How long one write may wait for a peer that does not read before the connection is closed.
+    private static let writeTimeout = TimeAmount.seconds(60)
 
     init(channel: any Channel) {
         self.channel = channel
@@ -70,19 +82,20 @@ final class NIOChannelSerialStream: SerialByteStream, @unchecked Sendable {
         } else {
             self.deviceDescription = "tcp://dial-in"
         }
-        var cont: AsyncStream<Data>.Continuation!
-        self.incoming = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(512)) { c in
-            cont = c
+        self.incoming = DialInByteQueue {
+            channel.setOption(ChannelOptions.autoRead, value: true).whenFailure { _ in }
         }
-        self.continuation = cont
     }
 
+    /// Queue bytes received on the channel. Called on its event loop.
     func yieldIncoming(_ data: Data) {
-        continuation.yield(data)
+        if !incoming.offer(data) {
+            channel.setOption(ChannelOptions.autoRead, value: false).whenFailure { _ in }
+        }
     }
 
     func finishIncoming() {
-        continuation.finish()
+        incoming.finish()
     }
 
     func open() async throws {
@@ -94,15 +107,22 @@ final class NIOChannelSerialStream: SerialByteStream, @unchecked Sendable {
         guard channel.isActive else { throw SerialPortError.notOpen }
         var buf = channel.allocator.buffer(capacity: data.count)
         buf.writeBytes(data)
-        try await channel.writeAndFlush(buf)
+        let channel = self.channel
+        let written = channel.eventLoop.makePromise(of: Void.self)
+        channel.writeAndFlush(buf, promise: written)
+        let timeout = channel.eventLoop.scheduleTask(in: Self.writeTimeout) {
+            channel.close(promise: nil)
+        }
+        written.futureResult.whenComplete { _ in timeout.cancel() }
+        try await written.futureResult.get()
     }
 
     func incomingBytes() async -> AsyncStream<Data> {
-        incoming
+        incoming.stream()
     }
 
     func close() async {
-        continuation.finish()
+        incoming.finish()
         if channel.isActive {
             try? await channel.close()
         }
@@ -110,7 +130,7 @@ final class NIOChannelSerialStream: SerialByteStream, @unchecked Sendable {
 }
 
 /// NIO `ChannelInboundHandler` bridging raw TCP `ByteBuffer` reads into `NIOChannelSerialStream`.
-private final class ARAPTCPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
+final class ARAPTCPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     private let stream: NIOChannelSerialStream
 
@@ -161,6 +181,10 @@ public actor ARAPServer {
     private var activeSessions: [String: DialInSessionHandle] = [:]
     private var clientSnapshots: [String: ARAPClientSnapshot] = [:]
     private var totalSessionsServed: UInt64 = 0
+    /// Accepted TCP sessions, which count against `configuration.maxSessions`.
+    private var tcpSessionIDs: [String] = []
+    /// One pre-login deadline per session that has left modem command mode.
+    private var loginDeadlines: [String: Task<Void, Never>] = [:]
     private var isRunning = false
     private var startedAt: Date?
 
@@ -192,7 +216,8 @@ public actor ARAPServer {
             primaryDNS: configuration.pppPrimaryDNS,
             secondaryDNS: configuration.pppSecondaryDNS,
             mru: configuration.pppMRU,
-            enableICMPProxy: configuration.pppEnableICMPProxy
+            enableICMPProxy: configuration.pppEnableICMPProxy,
+            hostServices: .standard(adding: configuration.pppAdditionalHostPorts)
         )
         self.externalRouter = router
         self.onUpdate = onUpdate
@@ -243,6 +268,7 @@ public actor ARAPServer {
         guard configuration.network >= 1 && configuration.network <= 0xFEFF else {
             throw ARAPServerError.invalidNetwork(configuration.network)
         }
+        try configuration.validateAuthentication()
 
         isStarting = true
         lifecycleGeneration &+= 1
@@ -338,8 +364,17 @@ public actor ARAPServer {
         let sessions = Array(activeSessions.values)
         activeSessions.removeAll()
         clientSnapshots.removeAll()
-        for session in sessions {
-            await session.stop(reason: .serverDisconnect, message: "Dial-In server stopped.")
+        tcpSessionIDs.removeAll()
+        for deadline in loginDeadlines.values {
+            deadline.cancel()
+        }
+        loginDeadlines.removeAll()
+        await withTaskGroup(of: Void.self) { group in
+            for session in sessions {
+                group.addTask {
+                    await session.stop(reason: .serverDisconnect, message: "Dial-In server stopped.")
+                }
+            }
         }
 
         if let ch = tcpServerChannel {
@@ -379,7 +414,7 @@ public actor ARAPServer {
         guard let session = activeSessions.removeValue(forKey: id) else {
             return false
         }
-        clientSnapshots.removeValue(forKey: id)
+        forgetSession(id)
         await session.stop(reason: .serverDisconnect, message: message)
         notifyUpdate()
         return true
@@ -399,6 +434,16 @@ public actor ARAPServer {
             Task { await self?.recordClientEnded(endedID) }
         }
 
+        if isTCP {
+            guard await makeRoomForTCPSession() else {
+                serverLogger.warning("Dial-In refusing \(stream.deviceDescription): \(configuration.maxSessions) sessions already open")
+                throw ARAPServerError.tooManySessions
+            }
+            // A connection accepted just before stop() must not outlive the server.
+            guard isRunning || isStarting else { throw CancellationError() }
+            tcpSessionIDs.append(sessionID)
+        }
+
         let handle: DialInSessionHandle
         switch configuration.protocolMode {
         case .arap:
@@ -411,9 +456,6 @@ public actor ARAPServer {
                 onEnded: onClientEnded
             )
             handle = .arap(session)
-            activeSessions[sessionID] = handle
-            totalSessionsServed &+= 1
-            try await session.start()
 
         case .ppp:
             let session = PPPSession(
@@ -425,9 +467,6 @@ public actor ARAPServer {
                 onEnded: onClientEnded
             )
             handle = .ppp(session)
-            activeSessions[sessionID] = handle
-            totalSessionsServed &+= 1
-            try await session.start()
 
         case .auto:
             let session = DialInAutoSession(
@@ -441,13 +480,67 @@ public actor ARAPServer {
                 onEnded: onClientEnded
             )
             handle = .auto(session)
-            activeSessions[sessionID] = handle
-            totalSessionsServed &+= 1
-            try await session.start()
         }
+
+        activeSessions[sessionID] = handle
+        do {
+            switch handle {
+            case .arap(let session): try await session.start()
+            case .ppp(let session): try await session.start()
+            case .auto(let session): try await session.start()
+            }
+        } catch {
+            // The device did not open, so the session never ran and reports no end.
+            forgetSession(sessionID)
+            throw error
+        }
+        totalSessionsServed &+= 1
 
         notifyUpdate()
         return handle
+    }
+
+    /// Reserve a TCP session slot. When all are taken, the oldest session that is still in
+    /// modem command mode gives up its place: an emulator holds such a connection open while
+    /// its Mac is not dialed in, so these sessions have no deadline of their own.
+    private func makeRoomForTCPSession() async -> Bool {
+        guard tcpSessionIDs.count >= configuration.maxSessions else { return true }
+        for id in tcpSessionIDs {
+            guard let session = activeSessions[id], await session.phase() == .awaitingCarrier else { continue }
+            // Another accept may have taken the session while this one was suspended.
+            guard activeSessions[id] != nil else { continue }
+            forgetSession(id)
+            await session.stop(reason: .serverDisconnect, message: "Too many connections.")
+            return tcpSessionIDs.count < configuration.maxSessions
+        }
+        return false
+    }
+
+    /// Disconnect a session that does not complete login in time. The deadline covers protocol
+    /// detection, the MNP4 and ARAP greeting, and every PPP phase up to IPCP.
+    private func startLoginDeadline(for id: String) {
+        guard loginDeadlines[id] == nil, activeSessions[id] != nil else { return }
+        let seconds = configuration.loginTimeoutSeconds
+        loginDeadlines[id] = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(Int64(seconds)))) != nil else { return }
+            await self?.expireLogin(for: id)
+        }
+    }
+
+    private func expireLogin(for id: String) async {
+        loginDeadlines.removeValue(forKey: id)
+        guard let session = activeSessions[id] else { return }
+        let phase = await session.phase()
+        guard phase != .active, phase != .awaitingCarrier else { return }
+        await disconnectClient(id: id, message: "Login timed out.")
+    }
+
+    /// Drop all bookkeeping for a session.
+    private func forgetSession(_ id: String) {
+        activeSessions.removeValue(forKey: id)
+        clientSnapshots.removeValue(forKey: id)
+        tcpSessionIDs.removeAll { $0 == id }
+        loginDeadlines.removeValue(forKey: id)?.cancel()
     }
 
     // MARK: - Serial Port Listener Loop
@@ -508,6 +601,8 @@ public actor ARAPServer {
             }
             .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
+            // Detects peers that vanished, also in modem command mode, where nothing is sent.
+            .childChannelOption(ChannelOptions.socketOption(.so_keepalive), value: 1)
 
         let channel = try await bootstrap.bind(host: host, port: Int(port)).get()
         self.tcpServerChannel = channel
@@ -527,13 +622,17 @@ public actor ARAPServer {
             clientSnapshots.removeValue(forKey: clientSnap.id)
         } else {
             clientSnapshots[clientSnap.id] = clientSnap
+            if clientSnap.phase == .active {
+                loginDeadlines.removeValue(forKey: clientSnap.id)?.cancel()
+            } else if clientSnap.phase != .awaitingCarrier {
+                startLoginDeadline(for: clientSnap.id)
+            }
         }
         notifyUpdate()
     }
 
     private func recordClientEnded(_ sessionID: String) {
-        activeSessions.removeValue(forKey: sessionID)
-        clientSnapshots.removeValue(forKey: sessionID)
+        forgetSession(sessionID)
         notifyUpdate()
     }
 

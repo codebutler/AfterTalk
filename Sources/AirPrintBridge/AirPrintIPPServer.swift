@@ -137,7 +137,12 @@ struct IPPTrackedJob: Sendable {
     var documentFormat: String
     var colorRequested: Bool
     var copies: Int
-    var documentData: Data
+    /// Received document bytes, emptied when the job reaches a terminal state.
+    var documentData: Data {
+        didSet { documentByteCount = max(documentByteCount, documentData.count) }
+    }
+    /// Size of the received document, kept after `documentData` is released.
+    private(set) var documentByteCount: Int
     var state: IPPJobState
     var stateReason: String
     var createdUpTime: Int32
@@ -148,6 +153,56 @@ struct IPPTrackedJob: Sendable {
     var detail: String
     var createdAt: Date
     var deliveryTask: Task<Void, Never>?
+    /// Aborts a `.pendingHeld` job whose client stopped sending documents.
+    var holdTimeoutTask: Task<Void, Never>?
+
+    /// Enter a terminal state (RFC 8011 §5.3.7) and release the document, which is no longer
+    /// needed: only the job's attributes stay available to clients.
+    mutating func finish(_ newState: IPPJobState, upTime: Int32) {
+        state = newState
+        stateReason = newState.defaultReason
+        completedUpTime = upTime
+        documentData = Data()
+        holdTimeoutTask?.cancel()
+        holdTimeoutTask = nil
+    }
+
+    /// Create a job record for a Print-Job or Create-Job request.
+    init(
+        jobID: Int32,
+        printer: AirPrintBridgedPrinterConfig,
+        jobName: String,
+        requestingUser: String,
+        remoteAddress: String,
+        documentFormat: String,
+        colorRequested: Bool,
+        copies: Int,
+        documentData: Data,
+        state: IPPJobState,
+        createdUpTime: Int32,
+        detail: String
+    ) {
+        self.jobID = jobID
+        self.recordID = UUID()
+        self.printerSlug = printer.id
+        self.printerName = printer.displayName
+        self.printerType = printer.printerType
+        self.jobName = jobName
+        self.requestingUser = requestingUser
+        self.remoteAddress = remoteAddress
+        self.documentFormat = documentFormat
+        self.colorRequested = colorRequested
+        self.copies = copies
+        self.documentData = documentData
+        self.documentByteCount = documentData.count
+        self.state = state
+        self.stateReason = state.defaultReason
+        self.createdUpTime = createdUpTime
+        self.impressionsCompleted = 0
+        self.forwardedBytes = 0
+        self.detail = detail
+        self.createdAt = Date()
+    }
 }
 
 // MARK: - SwiftNIO HTTP/1.1 IPP 2.0 Server Actor
@@ -175,17 +230,32 @@ public actor AirPrintIPPServer {
     private var activeJobByPrinter: [String: Int32] = [:]
     /// Per-printer FIFO queue of `.pending` job IDs waiting for the active PAP job to complete.
     private var pendingQueueByPrinter: [String: [Int32]] = [:]
+    /// Finished jobs kept for Get-Jobs, Get-Job-Attributes and status views.
+    private static let maxFinishedJobs = 200
+    /// Unfinished jobs accepted over all printers.
+    private static let maxUnfinishedJobs = 100
+    /// Seconds a held job may wait for its next Send-Document (RFC 8011 §5.4.31
+    /// `multiple-operation-time-out`).
+    private let multipleOperationTimeout: Int32
+    /// Total document bytes held for unfinished jobs.
+    private let maxQueuedDocumentBytes: Int
     /// Timestamp of the most recent printer state transition (for `printer-state-change-date-time`).
     private var lastStateChangeDate = Date()
 
     /// Create an IPP 2.0 HTTP/1.1 server for `configuration`.
+    ///
+    /// - Parameter multipleOperationTimeout: Seconds before a job created with Create-Job is
+    ///   aborted when no further Send-Document arrives.
     public init(
         configuration: AirPrintBridgeConfiguration,
+        multipleOperationTimeout: Int32 = 60,
         deliverJob: @escaping AirPrintJobDeliverer,
         probeStatus: AirPrintStatusProber? = nil,
         onJobEvent: (@Sendable (AirPrintJobEvent) async -> Void)? = nil
     ) {
         self.configuration = configuration
+        self.multipleOperationTimeout = max(1, multipleOperationTimeout)
+        self.maxQueuedDocumentBytes = configuration.maxRequestBodyBytes * 8
         self.deliverJob = deliverJob
         self.probeStatus = probeStatus
         self.onJobEvent = onJobEvent
@@ -224,6 +294,8 @@ public actor AirPrintIPPServer {
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
         let maxBody = configuration.maxRequestBodyBytes
+        // Bound what unauthenticated clients can hold: connections, and request bodies in transit.
+        let budget = ServerResourceBudget(maxConnections: 64, maxBytes: maxBody * 8)
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(.backlog, value: 64)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
@@ -233,7 +305,7 @@ public actor AirPrintIPPServer {
                     withErrorHandling: true
                 ).flatMap {
                     channel.pipeline.addHandler(
-                        AirPrintHTTPChannelHandler(server: self, maxBodyBytes: maxBody)
+                        AirPrintHTTPChannelHandler(server: self, maxBodyBytes: maxBody, budget: budget)
                     )
                 }
             }
@@ -280,6 +352,8 @@ public actor AirPrintIPPServer {
         for (id, var job) in jobs {
             job.deliveryTask?.cancel()
             job.deliveryTask = nil
+            job.holdTimeoutTask?.cancel()
+            job.holdTimeoutTask = nil
             jobs[id] = job
         }
         if let channel = serverChannel {
@@ -495,7 +569,8 @@ public actor AirPrintIPPServer {
                 request: request,
                 replyVersion: replyVersion,
                 printer: printer,
-                printerURI: printerURI
+                printerURI: printerURI,
+                remoteAddress: remoteAddress
             )
 
         case .closeJob:
@@ -503,7 +578,8 @@ public actor AirPrintIPPServer {
                 request: request,
                 replyVersion: replyVersion,
                 printer: printer,
-                printerURI: printerURI
+                printerURI: printerURI,
+                remoteAddress: remoteAddress
             )
 
         case .getJobs:
@@ -524,14 +600,16 @@ public actor AirPrintIPPServer {
         case .cancelJob:
             return await handleCancelJob(
                 request: request,
-                replyVersion: replyVersion
+                replyVersion: replyVersion,
+                remoteAddress: remoteAddress
             )
 
         case .cancelMyJobs:
             return await handleCancelMyJobs(
                 request: request,
                 replyVersion: replyVersion,
-                printer: printer
+                printer: printer,
+                remoteAddress: remoteAddress
             )
 
         case .identifyPrinter:
@@ -660,7 +738,7 @@ public actor AirPrintIPPServer {
             IPPAttribute(name: "multiple-document-jobs-supported", value: .boolean(false)),
             IPPAttribute(name: "multiple-document-handling-default", value: .keyword("single-document")),
             IPPAttribute(name: "multiple-document-handling-supported", value: .keyword("single-document")),
-            IPPAttribute(name: "multiple-operation-time-out", value: .integer(60)),
+            IPPAttribute(name: "multiple-operation-time-out", value: .integer(multipleOperationTimeout)),
             IPPAttribute(name: "multiple-operation-time-out-action", value: .keyword("abort-job")),
             IPPAttribute(name: "identify-actions-default", value: .keyword("display")),
             IPPAttribute(name: "identify-actions-supported", value: .keyword("display")),
@@ -826,6 +904,10 @@ public actor AirPrintIPPServer {
             return validation
         }
 
+        if let refusal = refuseNewDocument(byteCount: request.data.count, isNewJob: true, request: request, replyVersion: replyVersion) {
+            return refusal
+        }
+
         let jobID = allocateJobID()
         let declaredFormat = request.operationAttributes?.stringValue(for: "document-format")
         let detectedFormat = AirPrintDocumentFormat.detect(declaredMimeType: declaredFormat, data: request.data)
@@ -836,10 +918,7 @@ public actor AirPrintIPPServer {
 
         let tracked = IPPTrackedJob(
             jobID: jobID,
-            recordID: UUID(),
-            printerSlug: printer.id,
-            printerName: printer.displayName,
-            printerType: printer.printerType,
+            printer: printer,
             jobName: jobName,
             requestingUser: userName,
             remoteAddress: remoteAddress,
@@ -848,15 +927,8 @@ public actor AirPrintIPPServer {
             copies: copies,
             documentData: request.data,
             state: .pending,
-            stateReason: IPPJobState.pending.defaultReason,
             createdUpTime: currentUpTimeSeconds(),
-            processingUpTime: nil,
-            completedUpTime: nil,
-            impressionsCompleted: 0,
-            forwardedBytes: 0,
-            detail: "Queued \(detectedFormat.rawValue) for \(printer.displayName)...",
-            createdAt: Date(),
-            deliveryTask: nil
+            detail: "Queued \(detectedFormat.rawValue) for \(printer.displayName)..."
         )
         jobs[jobID] = tracked
         await enqueueDelivery(jobID: jobID, printer: printer)
@@ -880,6 +952,9 @@ public actor AirPrintIPPServer {
         printerURI: String,
         remoteAddress: String
     ) -> IPPMessage {
+        if let refusal = refuseNewDocument(byteCount: 0, isNewJob: true, request: request, replyVersion: replyVersion) {
+            return refusal
+        }
         let jobID = allocateJobID()
         let jobName = request.operationAttributes?.stringValue(for: "job-name") ?? "AirPrint Job \(jobID)"
         let userName = request.operationAttributes?.stringValue(for: "requesting-user-name") ?? remoteAddress
@@ -888,10 +963,7 @@ public actor AirPrintIPPServer {
 
         let tracked = IPPTrackedJob(
             jobID: jobID,
-            recordID: UUID(),
-            printerSlug: printer.id,
-            printerName: printer.displayName,
-            printerType: printer.printerType,
+            printer: printer,
             jobName: jobName,
             requestingUser: userName,
             remoteAddress: remoteAddress,
@@ -900,17 +972,11 @@ public actor AirPrintIPPServer {
             copies: copies,
             documentData: Data(),
             state: .pendingHeld,
-            stateReason: "job-incoming",
             createdUpTime: currentUpTimeSeconds(),
-            processingUpTime: nil,
-            completedUpTime: nil,
-            impressionsCompleted: 0,
-            forwardedBytes: 0,
-            detail: "Waiting for Send-Document...",
-            createdAt: Date(),
-            deliveryTask: nil
+            detail: "Waiting for Send-Document..."
         )
         jobs[jobID] = tracked
+        restartHoldTimeout(jobID: jobID)
 
         let jobGroup = makeJobAttributesGroup(for: tracked, printerURI: printerURI, summaryOnly: true)
         return IPPMessage.response(
@@ -925,7 +991,8 @@ public actor AirPrintIPPServer {
         request: IPPMessage,
         replyVersion: IPPVersion,
         printer: AirPrintBridgedPrinterConfig,
-        printerURI: String
+        printerURI: String,
+        remoteAddress: String
     ) async -> IPPMessage {
         guard let jobID = resolveJobID(from: request), var job = jobs[jobID] else {
             return IPPMessage.response(
@@ -935,12 +1002,17 @@ public actor AirPrintIPPServer {
                 statusMessage: "Job not found"
             )
         }
-        guard !job.state.isTerminal else {
+        guard isOwner(of: job, request: request, remoteAddress: remoteAddress) else {
+            return notAuthorized(request: request, replyVersion: replyVersion, jobID: jobID)
+        }
+        // RFC 8011 §3.3.1: a job accepts documents only until one arrived with `last-document`
+        // (or Close-Job); afterwards the data would be accepted and then never printed.
+        guard job.state == .pendingHeld else {
             return IPPMessage.response(
                 version: replyVersion,
                 status: .clientErrorNotPossible,
                 requestID: request.requestID,
-                statusMessage: "Job \(jobID) is already in terminal state"
+                statusMessage: "Job \(jobID) does not accept further documents"
             )
         }
 
@@ -965,11 +1037,24 @@ public actor AirPrintIPPServer {
             }
             job.documentFormat = declaredFormat
         }
+        guard job.documentData.count + request.data.count <= configuration.maxRequestBodyBytes else {
+            return IPPMessage.response(
+                version: replyVersion,
+                status: .clientErrorRequestEntityTooLarge,
+                requestID: request.requestID,
+                statusMessage: "Job \(jobID) exceeds the maximum document size"
+            )
+        }
+        if let refusal = refuseNewDocument(byteCount: request.data.count, isNewJob: false, request: request, replyVersion: replyVersion) {
+            return refusal
+        }
         if !request.data.isEmpty {
             job.documentData.append(request.data)
         }
 
         if lastDocument {
+            job.holdTimeoutTask?.cancel()
+            job.holdTimeoutTask = nil
             let detected = AirPrintDocumentFormat.detect(declaredMimeType: job.documentFormat, data: job.documentData)
             if job.documentFormat == "application/octet-stream" {
                 job.documentFormat = detected.rawValue
@@ -981,6 +1066,7 @@ public actor AirPrintIPPServer {
             await enqueueDelivery(jobID: jobID, printer: printer)
         } else {
             jobs[jobID] = job
+            restartHoldTimeout(jobID: jobID)
         }
 
         let updated = jobs[jobID] ?? job
@@ -997,7 +1083,8 @@ public actor AirPrintIPPServer {
         request: IPPMessage,
         replyVersion: IPPVersion,
         printer: AirPrintBridgedPrinterConfig,
-        printerURI: String
+        printerURI: String,
+        remoteAddress: String
     ) async -> IPPMessage {
         guard let jobID = resolveJobID(from: request), var job = jobs[jobID] else {
             return IPPMessage.response(
@@ -1006,14 +1093,17 @@ public actor AirPrintIPPServer {
                 requestID: request.requestID
             )
         }
+        guard isOwner(of: job, request: request, remoteAddress: remoteAddress) else {
+            return notAuthorized(request: request, replyVersion: replyVersion, jobID: jobID)
+        }
         if job.state == .pendingHeld {
             if job.documentData.isEmpty {
-                job.state = .completed
-                job.stateReason = IPPJobState.completed.defaultReason
-                job.completedUpTime = currentUpTimeSeconds()
+                job.finish(.completed, upTime: currentUpTimeSeconds())
                 job.detail = "Closed empty job"
                 jobs[jobID] = job
             } else {
+                job.holdTimeoutTask?.cancel()
+                job.holdTimeoutTask = nil
                 job.state = .pending
                 job.stateReason = IPPJobState.pending.defaultReason
                 jobs[jobID] = job
@@ -1099,7 +1189,11 @@ public actor AirPrintIPPServer {
 
     // MARK: - Cancel-Job (RFC 8011 §3.3.3) & Cancel-My-Jobs (PWG 5100.11 §3.2)
 
-    private func handleCancelJob(request: IPPMessage, replyVersion: IPPVersion) async -> IPPMessage {
+    private func handleCancelJob(
+        request: IPPMessage,
+        replyVersion: IPPVersion,
+        remoteAddress: String
+    ) async -> IPPMessage {
         guard let jobID = resolveJobID(from: request), var job = jobs[jobID] else {
             return IPPMessage.response(
                 version: replyVersion,
@@ -1107,6 +1201,9 @@ public actor AirPrintIPPServer {
                 requestID: request.requestID,
                 statusMessage: "Job not found"
             )
+        }
+        guard isOwner(of: job, request: request, remoteAddress: remoteAddress) else {
+            return notAuthorized(request: request, replyVersion: replyVersion, jobID: jobID)
         }
         guard !job.state.isTerminal else {
             return IPPMessage.response(
@@ -1120,9 +1217,7 @@ public actor AirPrintIPPServer {
         let wasActive = (activeJobByPrinter[printerSlug] == jobID)
         job.deliveryTask?.cancel()
         job.deliveryTask = nil
-        job.state = .canceled
-        job.stateReason = IPPJobState.canceled.defaultReason
-        job.completedUpTime = currentUpTimeSeconds()
+        job.finish(.canceled, upTime: currentUpTimeSeconds())
         job.detail = "Canceled by client"
         jobs[jobID] = job
         pendingQueueByPrinter[printerSlug]?.removeAll(where: { $0 == jobID })
@@ -1140,9 +1235,9 @@ public actor AirPrintIPPServer {
     private func handleCancelMyJobs(
         request: IPPMessage,
         replyVersion: IPPVersion,
-        printer: AirPrintBridgedPrinterConfig
+        printer: AirPrintBridgedPrinterConfig,
+        remoteAddress: String
     ) async -> IPPMessage {
-        let reqUser = request.operationAttributes?.stringValue(for: "requesting-user-name")
         var canceledJobs: [IPPTrackedJob] = []
         var canceledActive = false
         // Mutate all matching jobs synchronously before suspending at `emitEvent` so a snapshot
@@ -1151,10 +1246,7 @@ public actor AirPrintIPPServer {
             guard let job = jobs[id], job.printerSlug == printer.id, !job.state.isTerminal else {
                 return false
             }
-            if let reqUser, !reqUser.isEmpty, job.requestingUser != reqUser {
-                return false
-            }
-            return true
+            return isOwner(of: job, request: request, remoteAddress: remoteAddress)
         }
         for id in matchingIDs {
             guard var job = jobs[id], !job.state.isTerminal else { continue }
@@ -1165,9 +1257,7 @@ public actor AirPrintIPPServer {
             pendingQueueByPrinter[printer.id]?.removeAll(where: { $0 == id })
             job.deliveryTask?.cancel()
             job.deliveryTask = nil
-            job.state = .canceled
-            job.stateReason = IPPJobState.canceled.defaultReason
-            job.completedUpTime = currentUpTimeSeconds()
+            job.finish(.canceled, upTime: currentUpTimeSeconds())
             job.detail = "Canceled by user"
             jobs[id] = job
             canceledJobs.append(job)
@@ -1276,9 +1366,7 @@ public actor AirPrintIPPServer {
         guard var job = jobs[jobID], !job.state.isTerminal else { return }
         let printerSlug = job.printerSlug
         job.deliveryTask = nil
-        job.state = .completed
-        job.stateReason = IPPJobState.completed.defaultReason
-        job.completedUpTime = currentUpTimeSeconds()
+        job.finish(.completed, upTime: currentUpTimeSeconds())
         job.impressionsCompleted = 1
         job.forwardedBytes = forwardedBytes
         job.detail = detail
@@ -1295,9 +1383,7 @@ public actor AirPrintIPPServer {
         guard var job = jobs[jobID], !job.state.isTerminal else { return }
         let printerSlug = job.printerSlug
         job.deliveryTask = nil
-        job.state = .aborted
-        job.stateReason = IPPJobState.aborted.defaultReason
-        job.completedUpTime = currentUpTimeSeconds()
+        job.finish(.aborted, upTime: currentUpTimeSeconds())
         job.detail = errorDescription
         jobs[jobID] = job
         if activeJobByPrinter[printerSlug] == jobID {
@@ -1331,7 +1417,7 @@ public actor AirPrintIPPServer {
             requestingUser: job.requestingUser,
             remoteAddress: job.remoteAddress,
             documentFormat: job.documentFormat,
-            incomingBytes: job.documentData.count,
+            incomingBytes: job.documentByteCount,
             forwardedBytes: job.forwardedBytes,
             state: job.state,
             detail: job.detail,
@@ -1340,9 +1426,86 @@ public actor AirPrintIPPServer {
     }
 
     private func emitEvent(for job: IPPTrackedJob) async {
+        if job.state.isTerminal {
+            pruneFinishedJobs()
+        }
         if let cb = onJobEvent {
             await cb(makeEvent(for: job))
         }
+    }
+
+    // MARK: - Job Limits & Ownership
+
+    /// Forget the oldest finished jobs beyond `maxFinishedJobs` (RFC 8011 §5.3.7.2 leaves the
+    /// length of the job history to the printer).
+    private func pruneFinishedJobs() {
+        let finished = jobs.values.filter { $0.state.isTerminal }.map(\.jobID).sorted()
+        for id in finished.dropLast(Self.maxFinishedJobs) {
+            jobs.removeValue(forKey: id)
+        }
+    }
+
+    /// Reject a request whose document or job would exceed the queue limits with
+    /// `server-error-busy` (RFC 8011 §13.1.5.8), so the client retries later.
+    private func refuseNewDocument(
+        byteCount: Int,
+        isNewJob: Bool,
+        request: IPPMessage,
+        replyVersion: IPPVersion
+    ) -> IPPMessage? {
+        let unfinished = jobs.values.filter { !$0.state.isTerminal }
+        let queuedBytes = unfinished.reduce(0) { $0 + $1.documentData.count }
+        guard queuedBytes + byteCount > maxQueuedDocumentBytes
+                || (isNewJob && unfinished.count >= Self.maxUnfinishedJobs) else {
+            return nil
+        }
+        return IPPMessage.response(
+            version: replyVersion,
+            status: .serverErrorBusy,
+            requestID: request.requestID,
+            statusMessage: "Too many print jobs are waiting"
+        )
+    }
+
+    /// (Re)start the RFC 8011 §5.4.31 timeout that aborts a held job without new documents.
+    private func restartHoldTimeout(jobID: Int32) {
+        jobs[jobID]?.holdTimeoutTask?.cancel()
+        let timeout = multipleOperationTimeout
+        jobs[jobID]?.holdTimeoutTask = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(Int64(timeout)))) != nil else { return }
+            await self?.abortHeldJob(jobID: jobID)
+        }
+    }
+
+    /// Abort a job that is still waiting for documents
+    /// (`multiple-operation-time-out-action = abort-job`).
+    private func abortHeldJob(jobID: Int32) async {
+        guard !Task.isCancelled, jobs[jobID]?.state == .pendingHeld else { return }
+        await markJobAborted(jobID: jobID, errorDescription: "Timed out waiting for the document")
+    }
+
+    /// Whether the requester may change `job` (RFC 8011 §3.3.1.1, §3.3.3: the job owner or an
+    /// operator).
+    ///
+    /// There is no IPP authentication, so the owner is the host that created the job, and the
+    /// same user name when the request gives one. A request from this computer counts as the
+    /// operator.
+    private func isOwner(of job: IPPTrackedJob, request: IPPMessage, remoteAddress: String) -> Bool {
+        let isLocalOperator = remoteAddress == "127.0.0.1" || remoteAddress == "::1"
+        guard remoteAddress == job.remoteAddress else { return isLocalOperator }
+        guard let user = request.operationAttributes?.stringValue(for: "requesting-user-name"),
+              !user.isEmpty else { return true }
+        return user == job.requestingUser || job.requestingUser == job.remoteAddress
+    }
+
+    /// `client-error-not-authorized` reply (RFC 8011 §13.1.4.4) for another client's job.
+    private func notAuthorized(request: IPPMessage, replyVersion: IPPVersion, jobID: Int32) -> IPPMessage {
+        IPPMessage.response(
+            version: replyVersion,
+            status: .clientErrorNotAuthorized,
+            requestID: request.requestID,
+            statusMessage: "Job \(jobID) belongs to another client"
+        )
     }
 
     private func makeJobAttributesGroup(
@@ -1359,7 +1522,7 @@ public actor AirPrintIPPServer {
             IPPAttribute(name: "job-state-reasons", value: .keyword(job.stateReason)),
         ]
         if !summaryOnly {
-            let kOctets = Int32(max(1, (job.documentData.count + 1023) / 1024))
+            let kOctets = Int32(max(1, (job.documentByteCount + 1023) / 1024))
             attrs.append(contentsOf: [
                 IPPAttribute(name: "job-printer-uri", value: .uri(printerURI)),
                 IPPAttribute(name: "job-printer-up-time", value: .integer(currentUpTimeSeconds())),
@@ -1558,7 +1721,7 @@ public actor AirPrintIPPServer {
         <p>Bridged AppleTalk printers (\(shown.count)):</p>
         <ul>
         \(rows)</ul>
-        <p>Total IPP jobs processed: \(jobs.count)</p>
+        <p>Total IPP jobs processed: \(nextJobID - 1)</p>
         </body>
         </html>
         """
@@ -1597,17 +1760,73 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
     private var bodyBuffer = Data()
     private var bodyExceededLimit = false
 
-    init(server: AirPrintIPPServer, maxBodyBytes: Int) {
+    private let budget: ServerResourceBudget
+    /// True while this connection holds a slot of `budget`.
+    private var holdsConnectionSlot = false
+    /// Bytes of `bodyBuffer` reserved from `budget`.
+    private var reservedBytes = 0
+    /// Requests handed to the server whose response is not written yet.
+    private var requestsInFlight = 0
+    private var idleTimer: Scheduled<Void>?
+    /// How long a connection may stay silent. Longer than the pause iOS and CUPS leave between
+    /// requests on a kept-alive connection.
+    private static let idleTimeout = TimeAmount.seconds(120)
+
+    init(server: AirPrintIPPServer, maxBodyBytes: Int, budget: ServerResourceBudget) {
+        self.budget = budget
         self.server = server
         self.maxBodyBytes = maxBodyBytes
     }
 
+    func channelActive(context: ChannelHandlerContext) {
+        guard budget.openConnection() else {
+            context.close(promise: nil)
+            return
+        }
+        holdsConnectionSlot = true
+        armIdleTimer(channel: context.channel)
+        context.fireChannelActive()
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        idleTimer?.cancel()
+        idleTimer = nil
+        releaseBody()
+        if holdsConnectionSlot {
+            holdsConnectionSlot = false
+            budget.closeConnection()
+        }
+        context.fireChannelInactive()
+    }
+
+    /// Drop the buffered request body and return its bytes to the budget.
+    private func releaseBody() {
+        bodyBuffer.removeAll(keepingCapacity: false)
+        budget.release(reservedBytes)
+        reservedBytes = 0
+    }
+
+    /// (Re)start the timer that closes a silent connection (RFC 9112 §9.8).
+    private func armIdleTimer(channel: any Channel) {
+        idleTimer?.cancel()
+        idleTimer = channel.eventLoop.scheduleTask(in: Self.idleTimeout) { [weak self] in
+            guard let self, channel.isActive else { return }
+            if self.requestsInFlight > 0 {
+                self.armIdleTimer(channel: channel)
+            } else {
+                channel.close(promise: nil)
+            }
+        }
+    }
+
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard holdsConnectionSlot else { return }
+        armIdleTimer(channel: context.channel)
         let part = unwrapInboundIn(data)
         switch part {
         case .head(let head):
             currentHead = head
-            bodyBuffer.removeAll(keepingCapacity: true)
+            releaseBody()
             bodyExceededLimit = false
 
             // RFC 9110 §10.1.1 / RFC 8010 §4: iOS AirPrint and macOS CUPS send `Expect: 100-continue`
@@ -1621,11 +1840,12 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
         case .body(var chunk):
             guard !bodyExceededLimit else { return }
             let readable = chunk.readableBytes
-            if bodyBuffer.count + readable > maxBodyBytes {
+            if bodyBuffer.count + readable > maxBodyBytes || !budget.reserve(readable) {
                 bodyExceededLimit = true
-                bodyBuffer.removeAll(keepingCapacity: false)
+                releaseBody()
                 return
             }
+            reservedBytes += readable
             if let bytes = chunk.readBytes(length: readable) {
                 bodyBuffer.append(contentsOf: bytes)
             }
@@ -1635,7 +1855,7 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
             let body = bodyBuffer
             let tooLarge = bodyExceededLimit
             currentHead = nil
-            bodyBuffer.removeAll(keepingCapacity: false)
+            releaseBody()
             bodyExceededLimit = false
 
             let keepAlive = head.isKeepAlive
@@ -1663,6 +1883,7 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
                 return
             }
 
+            requestsInFlight += 1
             Task {
                 let result = await srv.handleHTTPRequest(
                     method: head.method,
@@ -1679,6 +1900,7 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
                     body: result.body,
                     keepAlive: keepAlive
                 )
+                channel.eventLoop.execute { self.requestsInFlight -= 1 }
             }
         }
     }

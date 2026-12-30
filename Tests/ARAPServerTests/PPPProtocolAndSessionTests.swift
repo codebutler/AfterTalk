@@ -20,7 +20,7 @@ import NIOPosix
 // MARK: - Helper Utilities for Deterministic PPP Test Clients
 
 /// Minimal in-memory loopback `PPPNetworkBridge` for pure protocol tests.
-private actor MockPPPNetworkBridge: PPPNetworkBridge {
+actor MockPPPNetworkBridge: PPPNetworkBridge {
     var pool: PPPIPAddressPool
     var receivedIPv4: [Data] = []
     var outboundBySession: [String: @Sendable (Data) async -> Void] = [:]
@@ -65,7 +65,7 @@ private actor MockPPPNetworkBridge: PPPNetworkBridge {
 }
 
 /// Async buffered PPP frame reader on a `VirtualSerialEndpoint`.
-private actor TestPPPClientPeer {
+actor TestPPPClientPeer {
     let endpoint: VirtualSerialEndpoint
     var framer = PPPAsyncFramer()
     private var readTask: Task<Void, Never>?
@@ -582,7 +582,8 @@ struct PPPProtocolAndSessionTests {
             subnet: IPv4Subnet(cidr: "192.168.200.0/24")!,
             primaryDNS: IPv4Address(1, 1, 1, 1),
             secondaryDNS: IPv4Address(8, 8, 8, 8),
-            enableICMPProxy: true
+            enableICMPProxy: true,
+            hostServices: .standard(adding: [echoPort])
         )
         await natBridge.start()
 
@@ -711,7 +712,7 @@ struct PPPProtocolAndSessionTests {
         #expect(replyICMP.identifier == 0x1234)
         #expect(replyICMP.payload == Data("HelloPPP".utf8))
 
-        // 4. End-to-End TCP loopback to 127.0.0.1:echoPort over PPP -> UserspaceNATEngine!
+        // 4. End-to-End TCP loopback to gatewayIP:echoPort over PPP -> UserspaceNATEngine!
         let clientPort: UInt16 = 40_123
         let synTCP = TCPPacket(
             sourcePort: clientPort,
@@ -727,8 +728,8 @@ struct PPPProtocolAndSessionTests {
             ttl: 64,
             protocolNumber: IPProtocol.tcp.rawValue,
             source: clientIP,
-            destination: .loopback,
-            payload: synTCP.serialize(sourceIP: clientIP, destinationIP: .loopback)
+            destination: gatewayIP,
+            payload: synTCP.serialize(sourceIP: clientIP, destinationIP: gatewayIP)
         )
         try await peer.sendFrame(protocolID: PPPProtocol.ipv4, information: synIP.serialize())
 
@@ -759,8 +760,8 @@ struct PPPProtocolAndSessionTests {
             ttl: 64,
             protocolNumber: IPProtocol.tcp.rawValue,
             source: clientIP,
-            destination: .loopback,
-            payload: dataTCP.serialize(sourceIP: clientIP, destinationIP: .loopback)
+            destination: gatewayIP,
+            payload: dataTCP.serialize(sourceIP: clientIP, destinationIP: gatewayIP)
         )
         try await peer.sendFrame(protocolID: PPPProtocol.ipv4, information: dataIP.serialize())
 
@@ -833,7 +834,8 @@ struct PPPProtocolAndSessionTests {
             subnet: IPv4Subnet(cidr: "192.168.223.0/24")!,
             primaryDNS: IPv4Address(1, 1, 1, 1),
             secondaryDNS: IPv4Address(8, 8, 8, 8),
-            enableICMPProxy: false
+            enableICMPProxy: false,
+            hostServices: .standard(adding: [httpPort])
         )
         await natBridge.start()
 

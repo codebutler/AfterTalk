@@ -58,6 +58,9 @@ public struct PostScriptMetadata: Equatable, Sendable {
         self.isExitServerJob = isExitServerJob
     }
 
+    /// Upper bound kept for a client-declared `%%Pages:` value (Ch. 14 p. 14-27).
+    static let maxDeclaredPages = 100_000
+
     /// Parse DSC 2.0 structure comments from raw PostScript bytes (handles CR, LF, and CRLF line endings)
     /// per *Inside AppleTalk, 2nd Ed.*, Ch. 14 (pp. 14-18–14-33).
     public static func parse(_ data: Data) -> PostScriptMetadata {
@@ -144,8 +147,10 @@ public struct PostScriptMetadata: Equatable, Sendable {
                 if meta.pages == nil {
                     // `%%Pages: <num> [<order>]` — take only the leading page-count token.
                     let firstToken = cleanedValue.split(whereSeparator: { $0 == " " || $0 == "\t" }).first
+                    // The count comes from the client, so keep it inside a printable range:
+                    // it is later added to the simulated engine page counter.
                     if let firstToken, let n = Int(firstToken) {
-                        meta.pages = n
+                        meta.pages = min(max(0, n), maxDeclaredPages)
                     }
                 }
             default:

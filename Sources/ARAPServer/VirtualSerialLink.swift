@@ -8,8 +8,8 @@
 public import Foundation
 public import AppleTalkCore
 
-/// Lightweight WASI-safe mutual exclusion lock for `VirtualSerialEndpoint`.
-private final class VirtualSerialLock: @unchecked Sendable {
+/// Lightweight WASI-safe mutual exclusion lock for `VirtualSerialEndpoint` and `DialInByteQueue`.
+final class VirtualSerialLock: @unchecked Sendable {
     #if !os(WASI)
     private let lock = NSLock()
     #endif

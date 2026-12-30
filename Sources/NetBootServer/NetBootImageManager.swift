@@ -121,11 +121,15 @@ private let netbootLogger = Logger(label: "com.codebutler.aftertalk.netboot")
 /// Errors thrown by ``NetBootImageManager`` when provisioning per-client shadow images.
 public enum NetBootImageError: Error, LocalizedError, Sendable {
     case shadowCreationFailed(String)
+    /// The clients folder already holds the maximum number of shadow images.
+    case tooManyClients(Int)
 
     public var errorDescription: String? {
         switch self {
         case .shadowCreationFailed(let path):
             return "Failed to create NetBoot client shadow image at \(path)."
+        case .tooManyClients(let limit):
+            return "The NetBoot clients folder already holds shadow images for \(limit) computers. Delete the folders of computers that no longer start up from this server."
         }
     }
 }
@@ -160,6 +164,18 @@ public actor NetBootImageManager {
     public let clientsDirectory: URL
     /// Default sparse shadow file size in bytes when no template shadow `.img` exists (default 64 MiB).
     public let defaultShadowSizeBytes: UInt64
+    /// Most client folders kept in `clientsDirectory`.
+    public let maxClients: Int
+
+    /// Shadow images being created, so repeated requests of one client share the work.
+    private var provisioning: [NetBootMACAddress: Task<NetBootShadowAllocation, any Error>] = [:]
+    /// Copies files one at a time, off the cooperative pool: a template can take seconds.
+    private let fileQueue = DispatchQueue(label: "com.codebutler.aftertalk.netboot.shadows", qos: .userInitiated)
+    /// Modification date of a shadow image that no client has written to.
+    private static let unusedShadowDate = Date(timeIntervalSince1970: 946_684_800)
+    /// Seconds before an unused shadow image may be deleted for another client. A Mac that is
+    /// starting up writes to its shadow image long before that.
+    private static let unusedShadowLifetime: TimeInterval = 600
 
     /// Create a NetBoot image manager.
     ///
@@ -170,8 +186,10 @@ public actor NetBootImageManager {
     public init(
         imagesDirectory: URL,
         clientsDirectory: URL? = nil,
-        defaultShadowSizeBytes: UInt64 = 64 * 1024 * 1024
+        defaultShadowSizeBytes: UInt64 = 64 * 1024 * 1024,
+        maxClients: Int = 256
     ) {
+        self.maxClients = max(1, maxClients)
         self.imagesDirectory = imagesDirectory
         self.clientsDirectory = clientsDirectory ?? imagesDirectory.appendingPathComponent("NetBootClients", isDirectory: true)
         self.defaultShadowSizeBytes = defaultShadowSizeBytes
@@ -259,13 +277,72 @@ public actor NetBootImageManager {
     /// Uses `FileManager.default.copyItem` when a shadow template exists (which leverages APFS
     /// copy-on-write cloning on macOS and reflinks on supported Linux filesystems), or creates a
     /// sparse file sized to `defaultShadowSizeBytes` so disk blocks are only consumed on write.
+    ///
+    /// MAC addresses in BSDP requests are not verified, so the number of client folders is
+    /// limited to `maxClients`. At the limit, a folder that holds only a shadow image no client
+    /// ever wrote to makes room; images with data and folders with other files are never deleted.
     public func provisionShadowImage(
+        forClientMAC mac: NetBootMACAddress,
+        image: NetBootImageSet?
+    ) async throws -> NetBootShadowAllocation {
+        if let running = provisioning[mac] {
+            return try await running.value
+        }
+        let task = Task {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<NetBootShadowAllocation, any Error>) in
+                fileQueue.async { [self] in
+                    continuation.resume(with: Result { try createShadowImage(forClientMAC: mac, image: image) })
+                }
+            }
+        }
+        provisioning[mac] = task
+        defer { provisioning.removeValue(forKey: mac) }
+        return try await task.value
+    }
+
+    /// Make sure another client folder fits, deleting the oldest unused one if necessary.
+    ///
+    /// Only folders that hold nothing but the image and its AppleDouble file (`._shadow.img`,
+    /// written by `ensureDiskImageFinderInfo`) qualify, so files put there by hand are kept.
+    private nonisolated func makeRoomForClient() throws {
+        let fm = FileManager.default
+        let folders = try fm.contentsOfDirectory(
+            at: clientsDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ).filter { $0.lastPathComponent.hasPrefix("client-") }
+        guard folders.count >= maxClients else { return }
+
+        func modificationDate(_ url: URL) -> Date? {
+            (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        }
+        let cutoff = Date().addingTimeInterval(-Self.unusedShadowLifetime)
+        let unused = folders.compactMap { folder -> (url: URL, created: Date)? in
+            guard let names = try? fm.contentsOfDirectory(atPath: folder.path),
+                  Set(names).isSubset(of: ["shadow.img", "._shadow.img"]),
+                  modificationDate(folder.appendingPathComponent("shadow.img")) == Self.unusedShadowDate,
+                  let created = modificationDate(folder), created < cutoff else { return nil }
+            return (folder, created)
+        }
+        guard let oldest = unused.min(by: { $0.created < $1.created }) else {
+            throw NetBootImageError.tooManyClients(maxClients)
+        }
+        try fm.removeItem(at: oldest.url)
+        netbootLogger.info("Deleted unused NetBoot shadow image \(oldest.url.lastPathComponent)")
+    }
+
+    /// Find or create the shadow image. Runs on `fileQueue`.
+    private nonisolated func createShadowImage(
         forClientMAC mac: NetBootMACAddress,
         image: NetBootImageSet?
     ) throws -> NetBootShadowAllocation {
         let fm = FileManager.default
         let clientDirName = "client-\(mac.compactHex)"
         let clientDir = clientsDirectory.appendingPathComponent(clientDirName, isDirectory: true)
+        try fm.createDirectory(at: clientsDirectory, withIntermediateDirectories: true)
+        let isNewFolder = !fm.fileExists(atPath: clientDir.path)
+        if isNewFolder {
+            try makeRoomForClient()
+        }
         try fm.createDirectory(at: clientDir, withIntermediateDirectories: true)
 
         let shadowFileName = "shadow.img"
@@ -285,22 +362,37 @@ public actor NetBootImageManager {
             )
         }
 
+        // Create under another name, so that an interrupted copy is never taken for an image.
+        let partialURL = clientDir.appendingPathComponent("shadow.partial", isDirectory: false)
+        try? fm.removeItem(at: partialURL)
+        var isComplete = false
+        defer {
+            // A folder that was there before may hold other files, such as a moved image.
+            if !isComplete {
+                try? fm.removeItem(at: isNewFolder ? clientDir : partialURL)
+            }
+        }
+
         // Prefer copy-on-write cloning a template shadow/scratch image from the .nbi bundle if provided.
         if let templateRel = image?.shadowTemplateRelativePath,
            let templateURL = TFTPPathValidator.resolveSafePath(requested: templateRel, rootDirectory: imagesDirectory),
            fm.fileExists(atPath: templateURL.path) {
-            try fm.copyItem(at: templateURL, to: shadowURL)
+            try fm.copyItem(at: templateURL, to: partialURL)
             netbootLogger.info("Cloned NetBoot shadow image for \(mac) from \(templateRel)")
         } else {
             // Create a sparse writable shadow image file (occupies minimal host blocks until written).
-            guard fm.createFile(atPath: shadowURL.path, contents: nil) else {
+            guard fm.createFile(atPath: partialURL.path, contents: nil) else {
                 throw NetBootImageError.shadowCreationFailed(shadowURL.path)
             }
-            let handle = try FileHandle(forWritingTo: shadowURL)
+            let handle = try FileHandle(forWritingTo: partialURL)
             defer { try? handle.close() }
             try handle.truncate(atOffset: defaultShadowSizeBytes)
             netbootLogger.info("Created \(defaultShadowSizeBytes)-byte sparse NetBoot shadow image for \(mac)")
         }
+
+        try fm.setAttributes([.modificationDate: Self.unusedShadowDate], ofItemAtPath: partialURL.path)
+        try fm.moveItem(at: partialURL, to: shadowURL)
+        isComplete = true
 
         // Stamp HFS File Type `'dimg'` / Creator `'ddsk'` via `com.apple.FinderInfo` (macOS) or
         // AppleDouble `._shadow.img` (Linux) per `.LANDisk` `.OpenImageFile @ 0x10001f08`.
@@ -1143,7 +1235,9 @@ public actor NetBootServerCoordinator {
                 let tftpConfig = TFTPServerConfiguration(
                     host: configuration.bindHost,
                     port: configuration.tftpPort,
-                    rootDirectory: configuration.imagesDirectory
+                    rootDirectory: configuration.imagesDirectory,
+                    // Shadow images hold the clients' private data and are only shared over AFP.
+                    excludedDirectories: [clientsDir]
                 )
                 let tftp = TFTPServer(configuration: tftpConfig, onEvent: onTFTPEvent)
                 _ = try await tftp.start()
@@ -1173,7 +1267,8 @@ public actor NetBootServerCoordinator {
                     configuration: bsdpConfig,
                     shadowProvisioner: { mac, advImage in
                         let imageSet = imageByID[advImage.id]
-                        if let alloc = try? await mgr.provisionShadowImage(forClientMAC: mac, image: imageSet) {
+                        do {
+                            let alloc = try await mgr.provisionShadowImage(forClientMAC: mac, image: imageSet)
                             return NetBootShadowReplyInfo(
                                 sharedVolumeName: sharedVolName,
                                 shadowVolumeName: shadowVolName,
@@ -1182,15 +1277,10 @@ public actor NetBootServerCoordinator {
                                 afpUsername: afpUser,
                                 afpPassword: afpPass
                             )
+                        } catch {
+                            netbootLogger.error("No NetBoot shadow image for \(mac): \(error.localizedDescription)")
+                            return nil
                         }
-                        return NetBootShadowReplyInfo(
-                            sharedVolumeName: sharedVolName,
-                            shadowVolumeName: shadowVolName,
-                            shadowFileRelativePath: "client-\(mac.compactHex)/shadow.img",
-                            machineName: "NetBoot-\(mac.shortSuffix)",
-                            afpUsername: afpUser,
-                            afpPassword: afpPass
-                        )
                     },
                     onEvent: onBSDPEvent
                 )
@@ -1223,13 +1313,13 @@ public actor NetBootServerCoordinator {
                 startedA2 = a2Server
 
                 if a2Cfg.enableAppleTalkAFP {
-                    let volumeRoot = Self.resolveApple2AFPVolumeDirectory(a2Cfg, fallback: configuration.imagesDirectory)
+                    let (volumeRoot, isReadOnly) = Self.resolveApple2AFPVolumeDirectory(a2Cfg, fallback: configuration.imagesDirectory)
                     let a2VolName = String((a2Cfg.afpVolumeName.isEmpty ? A2BootConstants.defaultAFPVolumeName : a2Cfg.afpVolumeName).prefix(27))
                     let a2Vol = LocalFilesystemVolume(
                         name: a2VolName,
                         volumeID: 1,
                         rootPath: volumeRoot,
-                        readOnly: false
+                        readOnly: isReadOnly
                     )
                     let afpSocket = try await mux.openSocket(250)
                     let users = [AFPServerUser(username: effectiveUser, password: effectivePass)]
@@ -1255,7 +1345,7 @@ public actor NetBootServerCoordinator {
                     // so Apple IIgs GS/OS & Workstation Card clients recognize it as the startup config volume.
                     a2AFPConfig.volumeAccess[1] = AFPVolumeAccess(
                         guestAllowed: a2Cfg.afpAllowGuest,
-                        guestReadOnly: false,
+                        guestReadOnly: isReadOnly,
                         hasConfigInfo: true
                     )
 
@@ -1316,16 +1406,21 @@ public actor NetBootServerCoordinator {
         }
     }
 
-    private static func resolveApple2AFPVolumeDirectory(_ cfg: A2BootConfiguration, fallback: URL) -> URL {
+    /// Folder of the Apple II startup volume. The boot folder itself is shared read-only,
+    /// because it holds the boot images that other computers start up from.
+    static func resolveApple2AFPVolumeDirectory(
+        _ cfg: A2BootConfiguration,
+        fallback: URL
+    ) -> (url: URL, isReadOnly: Bool) {
         if let explicit = cfg.afpVolumeDirectory {
-            return explicit
+            return (explicit, false)
         }
         let base = cfg.bootDirectory ?? fallback
         let a2Files = base.appendingPathComponent("A2FILES", isDirectory: true)
         if (try? a2Files.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            return a2Files
+            return (a2Files, false)
         }
-        return base
+        return (base, true)
     }
 
     /// Stop all running PowerPC and Apple II NetBoot subsystems gracefully.

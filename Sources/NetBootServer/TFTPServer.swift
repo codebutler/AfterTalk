@@ -46,6 +46,8 @@ public struct TFTPServerConfiguration: Sendable, Equatable {
     public var defaultTimeoutSeconds: Int
     /// Maximum retransmission attempts per unacknowledged packet before aborting a transfer.
     public var maxRetries: Int
+    /// Directories below `rootDirectory` that are not served.
+    public var excludedDirectories: [URL]
 
     /// Create a TFTP server configuration.
     public init(
@@ -54,8 +56,10 @@ public struct TFTPServerConfiguration: Sendable, Equatable {
         rootDirectory: URL,
         maxBlockSize: Int = TFTPConstants.defaultMaxBlockSize,
         defaultTimeoutSeconds: Int = TFTPConstants.defaultTimeoutSeconds,
-        maxRetries: Int = TFTPConstants.defaultMaxRetries
+        maxRetries: Int = TFTPConstants.defaultMaxRetries,
+        excludedDirectories: [URL] = []
     ) {
+        self.excludedDirectories = excludedDirectories
         self.host = host
         self.port = port
         self.rootDirectory = rootDirectory
@@ -188,6 +192,12 @@ private final class TFTPTransferSessionHandler: ChannelInboundHandler, @unchecke
     private var transfer: TFTPReadTransfer
     private var retryTimer: Scheduled<Void>?
     private var finished = false
+    /// Whether the client has acknowledged anything, which shows that its address is genuine.
+    private var hasClientReplied = false
+    /// Retransmissions before the first acknowledgement. An RRQ with a forged source address
+    /// must not make the server send many packets to someone else. A real client that lost
+    /// all of them repeats its RRQ.
+    private static let maxUnverifiedRetries = 2
     private let onComplete: @Sendable (Bool, UInt64, Int, String) -> Void
 
     init(
@@ -207,7 +217,20 @@ private final class TFTPTransferSessionHandler: ChannelInboundHandler, @unchecke
     /// Transmit the initial `OACK` or `DATA(1)` packet once the ephemeral TID channel becomes active.
     func startTransfer(on channel: any Channel, initialPacket: TFTPPacket) {
         sendPacket(initialPacket, on: channel)
+        guard transfer.phase != .failed else {
+            finish(succeeded: false, detail: "File read failed", channel: channel)
+            return
+        }
         scheduleTimeout(on: channel)
+    }
+
+    /// End the transfer if the client has stopped answering it, so that a client that restarted
+    /// on the same port can begin again. Called on the channel's event loop.
+    func endIfStalled(on channel: any Channel) -> Bool {
+        guard !finished else { return true }
+        guard hasClientReplied, transfer.retryCount > 0 else { return false }
+        finish(succeeded: false, detail: "Client restarted the transfer", channel: channel)
+        return true
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -232,6 +255,7 @@ private final class TFTPTransferSessionHandler: ChannelInboundHandler, @unchecke
 
         switch packet {
         case .ack(let blockNumber):
+            hasClientReplied = true
             let action = transfer.handleAck(blockNumber: blockNumber) { offset, length in
                 Self.readSlice(from: fileHandle, offset: offset, length: length)
             }
@@ -285,6 +309,10 @@ private final class TFTPTransferSessionHandler: ChannelInboundHandler, @unchecke
         let timeoutSec = Int64(max(1, transfer.negotiated.timeoutSeconds))
         retryTimer = channel.eventLoop.scheduleTask(in: .seconds(timeoutSec)) { [weak self, weak channel] in
             guard let self, let channel, !self.finished else { return }
+            if !self.hasClientReplied, self.transfer.retryCount >= Self.maxUnverifiedRetries {
+                self.finish(succeeded: false, detail: "No reply from client", channel: channel)
+                return
+            }
             switch self.transfer.handleTimeout() {
             case .send(let resend):
                 self.sendPacket(resend, on: channel)
@@ -361,6 +389,25 @@ private final class TFTPListenerHandler: ChannelInboundHandler, @unchecked Senda
 /// before opening files and spawning a dedicated ephemeral UDP TID socket per transfer.
 public actor TFTPServer {
     private static let maxRecentTransfers = 50
+    /// Most simultaneous transfers. Each holds a socket and an open file.
+    private static let maxTransfers = 64
+    /// Most simultaneous transfers for one IP address.
+    private static let maxTransfersPerHost = 8
+
+    /// Identifies a transfer by client TID and file, so a repeated RRQ is recognized.
+    private struct TransferKey: Hashable {
+        let clientAddress: String
+        let filename: String
+    }
+
+    /// A transfer in progress.
+    private struct ActiveTransfer {
+        let id: UInt64
+        let host: String
+        let handler: TFTPTransferSessionHandler
+        /// `nil` until the transfer socket is bound.
+        var channel: (any Channel)?
+    }
 
     /// Immutable configuration provided at initialization.
     public let configuration: TFTPServerConfiguration
@@ -371,7 +418,8 @@ public actor TFTPServer {
     private var boundPortValue: UInt16?
     private var isRunning = false
 
-    private var activeTransfersCount: Int = 0
+    private var activeTransfers: [TransferKey: ActiveTransfer] = [:]
+    private var nextTransferID: UInt64 = 1
     private var nextRecordID: UInt64 = 1
     private var transfersCompleted: UInt64 = 0
     private var requestsRejected: UInt64 = 0
@@ -479,7 +527,7 @@ public actor TFTPServer {
         }
 
         boundPortValue = nil
-        activeTransfersCount = 0
+        activeTransfers.removeAll()
         await onEvent?(.stopped)
     }
 
@@ -489,7 +537,7 @@ public actor TFTPServer {
             isRunning: isRunning,
             boundHost: configuration.host,
             boundPort: boundPortValue,
-            activeTransfers: activeTransfersCount,
+            activeTransfers: activeTransfers.count,
             transfersCompleted: transfersCompleted,
             requestsRejected: requestsRejected,
             totalBytesSent: totalBytesSent,
@@ -538,7 +586,7 @@ public actor TFTPServer {
             guard let safeURL = TFTPPathValidator.resolveSafePath(
                 requested: filename,
                 rootDirectory: configuration.rootDirectory
-            ) else {
+            ), !isExcluded(safeURL) else {
                 await rejectRequest(
                     on: listenerChannel,
                     to: remote,
@@ -563,6 +611,10 @@ public actor TFTPServer {
                 )
                 return
             }
+
+            let key = TransferKey(clientAddress: clientDesc, filename: filename)
+            let host = remote.ipAddress ?? clientDesc
+            guard await admitTransfer(key, host: host), isRunning else { return }
 
             let fileSize: UInt64
             let fileHandle: FileHandle
@@ -593,7 +645,8 @@ public actor TFTPServer {
                 TFTPTransferSessionHandler.readSlice(from: fileHandle, offset: offset, length: length)
             }
 
-            activeTransfersCount += 1
+            let transferID = nextTransferID
+            nextTransferID += 1
             let sessionHandler = TFTPTransferSessionHandler(
                 clientAddress: remote,
                 filename: filename,
@@ -602,6 +655,8 @@ public actor TFTPServer {
             ) { [weak self] succeeded, bytesSent, blksize, detail in
                 Task { [weak self] in
                     await self?.recordTransferFinished(
+                        key: key,
+                        transferID: transferID,
                         clientDesc: clientDesc,
                         filename: filename,
                         blockSize: blksize,
@@ -612,6 +667,8 @@ public actor TFTPServer {
                 }
             }
 
+            activeTransfers[key] = ActiveTransfer(id: transferID, host: host, handler: sessionHandler, channel: nil)
+
             // RFC 1350 §4: Bind a fresh ephemeral UDP socket (server TID) matching client IP family.
             let bindHost = remote.protocol == .inet6 ? "::" : configuration.host
             let tidBootstrap = DatagramBootstrap(group: group)
@@ -621,12 +678,15 @@ public actor TFTPServer {
 
             do {
                 let tidChannel = try await tidBootstrap.bind(host: bindHost, port: 0).get()
+                if activeTransfers[key]?.id == transferID {
+                    activeTransfers[key]?.channel = tidChannel
+                }
                 tidChannel.eventLoop.execute {
                     sessionHandler.startTransfer(on: tidChannel, initialPacket: initialPacket)
                 }
             } catch {
                 try? fileHandle.close()
-                activeTransfersCount = max(0, activeTransfersCount - 1)
+                removeTransfer(key, id: transferID)
                 await rejectRequest(
                     on: listenerChannel,
                     to: remote,
@@ -657,6 +717,50 @@ public actor TFTPServer {
                 code: .illegalOperation,
                 reason: "Only RRQ is accepted on port \(boundPortValue ?? configuration.port)"
             )
+        }
+    }
+
+    /// Whether `file` lies in one of the excluded directories. The comparison ignores case
+    /// because the file system may.
+    private func isExcluded(_ file: URL) -> Bool {
+        let root = configuration.rootDirectory.resolvingSymlinksInPath().standardizedFileURL.path
+        let path = file.path.lowercased()
+        return configuration.excludedDirectories.contains { directory in
+            let excluded = directory.resolvingSymlinksInPath().standardizedFileURL.path
+            // Excluding the root itself, or a parent, would disable the server.
+            guard excluded.hasPrefix(root + "/") else { return false }
+            return path == excluded.lowercased() || path.hasPrefix(excluded.lowercased() + "/")
+        }
+    }
+
+    /// Decide whether an RRQ starts a new transfer.
+    ///
+    /// A repeated RRQ is ignored: the transfer it started retransmits its own first packet
+    /// (RFC 1123 §4.2.3.1). Over the limits, the RRQ is dropped without an ERROR so that the
+    /// client asks again instead of giving up.
+    private func admitTransfer(_ key: TransferKey, host: String) async -> Bool {
+        if let existing = activeTransfers[key] {
+            guard let channel = existing.channel else { return false }
+            let handler = existing.handler
+            let ended = (try? await channel.eventLoop.submit { handler.endIfStalled(on: channel) }.get()) ?? true
+            guard ended else { return false }
+            removeTransfer(key, id: existing.id)
+        }
+        // Checked after the suspension above, and without another one before registration.
+        guard activeTransfers[key] == nil,
+              activeTransfers.count < Self.maxTransfers,
+              activeTransfers.values.count(where: { $0.host == host }) < Self.maxTransfersPerHost else {
+            requestsRejected += 1
+            tftpLogger.debug("TFTP ignored \(key.filename) from \(key.clientAddress): too many transfers")
+            return false
+        }
+        return true
+    }
+
+    /// Forget a transfer, unless a newer one took over its key.
+    private func removeTransfer(_ key: TransferKey, id: UInt64) {
+        if activeTransfers[key]?.id == id {
+            activeTransfers.removeValue(forKey: key)
         }
     }
 
@@ -693,6 +797,8 @@ public actor TFTPServer {
     }
 
     private func recordTransferFinished(
+        key: TransferKey,
+        transferID: UInt64,
         clientDesc: String,
         filename: String,
         blockSize: Int,
@@ -700,7 +806,7 @@ public actor TFTPServer {
         succeeded: Bool,
         detail: String
     ) async {
-        activeTransfersCount = max(0, activeTransfersCount - 1)
+        removeTransfer(key, id: transferID)
         if succeeded {
             transfersCompleted += 1
             totalBytesSent += bytesSent

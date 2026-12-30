@@ -513,8 +513,11 @@ public struct LPRSessionStateMachine: Sendable {
 
     /// Maximum allowed RFC 1179 §6.2 control file byte count before rejecting with NAK.
     public let maxControlFileBytes: Int
-    /// Maximum allowed RFC 1179 §6.3 data file byte count before rejecting with NAK.
+    /// Maximum RFC 1179 §6.3 data bytes accepted on one connection, over all of its data files,
+    /// before rejecting with NAK.
     public let maxDataFileBytes: Int
+    /// Maximum number of data files accepted on one connection.
+    static let maxDataFileCount = 256
     /// Maximum allowed LF-terminated RFC 1179 §5/§6 command line length before rejecting with NAK.
     public let maxCommandLineBytes: Int
     /// Maximum wire-byte shortfall tolerated for Classic Mac OS fixed-length §6.2/§6.3 transfers
@@ -527,6 +530,8 @@ public struct LPRSessionStateMachine: Sendable {
     private var activeQueue: String = ""
     private var controlFile: LPRControlFile?
     private var dataFiles: [ReceivedDataFile] = []
+    /// Bytes held in `dataFiles`.
+    private var completedDataBytes: Int { dataFiles.reduce(0) { $0 + $1.data.count } }
     private var finishedEOF = false
 
     /// Create a fresh RFC 1179 session state machine with configurable resource limits.
@@ -680,7 +685,9 @@ public struct LPRSessionStateMachine: Sendable {
 
                 case .receiveDataFile(let count, let name):
                     // RFC 1179 §6.3: reject oversized data files with NAK; otherwise ACK and read body.
-                    guard count <= maxDataFileBytes else {
+                    // Earlier files stay in memory until TCP EOF, so they count as well.
+                    guard count <= maxDataFileBytes - completedDataBytes,
+                          dataFiles.count < Self.maxDataFileCount else {
                         phase = .closed
                         actions.append(.sendNak)
                         actions.append(.closeConnection)
@@ -701,6 +708,8 @@ public struct LPRSessionStateMachine: Sendable {
 
             case .receivingControlFile(let queue, let fileName, let expectedBytes, var received):
                 // RFC 1179 §6.2: read exactly `expectedBytes` octets of control file content.
+                // Drop the reference held by `phase`, so appending does not copy the whole file.
+                phase = .awaitingSubcommand(queue: queue)
                 if received.count < expectedBytes {
                     let needed = expectedBytes - received.count
                     let available = min(needed, buffer.count)
@@ -734,6 +743,8 @@ public struct LPRSessionStateMachine: Sendable {
 
             case .receivingDataFileFixed(let queue, let fileName, let expectedBytes, var received):
                 // RFC 1179 §6.3: read exactly `expectedBytes` octets of print data.
+                // Drop the reference held by `phase`, so appending does not copy the whole file.
+                phase = .awaitingSubcommand(queue: queue)
                 if received.count < expectedBytes {
                     let needed = expectedBytes - received.count
                     let available = min(needed, buffer.count)
@@ -772,13 +783,15 @@ public struct LPRSessionStateMachine: Sendable {
                     phase = .receivingDataFileUntilEOF(queue: queue, fileName: fileName, received: received)
                     break loop
                 }
-                if received.count + buffer.count > maxDataFileBytes {
+                if completedDataBytes + received.count + buffer.count > maxDataFileBytes {
                     buffer.removeAll()
                     phase = .closed
                     actions.append(.sendNak)
                     actions.append(.closeConnection)
                     break loop
                 }
+                // Drop the reference held by `phase`, so appending does not copy the whole file.
+                phase = .awaitingSubcommand(queue: queue)
                 received.append(buffer)
                 buffer.removeAll(keepingCapacity: true)
                 phase = .receivingDataFileUntilEOF(queue: queue, fileName: fileName, received: received)

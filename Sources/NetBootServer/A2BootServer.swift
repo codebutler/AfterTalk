@@ -690,6 +690,10 @@ public actor A2BootServer {
     }
 
     private static let maxRecentActivity = 50
+    /// Most `RspCB` entries kept for exactly-once replies.
+    private static let maxCachedReplies = 256
+    /// Most boot stages tracked at once. A client that stops mid-stage never ends its entry.
+    private static let maxActiveStages = 256
 
     /// Server configuration provided at initialization.
     public let configuration: A2BootConfiguration
@@ -1133,6 +1137,10 @@ public actor A2BootServer {
             if let kind = request.kind {
                 let stageKey = ClientStageKey(clientAddress: clientAddrStr, kind: kind)
                 var prog = activeStages[stageKey] ?? ClientStageProgress(blocksServed: 0, bytesServed: 0, startedAt: now)
+                if activeStages[stageKey] == nil, activeStages.count >= Self.maxActiveStages,
+                   let oldest = activeStages.min(by: { $0.value.startedAt < $1.value.startedAt }) {
+                    activeStages.removeValue(forKey: oldest.key)
+                }
                 if request.blockNumber == 0 {
                     prog = ClientStageProgress(blocksServed: 1, bytesServed: UInt64(A2BootConstants.blockSize), startedAt: now)
                     activeStages[stageKey] = prog
@@ -1217,6 +1225,12 @@ public actor A2BootServer {
         // Netatalk `a2boot.c`: `atp_sresiovcnt = 1`, `iov_len = 4 + 512`).
         let replyPayload = response.encodeATPPacket(transactionID: atp.transactionID, sequence: 0, endOfMessage: true)
         if atp.isXO {
+            // Requester addresses are unauthenticated, so bound the RspCBs that lost or missing
+            // TRels leave behind. Losing one is harmless: every request here is read-only.
+            if xoCache.count >= Self.maxCachedReplies,
+               let oldest = xoCache.min(by: { $0.value.lastActivityAt < $1.value.lastActivityAt }) {
+                xoCache.removeValue(forKey: oldest.key)
+            }
             xoCache[xoKey] = CachedXOReply(
                 payload: replyPayload,
                 lastActivityAt: now,

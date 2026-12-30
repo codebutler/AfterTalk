@@ -81,6 +81,8 @@ public enum PrintBackendError: Error, Sendable, Equatable, CustomStringConvertib
     case inputReadFailed(String)
     /// Neither Ghostscript (`gs`) nor Poppler (`pdftops`) is available to convert PDF to PostScript.
     case pdfConversionUnavailable
+    /// Client-side input file is binary data that cannot be printed on the chosen printer.
+    case unsupportedInputFormat(String)
 
     /// Human-readable error message.
     public var description: String {
@@ -97,6 +99,8 @@ public enum PrintBackendError: Error, Sendable, Equatable, CustomStringConvertib
             return "Could not read input file: \(detail)"
         case .pdfConversionUnavailable:
             return "Cannot convert PDF to PostScript (install Ghostscript 'gs' or Poppler 'pdftops')."
+        case .unsupportedInputFormat(let detail):
+            return "Cannot print this file: \(detail)"
         }
     }
 }
@@ -166,22 +170,15 @@ public enum PrintOutputBackend {
             options: options
         )
         #else
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    let result = try process(
-                        data: data,
-                        title: title,
-                        receivedAt: receivedAt,
-                        mode: mode,
-                        printerType: printerType,
-                        options: options
-                    )
-                    continuation.resume(returning: result)
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+        return try await PrintToolRunner.runBlocking {
+            try process(
+                data: data,
+                title: title,
+                receivedAt: receivedAt,
+                mode: mode,
+                printerType: printerType,
+                options: options
+            )
         }
         #endif
     }
@@ -258,21 +255,26 @@ public enum PrintOutputBackend {
         case .savePNG(let directory):
             try ensureDirectory(directory)
             let psURL = uniqueFileURL(in: directory, baseName: baseName, ext: "ps")
-            let pngURL = uniqueFileURL(in: directory, baseName: baseName, ext: "png")
             do {
                 try data.write(to: psURL, options: .atomic)
             } catch {
                 throw PrintBackendError.writeFailed(error.localizedDescription)
             }
-            if convertPostScriptToPNG(inputPS: psURL, outputPNG: pngURL) {
-                try? FileManager.default.removeItem(at: psURL)
-                return PrintOutputResult(
-                    outputURL: pngURL,
-                    format: "PNG",
-                    detail: "Saved \(pngURL.lastPathComponent)"
-                )
+            let pngURLs = convertPostScriptToPNG(inputPS: psURL, directory: directory, baseName: baseName)
+            if let firstURL = pngURLs.first {
+                var detail = pngURLs.count == 1
+                    ? "Saved \(firstURL.lastPathComponent)"
+                    : "Saved \(pngURLs.count) PNG pages (\(firstURL.lastPathComponent)...)"
+                // Drop the PostScript original only when no declared page (`%%Pages:`, *Inside
+                // AppleTalk* Ch. 14 p. 14-27) is missing from the images.
+                let declaredPages = PostScriptMetadata.parse(data).pages ?? 1
+                if pngURLs.count >= declaredPages {
+                    try? FileManager.default.removeItem(at: psURL)
+                } else {
+                    detail += ", expected \(declaredPages) pages, original kept as \(psURL.lastPathComponent)"
+                }
+                return PrintOutputResult(outputURL: firstURL, format: "PNG", detail: detail)
             } else {
-                try? FileManager.default.removeItem(at: pngURL)
                 return PrintOutputResult(
                     outputURL: psURL,
                     format: "PostScript",
@@ -342,38 +344,56 @@ public enum PrintOutputBackend {
             return try writeRawSpool(data: data, directory: directory, baseName: baseName, ext: rawExt, formatLabel: "Raw (\(rawExt.uppercased()))")
         }
 
-        // Decode into pure-Swift RGBA pages
-        let decodedPages: [RasterPage]
+        // CUPS receives a PDF; decoding streams straight into the writer.
+        var pdfWriter = RasterPageEncoder.RasterPDFWriter()
+        var pageCount = 0
+        var firstPNG: URL?
+        if case .savePNG(let directory) = mode {
+            try ensureDirectory(directory)
+        }
+
+        /// Encode one page as soon as it is decoded, so only one uncompressed page is in memory.
+        func output(_ page: RasterPage) throws {
+            pageCount += 1
+            guard case .savePNG(let directory) = mode else {
+                pdfWriter.append(page)
+                return
+            }
+            let pngURL = uniqueFileURL(in: directory, baseName: "\(baseName)-p\(pageCount)", ext: "png")
+            do {
+                try RasterPageEncoder.encodePNG(page).write(to: pngURL, options: .atomic)
+            } catch {
+                throw PrintBackendError.writeFailed(error.localizedDescription)
+            }
+            if firstPNG == nil {
+                firstPNG = pngURL
+            }
+        }
+
         let diagnosticNote: String?
+        let isTruncated: Bool
         switch printerType {
-        case .imageWriterII:
-            let res = ImageWriterDecoder(
-                options: ImageWriterDecoderOptions(model: .imageWriterII, greenBarPaper: options.greenBarPaper)
-            ).decode(data)
-            decodedPages = res.pages
-            diagnosticNote = nil
-        case .imageWriterLQ:
-            let res = ImageWriterDecoder(
-                options: ImageWriterDecoderOptions(model: .imageWriterLQ, greenBarPaper: options.greenBarPaper)
-            ).decode(data)
-            decodedPages = res.pages
+        case .imageWriterII, .imageWriterLQ:
+            let model: ImageWriterModel = (printerType == .imageWriterLQ) ? .imageWriterLQ : .imageWriterII
+            isTruncated = try ImageWriterDecoder(
+                options: ImageWriterDecoderOptions(model: model, greenBarPaper: options.greenBarPaper)
+            ).decode(data, limits: .streaming, onPage: output).isTruncated
             diagnosticNote = nil
         case .deskWriter:
-            let res = PCL3Decoder().decode(data)
-            decodedPages = res.pages
+            isTruncated = try PCL3Decoder().decode(data, limits: .streaming, onPage: output).isTruncated
             diagnosticNote = nil
         case .styleWriter:
-            let res = StyleWriterDecoder().decode(data)
-            decodedPages = res.pages
+            let res = try StyleWriterDecoder().decode(data, limits: .streaming, onPage: output)
+            isTruncated = res.isTruncated
             diagnosticNote = res.summary
         case .laserWriter:
-            decodedPages = []
+            isTruncated = false
             diagnosticNote = nil
         }
 
         // If the stream is an opaque proprietary binary spool (e.g., ColorShare QuickDraw bands),
         // preserve it losslessly as raw spool bytes.
-        if decodedPages.isEmpty {
+        if pageCount == 0 {
             switch mode {
             case .savePDF(let directory), .savePNG(let directory), .savePostScript(let directory), .saveRaw(let directory):
                 var res = try writeRawSpool(
@@ -398,52 +418,60 @@ public enum PrintOutputBackend {
             }
         }
 
+        /// A job cut off at the page limit keeps its original bytes next to the output.
+        func truncationNote(directory: URL) throws -> String {
+            guard isTruncated else { return "" }
+            let raw = try writeRawSpool(data: data, directory: directory, baseName: baseName, ext: rawExt, formatLabel: "Raw")
+            return ", stopped at the page limit, original job kept as \(raw.outputURL?.lastPathComponent ?? rawExt)"
+        }
+
         switch mode {
         case .savePDF(let directory):
             try ensureDirectory(directory)
             let pdfURL = uniqueFileURL(in: directory, baseName: baseName, ext: "pdf")
-            let pdfData = RasterPageEncoder.encodePDF(decodedPages, title: effectiveTitle)
             do {
-                try pdfData.write(to: pdfURL, options: .atomic)
+                try pdfWriter.finish(title: effectiveTitle).write(to: pdfURL, options: .atomic)
             } catch {
                 throw PrintBackendError.writeFailed(error.localizedDescription)
             }
-            let pageSuffix = decodedPages.count > 1 ? " (\(decodedPages.count) pages)" : ""
+            let pageSuffix = pageCount > 1 ? " (\(pageCount) pages)" : ""
             return PrintOutputResult(
                 outputURL: pdfURL,
                 format: "PDF",
-                detail: "Saved \(pdfURL.lastPathComponent)\(pageSuffix)"
+                detail: "Saved \(pdfURL.lastPathComponent)\(pageSuffix)\(try truncationNote(directory: directory))"
             )
 
         case .savePNG(let directory):
-            try ensureDirectory(directory)
-            var firstURL: URL?
-            for (idx, page) in decodedPages.enumerated() {
-                let stem = decodedPages.count == 1 ? baseName : "\(baseName)-p\(idx + 1)"
-                let pngURL = uniqueFileURL(in: directory, baseName: stem, ext: "png")
-                let pngData = RasterPageEncoder.encodePNG(page)
-                do {
-                    try pngData.write(to: pngURL, options: .atomic)
-                } catch {
-                    throw PrintBackendError.writeFailed(error.localizedDescription)
-                }
-                if firstURL == nil {
-                    firstURL = pngURL
+            // A single-page job is named after the job alone, without a page suffix.
+            if pageCount == 1, let url = firstPNG {
+                let plainURL = uniqueFileURL(in: directory, baseName: baseName, ext: "png")
+                if (try? FileManager.default.moveItem(at: url, to: plainURL)) != nil {
+                    firstPNG = plainURL
                 }
             }
-            let summary = decodedPages.count == 1
-                ? "Saved \(firstURL?.lastPathComponent ?? "\(baseName).png")"
-                : "Saved \(decodedPages.count) PNG pages (\(firstURL?.lastPathComponent ?? baseName)...)"
-            return PrintOutputResult(outputURL: firstURL, format: "PNG", detail: summary)
+            let firstName = firstPNG?.lastPathComponent ?? "\(baseName).png"
+            let summary = pageCount == 1
+                ? "Saved \(firstName)"
+                : "Saved \(pageCount) PNG pages (\(firstName)...)"
+            return PrintOutputResult(
+                outputURL: firstPNG,
+                format: "PNG",
+                detail: summary + (try truncationNote(directory: directory))
+            )
 
         case .cupsPrinter(let printerName):
-            let pdfData = RasterPageEncoder.encodePDF(decodedPages, title: effectiveTitle)
-            return try spoolToCUPS(
-                data: pdfData,
+            let result = try spoolToCUPS(
+                data: pdfWriter.finish(title: effectiveTitle),
                 ext: "pdf",
                 baseName: baseName,
                 title: effectiveTitle,
                 printerName: printerName
+            )
+            guard isTruncated else { return result }
+            return PrintOutputResult(
+                outputURL: nil,
+                format: result.format,
+                detail: "\(result.detail), stopped at the limit of \(pageCount) pages"
             )
 
         case .savePostScript, .saveRaw:
@@ -480,23 +508,38 @@ public enum PrintOutputBackend {
         title: String?,
         printerName: String
     ) throws -> PrintOutputResult {
-        let tempDir = FileManager.default.temporaryDirectory
-        let tempFile = uniqueFileURL(in: tempDir, baseName: baseName, ext: ext)
+        // Keep the job in a private directory: the shared temporary directory is world-readable
+        // on Linux.
+        let tempDir: URL
+        let tempFile: URL
+        do {
+            tempDir = try PrintToolRunner.makePrivateTemporaryDirectory()
+            tempFile = tempDir.appendingPathComponent("\(baseName).\(ext)")
+        } catch {
+            throw PrintBackendError.writeFailed(error.localizedDescription)
+        }
+        defer { try? FileManager.default.removeItem(at: tempDir) }
         do {
             try data.write(to: tempFile, options: .atomic)
         } catch {
             throw PrintBackendError.writeFailed(error.localizedDescription)
         }
-        defer { try? FileManager.default.removeItem(at: tempFile) }
 
         let effectiveTitle = title ?? baseName
-        let (status, stdout, stderr) = runTool(
-            executable: "lp",
+        guard let lp = PrintToolRunner.findExecutable("lp") else {
+            throw PrintBackendError.cupsSpoolFailed("lp not found")
+        }
+        let result = PrintToolRunner.run(
+            executablePath: lp,
             arguments: ["-d", printerName, "-t", effectiveTitle, tempFile.path]
         )
-        guard status == 0 else {
-            let errMsg = stderr.isEmpty ? stdout : stderr
-            throw PrintBackendError.cupsSpoolFailed(errMsg.isEmpty ? "lp exited with status \(status)" : errMsg)
+        let stdout = String(decoding: result.stdout, as: UTF8.self)
+        guard result.succeeded else {
+            if result.stopReason == .timedOut {
+                throw PrintBackendError.cupsSpoolFailed("lp did not respond in time")
+            }
+            let errMsg = result.stderr.isEmpty ? stdout : String(decoding: result.stderr, as: UTF8.self)
+            throw PrintBackendError.cupsSpoolFailed(errMsg.isEmpty ? "lp exited with status \(result.status)" : errMsg)
         }
         let summary = trimWhitespaceAndNewlines(stdout)
         return PrintOutputResult(
@@ -526,8 +569,14 @@ public enum PrintOutputBackend {
         #if os(WASI)
         return []
         #else
-        let (status, stdout, _) = runTool(executable: "lpstat", arguments: ["-a"])
-        guard status == 0 else { return [] }
+        guard let lpstat = PrintToolRunner.findExecutable("lpstat") else { return [] }
+        let result = PrintToolRunner.run(
+            executablePath: lpstat,
+            arguments: ["-a"],
+            limits: PrintToolRunner.Limits(timeout: 15, maxOutputBytes: 1 << 20)
+        )
+        guard result.succeeded else { return [] }
+        let stdout = String(decoding: result.stdout, as: UTF8.self)
         var printers: [String] = []
         // `lpstat -a` emits one line per queue: "<queue-name> accepting requests since ...".
         for rawLine in stdout.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
@@ -553,14 +602,8 @@ public enum PrintOutputBackend {
         #if os(WASI)
         return try prepareJob(from: fileURL, for: printerType, colorMode: colorMode)
         #else
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    continuation.resume(returning: try prepareJob(from: fileURL, for: printerType, colorMode: colorMode))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+        return try await PrintToolRunner.runBlocking {
+            try prepareJob(from: fileURL, for: printerType, colorMode: colorMode)
         }
         #endif
     }
@@ -571,14 +614,8 @@ public enum PrintOutputBackend {
         #if os(WASI)
         return try preparePostScript(from: fileURL)
         #else
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    continuation.resume(returning: try preparePostScript(from: fileURL))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+        return try await PrintToolRunner.runBlocking {
+            try preparePostScript(from: fileURL)
         }
         #endif
     }
@@ -612,7 +649,6 @@ public enum PrintOutputBackend {
         }
 
         #if !os(WASI)
-        let imageExts: Set<String> = ["png", "jpg", "jpeg", "bmp", "ppm", "tif", "tiff", "gif"]
         if imageExts.contains(ext) || rawData.starts(with: Data(RasterPageEncoder.pngSignature)) {
             if let page = loadRasterImage(from: rawData, maxWidth: printerType == .imageWriterLQ ? 1440 : 576) {
                 switch printerType {
@@ -634,6 +670,8 @@ public enum PrintOutputBackend {
         }
         #endif
 
+        // Everything that was not decoded above must be text, not binary printed as characters.
+        try requirePlainText(rawData, fileExtension: ext)
         let text = String(data: rawData, encoding: .utf8)
             ?? String(decoding: rawData, as: UTF8.self)
         switch printerType {
@@ -645,6 +683,31 @@ public enum PrintOutputBackend {
             return VintagePrinterEncoder.encodeTextForDeskWriter(text)
         case .laserWriter:
             return wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
+        }
+    }
+
+    /// File name extensions treated as raster images.
+    private static let imageExts: Set<String> = ["png", "jpg", "jpeg", "bmp", "ppm", "tif", "tiff", "gif"]
+
+    /// Throw ``PrintBackendError/unsupportedInputFormat(_:)`` unless `data` can be printed as text.
+    ///
+    /// Rejects images and PDF by extension or signature, and any data with a NUL byte, which no
+    /// text encoding supported here (UTF-8, MacRoman, ASCII) uses.
+    private static func requirePlainText(_ data: Data, fileExtension ext: String) throws {
+        if ext == "pdf" || data.starts(with: Data("%PDF-".utf8)) {
+            throw PrintBackendError.unsupportedInputFormat("PDF files can only be sent to a PostScript printer")
+        }
+        let signatures: [Data] = [
+            Data(RasterPageEncoder.pngSignature),
+            Data([0xFF, 0xD8, 0xFF]),
+            Data("GIF87a".utf8),
+            Data("GIF89a".utf8),
+        ]
+        if imageExts.contains(ext) || signatures.contains(where: { data.starts(with: $0) }) {
+            throw PrintBackendError.unsupportedInputFormat("this image cannot be converted for the chosen printer")
+        }
+        if data.contains(0x00) {
+            throw PrintBackendError.unsupportedInputFormat("it is binary data, not text, PostScript or a printer stream")
         }
     }
 
@@ -680,6 +743,7 @@ public enum PrintOutputBackend {
         }
 
         // Plain text -> minimal DSC 2.0 PostScript document.
+        try requirePlainText(rawData, fileExtension: ext)
         let text = String(data: rawData, encoding: .utf8)
             ?? String(decoding: rawData, as: UTF8.self)
         return wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
@@ -819,6 +883,8 @@ public enum PrintOutputBackend {
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
             .replacingOccurrences(of: "\\", with: "-")
+            // Ghostscript expands `%d` in output file names as the page number.
+            .replacingOccurrences(of: "%", with: "-")
             .replacingOccurrences(of: "\0", with: "")
         let trimmed = String(cleaned.prefix(64)).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         let stem = trimmed.isEmpty ? "Print Job" : trimmed
@@ -845,42 +911,49 @@ public enum PrintOutputBackend {
     /// 1. macOS built-in `pstopdf`
     /// 2. Ghostscript `gs -sDEVICE=pdfwrite -dSAFER`
     /// 3. CUPS `cupsfilter -m application/pdf`
+    ///
+    /// A converter stopped by ``PrintToolRunner`` ends the search: the next one would run the
+    /// same endless program.
     private static func convertPostScriptToPDF(inputPS: URL, outputPDF: URL) -> Bool {
         // 1. macOS built-in pstopdf
-        if findExecutable("pstopdf") != nil {
-            let (status, _, _) = runTool(
-                executable: "pstopdf",
-                arguments: [inputPS.path, "-o", outputPDF.path]
+        if let pstopdf = PrintToolRunner.findExecutable("pstopdf") {
+            let result = PrintToolRunner.run(
+                executablePath: pstopdf,
+                arguments: [inputPS.path, "-o", outputPDF.path],
+                outputPath: outputPDF.path
             )
-            if status == 0, FileManager.default.fileExists(atPath: outputPDF.path) {
+            if result.stopReason != nil { return false }
+            if result.succeeded, FileManager.default.fileExists(atPath: outputPDF.path) {
                 return true
             }
         }
 
         // 2. Ghostscript (gs) with -dSAFER sandbox enabled for untrusted PostScript
-        if findExecutable("gs") != nil {
-            let (status, _, _) = runTool(
-                executable: "gs",
+        if let gs = PrintToolRunner.findExecutable("gs") {
+            let result = PrintToolRunner.run(
+                executablePath: gs,
                 arguments: [
                     "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
                     "-sDEVICE=pdfwrite",
-                    "-sOutputFile=\(outputPDF.path)",
+                    "-sOutputFile=\(PrintToolRunner.ghostscriptOutputPath(outputPDF.path))",
                     inputPS.path,
-                ]
+                ],
+                outputPath: outputPDF.path
             )
-            if status == 0, FileManager.default.fileExists(atPath: outputPDF.path) {
+            if result.stopReason != nil { return false }
+            if result.succeeded, FileManager.default.fileExists(atPath: outputPDF.path) {
                 return true
             }
         }
 
         // 3. CUPS filter (cupsfilter) emitting PDF bytes to stdout
-        if let cupsfilter = findExecutable("cupsfilter") ?? (FileManager.default.isExecutableFile(atPath: "/usr/sbin/cupsfilter") ? "/usr/sbin/cupsfilter" : nil) {
-            let (status, data) = runToolBinaryOutput(
+        if let cupsfilter = PrintToolRunner.findExecutable("cupsfilter") {
+            let result = PrintToolRunner.run(
                 executablePath: cupsfilter,
                 arguments: ["-m", "application/pdf", inputPS.path]
             )
-            if status == 0, data.starts(with: Data("%PDF-".utf8)) {
-                if (try? data.write(to: outputPDF, options: .atomic)) != nil {
+            if result.succeeded, result.stdout.starts(with: Data("%PDF-".utf8)) {
+                if (try? result.stdout.write(to: outputPDF, options: .atomic)) != nil {
                     return true
                 }
             }
@@ -889,24 +962,48 @@ public enum PrintOutputBackend {
         return false
     }
 
-    /// Rasterize a PostScript file to a PNG image via Ghostscript (`gs -sDEVICE=png16m`) if installed.
-    private static func convertPostScriptToPNG(inputPS: URL, outputPNG: URL) -> Bool {
-        if findExecutable("gs") != nil {
-            let (status, _, _) = runTool(
-                executable: "gs",
-                arguments: [
-                    "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
-                    "-r144",
-                    "-sDEVICE=png16m",
-                    "-sOutputFile=\(outputPNG.path)",
-                    inputPS.path,
-                ]
-            )
-            if status == 0, FileManager.default.fileExists(atPath: outputPNG.path) {
-                return true
-            }
+    /// Rasterize a PostScript file to one PNG image per page via Ghostscript
+    /// (`gs -sDEVICE=png16m`) if installed.
+    ///
+    /// Pages are written as `<baseName>.png` for a one-page job and `<baseName>-p<n>.png`
+    /// otherwise. Returns the images in page order, or an empty array on failure.
+    private static func convertPostScriptToPNG(inputPS: URL, directory: URL, baseName: String) -> [URL] {
+        guard let gs = PrintToolRunner.findExecutable("gs"),
+              let workDir = try? PrintToolRunner.makePrivateTemporaryDirectory() else {
+            return []
         }
-        return false
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        // A PNG file holds one page, so `%06d` gives every page its own file.
+        let pattern = PrintToolRunner.ghostscriptOutputPath(workDir.path) + "/page-%06d.png"
+        let result = PrintToolRunner.run(
+            executablePath: gs,
+            arguments: [
+                "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
+                "-r144",
+                "-sDEVICE=png16m",
+                "-sOutputFile=\(pattern)",
+                inputPS.path,
+            ],
+            outputPath: workDir.path
+        )
+        guard result.succeeded,
+              let names = try? FileManager.default.contentsOfDirectory(atPath: workDir.path) else {
+            return []
+        }
+        let pages = names.filter { $0.hasSuffix(".png") }.sorted()
+        var outputs: [URL] = []
+        for (index, name) in pages.enumerated() {
+            let stem = pages.count == 1 ? baseName : "\(baseName)-p\(index + 1)"
+            let target = uniqueFileURL(in: directory, baseName: stem, ext: "png")
+            do {
+                try FileManager.default.moveItem(at: workDir.appendingPathComponent(name), to: target)
+            } catch {
+                for url in outputs { try? FileManager.default.removeItem(at: url) }
+                return []
+            }
+            outputs.append(target)
+        }
+        return outputs
     }
 
     /// Decode a local raster image file (PNG/JPEG/BMP/TIFF via ImageIO on macOS, or PPM P6 cross-platform)
@@ -997,7 +1094,9 @@ public enum PrintOutputBackend {
         }
         guard let wStr = nextToken(), let hStr = nextToken(), let maxStr = nextToken(),
               let w = Int(wStr), let h = Int(hStr), let maxVal = Int(maxStr),
-              w > 0, h > 0, maxVal == 255 else {
+              w > 0, h > 0, maxVal == 255,
+              // Bound each side by the file size before multiplying, so a huge header cannot trap.
+              w <= bytes.count, h <= bytes.count / (w * 3) else {
             return nil
         }
         if idx < bytes.count && (bytes[idx] == 0x0A || bytes[idx] == 0x20 || bytes[idx] == 0x0D || bytes[idx] == 0x09) {
@@ -1018,8 +1117,8 @@ public enum PrintOutputBackend {
     /// or Poppler (`pdftops`).
     private static func convertPDFToPostScript(inputPDF: URL) -> Data? {
         // 1. Ghostscript (gs) PostScript Level 2 writer
-        if let gs = findExecutable("gs") {
-            let (status, data) = runToolBinaryOutput(
+        if let gs = PrintToolRunner.findExecutable("gs") {
+            let result = PrintToolRunner.run(
                 executablePath: gs,
                 arguments: [
                     "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
@@ -1028,111 +1127,25 @@ public enum PrintOutputBackend {
                     inputPDF.path,
                 ]
             )
-            if status == 0, !data.isEmpty {
-                return data
+            if result.stopReason != nil { return nil }
+            if result.succeeded, !result.stdout.isEmpty {
+                return result.stdout
             }
         }
 
         // 2. Poppler pdftops
-        if let pdftops = findExecutable("pdftops") {
-            let (status, data) = runToolBinaryOutput(
+        if let pdftops = PrintToolRunner.findExecutable("pdftops") {
+            let result = PrintToolRunner.run(
                 executablePath: pdftops,
                 arguments: [inputPDF.path, "-"]
             )
-            if status == 0, !data.isEmpty {
-                return data
+            if result.stopReason != nil { return nil }
+            if result.succeeded, !result.stdout.isEmpty {
+                return result.stdout
             }
         }
 
         return nil
-    }
-
-    /// Resolve an executable name by searching `PATH` followed by standard Unix/Homebrew directories.
-    private static func findExecutable(_ name: String) -> String? {
-        let searchPaths = [
-            "/usr/bin",
-            "/usr/sbin",
-            "/usr/local/bin",
-            "/opt/homebrew/bin",
-            "/bin",
-        ]
-        if let envPath = ProcessInfo.processInfo.environment["PATH"] {
-            for dir in envPath.split(separator: ":") {
-                let candidate = "\(dir)/\(name)"
-                if FileManager.default.isExecutableFile(atPath: candidate) {
-                    return candidate
-                }
-            }
-        }
-        for dir in searchPaths {
-            let candidate = "\(dir)/\(name)"
-            if FileManager.default.isExecutableFile(atPath: candidate) {
-                return candidate
-            }
-        }
-        return nil
-    }
-
-    /// Execute a host CLI tool capturing exit code, UTF-8 stdout, and UTF-8 stderr.
-    private static func runTool(executable: String, arguments: [String]) -> (Int32, String, String) {
-        guard let execPath = findExecutable(executable) else {
-            return (-1, "", "\(executable) not found")
-        }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: execPath)
-        process.arguments = arguments
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        do {
-            try process.run()
-            // Drain stdout and stderr concurrently so a verbose tool never deadlocks filling one
-            // OS pipe buffer while the parent is blocked waiting for EOF on the other pipe.
-            final class PipeBuffer: @unchecked Sendable {
-                var data = Data()
-            }
-            let outBox = PipeBuffer()
-            let errBox = PipeBuffer()
-            let group = DispatchGroup()
-            group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                outBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                group.leave()
-            }
-            group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
-                group.leave()
-            }
-            group.wait()
-            process.waitUntilExit()
-            return (
-                process.terminationStatus,
-                String(data: outBox.data, encoding: .utf8) ?? "",
-                String(data: errBox.data, encoding: .utf8) ?? ""
-            )
-        } catch {
-            return (-1, "", error.localizedDescription)
-        }
-    }
-
-    /// Execute a host CLI tool capturing exit code and raw binary stdout (discarding stderr).
-    private static func runToolBinaryOutput(executablePath: String, arguments: [String]) -> (Int32, Data) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executablePath)
-        process.arguments = arguments
-        let outPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return (process.terminationStatus, outData)
-        } catch {
-            return (-1, Data())
-        }
     }
     #endif
 }

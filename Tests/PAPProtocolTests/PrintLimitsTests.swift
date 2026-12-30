@@ -1,0 +1,208 @@
+// PrintLimitsTests.swift
+// PAPProtocolTests
+//
+// Regression tests for hostile numbers, oversize jobs, unsupported formats and external tools.
+
+import Foundation
+import Testing
+import AppleTalkCore
+@testable import PAPProtocol
+
+@Suite("Print Limits")
+struct PrintLimitsTests {
+
+    // MARK: - PostScript
+
+    @Test("A huge %%Pages value cannot overflow the page counter")
+    func declaredPages() {
+        let metadata = PostScriptMetadata.parse(Data("%!PS-Adobe-2.0\r%%Pages: 9223372036854775807\r%%EndComments\r".utf8))
+        #expect(metadata.pages == 100_000)
+        var state = VirtualLaserWriterState()
+        state.recordPrintedPages(.max)
+        state.recordPrintedPages(.max)
+        #expect(state.pageCount == .max)
+    }
+
+    @Test("idiv reports PostScript errors instead of trapping", arguments: [
+        ("7 2 idiv =", "3"), ("-7 2 idiv =", "-3"), ("1 0 idiv =", "undefinedresult"),
+        ("1e300 1 idiv =", "rangecheck"), ("-9223372036854775808 -1 idiv =", "undefinedresult"),
+    ])
+    func integerDivision(program: String, expected: String) {
+        var state = VirtualLaserWriterState()
+        let reply = state.handleUtilityPayload(Data(program.utf8))
+        #expect(String(decoding: reply, as: UTF8.self).contains(expected))
+    }
+
+    // MARK: - Raster decoders
+
+    @Test("Decoders stop at the page limit")
+    func pageLimit() {
+        let limits = RasterJobLimits(maxPages: 3, maxTotalPixels: .max)
+        var pages = 0
+        let imageWriter = ImageWriterDecoder().decode(
+            Data(String(repeating: "x\u{0C}", count: 10).utf8), limits: limits
+        ) { _ in pages += 1 }
+        #expect(pages == 3)
+        #expect(imageWriter.isTruncated)
+
+        pages = 0
+        let deskWriter = PCL3Decoder().decode(
+            Data(String(repeating: "x\u{0C}", count: 10).utf8), limits: limits
+        ) { _ in pages += 1 }
+        #expect(pages == 3)
+        #expect(deskWriter.isTruncated)
+    }
+
+    @Test("A page budget refuses pages beyond its pixel limit")
+    func pixelBudget() {
+        var budget = RasterJobBudget(limits: RasterJobLimits(maxPages: 100, maxTotalPixels: 250))
+        let reserved = (0..<3).map { _ in budget.reservePage(width: 10, height: 10) }
+        #expect(reserved == [true, true, false])
+        #expect(budget.isExhausted)
+    }
+
+    // MARK: - Document formats
+
+    @Test("Binary files are refused instead of printed as text", arguments: [
+        ("a.pdf", ClassicPrinterType.imageWriterII, Array("%PDF-1.4\n".utf8)),
+        ("a.png", .laserWriter, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 1]),
+        ("a.bin", .laserWriter, [0, 1, 2, 3, 0, 0xFF, 0xFE, 0]),
+    ])
+    func binaryInput(name: String, printer: ClassicPrinterType, bytes: [UInt8]) throws {
+        let folder = try PrintToolRunner.makePrivateTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent(name)
+        try Data(bytes).write(to: file)
+        #expect(throws: PrintBackendError.self) { try PrintOutputBackend.prepareJob(from: file, for: printer) }
+    }
+
+    @Test("Text files still print on every printer", arguments: [ClassicPrinterType.laserWriter, .imageWriterII, .deskWriter])
+    func textInput(printer: ClassicPrinterType) throws {
+        let folder = try PrintToolRunner.makePrivateTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("note.txt")
+        try Data("Caf\u{E9}\tmenu\r\n".utf8).write(to: file)
+        #expect(try !PrintOutputBackend.prepareJob(from: file, for: printer).isEmpty)
+    }
+
+    // MARK: - LPR
+
+    @Test("The LPR size limit covers all files of a connection")
+    func lprConnectionLimit() {
+        var session = LPRSessionStateMachine(maxDataFileBytes: 100)
+        _ = session.feed(Data([0x02] + Array("lp\n".utf8)))
+        func sendFile(_ size: Int) -> [LPRSessionAction] {
+            session.feed(Data([0x03] + Array("\(size) dfA001mac\n".utf8)) + Data(count: size + 1))
+        }
+        #expect(!sendFile(60).contains(.sendNak))
+        #expect(sendFile(60).contains(.sendNak))
+    }
+
+    // MARK: - GrayShare
+
+    @Test("A GrayShare client without the password cannot commit a job")
+    func grayShareAuthentication() throws {
+        var handler = GrayShareSessionHandler(
+            configuration: GrayShareServerConfiguration(printerName: "StyleWriter", password: "secret"),
+            sourceAddress: AppleTalkAddress(network: 1, node: 2, socket: 130)
+        )
+        func send(_ opcode: GrayShareOpcode, _ payload: [UInt8]) throws -> GrayShareSessionHandler.DispatchResult {
+            var message = GrayShareRequestHeader(opcode: opcode.rawValue, txID: 1, payloadLength: UInt32(payload.count)).encode()
+            message.append(contentsOf: payload)
+            let result = handler.handleMessage(message)
+            return try #require(result)
+        }
+        _ = try send(.openRequest, [])
+        // The session token from the open reply doubles as a spool token.
+        let commit = try send(.commitJobRequest, [0x47, 0x53, 0, 1, 0, 0])
+        #expect(commit.committedJob == nil)
+        #expect(GrayShareReplyHeader.decode(commit.replyFrame)?.errorCode == GrayShareErrorCode.badPassword)
+    }
+
+    @Test("A GrayShare client that writes more than the spool limit loses its session")
+    func grayShareSpoolLimit() throws {
+        var handler = GrayShareSessionHandler(
+            configuration: GrayShareServerConfiguration(printerName: "StyleWriter", maxSpoolBytes: 1_000)
+        )
+        func send(_ opcode: GrayShareOpcode, _ payload: Data) -> GrayShareSessionHandler.DispatchResult? {
+            handler.handleMessage(
+                GrayShareRequestHeader(opcode: opcode, txID: 1, payloadLength: UInt32(payload.count)).encode() + payload
+            )
+        }
+        let token = Data([0x47, 0x53, 0, 1])
+        let write = token + Data(count: 400)
+        _ = try #require(send(.openRequest, Data()))
+        #expect(send(.writeDataForkRequest, write) != nil)
+        #expect(send(.writeDataForkRequest, write) != nil)
+        // Committing the job makes the space available again.
+        #expect(try #require(send(.commitJobRequest, token + Data([0, 0]))?.committedJob).dataFork.count == 800)
+        #expect(send(.writeDataForkRequest, write) != nil)
+        #expect(send(.writeDataForkRequest, write) != nil)
+        #expect(send(.writeDataForkRequest, write) == nil)
+    }
+
+    #if !os(WASI)
+    // MARK: - External tools
+
+    @Test("A tool that hangs is stopped", .timeLimit(.minutes(1)))
+    func toolTimeout() async throws {
+        let result = try await PrintToolRunner.runBlocking {
+            PrintToolRunner.run(
+                executablePath: "/bin/sh", arguments: ["-c", "sleep 50"], limits: .init(timeout: 0.5)
+            )
+        }
+        #expect(!result.succeeded)
+        #expect(result.stopReason != nil)
+    }
+
+    @Test("A tool that writes too much is stopped", .timeLimit(.minutes(1)))
+    func toolOutputLimit() async throws {
+        let result = try await PrintToolRunner.runBlocking {
+            PrintToolRunner.run(
+                executablePath: "/bin/sh", arguments: ["-c", "while :; do echo xxxxxxxxxxxxxxxx; done"],
+                limits: .init(timeout: 30, maxOutputBytes: 10_000)
+            )
+        }
+        #expect(!result.succeeded)
+        #expect(result.stdout.count <= 10_000)
+    }
+
+    @Test("Cancelling a print task stops its tool", .timeLimit(.minutes(1)))
+    func toolCancellation() async throws {
+        let start = ContinuousClock.now
+        let task = Task {
+            try await PrintToolRunner.runBlocking {
+                PrintToolRunner.run(executablePath: "/bin/sh", arguments: ["-c", "sleep 50"])
+            }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        task.cancel()
+        _ = await task.result
+        #expect(ContinuousClock.now - start < .seconds(20))
+    }
+
+    @Test("Output of a normal tool is complete and percent signs are escaped for Ghostscript")
+    func toolSuccess() async throws {
+        let result = try await PrintToolRunner.runBlocking {
+            PrintToolRunner.run(executablePath: "/bin/sh", arguments: ["-c", "echo hello; echo oops >&2"])
+        }
+        #expect(result.succeeded)
+        #expect(result.stdout == Data("hello\n".utf8))
+        #expect(result.stderr == Data("oops\n".utf8))
+        #expect(PrintToolRunner.ghostscriptOutputPath("/a/50%d.pdf") == "/a/50%%d.pdf")
+    }
+
+    @Test("The shared server budget limits connections and bytes")
+    func serverBudget() {
+        let budget = ServerResourceBudget(maxConnections: 1, maxBytes: 100)
+        #expect(budget.openConnection())
+        #expect(!budget.openConnection())
+        budget.closeConnection()
+        #expect(budget.openConnection())
+        #expect(budget.reserve(60))
+        #expect(!budget.reserve(60))
+        budget.release(60)
+        #expect(budget.reserve(100))
+    }
+    #endif
+}

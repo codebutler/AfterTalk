@@ -219,7 +219,7 @@ public actor BSDPServer {
 
     public let configuration: BSDPServerConfiguration
     private var responder: NetBootProtocolResponder
-    private let shadowProvisioner: @Sendable (_ mac: NetBootMACAddress, _ image: NetBootAdvertisedImage) async -> NetBootShadowReplyInfo
+    private let shadowProvisioner: @Sendable (_ mac: NetBootMACAddress, _ image: NetBootAdvertisedImage) async -> NetBootShadowReplyInfo?
     private let onEvent: (@Sendable (BSDPServerEvent) async -> Void)?
 
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
@@ -240,10 +240,12 @@ public actor BSDPServer {
     ///   - configuration: Server IP, port, advertised images, and optional NetBoot 1.0 settings.
     ///   - shadowProvisioner: Async callback invoked on BSDP `SELECT` or NetBoot 1.0 boot to
     ///     provision a per-client writable shadow `.img` file on the `NetBootClients` AFP volume.
+    ///     `nil` means there is no shadow image; the client then gets no reply, because
+    ///     `.LANDisk` cannot boot without one.
     ///   - onEvent: Optional asynchronous event observer for CLI/GUI logging.
     public init(
         configuration: BSDPServerConfiguration,
-        shadowProvisioner: (@Sendable (_ mac: NetBootMACAddress, _ image: NetBootAdvertisedImage) async -> NetBootShadowReplyInfo)? = nil,
+        shadowProvisioner: (@Sendable (_ mac: NetBootMACAddress, _ image: NetBootAdvertisedImage) async -> NetBootShadowReplyInfo?)? = nil,
         onEvent: (@Sendable (BSDPServerEvent) async -> Void)? = nil
     ) {
         self.configuration = configuration
@@ -373,7 +375,7 @@ public actor BSDPServer {
         for (mac, ip) in responder.netBoot1.reservations {
             leaseMap[mac.description] = "\(ip) (reserved)"
         }
-        for (mac, ip) in responder.netBoot1Allocations {
+        for (mac, ip) in responder.netBoot1Allocations where responder.isNetBoot1LeaseActive(for: mac) {
             leaseMap[mac.description] = "\(ip) (pool)"
         }
         return BSDPServerSnapshot(
@@ -412,6 +414,11 @@ public actor BSDPServer {
         var precomputedShadow: NetBootShadowReplyInfo? = nil
         if let targetImage = resolveImageForPreProvision(request: request) {
             precomputedShadow = await shadowProvisioner(mac, targetImage)
+            guard precomputedShadow != nil else {
+                ignoredPacketsCount += 1
+                bsdpLogger.warning("BSDP ignoring \(mac): no shadow image available")
+                return
+            }
         }
         guard isRunning, lifecycleGeneration == gen, let activeChannel = self.channel else { return }
 
