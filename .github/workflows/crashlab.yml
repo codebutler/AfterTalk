@@ -1,0 +1,25 @@
+name: Crash lab (temporary)
+on:
+  push:
+    branches: [claude/project-thread-p2ykni]
+permissions:
+  contents: read
+jobs:
+  boot:
+    name: boot ${{ matrix.arm }} ${{ matrix.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: ["0 open", "10 open", "200 open", "200 gate"]
+        n: [1, 2]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          mkdir -p /tmp/pw && npm --prefix /tmp/pw install --no-audit --no-fund playwright >/dev/null
+          /tmp/pw/node_modules/.bin/playwright install --with-deps chromium >/dev/null
+          NODE_PATH=/tmp/pw/node_modules node scripts/wasm/demo/crashlab/run.mjs ${{ matrix.arm }} 6
