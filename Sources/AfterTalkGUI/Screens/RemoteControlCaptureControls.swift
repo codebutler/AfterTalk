@@ -223,6 +223,12 @@ enum RemoteToolbarMetrics {
     static let dropdownButtonWidth: Float = 42
     static let itemSpacing: Float = 2
     static let groupSpacing: Float = 10
+    /// Horizontal/vertical toolbar strip insets matching `MainToolbarStrip`.
+    static let stripPadX: Float = 6
+    static let stripPadY: Float = 4
+    /// Total height of the edge-to-edge Platinum toolbar strip above a sunken content well
+    /// (`padY + barHeight + padY + 2pt` bottom bevel + recessed border lip).
+    static let sunkenStripHeight: Float = barHeight + stripPadY * 2 + 2 // 38pt
 }
 
 /// Authentic Classic Mac OS 9 Platinum 2-segment icon-only bevel toggle (`[Observe | Control]`).
@@ -630,7 +636,11 @@ struct RemoteToolbarDropdownButton: Screen {
 /// `TimbuktuRemoteScreenView` and `ANARemoteScreenView`:
 ///
 /// `[Observe | Control]   [Screenshot] [Record/Stop 0:12]   [Keys ▾] [Clipboard ▾]   <tools>`
-/// followed by a crisp 2px full-width etched Platinum horizontal separator above the framebuffer.
+///
+/// When `sunkenContentWell` is `true`, renders edge-to-edge directly on Platinum
+/// window chrome with a flush CDEF 21 bottom lip (`yBevel` + `yBorder`) matching
+/// `MainToolbarStrip`, transitioning seamlessly into a sunken content well below
+/// with NO floating horizontal divider bar.
 @MainActor
 struct RemoteControlToolbarBar: Screen {
     let windowKey: String
@@ -641,6 +651,7 @@ struct RemoteControlToolbarBar: Screen {
     let canControl: Bool
     let disabledControlTooltip: String
     let canSendKeys: Bool
+    let sunkenContentWell: Bool
     let onSelectMode: (Bool) -> Void
     let onSendKeyCombo: (ClassicMacSpecialKeyCombo) -> Void
     // Clipboard dropdown callbacks
@@ -664,6 +675,7 @@ struct RemoteControlToolbarBar: Screen {
         canControl: Bool,
         disabledControlTooltip: String = "Control Mode unavailable",
         canSendKeys: Bool,
+        sunkenContentWell: Bool = false,
         onSelectMode: @escaping (Bool) -> Void,
         onSendKeyCombo: @escaping (ClassicMacSpecialKeyCombo) -> Void,
         canPullClipboard: Bool,
@@ -684,6 +696,7 @@ struct RemoteControlToolbarBar: Screen {
         self.canControl = canControl
         self.disabledControlTooltip = disabledControlTooltip
         self.canSendKeys = canSendKeys
+        self.sunkenContentWell = sunkenContentWell
         self.onSelectMode = onSelectMode
         self.onSendKeyCombo = onSendKeyCombo
         self.canPullClipboard = canPullClipboard
@@ -697,10 +710,65 @@ struct RemoteControlToolbarBar: Screen {
         self.extraTools = extraTools
     }
 
+    private let nonScrollingChildFlags = ImGuiWindowFlags(
+        ImGuiWindowFlags_NoScrollbar.rawValue |
+        ImGuiWindowFlags_NoScrollWithMouse.rawValue
+    )
+
     @UIBuilder var body: Void {
+        if sunkenContentWell {
+            let stripHeight = RemoteToolbarMetrics.sunkenStripHeight
+            Child(
+                "##rc_toolbar_strip_\(windowKey)",
+                size: ImVec2(totalWidth, stripHeight),
+                childFlags: 0,
+                windowFlags: nonScrollingChildFlags
+            ) { [self] in
+                renderToolbarItems(
+                    startX: RemoteToolbarMetrics.stripPadX,
+                    rowY: RemoteToolbarMetrics.stripPadY
+                )
+
+                // Match `MainToolbarStrip`: flush bottom bevel + crisp 1px border where the
+                // sunken/recessed remote display content well begins (no floating divider rule).
+                if let dl = ImGui.GetWindowDrawList() {
+                    let wp = ImGui.GetWindowPos()
+                    let yBevel = (wp.y + stripHeight - 2).rounded()
+                    let yBorder = (wp.y + stripHeight - 1).rounded()
+                    let isDark = UI.isDarkMode
+                    let winActive = PlatinumIsWindowActive()
+                    let bevelCol: ImU32 = isDark
+                        ? IM_COL32(0x1C, 0x1E, 0x28, 0xFF)
+                        : IM_COL32(0xBB, 0xBB, 0xBB, 0xFF)
+                    let borderCol: ImU32 = !winActive
+                        ? (isDark ? IM_COL32(0x36, 0x38, 0x44, 0xFF) : IM_COL32(0x77, 0x77, 0x77, 0xFF))
+                        : (isDark ? IM_COL32(0x0E, 0x10, 0x16, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF))
+                    CImGui_DrawListAddRectFilled(dl, wp.x, yBevel, wp.x + totalWidth, yBevel + 1, bevelCol)
+                    CImGui_DrawListAddRectFilled(dl, wp.x, yBorder, wp.x + totalWidth, yBorder + 1, borderCol)
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
+            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
+        } else {
+            let rowY = UI.cursorPos.y
+            let startX = UI.cursorPos.x
+            renderToolbarItems(startX: startX, rowY: rowY)
+
+            // Crisp 2px CDEF 21 etched Platinum bottom separation rule directly above the framebuffer
+            SetCursorPos(ImVec2(startX, rowY + RemoteToolbarMetrics.barHeight + 5))
+            Canvas(width: totalWidth, height: 2) { dl, rect in
+                let l = Int32(rect.minX.rounded())
+                let t = Int32(rect.minY.rounded())
+                let r = Int32(rect.maxX.rounded())
+                let b = Int32(rect.maxY.rounded())
+                platinum_draw_separator(dl, l, t, r, b, true)
+            }
+            SetCursorPos(ImVec2(startX, rowY + RemoteToolbarMetrics.barHeight + 13))
+        }
+    }
+
+    @UIBuilder private func renderToolbarItems(startX: Float, rowY: Float) -> Void {
         let icons = SystemIconTextures.shared
-        let rowY = UI.cursorPos.y
-        let startX = UI.cursorPos.x
         let segTotalW = RemoteToolbarMetrics.segmentWidth * 2
         let groupGap = RemoteToolbarMetrics.groupSpacing
         let iconW = RemoteToolbarMetrics.iconButtonWidth
@@ -807,16 +875,5 @@ struct RemoteControlToolbarBar: Screen {
         // 4. Protocol-specific icon tools (Timbuktu FlashNote; ANA Lock + Actions ▾)
         SetCursorPos(ImVec2(xTools, rowY))
         extraTools(xTools, rowY)
-
-        // Crisp 2px CDEF 21 etched Platinum bottom separation rule directly above the framebuffer
-        SetCursorPos(ImVec2(startX, rowY + RemoteToolbarMetrics.barHeight + 5))
-        Canvas(width: totalWidth, height: 2) { dl, rect in
-            let l = Int32(rect.minX.rounded())
-            let t = Int32(rect.minY.rounded())
-            let r = Int32(rect.maxX.rounded())
-            let b = Int32(rect.maxY.rounded())
-            platinum_draw_separator(dl, l, t, r, b, true)
-        }
-        SetCursorPos(ImVec2(startX, rowY + RemoteToolbarMetrics.barHeight + 13))
     }
 }

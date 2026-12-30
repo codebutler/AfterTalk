@@ -38,17 +38,17 @@ struct RemoteHostHeaderBar: Screen {
         return PlatformBridge.isBrowserHosted ? "Sign Out" : "Disconnect"
     }
 
-    private static func actionSpecs(
+    private static func actionLabels(
         for session: RemoteHostSession,
         width: Float,
         hasSwitchHost: Bool
-    ) -> [(label: String, minWidth: Float)] {
-        var specs: [(String, Float)] = []
+    ) -> [String] {
+        var labels: [String] = []
         if hasSwitchHost && width >= 430 {
-            specs.append(("Switch Host...", 92))
+            labels.append("Switch Host...")
         }
-        specs.append((disconnectLabel(for: session), 76))
-        return specs
+        labels.append(disconnectLabel(for: session))
+        return labels
     }
 
     /// Computes the exact rendered height of this banner for explicit cursor
@@ -62,7 +62,7 @@ struct RemoteHostHeaderBar: Screen {
             width: width,
             headline: session.headerSummaryText,
             detail: session.headerTooltipText,
-            actionLabels: actionSpecs(for: session, width: width, hasSwitchHost: hasSwitchHost),
+            actionLabels: actionLabels(for: session, width: width, hasSwitchHost: hasSwitchHost),
             maxDetailLines: 1
         )
     }
@@ -76,14 +76,12 @@ struct RemoteHostHeaderBar: Screen {
                     "Switch Host...",
                     idSuffix: "switch_host",
                     tooltip: "Switch to another saved host or local machine",
-                    minWidth: 92,
                     action: onSwitchHost
                 ))
             }
             list.append(PlatinumBannerAction(
                 disconnectTitle,
                 idSuffix: "disconnect",
-                minWidth: 76,
                 action: onDisconnect
             ))
             return list
