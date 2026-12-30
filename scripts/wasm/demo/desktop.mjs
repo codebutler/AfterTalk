@@ -575,50 +575,18 @@ export async function bootDesktop(bootOptions = {}) {
 
       stageEl.appendChild(winEl);
       const surfaceEl = winEl.querySelector('.terminal-surface');
-      const resizeHandle = winEl.querySelector('.mac-resize-handle');
 
       terminalState = { winEl, host: null };
-      wm.register('terminal', winEl, { onClose: closeTerminalWindow });
+      wm.register('terminal', winEl, {
+        onClose: closeTerminalWindow,
+        onResize: ({ w, h, maxW, maxH }) => {
+          winEl.style.width = `${Math.max(440, Math.min(maxW, w))}px`;
+          winEl.style.height = `${Math.max(240, Math.min(maxH, h))}px`;
+          terminalState?.host?.fit();
+        },
+      });
       wm.focus('terminal');
       refreshTaskbar();
-
-      if (resizeHandle) {
-        let resizing = false;
-        let startX = 0;
-        let startY = 0;
-        let origW = 0;
-        let origH = 0;
-
-        resizeHandle.addEventListener('pointerdown', (e) => {
-          if (e.button !== 0) return;
-          e.stopPropagation();
-          e.preventDefault();
-          wm.focus('terminal');
-          resizing = true;
-          startX = e.clientX;
-          startY = e.clientY;
-          origW = winEl.offsetWidth;
-          origH = winEl.offsetHeight;
-          resizeHandle.setPointerCapture?.(e.pointerId);
-        });
-        resizeHandle.addEventListener('pointermove', (e) => {
-          if (!resizing) return;
-          const maxW = Math.max(440, stageEl.clientWidth - winEl.offsetLeft - 8);
-          const maxH = Math.max(240, stageEl.clientHeight - winEl.offsetTop - 8);
-          const nextW = Math.max(440, Math.min(maxW, origW + (e.clientX - startX)));
-          const nextH = Math.max(240, Math.min(maxH, origH + (e.clientY - startY)));
-          winEl.style.width = `${nextW}px`;
-          winEl.style.height = `${nextH}px`;
-          terminalState?.host?.fit();
-        });
-        const endResize = () => {
-          if (!resizing) return;
-          resizing = false;
-          terminalState?.host?.fit();
-        };
-        resizeHandle.addEventListener('pointerup', endResize);
-        resizeHandle.addEventListener('pointercancel', endResize);
-      }
 
       surfaceEl.addEventListener('pointerdown', () => {
         wm.focus('terminal');

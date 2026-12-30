@@ -17,6 +17,7 @@ import {
   computeAutoBootDesktopLayout,
   computeInitialAfterTalkSize,
   computeMachineWindowPlacement,
+  computeResizedMachineBox,
   computeTerminalWindowRect,
   fitAspectBox,
   getDesktopIconRailRect,
@@ -284,4 +285,39 @@ test('computeInitialAfterTalkSize, plist builder, fitAspectBox, and selectMainAf
     { x: 18, y: 18, w: 644, h: 432 },
   ]);
   assert.deepEqual(picked, { x: 18, y: 18, w: 644, h: 432 });
+});
+
+test('computeResizedMachineBox keeps aspect ratio, snaps to whole scales, and clamps to stage and minimum', () => {
+  const { MACHINE_CHROME_W: cw, MACHINE_CHROME_H: ch, MIN_TILED_BODY_W, MIN_TILED_BODY_H } = DESKTOP_LAYOUT_CONSTANTS;
+  const resize = (bodyW, bodyH, extra = {}) => computeResizedMachineBox({
+    nativeW: 640,
+    nativeH: 480,
+    outerW: bodyW + cw,
+    outerH: bodyH + ch,
+    maxOuterW: 4000,
+    maxOuterH: 4000,
+    ...extra,
+  });
+
+  // Unchanged size is a no-op.
+  assert.deepEqual(resize(640, 480), { bodyW: 640, bodyH: 480, outerW: 640 + cw, outerH: 480 + ch, scale: 1 });
+
+  // Dragging along a single axis grows and shrinks both dimensions proportionally.
+  for (const [w, h, grows] of [[840, 480, true], [640, 700, true], [440, 480, false], [640, 260, false]]) {
+    const box = resize(w, h);
+    assert.equal(box.scale > 1, grows, `${w}x${h} -> scale ${box.scale}`);
+    assert.ok(Math.abs(box.bodyW / box.bodyH - 640 / 480) < 0.01);
+  }
+
+  // Near-integer scales snap to exact multiples.
+  assert.equal(resize(650, 488).scale, 1);
+  assert.equal(resize(1270, 950).scale, 2);
+
+  // Stage bounds win over the pointer and over snapping.
+  const capped = resize(1280, 960, { maxOuterW: 1000, maxOuterH: 700 });
+  assert.ok(capped.outerW <= 1000 && capped.outerH <= 700);
+
+  // Inverted drags stop at the minimum usable size.
+  const tiny = resize(-500, -500);
+  assert.ok(tiny.bodyW >= MIN_TILED_BODY_W && tiny.bodyH >= MIN_TILED_BODY_H);
 });
