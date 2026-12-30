@@ -221,9 +221,9 @@ class Mac:
         self._spawn(["Xvfb", self.display, "-screen", "0", f"{self.width}x{self.height}x24", "-ac", "-noreset"], "xvfb")
         wait_until("Xvfb", lambda: self._x(["xdotool", "getdisplaygeometry"], check=False).returncode == 0, 15)
         self._spawn(["BasiliskII", "--config", str(self.dir / "prefs")], "emulator")
-        # No window manager runs here, so focus the window directly once it is mapped.
-        find = ["xdotool", "search", "--onlyvisible", "--name", "^Basilisk II", "windowmove", "0", "0", "windowfocus"]
-        wait_until("the emulator window", lambda: self._x(find, check=False).returncode == 0, 30)
+        # With no window manager, SDL takes the keyboard focus itself once its window is up.
+        move = ["xdotool", "getwindowfocus", "windowmove", "0", "0"]
+        wait_until("the emulator window", lambda: self._x(move, check=False).returncode == 0, 30)
 
     def _spawn(self, argv: Sequence[str], name: str) -> None:
         env = {**self._env, "HOME": str(self.dir)}
