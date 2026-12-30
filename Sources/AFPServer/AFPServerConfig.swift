@@ -505,6 +505,9 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
     public var autoRestoreTypeCreator: Bool
     /// Upstream AFP-over-TCP proxy settings when `kind == .remoteAFP` (secrets stripped before disk persistence).
     public var remoteAFPConfig: RemoteAFPProxyConfig?
+    /// Guests may read but not change files, while signed-in users keep the volume's own access.
+    /// `false` for shares saved before this setting existed.
+    public var guestReadOnly: Bool
 
     /// Convenience predicate returning `true` when this share is backed by a classic Mac disk image.
     public var isDiskImage: Bool {
@@ -527,8 +530,10 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         quotaMegabytes: UInt64? = nil,
         legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
         autoRestoreTypeCreator: Bool = false,
-        remoteAFPConfig: RemoteAFPProxyConfig? = nil
+        remoteAFPConfig: RemoteAFPProxyConfig? = nil,
+        guestReadOnly: Bool = false
     ) {
+        self.guestReadOnly = guestReadOnly
         self.id = id
         self.name = name
         self.path = path
@@ -562,6 +567,7 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         remoteAFPConfig = (decodedKind == .remoteAFP)
             ? try c.decodeIfPresent(RemoteAFPProxyConfig.self, forKey: .remoteAFPConfig)?.withoutSecrets()
             : nil
+        guestReadOnly = try c.decodeIfPresent(Bool.self, forKey: .guestReadOnly) ?? false
     }
 
     /// Editable gigabytes string for Settings → AppleShare `Max Size (GB)` input fields.

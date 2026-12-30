@@ -31,6 +31,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# The port becomes part of the systemd unit.
+if [[ -n "$LAN_PORT" && ! "$LAN_PORT" =~ ^[0-9]{1,5}$ ]]; then
+  echo "--lan-port must be a port number." >&2
+  exit 2
+fi
+
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "Please run as root (sudo $0 ...)." >&2
   exit 1
@@ -55,8 +61,9 @@ chown -R aftertalk:aftertalk /etc/aftertalk /var/lib/aftertalk /run/aftertalk
 chmod 0750 /etc/aftertalk
 
 if [[ ! -f /etc/aftertalk/daemon.json ]]; then
-  su -s /bin/sh aftertalk -c \
-    "'$AFT_PATH' daemon init --config /etc/aftertalk/daemon.json --host-name '$HOST_NAME' --interface '$IFACE'"
+  # runuser passes the arguments on as they are, without a shell.
+  runuser -u aftertalk -- "$AFT_PATH" daemon init --config /etc/aftertalk/daemon.json \
+    --host-name "$HOST_NAME" --interface "$IFACE"
 fi
 
 EXTRA_FLAGS=""
@@ -84,6 +91,12 @@ ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
 RestartSec=5s
 
+# Hardening. Shared folders stay writable wherever they are, home folders included.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/etc/aftertalk /var/lib/aftertalk /run/aftertalk
+
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -96,8 +109,8 @@ echo "================================================================"
 echo "AfterTalk headless daemon is running on '${HOST_NAME}'."
 echo "Generating a single-use admin pairing key..."
 echo "================================================================"
-su -s /bin/sh aftertalk -c \
-  "'$AFT_PATH' daemon invite --config /etc/aftertalk/daemon.json --role admin --label 'Initial Admin'"
+runuser -u aftertalk -- "$AFT_PATH" daemon invite --config /etc/aftertalk/daemon.json \
+  --role admin --label "Initial Admin"
 echo ""
 echo "Paste the aftadmin1... key into AfterTalk (Switch Host -> Pair New Host)"
 echo "or the Browser Admin GUI at https://codebutler.github.io/AfterTalk/admin/."

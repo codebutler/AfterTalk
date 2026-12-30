@@ -9,8 +9,10 @@
 //   [0..7]   Magic:    "AFTCRED1" (8 ASCII bytes)
 //   [8]      Version:  0x01
 //   [9]      KDF Mode: 0x00 = raw 256-bit key file / SymmetricKey
-//                      0x01 = HKDF-SHA256 (RFC 5869) derived from passphrase + salt
-//   [10..41] Salt:     32 bytes (all zero for mode 0x00; CSPRNG salt for mode 0x01)
+//                      0x01 = HKDF-SHA256 (RFC 5869) derived from passphrase + salt.
+//                             Read only: HKDF is fast, so a stolen file allows quick guessing.
+//                      0x02 = PBKDF2-HMAC-SHA256 (RFC 8018 section 5.2), 600,000 iterations
+//   [10..41] Salt:     32 bytes (all zero for mode 0x00; CSPRNG salt for 0x01 and 0x02)
 //   [42..53] Nonce:    12 bytes (RFC 8439 ChaCha20-Poly1305 96-bit nonce)
 //   [54..]   Payload:  ChaCha20-Poly1305 ciphertext || 16-byte Poly1305 tag
 //                      AAD = header bytes [0..41] (magic || version || kdfMode || salt)
@@ -61,8 +63,8 @@ public enum EncryptedCredentialKeySource: Sendable {
     /// Uses an explicit 256-bit symmetric key in memory (e.g., from an environment
     /// variable or unit test fixture).
     case symmetricKey(SymmetricKey)
-    /// Derives a 256-bit symmetric key from a passphrase using HKDF-SHA256
-    /// (RFC 5869) with a per-vault 32-byte random salt.
+    /// Derives a 256-bit symmetric key from a passphrase using PBKDF2-HMAC-SHA256
+    /// (RFC 8018 section 5.2) with a per-vault 32-byte random salt.
     case passphrase(String)
 }
 
@@ -84,7 +86,12 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
     /// KDF mode byte: raw 256-bit symmetric key (key file or in-memory key).
     private static let kdfModeRawKey: UInt8 = 0x00
     /// KDF mode byte: RFC 5869 HKDF-SHA256 from passphrase + 32-byte salt.
+    /// Older vaults use it. The next change to such a vault replaces it with PBKDF2.
     private static let kdfModePassphraseHKDF: UInt8 = 0x01
+    /// KDF mode byte: RFC 8018 PBKDF2-HMAC-SHA256 from passphrase + 32-byte salt.
+    private static let kdfModePassphrasePBKDF2: UInt8 = 0x02
+    /// Work factor of mode 0x02. The mode byte implies it, so another value needs another mode.
+    private static let pbkdf2Iterations = 600_000
     /// Fixed salt length in bytes (always present in header for fixed offsets).
     private static let saltLength = 32
     /// RFC 8439 ChaCha20-Poly1305 nonce length (96 bits).
@@ -108,6 +115,9 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
     public let vaultURL: URL
     private let keySource: EncryptedCredentialKeySource
     private let lock = NSLock()
+    /// The last PBKDF2 result. Deriving it again for every read would take a large part of a
+    /// second each time. Guarded by `lock`.
+    private var derivedKey: (salt: Data, key: SymmetricKey)?
 
     /// Creates an encrypted file credential store at `vaultURL`.
     ///
@@ -187,7 +197,7 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
     }
 
     public func removeAll(serverKey: String) throws {
-        try lock.withLock {
+        try withMutationLock {
             var payload = try loadPayloadLocked()
             var changed = false
             for kind in CredentialKind.allCases {
@@ -207,7 +217,7 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
     /// Ensures the key file (if `.keyFile`) and an initialized empty vault exist
     /// on disk with strict `0600` permissions.
     public func ensureInitialized() throws {
-        try lock.withLock {
+        try withMutationLock {
             if !FileManager.default.fileExists(atPath: vaultURL.path) {
                 try savePayloadLocked(VaultPayload())
             } else {
@@ -221,7 +231,7 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
     ///
     /// Storing an empty string removes the key so empty secrets are never persisted.
     public func setSecret(_ value: String, forKey key: String) throws {
-        try lock.withLock {
+        try withMutationLock {
             var payload = try loadPayloadLocked()
             if value.isEmpty {
                 payload.secrets.removeValue(forKey: key)
@@ -242,7 +252,7 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
 
     /// Removes a named secret from the encrypted vault.
     public func removeSecret(forKey key: String) throws {
-        try lock.withLock {
+        try withMutationLock {
             var payload = try loadPayloadLocked()
             if payload.secrets.removeValue(forKey: key) != nil {
                 try savePayloadLocked(payload)
@@ -264,6 +274,14 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
     }
 
     // MARK: - Internal Encryption / Decryption (Caller Holds `lock`)
+
+    /// Holds both locks for a read-modify-write of the vault. The file lock keeps another
+    /// process (daemon, CLI, desktop app) from saving an older copy over this change.
+    private func withMutationLock<T>(_ body: () throws -> T) throws -> T {
+        try lock.withLock {
+            try InterProcessFileLock.withExclusiveLock(for: vaultURL, body)
+        }
+    }
 
     private func loadPayloadLocked() throws -> VaultPayload {
         guard FileManager.default.fileExists(atPath: vaultURL.path) else {
@@ -377,9 +395,9 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
             let key = try loadOrCreateKeyFile(at: keyURL)
             return (Self.kdfModeRawKey, Data(repeating: 0, count: Self.saltLength), key)
         case .passphrase(let passphrase):
-            let salt = Self.randomBytes(count: Self.saltLength)
-            let key = Self.deriveKeyFromPassphrase(passphrase, salt: salt)
-            return (Self.kdfModePassphraseHKDF, salt, key)
+            // The nonce is new for every write, so the salt and key may stay the same.
+            let salt = derivedKey?.salt ?? Self.randomBytes(count: Self.saltLength)
+            return (Self.kdfModePassphrasePBKDF2, salt, passphraseKeyLocked(passphrase, salt: salt))
         }
     }
 
@@ -390,14 +408,48 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
         case (.keyFile(let keyURL), Self.kdfModeRawKey):
             return try loadExistingKeyFile(at: keyURL)
         case (.passphrase(let passphrase), Self.kdfModePassphraseHKDF):
-            return Self.deriveKeyFromPassphrase(passphrase, salt: salt)
+            return Self.deriveLegacyKeyFromPassphrase(passphrase, salt: salt)
+        case (.passphrase(let passphrase), Self.kdfModePassphrasePBKDF2):
+            return passphraseKeyLocked(passphrase, salt: salt)
         default:
             throw EncryptedCredentialStoreError.authenticationFailed
         }
     }
 
-    /// Derives a 256-bit key from a passphrase using RFC 5869 HKDF-SHA256.
-    private static func deriveKeyFromPassphrase(_ passphrase: String, salt: Data) -> SymmetricKey {
+    private func passphraseKeyLocked(_ passphrase: String, salt: Data) -> SymmetricKey {
+        if let derivedKey, derivedKey.salt == salt { return derivedKey.key }
+        let key = Self.pbkdf2SHA256(
+            password: Data(passphrase.utf8), salt: salt, iterations: Self.pbkdf2Iterations
+        )
+        derivedKey = (salt, key)
+        return key
+    }
+
+    /// PBKDF2-HMAC-SHA256 (RFC 8018 section 5.2) for one 32-byte output block.
+    static func pbkdf2SHA256(password: Data, salt: Data, iterations: Int) -> SymmetricKey {
+        // Copying this state saves hashing the password again in every iteration.
+        let keyed = HMAC<SHA256>(key: SymmetricKey(data: password))
+        // U1 = PRF(P, S || INT(1)), Ui = PRF(P, Ui-1), T1 = U1 xor U2 xor ... xor Uc.
+        var mac = keyed
+        mac.update(data: salt)
+        mac.update(data: Data([0, 0, 0, 1]))
+        var block = Array(mac.finalize())
+        var result = block
+        for _ in 1..<max(iterations, 2) where iterations > 1 {
+            mac = keyed
+            block.withUnsafeBytes { mac.update(data: $0) }
+            mac.finalize().withUnsafeBytes { bytes in
+                for i in 0..<32 {
+                    block[i] = bytes[i]
+                    result[i] ^= bytes[i]
+                }
+            }
+        }
+        return SymmetricKey(data: result)
+    }
+
+    /// Derives a 256-bit key from a passphrase using RFC 5869 HKDF-SHA256, for older vaults.
+    private static func deriveLegacyKeyFromPassphrase(_ passphrase: String, salt: Data) -> SymmetricKey {
         let ikm = SymmetricKey(data: Data(passphrase.utf8))
         return HKDF<SHA256>.deriveKey(
             inputKeyMaterial: ikm,

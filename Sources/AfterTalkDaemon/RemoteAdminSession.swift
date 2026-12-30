@@ -22,6 +22,15 @@ public protocol AdminFrameTransport: Sendable {
     var incomingFrames: AsyncStream<Data> { get }
     func sendFrame(_ data: Data) async throws
     func close() async
+    /// Tells the transport that the session has read a frame of this size.
+    func frameConsumed(byteCount: Int)
+    /// Tells the transport that the peer has authenticated.
+    func sessionAuthenticated()
+}
+
+extension AdminFrameTransport {
+    public func frameConsumed(byteCount: Int) {}
+    public func sessionAuthenticated() {}
 }
 
 /// Adapts any ``PeerChannelLink`` (such as `WebRTCDataChannelTransport` or
@@ -139,6 +148,16 @@ public actor RemoteAdminDispatcher {
     private let configURL: URL?
     private let pid: Int32
     private var configSnapshot: DaemonConfig
+    /// Revision of the file contents in ``configSnapshot``. Older results that arrive late are
+    /// ignored, so they cannot bring back a revoked key.
+    private var configRevision: UInt64 = 0
+    /// Authenticated sessions, so that revoking a key can end them.
+    private var sessions: [UUID: LiveSession] = [:]
+    private var pendingHandshakes = 0
+    private var revocationWatchdog: Task<Void, Never>?
+    private let revocationCheckInterval: Duration
+    /// Nonces of accepted signed HTTP requests, with the time after which they may be forgotten.
+    private var usedRequestNonces: [Data: Date] = [:]
     private let logger = Logger(label: "com.codebutler.aftertalk.daemon.admin")
 
     public init(
@@ -146,8 +165,10 @@ public actor RemoteAdminDispatcher {
         daemonIdentity: NodeIdentity,
         config: DaemonConfig,
         configURL: URL? = nil,
-        pid: Int32 = 0
+        pid: Int32 = 0,
+        revocationCheckInterval: Duration = .seconds(5)
     ) {
+        self.revocationCheckInterval = revocationCheckInterval
         self.supervisor = supervisor
         self.daemonIdentity = daemonIdentity
         self.configSnapshot = config
@@ -159,12 +180,122 @@ public actor RemoteAdminDispatcher {
         configSnapshot
     }
 
+    // MARK: Live Sessions & Revocation
+
+    /// One authenticated admin connection.
+    private struct LiveSession {
+        let publicKeyHex: String
+        let role: AdminRole
+        let close: @Sendable () async -> Void
+    }
+
+    /// Most connections that may be in the handshake at once.
+    private static let maximumPendingHandshakes = 32
+    /// Most authenticated sessions at once.
+    private static let maximumSessions = 64
+
+    /// Reserves a slot for a connection that has not authenticated yet.
+    func beginHandshake() -> Bool {
+        guard pendingHandshakes < Self.maximumPendingHandshakes else { return false }
+        pendingHandshakes += 1
+        return true
+    }
+
+    func endHandshake() {
+        pendingHandshakes -= 1
+    }
+
+    /// Records an authenticated session. Returns `nil` when too many are open.
+    ///
+    /// - Parameter close: Closes the connection and with it every tunnel inside it.
+    func registerSession(
+        publicKeyHex: String,
+        role: AdminRole,
+        close: @escaping @Sendable () async -> Void
+    ) -> UUID? {
+        guard sessions.count < Self.maximumSessions else { return nil }
+        let id = UUID()
+        sessions[id] = LiveSession(publicKeyHex: publicKeyHex, role: role, close: close)
+        startRevocationWatchdog()
+        return id
+    }
+
+    func unregisterSession(_ id: UUID) {
+        sessions.removeValue(forKey: id)
+    }
+
+    /// Whether the session may still act with the role that it authenticated with.
+    func isSessionAuthorized(_ id: UUID) -> Bool {
+        guard let session = sessions[id] else { return false }
+        return AdminPairingAuthority.roleForClient(peerID: session.publicKeyHex, in: configSnapshot) == session.role
+    }
+
+    /// Whether an unknown client could currently pair.
+    func hasPendingInvite() async -> Bool {
+        await syncRemoteManagementFromDisk()
+        return configSnapshot.remoteManagement.pendingInvites.contains { !$0.isExpired(at: Date()) }
+    }
+
+    /// Ends every session whose key was revoked or given another role.
+    private func endUnauthorizedSessions() {
+        for (id, session) in sessions where !isSessionAuthorized(id) {
+            sessions.removeValue(forKey: id)
+            logger.notice("Closing admin session of \(session.publicKeyHex.prefix(12)): its key was revoked or its role changed.")
+            Task {
+                // Lets the reply to a client that revoked its own key go out first. The session
+                // is already refused everything else.
+                try? await Task.sleep(for: .milliseconds(250))
+                await session.close()
+            }
+        }
+    }
+
+    /// Checks `daemon.json` while sessions are open, because `aft daemon keys revoke` runs in
+    /// another process and only changes the file.
+    private func startRevocationWatchdog() {
+        guard revocationWatchdog == nil, configURL != nil else { return }
+        let interval = revocationCheckInterval
+        revocationWatchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard let self, await self.checkForRevocations() else { return }
+            }
+        }
+    }
+
+    /// Returns `false` when no session is left to watch.
+    private func checkForRevocations() async -> Bool {
+        guard !sessions.isEmpty else {
+            revocationWatchdog = nil
+            return false
+        }
+        await syncRemoteManagementFromDisk()
+        return true
+    }
+
+    // MARK: Signed HTTP Requests
+
+    /// Records the nonce of a signed HTTP request. Returns `false` when it was used before.
+    func consumeRequestNonce(_ nonce: Data, validUntil: Date) -> Bool {
+        let now = Date()
+        if usedRequestNonces.count >= 1024 {
+            usedRequestNonces = usedRequestNonces.filter { $0.value > now }
+        }
+        // A full table means thousands of requests within the time window. Refusing is safer
+        // than forgetting nonces that are still valid.
+        guard usedRequestNonces.count < 16_384, usedRequestNonces[nonce] == nil else { return false }
+        usedRequestNonces[nonce] = validUntil
+        return true
+    }
+
+    // MARK: Configuration
+
     /// Generates and persists a single-use `aftadmin1...` invite key on the daemon.
     public func createInvite(
         role: AdminRole,
         label: String,
         ttlSeconds: Int = AdminPairingAuthority.defaultInviteTTLSeconds
-    ) throws -> AdminInviteCreated {
+    ) async throws -> AdminInviteCreated {
         let (_, pending, created) = try AdminPairingAuthority.generateInvite(
             daemonIdentity: daemonIdentity,
             hostName: configSnapshot.hostName,
@@ -172,43 +303,95 @@ public actor RemoteAdminDispatcher {
             label: label,
             ttlSeconds: ttlSeconds
         )
-        configSnapshot.remoteManagement.pendingInvites.append(pending)
-        if let configURL {
-            try DaemonConfigStore.save(configSnapshot, to: configURL)
-        }
+        try await editConfig { $0.remoteManagement.pendingInvites.append(pending) }
         return created
     }
 
-    /// Reloads `remoteManagement` invites and authorized admin keys from `daemon.json`
-    /// on disk so `aft daemon invite` and `aft daemon keys revoke` take effect immediately
-    /// without restarting the running daemon process.
-    private func syncRemoteManagementFromDisk() {
+    /// Reloads `daemon.json` so that `aft daemon invite`, `aft daemon keys revoke` and manual
+    /// edits take effect without restarting the daemon.
+    ///
+    /// When the file is missing or invalid the last good configuration stays in use.
+    private func syncRemoteManagementFromDisk() async {
         guard let configURL,
-              let onDisk = try? DaemonConfigStore.load(from: configURL) else { return }
+              let latest = try? await DaemonConfigStore.loadLatest(from: configURL) else { return }
+        adopt(latest.config, revision: latest.revision)
+    }
+
+    /// Takes over the parts of the file that may change while the daemon runs. Host name,
+    /// interface and listener settings can come from command-line options, so they stay.
+    private func adopt(_ onDisk: DaemonConfig, revision: UInt64) {
+        guard revision > configRevision else { return }
+        configRevision = revision
+        configSnapshot.services = onDisk.services
         configSnapshot.remoteManagement.pendingInvites = onDisk.remoteManagement.pendingInvites
         configSnapshot.remoteManagement.authorizedAdmins = onDisk.remoteManagement.authorizedAdmins
         configSnapshot.remoteManagement.allowedBrowseRoots = onDisk.remoteManagement.allowedBrowseRoots
         configSnapshot.remoteManagement.allowMCPTunneling = onDisk.remoteManagement.allowMCPTunneling
+        endUnauthorizedSessions()
+    }
+
+    /// Changes the stored configuration, starting from what is in the file now and not from
+    /// this process's copy, and then updates the copy.
+    @discardableResult
+    private func editConfig<T: Sendable>(
+        _ edit: @escaping @Sendable (inout DaemonConfig) throws -> T
+    ) async throws -> T {
+        guard let configURL else {
+            let value = try edit(&configSnapshot)
+            endUnauthorizedSessions()
+            return value
+        }
+        let result = try await DaemonConfigStore.update(at: configURL, ifMissing: configSnapshot, edit)
+        adopt(result.config, revision: result.revision)
+        return result.value
     }
 
     /// Verifies and burns a single-use pairing request, persisting the newly authorized admin key.
-    public func handlePairingRequest(_ request: AdminPairingRequest) throws -> AdminPairingResult {
-        syncRemoteManagementFromDisk()
-        let result = try AdminPairingAuthority.verifyAndConsumePairing(
-            request: request,
-            daemonIdentity: daemonIdentity,
-            config: &configSnapshot
-        )
-        if let configURL {
-            try DaemonConfigStore.save(configSnapshot, to: configURL)
+    ///
+    /// - Parameter sessionTranscript: Transcript hash of the handshake that carried the request.
+    public func handlePairingRequest(
+        _ request: AdminPairingRequest,
+        sessionTranscript: Data
+    ) async throws -> AdminPairingResult {
+        // `enabled` can come from a command-line option, so the running value decides.
+        guard configSnapshot.remoteManagement.enabled else {
+            throw DaemonError.unauthorized("Remote Management is disabled on this daemon.")
         }
+        let identity = daemonIdentity
+        var result = try await editConfig { config in
+            let storedEnabled = config.remoteManagement.enabled
+            config.remoteManagement.enabled = true
+            defer { config.remoteManagement.enabled = storedEnabled }
+            return try AdminPairingAuthority.verifyAndConsumePairing(
+                request: request,
+                daemonIdentity: identity,
+                config: &config,
+                sessionTranscript: sessionTranscript
+            )
+        }
+        result.hostName = configSnapshot.hostName
+        result.hostID = configSnapshot.hostID
         return result
     }
 
     /// Authorizes a peer ID against `configSnapshot.remoteManagement.authorizedAdmins`.
-    public func roleForPeer(_ peerID: String) -> AdminRole? {
-        syncRemoteManagementFromDisk()
+    ///
+    /// Pass only a key that the peer has proved to hold.
+    public func roleForPeer(_ peerID: String) async -> AdminRole? {
+        await syncRemoteManagementFromDisk()
         return AdminPairingAuthority.roleForClient(peerID: peerID, in: configSnapshot)
+    }
+
+    /// Checks that a client with `role` may read `rawPath` and returns the resolved location.
+    /// See ``ChunkedFileTransfer/validateDownloadPath(_:config:configURL:role:)``.
+    public func validateReadablePath(_ rawPath: String, role: AdminRole) throws -> URL {
+        try ChunkedFileTransfer.validateDownloadPath(rawPath, config: configSnapshot, configURL: configURL, role: role)
+    }
+
+    /// Checks that an admin may write `rawPath` and returns the resolved location.
+    /// See ``ChunkedFileTransfer/validatePath(_:config:configURL:)``.
+    public func validateWritablePath(_ rawPath: String) throws -> URL {
+        try ChunkedFileTransfer.validatePath(rawPath, config: configSnapshot, configURL: configURL)
     }
 
     /// Serves a single authenticated admin session loop over an ``AdminFrameTransport``.
@@ -267,8 +450,8 @@ public actor RemoteAdminDispatcher {
                 return .capabilities(status.capabilities)
 
             case .getConfig:
-                // Never send pending invite hashes to read-only viewers.
-                var safeConfig = configSnapshot
+                await syncRemoteManagementFromDisk()
+                var safeConfig = configSnapshot.redactedForRemoteClients()
                 if role != .admin {
                     safeConfig.remoteManagement.pendingInvites = []
                 }
@@ -303,36 +486,40 @@ public actor RemoteAdminDispatcher {
                 return .hostDirectory(listing)
 
             case .listAuthorizedAdmins:
+                await syncRemoteManagementFromDisk()
                 return .authorizedAdmins(configSnapshot.remoteManagement.authorizedAdmins)
 
             case .createAdminInvite(let inviteRole, let label, let ttl):
-                let created = try createInvite(role: inviteRole, label: label, ttlSeconds: ttl)
+                let created = try await createInvite(role: inviteRole, label: label, ttlSeconds: ttl)
                 return .adminInvite(created)
 
             case .revokeAuthorizedAdmin(let peerID):
-                let before = configSnapshot.remoteManagement.authorizedAdmins.count
-                configSnapshot.remoteManagement.authorizedAdmins.removeAll {
-                    $0.peerID.caseInsensitiveCompare(peerID) == .orderedSame
-                        || $0.fingerprint.caseInsensitiveCompare(peerID) == .orderedSame
+                let removed = try await editConfig { config in
+                    let before = config.remoteManagement.authorizedAdmins.count
+                    config.remoteManagement.authorizedAdmins.removeAll {
+                        $0.peerID.caseInsensitiveCompare(peerID) == .orderedSame
+                            || $0.fingerprint.caseInsensitiveCompare(peerID) == .orderedSame
+                    }
+                    return config.remoteManagement.authorizedAdmins.count != before
                 }
-                guard configSnapshot.remoteManagement.authorizedAdmins.count != before else {
+                guard removed else {
                     return .error(code: "not_found", message: "Authorized admin key '\(peerID)' not found.")
-                }
-                if let configURL {
-                    try DaemonConfigStore.save(configSnapshot, to: configURL)
                 }
                 return .authorizedAdmins(configSnapshot.remoteManagement.authorizedAdmins)
 
             case .updateRemoteManagementConfig(let allowP2P, let allowMCP, let lanEnabled, let lanPort, let roots):
-                if let allowP2P { configSnapshot.remoteManagement.allowP2P = allowP2P }
-                if let allowMCP { configSnapshot.remoteManagement.allowMCPTunneling = allowMCP }
-                if let lanEnabled { configSnapshot.remoteManagement.lanFallback.enabled = lanEnabled }
-                if let lanPort { configSnapshot.remoteManagement.lanFallback.port = lanPort }
-                if let roots { configSnapshot.remoteManagement.allowedBrowseRoots = roots }
-                if let configURL {
-                    try DaemonConfigStore.save(configSnapshot, to: configURL)
+                let apply: @Sendable (inout DaemonConfig) -> Void = { config in
+                    if let allowP2P { config.remoteManagement.allowP2P = allowP2P }
+                    if let allowMCP { config.remoteManagement.allowMCPTunneling = allowMCP }
+                    if let lanEnabled { config.remoteManagement.lanFallback.enabled = lanEnabled }
+                    if let lanPort { config.remoteManagement.lanFallback.port = lanPort }
+                    if let roots { config.remoteManagement.allowedBrowseRoots = roots }
                 }
-                return .config(configSnapshot)
+                if configURL != nil {
+                    try await editConfig { apply(&$0) }
+                }
+                apply(&configSnapshot)
+                return .config(configSnapshot.redactedForRemoteClients())
 
             case .ping(let nonce):
                 return .pong(nonce: nonce, serverTime: Date())
@@ -354,6 +541,9 @@ public actor RemoteAdminClient {
     private var onEvent: (@Sendable (DaemonEvent) async -> Void)?
     private var onBinaryTunnelFrame: (@Sendable (Data) async -> Void)?
     private var isClosed = false
+    /// Set when the daemon has closed the connection. Nothing reads replies after that, so a
+    /// later request would wait forever.
+    private var connectionEnded = false
 
     public init(
         transport: any AdminFrameTransport,
@@ -403,6 +593,7 @@ public actor RemoteAdminClient {
                 await onBinaryTunnelFrame?(frame)
             }
         }
+        connectionEnded = true
         failAllPending(with: DaemonError.operationFailed("Remote daemon connection closed."))
     }
 
@@ -434,6 +625,7 @@ public actor RemoteAdminClient {
     /// Sends a typed ``DaemonRequest`` and awaits the matching ``DaemonResponse``.
     public func call(_ request: DaemonRequest) async throws -> DaemonResponse {
         guard !isClosed else { throw DaemonError.operationFailed("Remote admin client is closed.") }
+        guard !connectionEnded else { throw DaemonError.operationFailed("Remote daemon connection closed.") }
         if receiveTask == nil { start() }
 
         let reqID = nextRequestID
@@ -481,12 +673,10 @@ public actor RemoteAdminClient {
 /// Length-prefixed TCP/loopback admin transport used for direct local/LAN pairing
 /// & real multi-process testing (4-byte big-endian length + frame bytes).
 ///
-/// Handshake:
-/// - Client sends frame 0: CBOR `AdminDirectHandshake` (either `.pair(AdminPairingRequest)`
-///   or `.auth(clientPeerID:signature:nonce:)`).
-/// - Server validates pairing (burning the single-use `aftadmin1...` key!) or mutual
-///   Ed25519 signature against `authorizedAdmins`, replies with CBOR `AdminDirectHandshakeAck`,
-///   and switches immediately into the identical Plane 1 CBOR + Plane 2 binary-tunnel loop.
+/// Both sides first run the handshake in AdminHandshake.swift. This type is its frame 3: the
+/// client's proof, either `.pair` (which burns the single-use `aftadmin1...` key) or `.auth`
+/// with an already paired Ed25519 key. After the ``AdminDirectHandshakeAck`` the connection
+/// carries the usual Plane 1 CBOR + Plane 2 binary-tunnel frames.
 public enum AdminDirectHandshake: Codable, Equatable, Sendable {
     case pair(AdminPairingRequest)
     case auth(clientPeerID: String, clientPublicKeyHex: String, nonce: Data, signature: Data)
@@ -548,9 +738,10 @@ public actor LocalAdminControlServer {
             .childChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
                 let (stream, cont) = AsyncStream.makeStream(of: Data.self)
-                let handler = LengthPrefixedFrameHandler(continuation: cont)
+                let budget = AdminInboundBudget()
+                let handler = LengthPrefixedFrameHandler(continuation: cont, budget: budget)
                 return channel.pipeline.addHandler(handler).map {
-                    let transport = NIOAdminFrameTransport(channel: channel, incomingFrames: stream)
+                    let transport = NIOAdminFrameTransport(channel: channel, incomingFrames: stream, budget: budget)
                     Task {
                         await Self.runAdminSession(
                             transport: transport,
@@ -576,73 +767,74 @@ public actor LocalAdminControlServer {
         try? await group.shutdownGracefully()
     }
 
+    /// Runs one admin connection: handshake, then control and tunnel frames until it closes.
+    ///
+    /// - Parameters:
+    ///   - channelBinding: Name of the secure channel under `transport` (``AdminChannelBinding``).
+    ///   - requiredClientKeyHex: When set, the only client key that may authenticate.
+    ///   - handshakeTimeout: Time after which a connection that has not authenticated is closed.
     internal static func runAdminSession(
         transport: any AdminFrameTransport,
         dispatcher: RemoteAdminDispatcher,
         daemonIdentity: NodeIdentity,
+        channelBinding: String = AdminChannelBinding.none,
+        requiredClientKeyHex: String? = nil,
+        handshakeTimeout: Duration = .seconds(15),
         onOpenTunnelChannel: TunnelOpenHandler?
     ) async {
+        guard await dispatcher.beginHandshake() else {
+            await transport.close()
+            return
+        }
+        let watchdog = Task {
+            try? await Task.sleep(for: handshakeTimeout)
+            if !Task.isCancelled { await transport.close() }
+        }
+
         var iterator = transport.incomingFrames.makeAsyncIterator()
-        guard let firstFrame = await iterator.next() else {
+        let client: AdminServerHandshake.AuthenticatedClient
+        do {
+            client = try await AdminServerHandshake.authenticate(
+                frames: &iterator,
+                transport: transport,
+                dispatcher: dispatcher,
+                daemonIdentity: daemonIdentity,
+                channelBinding: channelBinding,
+                requiredClientKeyHex: requiredClientKeyHex
+            )
+            watchdog.cancel()
+            await dispatcher.endHandshake()
+        } catch {
+            watchdog.cancel()
+            await dispatcher.endHandshake()
+            let rejection = AdminDirectHandshakeAck.rejected(error.localizedDescription)
+            if let frame = try? CBORCodableEncoder().encode(rejection) {
+                try? await transport.sendFrame(frame)
+            }
             await transport.close()
             return
         }
 
-        let role: AdminRole
-        do {
-            let handshake = try CBORCodableDecoder().decode(AdminDirectHandshake.self, from: firstFrame)
-            let cfg = await dispatcher.currentConfig()
-            switch handshake {
-            case .pair(let req):
-                let result = try await dispatcher.handlePairingRequest(req)
-                role = result.role
-                let ack = AdminDirectHandshakeAck.accepted(
-                    hostName: result.hostName,
-                    hostID: result.hostID,
-                    daemonPeerID: result.daemonPeerID,
-                    role: result.role,
-                    pairingResult: result
-                )
-                try await transport.sendFrame(try CBORCodableEncoder().encode(ack))
-
-            case .auth(let clientPeerID, let pubHex, let nonce, let sig):
-                let roleByPeer = await dispatcher.roleForPeer(clientPeerID)
-                let roleByHex = await dispatcher.roleForPeer(pubHex)
-                guard let authorizedRole = roleByPeer ?? roleByHex else {
-                    let rej = AdminDirectHandshakeAck.rejected("Client Ed25519 key is not authorized on this daemon.")
-                    try? await transport.sendFrame(try CBORCodableEncoder().encode(rej))
-                    await transport.close()
-                    return
-                }
-                guard let pubBytes = decodeHex(pubHex), pubBytes.count == 32 else {
-                    let rej = AdminDirectHandshakeAck.rejected("Invalid client public key.")
-                    try? await transport.sendFrame(try CBORCodableEncoder().encode(rej))
-                    await transport.close()
-                    return
-                }
-                var transcript = Data("aftertalk-admin-auth-v1".utf8)
-                transcript.append(pubBytes)
-                transcript.append(daemonIdentity.signingPublicKey)
-                transcript.append(nonce)
-                guard NodeIdentity.verify(signature: sig, for: transcript, publicKey: pubBytes) else {
-                    let rej = AdminDirectHandshakeAck.rejected("Ed25519 mutual auth signature failed.")
-                    try? await transport.sendFrame(try CBORCodableEncoder().encode(rej))
-                    await transport.close()
-                    return
-                }
-                role = authorizedRole
-                let ack = AdminDirectHandshakeAck.accepted(
-                    hostName: cfg.hostName,
-                    hostID: cfg.hostID,
-                    daemonPeerID: daemonIdentity.peerCode,
-                    role: authorizedRole,
-                    pairingResult: nil
-                )
-                try await transport.sendFrame(try CBORCodableEncoder().encode(ack))
+        // Registered before the acknowledgement, so there is no moment in which the client can
+        // act but a revocation would miss it.
+        let role = client.role
+        guard let sessionID = await dispatcher.registerSession(
+            publicKeyHex: client.publicKeyHex,
+            role: role,
+            close: { await transport.close() }
+        ) else {
+            let rejection = AdminDirectHandshakeAck.rejected("Too many admin sessions are open on this daemon.")
+            if let frame = try? CBORCodableEncoder().encode(rejection) {
+                try? await transport.sendFrame(frame)
             }
+            await transport.close()
+            return
+        }
+        transport.sessionAuthenticated()
+        do {
+            try await transport.sendFrame(try CBORCodableEncoder().encode(client.ack))
         } catch {
-            let rej = AdminDirectHandshakeAck.rejected(error.localizedDescription)
-            try? await transport.sendFrame(try CBORCodableEncoder().encode(rej))
+            await dispatcher.unregisterSession(sessionID)
             await transport.close()
             return
         }
@@ -655,12 +847,14 @@ public actor LocalAdminControlServer {
                 try await transport.sendFrame(frame)
             },
             onOpenChannel: { channel, req in
-                let cfg = await dispatcher.currentConfig()
+                guard await dispatcher.isSessionAuthorized(sessionID) else {
+                    return BinaryTunnelOpenAck(ok: false, error: "This admin key was revoked.")
+                }
                 switch req.kind {
                 case .fileUpload:
-                    return ChunkedFileTransfer.acceptUpload(channel: channel, request: req, config: cfg, role: sessionRole)
+                    return await ChunkedFileTransfer.acceptUpload(channel: channel, request: req, dispatcher: dispatcher, role: sessionRole)
                 case .fileDownload:
-                    return ChunkedFileTransfer.acceptDownload(channel: channel, request: req, config: cfg)
+                    return await ChunkedFileTransfer.acceptDownload(channel: channel, request: req, dispatcher: dispatcher, role: sessionRole)
                 default:
                     if let custom = onOpenTunnelChannel {
                         return await custom(channel, req, sessionRole)
@@ -672,6 +866,8 @@ public actor LocalAdminControlServer {
 
         // Dispatch subsequent CBOR control frames and Plane 2 binary tunnel frames.
         while let frame = await iterator.next() {
+            transport.frameConsumed(byteCount: frame.count)
+            guard await dispatcher.isSessionAuthorized(sessionID) else { break }
             guard let kind = AdminWireFraming.peekKind(frame) else { continue }
             switch kind {
             case .cborControl:
@@ -686,6 +882,7 @@ public actor LocalAdminControlServer {
                 await mux.handleIncomingFrame(frame)
             }
         }
+        await dispatcher.unregisterSession(sessionID)
         await mux.closeAll()
         await transport.close()
     }
@@ -702,32 +899,12 @@ public enum LocalAdminControlClientConnector {
         clientLabel: String,
         pairingKey: AdminPairingKey
     ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
-        let req = try AdminPairingAuthority.makePairingRequest(
+        try await connect(
+            host: host,
+            port: port,
             clientIdentity: clientIdentity,
-            clientLabel: clientLabel,
-            pairingKey: pairingKey
-        )
-        return try await connect(host: host, port: port, handshake: .pair(req))
-    }
-
-    internal static func makeAuthHandshake(
-        clientIdentity: NodeIdentity,
-        daemonPeerID: String
-    ) throws -> AdminDirectHandshake {
-        guard let daemonPub = resolvePeerPubKey(daemonPeerID) else {
-            throw DaemonError.invalidArgument("Invalid daemon peer ID '\(daemonPeerID)'.")
-        }
-        let nonce = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
-        var transcript = Data("aftertalk-admin-auth-v1".utf8)
-        transcript.append(clientIdentity.signingPublicKey)
-        transcript.append(daemonPub)
-        transcript.append(nonce)
-        let sig = try clientIdentity.sign(transcript)
-        return AdminDirectHandshake.auth(
-            clientPeerID: clientIdentity.peerCode,
-            clientPublicKeyHex: clientIdentity.peerID,
-            nonce: nonce,
-            signature: sig
+            daemonPublicKey: pairingKey.daemonPublicKeyBytes,
+            credential: .pairingKey(pairingKey, clientLabel: clientLabel)
         )
     }
 
@@ -737,20 +914,30 @@ public enum LocalAdminControlClientConnector {
         clientIdentity: NodeIdentity,
         daemonPeerID: String
     ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
-        let hs = try makeAuthHandshake(clientIdentity: clientIdentity, daemonPeerID: daemonPeerID)
-        return try await connect(host: host, port: port, handshake: hs)
+        guard let daemonPublicKey = resolvePeerPubKey(daemonPeerID) else {
+            throw DaemonError.invalidArgument("Invalid daemon peer ID '\(daemonPeerID)'.")
+        }
+        return try await connect(
+            host: host,
+            port: port,
+            clientIdentity: clientIdentity,
+            daemonPublicKey: daemonPublicKey,
+            credential: .pairedIdentity
+        )
     }
 
     private static func connect(
         host: String,
         port: UInt16,
-        handshake: AdminDirectHandshake
+        clientIdentity: NodeIdentity,
+        daemonPublicKey: Data,
+        credential: AdminClientHandshake.Credential
     ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let (rawStream, cont) = AsyncStream.makeStream(of: Data.self)
         let bootstrap = ClientBootstrap(group: group)
             .channelInitializer { channel in
-                channel.pipeline.addHandler(LengthPrefixedFrameHandler(continuation: cont))
+                channel.pipeline.addHandler(LengthPrefixedFrameHandler(continuation: cont, budget: nil))
             }
         let channel: any Channel
         do {
@@ -761,32 +948,13 @@ public enum LocalAdminControlClientConnector {
         }
 
         let transport = NIOAdminFrameTransport(channel: channel, incomingFrames: rawStream, ownedGroup: group)
-        try await transport.sendFrame(try CBORCodableEncoder().encode(handshake))
-
-        var iter = rawStream.makeAsyncIterator()
-        guard let ackBytes = await iter.next() else {
-            await transport.close()
-            throw DaemonError.operationFailed("Daemon closed connection before handshake acknowledgement.")
-        }
-        let ack = try CBORCodableDecoder().decode(AdminDirectHandshakeAck.self, from: ackBytes)
-        if case .rejected(let reason) = ack {
-            await transport.close()
-            throw DaemonError.unauthorized(reason)
-        }
-
-        // Forward remaining frames from the iterator into a fresh stream for RemoteAdminClient.
-        let (postStream, postCont) = AsyncStream.makeStream(of: Data.self)
-        Task {
-            var remaining = iter
-            while let f = await remaining.next() {
-                postCont.yield(f)
-            }
-            postCont.finish()
-        }
-        let postTransport = NIOAdminFrameTransport(channel: channel, incomingFrames: postStream, ownedGroup: group)
-        let client = RemoteAdminClient(transport: postTransport)
-        await client.start()
-        return (client, ack)
+        return try await AdminClientHandshake.establish(
+            over: transport,
+            clientIdentity: clientIdentity,
+            daemonPublicKey: daemonPublicKey,
+            credential: credential,
+            isExpectedBinding: { $0 == AdminChannelBinding.none }
+        )
     }
 
     internal static func resolvePeerPubKey(_ peerID: String) -> Data? {
@@ -806,10 +974,13 @@ private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecke
     typealias InboundIn = ByteBuffer
 
     private let continuation: AsyncStream<Data>.Continuation
+    /// Set on the daemon side only: limits what an accepted connection can make it hold.
+    private let budget: AdminInboundBudget?
     private var buffer = Data()
 
-    init(continuation: AsyncStream<Data>.Continuation) {
+    init(continuation: AsyncStream<Data>.Continuation, budget: AdminInboundBudget?) {
         self.continuation = continuation
+        self.budget = budget
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -824,7 +995,8 @@ private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecke
             let b2: UInt32 = UInt32(buffer[s + 2]) << 8
             let b3: UInt32 = UInt32(buffer[s + 3])
             let len = Int(b0 | b1 | b2 | b3)
-            guard len <= 16 * 1024 * 1024 else {
+            guard len <= min(16 * 1024 * 1024, budget?.currentLimit ?? .max) else {
+                continuation.finish()
                 context.close(promise: nil)
                 return
             }
@@ -833,6 +1005,11 @@ private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecke
             let end = buffer.index(start, offsetBy: len)
             let payload = Data(buffer[start..<end])
             buffer.removeFirst(4 + len)
+            guard budget?.admit(payload.count) ?? true else {
+                continuation.finish()
+                context.close(promise: nil)
+                return
+            }
             continuation.yield(payload)
         }
     }
@@ -851,13 +1028,16 @@ private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecke
 private final class NIOAdminFrameTransport: AdminFrameTransport, @unchecked Sendable {
     private let channel: any Channel
     let incomingFrames: AsyncStream<Data>
+    private let budget: AdminInboundBudget?
     private let ownedGroup: MultiThreadedEventLoopGroup?
 
     init(
         channel: any Channel,
         incomingFrames: AsyncStream<Data>,
+        budget: AdminInboundBudget? = nil,
         ownedGroup: MultiThreadedEventLoopGroup? = nil
     ) {
+        self.budget = budget
         self.channel = channel
         self.incomingFrames = incomingFrames
         self.ownedGroup = ownedGroup
@@ -869,6 +1049,9 @@ private final class NIOAdminFrameTransport: AdminFrameTransport, @unchecked Send
         buf.writeBytes(data)
         try await channel.writeAndFlush(buf).get()
     }
+
+    func frameConsumed(byteCount: Int) { budget?.release(byteCount) }
+    func sessionAuthenticated() { budget?.sessionAuthenticated() }
 
     func close() async {
         try? await channel.close().get()

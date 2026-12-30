@@ -369,6 +369,30 @@ struct AFPServerHardeningTests {
                 Issue.record("the password was sent in the clear")
             } catch AFPError.cleartextPasswordRequired {}
             try await client.login(username: "alex", password: "secret", allowCleartext: true)
+            try await client.reconnect(username: "alex", password: "secret")
+            await client.disconnect()
+            try await client.connect()
+            try await client.login(method: .cleartext, user: Array("alex".utf8), password: Array("secret".utf8))
+            try await client.reconnect(username: "alex", password: "secret")
+            await client.disconnect()
+        }
+    }
+
+    @Test("Changing a password does not fall back to cleartext after an encrypted login")
+    func changePasswordCleartext() async throws {
+        let store = InMemoryAFPUserStore(users: [AFPServerUser(username: "alex", password: "secret")])
+        try await withServer(configure: {
+            $0.userStore = store
+            // DHX2 has no password change in this client, so cleartext is all that is left.
+            $0.transportUAMPolicy = AFPTransportUAMPolicy(tcpUAMs: [AFPServerUAM.dhx2.rawValue, AFPServerUAM.cleartext.rawValue])
+        }) { port, _ in
+            let client = AFPClient(host: "127.0.0.1", port: port)
+            try await client.connect()
+            try await client.login(username: "alex", password: "secret")
+            do {
+                try await client.changePassword(username: "alex", oldPassword: "secret", newPassword: "newer")
+                Issue.record("the passwords were sent in the clear")
+            } catch AFPError.cleartextPasswordRequired {}
             await client.disconnect()
         }
     }

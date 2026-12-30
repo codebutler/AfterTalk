@@ -608,6 +608,16 @@ public final class FuseMountSession: @unchecked Sendable {
         }
     }
 
+    /// The mount options that decide who may do what.
+    ///
+    /// `allow_other` alone lets every local user do everything the mounting user can, because
+    /// the filesystem does not see who asks. With `default_permissions` the kernel checks the
+    /// owner and mode bits (0644, 0755) first, so other users can only read (Linux kernel
+    /// documentation, "FUSE", mount options).
+    static func accessOptions(readOnly: Bool, allowOther: Bool) -> [String] {
+        (readOnly ? ["ro"] : []) + (allowOther ? ["allow_other", "default_permissions"] : [])
+    }
+
     /// Launches `fusermount3` with `_FUSE_COMMFD` pointing to a Unix socketpair
     /// and receives the mounted `/dev/fuse` file descriptor via `SCM_RIGHTS`.
     private func openFuseFDViaFusermount(binaryPath: String) throws -> Int32 {
@@ -625,13 +635,8 @@ public final class FuseMountSession: @unchecked Sendable {
             _ = Glibc.fcntl(childFD, F_SETFD, fdFlags & ~FD_CLOEXEC)
         }
 
-        var options = ["fsname=\(sanitizeMountOption(fsName))", "subtype=aftertalk"]
-        if filesystem.config.readOnly {
-            options.append("ro")
-        }
-        if allowOther {
-            options.append("allow_other")
-        }
+        let options = ["fsname=\(sanitizeMountOption(fsName))", "subtype=aftertalk"]
+            + Self.accessOptions(readOnly: filesystem.config.readOnly, allowOther: allowOther)
 
         let argvStrings = [binaryPath, "-o", options.joined(separator: ","), "--", mountPoint]
         var envDict = ProcessInfo.processInfo.environment

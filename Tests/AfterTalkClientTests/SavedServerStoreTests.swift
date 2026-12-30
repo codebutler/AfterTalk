@@ -108,6 +108,17 @@ private final class FakeCredentials: CredentialStoring, @unchecked Sendable {
         #expect(rewritten.contains("Mac0"), "the non-secret parts stay")
     }
 
+    @Test("One unreadable server does not lose the others, and the original file is kept")
+    func unreadableServer() throws {
+        let (url, cleanup) = try makeFile("[{\"name\": 5}, " + legacyJSON().dropFirst())
+        defer { cleanup() }
+
+        let store = SavedServerStore(fileURL: url, credentials: FakeCredentials())
+        #expect(store.servers.map(\.name) == ["Mac0"])
+        let files = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
+        #expect(files.contains { $0.hasPrefix("servers.json.unreadable-") })
+    }
+
     @Test("A failed migration leaves the plaintext alone rather than destroying it")
     func failureKeepsTheOnlyCopy() throws {
         let (url, cleanup) = try makeFile(legacyJSON())

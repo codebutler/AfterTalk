@@ -114,6 +114,64 @@ struct EncryptedFileCredentialStoreTests {
         let parsedB64 = try EncryptedFileCredentialStore.parseSymmetricKey(b64Key)
         #expect(parsedB64.bitCount == 256)
     }
+
+    @Test("PBKDF2-HMAC-SHA256 gives the published results")
+    func pbkdf2Vectors() {
+        // RFC 7914 section 11, first 32 bytes of each output.
+        let vectors: [(String, String, Int, String)] = [
+            ("passwd", "salt", 1, "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"),
+            ("Password", "NaCl", 80_000, "4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56"),
+        ]
+        for (password, salt, iterations, expected) in vectors {
+            let key = EncryptedFileCredentialStore.pbkdf2SHA256(
+                password: Data(password.utf8), salt: Data(salt.utf8), iterations: iterations
+            )
+            #expect(key.withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() } == expected)
+        }
+    }
+
+    @Test("A passphrase vault uses PBKDF2, and one from an earlier version still opens")
+    func passphraseVaultVersions() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("vault.enc")
+
+        // Mode 0x01: HKDF-SHA256, written byte for byte as the earlier version did.
+        let salt = Data(repeating: 7, count: 32)
+        let key = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: Data("pass".utf8)), salt: salt,
+            info: Data("AfterTalk-EncryptedCredentialStore-v1".utf8), outputByteCount: 32
+        )
+        let header = Data("AFTCRED1".utf8) + Data([1, 1]) + salt
+        let box = try ChaChaPoly.seal(Data(#"{"secrets":{"k":"old"},"version":1}"#.utf8), using: key, authenticating: header)
+        try (header + Data(box.nonce) + box.ciphertext + box.tag).write(to: url)
+
+        let store = EncryptedFileCredentialStore(vaultURL: url, keySource: .passphrase("pass"))
+        #expect(try store.getSecret(forKey: "k") == "old")
+        try store.setSecret("new", forKey: "k2")
+        #expect(try Data(contentsOf: url)[9] == 2)
+        let reopened = EncryptedFileCredentialStore(vaultURL: url, keySource: .passphrase("pass"))
+        #expect(try reopened.getSecret(forKey: "k") == "old")
+        #expect(try reopened.getSecret(forKey: "k2") == "new")
+    }
+
+    @Test("Two stores that write at the same time lose no secret")
+    func concurrentWriters() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("vault.enc")
+        let key = SymmetricKey(size: .bits256)
+        await withTaskGroup(of: Void.self) { group in
+            for writer in 0..<4 {
+                group.addTask {
+                    let store = EncryptedFileCredentialStore(vaultURL: url, keySource: .symmetricKey(key))
+                    for n in 0..<10 { try? store.setSecret("v", forKey: "\(writer)-\(n)") }
+                }
+            }
+        }
+        let keys = try EncryptedFileCredentialStore(vaultURL: url, keySource: .symmetricKey(key)).listSecretKeys()
+        #expect(keys.count == 40)
+    }
 }
 
 #endif

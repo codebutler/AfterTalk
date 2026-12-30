@@ -8,6 +8,9 @@
 // AfterTalkCLI, AfterTalkGUI, and AfterTalkMCP share a single implementation.
 
 public import Foundation
+#if !os(WASI)
+import Crypto
+#endif
 import Utilities
 
 // MARK: - Schedule Interval
@@ -80,7 +83,8 @@ public struct AFPBackupTransportConfig: Codable, Equatable, Sendable {
     public var interface: String?
     /// Optional local AppleTalk node hint.
     public var localNode: UInt8?
-    /// Optional explicit UAM string (`"guest"`, `"cleartext"`, `"randnum"`, `"2way"`, `"dhcast128"`, `"dhx2"`).
+    /// Optional explicit UAM string. `"cleartext"` permits sending the password unencrypted; without
+    /// it, a server that accepts only that fails with an error (`"guest"`, `"cleartext"`, `"randnum"`, `"2way"`, `"dhcast128"`, `"dhx2"`).
     public var uam: String?
     /// Optional `SavedServer.key` linking this backup job to existing Keychain credentials.
     public var savedServerKey: String?
@@ -200,6 +204,28 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
         self.overdueAfterSeconds = overdueAfterSeconds
         self.includeSystemFolders = includeSystemFolders
         self.createdAt = createdAt
+    }
+
+    /// An ID that is the same for every run with the same source and destination.
+    ///
+    /// One-shot runs and jobs without a configured ID use it, so a later run recognizes the
+    /// snapshots of an earlier one.
+    public static func stableID(
+        transport: AFPBackupTransportConfig,
+        volumeName: String,
+        remoteSubpath: String,
+        destinationPath: String
+    ) -> String {
+        let source = [
+            transport.transportType.lowercased(), transport.host.lowercased(), String(transport.port),
+            transport.interface ?? "", volumeName, remoteSubpath, destinationPath,
+        ].joined(separator: "\u{0}")
+        #if os(WASI)
+        // No crypto library there. The ID only has to be the same each time.
+        return "auto-" + Data(source.utf8).afpLowercaseHexString()
+        #else
+        return "auto-" + Data(SHA256.hash(data: Data(source.utf8)).prefix(16)).afpLowercaseHexString()
+        #endif
     }
 
     /// Convenience factory from a `SavedServer`.

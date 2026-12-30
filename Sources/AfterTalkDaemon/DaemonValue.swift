@@ -39,8 +39,9 @@ public enum DaemonValue: Sendable, Equatable, Hashable, Codable {
         switch self {
         case .int(let i): return i
         case .double(let d):
-            guard d.isFinite, d.rounded() == d, d >= Double(Int.min), d <= Double(Int.max) else { return nil }
-            return Int(d)
+            // `Double(Int.max)` rounds up to 2^63, which `Int(_:)` traps on. `Int(exactly:)`
+            // rejects that, fractions, NaN and infinities.
+            return Int(exactly: d)
         default:
             return nil
         }

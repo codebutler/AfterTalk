@@ -178,6 +178,7 @@ struct Phase4LANFallbackTests {
             localURL: srcLocal,
             remotePath: dstRemote.path,
             clientIdentity: clientID,
+            daemonPeerID: daemonID.peerCode,
             expectedTLSFingerprint: pinnedFP
         )
         #expect(upReceipt.byteCount == UInt64(samplePayload.count))
@@ -189,6 +190,7 @@ struct Phase4LANFallbackTests {
             remotePath: dstRemote.path,
             localURL: dstLocal,
             clientIdentity: clientID,
+            daemonPeerID: daemonID.peerCode,
             expectedTLSFingerprint: pinnedFP
         )
         #expect(downReceipt.byteCount == UInt64(samplePayload.count))

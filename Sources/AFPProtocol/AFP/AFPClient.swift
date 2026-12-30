@@ -575,6 +575,9 @@ public actor AFPClient {
     /// - **`2-Way Randnum exchange`**: **NEVER sent on wire** (ASIP rejects with `-5002`); automatically falls back to `"Randnum Exchange"` with unshifted DES keys.
     /// - **`Cleartxt Passwrd`**: 1-round-trip `0x24` (`oldPwd[8] || newPwd[8]`).
     ///
+    /// Without an explicit `uam`, cleartext is used only if the last login allowed it; otherwise this
+    /// throws `AFPError.cleartextPasswordRequired`.
+    ///
     /// Calling this after a forced password-change login (`-5041`/`-5042`/`-5045`) upgrades the
     /// session to fully authenticated (`isLoggedIn = true`, `requiresPasswordChange = false`) upon success.
     public func changePassword(
@@ -604,6 +607,8 @@ public actor AFPClient {
             // Server advertises 2-Way Randnum: fall back to "Randnum Exchange" per AFP 2.1 p. 4 & PACK -4096 @ 0x403f
             selectedUAM = "Randnum Exchange"
         } else if let clear = getMatchingUAM("Cleartxt Passwrd") {
+            // Same rule as `login`: the server's UAM list is not authenticated.
+            guard cleartextAllowed else { throw AFPError.cleartextPasswordRequired }
             selectedUAM = clear
         } else {
             throw AFPError.unsupportedUAM("No supported FPChangePassword UAM. Server UAMs: \(serverInfo?.uamList ?? [])")
@@ -988,6 +993,8 @@ public actor AFPClient {
     /// session open and not logged in. Nothing here logs the password or
     /// anything derived from it; key material is zeroed after use.
     public func login(method: AFPLoginMethod, user: [UInt8], password: [UInt8]) async throws {
+        // Naming cleartext is the permission that `reconnect` and `changePassword` look for.
+        cleartextAllowed = method == .cleartext
         let uam = getMatchingUAM(method.uamName) ?? method.uamName
         let version = negotiatedVersionString
         switch method {
@@ -2385,7 +2392,7 @@ public actor AFPClient {
             }
             // Bit 11 (AFP 3.0+): Extended 64-bit Data Fork Length
             if bitmap.contains(.extDataForkLength) {
-                info.dataForkLength = Int64(bitPattern: try UInt64(parsingBigEndian: &input))
+                info.dataForkLength = Int64(clamping: try UInt64(parsingBigEndian: &input))
             }
             // Bit 12 (AFP 3.0+): Launch Limit (UInt16)
             if bitmap.contains(.launchLimit) {
@@ -2407,7 +2414,7 @@ public actor AFPClient {
 
         // Bit 14 (0x4000, AFP 3.0+ files only): Extended 64-bit Resource Fork Length
         if !isDirectory && bitmap.contains(.extResourceForkLength) {
-            info.resourceForkLength = Int64(bitPattern: try UInt64(parsingBigEndian: &input))
+            info.resourceForkLength = Int64(clamping: try UInt64(parsingBigEndian: &input))
         }
 
         // Bit 15 (0x8000, AFP 3.0+): 16-byte UNIX Privileges (UID, GID, Permissions, UA_Permissions)

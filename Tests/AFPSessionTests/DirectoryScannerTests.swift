@@ -1,0 +1,121 @@
+// DirectoryScannerTests.swift
+// AFPSessionTests
+//
+// Regression tests for scanning a remote folder: names with "/", names and folder IDs from a
+// broken or hostile server, and depth.
+
+import Foundation
+import Testing
+import AFPProtocol
+@testable import AFPServer
+import AfterTalkEmbedKit
+import Shared
+@testable import AFPSession
+
+/// Client transport that passes each command to a server session in this process.
+private actor DirectTransport: AFPTransport {
+    private let session = ScriptedSession()
+    private let handler: AFPSessionHandler
+
+    init(volume: any AFPServerVolume) {
+        handler = AFPSessionHandler(session: session, serverName: "Scan", volumes: [volume])
+    }
+
+    func connect() async throws {}
+    func disconnect() async { await handler.close() }
+    func openSession() async throws {}
+
+    /// Status block with "No User Authent" and AFP 2.1 (Inside AppleTalk, 2nd Ed., page 13-59).
+    func getServerStatus() async throws -> Data {
+        func list(_ text: String) -> Data { Data([1, UInt8(text.utf8.count)]) + Data(text.utf8) }
+        let name = Data([4]) + Data("Scan".utf8), machine = Data([3]) + Data("Mac".utf8)
+        let versions = list("AFPVersion 2.1"), uams = list("No User Authent")
+        var out = Data()
+        let machineOffset = 10 + name.count
+        for offset in [machineOffset, machineOffset + machine.count, machineOffset + machine.count + versions.count, 0, 0] {
+            out.append(contentsOf: [UInt8(offset >> 8), UInt8(offset & 0xFF)])
+        }
+        return out + name + machine + versions + uams
+    }
+
+    func sendAFPCommand(_ commandData: Data) async throws -> Data {
+        try await run(commandData, nil)
+    }
+
+    func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
+        try await run(commandData, writeData)
+    }
+
+    private func run(_ command: Data, _ writeData: Data?) async throws -> Data {
+        await session.add(command, writeData: writeData)
+        await handler.runPending()
+        guard let reply = await session.responses.last else { throw AFPError.protocolError("No reply") }
+        guard reply.errorCode == 0 else { throw AFPError.afpError(code: reply.errorCode, payload: reply.payload) }
+        return reply.payload
+    }
+}
+
+@Suite("Directory scanner", .timeLimit(.minutes(1)))
+struct DirectoryScannerTests {
+    private func openSession(_ volume: any AFPServerVolume) async throws -> AFPSession {
+        let session = AFPSession(
+            config: AFPSessionConfig(transport: .etherTalk(interface: "test"), readOnly: true),
+            transport: DirectTransport(volume: volume)
+        )
+        try await session.connect()
+        try await session.loginGuest()
+        try await session.openVolume(volume.name)
+        return session
+    }
+
+    @Test("Folders with '/' in the name are entered, and the current folder does not change")
+    func slashInFolderName() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aft-scan-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        // ":" in a host name is "/" on the Mac.
+        let folder = root.appendingPathComponent("In:Out")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: folder.appendingPathComponent("Note"))
+        let session = try await openSession(LocalFilesystemVolume(name: "Disk", volumeID: 1, rootPath: root, readOnly: true))
+        let before = await session.getCurrentPath()
+        let scan = try await DirectoryScanner.scan(session: session, remotePath: "/", localBasePath: "/dst")
+        #expect(scan.files.map(\.dirPath) == [["In/Out"]])
+        #expect(scan.files.map(\.localPath) == ["/dst/In:Out/Note"])
+        #expect(scan.directoryComponents == [[], ["In/Out"]])
+        #expect(scan.skippedDirs.isEmpty)
+        #expect(await session.getCurrentPath() == before)
+    }
+
+    @Test("A folder that contains itself or is named '..' is skipped")
+    func hostileListing() async throws {
+        let host = StatusHost()
+        // One listing for every folder: "Loop" and "..", both with ID 20.
+        var listing = RecordWriter()
+        listing.u16(2)
+        for name in ["Loop", ".."] {
+            listing.u32(20); listing.u32(2); listing.u8(1); listing.u16(0); listing.u32(0); listing.u32(0)
+            listing.bytes([UInt8](repeating: 0, count: 32)); listing.u64(0); listing.u64(0); listing.u16(2)
+            listing.string(name)
+        }
+        host.answer(.volumeEnumerate, listing.buffer)
+        let session = try await openSession(
+            HostVolume(name: "Shared", volumeID: 1, isReadOnly: true, hostsDesktop: true, canMove: true, host: host)
+        )
+        let scan = try await DirectoryScanner.scan(session: session, remotePath: "/", localBasePath: "/dst")
+        #expect(scan.directories == ["/dst", "/dst/Loop"])
+        #expect(!scan.skippedDirs.isEmpty)
+        #expect(scan.directories.allSatisfy { !$0.contains("..") })
+    }
+
+    @Test("Folders below the depth limit are reported as skipped")
+    func depthLimit() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aft-deep-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = Array(repeating: "d", count: DirectoryScanner.maximumDepth + 3).joined(separator: "/")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(path), withIntermediateDirectories: true)
+        let session = try await openSession(LocalFilesystemVolume(name: "Disk", volumeID: 1, rootPath: root, readOnly: true))
+        let scan = try await DirectoryScanner.scan(session: session, remotePath: "/", localBasePath: "/dst")
+        #expect(scan.dirCount == DirectoryScanner.maximumDepth + 1)
+        #expect(scan.skippedDirs.count == 1)
+    }
+}

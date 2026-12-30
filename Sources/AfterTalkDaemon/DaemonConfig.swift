@@ -185,9 +185,12 @@ public struct AuthorizedAdminKey: Codable, Equatable, Hashable, Identifiable, Se
 
 /// A pending single-use `aftadmin1...` pairing invite persisted on the daemon.
 ///
-/// The plaintext 256-bit `oneTimeSecret` is NEVER persisted on disk; only its
-/// lowercase hex `SHA256(oneTimeSecret)` digest is stored and the entry is
-/// burned immediately upon first valid verification.
+/// The plaintext 256-bit `oneTimeSecret` is never persisted and never sent. The daemon keeps
+/// the lowercase hex `SHA256(oneTimeSecret)` digest, which is also the HMAC key that a pairing
+/// proof is checked against (``AdminPairingAuthority/computeHMACProof(oneTimeSecret:clientPublicKey:daemonPublicKey:nonce:)``).
+/// Anyone who reads the digest while the invite is valid could pair with it, so `daemon.json`
+/// is written with mode `0600` and the digest is never returned to a remote client. The entry
+/// is burned on the first valid proof.
 public struct PendingAdminInvite: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String
     /// Lowercase hex SHA-256 digest of the 256-bit one-time pairing secret.
@@ -357,6 +360,62 @@ public struct DaemonServiceConfig: Codable, Equatable, Hashable, Identifiable, S
     }
 }
 
+// MARK: - Secret Redaction
+
+/// Removes literal secrets from service configurations before they leave the daemon.
+///
+/// `daemon.json` may hold a password in the clear (`auth_pass`, `password`, ...) or inside an
+/// `afp://user:password@host` URL. Status and configuration queries show the setup, never the
+/// secret, for every role. Vault key names (`*_secret`) and variable names (`*_env`) are
+/// references and stay readable.
+public enum DaemonSecretRedactor {
+    /// Text shown in place of a secret.
+    public static let placeholder = "<redacted>"
+
+    /// Returns `value` with every literal secret at any depth replaced by ``placeholder``.
+    public static func redact(_ value: DaemonValue) -> DaemonValue {
+        switch value {
+        case .object(let dict): return .object(redact(dict))
+        case .array(let items): return .array(items.map(redact))
+        case .string(let text): return .string(redactURLPassword(text))
+        default: return value
+        }
+    }
+
+    /// Returns `config` with every literal secret at any depth replaced by ``placeholder``.
+    public static func redact(_ config: [String: DaemonValue]) -> [String: DaemonValue] {
+        var out: [String: DaemonValue] = [:]
+        for (key, value) in config {
+            switch value {
+            case .string(let text) where isSecretField(key) && !text.isEmpty:
+                out[key] = .string(placeholder)
+            case .int, .double, .bytes:
+                out[key] = isSecretField(key) ? .string(placeholder) : value
+            default:
+                out[key] = redact(value)
+            }
+        }
+        return out
+    }
+
+    /// Whether a field holds the secret itself, rather than a reference to it or a setting about it.
+    private static func isSecretField(_ key: String) -> Bool {
+        let lower = key.lowercased()
+        return ["pass", "password", "passphrase", "token", "api_key", "private_key", "secret"].contains { name in
+            lower == name || (name != "secret" && lower.hasSuffix("_" + name))
+        }
+    }
+
+    /// Replaces the password part of a URL's user information (RFC 3986 section 3.2.1).
+    private static func redactURLPassword(_ text: String) -> String {
+        guard text.contains("://"), text.contains("@") else { return text }
+        guard var components = URLComponents(string: text) else { return placeholder }
+        guard components.password != nil else { return text }
+        components.password = "redacted"
+        return components.string ?? placeholder
+    }
+}
+
 // MARK: - Versioned `daemon.json` Root Schema
 
 /// Root versioned configuration document (`daemon.json`) consumed by
@@ -426,6 +485,24 @@ public struct DaemonConfig: Codable, Equatable, Sendable {
         #else
         return "AfterTalk Host"
         #endif
+    }
+
+    /// Returns this configuration as it may be shown to a remote client: no literal service
+    /// passwords, and no invite verifiers (``PendingAdminInvite/secretHashHex``), which are
+    /// enough to pair with this daemon.
+    public func redactedForRemoteClients() -> DaemonConfig {
+        var copy = self
+        copy.services = services.map { service in
+            var shown = service
+            shown.config = DaemonSecretRedactor.redact(service.config)
+            return shown
+        }
+        copy.remoteManagement.pendingInvites = remoteManagement.pendingInvites.map { invite in
+            var shown = invite
+            shown.secretHashHex = ""
+            return shown
+        }
+        return copy
     }
 
     /// Validates structural invariants of the configuration before starting or saving.

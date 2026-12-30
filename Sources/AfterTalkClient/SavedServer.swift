@@ -211,7 +211,10 @@ public final class SavedServerStore {
         guard let data = try? Data(contentsOf: fileURL) else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        var loaded = (try? decoder.decode([SavedServer].self, from: data)) ?? []
+        let decoded = LossyJSONArray.decode(SavedServer.self, from: data, using: decoder)
+        // The next save writes only the readable records, so keep the original.
+        if decoded.unreadableCount > 0 { LossyJSONArray.keepOriginal(of: fileURL) }
+        var loaded = decoded.elements
 
         migratePlaintextSecrets(in: &loaded)
 

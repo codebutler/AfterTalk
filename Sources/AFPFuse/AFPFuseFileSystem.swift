@@ -96,6 +96,8 @@ public actor AFPFuseFileSystem {
         let parentDirectoryID: UInt32
         let name: String
         let writable: Bool
+        /// Identifies the file when its fork is reopened on a new session.
+        let creationDate: Date?
     }
 
     /// Ephemeral server-side AFP fork reference (`OForkRefNum`, *Inside AppleTalk* Ch. 13, p. 13-63)
@@ -213,8 +215,25 @@ public actor AFPFuseFileSystem {
         }
 
         switch opcode {
-        case .forget, .batchForget:
-            // Kernel does not expect a reply to FORGET / BATCH_FORGET
+        case .forget:
+            // struct fuse_forget_in { uint64_t nlookup; }. The kernel expects no reply.
+            if payload.count >= 8 {
+                cache.forgetKernelLookups(header.nodeid, count: payload.readLE64(at: 0))
+            }
+            return nil
+
+        case .batchForget:
+            // struct fuse_batch_forget_in { uint32_t count; uint32_t dummy; }, then `count`
+            // times struct fuse_forget_one { uint64_t nodeid; uint64_t nlookup; }. No reply.
+            if payload.count >= 8 {
+                let count = min(Int(payload.readLE32(at: 0)), (payload.count - 8) / 16)
+                for index in 0..<count {
+                    let offset = 8 + index * 16
+                    cache.forgetKernelLookups(
+                        payload.readLE64(at: offset), count: payload.readLE64(at: offset + 8)
+                    )
+                }
+            }
             return nil
 
         case .`init`:
@@ -420,6 +439,15 @@ public actor AFPFuseFileSystem {
         }
 
         let openGen = reconnectGeneration
+        // While the session was away, another file may have taken this name. Servers may number
+        // files anew after a restart, so only a different ID and creation date mean another file.
+        let current = try await client.getFileDirParams(
+            volumeID: currentVolumeID, directoryID: parentID, path: afpName
+        )
+        guard UInt64(current.nodeID) == descriptor.fuseNodeID
+                || current.creationDate == descriptor.creationDate else {
+            throw FuseErrnoError(errno: .estale)
+        }
         let forkRef = try await client.openFork(
             volumeID: currentVolumeID,
             directoryID: parentID,
@@ -716,12 +744,12 @@ public actor AFPFuseFileSystem {
 
         let maxBytes = Int(req.size)
         var out = Data()
-        let startIndex = Int(req.offset)
-        guard startIndex >= 0 else {
+        // `lseek` lets a program choose any offset. Past the end there is nothing to list.
+        guard req.offset < UInt64(dirHandle.entries.count) else {
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: out)
         }
 
-        for idx in startIndex..<dirHandle.entries.count {
+        for idx in Int(req.offset)..<dirHandle.entries.count {
             let entry = dirHandle.entries[idx]
             let nextOffset = UInt64(idx + 1)
             let nameByteCount = entry.name.utf8.count
@@ -833,7 +861,8 @@ public actor AFPFuseFileSystem {
                 fuseNodeID: header.nodeid,
                 parentDirectoryID: item.parentDirectoryID,
                 name: item.name,
-                writable: wantsWrite
+                writable: wantsWrite,
+                creationDate: item.creationDate
             )
             if reconnectGeneration == openGen {
                 openForks[fh] = OpenForkBinding(forkRefNum: forkRef, generation: openGen)
@@ -882,7 +911,8 @@ public actor AFPFuseFileSystem {
                 fuseNodeID: item.fuseNodeID,
                 parentDirectoryID: item.parentDirectoryID,
                 name: item.name,
-                writable: true
+                writable: true,
+                creationDate: item.creationDate
             )
             if reconnectGeneration == openGen {
                 openForks[fh] = OpenForkBinding(forkRefNum: forkRef, generation: openGen)
@@ -947,19 +977,8 @@ public actor AFPFuseFileSystem {
         do {
             let written: Int = try await performWithReconnect(.mustNotRepeat) {
                 let forkRef = try await ensureValidFork(for: req.fh, requireWrite: true)
-                let maxChunk = max(512, await client.maximumWriteSize)
-                var totalWritten = 0
-                while totalWritten < req.data.count {
-                    let end = min(totalWritten + maxChunk, req.data.count)
-                    let slice = Data(req.data[totalWritten..<end])
-                    _ = try await client.write(
-                        forkRefNum: forkRef,
-                        offset: Int32(req.offset) + Int32(totalWritten),
-                        data: slice
-                    )
-                    totalWritten = end
-                }
-                return totalWritten
+                try await writeAll(req.data, forkRefNum: forkRef, offset: Int(req.offset))
+                return req.data.count
             }
 
             // Keep cached data fork length fresh for immediate getattr
@@ -1105,31 +1124,34 @@ public actor AFPFuseFileSystem {
 
         do {
             try await performWithReconnect(.mustNotRepeat) {
-                // POSIX rename overwrites existing destination unless RENAME_NOREPLACE is set.
-                if (req.flags & FuseProtocolConstants.renameNoReplace) == 0 {
-                    if (try? await client.getFileDirParams(volumeID: currentVolumeID, directoryID: dstDirID, path: dstAFPName)) != nil {
-                        try await client.delete(volumeID: currentVolumeID, directoryID: dstDirID, path: dstAFPName)
-                        cache.remove(parentAFPDirID: dstDirID, name: dstAFPName)
-                    }
-                }
+                let source = (directoryID: srcDirID, name: srcAFPName)
+                let target = (directoryID: dstDirID, name: dstAFPName)
 
-                if srcDirID == dstDirID {
-                    try await client.rename(
-                        volumeID: currentVolumeID,
-                        directoryID: srcDirID,
-                        oldPath: srcAFPName,
-                        newName: dstAFPName
-                    )
-                } else {
-                    try await client.moveAndRename(
-                        volumeID: currentVolumeID,
-                        sourceDirectoryID: srcDirID,
-                        destDirectoryID: dstDirID,
-                        sourcePath: srcAFPName,
-                        destPath: "",
-                        newName: dstAFPName
-                    )
+                // POSIX rename overwrites existing destination unless RENAME_NOREPLACE is set.
+                let existing = (req.flags & FuseProtocolConstants.renameNoReplace) == 0
+                    ? try? await client.getFileDirParams(volumeID: currentVolumeID, directoryID: dstDirID, path: dstAFPName)
+                    : nil
+                guard let existing else {
+                    try await moveItem(from: source, to: target)
+                    return
                 }
+                let sourceInfo = try await client.getFileDirParams(
+                    volumeID: currentVolumeID, directoryID: srcDirID, path: srcAFPName
+                )
+                // AFP names ignore case, so a rename that only changes case finds the source.
+                if existing.nodeID == sourceInfo.nodeID && existing.isDirectory == sourceInfo.isDirectory {
+                    try await moveItem(from: source, to: target)
+                    return
+                }
+                if existing.isDirectory {
+                    // FPDelete refuses a folder that is not empty, as POSIX rename must, so
+                    // deleting it first loses nothing.
+                    try await client.delete(volumeID: currentVolumeID, directoryID: dstDirID, path: dstAFPName)
+                    try await moveItem(from: source, to: target)
+                } else {
+                    try await moveItem(from: source, replacingFile: target)
+                }
+                cache.remove(parentAFPDirID: dstDirID, name: dstAFPName)
             }
 
             if var moved = cache.get(parentAFPDirID: srcDirID, name: srcAFPName) {
@@ -1330,14 +1352,7 @@ public actor AFPFuseFileSystem {
                     )
                     do {
                         try await client.setForkParams(ref, length: 0, resourceFork: true)
-                        let maxChunk = max(512, await client.maximumWriteSize)
-                        var written = 0
-                        while written < req.value.count {
-                            let end = min(written + maxChunk, req.value.count)
-                            let slice = Data(req.value[written..<end])
-                            _ = try await client.write(forkRefNum: ref, offset: Int32(written), data: slice)
-                            written = end
-                        }
+                        try await writeAll(req.value, forkRefNum: ref, offset: 0)
                         try await client.flushFork(ref)
                         try await client.closeFork(ref)
                     } catch {
@@ -1401,6 +1416,83 @@ public actor AFPFuseFileSystem {
         }
     }
 
+    // MARK: - Write & Replace Helpers
+
+    /// Writes all of `data` at `offset`.
+    ///
+    /// FPWrite returns `LastWritten`, the offset just past the last byte that the server took
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 13, FPWrite). Mac OS 8/9 File Sharing takes 4,608 of
+    /// the 4,624 bytes that one ASP write can carry, so the next write starts at that offset.
+    private func writeAll(_ data: Data, forkRefNum: UInt16, offset: Int) async throws {
+        let bytes = Data(data)
+        let maxChunk = max(512, await client.maximumWriteSize)
+        var written = 0
+        while written < bytes.count {
+            let end = min(written + maxChunk, bytes.count)
+            let last = try await client.write(
+                forkRefNum: forkRefNum,
+                offset: Int32(offset + written),
+                data: bytes.subdata(in: written..<end)
+            )
+            let position = Int(last) - offset
+            guard position > written, position <= end else {
+                throw AFPError.protocolError("FPWrite at \(offset + written) returned offset \(last)")
+            }
+            written = position
+        }
+    }
+
+    /// Renames or moves an item within the volume.
+    private func moveItem(from: (directoryID: UInt32, name: String), to: (directoryID: UInt32, name: String)) async throws {
+        if from.directoryID == to.directoryID {
+            try await client.rename(
+                volumeID: currentVolumeID,
+                directoryID: from.directoryID,
+                oldPath: from.name,
+                newName: to.name
+            )
+        } else {
+            try await client.moveAndRename(
+                volumeID: currentVolumeID,
+                sourceDirectoryID: from.directoryID,
+                destDirectoryID: to.directoryID,
+                sourcePath: from.name,
+                destPath: "",
+                newName: to.name
+            )
+        }
+    }
+
+    /// Moves `source` over the existing file `target`.
+    ///
+    /// AFP has no rename that replaces: FPRename and FPMoveAndRename fail with ObjectExists
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 13). The old file therefore gets a temporary name first
+    /// and is deleted last. If a step fails, it gets its name back.
+    private func moveItem(
+        from source: (directoryID: UInt32, name: String),
+        replacingFile target: (directoryID: UInt32, name: String)
+    ) async throws {
+        let aside = (directoryID: target.directoryID, name: "AfterTalk-\(UInt32.random(in: 0...UInt32.max)).tmp")
+        try await moveItem(from: target, to: aside)
+        do {
+            try await moveItem(from: source, to: target)
+            do {
+                try await client.delete(volumeID: currentVolumeID, directoryID: aside.directoryID, path: aside.name)
+            } catch {
+                // For example, the old file is open on another computer.
+                try await moveItem(from: target, to: source)
+                throw error
+            }
+        } catch {
+            do {
+                try await moveItem(from: aside, to: target)
+            } catch {
+                logger.error("Could not restore '\(target.name)'. The old file is now '\(aside.name)' in the same folder.")
+            }
+            throw error
+        }
+    }
+
     // MARK: - Attribute & Name Helpers
 
     private func allocateHandleID() -> UInt64 {
@@ -1410,7 +1502,14 @@ public actor AFPFuseFileSystem {
         return fh
     }
 
+    /// Builds the entry of a reply that gives the kernel a reference to `item`. Call it only for
+    /// an entry that is sent.
     private func makeEntryOut(for item: AFPFuseItem) -> FuseEntryOut {
+        cache.addKernelLookup(item.fuseNodeID)
+        return makeEntry(for: item)
+    }
+
+    private func makeEntry(for item: AFPFuseItem) -> FuseEntryOut {
         FuseEntryOut(
             nodeid: item.fuseNodeID,
             generation: 1,

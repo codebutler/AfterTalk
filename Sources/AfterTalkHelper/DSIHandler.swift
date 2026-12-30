@@ -19,8 +19,11 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
 
     /// Pause NIO autoRead once this many frames are queued awaiting XPC recvFrame()
     private static let maxQueuedFrames = 64
+    /// The same for the total size. A frame may have 16 MB, so a count alone allows 1 GB.
+    private static let maxQueuedBytes = 8 * 1024 * 1024
     /// Resume NIO autoRead once queued frames drain to or below this watermark
     private static let resumeReadThreshold = 16
+    private static let resumeReadBytes = 2 * 1024 * 1024
 
     private let onConnected: (@Sendable (String) -> Void)?
     private let onDisconnected: (@Sendable () -> Void)?
@@ -28,6 +31,7 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
     /// All mutable connection state, protected exclusively by `lock`
     private var channel: (any Channel)?
     private var receivedFrames: [Data] = []
+    private var receivedBytes: Int { receivedFrames.reduce(0) { $0 + $1.count } }
     private var pendingRecv: (@Sendable (Data?, (any Error)?) -> Void)?
     private var isConnected = false
     private var disconnectError: (any Error)?
@@ -88,12 +92,11 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
 
                 let channel = try await bootstrap.connect(host: host, port: Int(port)).get()
                 let installed: Bool = self.lock.withLock {
-                    guard self.generation == gen else { return false }
+                    // The server may have closed the connection already. `connect` cleared the
+                    // error, so one that is set now belongs to this connection.
+                    guard self.generation == gen, self.disconnectError == nil else { return false }
                     self.channel = channel
                     self.isConnected = true
-                    self.disconnectError = nil
-                    self.readPaused = false
-                    self.receivedFrames.removeAll()
                     return true
                 }
                 guard installed else {
@@ -141,7 +144,8 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
         lock.lock()
         if !receivedFrames.isEmpty {
             frameToDeliver = receivedFrames.removeFirst()
-            if readPaused && receivedFrames.count <= Self.resumeReadThreshold {
+            if readPaused && receivedFrames.count <= Self.resumeReadThreshold
+                && receivedBytes <= Self.resumeReadBytes {
                 readPaused = false
                 channelToResume = channel
             }
@@ -210,7 +214,8 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
             pendingToDeliver = pending
         } else {
             receivedFrames.append(frameData)
-            if !readPaused && receivedFrames.count >= Self.maxQueuedFrames {
+            if !readPaused && (receivedFrames.count >= Self.maxQueuedFrames
+                || receivedBytes >= Self.maxQueuedBytes) {
                 readPaused = true
                 channelToPause = channel
             }
@@ -226,7 +231,8 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
     /// Called when the channel encounters an error or closes
     private func handleChannelError(_ error: (any Error)?, generation gen: UInt64) {
         let (stillCurrent, pending) = lock.withLock { () -> (Bool, (@Sendable (Data?, (any Error)?) -> Void)?) in
-            guard self.generation == gen else { return (false, nil) }
+            // An error closes the channel, which reports here a second time.
+            guard self.generation == gen, disconnectError == nil else { return (false, nil) }
             isConnected = false
             readPaused = false
             disconnectError = error ?? DSIHandlerError.connectionLost
@@ -278,7 +284,9 @@ private final class DSIFrameHandler: ChannelInboundHandler, @unchecked Sendable 
                 onFrame(frame)
             }
         } catch {
+            // The stream has no frame boundary to continue from.
             onError(error)
+            context.close(promise: nil)
         }
     }
 

@@ -28,7 +28,7 @@ private func linuxGetXattr(
 ) -> Int
 #endif
 import Testing
-import AFPFuse
+@testable import AFPFuse
 import AFPProtocol
 @testable import AFPServer
 import AppleTalkCore
@@ -71,6 +71,10 @@ private actor InProcessAFPTransport: AFPTransport {
     private let session: InProcessServerSession
     private let handler: AFPSessionHandler
     private let serverName: String
+    /// Most bytes one FPWrite stores, as on a server with a small ASP quantum.
+    private var writeLimit = Int.max
+
+    func setWriteLimit(_ limit: Int) { writeLimit = limit }
 
     init(volume: any AFPServerVolume, serverName: String = "FuseTestMac") {
         let session = InProcessServerSession()
@@ -118,7 +122,14 @@ private actor InProcessAFPTransport: AFPTransport {
     }
 
     func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
-        try await execute(commandData: commandData, writeData: writeData)
+        guard writeData.count > writeLimit, commandData.count >= 12 else {
+            return try await execute(commandData: commandData, writeData: writeData)
+        }
+        // FPWrite: command, flag, fork (2), offset (4), ReqCount (4). The reply holds the
+        // offset after the last byte written (Inside AppleTalk, 2nd Ed., page 13-93).
+        var short = Data(commandData)
+        short.replaceSubrange(8..<12, with: withUnsafeBytes(of: UInt32(writeLimit).bigEndian) { Data($0) })
+        return try await execute(commandData: short, writeData: Data(writeData.prefix(writeLimit)))
     }
 
     private func execute(commandData: Data, writeData: Data?) async throws -> Data {
@@ -138,6 +149,7 @@ private actor InProcessAFPTransport: AFPTransport {
 }
 
 private struct TestFuseRig {
+    let transport: InProcessAFPTransport
     let tempDir: URL
     let client: AFPClient
     let fs: AFPFuseFileSystem
@@ -161,7 +173,7 @@ private struct TestFuseRig {
             client: client,
             config: AFPFuseConfiguration(volumeID: volID, volumeName: "Macintosh HD", readOnly: readOnly, uid: 1000, gid: 1000)
         )
-        return TestFuseRig(tempDir: dir, client: client, fs: fs, volumeID: volID)
+        return TestFuseRig(transport: transport, tempDir: dir, client: client, fs: fs, volumeID: volID)
     }
 
     func tearDown() async {
@@ -265,6 +277,37 @@ struct FuseProtocolTests {
         #expect(cache.get(fuseNodeID: 17) == nil)
         #expect(cache.get(parentAFPDirID: 2, name: "SimpleText") == nil)
     }
+}
+
+extension FuseProtocolTests {
+    @Test("A node that the kernel holds stays in the cache until FORGET")
+    func forgetReleasesNodes() {
+        func item(_ id: UInt32) -> AFPFuseItem {
+            AFPFuseItem(from: AFPFileInfo(nodeID: id, parentDirectoryID: 2, isDirectory: false, name: "f\(id)"))
+        }
+        var cache = AFPFuseItemCache()
+        cache.upsert(item(17))
+        cache.addKernelLookup(17)
+        cache.addKernelLookup(17)
+        let many = UInt32(AFPFuseItemCache.maxEntries)
+        for id in 100..<(100 + many * 2) { cache.upsert(item(id)) }
+        #expect(cache.get(fuseNodeID: 17) != nil)
+        cache.forgetKernelLookups(17, count: 1)
+        for id in 100_000..<(100_000 + many * 2) { cache.upsert(item(id)) }
+        #expect(cache.get(fuseNodeID: 17) != nil)
+        cache.forgetKernelLookups(17, count: 1)
+        for id in 200_000..<(200_000 + many * 2) { cache.upsert(item(id)) }
+        #expect(cache.get(fuseNodeID: 17) == nil)
+        #expect(cache.count <= AFPFuseItemCache.maxEntries + 1)
+    }
+
+    #if os(Linux)
+    @Test("With allow_other the kernel checks the mode bits")
+    func allowOtherOptions() {
+        #expect(FuseMountSession.accessOptions(readOnly: false, allowOther: false).isEmpty)
+        #expect(FuseMountSession.accessOptions(readOnly: true, allowOther: true) == ["ro", "allow_other", "default_permissions"])
+    }
+    #endif
 }
 
 // MARK: - End-to-End FUSE-over-AFPServer Tests
@@ -429,6 +472,89 @@ struct AFPFuseEndToEndTests {
         relDir.replaceSubrange(0..<8, with: withUnsafeBytes(of: dirFH.littleEndian) { Data($0) })
         let (rldHdr, _) = try decodeReply(await rig.fs.handleRequest(makeRequest(opcode: .releasedir, unique: 31, nodeid: 1, payload: relDir)))
         #expect(rldHdr.error == 0)
+    }
+
+    private func createFile(_ rig: TestFuseRig, _ name: String) async throws -> (node: UInt64, handle: UInt64) {
+        var payload = Data()
+        for value: UInt32 in [FuseProtocolConstants.oRdWr, 0o100644, 0o022, 0] { payload.appendLE32(value) }
+        payload.append(cStringPayload(name))
+        let (header, body) = try decodeReply(await rig.fs.handleRequest(makeRequest(opcode: .create, payload: payload)))
+        #expect(header.error == 0)
+        return (body.readLE64(at: 0), body.readLE64(at: FuseEntryOut.size))
+    }
+
+    private func rename(_ rig: TestFuseRig, _ old: String, _ new: String) async throws -> Int32 {
+        var payload = Data()
+        payload.appendLE64(1)
+        payload.append(cStringPayload(old, new))
+        return try decodeReply(await rig.fs.handleRequest(makeRequest(opcode: .rename, payload: payload))).header.error
+    }
+
+    @Test("Data and resource fork are complete when the server stores less than asked per FPWrite")
+    func shortWrites() async throws {
+        let rig = try await TestFuseRig.create()
+        defer { Task { await rig.tearDown() } }
+        await rig.transport.setWriteLimit(1000)
+        let content = Data((0..<10_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        let file = try await createFile(rig, "Big")
+
+        var write = Data()
+        write.appendLE64(file.handle)
+        write.appendLE64(0)
+        write.appendLE32(UInt32(content.count))
+        write.append(Data(count: 20))
+        write.append(content)
+        let (writeHeader, writeBody) = try decodeReply(await rig.fs.handleRequest(makeRequest(opcode: .write, nodeid: file.node, payload: write)))
+        #expect(writeHeader.error == 0)
+        #expect(writeBody.readLE32(at: 0) == UInt32(content.count))
+        #expect(try Data(contentsOf: rig.tempDir.appendingPathComponent("Big")) == content)
+
+        var set = Data()
+        set.appendLE32(UInt32(content.count))
+        set.appendLE32(0)
+        set.append(cStringPayload(AFPFuseXattrName.resourceFork))
+        set.append(content)
+        #expect(try decodeReply(await rig.fs.handleRequest(makeRequest(opcode: .setxattr, nodeid: file.node, payload: set))).header.error == 0)
+        var get = Data()
+        get.appendLE32(20_000)
+        get.appendLE32(0)
+        get.append(cStringPayload(AFPFuseXattrName.resourceFork))
+        #expect(try decodeReply(await rig.fs.handleRequest(makeRequest(opcode: .getxattr, nodeid: file.node, payload: get))).body == content)
+    }
+
+    @Test("RENAME over a file replaces it, and one that fails leaves it")
+    func renameOverFile() async throws {
+        let rig = try await TestFuseRig.create()
+        defer { Task { await rig.tearDown() } }
+        let old = rig.tempDir.appendingPathComponent("Old"), new = rig.tempDir.appendingPathComponent("New")
+        try Data("old".utf8).write(to: old)
+
+        #expect(try await rename(rig, "Missing", "Old") == -FuseErrno.enoent.rawValue)
+        #expect(try Data(contentsOf: old) == Data("old".utf8))
+
+        try Data("new".utf8).write(to: new)
+        #expect(try await rename(rig, "New", "Old") == 0)
+        #expect(try Data(contentsOf: old) == Data("new".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: rig.tempDir.path).filter { !$0.hasPrefix(".") } == ["Old"])
+    }
+
+    @Test("READDIR with an offset behind the last entry returns an empty page")
+    func readdirOffsets() async throws {
+        let rig = try await TestFuseRig.create()
+        defer { Task { await rig.tearDown() } }
+        let handle = try decodeReply(await rig.fs.handleRequest(makeRequest(opcode: .opendir))).body.readLE64(at: 0)
+        for offset in [1000, UInt64(Int64.max), .max] {
+            for opcode in [FuseOpcode.readdir, .readdirplus] {
+                var payload = Data()
+                payload.appendLE64(handle)
+                payload.appendLE64(offset)
+                payload.appendLE32(4096)
+                payload.append(Data(count: 20))
+                let (header, body) = try decodeReply(await rig.fs.handleRequest(makeRequest(opcode: opcode, payload: payload)))
+                #expect(header.error == 0)
+                #expect(body.isEmpty)
+            }
+        }
     }
 
     @Test("MKDIR, RENAME, cross-directory RENAME2 move, UNLINK, RMDIR, and LOOKUP ENOENT")

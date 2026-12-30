@@ -35,7 +35,15 @@ mkdir -p \
   "$OUT_DIR"
 
 install -m 0755 "$AFT_BIN" "$PKG_ROOT/usr/bin/aft"
-install -m 0644 "$(dirname "$0")/../systemd/aftertalk-daemon.service" "$PKG_ROOT/lib/systemd/system/aftertalk-daemon.service"
+# The template is for a manual installation in /usr/local; the package installs to /usr/bin.
+UNIT="$PKG_ROOT/lib/systemd/system/aftertalk-daemon.service"
+sed 's|^ExecStart=/usr/local/bin/aft |ExecStart=/usr/bin/aft |' \
+  "$(dirname "$0")/../systemd/aftertalk-daemon.service" > "$UNIT"
+chmod 0644 "$UNIT"
+if ! grep -q '^ExecStart=/usr/bin/aft ' "$UNIT"; then
+  echo "Error: the systemd unit does not start /usr/bin/aft" >&2
+  exit 1
+fi
 
 cat > "$PKG_ROOT/DEBIAN/control" <<EOF
 Package: aftertalk-daemon

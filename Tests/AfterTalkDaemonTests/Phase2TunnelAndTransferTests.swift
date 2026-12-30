@@ -35,6 +35,33 @@ struct Phase2TunnelAndTransferTests {
         #expect(BinaryTunnelFrame.decodeCredit(creditPayload) == 131_072)
     }
 
+    @Test("Data sent while a channel is being accepted arrives after the acknowledgement", .timeLimit(.minutes(1)))
+    func earlyDataIsNotLost() async throws {
+        let (toServer, serverIn) = AsyncStream.makeStream(of: Data.self)
+        let (toClient, clientIn) = AsyncStream.makeStream(of: Data.self)
+        let server = BinaryTunnelMultiplexer(
+            isClient: false,
+            sendRawFrame: { clientIn.yield($0) },
+            onOpenChannel: { channel, _ in
+                try? await channel.send(Data("first".utf8))
+                try? await channel.sendEOF()
+                return BinaryTunnelOpenAck(ok: true)
+            }
+        )
+        let client = BinaryTunnelMultiplexer(isClient: true, sendRawFrame: { serverIn.yield($0) })
+        let pumps = [
+            Task { for await frame in toServer { await server.handleIncomingFrame(frame) } },
+            Task { for await frame in toClient { await client.handleIncomingFrame(frame) } },
+        ]
+        defer { pumps.forEach { $0.cancel() } }
+
+        let (channel, _) = try await client.openChannel(kind: .fileDownload)
+        var received = Data()
+        for await chunk in channel.incoming { received.append(chunk) }
+        #expect(received == Data("first".utf8))
+        #expect(await channel.receivedEOF())
+    }
+
     @Test("Bidirectional ChunkedFileTransfer streams >384 KiB across flow-control credit windows with SHA-256 match")
     func chunkedFileTransferUploadAndDownload() async throws {
         let dir = FileManager.default.temporaryDirectory
