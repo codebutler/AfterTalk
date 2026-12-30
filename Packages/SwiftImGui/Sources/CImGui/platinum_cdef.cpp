@@ -3239,205 +3239,55 @@ extern "C" void platinum_draw_slider(ImDrawList* dl,
 //
 // CDEF 4 — Disclosure Triangle
 //
-// Traced from cdef_4.bin disassembly (5,874 bytes).
+// Authentic Classic Mac OS 8/9 Appearance Manager 3D beveled color disclosure
+// triangles (12x12 pixel art with crisp 1px outer frame, top-left highlight
+// bevel, periwinkle/lavender-blue face, and bottom-right shadow bevel from
+// Appearance Extension 'clut' (-20233): #CCCCFF / #9999FF / #6666CC, or
+// active Platinum color scheme ramp; adapted for crisp contrast in Dark
+// Platinum mode).
 //
-// 1bpp glyph bitmaps at a4 + 0xD8 (absolute 0x1268), 9 states x 24 bytes.
-// sub_08ce: moveq #$18, d0; muls.w state, d0; lea $D8(a4), a0; adda d0, a0
-// BitMap: rowBytes=2, bounds=(0,0,12,12) at offset 0x0918.
-// CopyBits with srcOr (mode=1) at 0x090C.
-//
-// Glyph state selection via sub_0420:
-//   State 0: closed-right OUTLINE (active normal)
-//   State 1: closed-left OUTLINE (active normal)
-//   State 2: open-down OUTLINE (active normal)
-//   State 3: closed-right FILLED (active pressed)
-//   State 4: closed-left FILLED (active pressed)
-//   State 5: open-down FILLED (active pressed)
-//   State 6: closed-right STIPPLED (disabled)
-//   State 7: closed-left STIPPLED (disabled)
-//   State 8: open-down STIPPLED (disabled)
-//
-// Colors set via RGBForeColor before CopyBits:
-//   Active: black (#000000)
-//   Inactive: gray (#888888)
-//   Pressed: dark gray (#444444)
+// Pixel palette encoding in the 12x12 matrices below:
+//   0 = transparent
+//   1 = outer 1px border (active: #000000 / dark #08080D; inactive: muted gray)
+//   2 = top-left 3D highlight bevel (normal: #CCCCFF; pressed: inverted dark)
+//   3 = interior face fill (normal: #9999FF; pressed: deep blue #6666CC)
+//   4 = bottom-right 3D shadow bevel (normal: #6666CC; pressed: inverted light)
 //
 // ###########################################################################
 
 static const int TRIANGLE_SIZE = 12;
 
-// Glyph 0: closed-right OUTLINE (active normal)
-static const uint8_t disclosure_glyph_0[12][12] = {
+// Closed (right-pointing) 12x12 3D beveled disclosure triangle (rows 0..10, cols 4..9)
+static const uint8_t disclosure_color_right[12][12] = {
     {0,0,0,0,1,0,0,0,0,0,0,0},
     {0,0,0,0,1,1,0,0,0,0,0,0},
-    {0,0,0,0,1,0,1,0,0,0,0,0},
-    {0,0,0,0,1,0,0,1,0,0,0,0},
-    {0,0,0,0,1,0,0,0,1,0,0,0},
-    {0,0,0,0,1,0,0,0,0,1,0,0},
-    {0,0,0,0,1,0,0,0,1,0,0,0},
-    {0,0,0,0,1,0,0,1,0,0,0,0},
-    {0,0,0,0,1,0,1,0,0,0,0,0},
+    {0,0,0,0,1,2,1,0,0,0,0,0},
+    {0,0,0,0,1,2,2,1,0,0,0,0},
+    {0,0,0,0,1,2,3,2,1,0,0,0},
+    {0,0,0,0,1,2,3,3,4,1,0,0},
+    {0,0,0,0,1,2,3,4,1,0,0,0},
+    {0,0,0,0,1,2,4,1,0,0,0,0},
+    {0,0,0,0,1,4,1,0,0,0,0,0},
     {0,0,0,0,1,1,0,0,0,0,0,0},
     {0,0,0,0,1,0,0,0,0,0,0,0},
     {0,0,0,0,0,0,0,0,0,0,0,0},
 };
 
-// Glyph 1: closed-left OUTLINE (active normal)
-static const uint8_t disclosure_glyph_1[12][12] = {
-    {0,0,0,0,0,0,0,1,0,0,0,0},
-    {0,0,0,0,0,0,1,1,0,0,0,0},
-    {0,0,0,0,0,1,0,1,0,0,0,0},
-    {0,0,0,0,1,0,0,1,0,0,0,0},
-    {0,0,0,1,0,0,0,1,0,0,0,0},
-    {0,0,1,0,0,0,0,1,0,0,0,0},
-    {0,0,0,1,0,0,0,1,0,0,0,0},
-    {0,0,0,0,1,0,0,1,0,0,0,0},
-    {0,0,0,0,0,1,0,1,0,0,0,0},
-    {0,0,0,0,0,0,1,1,0,0,0,0},
-    {0,0,0,0,0,0,0,1,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-};
-
-// Glyph 2: open-down OUTLINE (active normal)
-static const uint8_t disclosure_glyph_2[12][12] = {
-    {0,0,0,0,0,0,0,0,0,0,0,0},
+// Open (down-pointing) 12x12 3D beveled disclosure triangle (rows 3..8, cols 0..10)
+static const uint8_t disclosure_color_down[12][12] = {
     {0,0,0,0,0,0,0,0,0,0,0,0},
     {0,0,0,0,0,0,0,0,0,0,0,0},
     {0,0,0,0,0,0,0,0,0,0,0,0},
     {1,1,1,1,1,1,1,1,1,1,1,0},
-    {0,1,0,0,0,0,0,0,0,1,0,0},
-    {0,0,1,0,0,0,0,0,1,0,0,0},
-    {0,0,0,1,0,0,0,1,0,0,0,0},
-    {0,0,0,0,1,0,1,0,0,0,0,0},
+    {0,1,2,2,2,2,2,2,4,1,0,0},
+    {0,0,1,2,3,3,3,4,1,0,0,0},
+    {0,0,0,1,2,3,4,1,0,0,0,0},
+    {0,0,0,0,1,4,1,0,0,0,0,0},
     {0,0,0,0,0,1,0,0,0,0,0,0},
     {0,0,0,0,0,0,0,0,0,0,0,0},
     {0,0,0,0,0,0,0,0,0,0,0,0},
-};
-
-// Glyph 3: closed-right FILLED (active pressed)
-static const uint8_t disclosure_glyph_3[12][12] = {
-    {0,0,0,0,1,0,0,0,0,0,0,0},
-    {0,0,0,0,1,1,0,0,0,0,0,0},
-    {0,0,0,0,1,1,1,0,0,0,0,0},
-    {0,0,0,0,1,1,1,1,0,0,0,0},
-    {0,0,0,0,1,1,1,1,1,0,0,0},
-    {0,0,0,0,1,1,1,1,1,1,0,0},
-    {0,0,0,0,1,1,1,1,1,0,0,0},
-    {0,0,0,0,1,1,1,1,0,0,0,0},
-    {0,0,0,0,1,1,1,0,0,0,0,0},
-    {0,0,0,0,1,1,0,0,0,0,0,0},
-    {0,0,0,0,1,0,0,0,0,0,0,0},
     {0,0,0,0,0,0,0,0,0,0,0,0},
 };
-
-// Glyph 4: closed-left FILLED (active pressed)
-static const uint8_t disclosure_glyph_4[12][12] = {
-    {0,0,0,0,0,0,0,1,0,0,0,0},
-    {0,0,0,0,0,0,1,1,0,0,0,0},
-    {0,0,0,0,0,1,1,1,0,0,0,0},
-    {0,0,0,0,1,1,1,1,0,0,0,0},
-    {0,0,0,1,1,1,1,1,0,0,0,0},
-    {0,0,1,1,1,1,1,1,0,0,0,0},
-    {0,0,0,1,1,1,1,1,0,0,0,0},
-    {0,0,0,0,1,1,1,1,0,0,0,0},
-    {0,0,0,0,0,1,1,1,0,0,0,0},
-    {0,0,0,0,0,0,1,1,0,0,0,0},
-    {0,0,0,0,0,0,0,1,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-};
-
-// Glyph 5: open-down FILLED (active pressed)
-static const uint8_t disclosure_glyph_5[12][12] = {
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-    {1,1,1,1,1,1,1,1,1,1,1,0},
-    {0,1,1,1,1,1,1,1,1,1,0,0},
-    {0,0,1,1,1,1,1,1,1,0,0,0},
-    {0,0,0,1,1,1,1,1,0,0,0,0},
-    {0,0,0,0,1,1,1,0,0,0,0,0},
-    {0,0,0,0,0,1,0,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-};
-
-// Glyph 6: closed-right STIPPLED (disabled)
-static const uint8_t disclosure_glyph_6[12][12] = {
-    {0,0,0,0,1,0,0,0,0,0,0,0},
-    {0,0,0,0,0,1,0,0,0,0,0,0},
-    {0,0,0,0,1,0,1,0,0,0,0,0},
-    {0,0,0,0,0,1,0,1,0,0,0,0},
-    {0,0,0,0,1,0,1,0,1,0,0,0},
-    {0,0,0,0,0,1,0,1,0,1,0,0},
-    {0,0,0,0,1,0,1,0,1,0,0,0},
-    {0,0,0,0,0,1,0,1,0,0,0,0},
-    {0,0,0,0,1,0,1,0,0,0,0,0},
-    {0,0,0,0,0,1,0,0,0,0,0,0},
-    {0,0,0,0,1,0,0,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-};
-
-// Glyph 7: closed-left STIPPLED (disabled)
-static const uint8_t disclosure_glyph_7[12][12] = {
-    {0,0,0,0,0,0,0,1,0,0,0,0},
-    {0,0,0,0,0,0,1,0,0,0,0,0},
-    {0,0,0,0,0,1,0,1,0,0,0,0},
-    {0,0,0,0,1,0,1,0,0,0,0,0},
-    {0,0,0,1,0,1,0,1,0,0,0,0},
-    {0,0,1,0,1,0,1,0,0,0,0,0},
-    {0,0,0,1,0,1,0,1,0,0,0,0},
-    {0,0,0,0,1,0,1,0,0,0,0,0},
-    {0,0,0,0,0,1,0,1,0,0,0,0},
-    {0,0,0,0,0,0,1,0,0,0,0,0},
-    {0,0,0,0,0,0,0,1,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-};
-
-// Glyph 8: open-down STIPPLED (disabled)
-static const uint8_t disclosure_glyph_8[12][12] = {
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-    {1,0,1,0,1,0,1,0,1,0,1,0},
-    {0,1,0,1,0,1,0,1,0,1,0,0},
-    {0,0,1,0,1,0,1,0,1,0,0,0},
-    {0,0,0,1,0,1,0,1,0,0,0,0},
-    {0,0,0,0,1,0,1,0,0,0,0,0},
-    {0,0,0,0,0,1,0,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,0,0,0,0},
-};
-
-// Lookup table for all 9 glyphs
-static const uint8_t (*disclosure_glyphs[9])[12] = {
-    disclosure_glyph_0, disclosure_glyph_1, disclosure_glyph_2,
-    disclosure_glyph_3, disclosure_glyph_4, disclosure_glyph_5,
-    disclosure_glyph_6, disclosure_glyph_7, disclosure_glyph_8,
-};
-
-// ---------------------------------------------------------------------------
-// _get_disclosure_glyph_index — Map state to 1bpp glyph index (0-8).
-// From sub_0420 dispatch at offset 0x0420 in cdef_4.bin.
-// open: false=closed (value 0), true=open (value 1)
-// active: hilite/enabled state
-// pressed: tracking/pressed state
-// (only right-pointing variant 0 and open-down are used here)
-// ---------------------------------------------------------------------------
-static int _get_disclosure_glyph_index(bool open, bool active, bool pressed) {
-    if (!open) {
-        // closed — right-pointing (variant 0)
-        if (!active)   return 6;  // stippled (disabled)
-        else if (pressed) return 3;  // filled (pressed)
-        else              return 0;  // outline (active normal)
-    } else {
-        // open — down-pointing
-        if (!active)   return 8;  // stippled (disabled)
-        else if (pressed) return 5;  // filled (pressed)
-        else              return 2;  // outline (active normal)
-    }
-}
 
 // ===========================================================================
 // platinum_draw_disclosure_triangle — Draw a disclosure triangle (CDEF 4).
@@ -3450,27 +3300,95 @@ static int _get_disclosure_glyph_index(bool open, bool active, bool pressed) {
 extern "C" void platinum_draw_disclosure_triangle(ImDrawList* dl,
                                                    int left, int top, int right, int bottom,
                                                    bool open, bool active, bool pressed) {
-    // Select color based on state — from RGBForeColor calls before CopyBits
-    ImU32 color;
-    if (!active)       color = cdef_u32(gray(0x88), IM_COL32(0x6E, 0x6E, 0x78, 255));  // TRIANGLE_INACTIVE
-    else if (pressed)  color = cdef_u32(gray(0x44), IM_COL32(0xFF, 0xFF, 0xFF, 255));  // TRIANGLE_PRESSED
-    else               color = cdef_u32(COL_BLACK,  IM_COL32(0xE2, 0xE2, 0xEC, 255));  // TRIANGLE_ACTIVE
+    const bool dark = PlatinumIsDarkMode();
 
-    // Center the triangle in the control rect
+    // Resolve authentic 3D Platinum CDEF 4 palette:
+    // - Default Platinum (Silver or Lavender): iconic Mac OS 8/9 periwinkle-blue
+    //   ('clut' -20233: #CCCCFF highlight, #9999FF face, #6666CC shadow).
+    // - Custom colored Platinum variations: derive crisp highlight/face/shadow
+    //   from platinum_scheme_c0..c3 so the triangle matches the user's theme.
+    // - Dark Platinum: crisp dark outer rim with luminous periwinkle/accent
+    //   bevels so the triangle pops cleanly on dark surfaces.
+    ImU32 pal[5];
+    pal[0] = 0;
+
+    if (!active) {
+        // Inactive / disabled: flattened muted gray matching Mac OS 8/9 Platinum
+        pal[1] = dark ? IM_COL32(0x5E, 0x5E, 0x6A, 255) : IM_COL32(0x77, 0x77, 0x77, 255);
+        pal[2] = dark ? IM_COL32(0x40, 0x40, 0x4B, 255) : IM_COL32(0xDD, 0xDD, 0xDD, 255);
+        pal[3] = dark ? IM_COL32(0x34, 0x34, 0x3E, 255) : IM_COL32(0xCC, 0xCC, 0xCC, 255);
+        pal[4] = dark ? IM_COL32(0x2A, 0x2A, 0x33, 255) : IM_COL32(0xAA, 0xAA, 0xAA, 255);
+    } else {
+        const bool is_colored = (platinum_scheme_c0[0] != platinum_scheme_c0[1] ||
+                                 platinum_scheme_c0[1] != platinum_scheme_c0[2]);
+        // Treat both achromatic Silver and classic Lavender (0x99,0x99,0xCC) as the
+        // canonical Mac OS 8/9 periwinkle-blue CDEF 4 palette (#CCCCFF/#9999FF/#6666CC).
+        const bool is_classic_lavender = (platinum_scheme_c0[0] == 0x99 &&
+                                          platinum_scheme_c0[1] == 0x99 &&
+                                          platinum_scheme_c0[2] == 0xCC);
+        ImU32 col_border = dark ? IM_COL32(0x08, 0x08, 0x0E, 255) : COL_BLACK;
+        ImU32 col_hi, col_face, col_sh;
+        ImU32 col_pressed_hi, col_pressed_face, col_pressed_sh;
+
+        if (!is_colored || is_classic_lavender) {
+            col_hi   = IM_COL32(0xCC, 0xCC, 0xFF, 255);
+            col_face = IM_COL32(0x99, 0x99, 0xFF, 255);
+            col_sh   = IM_COL32(0x66, 0x66, 0xCC, 255);
+
+            col_pressed_hi   = IM_COL32(0x33, 0x33, 0x99, 255);
+            col_pressed_face = IM_COL32(0x66, 0x66, 0xCC, 255);
+            col_pressed_sh   = IM_COL32(0x99, 0x99, 0xFF, 255);
+        } else {
+            auto clamp255 = [](int v) -> uint8_t {
+                return (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
+            };
+            // Derive vivid, high-contrast 3D bevels from the active Platinum scheme ramp
+            uint8_t hr = clamp255((int)platinum_scheme_c1[0] + 0x1A);
+            uint8_t hg = clamp255((int)platinum_scheme_c1[1] + 0x1A);
+            uint8_t hb = clamp255((int)platinum_scheme_c1[2] + 0x1A);
+
+            uint8_t fr = clamp255(((int)platinum_scheme_c0[0] + (int)platinum_scheme_c1[0]) / 2);
+            uint8_t fg = clamp255(((int)platinum_scheme_c0[1] + (int)platinum_scheme_c1[1]) / 2);
+            uint8_t fb = clamp255(((int)platinum_scheme_c0[2] + (int)platinum_scheme_c1[2]) / 2);
+
+            uint8_t sr = platinum_scheme_c2[0];
+            uint8_t sg = platinum_scheme_c2[1];
+            uint8_t sb = platinum_scheme_c2[2];
+
+            col_hi   = IM_COL32(hr, hg, hb, 255);
+            col_face = IM_COL32(fr, fg, fb, 255);
+            col_sh   = IM_COL32(sr, sg, sb, 255);
+
+            col_pressed_hi   = IM_COL32(platinum_scheme_c3[0], platinum_scheme_c3[1], platinum_scheme_c3[2], 255);
+            col_pressed_face = col_sh;
+            col_pressed_sh   = col_face;
+        }
+
+        pal[1] = col_border;
+        if (pressed) {
+            pal[2] = col_pressed_hi;
+            pal[3] = col_pressed_face;
+            pal[4] = col_pressed_sh;
+        } else {
+            pal[2] = col_hi;
+            pal[3] = col_face;
+            pal[4] = col_sh;
+        }
+    }
+
+    // Center the 12x12 triangle in the control rect
     int cx = (left + right) / 2;
     int cy = (top + bottom) / 2;
-
-    // Get glyph index and render 1bpp bitmap
-    int idx = _get_disclosure_glyph_index(open, active, pressed);
-    const uint8_t (*glyph)[12] = disclosure_glyphs[idx];
-
     int gx = cx - TRIANGLE_SIZE / 2;
     int gy = cy - TRIANGLE_SIZE / 2;
 
+    const uint8_t (*glyph)[12] = open ? disclosure_color_down : disclosure_color_right;
+
     for (int row = 0; row < TRIANGLE_SIZE; row++) {
         for (int col = 0; col < TRIANGLE_SIZE; col++) {
-            if (glyph[row][col]) {
-                draw_point(dl, gx + col, gy + row, color);
+            uint8_t idx = glyph[row][col];
+            if (idx != 0) {
+                draw_point(dl, gx + col, gy + row, pal[idx]);
             }
         }
     }

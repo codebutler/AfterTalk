@@ -33,20 +33,17 @@ struct PlatinumBannerAction {
     let label: String
     let idSuffix: String
     let tooltip: String?
-    let minWidth: Float
     let action: () -> Void
 
     init(
         _ label: String,
         idSuffix: String? = nil,
         tooltip: String? = nil,
-        minWidth: Float = 58,
         action: @escaping () -> Void
     ) {
         self.label = label
         self.idSuffix = idSuffix ?? label.lowercased().replacingOccurrences(of: " ", with: "_")
         self.tooltip = tooltip
-        self.minWidth = minWidth
         self.action = action
     }
 }
@@ -73,8 +70,17 @@ struct PlatinumBanner: Screen {
     private static let iconGap: Float = 8
     private static let rightPad: Float = 10
     private static let buttonGap: Float = 6
-    private static let buttonHeight: Float = 20
+    /// Uniform compact Classic Mac OS 9 Platinum banner button height, minimum width,
+    /// horizontal padding, and font shared by EVERY `PlatinumBanner` consumer (Finder
+    /// notices, native remote-client header, and Browser `/admin/`).
+    static let buttonHeight: Float = 20
+    static let buttonMinWidth: Float = 58
+    static let buttonHorizontalPad: Float = 16
     private static let verticalPad: Float = 7
+
+    private static var buttonFont: UnsafeMutablePointer<ImFont>? {
+        AppFonts.geneva ?? AppFonts.charcoalSmall
+    }
 
     init(
         id: String,
@@ -106,7 +112,7 @@ struct PlatinumBanner: Screen {
         availableHeight: Float = 600,
         headline: String,
         detail: String?,
-        actionLabels: [(label: String, minWidth: Float)],
+        actionLabels: [String],
         maxDetailLines: Int = 2
     ) -> Float {
         let layout = computeLayout(
@@ -114,7 +120,7 @@ struct PlatinumBanner: Screen {
             availHeight: max(120, availableHeight),
             headline: headline,
             detail: detail,
-            actionSpecs: actionLabels,
+            actionLabels: actionLabels,
             maxDetailLines: maxDetailLines
         )
         return layout.bannerH
@@ -137,15 +143,15 @@ struct PlatinumBanner: Screen {
         availHeight: Float,
         headline: String,
         detail: String?,
-        actionSpecs: [(label: String, minWidth: Float)],
+        actionLabels: [String],
         maxDetailLines: Int
     ) -> Layout {
         let titleFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
         let bodyFont = AppFonts.genevaList ?? AppFonts.geneva
-        let buttonFont = AppFonts.geneva ?? AppFonts.charcoalSmall
+        let btnFont = Self.buttonFont
 
-        let buttonWidths = actionSpecs.map { spec in
-            max(spec.minWidth, UI.calcTextSize(spec.label, font: buttonFont).x + 16)
+        let buttonWidths = actionLabels.map { label in
+            max(Self.buttonMinWidth, ceil(UI.calcTextSize(label, font: btnFont).x + Self.buttonHorizontalPad))
         }
         let buttonsTotalW: Float = buttonWidths.isEmpty
             ? 0
@@ -184,7 +190,7 @@ struct PlatinumBanner: Screen {
     @UIBuilder var body: Void {
         let titleFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
         let bodyFont = AppFonts.genevaList ?? AppFonts.geneva
-        let buttonFont = AppFonts.geneva ?? AppFonts.charcoalSmall
+        let buttonFont = Self.buttonFont
 
         let availWidth = max(200, explicitWidth ?? UI.contentRegionAvail.x)
         let availHeight = max(120, UI.contentRegionAvail.y)
@@ -193,7 +199,7 @@ struct PlatinumBanner: Screen {
             availHeight: availHeight,
             headline: headline,
             detail: detail,
-            actionSpecs: actions.map { ($0.label, $0.minWidth) },
+            actionLabels: actions.map(\.label),
             maxDetailLines: maxDetailLines
         )
 

@@ -6,13 +6,13 @@
 // or NetBoot image directory on a headless Raspberry Pi). Visually distinct
 // from local OS file pickers so remote and local paths are never confused.
 //
-// Follows Classic Mac OS 8.5/9 Navigation Services (`NavChooseFolder`) semantics:
-// - When a subfolder row is highlighted, the primary default button becomes
-//   `Open` (clicking it or pressing Return navigates inside and clears row
-//   selection), while a leading `Choose "<current>"` button remains available
-//   to pick the currently browsed folder directly.
-// - When no subfolder row is selected, the primary default button is `Choose`
-//   (choosing the currently browsed folder).
+// Follows clean Classic Mac OS 8.5/9 Navigation Services (`NavChooseFolder`) semantics:
+// - When a subfolder row is highlighted, the bottom-right primary default button
+//   becomes `Open` (clicking it or pressing Return navigates inside and clears row
+//   selection).
+// - When no subfolder row is selected (including after clicking empty space below
+//   the rows or pressing `Up`), the primary default button is `Choose` (choosing
+//   the currently browsed folder).
 
 import Foundation
 import SwiftImGui
@@ -163,6 +163,13 @@ struct RemoteFolderBrowserDialog: Screen {
                             Text(entry.isWritable ? "Read, Write" : "Read-Only").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
                         }
                     }
+
+                    // Clicking empty space below the rows clears selection so `Choose` selects the current folder.
+                    if UI.isWindowHovered()
+                        && UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
+                        && !UI.isAnyItemHovered {
+                        let _ = { browser.selectedIndex = -1 }()
+                    }
                 }
             }
 
@@ -175,17 +182,11 @@ struct RemoteFolderBrowserDialog: Screen {
 
             Spacing()
 
-            // Classic Mac Navigation Services button bar:
-            // - Subfolder selected: leading `Choose "<current>"` + trailing `Cancel` & default `Open`
-            // - No subfolder selected: trailing `Cancel` & default `Choose`
+            // Clean bottom-right Platinum dialog button bar:
+            // - Subfolder selected: `Cancel` + default `Open`
+            // - No subfolder selected: `Cancel` + default `Choose`
             if let folder = selectedSubfolder {
-                let currentFolderLabel = Self.chooseCurrentLabel(for: browser.currentPath)
                 DialogButtonBar(
-                    leading: [
-                        DialogButton(currentFolderLabel, minWidth: 112, enabled: !browser.isLoading) { [self] in
-                            chooseCurrentFolder()
-                        },
-                    ],
                     trailing: [
                         DialogButton("Cancel", minWidth: 80) {
                             browser.isOpen = false
@@ -223,18 +224,5 @@ struct RemoteFolderBrowserDialog: Screen {
         let callback = browser.onChoose
         browser.isOpen = false
         callback?(chosen)
-    }
-
-    private static func chooseCurrentLabel(for path: String) -> String {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "/" else {
-            return "Choose \"/\""
-        }
-        let name = (trimmed as NSString).lastPathComponent
-        guard !name.isEmpty else { return "Choose \"/\"" }
-        if name.count > 18 {
-            return "Choose \"\(name.prefix(17))…\""
-        }
-        return "Choose \"\(name)\""
     }
 }

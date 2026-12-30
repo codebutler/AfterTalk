@@ -468,8 +468,10 @@ struct ANARemoteScreenView: Screen {
     @UIBuilder var body: Void {
         let displayW: Float = 640
         let displayH: Float = 480
-        // Outer width = framed canvas (644) + Platinum window chrome & padding (29)
-        let outerW: Float = displayW + 4 + 29
+        let wellW: Float = displayW + 4
+        let wellH: Float = displayH + 4
+        // Zero-padding window matching `MainWindowScreen`: WDEF 64 outer frame chrome is 13pt (6 left + 7 right).
+        let outerW: Float = wellW + 13
 
         let hasRemoteModal = window.showSendMessageModal
             || window.showLockCurtainModal
@@ -511,16 +513,19 @@ struct ANARemoteScreenView: Screen {
             let machine = ana.machines.first(where: { $0.id == window.machineID })
             let ppcHost = appState.matchingPPCHost(forComputerName: window.computerName)
             let icons = SystemIconTextures.shared
+            let contentOrigin = UI.cursorPos
+            let stripHeight = RemoteToolbarMetrics.sunkenStripHeight
 
-            // Single-row Classic Mac OS 9 Platinum icon-only toolbar + 2px etched divider
+            // Single-row Classic Mac OS 9 Platinum toolbar flush above a sunken content well (matching MainWindowScreen)
             RemoteControlToolbarBar(
                 windowKey: "ana_\(window.id.uuidString)",
-                totalWidth: displayW + 4,
+                totalWidth: wellW,
                 computerName: window.computerName,
                 capture: window.capture,
                 isControlMode: window.isControlMode,
                 canControl: true,
                 canSendKeys: window.isControlMode && !window.isScreenLocked,
+                sunkenContentWell: true,
                 onSelectMode: { [self] control in
                     window.isControlMode = control
                     if !window.isScreenLocked {
@@ -616,36 +621,53 @@ struct ANARemoteScreenView: Screen {
             }
             appState.pollANAAutoSyncClipboard(for: window)
 
-            // Crisp Beveled Remote Display Viewport
+            // Recessed / sunken edge-to-edge 3D Platinum content well directly beneath the toolbar
+            SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + stripHeight))
             let screenOrigin = UI.cursorScreenPos
-            TapArea("##ana_remote_canvas_\(window.id.uuidString)", size: ImVec2(displayW + 4, displayH + 4), navFocusable: false) { [self] in
-                Canvas(width: displayW + 4, height: displayH + 4) { dl, rect in
-                    dl.pointee.AddRectFilled(
-                        ImVec2(rect.minX, rect.minY),
-                        ImVec2(rect.maxX, rect.maxY),
-                        0xFF1A1A1A,
-                        0, 0
-                    )
+            let isDark = UI.isDarkMode
+            let isControlling = window.isControlMode && !window.isScreenLocked
+            let accentCol = UI.platinumHighlightU32()
+            TapArea("##ana_remote_canvas_\(window.id.uuidString)", size: ImVec2(wellW, wellH), navFocusable: false) { [self] in
+                Canvas(width: wellW, height: wellH) { dl, rect in
+                    let x0 = rect.minX.rounded(.down)
+                    let y0 = rect.minY.rounded(.down)
+                    let x1 = rect.maxX.rounded(.down)
+                    let y1 = rect.maxY.rounded(.down)
+
+                    // Dark sunken viewport matte
+                    dl.pointee.AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(0x16, 0x16, 0x1A, 0xFF), 0, 0)
+
+                    // 1× native remote Mac framebuffer inset 2px inside the sunken well
                     if window.screenTextureID != ImTextureID_Invalid {
                         dl.pointee.AddImage(
                             ImTextureRef(window.screenTextureID),
-                            ImVec2(rect.minX + 2, rect.minY + 2),
-                            ImVec2(rect.minX + 2 + displayW, rect.minY + 2 + displayH),
+                            ImVec2(x0 + 2, y0 + 2),
+                            ImVec2(x0 + 2 + displayW, y0 + 2 + displayH),
                             ImVec2(0, 0),
                             ImVec2(1, 1),
                             0xFFFFFFFF
                         )
                     }
-                    // Highlight border with Appearance Manager accent only when Control mode is active.
-                    let borderCol: ImU32 = (window.isControlMode && !window.isScreenLocked)
-                        ? UI.platinumHighlightU32()
-                        : UI.platinumRecessedBorderU32
+
+                    // Recessed 3D Platinum sunken well inner bevel:
+                    // Outer 1px sunken shadow on top/left + subtle highlight on bottom/right;
+                    // when actively controlling, highlight the inner rim with the active Platinum accent.
+                    let outerShadow = isDark ? IM_COL32(0x0A, 0x0A, 0x0E, 0xFF) : IM_COL32(0x66, 0x66, 0x6E, 0xFF)
+                    let outerHighlight = isDark ? IM_COL32(0x3A, 0x3A, 0x44, 0xFF) : IM_COL32(0xCC, 0xCC, 0xD2, 0xFF)
+                    CImGui_DrawListAddLine(dl, x0, y0 + 0.5, x1, y0 + 0.5, outerShadow, 1.0)
+                    CImGui_DrawListAddLine(dl, x0 + 0.5, y0, x0 + 0.5, y1, outerShadow, 1.0)
+                    CImGui_DrawListAddLine(dl, x0, y1 - 0.5, x1, y1 - 0.5, outerHighlight, 1.0)
+                    CImGui_DrawListAddLine(dl, x1 - 0.5, y0, x1 - 0.5, y1, outerHighlight, 1.0)
+
+                    let innerCol: ImU32 = isControlling
+                        ? accentCol
+                        : (isDark ? IM_COL32(0x18, 0x18, 0x20, 0xFF) : IM_COL32(0x28, 0x28, 0x30, 0xFF))
                     dl.pointee.AddRect(
-                        ImVec2(rect.minX, rect.minY),
-                        ImVec2(rect.maxX, rect.maxY),
-                        borderCol,
+                        ImVec2(x0 + 1, y0 + 1),
+                        ImVec2(x1 - 1, y1 - 1),
+                        innerCol,
                         0, 0,
-                        (window.isControlMode && !window.isScreenLocked) ? 2.0 : 1.0
+                        1.0
                     )
                 }
             }
@@ -670,26 +692,39 @@ struct ANARemoteScreenView: Screen {
                 handleRemoteKeyboardInput()
             }
 
-            // Per-window Send Message, Lock Curtain, Copy Items, Quit Apps, Computer Info, and Share Screen modals
-            renderWindowMessageModal(machine: machine)
-            renderWindowLockModal(machine: machine)
-            ANACopyItemsModal(
-                appState: appState,
-                popupID: "Copy Items###ana_win_copy_\(window.id.uuidString)",
-                trigger: window.$showCopyItemsModal,
-                targetMachine: machine
-            )
-            ANAQuitAppsModal(
-                appState: appState,
-                popupID: "Quit Applications###ana_win_quit_\(window.id.uuidString)",
-                trigger: window.$showQuitAppsModal,
-                targetMachine: machine
-            )
-            renderWindowInventoryModal()
-            if !appState.showMainWindow {
-                ANAShareScreenModal(appState: appState)
+            // Restore standard Platinum dialog padding for per-window modals inside this zero-padding window
+            // without advancing the parent window's auto-resize cursor by an extra ItemSpacing.y below the well.
+            SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y))
+            Group { [self] in
+                renderWindowMessageModal(machine: machine)
+                renderWindowLockModal(machine: machine)
+                ANACopyItemsModal(
+                    appState: appState,
+                    popupID: "Copy Items###ana_win_copy_\(window.id.uuidString)",
+                    trigger: window.$showCopyItemsModal,
+                    targetMachine: machine
+                )
+                ANAQuitAppsModal(
+                    appState: appState,
+                    popupID: "Quit Applications###ana_win_quit_\(window.id.uuidString)",
+                    trigger: window.$showQuitAppsModal,
+                    targetMachine: machine
+                )
+                renderWindowInventoryModal()
+                if !appState.showMainWindow {
+                    ANAShareScreenModal(appState: appState)
+                }
             }
+            .styleVar(
+                ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue),
+                ImVec2(8, 6)
+            )
+            SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + stripHeight + wellH))
         }
+        .styleVar(
+            ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue),
+            ImVec2(0, 0)
+        )
     }
 
     // MARK: - Remote Input Mapping (Control Mode)
