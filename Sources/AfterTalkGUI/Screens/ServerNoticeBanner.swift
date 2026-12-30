@@ -271,31 +271,8 @@ struct PlatinumBanner: Screen {
         case .texture(let tex):
             Image(textureID: tex, size: ImVec2(size, size))
         case .caution:
-            // Classic Mac OS 9 Caution triangle (kAlertCautionIcon: yellow fill, black outline, black '!')
-            Canvas(width: size, height: size) { dl, rect in
-                let top = ImVec2(rect.minX + size * 0.5, rect.minY + 1)
-                let botLeft = ImVec2(rect.minX + 1, rect.maxY - 1.5)
-                let botRight = ImVec2(rect.maxX - 1, rect.maxY - 1.5)
-                let fillCol = IM_COL32(255, 204, 0, 255)
-                let borderCol = IM_COL32(0, 0, 0, 255)
-                dl.pointee.AddTriangleFilled(top, botRight, botLeft, fillCol)
-                dl.pointee.AddTriangle(top, botRight, botLeft, borderCol, 1.25)
-                let cx = rect.minX + size * 0.5
-                dl.pointee.AddRectFilled(
-                    ImVec2(cx - 1.0, rect.minY + 5.0),
-                    ImVec2(cx + 1.0, rect.minY + 10.2),
-                    borderCol,
-                    0,
-                    0
-                )
-                dl.pointee.AddRectFilled(
-                    ImVec2(cx - 1.0, rect.minY + 11.5),
-                    ImVec2(cx + 1.0, rect.minY + 13.3),
-                    borderCol,
-                    0,
-                    0
-                )
-            }
+            // Classic Mac OS 8/9 Caution triangle (kAlertCautionIcon: bundled 16x16 Platinum pixel art)
+            Image(textureID: SystemIconTextures.shared.caution16, size: ImVec2(size, size))
         }
     }
 

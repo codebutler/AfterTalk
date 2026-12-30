@@ -61,7 +61,7 @@ struct UnpackSummaryBanner: Screen {
                 if notice.warnings.isEmpty {
                     Image(textureID: SystemIconTextures.shared.folder32, size: ImVec2(32, 32))
                 } else {
-                    renderCautionIcon32()
+                    Image(textureID: SystemIconTextures.shared.caution32, size: ImVec2(32, 32))
                 }
 
                 SetCursorPos(ImVec2(rowOrigin.x + iconColW, rowOrigin.y))
@@ -125,33 +125,5 @@ struct UnpackSummaryBanner: Screen {
             return "\(counts)."
         }
         return "\(counts) via \(trimmedChain)."
-    }
-
-    @UIBuilder private func renderCautionIcon32() -> Void {
-        let size: Float = 32
-        Canvas(width: size, height: size) { dl, rect in
-            let top = ImVec2(rect.minX + size * 0.5, rect.minY + 2)
-            let botLeft = ImVec2(rect.minX + 2, rect.maxY - 3)
-            let botRight = ImVec2(rect.maxX - 2, rect.maxY - 3)
-            let fillCol = IM_COL32(255, 204, 0, 255)
-            let borderCol = IM_COL32(0, 0, 0, 255)
-            dl.pointee.AddTriangleFilled(top, botRight, botLeft, fillCol)
-            dl.pointee.AddTriangle(top, botRight, botLeft, borderCol, 2.0)
-            let cx = rect.minX + size * 0.5
-            dl.pointee.AddRectFilled(
-                ImVec2(cx - 2.0, rect.minY + 10.0),
-                ImVec2(cx + 2.0, rect.minY + 20.0),
-                borderCol,
-                0,
-                0
-            )
-            dl.pointee.AddRectFilled(
-                ImVec2(cx - 2.0, rect.minY + 22.5),
-                ImVec2(cx + 2.0, rect.minY + 26.0),
-                borderCol,
-                0,
-                0
-            )
-        }
     }
 }
