@@ -26,15 +26,7 @@ import AfterTalkClient
 struct MCPAgentInstructionsScreen: Screen {
     let appState: AppState
 
-    private var state: MCPAgentInstructionsState { appState.mcpAgentInstructions }
-
     private let windowWidth: Float = 640
-    /// Platinum CDEF 8 tab header + pane padding (`PlatinumTabView`: 21pt header, 12pt top/bottom padding).
-    private let tabChromeHeight: Float = 21 + 12 + 12
-    /// Horizontal padding inside the Platinum tab pane (12pt on each side).
-    private let tabPanePadX: Float = 12
-    /// Platinum CDEF 24 scrollbar thickness reserved when a code line is wider than its well.
-    private let scrollbarReserve: Float = 16
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoCollapse.rawValue |
@@ -75,10 +67,6 @@ struct MCPAgentInstructionsScreen: Screen {
             }
 
             let availW = UI.contentRegionAvail.x
-            let context = state.context(appState: appState)
-            let all = MCPAgentSetupInstructions.allInstructions(context: context)
-            let innerW = max(200, availW - tabPanePadX * 2)
-            let bodyH = all.map { estimatedBodyHeight(for: $0, innerWidth: innerW) }.max() ?? 240
 
             ServiceHeaderBar(
                 id: "agent_instructions",
@@ -88,21 +76,10 @@ struct MCPAgentInstructionsScreen: Screen {
                 width: availW
             )
 
-            let tabBinding = Binding<Int32>(
-                get: { state.selectedTab },
-                set: { state.selectTab($0) }
+            MCPAgentInstructionsView(
+                appState: appState,
+                width: availW
             )
-            let selected = all.first { $0.agent == state.selectedAgent } ?? all[0]
-
-            PlatinumTabView(
-                "##agent_instructions_tabs",
-                tabs: MCPAgentKind.allCases.map(\.displayName),
-                selection: tabBinding,
-                width: availW,
-                height: (tabChromeHeight + bodyH).rounded(.up)
-            ) { [self] in
-                renderAgentBody(selected, innerWidth: innerW)
-            }
 
             Spacing()
 
@@ -112,6 +89,80 @@ struct MCPAgentInstructionsScreen: Screen {
                 }
             ])
         }
+    }
+}
+
+/// Reusable embeddable Platinum tabbed AI assistant setup instructions view.
+/// Shared by both the standalone `MCPAgentInstructionsScreen` window and the
+/// Setup Assistant's "AI Assistants (MCP)" step.
+@MainActor
+struct MCPAgentInstructionsView: Screen {
+    let appState: AppState
+    let width: Float
+    var fixedHeight: Float? = nil
+    var idPrefix: String = "agent_instructions"
+    var sourceOverride: MCPAgentInstructionsSource? = nil
+    var commandPathOverride: String? = nil
+
+    private var state: MCPAgentInstructionsState { appState.mcpAgentInstructions }
+
+    /// Platinum CDEF 8 tab header + pane padding (`PlatinumTabView`: 21pt header, 12pt top/bottom padding).
+    private let tabChromeHeight: Float = 21 + 12 + 12
+    /// Horizontal padding inside the Platinum tab pane (12pt on each side).
+    private let tabPanePadX: Float = 12
+    /// Platinum CDEF 24 scrollbar thickness reserved when a code line is wider than its well.
+    private let scrollbarReserve: Float = 16
+
+    @UIBuilder var body: Void {
+        let context = resolvedContext()
+        let all = MCPAgentSetupInstructions.allInstructions(context: context)
+        let innerW = max(200, width - tabPanePadX * 2)
+        let autoHeight = (tabChromeHeight + (all.map { estimatedBodyHeight(for: $0, innerWidth: innerW) }.max() ?? 240)).rounded(.up)
+        let tabHeight = fixedHeight ?? autoHeight
+        let selected = all.first { $0.agent == state.selectedAgent } ?? all[0]
+
+        let tabBinding = Binding<Int32>(
+            get: { state.selectedTab },
+            set: { state.selectTab($0) }
+        )
+
+        PlatinumTabView(
+            "##\(idPrefix)_tabs",
+            tabs: MCPAgentKind.allCases.map(\.displayName),
+            selection: tabBinding,
+            width: width,
+            height: tabHeight
+        ) { [self] in
+            if fixedHeight != nil {
+                Child(
+                    "##\(idPrefix)_scroll",
+                    size: ImVec2(0, 0),
+                    windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_NoBackground.rawValue)
+                ) { [self] in
+                    let scrollInnerW = max(180, UI.contentRegionAvail.x)
+                    renderAgentBody(selected, innerWidth: scrollInnerW)
+                }
+            } else {
+                renderAgentBody(selected, innerWidth: innerW)
+            }
+        }
+    }
+
+    private func resolvedContext() -> MCPAgentSetupContext {
+        if let sourceOverride {
+            let cmd = commandPathOverride ?? state.commandPath
+            let httpURL: String?
+            switch sourceOverride {
+            case .settings:
+                let mcp = appState.mcpService
+                httpURL = MCPAgentSetupInstructions.localHTTPURL(enabled: mcp.enableLocalHTTP, port: mcp.httpPort)
+            case .setupWizard:
+                let draft = appState.setupWizard.draft
+                httpURL = MCPAgentSetupInstructions.localHTTPURL(enabled: draft.mcpEnableLocalHTTP, port: draft.mcpHTTPPort)
+            }
+            return MCPAgentSetupContext(command: cmd, platform: appState.mountUIPlatform, httpURL: httpURL)
+        }
+        return state.context(appState: appState)
     }
 
     // MARK: - Agent Tab Body
@@ -146,7 +197,9 @@ struct MCPAgentInstructionsScreen: Screen {
     private func renderSnippet(_ snippet: MCPAgentSnippet, innerWidth: Float) -> Void {
         let copyW = copyButtonWidth
         let isCopied = state.copiedSnippetID == snippet.id
-        let label = isCopied ? "Copied!###agent_copy_\(snippet.id)" : "\(snippet.copyLabel)###agent_copy_\(snippet.id)"
+        let label = isCopied
+            ? "Copied!###\(idPrefix)_copy_\(snippet.id)"
+            : "\(snippet.copyLabel)###\(idPrefix)_copy_\(snippet.id)"
 
         Caption(snippet.title).alignTextToFramePadding()
         SameLine(offsetFromStartX: max(0, innerWidth - copyW))
@@ -157,7 +210,7 @@ struct MCPAgentInstructionsScreen: Screen {
         let isDark = UI.isDarkMode
         MonospaceScope { [self] in
             HighlightedTextView(
-                "##agent_snippet_\(snippet.id)",
+                "##\(idPrefix)_snippet_\(snippet.id)",
                 text: snippet.text,
                 size: ImVec2(innerWidth, wellHeight(for: snippet, innerWidth: innerWidth))
             ) { _ in

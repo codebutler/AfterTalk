@@ -19,9 +19,8 @@ struct ChangePasswordDialog: Screen {
     let state: AppState
     let server: ServerSelection
 
-    // Outer 404pt -> usable content width = 404 - 29 = 375pt
-    private let dialogWidth: Float = 404
-    private let contentWidth: Float = 375
+    // Outer 416pt with comfortable 14pt horizontal Platinum dialog padding
+    private let dialogWidth: Float = 416
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoCollapse.rawValue |
@@ -56,7 +55,9 @@ struct ChangePasswordDialog: Screen {
                 if canSubmit { state.submitChangePassword() }
             }
 
-            let rightEdgeX = PlatinumForm.windowPadX + contentWidth
+            let contentStartX = UI.cursorPos.x
+            let availW = UI.contentRegionAvail.x
+            let rightEdgeX = contentStartX + availW
 
             // Classic Mac OS 9 AppleShare header: 32x32 icon + Charcoal prompt + black Geneva caption
             Image(textureID: SystemIconTextures.shared.appleShare32, size: ImVec2(32, 32))
@@ -75,7 +76,7 @@ struct ChangePasswordDialog: Screen {
             BeginDisabled(state.isChangingPassword) { [self] in
                 FormGrid(
                     labels: ["Old Password:", "New Password:", "Verify Password:"],
-                    startX: PlatinumForm.windowPadX,
+                    startX: contentStartX,
                     rightEdgeX: rightEdgeX,
                     gap: 10,
                     minFieldWidth: 140
@@ -138,9 +139,9 @@ struct ChangePasswordDialog: Screen {
                         state.submitChangePassword()
                     }
                 ],
-                width: contentWidth
+                width: availW
             )
-            Spacing()
         }
+        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(14, 12))
     }
 }

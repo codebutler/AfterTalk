@@ -205,6 +205,9 @@ final class QuickLookController {
     var lastFollowedNodeID: UInt32?
     /// Guard flag preventing Spacebar from opening and closing Quick Look on the same frame.
     var didToggleThisFrame: Bool = false
+    /// Content-fit signature last applied to the Quick Look window so it resizes cleanly
+    /// to fit each item's content without overriding subsequent user drags.
+    var lastAppliedFitKey: String = ""
 
     private var loadTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
@@ -890,6 +893,7 @@ final class QuickLookController {
         isOpen = false
         currentItem = nil
         lastFollowedNodeID = nil
+        lastAppliedFitKey = ""
         content = .loading(fileName: "")
     }
 

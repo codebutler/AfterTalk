@@ -61,7 +61,8 @@ struct SetupWizardScreen: Screen {
             renderHeaderBanner(width: availW)
 
             // 2. Classic Mac OS 9 Installer Body Canvas (tinted surface + subtle watermark)
-            renderBodyCanvas(width: availW, height: bodyHeight)
+            let effectiveBodyHeight: Float = (wizard.currentStep == .mcp) ? 356 : bodyHeight
+            renderBodyCanvas(width: availW, height: effectiveBodyHeight)
 
             Spacing()
 
@@ -176,10 +177,17 @@ struct SetupWizardScreen: Screen {
         let innerH = height - padY * 2
 
         SetCursorPos(ImVec2(startLocal.x + padX, startLocal.y + padY))
+        let bodyChildFlags: ImGuiWindowFlags = (wizard.currentStep == .mcp)
+            ? ImGuiWindowFlags(
+                ImGuiWindowFlags_NoBackground.rawValue |
+                ImGuiWindowFlags_NoScrollbar.rawValue |
+                ImGuiWindowFlags_NoScrollWithMouse.rawValue
+            )
+            : ImGuiWindowFlags(ImGuiWindowFlags_NoBackground.rawValue)
         Child(
             "##setup_wizard_body",
             size: ImVec2(innerW, innerH),
-            windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_NoBackground.rawValue)
+            windowFlags: bodyChildFlags
         ) { [self] in
             switch wizard.currentStep {
             case .welcome:
@@ -250,10 +258,6 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderRemoteHostStep(width: Float) -> Void {
-        Text("Connect to a remote AfterTalk host over P2P.")
-            .wrapped()
-        Spacing()
-
         PlatinumGroupBox("Pair with Remote Host", width: width) { [self] in
             RemoteAdminKeyInputPanel(
                 appState: appState,
@@ -687,23 +691,20 @@ struct SetupWizardScreen: Screen {
 
         Spacing()
 
-        PlatinumGroupBox("Connect an AI Assistant", width: width) { [self] in
-            Caption(
-                "Get the exact command or config for Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any other MCP app.",
-                wrapped: true
+        let remainingH = max(200, UI.contentRegionAvail.y - 4)
+        BeginDisabled(!wizard.draft.enableMCP) { [self] in
+            MCPAgentInstructionsView(
+                appState: appState,
+                width: width,
+                fixedHeight: remainingH,
+                idPrefix: "wiz_mcp_agent",
+                sourceOverride: .setupWizard,
+                commandPathOverride: wizard.mcpCommandPath(appState: appState)
             )
-            Spacing()
-            let agentLabel = "Agent Instructions\u{2026}"
-            let agentBtnW = max(160, ceil(UI.calcTextSize(agentLabel).x + 24))
-            Button("\(agentLabel)##wiz_mcp_agent_instructions", size: ImVec2(agentBtnW, 0)) { [self] in
-                wizard.openAgentInstructions(appState: appState)
-            }
-            Spacing()
-            Caption("Each assistant asks for your approval once, the first time it connects.", wrapped: true)
         }
     }
 
-    // MARK: - Step 9: Additional Services (Extras — Install Mac OS 9 Custom Installation Style)
+    // MARK: - Step 9: Additional Services (Extras — Standard Platinum Multi-Column List)
 
     @UIBuilder
     private func renderExtrasStep(width: Float) -> Void {
@@ -711,88 +712,87 @@ struct SetupWizardScreen: Screen {
             .wrapped()
         Spacing()
 
-        let listOriginX = UI.cursorPos.x
-        let modeColX = listOriginX + width * 0.54
+        let tableHeight = max(180, UI.contentRegionAvail.y)
+        ListFontScope { [self] in
+            Table(
+                "##wiz_extras_table",
+                columns: 3,
+                flags: PlatinumForm.tableFlags,
+                outerSize: ImVec2(width, tableHeight)
+            ) { [self] in
+                TableSetupColumn(
+                    "Service",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                    initWidthOrWeight: 224
+                )
+                TableSetupColumn(
+                    "Summary",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                    initWidthOrWeight: 1.0
+                )
+                TableSetupColumn(
+                    "##wiz_extras_info",
+                    flags: ImGuiTableColumnFlags(
+                        ImGuiTableColumnFlags_WidthFixed.rawValue |
+                        ImGuiTableColumnFlags_NoResize.rawValue
+                    ),
+                    initWidthOrWeight: 32
+                )
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-        // Authentic Mac OS 9 Custom Installation column labels above the white bordered list well
-        GenevaScope {
-            SetCursorPosX(listOriginX + 24)
-            Text("Service")
-            SameLine(offsetFromStartX: modeColX)
-            Text("Summary")
+                renderExtraServiceRow(
+                    id: "time",
+                    name: "Network Time Server",
+                    configSummary: "Syncs Classic Mac clocks",
+                    infoTitle: "Network Time Server",
+                    infoDetail: "Keeps vintage Mac clocks accurate automatically using TimeLord (for System 6 through Mac OS 8.1) and network time (for Mac OS 8.5 and 9 Date & Time).",
+                    checked: Binding<Bool>(
+                        get: { wizard.draft.enableTimeServer },
+                        set: { wizard.draft.enableTimeServer = $0 }
+                    )
+                )
+
+                renderExtraServiceRow(
+                    id: "macip",
+                    name: "MacIP Internet Gateway",
+                    configSummary: "Internet access over AppleTalk",
+                    infoTitle: "MacIP Internet Gateway",
+                    infoDetail: "Gives Classic Macs without Ethernet internet access right over AppleTalk, using MacTCP or Open Transport with no special router setup.",
+                    checked: Binding<Bool>(
+                        get: { wizard.draft.enableMacIPGateway },
+                        set: { wizard.draft.enableMacIPGateway = $0 }
+                    )
+                )
+
+                renderExtraServiceRow(
+                    id: "arap",
+                    name: "Dial-In Server (ARAP)",
+                    configSummary: "Remote Access over serial or TCP",
+                    infoTitle: "Dial-In Server (AppleTalk Remote Access)",
+                    infoDetail: "Lets Classic Macs dial into your network using AppleTalk Remote Access over a USB serial cable, modem, or emulator serial link.",
+                    checked: Binding<Bool>(
+                        get: { wizard.draft.enableARAPServer },
+                        set: { wizard.draft.enableARAPServer = $0 }
+                    )
+                )
+
+                renderExtraServiceRow(
+                    id: "netboot",
+                    name: "NetBoot Server",
+                    configSummary: "Boot PowerPC Macs over Ethernet",
+                    infoTitle: "NetBoot Server",
+                    infoDetail: "Starts up PowerPC Macs (iMac G3, G3/G4 towers, iBook, PowerBook) directly over Ethernet by holding N at startup, using disk images stored in ~/NetBoot.",
+                    checked: Binding<Bool>(
+                        get: { wizard.draft.enableNetBootServer },
+                        set: { wizard.draft.enableNetBootServer = $0 }
+                    )
+                )
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
-
-        Child(
-            "##wiz_extras_list",
-            size: ImVec2(width, 198),
-            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
-        ) { [self] in
-            let rowW = UI.contentRegionAvail.x
-            let modeOffset = rowW * 0.53
-            let infoBtnSize: Float = 20
-
-            renderExtraServiceRow(
-                id: "time",
-                name: "Network Time Server",
-                configSummary: "Syncs Classic Mac clocks",
-                infoTitle: "Network Time Server",
-                infoDetail: "Keeps vintage Mac clocks accurate automatically using TimeLord (for System 6 through Mac OS 8.1) and network time (for Mac OS 8.5 and 9 Date & Time).",
-                checked: Binding<Bool>(
-                    get: { wizard.draft.enableTimeServer },
-                    set: { wizard.draft.enableTimeServer = $0 }
-                ),
-                rowWidth: rowW,
-                modeOffset: modeOffset,
-                infoBtnSize: infoBtnSize
-            )
-
-            renderExtraServiceRow(
-                id: "macip",
-                name: "MacIP Internet Gateway",
-                configSummary: "Internet access over AppleTalk",
-                infoTitle: "MacIP Internet Gateway",
-                infoDetail: "Gives Classic Macs without Ethernet internet access right over AppleTalk, using MacTCP or Open Transport with no special router setup.",
-                checked: Binding<Bool>(
-                    get: { wizard.draft.enableMacIPGateway },
-                    set: { wizard.draft.enableMacIPGateway = $0 }
-                ),
-                rowWidth: rowW,
-                modeOffset: modeOffset,
-                infoBtnSize: infoBtnSize
-            )
-
-            renderExtraServiceRow(
-                id: "arap",
-                name: "Dial-In Server (ARAP)",
-                configSummary: "Remote Access over serial or TCP",
-                infoTitle: "Dial-In Server (AppleTalk Remote Access)",
-                infoDetail: "Lets Classic Macs dial into your network using AppleTalk Remote Access over a USB serial cable, modem, or emulator serial link.",
-                checked: Binding<Bool>(
-                    get: { wizard.draft.enableARAPServer },
-                    set: { wizard.draft.enableARAPServer = $0 }
-                ),
-                rowWidth: rowW,
-                modeOffset: modeOffset,
-                infoBtnSize: infoBtnSize
-            )
-
-            renderExtraServiceRow(
-                id: "netboot",
-                name: "NetBoot Server",
-                configSummary: "Boot PowerPC Macs over Ethernet",
-                infoTitle: "NetBoot Server",
-                infoDetail: "Starts up PowerPC Macs (iMac G3, G3/G4 towers, iBook, PowerBook) directly over Ethernet by holding N at startup, using disk images stored in ~/NetBoot.",
-                checked: Binding<Bool>(
-                    get: { wizard.draft.enableNetBootServer },
-                    set: { wizard.draft.enableNetBootServer = $0 }
-                ),
-                rowWidth: rowW,
-                modeOffset: modeOffset,
-                infoBtnSize: infoBtnSize
-            )
-        }
-        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(10, 8))
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     @UIBuilder
@@ -802,31 +802,34 @@ struct SetupWizardScreen: Screen {
         configSummary: String,
         infoTitle: String,
         infoDetail: String,
-        checked: Binding<Bool>,
-        rowWidth: Float,
-        modeOffset: Float,
-        infoBtnSize: Float
+        checked: Binding<Bool>
     ) -> Void {
+        TableNextRow()
+        TableSetColumnIndex(0)
         Checkbox("\(name)##wiz_extra_\(id)", value: checked)
-        SameLine(offsetFromStartX: modeOffset)
+
+        TableSetColumnIndex(1)
         if checked.value {
-            GenevaScope {
-                Text(configSummary).alignTextToFramePadding()
-            }
+            Text(configSummary).alignTextToFramePadding()
         } else {
-            GenevaScope {
-                TextDisabled(configSummary).alignTextToFramePadding()
+            TextDisabled(configSummary).alignTextToFramePadding()
+        }
+
+        TableSetColumnIndex(2)
+        let infoBtnSize: Float = 20
+        let cellW = UI.contentRegionAvail.x
+        if cellW > infoBtnSize {
+            SetCursorPosX(UI.cursorPos.x + floor((cellW - infoBtnSize) * 0.5))
+        }
+        WithFont(AppFonts.charcoalSmall ?? AppFonts.charcoal) {
+            Button("i##wiz_info_\(id)", size: ImVec2(infoBtnSize, infoBtnSize)) { [self] in
+                wizard.showServiceInfo(title: infoTitle, detail: infoDetail)
             }
+            .tooltip("About \(name)")
         }
-        SameLine(offsetFromStartX: rowWidth - infoBtnSize)
-        Button("i##wiz_info_\(id)", size: ImVec2(infoBtnSize, infoBtnSize)) { [self] in
-            wizard.showServiceInfo(title: infoTitle, detail: infoDetail)
-        }
-        .tooltip("About \(name)")
-        Spacing()
     }
 
-    // MARK: - Step 10: Summary ("Ready to Go")
+    // MARK: - Step 10: Summary ("Ready to Go" — Standard Platinum Multi-Column List)
 
     @UIBuilder
     private func renderSummaryStep(width: Float) -> Void {
@@ -834,60 +837,103 @@ struct SetupWizardScreen: Screen {
             .wrapped()
         Spacing()
 
-        PlatinumGroupBox("Summary", width: width) { [self] in
-            let labelRightX: Float = 136
-            let d = wizard.draft
+        let d = wizard.draft
+        let rows: [(service: String, status: String, details: String)] = {
+            let rtrDetails = d.enableRouter
+                ? "Zone \"\(d.routerZoneName)\" (\(wizard.routerSeedModeLabel))"
+                : "—"
+            let fsDetails = d.enableFileSharing
+                ? "\"\(d.fileSharingServerName)\", sharing \(abbreviateHome(d.sharedFolderPath))"
+                : "—"
+            let prnDetails = d.enablePrinting
+                ? "\(PlatinumForm.plural(d.enabledVirtualPrinterCount, "printer")) (saved as PDF)"
+                : "—"
+            let proxyOn = d.enableHTTPProxy || d.enableTLSBridge
+            let proxyDetails: String = {
+                if d.enableHTTPProxy && d.enableTLSBridge {
+                    return "\(wizard.formattedProxyEndpoint), Mail & Chat Bridge"
+                } else if d.enableHTTPProxy {
+                    return wizard.formattedProxyEndpoint
+                } else if d.enableTLSBridge {
+                    return "Mail & Chat Bridge"
+                }
+                return "—"
+            }()
+            let p2pDetails = d.enableP2P
+                ? "\"\(d.p2pDisplayName)\" (\(wizard.p2pVisibility.displayLabel))"
+                : "—"
+            let mcpDetails: String = {
+                guard d.enableMCP else { return "—" }
+                var parts = ["Ready for Claude / Cursor"]
+                if d.mcpEnableLocalHTTP { parts.append("HTTP :\(d.mcpHTTPPort)") }
+                if d.mcpReadOnly { parts.append("Read-Only") }
+                return parts.joined(separator: ", ")
+            }()
+            var enabledExtras: [String] = []
+            if d.enableTimeServer { enabledExtras.append("Time Server") }
+            if d.enableMacIPGateway { enabledExtras.append("MacIP") }
+            if d.enableARAPServer { enabledExtras.append("Dial-In") }
+            if d.enableNetBootServer { enabledExtras.append("NetBoot") }
 
-            GenevaScope {
-                let rtrSummary = d.enableRouter
-                    ? "On — Zone \"\(d.routerZoneName)\" (\(wizard.routerSeedModeLabel))"
-                    : "Off"
-                PlatinumKeyValueRow(label: "Vintage Mac Router:", value: rtrSummary, labelRightX: labelRightX)
+            return [
+                ("Vintage Mac Router", d.enableRouter ? "On" : "Off", rtrDetails),
+                ("File Sharing", d.enableFileSharing ? "On" : "Off", fsDetails),
+                ("Virtual Printers", d.enablePrinting ? "On" : "Off", prnDetails),
+                ("Web Proxy", proxyOn ? "On" : "Off", proxyDetails),
+                ("Peer Sharing", d.enableP2P ? "On" : "Off", p2pDetails),
+                ("AI Assistants (MCP)", d.enableMCP ? "On" : "Off", mcpDetails),
+                ("Optional Services", enabledExtras.isEmpty ? "Off" : "On", enabledExtras.isEmpty ? "None" : enabledExtras.joined(separator: ", ")),
+            ]
+        }()
 
-                let fsSummary = d.enableFileSharing
-                    ? "On — \"\(d.fileSharingServerName)\" sharing \(abbreviateHome(d.sharedFolderPath))"
-                    : "Off"
-                PlatinumKeyValueRow(label: "File Sharing:", value: fsSummary, labelRightX: labelRightX)
+        let tableHeight = max(180, UI.contentRegionAvail.y)
+        ListFontScope {
+            Table(
+                "##wiz_summary_table",
+                columns: 3,
+                flags: PlatinumForm.tableFlags,
+                outerSize: ImVec2(width, tableHeight)
+            ) {
+                TableSetupColumn(
+                    "Service",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                    initWidthOrWeight: 162
+                )
+                TableSetupColumn(
+                    "Status",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                    initWidthOrWeight: 54
+                )
+                TableSetupColumn(
+                    "Configuration",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                    initWidthOrWeight: 1.0
+                )
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                let prnSummary = d.enablePrinting
-                    ? "On — \(PlatinumForm.plural(d.enabledVirtualPrinterCount, "printer")) (saved as PDF)"
-                    : "Off"
-                PlatinumKeyValueRow(label: "Virtual Printers:", value: prnSummary, labelRightX: labelRightX)
-
-                let proxySummary: String = {
-                    if d.enableHTTPProxy && d.enableTLSBridge {
-                        return "On — \(wizard.formattedProxyEndpoint) + Mail & Chat Bridge"
-                    } else if d.enableHTTPProxy {
-                        return "On — \(wizard.formattedProxyEndpoint)"
-                    } else if d.enableTLSBridge {
-                        return "On — Mail & Chat Bridge"
+                ForEachIndex(rows.indices) { i in
+                    let row = rows[i]
+                    TableNextRow()
+                    TableSetColumnIndex(0)
+                    Text(row.service)
+                    TableSetColumnIndex(1)
+                    if row.status == "On" {
+                        Text(row.status)
+                    } else {
+                        TextDisabled(row.status)
                     }
-                    return "Off"
-                }()
-                PlatinumKeyValueRow(label: "Web Proxy:", value: proxySummary, labelRightX: labelRightX)
-
-                let p2pSummary = d.enableP2P
-                    ? "On — \"\(d.p2pDisplayName)\" (\(wizard.p2pVisibility.displayLabel))"
-                    : "Off"
-                PlatinumKeyValueRow(label: "Peer Sharing:", value: p2pSummary, labelRightX: labelRightX)
-
-                let mcpSummary: String = {
-                    guard d.enableMCP else { return "Off" }
-                    var parts = ["Ready for Claude / Cursor"]
-                    if d.mcpEnableLocalHTTP { parts.append("HTTP :\(d.mcpHTTPPort)") }
-                    if d.mcpReadOnly { parts.append("Read-Only") }
-                    return "On — " + parts.joined(separator: ", ")
-                }()
-                PlatinumKeyValueRow(label: "AI Assistants (MCP):", value: mcpSummary, labelRightX: labelRightX)
-
-                var enabledExtras: [String] = []
-                if d.enableTimeServer { enabledExtras.append("Time Server") }
-                if d.enableMacIPGateway { enabledExtras.append("MacIP") }
-                if d.enableARAPServer { enabledExtras.append("Dial-In") }
-                if d.enableNetBootServer { enabledExtras.append("NetBoot") }
-                let extrasSummary = enabledExtras.isEmpty ? "None" : enabledExtras.joined(separator: ", ")
-                PlatinumKeyValueRow(label: "Optional Services:", value: extrasSummary, labelRightX: labelRightX)
+                    TableSetColumnIndex(2)
+                    if row.status == "On" {
+                        Text(row.details)
+                    } else {
+                        TextDisabled(row.details)
+                    }
+                }
             }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 
