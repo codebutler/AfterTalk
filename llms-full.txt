@@ -57,8 +57,8 @@ Follow the [Installation guide](https://codebutler.github.io/AfterTalk/docs/inst
 2. Choose any services you want to start right away (file sharing, virtual printers, or Retro Proxy). If you only want to browse a vintage Mac’s disk first, leave them off.
 3. Click **Finish**. You can reopen the assistant anytime from **File → Setup Assistant…**.
 
-![AfterTalk Setup Assistant welcome window listing the guided setup steps](https://codebutler.github.io/AfterTalk/gui/light/wizard-welcome.png)
-![AfterTalk Setup Assistant welcome window listing the guided setup steps](https://codebutler.github.io/AfterTalk/gui/dark/wizard-welcome.png)
+![AfterTalk Setup Assistant welcome window choosing between setting up this computer or connecting to a remote host](https://codebutler.github.io/AfterTalk/gui/light/wizard-welcome.png)
+![AfterTalk Setup Assistant welcome window choosing between setting up this computer or connecting to a remote host](https://codebutler.github.io/AfterTalk/gui/dark/wizard-welcome.png)
 
 *AfterTalk Setup Assistant*
 
@@ -1260,7 +1260,7 @@ Both services require a TCP/IP connection from the vintage Mac to the computer r
 3. Choose a **Mode**:
    - **Retro / Readability:** Simplifies HTML to HTML 4.01, converts modern images (WebP, AVIF, PNG, SVG) to browser-friendly JPEG/GIF, and upgrades `http://` to `https://` upstream. Use this for most modern sites.
    - **Pass-through TLS Downgrade:** Rewrites HTTPS links and redirects without altering page markup.
-   - **Wayback Machine:** Serves historical snapshots from the Internet Archive pinned to **Date Pin** (for example `19991231`).
+   - **Wayback Machine:** Serves historical snapshots from the Internet Archive pinned to **Date Pin** (for example `1999-12-31`).
 4. Click **Start**. Click **Activity…** to watch requests in real time.
 
 ![Retro Proxy settings in AfterTalk with the proxy listening on port 1984](https://codebutler.github.io/AfterTalk/gui/light/proxy.png)
@@ -1301,7 +1301,7 @@ Classic Mac mail, chat, and news clients — such as **[Eudora](https://macintos
 
 1. Open **Settings → Proxy** (click **Stop** first if running).
 2. Select **Enable Retro TLS Bridge**.
-3. Pick a ready-made service from **Presets**, or add a custom **Local** port, upstream `host:port`, and TLS mode (`TLS`, `SMTP+TLS`, `IMAP+TLS`, or `POP3+TLS`).
+3. Click **Add…** to pick a ready-made service preset or enter a custom **Local** port, upstream `host:port`, and TLS mode (`TLS`, `SMTP+TLS`, `IMAP+TLS`, or `POP3+TLS`).
 4. Ensure **On** is checked for each rule and click **Start**.
 
 ![Retro TLS Bridge settings in AfterTalk forwarding five IRC, IMAP, POP3, SMTP STARTTLS, and Usenet ports](https://codebutler.github.io/AfterTalk/gui/light/tls-bridge.png)
@@ -1495,8 +1495,8 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 *Settings → Remote Management on a managed host*
 
-![Add Admin Key modal in AfterTalk showing Label, Role, Generate, and 3-line wrapping admin key with Copy Key](https://codebutler.github.io/AfterTalk/gui/light/add-admin-key-modal.png)
-![Add Admin Key modal in AfterTalk showing Label, Role, Generate, and 3-line wrapping admin key with Copy Key](https://codebutler.github.io/AfterTalk/gui/dark/add-admin-key-modal.png)
+![Add Admin Key modal in AfterTalk showing Label, Role, and a 3-line wrapping admin key with Copy Key and Done](https://codebutler.github.io/AfterTalk/gui/light/add-admin-key-modal.png)
+![Add Admin Key modal in AfterTalk showing Label, Role, and a 3-line wrapping admin key with Copy Key and Done](https://codebutler.github.io/AfterTalk/gui/dark/add-admin-key-modal.png)
 
 *Add Admin Key modal*
 
@@ -1624,17 +1624,17 @@ Before configuring ports, it helps to know the concepts AppleTalk routers use:
 4. Add a second port. For a USB LocalTalk adapter, choose **TashTalk (LocalTalk)** and select the **USB Device**. For an emulator using **LocalTalk over UDP**, match its multicast address and port. For a zero-root QEMU Classic Mac VM (`-netdev dgram` / `l2_hub.py`), choose **UDP Ethernet (QEMU)**, enter its **UDP Endpoint** (such as `udp://127.0.0.1:15000`), and assign a Phase 2 network range (such as `110` to `115`) and zone. Assign a different single network number to each Phase 1 LocalTalk port, such as `200`, and a zone such as `Workshop`.
 5. Click **Start**, then **Activity…** to check the ports and zones. On the vintage Mac, open the Chooser, select AppleShare, and look for a server in the other zone.
 
-![Router settings in AfterTalk with an EtherTalk port, a LocalTalk over UDP port, and Phase 1 transition routing enabled](https://codebutler.github.io/AfterTalk/gui/light/12a-router-ports.png)
-![Router settings in AfterTalk with an EtherTalk port, a LocalTalk over UDP port, and Phase 1 transition routing enabled](https://codebutler.github.io/AfterTalk/gui/dark/12a-router-ports.png)
+![Router settings in AfterTalk showing EtherTalk, UDP Ethernet (QEMU), and LocalTalk over UDP ports](https://codebutler.github.io/AfterTalk/gui/light/12a-router-ports.png)
+![Router settings in AfterTalk showing EtherTalk, UDP Ethernet (QEMU), and LocalTalk over UDP ports](https://codebutler.github.io/AfterTalk/gui/dark/12a-router-ports.png)
 
-*Router ports and Phase 1 transition routing in AfterTalk*
+*Router Ports settings in AfterTalk*
 
 ### Phase 1 ↔ Phase 2 transition routing
 
 AfterTalk includes built-in AppleTalk Phase 1 ↔ Phase 2 transition routing so older System 6 / Phase 1 Macs can interoperate seamlessly with Phase 2 networks:
 
 - **LocalTalk ports are Phase 1 automatically:** **TashTalk (LocalTalk)** and **LocalTalk over UDP** ports always run as non-extended Phase 1 networks (single network number, single zone) and translate transparently to extended Phase 2 EtherTalk, AURP, and [Internet Peering](https://codebutler.github.io/AfterTalk/docs/peers/) segments.
-- **EtherTalk Phase 1 on Ethernet:** Enable **Phase 1 transition routing** under **Settings → Router → Ports** to serve **EtherTalk Phase 1** (Ethernet II `0x809B` DDP / `0x80F3` AARP) alongside Phase 2 (IEEE 802.3 LLC/SNAP) on your Ethernet ports.
+- **EtherTalk Phase 1 on Ethernet:** Enable **Phase 1 transition routing** under **Settings → Router → Advanced** to serve **EtherTalk Phase 1** (Ethernet II `0x809B` DDP / `0x80F3` AARP) alongside Phase 2 (IEEE 802.3 LLC/SNAP) on your Ethernet ports.
 
 ### Join a network that already has a router
 
@@ -1770,7 +1770,7 @@ AfterTalk can set a vintage Mac’s clock over the network. Mac OS 8.5 through 9
 1. Open **Settings → Time** in AfterTalk and select **Enable Local SNTP / NTP Responder**.
 2. Leave **UDP Port** at `123` for the Mac’s built-in client. If you only need this service, clear **Enable TimeLord over AppleTalk**. Click **Start**.
 3. On the vintage Mac, open the **Date & Time** control panel. Select **Use a Network Time Server**, click **Server Options…**, choose **Edit list…** from the server pop-up menu, and add the local IP address of the computer running AfterTalk.
-4. Click **Set Time Now** (or request an update). In AfterTalk, look under **Recent Syncs** for the Mac’s address.
+4. Click **Set Time Now** (or request an update). In AfterTalk, click **Activity…** to verify the Mac’s sync in **Time Activity**.
 
 ![The Date & Time control panel on Mac OS 9.2.2 with Use a Network Time Server enabled and AfterTalk selected as the time server](https://codebutler.github.io/AfterTalk/classic/date-time.png)
 
@@ -1784,10 +1784,10 @@ AfterTalk can set a vintage Mac’s clock over the network. Mac OS 8.5 through 9
 
 You can enable both services if your Macs span several generations.
 
-![Time Server settings in AfterTalk with TimeLord over AppleTalk and the local SNTP responder running alongside recent client syncs](https://codebutler.github.io/AfterTalk/gui/light/time.png)
-![Time Server settings in AfterTalk with TimeLord over AppleTalk and the local SNTP responder running alongside recent client syncs](https://codebutler.github.io/AfterTalk/gui/dark/time.png)
+![Time Server settings in AfterTalk with TimeLord over AppleTalk and the local SNTP responder running](https://codebutler.github.io/AfterTalk/gui/light/time.png)
+![Time Server settings in AfterTalk with TimeLord over AppleTalk and the local SNTP responder running](https://codebutler.github.io/AfterTalk/gui/dark/time.png)
 
-*Time Server settings and recent syncs in AfterTalk*
+*Time Server settings in AfterTalk*
 
 ## Check the server from Terminal
 
