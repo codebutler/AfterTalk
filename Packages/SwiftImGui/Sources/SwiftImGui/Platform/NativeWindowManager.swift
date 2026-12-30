@@ -1407,11 +1407,14 @@ public final class NativeWindowManager {
             currentRenderingOverlayKey = overlayKey
 
             let visible: Bool
+            var modalStillOpen = true
             if let open {
                 visible = open.withUnsafeMutablePointer { ptr in
-                    ImGui.Begin(name, ptr, effectiveFlags)
+                    let res = ImGui.Begin(name, ptr, effectiveFlags)
+                    modalStillOpen = ptr.pointee
+                    return res
                 }
-                if !open.value {
+                if !modalStillOpen {
                     openModals.removeValue(forKey: overlayKey)
                     restoreFocusToParent(parentKey)
                 }

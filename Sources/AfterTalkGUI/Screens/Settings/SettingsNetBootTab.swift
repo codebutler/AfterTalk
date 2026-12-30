@@ -372,7 +372,14 @@ extension SettingsScreen {
             ImGuiWindowFlags_NoResize.rawValue |
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
-        PopupModal("NetBoot Static Reservations###netboot1_reservations_modal", flags: modalFlags) { [self] in
+        PopupModal(
+            "NetBoot Static Reservations###netboot1_reservations_modal",
+            flags: modalFlags,
+            onDismiss: { [self] in
+                netBoot.showReservationsModal = false
+                netBoot.reservationModalError = ""
+            }
+        ) { [self] in
             let modalW: Float = 440
             let entries = netBoot.staticReservationsList
 

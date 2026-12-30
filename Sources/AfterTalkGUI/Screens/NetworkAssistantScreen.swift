@@ -199,7 +199,14 @@ struct ANAActionModals: Screen {
             ImGuiWindowFlags_NoResize.rawValue |
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
-        PopupModal("Connect to Client###ana_password_modal", flags: modalFlags) { [self] in
+        PopupModal(
+            "Connect to Client###ana_password_modal",
+            flags: modalFlags,
+            onDismiss: { [self] in
+                ana.showPasswordModal = false
+                ana.passwordPromptError = ""
+            }
+        ) { [self] in
             let modalW: Float = 360
             let pendingMachine = ana.machines.first(where: { $0.id == ana.pendingAuthMachineID })
             let name = pendingMachine?.endpoint.name ?? "Classic Mac"
