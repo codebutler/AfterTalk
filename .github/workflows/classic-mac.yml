@@ -1,0 +1,51 @@
+name: Classic Mac tests
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main, claude/project-thread-tdb3rk]
+    paths:
+      - 'Sources/**'
+      - 'Package.*'
+      - 'scripts/vm-lab/live_*'
+      - 'scripts/wasm/demo/machines.json'
+      - '.github/workflows/classic-mac.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    name: Emulated Macs against real aft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore aft built from these sources
+        id: aft
+        uses: actions/cache@v4
+        with:
+          path: aft-bin
+          key: aft-linux-swift-6.4.4-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**') }}
+
+      - name: Build aft
+        if: steps.aft.outputs.cache-hit != 'true'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src swift:6.4.4-noble \
+            swift build --product aft --static-swift-stdlib --disable-index-store
+          mkdir -p aft-bin
+          sudo cp -rL .build/debug/aft aft-bin/
+          sudo find .build/debug/ -maxdepth 1 -name '*.resources' -exec cp -r {} aft-bin/ \;
+
+      - name: Install emulator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends basilisk2 hfsutils xvfb xdotool imagemagick tcpdump
+
+      - name: Run tests
+        run: sudo python3 -u scripts/vm-lab/live_tests.py "$PWD/aft-bin/aft"
