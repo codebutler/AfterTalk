@@ -842,6 +842,25 @@ function createWebSerialImports({ webSerial, getMemory, getExports, withWasmByte
   };
 }
 
+function createRemoteAdminImports({ onAdminConnectLAN, onAdminDisconnect, readUTF8 }) {
+  return {
+    aftertalk_admin_connect_lan(urlPtr, urlLen, fpPtr, fpLen, keyPtr, keyLen) {
+      if (typeof onAdminConnectLAN === 'function') {
+        const url = readUTF8(urlPtr, urlLen);
+        const tlsFingerprint = readUTF8(fpPtr, fpLen);
+        const adminKey = readUTF8(keyPtr, keyLen);
+        return onAdminConnectLAN({ url, tlsFingerprint, adminKey }) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_admin_disconnect() {
+      if (typeof onAdminDisconnect === 'function') {
+        onAdminDisconnect();
+      }
+    },
+  };
+}
+
 /**
  * Boots `AfterTalkGUI.wasm` inside `container`/`canvas` (optionally as a full-viewport
  * transparent desktop overlay with hit-tested pointer pass-through) and connects its
@@ -863,6 +882,8 @@ export async function startAfterTalkHost({
   onEthTx,
   onPrintJobReceived,
   onPrintJobOpen,
+  onAdminConnectLAN,
+  onAdminDisconnect,
   onYoreFSMount,
   onYoreFSUnmount,
   onYoreFSReveal,
@@ -965,6 +986,8 @@ export async function startAfterTalkHost({
     onYoreFSMount,
     onYoreFSUnmount,
     onYoreFSReveal,
+    onAdminConnectLAN,
+    onAdminDisconnect,
     onWakeRenderer: () => wakeRendererFn?.(),
     getMemory: () => memory,
     getExports: () => exports,
@@ -984,6 +1007,7 @@ export async function startAfterTalkHost({
     createYoreFSImports(importCtx),
     createWebSerialImports(importCtx),
     createVfsXattrImports(importCtx),
+    createRemoteAdminImports(importCtx),
   );
 
   onStatus?.('Downloading & compiling AfterTalk WebAssembly module...');
