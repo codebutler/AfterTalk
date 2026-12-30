@@ -16,6 +16,26 @@ import Darwin
 import Glibc
 #endif
 
+// Swift 6.3 (Xcode 26.6) wants `unsafe` on these standard library calls; 6.4 warns about it.
+
+@unsafe
+private func withRawBytes<R>(_ bytes: [UInt8], _ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+    #if compiler(>=6.4)
+    return try bytes.withUnsafeBytes { try unsafe body($0) }
+    #else
+    return try unsafe bytes.withUnsafeBytes { try unsafe body($0) }
+    #endif
+}
+
+@unsafe
+private func withMutableRawBytes<R>(_ bytes: inout [UInt8], _ body: (UnsafeMutableRawBufferPointer) throws -> R) rethrows -> R {
+    #if compiler(>=6.4)
+    return try bytes.withUnsafeMutableBytes { try unsafe body($0) }
+    #else
+    return try unsafe bytes.withUnsafeMutableBytes { try unsafe body($0) }
+    #endif
+}
+
 /// Which host object a path led to when its ID was issued: inode number, creation time and kind.
 ///
 /// *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-15: "the Directory ID uniquely identifies a directory
@@ -55,11 +75,11 @@ struct AFPHostIdentity: Equatable, Sendable {
             var buffer = [UInt8](repeating: 0, count: 256)
             let atSymlinkNoFollow: Int32 = 0x100
             let typeInodeBirth: UInt32 = 0x001 | 0x100 | 0x800 // STATX_TYPE | STATX_INO | STATX_BTIME
-            let result = buffer.withUnsafeMutableBytes {
+            let result = unsafe withMutableRawBytes(&buffer) {
                 unsafe statx(AT_FDCWD, path, atSymlinkNoFollow, typeInodeBirth, $0.baseAddress)
             }
             if result == 0 {
-                let fields = buffer.withUnsafeBytes {
+                let fields = unsafe withRawBytes(buffer) {
                     unsafe (
                         mask: $0.load(fromByteOffset: 0, as: UInt32.self),
                         mode: $0.load(fromByteOffset: 28, as: UInt16.self),
@@ -235,7 +255,7 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
         try makePrivate(directory)
 
         // The name says nothing about the folder; the hash is for a fixed-length, valid file name.
-        let baseName = MD5Hash.hash(Array(rootPath.utf8)).map { String(format: "%02x", $0) }.joined()
+        let baseName = MD5Hash.hash(Array(rootPath.utf8)).hex(uppercase: false)
         let recordPath = directory.path + "/" + baseName + ".ids"
         let fd = unsafe Foundation.open(recordPath, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw Failure.system("open \(recordPath)", errno) }
@@ -318,7 +338,7 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
         bytes.appendInteger(next)
         bytes.appendInteger(UInt32(clean ? 1 : 0))
         bytes.appendInteger(Self.checksum(bytes[...]))
-        let written = bytes.withUnsafeBytes { unsafe pwrite(recordFD, $0.baseAddress, $0.count, 0) }
+        let written = unsafe withRawBytes(bytes) { unsafe pwrite(recordFD, $0.baseAddress, $0.count, 0) }
         guard written == bytes.count else { throw Failure.system("write", written < 0 ? errno : ENOSPC) }
         guard fsync(recordFD) == 0 else { throw Failure.system("fsync", errno) }
     }
@@ -326,7 +346,7 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
     /// The record on disk; nil when it is damaged, `(nil, false)` when there is none yet.
     private func readRecord() -> (next: UInt32?, clean: Bool)? {
         var bytes = [UInt8](repeating: 0, count: 25)
-        let count = bytes.withUnsafeMutableBytes { unsafe pread(recordFD, $0.baseAddress, $0.count, 0) }
+        let count = unsafe withMutableRawBytes(&bytes) { unsafe pread(recordFD, $0.baseAddress, $0.count, 0) }
         if count == 0 { return (nil, false) }
         guard count == 24, bytes.starts(with: Self.recordMagic) else { return nil }
         var reader = StateReader(bytes[8..<24])
@@ -386,7 +406,7 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
         var bytes = [UInt8](repeating: 0, count: Int(info.st_size))
         var filled = 0
         while filled < bytes.count {
-            let count = bytes.withUnsafeMutableBytes { unsafe read(fd, $0.baseAddress! + filled, $0.count - filled) }
+            let count = unsafe withMutableRawBytes(&bytes) { unsafe read(fd, $0.baseAddress! + filled, $0.count - filled) }
             if count < 0, errno == EINTR { continue }
             guard count >= 0 else { throw Failure.system("read", errno) }
             if count == 0 { break }
@@ -436,7 +456,7 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
             defer { close(fd) }
             var offset = 0
             while offset < bytes.count {
-                let count = bytes.withUnsafeBytes {
+                let count = unsafe withRawBytes(bytes) {
                     unsafe Foundation.write(fd, $0.baseAddress! + offset, $0.count - offset)
                 }
                 if count < 0, errno == EINTR { continue }
