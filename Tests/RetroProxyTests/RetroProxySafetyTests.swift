@@ -365,11 +365,16 @@ struct RetroProxyAccessControlTests {
     @Test("A client that is still sending when it is refused gets the whole answer")
     func refusalSurvivesUnreadRequest() async throws {
         let group = MultiThreadedEventLoopGroup.singleton
-        try await withProxy(limits: { _ in .init(clientConnections: 0) }) { _, proxyPort, _, _, _ in
+        try await withProxy(limits: { _ in .init(clientConnections: 1) }) { proxy, proxyPort, _, _, _ in
+            let held = try await ClientBootstrap(group: group).connect(host: "127.0.0.1", port: Int(proxyPort)).get()
+            for _ in 0..<500 where await proxy.stats().activeConnections == 0 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             // The refusal is on its way before the request is sent.
             let (answer, end) = try await PlainSocketClient.exchange(port: proxyPort, request: "GET / HTTP/1.0\r\n\r\n")
             #expect(answer.contains("too many open connections"))
             #expect(end == 0, "The connection must end normally, not with a reset")
+            try await held.close().get()
         }
         // A client that never closes is disconnected.
         try await withProxy(limits: { _ in .init(clientConnections: 1, lingeringClose: .milliseconds(200)) }) { proxy, proxyPort, _, _, _ in
@@ -433,7 +438,7 @@ struct RetroProxyAccessControlTests {
 /// the connection was closed or reset.
 private enum PlainSocketClient {
     /// Connects, waits, sends `request`, and reads to the end.
-    /// - Returns: what was received, and the last result of `recv`: 0 for a normal end, -1 for a reset.
+    /// - Returns: what was received, and how it ended: 0 normally, -1 with a reset.
     static func exchange(port: UInt16, request: String) async throws -> (answer: String, end: Int) {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global().async {
@@ -463,11 +468,16 @@ private enum PlainSocketClient {
                 var received = Data()
                 var buffer = [UInt8](repeating: 0, count: 4096)
                 var end = 0
+                // After a reset, Linux still ends `recv` with 0 and shows the reset only here.
+                var socketError: Int32 = 0
+                var length = socklen_t(MemoryLayout<Int32>.size)
+                _ = unsafe getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &length)
                 while true {
                     end = unsafe recv(fd, &buffer, buffer.count, 0)
                     guard end > 0 else { break }
                     received.append(contentsOf: buffer[..<end])
                 }
+                if socketError != 0 { end = -1 }
                 continuation.resume(returning: (String(decoding: received, as: UTF8.self), end))
             }
         }
