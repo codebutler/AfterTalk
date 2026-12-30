@@ -5,13 +5,15 @@ permissions:
 
 on:
   push:
-    branches: [main, claude/project-thread-tdb3rk]
-    paths:
+    branches: [main]
+    paths: &paths
       - 'Sources/**'
       - 'Package.*'
       - 'scripts/vm-lab/live_*'
       - 'scripts/wasm/demo/machines.json'
       - '.github/workflows/classic-mac.yml'
+  pull_request:
+    paths: *paths
   workflow_dispatch:
 
 concurrency:
@@ -22,7 +24,7 @@ jobs:
   live:
     name: Emulated Macs against real aft
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -57,4 +59,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends basilisk2 hfsutils xvfb xdotool imagemagick ghostscript
 
       - name: Run tests
-        run: sudo python3 -u scripts/vm-lab/live_tests.py --aft aft-bin/aft --print-screenshots copy-8.1 print-8.1 disconnect-8.1
+        run: sudo python3 -u scripts/vm-lab/live_tests.py --aft aft-bin/aft --print-screenshots
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: classic-mac-screenshots
+          path: /tmp/aft-live-shots
+          if-no-files-found: ignore

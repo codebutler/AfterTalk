@@ -257,6 +257,11 @@ def test_mount_and_copy(lab: Lab) -> None:
     expect_same("Uploaded data fork", uploaded.read_bytes(), data)
     expect_same("Uploaded resource fork", sidecar.read_bytes() if sidecar.exists() else b"", resource)
 
+    lab.mac.act(lambda: lab.mac.click(*lab.at.hard_disk, count=2))
+    lab.mac.type("AfterT")  # Selects the copied folder by name
+    lab.mac.act(lambda: lab.mac.key("alt+o"))
+    lab.mac.screenshot("copied-folder")
+
     lab.shut_down()
     with HFSDisk(lab.mac.disk) as disk:
         print(disk.listing(f":{VOLUME_NAME}:"))
@@ -301,7 +306,7 @@ def test_print(lab: Lab) -> None:
     text = subprocess.run(["gs", "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-sDEVICE=txtwrite",
                            "-sOutputFile=-", str(jobs[0])], check=True, capture_output=True, text=True).stdout
     print(text)
-    expect("Welcome to AfterTalk!" in text, "The printed page does not contain the note's text")
+    expect('mount "AfterTalk Shared"' in text, "The printed page does not contain the note's text")
 
 
 def test_disconnect_mid_write(lab: Lab) -> None:
