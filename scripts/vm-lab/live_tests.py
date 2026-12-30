@@ -130,7 +130,7 @@ class Lab:
     def shut_down(self) -> None:
         """Shut down from the Finder so the guest writes its disk cache out."""
         self.mac.click(400, 400)
-        self.mac.drag((515, 10), (515, 140), shot="shut-down-menu")
+        self.mac.drag((231, 10), (231, 140), shot="shut-down-menu")
         self.mac.wait_power_off()
 
 
@@ -261,12 +261,37 @@ def test_disconnect_mid_write(lab: Lab) -> None:
         mac.screenshot("after-return")
 
     lab.mount(server)
+    mac.drag(UPLOAD_ICON, SHARED_VOLUME_ICON)
+    time.sleep(3)
+    mac.screenshot("replace-partial-file")
+    mac.key("Return")
+    wait_until("the second upload to finish", lambda: upload.read_bytes() == data, 90, 1)
+    mac.wait_stable()
+    mac.screenshot("uploaded-again")
     expect_same("Untouched file", lab.share.joinpath("Keep.bin").read_bytes(), payload(4, 200_000))
+
+
+def test_explore81(lab: Lab) -> None:
+    """Temporary."""
+    m = lab.mac
+    m.stop(); m = lab.mac = Mac("mac-os-8.1", lab.network, lab.dir, Path("/tmp/aft-assets"), lab.shots, 79); m.prepare()
+    with HFSDisk(m.disk) as d:
+        d.add_file(":Desktop Folder:", "Upload Me", b"x" * 1000, b"")
+        for f in (":", ":System Folder:Apple Menu Items:", ":System Folder:Startup Items:", ":Desktop Folder:", ":System Folder:Extensions:"):
+            print(f, d.listing(f))
+    lab.start_file_server()
+    m.boot()
+    for t in range(6):
+        time.sleep(8); m.screenshot("boot")
+    m.drag((18, 10), (48, 106), shot="apple-menu"); time.sleep(4); m.screenshot("x")
+    m.drag((231, 10), (231, 24), shot="special-menu"); time.sleep(1); m.screenshot("x")
+    m.click(150, 104); time.sleep(5); m.screenshot("click")
 
 
 TESTS: Dict[str, Callable[[Lab], None]] = {
     "copy": test_mount_and_copy,
     "print": test_print,
+    "explore81": test_explore81,
     "disconnect": test_disconnect_mid_write,
 }
 
