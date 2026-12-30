@@ -817,8 +817,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         let contents: [URL]
         do {
+            // On Linux, a directory reached through a link lists as empty unless it is resolved
+            // first. `contained` has checked that the target is inside the share.
             contents = try FileManager.default.contentsOfDirectory(
-                at: fullPath,
+                at: fullPath.resolvingSymlinksInPath(),
                 includingPropertiesForKeys: [
                     .isDirectoryKey, .fileSizeKey, .creationDateKey,
                     .contentModificationDateKey
