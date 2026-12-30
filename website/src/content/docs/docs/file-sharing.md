@@ -294,12 +294,12 @@ Downloads from vintage software repositories often wrap apps and disk images ins
 
 - **Local upload-and-unpack:** Right-click empty space in any writable File Browser window and choose **Unpack Local Archive Here…** (or choose **File → Unpack Local Archive Here…**), or simply drag a local `.hqx`, `.bin`, `.sit`, `.dsk`, `.img`, `.smi`, or Mac `.zip` archive onto the window when **Auto-unpack Classic Mac archives on upload** is enabled in **Settings → Finder**. AfterTalk unpacks all nested layers locally and uploads the ready-to-run Classic Mac files and folders straight onto the vintage Mac’s volume.
 - **Remote multi-layer unpack:** Right-click any archive or disk image already on a shared volume and choose **Unpack All Layers Here** (or **Unpack All Layers to Folder…** on read-only volumes) to peel every nested layer in one step — alongside single-step **Decode MacBinary/BinHex…**, **Extract StuffIt Archive…**, **Unpack Mac .zip…**, and **Browse Disk Image…** actions.
-- **Unpack summary placard:** After unpacking finishes, a dismissible Platinum summary banner at the top of the window reports the exact chain of peeled layers (for example `BinHex 4.0 -> StuffIt 5 -> Disk Copy 4.2`) plus file, folder, and byte counts.
+- **Unpack completion alert:** After unpacking finishes, a Classic Mac Platinum **Unpack Complete** alert dialog reports the exact chain of peeled layers (for example `BinHex 4.0 -> StuffIt 5 -> Disk Copy 4.2`) plus file, folder, and byte counts.
 
-![AfterTalk Finder window showing the Platinum Unpack Summary Banner after peeling nested BinHex, StuffIt 5, and Disk Copy 4.2 layers](/AfterTalk/gui/light/recursive-unpack.png)
-![AfterTalk Finder window showing the Platinum Unpack Summary Banner after peeling nested BinHex, StuffIt 5, and Disk Copy 4.2 layers](/AfterTalk/gui/dark/recursive-unpack.png)
+![AfterTalk Unpack Complete alert dialog after peeling nested BinHex, StuffIt 5, and Disk Copy 4.2 layers](/AfterTalk/gui/light/recursive-unpack.png)
+![AfterTalk Unpack Complete alert dialog after peeling nested BinHex, StuffIt 5, and Disk Copy 4.2 layers](/AfterTalk/gui/dark/recursive-unpack.png)
 
-*Unpacking a nested `.img.sit.hqx` archive directly onto a vintage Mac volume*
+*Unpack Complete alert after unpacking a nested `.img.sit.hqx` archive onto a vintage Mac volume*
 
 ### Unpack StuffIt, MacBinary, BinHex & Mac .zip
 

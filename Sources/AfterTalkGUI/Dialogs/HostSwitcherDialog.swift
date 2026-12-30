@@ -1,17 +1,21 @@
 // HostSwitcherDialog.swift
 // AfterTalkGUI
 //
-// Classic Mac OS 8/9 Platinum Host Switcher & Remote Pairing dialog
-// (`AfterTalk -> Switch Host...`, Setup Assistant remote-host step, and
-// Browser Admin `/admin/` entrypoint inside `AfterTalkGUI.wasm`):
-// - Shared 3-line wrapping CDEF 17 recessed `InputTextMultiline`
-//   (`RemoteAdminKeyInputPanel`) for self-contained `aftadmin1...` or
-//   `aftertalk://admin/...` links
-// - Native-only collapsed-by-default Classic Mac CDEF 4 `DisclosureTriangle`
-//   (`Direct LAN Connection (Advanced)`) showing only `WebSocket URL:` with
-//   automatic Trust-On-First-Use (TOFU) certificate pinning (completely hidden
-//   in Browser `/admin/`, which is pure P2P WebRTC)
-// - Compact Saved Hosts table (`This Mac (Local)` + paired remote daemons)
+// Classic Mac OS 8/9 Platinum Host Switcher & Remote Pairing dialogs
+// (`AfterTalk -> Switch Host...`, `Connect to Remote Host` add modal,
+// Setup Assistant remote-host step, and Browser Admin `/admin/` entrypoint):
+// - `RemoteAdminKeyInputPanel`: shared 3-line wrapping CDEF 17 recessed
+//   `InputTextMultiline` ("Admin Key:", placeholder "aftadmin1...", silently
+//   accepting pasted `aftertalk://admin/...` deep links as well) with native-only
+//   collapsed-by-default Classic Mac CDEF 4 `DisclosureTriangle`
+//   (`Direct LAN Connection (Advanced)`) using Trust-On-First-Use (TOFU) pinning.
+// - `HostSwitcherDialog`:
+//   - Native desktop: clean Saved Hosts list (`This Mac (Local)` + paired hosts)
+//     with `Add...`, `Remove`, `Close`, and default `Connect` buttons (zero inline
+//     key-box clutter; clicking `Add...` opens `AddRemoteHostDialog`).
+//   - Standalone Browser `/admin/`: direct `Connect to Remote Host` pairing panel.
+// - `AddRemoteHostDialog`: clean modal opened by `Add...` containing
+//   `RemoteAdminKeyInputPanel` + `Cancel` / `Connect` button bar.
 
 import Foundation
 import SwiftImGui
@@ -19,7 +23,8 @@ import CImGui
 import AfterTalkDaemon
 
 /// Reusable Classic Mac OS 8/9 Platinum single-box 3-line wrapping pairing panel
-/// shared between `HostSwitcherDialog`, `SetupWizardScreen`, and Browser `/admin/`.
+/// shared between `AddRemoteHostDialog`, `HostSwitcherDialog` (Browser `/admin/`),
+/// and `SetupWizardScreen`.
 @MainActor
 struct RemoteAdminKeyInputPanel: Screen {
     let appState: AppState
@@ -57,9 +62,9 @@ struct RemoteAdminKeyInputPanel: Screen {
             Text(" on your remote host and paste the key below.")
         }
         Spacing()
-        Text("Admin Key or Link:").alignTextToFramePadding()
+        Text("Admin Key:").alignTextToFramePadding()
 
-        // 3-line tall wrapping paste well so ~150-char aftadmin1.../aftertalk://admin/... keys wrap cleanly
+        // 3-line tall wrapping paste well (accepts aftadmin1... keys and pasted aftertalk://admin/... links)
         let boxOrigin = UI.cursorScreenPos
         InputTextMultiline(
             "##\(idPrefix)_admin_key",
@@ -71,7 +76,7 @@ struct RemoteAdminKeyInputPanel: Screen {
 
         // Subtle Platinum placeholder text inside the 3-line well when empty
         if appState.hostSwitcherKeyDraft.isEmpty {
-            let hintText = "aftadmin1... or aftertalk://admin/..."
+            let hintText = "aftadmin1..."
             let dark = UI.isDarkMode
             let hintCol: ImU32 = dark ? IM_COL32(0x88, 0x88, 0x98, 255) : IM_COL32(0x88, 0x88, 0x88, 255)
             DrawList(.window) { dl in
@@ -93,7 +98,7 @@ struct RemoteAdminKeyInputPanel: Screen {
         Spacing()
 
         // Row directly beneath the 3-line box:
-        // - Native desktop: left = collapsed Direct LAN disclosure, right = Connect button
+        // - Native desktop: left = collapsed Direct LAN disclosure, right = optional inline Connect button
         // - Browser `/admin/`: pure P2P WebRTC — right-aligned Connect button only
         let rowOrigin = UI.cursorPos
         let connectBtnW: Float = 96
@@ -169,6 +174,81 @@ struct RemoteAdminKeyInputPanel: Screen {
     }
 }
 
+/// Modal dialog opened from `Switch Host...` → `Add...` (or an incoming deep link)
+/// to pair a new remote AfterTalk host via Admin Key or optional Direct LAN URL.
+@MainActor
+struct AddRemoteHostDialog: Screen {
+    let appState: AppState
+
+    private let dialogWidth: Float = 516
+    private let windowFlags = ImGuiWindowFlags(
+        ImGuiWindowFlags_NoResize.rawValue |
+        ImGuiWindowFlags_NoCollapse.rawValue |
+        ImGuiWindowFlags_NoScrollbar.rawValue |
+        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
+        ImGuiWindowFlags_AlwaysAutoResize.rawValue
+    )
+
+    @UIBuilder var body: Void {
+        let hasError = !appState.hostSwitcherError.isEmpty
+        let trimmedKey = appState.hostSwitcherKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLAN = appState.hostSwitcherLANURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let useDirectLAN = appState.hostSwitcherShowAdvancedLAN && !trimmedLAN.isEmpty
+        let canConnect = !trimmedKey.isEmpty || useDirectLAN
+
+        Window(
+            "Connect to Remote Host\(AfterTalkWindowID.addRemoteHost)",
+            open: appState.$showAddRemoteHostModal,
+            size: ImVec2(dialogWidth, 0),
+            sizeCondition: .always,
+            minSize: ImVec2(dialogWidth, 0),
+            maxSize: ImVec2(dialogWidth, 900),
+            isModal: true,
+            flags: windowFlags
+        ) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
+                appState.showAddRemoteHostModal = false
+            }
+
+            let innerW = dialogWidth - 28
+
+            RemoteAdminKeyInputPanel(
+                appState: appState,
+                width: innerW,
+                idPrefix: "add_remote_host",
+                showConnectButton: false
+            )
+
+            if hasError {
+                Spacing()
+                Text(appState.hostSwitcherError)
+                    .wrapped()
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+            }
+
+            Spacing()
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 82) { [self] in
+                        appState.showAddRemoteHostModal = false
+                    },
+                    DialogButton("Connect", minWidth: 96, enabled: canConnect, isDefault: true) { [self] in
+                        if useDirectLAN {
+                            _ = appState.connectViaDirectLAN(
+                                urlString: appState.hostSwitcherLANURLDraft,
+                                adminKey: appState.hostSwitcherKeyDraft
+                            )
+                        } else {
+                            _ = appState.connectWithAdminKey(appState.hostSwitcherKeyDraft)
+                        }
+                    },
+                ],
+                width: innerW
+            )
+        }
+    }
+}
+
 @MainActor
 struct HostSwitcherDialog: Screen {
     let appState: AppState
@@ -184,7 +264,6 @@ struct HostSwitcherDialog: Screen {
 
     @UIBuilder var body: Void {
         let isStandaloneBrowserAdmin = PlatformBridge.isBrowserHosted && !appState.showMainWindow
-        let showSavedSection = !isStandaloneBrowserAdmin || !appState.savedRemoteHosts.isEmpty
         let hasError = !appState.hostSwitcherError.isEmpty
 
         let title = isStandaloneBrowserAdmin
@@ -219,144 +298,191 @@ struct HostSwitcherDialog: Screen {
 
             let innerW = dialogWidth - 28
 
-            // Group 1: Single-Box 3-Line Wrapping Primary Pairing
-            PlatinumGroupBox("Connect with Admin Key", width: innerW) { [self] in
-                RemoteAdminKeyInputPanel(
-                    appState: appState,
-                    width: innerW - 20,
-                    idPrefix: "host_switcher",
-                    showConnectButton: true
-                )
-            }
+            if isStandaloneBrowserAdmin {
+                // Standalone Browser `/admin/` entry screen: direct pairing panel
+                PlatinumGroupBox("Connect with Admin Key", width: innerW) { [self] in
+                    RemoteAdminKeyInputPanel(
+                        appState: appState,
+                        width: innerW - 20,
+                        idPrefix: "host_switcher",
+                        showConnectButton: true
+                    )
+                }
 
-            if showSavedSection {
-                Spacing()
-
-                // Group 2: Active & Saved Hosts
-                PlatinumGroupBox("Saved Hosts", width: innerW) { [self] in
-                    let tableW = innerW - 20
-                    let tableH: Float = 122
-                    #if os(macOS)
-                    let localLabel = "This Mac"
-                    #else
-                    let localLabel = "This Computer"
-                    #endif
-                    let isLocalActive = !appState.hostSessionMode.isRemote
-
-                    ListFontScope {
-                        Table(
-                            "##host_switcher_table",
-                            columns: 3,
-                            flags: PlatinumForm.tableFlags,
-                            outerSize: ImVec2(tableW, tableH)
-                        ) {
-                            TableSetupColumn("Host", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.48)
-                            TableSetupColumn("Transport", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 110)
-                            TableSetupColumn("Role", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                            TableSetupScrollFreeze(cols: 0, rows: 1)
-                            TableHeadersRow()
-
-                            if !isStandaloneBrowserAdmin {
-                                // Row 0: Local machine
-                                let localSelected = (appState.hostSwitcherSelectedIndex == 0)
-                                let localCol = UI.platinumRowTextColor(selected: localSelected)
-                                TableNextRow()
-                                if localSelected {
-                                    TableSetBgColor(
-                                        target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                        color: UI.platinumRowHighlightU32()
-                                    )
+                if !appState.savedRemoteHosts.isEmpty {
+                    Spacing()
+                    PlatinumGroupBox("Saved Hosts", width: innerW) { [self] in
+                        renderSavedHostsTable(width: innerW - 20, height: 122, isStandaloneBrowserAdmin: true)
+                        Spacing()
+                        let selIdx = Int(appState.hostSwitcherSelectedIndex)
+                        let canConnectOrRemove = selIdx >= 0 && selIdx < appState.savedRemoteHosts.count
+                        BeginDisabled(!canConnectOrRemove) {
+                            Button("Connect", size: ImVec2(96, 0)) { [self] in
+                                if canConnectOrRemove {
+                                    appState.connectSavedRemoteHost(appState.savedRemoteHosts[selIdx])
                                 }
-                                TableNextColumn()
-                                let localDisplay = isLocalActive ? "\(localLabel) (Local, Active)" : "\(localLabel) (Local)"
-                                Selectable("\(localDisplay)##host_local", selected: .constant(localSelected), flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue | ImGuiSelectableFlags_AllowDoubleClick.rawValue)) { [self] in
+                            }
+                        }
+                        SameLine(spacing: 8)
+                        BeginDisabled(!canConnectOrRemove) {
+                            Button("Remove", size: ImVec2(84, 0)) { [self] in
+                                if canConnectOrRemove {
+                                    let id = appState.savedRemoteHosts[selIdx].id
+                                    appState.removeSavedRemoteHost(id: id)
                                     appState.hostSwitcherSelectedIndex = 0
                                 }
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), localCol)
-                                .onDoubleClicked { [self] in
-                                    appState.disconnectRemoteHost()
-                                    appState.showHostSwitcher = false
-                                }
-                                TableNextColumn()
-                                Text("Local").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), localCol)
-                                TableNextColumn()
-                                Text("Owner").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), localCol)
-                            }
-
-                            // Rows for saved remote hosts
-                            let indexOffset = isStandaloneBrowserAdmin ? 0 : 1
-                            ForEachIndex(0..<appState.savedRemoteHosts.count) { i in
-                                let host = appState.savedRemoteHosts[i]
-                                let rowIdx = Int32(i + indexOffset)
-                                let isSelected = (appState.hostSwitcherSelectedIndex == rowIdx)
-                                let isActive = appState.hostSessionMode.remoteSession?.savedHostID == host.id
-                                let rowCol = UI.platinumRowTextColor(selected: isSelected)
-                                TableNextRow()
-                                if isSelected {
-                                    TableSetBgColor(
-                                        target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                        color: UI.platinumRowHighlightU32()
-                                    )
-                                }
-                                TableNextColumn()
-                                let title = isActive ? "\(host.hostName) (Active)" : host.hostName
-                                Selectable("\(title)##host_\(host.id)", selected: .constant(isSelected), flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue | ImGuiSelectableFlags_AllowDoubleClick.rawValue)) { [self] in
-                                    appState.hostSwitcherSelectedIndex = rowIdx
-                                }
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
-                                .onDoubleClicked { [self] in
-                                    appState.connectSavedRemoteHost(host)
-                                }
-                                TableNextColumn()
-                                Text(host.preferredTransport.displayLabel).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
-                                TableNextColumn()
-                                Text(host.role.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
                             }
                         }
                     }
+                }
 
+                if hasError {
                     Spacing()
-                    let selIdx = Int(appState.hostSwitcherSelectedIndex)
-                    let remoteIdx = isStandaloneBrowserAdmin ? selIdx : (selIdx - 1)
-                    let canRemove = remoteIdx >= 0 && remoteIdx < appState.savedRemoteHosts.count
-                    Button("Connect Selected", size: ImVec2(132, 0)) { [self] in
-                        if !isStandaloneBrowserAdmin && selIdx == 0 {
-                            appState.disconnectRemoteHost()
-                            appState.showHostSwitcher = false
-                        } else if canRemove {
-                            appState.connectSavedRemoteHost(appState.savedRemoteHosts[remoteIdx])
-                        }
-                    }
-                    SameLine(spacing: 8)
-                    BeginDisabled(!canRemove) {
-                        Button("Remove", size: ImVec2(84, 0)) { [self] in
+                    Text(appState.hostSwitcherError)
+                        .wrapped()
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                }
+            } else {
+                // Native desktop Switch Host dialog: clean Saved Hosts list + Add... modal trigger
+                let selIdx = Int(appState.hostSwitcherSelectedIndex)
+                let remoteIdx = selIdx - 1
+                let canRemove = remoteIdx >= 0 && remoteIdx < appState.savedRemoteHosts.count
+                let canConnect = (selIdx == 0) || canRemove
+
+                KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+                    connectSelectedHost(selIdx: selIdx, remoteIdx: remoteIdx)
+                }
+                KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
+                    connectSelectedHost(selIdx: selIdx, remoteIdx: remoteIdx)
+                }
+
+                renderSavedHostsTable(width: innerW, height: 156, isStandaloneBrowserAdmin: false)
+
+                if hasError {
+                    Spacing()
+                    Text(appState.hostSwitcherError)
+                        .wrapped()
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                }
+
+                Spacing()
+                DialogButtonBar(
+                    leading: [
+                        DialogButton("Add...", minWidth: 82) { [self] in
+                            appState.openAddRemoteHostDialog()
+                        },
+                        DialogButton("Remove", minWidth: 82, enabled: canRemove) { [self] in
                             if canRemove {
                                 let id = appState.savedRemoteHosts[remoteIdx].id
                                 appState.removeSavedRemoteHost(id: id)
                                 appState.hostSwitcherSelectedIndex = 0
                             }
-                        }
-                    }
-                }
-            }
-
-            if hasError {
-                Spacing()
-                Text(appState.hostSwitcherError)
-                    .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-            }
-
-            if !isStandaloneBrowserAdmin {
-                Spacing()
-                DialogButtonBar(
+                        },
+                    ],
                     trailing: [
                         DialogButton("Close", minWidth: 82) { [self] in
                             appState.showHostSwitcher = false
                         },
+                        DialogButton("Connect", minWidth: 92, enabled: canConnect, isDefault: true) { [self] in
+                            connectSelectedHost(selIdx: selIdx, remoteIdx: remoteIdx)
+                        },
                     ],
                     width: innerW
                 )
+            }
+        }
+    }
+
+    private func connectSelectedHost(selIdx: Int, remoteIdx: Int) {
+        if selIdx == 0 {
+            appState.disconnectRemoteHost()
+            appState.showHostSwitcher = false
+        } else if remoteIdx >= 0 && remoteIdx < appState.savedRemoteHosts.count {
+            appState.connectSavedRemoteHost(appState.savedRemoteHosts[remoteIdx])
+        }
+    }
+
+    @UIBuilder private func renderSavedHostsTable(
+        width tableW: Float,
+        height tableH: Float,
+        isStandaloneBrowserAdmin: Bool
+    ) -> Void {
+        #if os(macOS)
+        let localLabel = "This Mac"
+        #else
+        let localLabel = "This Computer"
+        #endif
+        let isLocalActive = !appState.hostSessionMode.isRemote
+
+        ListFontScope {
+            Table(
+                "##host_switcher_table",
+                columns: 3,
+                flags: PlatinumForm.tableFlags,
+                outerSize: ImVec2(tableW, tableH)
+            ) {
+                TableSetupColumn("Host", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.48)
+                TableSetupColumn("Transport", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 110)
+                TableSetupColumn("Role", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
+
+                if !isStandaloneBrowserAdmin {
+                    // Row 0: Local machine
+                    let localSelected = (appState.hostSwitcherSelectedIndex == 0)
+                    let localCol = UI.platinumRowTextColor(selected: localSelected)
+                    TableNextRow()
+                    if localSelected {
+                        TableSetBgColor(
+                            target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                            color: UI.platinumRowHighlightU32()
+                        )
+                    }
+                    TableNextColumn()
+                    let localDisplay = isLocalActive ? "\(localLabel) (Local, Active)" : "\(localLabel) (Local)"
+                    Selectable("\(localDisplay)##host_local", selected: .constant(localSelected), flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue | ImGuiSelectableFlags_AllowDoubleClick.rawValue)) { [self] in
+                        appState.hostSwitcherSelectedIndex = 0
+                    }
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), localCol)
+                    .onDoubleClicked { [self] in
+                        appState.disconnectRemoteHost()
+                        appState.showHostSwitcher = false
+                    }
+                    TableNextColumn()
+                    Text("Local").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), localCol)
+                    TableNextColumn()
+                    Text("Owner").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), localCol)
+                }
+
+                // Rows for saved remote hosts
+                let indexOffset = isStandaloneBrowserAdmin ? 0 : 1
+                ForEachIndex(0..<appState.savedRemoteHosts.count) { i in
+                    let host = appState.savedRemoteHosts[i]
+                    let rowIdx = Int32(i + indexOffset)
+                    let isSelected = (appState.hostSwitcherSelectedIndex == rowIdx)
+                    let isActive = appState.hostSessionMode.remoteSession?.savedHostID == host.id
+                    let rowCol = UI.platinumRowTextColor(selected: isSelected)
+                    TableNextRow()
+                    if isSelected {
+                        TableSetBgColor(
+                            target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                            color: UI.platinumRowHighlightU32()
+                        )
+                    }
+                    TableNextColumn()
+                    let title = isActive ? "\(host.hostName) (Active)" : host.hostName
+                    Selectable("\(title)##host_\(host.id)", selected: .constant(isSelected), flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue | ImGuiSelectableFlags_AllowDoubleClick.rawValue)) { [self] in
+                        appState.hostSwitcherSelectedIndex = rowIdx
+                    }
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
+                    .onDoubleClicked { [self] in
+                        appState.connectSavedRemoteHost(host)
+                    }
+                    TableNextColumn()
+                    Text(host.preferredTransport.displayLabel).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
+                    TableNextColumn()
+                    Text(host.role.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
+                }
             }
         }
     }

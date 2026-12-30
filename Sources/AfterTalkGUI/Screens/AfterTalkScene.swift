@@ -234,9 +234,12 @@ struct AfterTalkScene: Scene {
         }
         state.connectionInfoWindows.removeAll { !$0.isOpen }
 
-        // Render Host Switcher, Add Admin Key, TOFU Trust Certificate, and Remote Folder Browser modals
+        // Render Host Switcher, Add Remote Host, Add Admin Key, TOFU Trust Certificate, and Remote Folder Browser modals
         if state.showHostSwitcher {
             HostSwitcherDialog(appState: state).render()
+        }
+        if state.showAddRemoteHostModal {
+            AddRemoteHostDialog(appState: state).render()
         }
         if state.remoteManagementService.showAddAdminKeyModal {
             AddAdminKeyDialog(appState: state).render()

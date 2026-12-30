@@ -817,7 +817,7 @@ public struct PlatinumBevelButton: UIComponent {
 
         // Classic AppleShare IP bottom-right downward disclosure arrow (7x4 CDEF 12 triangle)
         if hasPopupArrow {
-            let ax = right - 11
+            let ax = right - 12
             let ay = bottom - 9
             platinum_draw_popup_arrow(dl, ax, ay, ax + 8, ay + 6, 3, true, winActive, pressedVisual)
         }

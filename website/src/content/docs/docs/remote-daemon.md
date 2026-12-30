@@ -70,9 +70,9 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 ## Control from the native AfterTalk app
 
-1. On a desktop host you want to manage remotely, open **Settings → Remote Management**, toggle remote management on, review **Allow Remote Management over P2P**, **Allow MCP Tunneling**, **Allow Direct LAN Connections**, and **Allowed Remote Browse Folders**, and click **Add…** beneath **Authorized Admin Keys** to generate a one-time key.
-2. On your client Mac or Linux desktop, choose **Connect to a remote host** right in the first-run **Setup Assistant** (or open **AfterTalk → Switch Host…**, the toolbar **Utilities ▾ → Switch Host…** menu, the Network Map Hub right-click menu, or click an `aftertalk://admin/…` invite link). Paste the key or link into the 3-line wrapping **Admin Key or Link** box and click **Connect** (optional direct LAN WebSocket URL entry stays tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure, using Trust-On-First-Use certificate pinning so you never have to type SHA-256 fingerprints manually).
-3. While connected to a remote host, AfterTalk displays unmistakable Classic Platinum remote indicators — the window title bar appends the host name (`AfterTalk — Studio Pi`), a sunken Finder-style header bar sits directly beneath the title bar above the toolbar (`Connected to Studio Pi` in Charcoal 12pt with transport and role details on hover, plus the dedicated Remote Management icon and **Disconnect**), and folder pickers open the sandboxed **Choose Folder on Studio Pi** remote path browser.
+1. On a desktop host you want to manage remotely, open **Settings → Remote Management**, toggle remote management on, review **Allow Remote Management over P2P**, **Allow MCP Tunneling**, and **Allow Direct LAN Connections**, switch between the **Authorized Keys** and **Allowed Folders** tabs, and click **Add…** to pair a client or allow a folder.
+2. On your client Mac or Linux desktop, choose **Connect to a remote host** right in the first-run **Setup Assistant** (or open **AfterTalk → Switch Host…**, click **Add…**, or click an `aftertalk://admin/…` invite link). Paste the key into the 3-line wrapping **Admin Key** box and click **Connect** (optional direct LAN WebSocket URL entry stays tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure, using Trust-On-First-Use certificate pinning with **View Certificate…** inspection so you never have to type SHA-256 fingerprints manually).
+3. While connected to a remote host, AfterTalk displays unmistakable Classic Platinum remote indicators — the window title bar appends the host name (`AfterTalk — Studio Pi`), a Platinum CDEF 21 connection banner sits directly beneath the title bar above the toolbar (`Connected to Studio Pi` with transport and role subtitle plus **Switch Host…** and **Disconnect**), and folder pickers open the sandboxed **Choose Folder on Studio Pi** remote path browser.
 
 ![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](/AfterTalk/gui/light/wizard-remote-host.png)
 ![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](/AfterTalk/gui/dark/wizard-remote-host.png)
@@ -94,15 +94,15 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 *Connected to a remote host in AfterTalk*
 
-![Host Switcher dialog in AfterTalk listing This Mac (Local) and paired remote daemons](/AfterTalk/gui/light/host-switcher.png)
-![Host Switcher dialog in AfterTalk listing This Mac (Local) and paired remote daemons](/AfterTalk/gui/dark/host-switcher.png)
+![Host Switcher dialog in AfterTalk listing This Mac (Local) and paired remote daemons with Add, Remove, Close, and Connect actions](/AfterTalk/gui/light/host-switcher.png)
+![Host Switcher dialog in AfterTalk listing This Mac (Local) and paired remote daemons with Add, Remove, Close, and Connect actions](/AfterTalk/gui/dark/host-switcher.png)
 
-*AfterTalk → Switch Host… dialog (default single-box view)*
+*AfterTalk → Switch Host… dialog*
 
-![Host Switcher dialog with Direct LAN Connection (Advanced) expanded showing WebSocket URL input](/AfterTalk/gui/light/host-switcher-advanced.png)
-![Host Switcher dialog with Direct LAN Connection (Advanced) expanded showing WebSocket URL input](/AfterTalk/gui/dark/host-switcher-advanced.png)
+![Connect to Remote Host modal with Direct LAN Connection (Advanced) expanded showing Admin Key and WebSocket URL inputs](/AfterTalk/gui/light/host-switcher-advanced.png)
+![Connect to Remote Host modal with Direct LAN Connection (Advanced) expanded showing Admin Key and WebSocket URL inputs](/AfterTalk/gui/dark/host-switcher-advanced.png)
 
-*Switch Host… with Direct LAN Connection (Advanced) expanded*
+*Connect to Remote Host modal (opened from Add…) with Direct LAN Connection (Advanced) expanded*
 
 ![Trust Certificate dialog in AfterTalk displaying the daemon's self-signed TLS SHA-256 fingerprint for Trust-On-First-Use verification](/AfterTalk/gui/light/trust-certificate-tofu.png)
 ![Trust Certificate dialog in AfterTalk displaying the daemon's self-signed TLS SHA-256 fingerprint for Trust-On-First-Use verification](/AfterTalk/gui/dark/trust-certificate-tofu.png)
@@ -120,7 +120,7 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 Manage your headless daemon from any modern browser — including Chromebooks, tablets, or locked-down workstations — using the **real WebAssembly Classic Mac OS 9 Platinum app** at `/AfterTalk/admin/` (sharing the exact same compiled WebAssembly module as `/AfterTalk/demo/`, booted directly onto a full-viewport WebGL2 canvas in standalone remote-admin mode with zero custom HTML forms, zero fake browser menu bar, and zero local virtual Macs).
 
-- Launches straight into the pure-P2P 3-line wrapping **Connect to Remote Host** Platinum window (**Admin Key or Link** + **Connect**, supporting `aftadmin1…`, `aftertalk://admin/…`, and `#key=…` hash-only deep links — P2P WebRTC automatically picks direct LAN ICE candidates when on the same network).
+- Launches straight into the pure-P2P 3-line wrapping **Connect to Remote Host** Platinum window (**Admin Key** + **Connect**, accepting `aftadmin1…`, `aftertalk://admin/…`, and `#key=…` hash-only deep links — P2P WebRTC automatically picks direct LAN ICE candidates when on the same network).
 - Once paired, transitions seamlessly on the exact same WebGL2 canvas into `AfterTalk — <Host>` with the sunken `Connected to <Host>` bar above the toolbar.
 - Generates a persistent browser Ed25519 identity stored locally in **IndexedDB** (reconnecting automatically on reload with no repeated pairing).
 - Dynamically adapts capability gates (NetBoot, MCP, FUSE, FSKit, AirPrint) to the remote host’s reported platform capabilities rather than the browser’s sandbox.

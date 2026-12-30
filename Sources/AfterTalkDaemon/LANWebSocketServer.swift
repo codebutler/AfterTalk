@@ -814,6 +814,19 @@ public enum LANWebSocketClientConnector {
         webSocketURL: String,
         timeoutSeconds: Int64 = 6
     ) async throws -> String {
+        try await probeServerCertificateInfo(
+            webSocketURL: webSocketURL,
+            timeoutSeconds: timeoutSeconds
+        ).sha256Fingerprint
+    }
+
+    /// Performs a lightweight, non-blocking TLS handshake probe against a `wss://`
+    /// endpoint to retrieve the server's leaf X.509 certificate metadata and SHA-256
+    /// fingerprint for Trust-On-First-Use (TOFU) verification before transmitting any credentials.
+    public static func probeServerCertificateInfo(
+        webSocketURL: String,
+        timeoutSeconds: Int64 = 6
+    ) async throws -> TLSCertificateSummary {
         guard let url = URL(string: webSocketURL),
               url.scheme?.lowercased() == "wss",
               let host = url.host, !host.isEmpty else {
@@ -825,7 +838,7 @@ public enum LANWebSocketClientConnector {
         tlsCfg.certificateVerification = .noHostnameVerification
         let sslContext = try NIOSSLContext(configuration: tlsCfg)
         let sniHost = isIPLiteral(host) ? nil : host
-        let fpPromise = group.next().makePromise(of: String.self)
+        let summaryPromise = group.next().makePromise(of: TLSCertificateSummary.self)
 
         let bootstrap = ClientBootstrap(group: group)
             .connectTimeout(.seconds(timeoutSeconds))
@@ -836,10 +849,10 @@ public enum LANWebSocketClientConnector {
                         serverHostname: sniHost,
                         customVerificationCallback: { certs, verifyPromise in
                             if let leaf = certs.first,
-                               let fp = try? SelfSignedTLSIdentity.sha256Fingerprint(of: leaf) {
-                                fpPromise.succeed(fp)
+                               let summary = try? SelfSignedTLSIdentity.summarizeCertificate(leaf) {
+                                summaryPromise.succeed(summary)
                             } else {
-                                fpPromise.fail(DaemonError.operationFailed("Server did not present a readable TLS certificate."))
+                                summaryPromise.fail(DaemonError.operationFailed("Server did not present a readable TLS certificate."))
                             }
                             // Terminate probe immediately after reading the leaf certificate;
                             // no HTTP/WebSocket or admin credentials are ever sent during probe.
@@ -849,7 +862,7 @@ public enum LANWebSocketClientConnector {
                     try channel.pipeline.syncOperations.addHandler(handler)
                     return channel.eventLoop.makeSucceededVoidFuture()
                 } catch {
-                    fpPromise.fail(error)
+                    summaryPromise.fail(error)
                     return channel.eventLoop.makeFailedFuture(error)
                 }
             }
@@ -863,20 +876,20 @@ public enum LANWebSocketClientConnector {
         }
 
         let timer = channel.eventLoop.scheduleTask(in: .seconds(timeoutSeconds)) {
-            fpPromise.fail(DaemonError.operationFailed("Timed out waiting for TLS certificate from \(host):\(port)."))
+            summaryPromise.fail(DaemonError.operationFailed("Timed out waiting for TLS certificate from \(host):\(port)."))
             channel.close(promise: nil)
         }
         channel.closeFuture.whenComplete { _ in
             timer.cancel()
-            fpPromise.fail(DaemonError.operationFailed("Connection closed before TLS certificate was received."))
+            summaryPromise.fail(DaemonError.operationFailed("Connection closed before TLS certificate was received."))
         }
 
         do {
-            let fp = try await fpPromise.futureResult.get()
+            let summary = try await summaryPromise.futureResult.get()
             timer.cancel()
             try? await channel.close().get()
             try? await group.shutdownGracefully()
-            return fp
+            return summary
         } catch {
             timer.cancel()
             try? await channel.close().get()

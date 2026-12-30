@@ -111,12 +111,14 @@ final class AppState {
     var hostSessionMode: HostSessionMode = .local
     var savedRemoteHosts: [SavedRemoteHost] = []
     @State var showHostSwitcher: Bool = false
+    @State var showAddRemoteHostModal: Bool = false
     @State var hostSwitcherSelectedIndex: Int32 = 0
     @State var hostSwitcherKeyDraft: String = ""
     @State var hostSwitcherShowAdvancedLAN: Bool = false
     @State var hostSwitcherLANURLDraft: String = ""
     @State var hostSwitcherError: String = ""
     var pendingTLSTrustPrompt: PendingTLSTrustPrompt? = nil
+    @State var showTrustCertificateDetails: Bool = false
     var pendingTLSTrustOnConnected: (() -> Void)? = nil
     let remoteFolderBrowser = RemoteFolderBrowserState()
     let remoteManagementService = RemoteManagementService()

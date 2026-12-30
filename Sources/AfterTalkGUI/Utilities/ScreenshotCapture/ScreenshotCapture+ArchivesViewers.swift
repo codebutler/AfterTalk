@@ -1211,14 +1211,15 @@ extension ScreenshotCapture {
             (.dark, "dark"),
         ]
 
-        // 0. Unobstructed File Browser with Platinum CDEF 21 Unpack Summary Banner (Light & Dark)
+        // 0. Classic Mac OS 9 Unpack Complete alert modal (Light & Dark)
         session.selectedNodeIDs = [10]
         for (mode, suffix) in modes {
             appState.selectAppearanceMode(mode)
-            SetWindowFocus.now("###browser_\(session.id)")
+            SetWindowFocus.now("###unpack_complete_\(session.id)")
             await waitFrames(300)
             await snap("recursive-unpack-banner-\(suffix).png", in: outputDir, focusedOnly: true)
         }
+        session.unpackSummary = nil
 
         // 1. Remote archive context menu showing "Unpack All Layers Here" (Light & Dark)
         session.selectedNodeIDs = [11]

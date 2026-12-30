@@ -4,8 +4,8 @@
 // Authentic Classic Mac OS 8/9 Platinum Trust-On-First-Use (TOFU) modal for
 // native direct LAN `wss://` connections:
 // - First connection: displays host:port and the server's leaf X.509 SHA-256
-//   fingerprint so the user can click `Trust and Connect` (persisted as the
-//   pinned fingerprint on `SavedRemoteHost`) or `Cancel`.
+//   fingerprint so the user can inspect full certificate details via
+//   `View Certificate...` before clicking `Trust and Connect` or `Cancel`.
 // - Certificate changed: warns loudly in Platinum error red showing BOTH the
 //   previously trusted fingerprint and the new observed fingerprint.
 
@@ -18,7 +18,7 @@ struct TrustCertificateDialog: Screen {
     let appState: AppState
     let prompt: PendingTLSTrustPrompt
 
-    private let dialogWidth: Float = 496
+    private let dialogWidth: Float = 512
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
         ImGuiWindowFlags_NoCollapse.rawValue |
@@ -29,6 +29,7 @@ struct TrustCertificateDialog: Screen {
 
     @UIBuilder var body: Void {
         let isChanged = prompt.isCertificateChanged
+        let showDetails = appState.showTrustCertificateDetails
         let title = isChanged
             ? "Certificate Changed\(AfterTalkWindowID.trustCertificate)"
             : "Trust Certificate\(AfterTalkWindowID.trustCertificate)"
@@ -103,10 +104,20 @@ struct TrustCertificateDialog: Screen {
                 Caption("Previously trusted: \(prev)", wrapped: true)
             }
 
+            if showDetails {
+                Spacing()
+                renderCertificateDetailsBox(width: innerW)
+            }
+
             Spacing()
             DialogButtonBar(
+                leading: [
+                    DialogButton(showDetails ? "Hide Certificate" : "View Certificate...", minWidth: 130) { [self] in
+                        appState.showTrustCertificateDetails.toggle()
+                    },
+                ],
                 trailing: [
-                    DialogButton("Cancel", minWidth: 82) { [self] in
+                    DialogButton("Cancel", minWidth: 78) { [self] in
                         appState.cancelPendingTLSTrustPrompt()
                     },
                     DialogButton(isChanged ? "Trust New Certificate" : "Trust and Connect", minWidth: isChanged ? 156 : 136, isDefault: true) { [self] in
@@ -115,6 +126,60 @@ struct TrustCertificateDialog: Screen {
                 ],
                 width: innerW
             )
+        }
+    }
+
+    @UIBuilder private func renderCertificateDetailsBox(width: Float) -> Void {
+        let subjectText = prompt.subjectCommonName.map { "CN=\($0)" } ?? "CN=\(prompt.host)"
+        let issuerBase = prompt.issuerCommonName.map { "CN=\($0)" } ?? subjectText
+        let issuerText = prompt.isSelfSigned ? "\(issuerBase) (Self-Signed)" : issuerBase
+        let endpointText = "\(prompt.host):\(prompt.port)"
+        let algorithmText = prompt.publicKeyAlgorithm ?? "ECDSA P-256 (SHA-256)"
+        let validityText: String = {
+            switch (prompt.validFrom, prompt.validUntil) {
+            case let (from?, until?): return "\(from) to \(until)"
+            case let (nil, until?): return "Expires \(until)"
+            case let (from?, nil): return "Valid from \(from)"
+            case (nil, nil): return prompt.isSelfSigned ? "Self-signed host certificate" : "X.509 v3 certificate"
+            }
+        }()
+
+        let labels = ["Subject:", "Issuer:", "Endpoint:", "Algorithm:", "Validity:", "Serial:"]
+
+        PlatinumGroupBox("Certificate Details", width: width) {
+            let startX = UI.cursorPos.x
+            let valueX = PlatinumForm.labelColumnX(labels: labels, startX: startX, gap: 10)
+            renderDetailRow(label: "Subject:", value: subjectText, startX: startX, valueX: valueX)
+            renderDetailRow(label: "Issuer:", value: issuerText, startX: startX, valueX: valueX)
+            renderDetailRow(label: "Endpoint:", value: endpointText, startX: startX, valueX: valueX)
+            renderDetailRow(label: "Algorithm:", value: algorithmText, startX: startX, valueX: valueX)
+            renderDetailRow(label: "Validity:", value: validityText, startX: startX, valueX: valueX)
+            if let serial = prompt.serialNumber, !serial.isEmpty {
+                renderDetailRow(label: "Serial:", value: serial, startX: startX, valueX: valueX, monospace: true)
+            }
+        }
+    }
+
+    @UIBuilder private func renderDetailRow(
+        label: String,
+        value: String,
+        startX: Float,
+        valueX: Float,
+        monospace: Bool = false
+    ) -> Void {
+        let labelW = UI.calcTextSize(label).x
+        SetCursorPosX(max(startX, valueX - 10 - labelW))
+        Text(label)
+        SameLine()
+        SetCursorPosX(valueX)
+        if monospace {
+            WithFont(AppFonts.monospace ?? AppFonts.geneva) {
+                Text(value).wrapped()
+            }
+        } else {
+            GenevaScope {
+                Text(value).wrapped()
+            }
         }
     }
 }

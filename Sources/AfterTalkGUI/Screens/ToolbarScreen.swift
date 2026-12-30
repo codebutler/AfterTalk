@@ -483,9 +483,6 @@ struct MainToolbarStrip: Screen {
                 }
             }
             Separator()
-            MenuItem("Copy My Peer Code") {
-                p2p.copyMyPeerCode()
-            }
             MenuItem("Create Invite Link...") {
                 appState.openP2PSettingsWindow(tab: 0)
                 p2p.openCreateInviteModal()

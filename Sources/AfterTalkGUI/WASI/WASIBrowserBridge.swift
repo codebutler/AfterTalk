@@ -1139,7 +1139,7 @@ func wasi_gui_admin_apply_directory_listing(_ jsonPtr: UnsafeRawPointer?, _ json
                 isWritable: e.isWritable ?? true
             )
         }
-        state.remoteFolderBrowser.selectedIndex = payload.entries.isEmpty ? -1 : 0
+        state.remoteFolderBrowser.selectedIndex = -1
         state.remoteFolderBrowser.errorMessage = ""
         state.remoteFolderBrowser.isLoading = false
     }

@@ -1,15 +1,15 @@
 // UnpackSummaryBanner.swift
 // AfterTalkGUI
 //
-// Dismissible Classic Mac OS 9 Platinum CDEF 21 window-header placard strip
-// shown flush beneath the Finder status bar after a local or remote multi-layer
-// Classic Mac archive unpack completes.
+// Classic Mac OS 8/9 Platinum completion alert modal shown after a local or
+// remote multi-layer Classic Mac archive unpack finishes.
 //
-// Strictly period-authentic Platinum HIG:
-// - Authentic CDEF 21 beveled #DDDDDD surface (`PlatinumWindowHeaderBackground`)
-// - Classic 16x16 Mac icon (AppleShare / Caution triangle for warnings)
-// - Black Charcoal Small headline + Geneva summary detail (layer chain & counts)
-// - Single right-aligned Platinum Dismiss button; zero web/toast styling.
+// Strictly follows Platinum Alert HIG:
+// - Standard modal alert window with `AlwaysAutoResize` and zero dead space
+// - 32x32 Classic Mac icon (folder icon, or Caution triangle if notes/warnings)
+// - Bold Charcoal headline ("Unpacked <archive>") + Geneva wrapped summary
+//   ("Extracted 14 files and 3 folders (2.4 MB) via BinHex 4.0 -> StuffIt 5 -> Disk Copy 4.2.")
+// - Right-aligned default-ringed "OK" button; Return / Escape dismisses cleanly
 
 import Foundation
 import SwiftImGui
@@ -19,125 +19,135 @@ import CImGui
 struct UnpackSummaryBanner: Screen {
     let session: BrowserSession
 
+    private let dialogWidth: Float = 420
+    private let windowFlags = ImGuiWindowFlags(
+        ImGuiWindowFlags_NoCollapse.rawValue |
+        ImGuiWindowFlags_NoResize.rawValue |
+        ImGuiWindowFlags_NoScrollbar.rawValue |
+        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
+        ImGuiWindowFlags_AlwaysAutoResize.rawValue
+    )
+
     @UIBuilder var body: Void {
         if let notice = session.unpackSummary {
-            renderPlacardRow(notice: notice)
-            CursorOffsetY(-UI.itemSpacing.y)
-        }
-    }
+            let isOpenBinding = Binding<Bool>(
+                get: { session.unpackSummary != nil },
+                set: { if !$0 { session.unpackSummary = nil } }
+            )
 
-    @UIBuilder private func renderPlacardRow(notice: UnpackSummaryNotice) -> Void {
-        let titleFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
-        let bodyFont = AppFonts.genevaList ?? AppFonts.geneva
-        let buttonFont = AppFonts.geneva ?? AppFonts.charcoalSmall
-
-        let availWidth = max(200, UI.contentRegionAvail.x)
-        let leftPad: Float = 10
-        let iconSize: Float = 16
-        let iconGap: Float = 8
-        let rightPad: Float = 10
-
-        let dismissLabel = "Dismiss"
-        let dismissW = max(58, UI.calcTextSize(dismissLabel, font: buttonFont).x + 16)
-
-        let textX = leftPad + iconSize + iconGap
-        let textWrapW = max(80, availWidth - textX - dismissW - rightPad - 10)
-
-        let headline = "Unpacked \(notice.sourceName)"
-        let filePart = notice.filesWritten == 1 ? "1 file" : "\(notice.filesWritten) files"
-        let dirPart: String = {
-            guard notice.directoriesCreated > 0 else { return "" }
-            return notice.directoriesCreated == 1 ? ", 1 folder" : ", \(notice.directoriesCreated) folders"
-        }()
-        let sizePart = Formatters.formatSize(notice.totalBytes)
-        let warnPart: String = {
-            guard !notice.warnings.isEmpty else { return "" }
-            let count = notice.warnings.count
-            return count == 1 ? " (1 note)" : " (\(count) notes)"
-        }()
-        let layerPrefix = notice.layerChain.isEmpty ? "" : "\(notice.layerChain) — "
-        let detail = "\(layerPrefix)\(filePart)\(dirPart) (\(sizePart))\(warnPart)"
-
-        let headlineSize = UI.calcTextSize(headline, font: titleFont, wrapWidth: textWrapW)
-        let detailSize = UI.calcTextSize(detail, font: bodyFont, wrapWidth: textWrapW)
-        let textBlockH = headlineSize.y + 2 + detailSize.y
-        let verticalPad: Float = 7
-        let bannerH = min(72, max(36, ceil(textBlockH + verticalPad * 2)))
-
-        let childFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoScrollbar.rawValue |
-            ImGuiWindowFlags_NoScrollWithMouse.rawValue
-        )
-
-        Child("##unpack_banner_\(session.id)", size: ImVec2(-1, bannerH), windowFlags: childFlags) { [self] in
-            let rowW = max(1, UI.contentRegionAvail.x)
-
-            // Authentic Mac OS 9 CDEF 21 beveled Platinum window header background
-            PlatinumWindowHeaderBackground(height: bannerH)
-
-            // Classic 16x16 Mac icon (Caution triangle if notes/warnings, AppleShare icon otherwise)
-            let iconY = max(4, floor((bannerH - iconSize) * 0.5))
-            SetCursorPos(x: leftPad, y: iconY)
-            if notice.warnings.isEmpty {
-                Image(textureID: SystemIconTextures.shared.appleShare16, size: ImVec2(iconSize, iconSize))
-            } else {
-                renderCautionIcon(size: iconSize)
-            }
-
-            // Charcoal Small headline + Geneva layer/count summary
-            let textStartY = max(4, floor((bannerH - textBlockH) * 0.5))
-            SetCursorPos(x: textX, y: textStartY)
-            WithFont(titleFont) {
-                Text(headline).wrapped(at: textX + textWrapW)
-            }
-
-            SetCursorPos(x: textX, y: textStartY + headlineSize.y + 2)
-            WithFont(bodyFont) {
-                if !notice.warnings.isEmpty {
-                    Text(detail)
-                        .wrapped(at: textX + textWrapW)
-                        .tooltip(notice.warnings.joined(separator: "\n"))
-                } else {
-                    Text(detail).wrapped(at: textX + textWrapW)
-                }
-            }
-
-            // Right-aligned Platinum Dismiss button
-            let btnH: Float = 20
-            let btnY = max(4, floor((bannerH - btnH) * 0.5))
-            let dismissX = max(textX + 20, rowW - dismissW - rightPad)
-
-            WithFont(buttonFont) {
-                SetCursorPos(x: dismissX, y: btnY)
-                Button("\(dismissLabel)##dismiss_unpack_\(session.id)", size: ImVec2(dismissW, btnH)) { [self] in
+            Window(
+                "Unpack Complete###unpack_complete_\(session.id)",
+                open: isOpenBinding,
+                size: ImVec2(dialogWidth, 0),
+                sizeCondition: .always,
+                isModal: true,
+                flags: windowFlags
+            ) { [self] in
+                KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), allowInTextInput: true) { [self] in
                     session.unpackSummary = nil
                 }
+                KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), allowInTextInput: true) { [self] in
+                    session.unpackSummary = nil
+                }
+                KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
+                    session.unpackSummary = nil
+                }
+
+                let innerW = dialogWidth - 28
+                let iconColW: Float = 44
+                let textWrapW = max(120, innerW - iconColW)
+
+                let rowOrigin = UI.cursorPos
+                if notice.warnings.isEmpty {
+                    Image(textureID: SystemIconTextures.shared.folder32, size: ImVec2(32, 32))
+                } else {
+                    renderCautionIcon32()
+                }
+
+                SetCursorPos(ImVec2(rowOrigin.x + iconColW, rowOrigin.y))
+                Group {
+                    Text("Unpacked \(notice.sourceName)").wrapped(at: rowOrigin.x + iconColW + textWrapW)
+                    Spacing()
+                    Caption(Self.summarySentence(for: notice), wrapped: true)
+
+                    if !notice.warnings.isEmpty {
+                        Spacing()
+                        let visibleWarnings = Array(notice.warnings.prefix(3))
+                        let extraCount = notice.warnings.count - visibleWarnings.count
+                        let suffix = extraCount > 0 ? " (and \(extraCount) more)" : ""
+                        let notesPrefix = notice.warnings.count == 1 ? "Note: " : "Notes: "
+                        Caption(
+                            notesPrefix + visibleWarnings.joined(separator: "; ") + suffix,
+                            wrapped: true
+                        )
+                    }
+                }
+
+                Spacing()
+                Spacing()
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("OK", minWidth: 80, isDefault: true) { [self] in
+                            session.unpackSummary = nil
+                        },
+                    ],
+                    width: innerW
+                )
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumWindowBgColor)
-        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
     }
 
-    @UIBuilder private func renderCautionIcon(size: Float) -> Void {
+    static func summarySentence(for notice: UnpackSummaryNotice) -> String {
+        let filePart: String? = {
+            guard notice.filesWritten > 0 else { return nil }
+            return notice.filesWritten == 1 ? "1 file" : "\(notice.filesWritten) files"
+        }()
+        let dirPart: String? = {
+            guard notice.directoriesCreated > 0 else { return nil }
+            return notice.directoriesCreated == 1 ? "1 folder" : "\(notice.directoriesCreated) folders"
+        }()
+        let sizePart = Formatters.formatSize(notice.totalBytes)
+
+        let counts: String
+        switch (filePart, dirPart) {
+        case let (f?, d?):
+            counts = "Extracted \(f) and \(d) (\(sizePart))"
+        case let (f?, nil):
+            counts = "Extracted \(f) (\(sizePart))"
+        case let (nil, d?):
+            counts = "Extracted \(d) (\(sizePart))"
+        case (nil, nil):
+            counts = "Archive unpacked (\(sizePart))"
+        }
+
+        let trimmedChain = notice.layerChain.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedChain.isEmpty {
+            return "\(counts)."
+        }
+        return "\(counts) via \(trimmedChain)."
+    }
+
+    @UIBuilder private func renderCautionIcon32() -> Void {
+        let size: Float = 32
         Canvas(width: size, height: size) { dl, rect in
-            let top = ImVec2(rect.minX + size * 0.5, rect.minY + 1)
-            let botLeft = ImVec2(rect.minX + 1, rect.maxY - 1.5)
-            let botRight = ImVec2(rect.maxX - 1, rect.maxY - 1.5)
+            let top = ImVec2(rect.minX + size * 0.5, rect.minY + 2)
+            let botLeft = ImVec2(rect.minX + 2, rect.maxY - 3)
+            let botRight = ImVec2(rect.maxX - 2, rect.maxY - 3)
             let fillCol = IM_COL32(255, 204, 0, 255)
             let borderCol = IM_COL32(0, 0, 0, 255)
             dl.pointee.AddTriangleFilled(top, botRight, botLeft, fillCol)
-            dl.pointee.AddTriangle(top, botRight, botLeft, borderCol, 1.25)
+            dl.pointee.AddTriangle(top, botRight, botLeft, borderCol, 2.0)
             let cx = rect.minX + size * 0.5
             dl.pointee.AddRectFilled(
-                ImVec2(cx - 1.0, rect.minY + 5.0),
-                ImVec2(cx + 1.0, rect.minY + 10.2),
+                ImVec2(cx - 2.0, rect.minY + 10.0),
+                ImVec2(cx + 2.0, rect.minY + 20.0),
                 borderCol,
                 0,
                 0
             )
             dl.pointee.AddRectFilled(
-                ImVec2(cx - 1.0, rect.minY + 11.5),
-                ImVec2(cx + 1.0, rect.minY + 13.3),
+                ImVec2(cx - 2.0, rect.minY + 22.5),
+                ImVec2(cx + 2.0, rect.minY + 26.0),
                 borderCol,
                 0,
                 0

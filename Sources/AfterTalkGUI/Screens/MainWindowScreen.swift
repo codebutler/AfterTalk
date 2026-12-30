@@ -95,18 +95,27 @@ struct MainWindowScreen: Screen {
             let contentOrigin = UI.cursorPos
             var offsetY: Float = 0
 
-            // When attached to a remote daemon, place the sunken Remote Host bar ABOVE the toolbar
+            // When attached to a remote daemon, place the Platinum Remote Host banner ABOVE the toolbar
             // directly beneath the window titlebar so it scopes the entire toolbar + content below.
             if case .remote(let remoteSession) = state.hostSessionMode {
                 let barW = max(200, UI.contentRegionAvail.x)
+                let showSwitchHost = !PlatformBridge.isBrowserHosted || !state.savedRemoteHosts.isEmpty
+                let bannerH = RemoteHostHeaderBar.bannerHeight(
+                    for: remoteSession,
+                    width: barW,
+                    hasSwitchHost: showSwitchHost
+                )
                 RemoteHostHeaderBar(
                     session: remoteSession,
                     width: barW,
+                    onSwitchHost: showSwitchHost ? { [self] in
+                        state.openHostSwitcherDialog()
+                    } : nil,
                     onDisconnect: { [self] in
                         state.disconnectRemoteHost()
                     }
                 )
-                offsetY += RemoteHostHeaderBar.barHeight
+                offsetY += bannerH
             }
 
             // Always-visible unified 48x42 icon-only Platinum top toolbar strip

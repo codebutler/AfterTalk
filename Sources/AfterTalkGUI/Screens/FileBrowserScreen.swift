@@ -59,9 +59,6 @@ struct FileBrowserScreen: Screen {
                         ServerNoticeBanner(session: session, noticeState: notices)
                     }
                 }
-                if session.unpackSummary != nil {
-                    UnpackSummaryBanner(session: session)
-                }
 
                 switch session.viewMode {
                 case .icon:
@@ -101,6 +98,7 @@ struct FileBrowserScreen: Screen {
             .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
 
             ProgressDialog(session: session)
+            UnpackSummaryBanner(session: session)
             TextViewerDialog(session: session, appState: appState)
             ResourceViewerDialog(session: session, appState: appState)
         }
