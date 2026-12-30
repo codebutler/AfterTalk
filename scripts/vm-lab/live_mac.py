@@ -412,8 +412,11 @@ class Mac:
             if now != last:
                 last, since = now, time.monotonic()
 
-    def wait_colour(self, x: int, y: int, colour: Tuple[int, int, int], timeout: float) -> None:
-        """Wait until a 4x4 block is close to one colour (a single pixel could be desktop pattern)."""
+    def wait_colour(self, x: int, y: int, colour: Tuple[int, int, int], timeout: float, gone: bool = False) -> None:
+        """Wait until a 4x4 block is one colour, or with `gone` until it no longer is.
+
+        A block, because a single pixel could belong to the desktop pattern.
+        """
         def matches() -> bool:
             pixels = self.pixels()
             for row in range(y - MENU_BAR_ROWS, y - MENU_BAR_ROWS + 4):
@@ -422,7 +425,8 @@ class Mac:
                     return False
             return True
 
-        wait_until(f"{self.id} to draw colour {colour} at ({x},{y})", matches, timeout)
+        verb = "clear" if gone else "draw"
+        wait_until(f"{self.id} to {verb} colour {colour} at ({x},{y})", lambda: matches() != gone, timeout)
 
     def wait_ink(self, left: int, top: int, right: int, bottom: int, timeout: float = 30) -> None:
         """Wait until dark pixels appear in a region, such as a list's first row."""

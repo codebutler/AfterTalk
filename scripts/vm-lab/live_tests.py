@@ -52,7 +52,9 @@ class Desktop:
     chooser_item: Point  # Chooser in the Apple menu
     chooser_open_pixel: Point  # White once the Chooser has drawn its window
     chooser_moved: Tuple[Point, Point]  # Title bar drag that brings the whole window on screen
+    chooser_moved_pixel: Point  # Also white in the Chooser, once moved
     chooser_close: Point
+    creates_desktop_printer: bool  # The Chooser needs a click on Create for a new printer
     appleshare: Point
     laserwriter: Point
     first_choice: Tuple[int, int, int, int]  # First row of the Chooser's list
@@ -69,7 +71,9 @@ SYSTEM_755 = Desktop(
     chooser_item=(48, 106),
     chooser_open_pixel=(400, 250),
     chooser_moved=((0, 0), (0, 0)),
+    chooser_moved_pixel=(400, 250),
     chooser_close=(100, 70),
+    creates_desktop_printer=False,
     appleshare=(150, 104),
     laserwriter=(245, 222),
     first_choice=(332, 105, 520, 115),
@@ -86,12 +90,14 @@ MAC_OS_81 = Desktop(
     chooser_item=(48, 122),
     chooser_open_pixel=(420, 400),
     chooser_moved=((574, 162), (274, 112)),
+    chooser_moved_pixel=(150, 350),
     chooser_close=(48, 112),
+    creates_desktop_printer=True,
     appleshare=(104, 154),
     laserwriter=(201, 211),
     first_choice=(292, 152, 420, 162),
     special_menu=(181, 10),
-    shut_down_item=(181, 113),
+    shut_down_item=(181, 103),
     hard_disk=(588, 50),
     upload=(587, 108),
     shared_volume=(592, 232),
@@ -168,10 +174,19 @@ class Lab:
         self.mac.wait_stable(1)
         start, end = self.at.chooser_moved
         if start != end:
-            self.mac.act(lambda: self.mac.drag(start, end))
+            self.mac.drag(start, end)
+            self.mac.wait_colour(*self.at.chooser_moved_pixel, WHITE, 30)
+            self.mac.wait_stable(1)
 
-    def close_chooser(self) -> None:
-        self.mac.act(lambda: self.mac.click(*self.at.chooser_close))
+    def close_chooser(self, alert: bool = False) -> None:
+        """Close the Chooser, first answering its "changed your current printer" alert if expected."""
+        self.mac.click(*self.at.chooser_close)
+        if alert:
+            self.mac.wait_stable()
+            self.mac.screenshot("chooser-alert")
+            self.mac.key("Return")
+        self.mac.wait_colour(*self.at.chooser_moved_pixel, WHITE, 30, gone=True)
+        self.mac.wait_stable()
 
     def pick_first_choice(self) -> None:
         left, top, right, bottom = self.at.first_choice
@@ -254,13 +269,15 @@ def test_print(lab: Lab) -> None:
     lab.open_chooser()
     mac.click(*lab.at.laserwriter)
     mac.wait_ink(*lab.at.first_choice)
+    mac.wait_stable()
     lab.pick_first_choice()
     mac.wait_stable()
     mac.screenshot("printer-in-chooser")
-    lab.close_chooser()
-    mac.screenshot("chooser-closed")
-    mac.key("Return")  # "You have changed your current printer"
-    mac.wait_stable()
+    if lab.at.creates_desktop_printer:
+        mac.act(lambda: mac.key("Return"))
+        mac.wait_stable(6)
+        mac.screenshot("printer-created")
+    lab.close_chooser(alert=True)
     mac.click(120, 100)
     mac.act(lambda: mac.key("alt+p"))
     mac.screenshot("print-dialog")
