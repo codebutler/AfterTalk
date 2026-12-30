@@ -97,6 +97,7 @@ MAC_OS_81 = Desktop(
     shared_volume=(592, 232),
 )
 
+APPLE_MENU = (18, 10)
 STICKY_YELLOW = (255, 255, 153)
 WHITE = (255, 255, 255)
 
@@ -162,7 +163,7 @@ class Lab:
         self.mac.screenshot("desktop")
 
     def open_chooser(self) -> None:
-        self.mac.drag((18, 10), self.at.chooser_item)
+        self.mac.choose_menu(APPLE_MENU, self.at.chooser_item, "apple-menu")
         self.mac.wait_colour(*self.at.chooser_open_pixel, WHITE, 30)
         self.mac.wait_stable(1)
         start, end = self.at.chooser_moved
@@ -195,7 +196,7 @@ class Lab:
     def shut_down(self) -> None:
         """Shut down from the Finder so the guest writes its disk cache out."""
         self.mac.click(400, 400)
-        self.mac.drag(self.at.special_menu, self.at.shut_down_item, shot="shut-down-menu")
+        self.mac.choose_menu(self.at.special_menu, self.at.shut_down_item, "special-menu")
         self.mac.wait_power_off()
 
 

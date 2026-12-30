@@ -354,22 +354,32 @@ class Mac:
             self._x(["xdotool", "mouseup", "1"])
             time.sleep(0.08)
 
-    def drag(self, start: Tuple[int, int], end: Tuple[int, int], steps: int = 12, shot: str = "") -> None:
-        """Press at `start`, travel to `end`, release. Also opens and picks from menus.
-
-        `shot` names a screenshot to take just before the release.
-        """
-        self.move(*start)
-        self._x(["xdotool", "mousedown", "1"])
-        time.sleep(0.4)
+    def _glide(self, start: Tuple[int, int], end: Tuple[int, int], steps: int = 12) -> None:
         for step in range(1, steps + 1):
             x = start[0] + (end[0] - start[0]) * step // steps
             y = start[1] + (end[1] - start[1]) * step // steps
             self._x(["xdotool", "mousemove", str(x), str(y)])
             time.sleep(0.05)
         time.sleep(0.4)
-        if shot:
-            self.screenshot(shot)
+
+    def drag(self, start: Tuple[int, int], end: Tuple[int, int]) -> None:
+        self.move(*start)
+        self._x(["xdotool", "mousedown", "1"])
+        time.sleep(0.4)
+        self._glide(start, end)
+        self._x(["xdotool", "mouseup", "1"])
+        time.sleep(0.2)
+
+    def choose_menu(self, title: Tuple[int, int], item: Tuple[int, int], shot: str) -> None:
+        """Pull down a menu and pick an item, taking a screenshot with the item highlighted."""
+        self.move(*title)
+        before = self.pixels()
+        self._x(["xdotool", "mousedown", "1"])
+        # The first menu after startup can take seconds to drop; letting go early cancels it.
+        wait_until(f"{self.id} to pull down a menu", lambda: self.pixels() != before, 20, 0.1)
+        time.sleep(0.3)
+        self._glide(title, item)
+        self.screenshot(shot)
         self._x(["xdotool", "mouseup", "1"])
         time.sleep(0.2)
 
