@@ -932,12 +932,14 @@ jobs:
           aws s3 sync "s3://${R2_BUCKET}/arch/" dist/arch-repo/ \
             --endpoint-url "$R2_ENDPOINT"
 
-      - name: Build and GPG-sign Pacman repository in archlinux:latest
+      - name: Build and GPG-sign Pacman repository in Arch Linux
         if: steps.checks.outputs.gpg_enabled == 'true'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY || secrets.PACKAGE_GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE || secrets.PACKAGE_GPG_PASSPHRASE }}
+          # The container gets the signing key, so its contents are pinned (archlinux:latest, 2026-12-27).
+          ARCH_IMAGE: archlinux@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
         run: |
           set -euo pipefail
           mkdir -p dist/arch-repo
@@ -945,7 +947,7 @@ jobs:
             -e GPG_PRIVATE_KEY \
             -e GPG_PASSPHRASE \
             -v "${GITHUB_WORKSPACE}:/work" \
-            archlinux:latest \
+            "$ARCH_IMAGE" \
             /work/scripts/build-arch-repo.sh \
               --version "$VERSION" \
               --tarball-dir /work/linux-inputs \

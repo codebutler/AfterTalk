@@ -4,6 +4,10 @@
 import PackageDescription
 import Foundation
 
+#if compiler(<6.4)
+#error("AfterTalk needs Swift 6.4 or newer. See CLAUDE.md for how to install it.")
+#endif
+
 /// Every platform but WASI. swift-nio (NIOPosix needs Dispatch and sockets)
 /// is not built for wasm; the files that use it are `#if !os(WASI)`.
 let nonWASI: [Platform] = [.macOS, .linux, .iOS, .tvOS, .watchOS, .visionOS, .windows, .android, .openbsd]
