@@ -379,9 +379,10 @@ extension StandaloneMCPBackend {
         )
 
         if runDeep {
+            let savedLogin = MCPStoredSecrets.areAllowed ? savedMatch : nil
             let creds = RemoteHostDeepProbeCredentials(
-                username: username ?? savedMatch?.username ?? "",
-                password: password ?? savedMatch?.password ?? "",
+                username: username ?? savedLogin?.username ?? "",
+                password: password ?? savedLogin?.password ?? "",
                 tryGuestPPC: true
             )
             hostInfo = await RemoteHostInspectorService.probeDeep(
@@ -392,47 +393,6 @@ extension StandaloneMCPBackend {
             )
         }
 
-        // Populate backward-compatible flat fields alongside the unified `host_info` object
-        if let firstNBP = hostInfo.nbpEntities.first {
-            out["nbp"] = .object([
-                "object": .string(firstNBP.object),
-                "type": .string(firstNBP.type),
-                "zone": .string(firstNBP.zone),
-                "address": .string(firstNBP.addressString),
-            ])
-        }
-        if !hostInfo.nbpEntities.isEmpty {
-            out["nbp_entities"] = MCPValueCodec.encodeValue(hostInfo.nbpEntities)
-        }
-        if let atAddr = hostInfo.appleTalkAddressString {
-            out["appletalk_address"] = .string(atAddr)
-        }
-        if let mac = hostInfo.bestMACAddress {
-            out["mac_address"] = .string(mac)
-        }
-        if let vendor = hostInfo.bestMACVendor {
-            out["mac_vendor"] = .string(vendor)
-        }
-        if let ping = hostInfo.ping {
-            var pingObj: [String: Value] = [
-                "transmitted": .int(ping.transmitted),
-                "received": .int(ping.received),
-                "loss_percent": .double(ping.lossPercent),
-                "min_ms": ping.minMs.map { .double($0) } ?? .null,
-                "avg_ms": ping.avgMs.map { .double($0) } ?? .null,
-                "max_ms": ping.maxMs.map { .double($0) } ?? .null,
-            ]
-            if let jitter = ping.jitterMs {
-                pingObj["jitter_ms"] = .double(jitter)
-            }
-            if let risk = ping.lockstepStallRisk {
-                pingObj["lockstep_stall_risk"] = .bool(risk)
-            }
-            out["ping"] = .object(pingObj)
-        }
-        if let afp = hostInfo.afp {
-            out["afp"] = MCPValueCodec.encodeValue(afp)
-        }
         if let detectedIcon = VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
             isDedicatedPrinter: false,
             machineType: hostInfo.bestMachineType,
@@ -440,21 +400,6 @@ extension StandaloneMCPBackend {
             nbpTypes: hostInfo.nbpEntities.map(\.type)
         ) {
             out["hardware_icon"] = .string(detectedIcon.rawValue)
-        }
-        if let ana = hostInfo.ana {
-            out["ana"] = MCPValueCodec.encodeValue(ana)
-        }
-        if let tb = hostInfo.timbuktu {
-            out["timbuktu"] = MCPValueCodec.encodeValue(tb)
-        }
-        if !hostInfo.ppcPorts.isEmpty {
-            out["ppc_ports"] = MCPValueCodec.encodeValue(hostInfo.ppcPorts)
-        }
-        if let pap = hostInfo.pap {
-            out["pap"] = MCPValueCodec.encodeValue(pap)
-        }
-        if let finder = hostInfo.finder {
-            out["finder"] = MCPValueCodec.encodeValue(finder)
         }
         if inferredMode == "tcp", wanted.contains("time") {
             if let timeVal = try? await queryTime(

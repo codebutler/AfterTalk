@@ -495,11 +495,12 @@ struct P2PCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Destination backup file path")
         var out: String
 
-        @Option(name: .long, help: "Encryption passphrase")
-        var passphrase: String
+        @Flag(name: .long, help: "Read the passphrase from stdin (or set AFTERTALK_P2P_PASSPHRASE)")
+        var passphraseStdin: Bool = false
 
         func run() async throws {
             globalOptions.configureLogging()
+            let passphrase = try await resolveIdentityPassphrase(fromStdin: passphraseStdin, confirm: true)
             let identity = try NodeIdentity.loadOrCreate()
             let data = try identity.exportEncryptedBackup(passphrase: passphrase)
             try data.write(to: URL(fileURLWithPath: out), options: .atomic)
@@ -517,11 +518,12 @@ struct P2PCommand: AsyncParsableCommand {
         @Argument(help: "Backup file path")
         var file: String
 
-        @Option(name: .long, help: "Decryption passphrase")
-        var passphrase: String
+        @Flag(name: .long, help: "Read the passphrase from stdin (or set AFTERTALK_P2P_PASSPHRASE)")
+        var passphraseStdin: Bool = false
 
         func run() async throws {
             globalOptions.configureLogging()
+            let passphrase = try await resolveIdentityPassphrase(fromStdin: passphraseStdin, confirm: false)
             let data = try Data(contentsOf: URL(fileURLWithPath: file))
             let identity = try NodeIdentity.importEncryptedBackup(data, passphrase: passphrase)
             try identity.save()
@@ -653,6 +655,7 @@ struct P2PCommand: AsyncParsableCommand {
                     enableTCP: false,
                     allowGuest: true
                 )
+                afpConfig.volumeStateDirectory = AFPVolumeStateStore.defaultDirectory
                 afpConfig.dynamicAccessResolver = manager.makeAFPAccessResolver { vid in
                     guard let m = metaSnap[vid] else { return nil }
                     return (m.name, m.audience, m.audience == .publicReadOnly)
@@ -841,4 +844,28 @@ struct P2PCommand: AsyncParsableCommand {
             }
         }
     }
+}
+
+/// Passphrase of an identity backup: standard input, `AFTERTALK_P2P_PASSPHRASE` or a prompt. It is
+/// not a command-line option, which other local users can read.
+private func resolveIdentityPassphrase(fromStdin: Bool, confirm: Bool) async throws -> String {
+    let passphrase: String?
+    if fromStdin {
+        passphrase = await TerminalHelpers.readPasswordFromStdinAsync()
+    } else if let value = ProcessInfo.processInfo.environment["AFTERTALK_P2P_PASSPHRASE"] {
+        passphrase = value
+    } else {
+        FileHandle.standardOutput.write(Data("Passphrase: ".utf8))
+        passphrase = await TerminalHelpers.readPasswordAsync()
+        if confirm, passphrase != nil {
+            FileHandle.standardOutput.write(Data("Verify passphrase: ".utf8))
+            guard await TerminalHelpers.readPasswordAsync() == passphrase else {
+                throw ValidationError("The passphrases do not match.")
+            }
+        }
+    }
+    guard let passphrase, !passphrase.isEmpty else {
+        throw ValidationError("Provide a non-empty passphrase with --passphrase-stdin, AFTERTALK_P2P_PASSPHRASE or the prompt.")
+    }
+    return passphrase
 }

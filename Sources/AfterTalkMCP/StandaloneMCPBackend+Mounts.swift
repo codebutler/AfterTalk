@@ -96,6 +96,7 @@ extension StandaloneMCPBackend {
             "mounted": .bool(true),
         ])
         #else
+        try Self.requireOneAFPTarget(savedServer: savedServer, transport: transport)
         let saved = savedServer.flatMap { name in
             loadSavedServersSafe().first { $0.name.caseInsensitiveCompare(name) == .orderedSame || $0.key == name }
         }

@@ -59,10 +59,20 @@ enum REPLHelpers {
     }
 }
 
-/// Volume password from the environment, which unlike a command-line option other users cannot see.
-enum AFPVolumePasswordEnvironment {
-    /// `AFTERTALK_VOLUME_PASSWORD`, only for volumes that the server marks as password protected.
-    static func value(ifNeeded hasPassword: Bool) -> String? {
-        hasPassword ? ProcessInfo.processInfo.environment["AFTERTALK_VOLUME_PASSWORD"] : nil
+/// Password of an AFP volume. It is never a command-line option, which other local users can read.
+enum AFPVolumePassword {
+    /// `AFTERTALK_VOLUME_PASSWORD`, else a prompt when a terminal is attached. `nil` for a volume that
+    /// the server does not mark as password protected.
+    static func resolve(ifNeeded hasPassword: Bool) async throws -> String? {
+        guard hasPassword else { return nil }
+        if let password = ProcessInfo.processInfo.environment["AFTERTALK_VOLUME_PASSWORD"] { return password }
+        guard isatty(STDIN_FILENO) != 0 else {
+            throw CLIError.commandFailed("The volume needs a password. Set AFTERTALK_VOLUME_PASSWORD.")
+        }
+        FileHandle.standardOutput.write(Data("Volume password: ".utf8))
+        guard let password = await TerminalHelpers.readPasswordAsync() else {
+            throw CLIError.commandFailed("Cancelled.")
+        }
+        return password
     }
 }

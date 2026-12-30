@@ -29,7 +29,7 @@ struct ProxyCommand: AsyncParsableCommand {
     // MARK: - Shared HTTP Proxy Options
 
     struct HTTPProxyOptions: ParsableArguments {
-        @Option(name: [.customLong("host"), .customLong("bind")],
+        @Option(name: .long,
                 help: "Local address to bind HTTP proxy (default: 0.0.0.0)")
         var host: String = RetroProxyDefaults.bindHost
 

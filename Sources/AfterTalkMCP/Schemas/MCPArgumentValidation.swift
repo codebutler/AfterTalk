@@ -66,8 +66,10 @@ public enum MCPCredentialEnvironment {
         name.hasPrefix(requiredPrefix)
     }
 
-    /// Returns the value of `name`; throws when the name is not allowed or the variable is not set.
+    /// Returns the value of `name`; throws when the name is not allowed or the variable is not set,
+    /// or during a call that may not use stored passwords (``MCPStoredSecrets``).
     public static func value(named name: String, argument: String) throws -> String {
+        try MCPStoredSecrets.require(for: "'\(argument)'")
         guard isAllowed(name) else {
             throw AfterTalkMCPError.invalidArgument(
                 "'\(argument)' can only name an environment variable that begins with \(requiredPrefix) (got '\(name)')."
@@ -77,6 +79,25 @@ public enum MCPCredentialEnvironment {
             throw AfterTalkMCPError.invalidArgument("Environment variable '\(name)' (from '\(argument)') is not set.")
         }
         return value
+    }
+}
+
+/// Whether the current tool call may use passwords that this computer holds: environment variables,
+/// saved servers and the macOS Keychain.
+///
+/// Calls by read-only clients may not. Signing in to a server is not a mutating call, and the client
+/// chooses the server, so it could otherwise have a password it never saw sent to a host it controls.
+/// ``MCPToolRegistrar`` sets the value for each call.
+enum MCPStoredSecrets {
+    @TaskLocal static var areAllowed = true
+
+    /// Throws when the current call may not use the stored password that `source` refers to.
+    static func require(for source: String) throws {
+        guard areAllowed else {
+            throw AfterTalkMCPError.accessDenied(
+                "Read-only clients cannot use passwords stored on this computer (\(source)). Pass credentials.password, or credentials.mode \"guest\"."
+            )
+        }
     }
 }
 

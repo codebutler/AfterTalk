@@ -34,7 +34,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
 
     // MARK: - Local Dry-Run / Extraction Modes
 
-    @Flag(name: [.long, .customLong("inspect")], help: "Unpack in memory and print the unwrapped layer chain and file tree without writing or connecting")
+    @Flag(name: .long, help: "Unpack in memory and print the unwrapped layer chain and file tree without writing or connecting")
     var dryRun: Bool = false
 
     @Option(name: [.short, .long], help: "Extract all unpacked layers into a local directory instead of uploading to AFP")
@@ -107,10 +107,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
     @Option(name: .shortAndLong, help: "Username for AFP authentication")
     var user: String?
 
-    @Option(name: [.customShort("P"), .long], help: "Password (prefer --password-stdin or AFTERTALK_PASSWORD env var)")
-    var pass: String?
-
-    @Flag(name: .long, help: "Read password from stdin")
+    @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD)")
     var passwordStdin: Bool = false
 
     @Flag(name: .shortAndLong, help: "Connect as guest")
@@ -121,9 +118,6 @@ struct AFPUnpackCommand: AsyncParsableCommand {
 
     @Option(name: .shortAndLong, help: "Volume name to open")
     var volume: String?
-
-    @Option(name: .long, help: "Volume password for password-protected AFP volumes. Visible in the process list, prefer AFTERTALK_VOLUME_PASSWORD")
-    var volumePassword: String?
 
     func validate() throws {
         guard maxDepth >= 1 && maxDepth <= 16 else {
@@ -295,8 +289,6 @@ struct AFPUnpackCommand: AsyncParsableCommand {
                         throw ValidationError("Failed to read password from stdin")
                     }
                     password = stdinPass
-                } else if let p = pass {
-                    password = p
                 } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
                     password = envPass
                 } else {
@@ -340,7 +332,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
             let needsVolumePassword = volumes.first { $0.name == selectedVolume }?.hasPassword ?? false
             try await session.openVolume(
                 selectedVolume,
-                password: volumePassword ?? AFPVolumePasswordEnvironment.value(ifNeeded: needsVolumePassword)
+                password: try await AFPVolumePassword.resolve(ifNeeded: needsVolumePassword)
             )
             guard let volumeID = await session.currentVolumeID else {
                 throw ValidationError("Failed to open AFP volume '\(selectedVolume)'.")

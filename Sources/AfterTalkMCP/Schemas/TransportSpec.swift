@@ -177,8 +177,16 @@ public struct CredentialRef: Codable, Equatable, Sendable {
     }
 
     /// Resolves effective `(username, password, isGuest)` checking explicit values,
-    /// `password_env` / `AFTERTALK_PASSWORD`, and macOS Keychain (`AFPKeychainStore`).
+    /// `password_env`, the macOS Keychain (`AFPKeychainStore`), the passwords saved by the desktop app
+    /// for the same user (`SavedPasswordStore`), and `AFTERTALK_PASSWORD` for mode `env`.
+    /// Without a password source the password is empty; nothing stored is sent unless asked for.
     public func resolve(serverKey: String? = nil) -> (username: String?, password: String?, isGuest: Bool) {
+        resolve(serverKey: serverKey, savedPasswords: .app)
+    }
+
+    func resolve(
+        serverKey: String?, savedPasswords: SavedPasswordStore
+    ) -> (username: String?, password: String?, isGuest: Bool) {
         let lowerMode = mode?.lowercased()
         if lowerMode == "guest" {
             return (nil, nil, true)
@@ -193,44 +201,56 @@ public struct CredentialRef: Codable, Equatable, Sendable {
             return (user, p, false)
         }
         if let envName = passwordEnv, !envName.isEmpty {
-            // Tool calls reject such a name earlier (`validateEnvironmentNames()`).
-            guard MCPCredentialEnvironment.isAllowed(envName) else { return (user, "", false) }
-            if let val = ProcessInfo.processInfo.environment[envName] {
-                return (user, val, false)
-            }
+            // Tool calls reject such a name earlier (`validatePasswordSources()`).
+            return (user, Self.environmentPassword(named: envName) ?? "", false)
         }
-        #if os(macOS)
+        guard MCPStoredSecrets.areAllowed else { return (user, "", false) }
         if let key = serverKey {
+            #if os(macOS)
             if let kc = AFPKeychainStore.loadPassword(serverKey: key, username: user) {
                 return (user, kc, false)
             }
-            let guiPass = KeychainCredentialStore.get(serverKey: key, kind: .loginPassword)
-            if !guiPass.isEmpty {
-                return (user, guiPass, false)
+            #endif
+            if let saved = savedPasswords.loginPassword(serverKey: key, username: user) {
+                return (user, saved, false)
             }
         }
-        #endif
-        if let envDefault = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
-            return (user, envDefault, false)
-        }
-        return (user, "", false)
+        return (user, defaultEnvironmentPassword ?? "", false)
+    }
+
+    /// `AFTERTALK_PASSWORD`, only when the caller asked for it with mode `env`.
+    private var defaultEnvironmentPassword: String? {
+        mode?.lowercased() == "env" ? Self.environmentPassword(named: "AFTERTALK_PASSWORD") : nil
+    }
+
+    private static func environmentPassword(named name: String) -> String? {
+        guard MCPStoredSecrets.areAllowed, MCPCredentialEnvironment.isAllowed(name) else { return nil }
+        return ProcessInfo.processInfo.environment[name]
     }
 
     /// Resolves the password for services that have no user name (classic Network Assistant):
-    /// `password`, then `password_env`, then `AFTERTALK_PASSWORD`. `nil` in guest mode.
+    /// `password`, then `password_env`, then `AFTERTALK_PASSWORD` for mode `env`. `nil` in guest mode.
     public func passwordWithoutUsername() -> String? {
         if mode?.lowercased() == "guest" { return nil }
         if let password, !password.isEmpty { return password }
         if let envName = passwordEnv, !envName.isEmpty {
-            guard MCPCredentialEnvironment.isAllowed(envName) else { return nil }
-            return ProcessInfo.processInfo.environment[envName]
+            return Self.environmentPassword(named: envName)
         }
-        return ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"]
+        return defaultEnvironmentPassword
     }
 
-    /// Throws when `password_env` or `volume_password_env` names a variable that MCP clients may not
-    /// read or that is not set, rather than silently signing in with a different password.
-    public func validateEnvironmentNames() throws {
+    /// Throws when these credentials ask for a stored password that the call may not use
+    /// (``MCPStoredSecrets``), or when `password_env` or `volume_password_env` names a variable that MCP
+    /// clients may not read or that is not set, rather than silently signing in with a different password.
+    public func validatePasswordSources() throws {
+        if password?.isEmpty ?? true, let mode = mode?.lowercased() {
+            if ["env", "saved", "keychain"].contains(mode) {
+                try MCPStoredSecrets.require(for: "credentials.mode '\(mode)'")
+            }
+            if mode == "env", passwordEnv?.isEmpty ?? true {
+                _ = try MCPCredentialEnvironment.value(named: "AFTERTALK_PASSWORD", argument: "credentials.mode 'env'")
+            }
+        }
         if password?.isEmpty ?? true, let name = passwordEnv, !name.isEmpty {
             _ = try MCPCredentialEnvironment.value(named: name, argument: "password_env")
         }
@@ -239,23 +259,27 @@ public struct CredentialRef: Codable, Equatable, Sendable {
         }
     }
 
-    /// Resolves an optional AFP volume password from explicit field, env var, or Keychain.
+    /// Resolves an optional AFP volume password from explicit field, env var, or the stored passwords.
     public func resolveVolumePassword(serverKey: String? = nil, volumeName: String? = nil) -> String? {
+        resolveVolumePassword(serverKey: serverKey, volumeName: volumeName, savedPasswords: .app)
+    }
+
+    func resolveVolumePassword(
+        serverKey: String?, volumeName: String?, savedPasswords: SavedPasswordStore
+    ) -> String? {
         if let vp = volumePassword, !vp.isEmpty { return vp }
-        if let envName = volumePasswordEnv, !envName.isEmpty, MCPCredentialEnvironment.isAllowed(envName),
-           let val = ProcessInfo.processInfo.environment[envName] {
+        if let envName = volumePasswordEnv, !envName.isEmpty,
+           let val = Self.environmentPassword(named: envName) {
             return val
         }
+        guard MCPStoredSecrets.areAllowed else { return nil }
+        guard let key = serverKey, volumeName != nil else { return nil }
         #if os(macOS)
-        if let key = serverKey, let vol = volumeName {
-            if let kc = AFPKeychainStore.loadVolumePassword(serverKey: key, volumeName: vol) {
-                return kc
-            }
-            let guiPass = KeychainCredentialStore.get(serverKey: key, kind: .volumePassword)
-            if !guiPass.isEmpty { return guiPass }
+        if let volumeName, let kc = AFPKeychainStore.loadVolumePassword(serverKey: key, volumeName: volumeName) {
+            return kc
         }
         #endif
-        return nil
+        return savedPasswords.load(.volume, account: key)
     }
 }
 

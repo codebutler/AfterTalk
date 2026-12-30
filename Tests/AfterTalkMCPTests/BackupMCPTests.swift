@@ -72,7 +72,7 @@ struct BackupMCPTests {
             serviceID: "bk_test",
             action: "add_job",
             params: [
-                "job_id": .string("mac_classic"),
+                "id": .string("mac_classic"),
                 "name": .string("Classic Mac"),
                 "host": .string("127.0.0.1"),
                 "port": .int(Int(port)),
@@ -80,7 +80,7 @@ struct BackupMCPTests {
                 "volume": .string("Classic HD"),
                 "destination": .string(destDir.path),
                 "schedule": .string("daily"),
-                "guest": .bool(true),
+                "is_guest": .bool(true),
             ]
         )
         #expect(added.objectValue?["ok"]?.boolValue == true)

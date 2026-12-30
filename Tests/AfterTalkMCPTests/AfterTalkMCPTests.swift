@@ -291,7 +291,7 @@ struct AfterTalkMCPTests {
         defer { try? FileManager.default.removeItem(at: volDir) }
 
         // Start a real in-process AFPServerCore on an OS-assigned ephemeral TCP loopback port
-        let afpCfg = AFPServerConfig(
+        var afpCfg = AFPServerConfig(
             serverName: "MCPTestMac",
             enableAppleTalk: false,
             enableTCP: true,
@@ -302,6 +302,7 @@ struct AfterTalkMCPTests {
             enableSLP: false,
             allowGuest: true
         )
+        afpCfg.volumeAccess[1] = AFPVolumeAccess(guestReadOnly: false)
         let volume = LocalFilesystemVolume(name: "Macintosh HD", volumeID: 1, rootPath: volDir)
         let afpServer = try await AFPServerCore(config: afpCfg, volumes: [volume])
         let serverTask = Task { try? await afpServer.start() }
@@ -526,13 +527,13 @@ struct AfterTalkMCPTests {
 
         // Re-encode to BinHex 4.0 (.hqx)
         let hqxPath = tempDir.appendingPathComponent("RetroApp.hqx").path
-        let encRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: hqxPath, format: "binhex")
+        let encRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: hqxPath, format: "binhex", macBinaryVersion: nil)
         #expect((encRes.objectValue?["bytes_written"]?.intValue ?? 0) > 0)
         #expect(FileManager.default.fileExists(atPath: hqxPath))
 
         // Re-encode to lossless macOS .zip (__MACOSX AppleDouble)
         let zipPath = tempDir.appendingPathComponent("RetroApp.zip").path
-        let zipRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: zipPath, format: "maczip")
+        let zipRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: zipPath, format: "maczip", macBinaryVersion: nil)
         #expect((zipRes.objectValue?["bytes_written"]?.intValue ?? 0) > 0)
         let zipData = try Data(contentsOf: URL(fileURLWithPath: zipPath))
         let parsedZip = try MacZipArchive.parse(zipData)
@@ -655,8 +656,8 @@ struct AfterTalkMCPTests {
         let list = await backend.listServices(kind: nil)
         #expect(list.objectValue?["count"]?.intValue == 2)
 
-        _ = try await backend.stopService(serviceID: proxyID, graceSeconds: nil)
-        _ = try await backend.stopService(serviceID: timeID, graceSeconds: nil)
+        _ = try await backend.stopService(serviceID: proxyID, graceSeconds: nil, message: nil)
+        _ = try await backend.stopService(serviceID: timeID, graceSeconds: nil, message: nil)
         #expect((await backend.listServices(kind: nil)).objectValue?["count"]?.intValue == 0)
 
         await backend.shutdown()
@@ -731,7 +732,7 @@ struct AfterTalkMCPTests {
 
         // LocalMCPHTTPServer refuses non-loopback without bearer token
         let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
-        let badHTTP = LocalMCPHTTPServer(bindHost: "0.0.0.0", port: 0, bearerToken: nil) { _ in
+        let badHTTP = LocalMCPHTTPServer(bindHost: "127.0.0.1", port: 0, bearerToken: "") { _ in
             let (s, _) = await MCPServerFactory.makeServer(backend: backend)
             return s
         }
@@ -740,7 +741,7 @@ struct AfterTalkMCPTests {
         }
 
         // Loopback ephemeral HTTP binds cleanly and stops cleanly
-        let okHTTP = LocalMCPHTTPServer(bindHost: "127.0.0.1", port: 0, bearerToken: nil) { _ in
+        let okHTTP = LocalMCPHTTPServer(bindHost: "127.0.0.1", port: 0, bearerToken: LocalMCPHTTPServer.makeBearerToken()) { _ in
             let (s, _) = await MCPServerFactory.makeServer(backend: backend)
             return s
         }
@@ -873,14 +874,15 @@ struct AfterTalkMCPTests {
             credentials: CredentialRef(mode: "env", username: "testuser", passwordEnv: envKey),
             volume: "AuthVol",
             readOnly: false,
-            openInGUI: false
+            openInGUI: false,
+            uam: nil
         )
         let sid = try #require(connVal.objectValue?["session_id"]?.stringValue)
         #expect(connVal.objectValue?["server_name"]?.stringValue == "AuthTestMac")
         #expect(connVal.objectValue?["opened_volume"]?.stringValue == "AuthVol")
 
         _ = try await backend.disconnectAFP(sessionID: sid)
-        _ = try await backend.stopService(serviceID: "afp_auth_test", graceSeconds: nil)
+        _ = try await backend.stopService(serviceID: "afp_auth_test", graceSeconds: nil, message: nil)
         await backend.shutdown()
     }
 
@@ -1126,7 +1128,7 @@ struct AfterTalkMCPTests {
         )
         let serviceID = try #require(started.objectValue?["service_id"]?.stringValue)
         #expect(started.objectValue?["config"]?.objectValue?["supports_change_password"]?.boolValue == true)
-        _ = try await backend.stopService(serviceID: serviceID, graceSeconds: nil)
+        _ = try await backend.stopService(serviceID: serviceID, graceSeconds: nil, message: nil)
     }
 
     private static func firstText(_ content: [Tool.Content]) -> String {
@@ -1336,7 +1338,7 @@ struct AfterTalkMCPTests {
             "message": .string("Hello Mac OS 9!"),
             "wait_seconds": .double(3.0),
             "transport": .object(["type": .string("udp")]),
-            "credentials": .object(["username": .string("admin")]),
+            "credentials": .object(["password": .string("xyzzy")]),
         ])
         #expect(startRes.isError != true, "ana_chat start failed: \(startRes.content)")
         let startText = Self.firstText(startRes.content)

@@ -73,10 +73,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
     @Option(name: .shortAndLong, help: "Username for authentication")
     var user: String?
 
-    @Option(name: [.customShort("P"), .long], help: "Password (prefer --password-stdin or AFTERTALK_PASSWORD env var)")
-    var pass: String?
-
-    @Flag(name: .long, help: "Read password from stdin (avoids exposing password in process arguments)")
+    @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD)")
     var passwordStdin: Bool = false
 
     @Flag(name: .shortAndLong, help: "Connect as guest")
@@ -87,9 +84,6 @@ struct AFPBackupCommand: AsyncParsableCommand {
 
     @Option(name: .shortAndLong, help: "AFP volume name to back up (defaults to first volume on server)")
     var volume: String?
-
-    @Option(name: .long, help: "Volume password for password-protected AFP volumes (or AFTERTALK_VOLUME_PASSWORD)")
-    var volumePassword: String?
 
     @Option(name: .long, help: "Remote folder subpath inside the volume (default: /)")
     var path: String = "/"
@@ -173,7 +167,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
             throw ValidationError("--host is required.")
         }
 
-        // Resolve credentials safely (env var / --password-stdin / --pass)
+        // Resolve credentials safely (--password-stdin / env var)
         let resolvedPassword: String?
         if guest {
             resolvedPassword = nil
@@ -182,14 +176,11 @@ struct AFPBackupCommand: AsyncParsableCommand {
                 throw ValidationError("Failed to read password from stdin.")
             }
             resolvedPassword = stdinPass
-        } else if let explicitPass = pass {
-            resolvedPassword = explicitPass
         } else {
             resolvedPassword = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"]
         }
 
-        let resolvedVolPassword = volumePassword
-            ?? ProcessInfo.processInfo.environment["AFTERTALK_VOLUME_PASSWORD"]
+        let resolvedVolPassword = ProcessInfo.processInfo.environment["AFTERTALK_VOLUME_PASSWORD"]
 
         let jobConfig = try buildJobConfig(
             host: targetHost,

@@ -10,6 +10,7 @@ import Dispatch
 import Foundation
 import Logging
 import MCP
+import AFPServer
 import AfterTalkDaemon
 import AfterTalkMCP
 import AFPSession
@@ -59,7 +60,7 @@ struct MCPCommand: AsyncParsableCommand {
     @Option(name: .long, help: "TCP port for --transport http (default: 8748)")
     var port: Int = LocalMCPHTTPServer.defaultPort
 
-    @Option(name: .long, help: "Environment variable name holding a Bearer token for --transport http (must be set and not empty)")
+    @Option(name: .long, help: "Environment variable name holding the Bearer token for --transport http (must be set and not empty). Without this option, a new token is generated and printed at each start")
     var authTokenEnv: String?
 
     @Flag(name: .long, help: "Explicitly allow binding --transport http to a non-loopback address (requires --auth-token-env)")
@@ -167,7 +168,7 @@ struct MCPCommand: AsyncParsableCommand {
             profiles = MCPProfile.defaultStandalone
         }
 
-        let config = MCPConfiguration(
+        var config = MCPConfiguration(
             serverName: "AfterTalk",
             serverVersion: "1.0.0",
             mode: .standalone,
@@ -180,6 +181,7 @@ struct MCPCommand: AsyncParsableCommand {
             perMachinePacingMilliseconds: max(0, pacingMs),
             socketPath: socketPath
         )
+        config.volumeStateDirectory = AFPVolumeStateStore.defaultDirectory
         let backend = StandaloneMCPBackend(configuration: config)
 
         if txMode == "http" {
@@ -285,7 +287,8 @@ struct MCPCommand: AsyncParsableCommand {
     }
 
     private func runHTTP(backend: StandaloneMCPBackend) async throws {
-        let token = authTokenEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
+        let configuredToken = authTokenEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
+        let token = configuredToken ?? LocalMCPHTTPServer.makeBearerToken()
         let httpServer = LocalMCPHTTPServer(
             bindHost: bind,
             port: port,
@@ -302,7 +305,11 @@ struct MCPCommand: AsyncParsableCommand {
         )
         try await httpServer.start()
         let actualPort = await httpServer.boundPort
-        let banner = "AfterTalk MCP Streamable HTTP server listening on http://\(bind):\(actualPort)/mcp (Ctrl-C to stop)\n"
+        var banner = "AfterTalk MCP Streamable HTTP server listening on http://\(bind):\(actualPort)/mcp (Ctrl-C to stop)\n"
+        if configuredToken == nil {
+            banner += "Clients must send this header: Authorization: Bearer \(token)\n"
+                + "The token changes at each start. Use --auth-token-env to keep the same one.\n"
+        }
         if let data = banner.data(using: .utf8) {
             FileHandle.standardError.write(data)
         }

@@ -17,6 +17,7 @@ import MCP
 import AFPProtocol
 import AFPServer
 import ARAPServer
+import AfterTalkClient
 import AfterTalkDaemon
 import MacIPGateway
 import PPCToolbox
@@ -102,6 +103,9 @@ struct MCPHardeningTests {
         #expect(throws: (any Error).self) {
             _ = try StandaloneMCPBackend.parseEPPCTarget("eppc://", transport: nil)
         }
+        #expect(throws: AfterTalkMCPError.self) {
+            _ = try StandaloneMCPBackend.parseEPPCTarget("eppc://user:password@host", transport: nil)
+        }
         let keyword = try #require(AEFourCC(macRoman: "test"))
         let reply = PPCToolbox.AppleEvent(
             eventClass: try #require(AEFourCC(macRoman: "aevt")),
@@ -134,6 +138,22 @@ struct MCPHardeningTests {
         }
     }
 
+    @Test("A backup job without an ID gets the same one each time, and another target gets another")
+    func backupJobID() throws {
+        let config: [String: Value] = [
+            "host": .string("10.0.0.7"), "volume": .string("Macintosh HD"), "destination": .string("/tmp/b"),
+        ]
+        func id(_ changes: [String: Value] = [:]) throws -> String {
+            try MCPServiceConfigParser.parseBackupJob(config.merging(changes) { $1 }).0.id
+        }
+        #expect(try id() == id())
+        #expect(try id(["schedule": .string("weekly")]) == id())
+        for change in ["host", "volume", "destination"] {
+            #expect(try id([change: .string("/other")]) != id())
+        }
+        #expect(try id(["id": .string("mine")]) == "mine")
+    }
+
     // MARK: - Credentials
 
     @Test("Only AFTERTALK_ environment variables can be named as credentials")
@@ -160,6 +180,129 @@ struct MCPHardeningTests {
         defer { unsetenv(name) }
         #expect(try MCPCredentialEnvironment.value(named: name, argument: "password_env") == "s3cret")
         #expect(CredentialRef(username: "u", passwordEnv: name).resolve().password == "s3cret")
+    }
+
+    @Test("Read-only clients cannot use passwords stored on this computer")
+    func readOnlyClientsCannotUseStoredPasswords() async throws {
+        let name = "AFTERTALK_TEST_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        setenv(name, "classic9", 1)
+        defer { unsetenv(name) }
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await withAFPServer(
+            volumes: [LocalFilesystemVolume(name: "V", volumeID: 1, rootPath: root)],
+            users: [AFPServerUser(username: "eric", password: "classic9")]
+        ) { spec in
+            let store = MCPApprovalStore(storageURL: nil)
+            await store.preApprove(name: "Viewer", readOnly: true)
+            await store.preApprove(name: "Editor")
+            let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+            let transport = Value.object([
+                "type": .string("tcp"), "host": .string("127.0.0.1"), "port": .int(Int(try #require(spec.port))),
+            ])
+
+            func call(_ clientName: String, _ tool: String, _ arguments: [String: Value]) async throws -> CallTool.Result {
+                let (server, events) = await MCPServerFactory.makeServer(backend: backend, approvalStore: store)
+                let (clientSide, serverSide) = InMemoryTransport.makePair()
+                try await server.start(transport: serverSide)
+                let client = Client(name: clientName, version: "1")
+                _ = try await client.connect(transport: clientSide)
+                let result = try await client.callTool(name: tool, arguments: arguments)
+                await client.disconnect()
+                await server.stop()
+                events.cancel()
+                return result
+            }
+            func connect(_ clientName: String, _ credentials: [String: Value]) async throws -> CallTool.Result {
+                try await call(clientName, "afp_connect", [
+                    "transport": transport,
+                    "credentials": .object(credentials.merging(["username": .string("eric")]) { old, _ in old }),
+                ])
+            }
+
+            let refusedCredentials: [[String: Value]] = [
+                ["password_env": .string(name)],
+                ["mode": .string("env")],
+                ["mode": .string("saved")],
+                ["mode": .string("Keychain")],
+                ["password": .string("classic9"), "volume_password_env": .string(name)],
+            ]
+            for credentials in refusedCredentials {
+                let result = try await connect("Viewer", credentials)
+                #expect(result.isError == true)
+                #expect("\(result.content)".contains("Read-only clients cannot use passwords stored on this computer"))
+            }
+            let opened = try await connect("Viewer", ["password": .string("classic9")])
+            #expect(opened.isError != true)
+            let session = try #require(opened.structuredContent?.objectValue?["session_id"]?.stringValue)
+            let volume = try await call("Viewer", "afp_volumes", [
+                "session_id": .string(session), "action": .string("open"),
+                "volume": .string("V"), "volume_password_env": .string(name),
+            ])
+            #expect(volume.isError == true)
+            #expect(try await connect("Editor", ["password_env": .string(name)]).isError != true)
+            await backend.shutdown()
+        }
+
+        // Sources that no argument names are skipped too.
+        MCPStoredSecrets.$areAllowed.withValue(false) {
+            #expect(CredentialRef(username: "u", passwordEnv: name).resolve().password == "")
+            #expect(CredentialRef(passwordEnv: name).passwordWithoutUsername() == nil)
+            #expect(CredentialRef(volumePasswordEnv: name).resolveVolumePassword() == nil)
+        }
+    }
+
+    @Test("Passwords saved by the desktop app are found for their own user, and only when allowed")
+    func desktopAppPasswords() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-mcp-saved-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("servers.json")
+        try Data("""
+            [{"name":"Mac9","transportType":"tcp","host":"10.0.0.9","port":548,"isGuest":false,"username":"anna",
+              "lastVolume":"Vol","hasSavedPassword":true,"savedAccounts":["anna","ben"],"preferredReadOnly":false,
+              "preferredOpenInFinder":false,"lastConnected":"2026-01-01T00:00:00Z"}]
+            """.utf8).write(to: url)
+        // The names are written out here, as the desktop app stores them.
+        let vault = EncryptedFileCredentialStore(vaultURL: dir.appendingPathComponent("credentials.enc"))
+        let key = "tcp://10.0.0.9:548"
+        try vault.setSecret("bens", forKey: "com.codebutler.aftertalk.gui.login#\(key)#user=ben")
+        let store = SavedPasswordStore(vault: vault)
+
+        try MCPStoredSecrets.$areAllowed.withValue(true) {
+            #expect(StandaloneMCPBackend.loadSavedServers(from: url, passwords: store).map(\.password) == [""])
+            #expect(CredentialRef(username: "anna").resolve(serverKey: key, savedPasswords: store).password == "")
+
+            try vault.setSecret("annas", forKey: "com.codebutler.aftertalk.gui.login#\(key)#user=anna")
+            try vault.setSecret("vols", forKey: "com.codebutler.aftertalk.gui.volume#\(key)")
+            let servers = StandaloneMCPBackend.loadSavedServers(from: url, passwords: store)
+            #expect(servers.map(\.password) == ["annas"])
+            #expect(servers.map(\.volumePassword) == ["vols"])
+            #expect(CredentialRef(username: "ben").resolve(serverKey: key, savedPasswords: store).password == "bens")
+        }
+        MCPStoredSecrets.$areAllowed.withValue(false) {
+            let servers = StandaloneMCPBackend.loadSavedServers(from: url, passwords: store)
+            #expect(servers.map(\.name) == ["Mac9"])
+            #expect(servers.map(\.password) == [""])
+            #expect(servers.map(\.volumePassword) == [""])
+            #expect(CredentialRef(username: "anna").resolve(serverKey: key, savedPasswords: store).password == "")
+            #expect(CredentialRef().resolveVolumePassword(serverKey: key, volumeName: "Vol", savedPasswords: store) == nil)
+        }
+    }
+
+    @Test("A saved server cannot be combined with another address")
+    func savedServerKeepsItsAddress() async throws {
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        do {
+            _ = try await backend.connectAFP(
+                savedServer: "Mine", transport: TransportSpec(type: "tcp", host: "127.0.0.1", port: 9),
+                credentials: nil, volume: nil, readOnly: nil, openInGUI: false, uam: nil
+            )
+            Issue.record("The combination was accepted")
+        } catch let error as AfterTalkMCPError {
+            #expect(error.localizedDescription.contains("not both"))
+        }
+        await backend.shutdown()
     }
 
     @Test("afp_server and arap refuse accounts without a password")
@@ -269,7 +412,7 @@ struct MCPHardeningTests {
         }
         #expect(wrote == guestWrite)
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("New").path) == guestWrite)
-        _ = try await backend.stopService(serviceID: "guest_write_test", graceSeconds: nil)
+        _ = try await backend.stopService(serviceID: "guest_write_test", graceSeconds: nil, message: nil)
         await backend.shutdown()
     }
 
@@ -412,6 +555,42 @@ struct MCPHardeningTests {
         }
     }
 
+    @Test("Folders with a slash in the name are measured and deleted, and other folders are left alone")
+    func slashInFolderName() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // The server shows ":" of a host name as "/" (the two are swapped, as on Mac OS X).
+        let files = ["Top/A:B/inside": "12345", "Top/A/B/nested": "123", "A/B/outside": "1"]
+        for (path, content) in files {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(content.utf8).write(to: url)
+        }
+        try await withAFPServer(volumes: [LocalFilesystemVolume(name: "V", volumeID: 1, rootPath: root)]) { spec in
+            let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+            let session = try await connectGuest(backend, spec)
+            let listed = try await backend.listFiles(
+                target: .afp(sessionID: session, volume: "V", path: "/Top"), includeHidden: true
+            )
+            #expect("\(listed)".contains("A/B"))
+            let stat = try await backend.statFile(
+                target: .afp(sessionID: session, volume: "V", path: "/Top"), includeRecursiveSize: true
+            )
+            #expect(stat.objectValue?["recursive_total_bytes"]?.intValue == 8)
+            let middle = try await backend.readFile(
+                target: .afp(sessionID: session, volume: "V", path: "/Top/A/B/nested"),
+                fork: "data", encoding: "utf8", offset: 1, length: 1
+            )
+            #expect(middle.objectValue?["text"]?.stringValue == "2")
+            _ = try await backend.manageEntry(
+                sessionID: session, action: "delete", path: "/Top", destination: nil, volume: "V", recursive: true
+            )
+            #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Top").path))
+            #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("A/B/outside").path))
+            await backend.shutdown()
+        }
+    }
+
     @Test("Concurrent calls for two volumes on one session each use their own volume")
     func concurrentVolumes() async throws {
         let roots = [try makeTempDir(), try makeTempDir()]
@@ -446,13 +625,19 @@ struct MCPHardeningTests {
 
     // MARK: - Transports
 
-    private func post(_ port: Int, _ body: Data, session: String? = nil) async throws -> HTTPURLResponse {
+    private static let token = LocalMCPHTTPServer.makeBearerToken()
+
+    private func post(
+        _ port: Int, _ body: Data, session: String? = nil,
+        authorization: String? = "Bearer \(Self.token)"
+    ) async throws -> HTTPURLResponse {
         var request = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)/mcp")))
         request.httpMethod = "POST"
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
         if let session { request.setValue(session, forHTTPHeaderField: "Mcp-Session-Id") }
+        request.setValue(authorization, forHTTPHeaderField: "Authorization")
         let (_, response) = try await URLSession.shared.data(for: request)
         return try #require(response as? HTTPURLResponse)
     }
@@ -463,11 +648,39 @@ struct MCPHardeningTests {
         """.utf8)
     private static let ping = Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8)
 
+    @Test("HTTP requests need the bearer token, also on loopback")
+    func httpToken() async throws {
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        let server = LocalMCPHTTPServer(
+            bindHost: "127.0.0.1", port: 0, bearerToken: Self.token
+        ) { _ in await MCPServerFactory.makeServer(backend: backend).0 }
+        try await server.start()
+        let port = await server.boundPort
+
+        for header in [nil, "", "Bearer ", Self.token, "Bearer \(Self.token.dropLast())", "Bearer \(Self.token)0",
+                       "Bearer \(LocalMCPHTTPServer.makeBearerToken())", "Basic \(Self.token)"] {
+            let refused = try await post(port, Self.initialize, authorization: header)
+            #expect(refused.statusCode == 401, "\(header ?? "no header")")
+            #expect(refused.value(forHTTPHeaderField: "WWW-Authenticate") == "Bearer")
+        }
+        #expect(try await post(port, Self.initialize).statusCode == 200)
+        #expect(try await post(port, Self.initialize, authorization: "bearer \(Self.token)").statusCode == 200)
+        await server.stop()
+        await backend.shutdown()
+    }
+
+    @Test("Generated HTTP tokens are 256-bit and differ")
+    func httpTokenGeneration() {
+        let tokens = (0..<50).map { _ in LocalMCPHTTPServer.makeBearerToken() }
+        #expect(tokens.allSatisfy { $0.count == 64 && $0.allSatisfy(\.isHexDigit) })
+        #expect(Set(tokens).count == tokens.count)
+    }
+
     @Test("HTTP sessions are replaced when full, expire when idle, and oversized bodies get 413")
     func httpLimits() async throws {
         let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
         let server = LocalMCPHTTPServer(
-            bindHost: "127.0.0.1", port: 0, bearerToken: nil,
+            bindHost: "127.0.0.1", port: 0, bearerToken: Self.token,
             maxSessions: 1, idleTimeout: .seconds(2)
         ) { _ in await MCPServerFactory.makeServer(backend: backend).0 }
         try await server.start()

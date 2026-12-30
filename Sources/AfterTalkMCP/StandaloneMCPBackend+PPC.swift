@@ -100,7 +100,7 @@ extension StandaloneMCPBackend {
         credentials: CredentialRef?,
         language: Int16
     ) async throws -> Value {
-        let auth = try Self.resolvePPCAuth(credentials, target: target)
+        let auth = Self.resolvePPCAuth(credentials)
         if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(target, transport: transport) {
             let portRec = try await EPPCClient.resolvePort(named: portName, host: eppcHost, port: eppcPort)
             let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
@@ -170,7 +170,7 @@ extension StandaloneMCPBackend {
         guard eventClass.utf8.count == 4, eventID.utf8.count == 4 else {
             throw AfterTalkMCPError.invalidArgument("'event_class' and 'event_id' must be 4-character codes (e.g. 'aevt'/'oapp').")
         }
-        let auth = try Self.resolvePPCAuth(credentials, target: target)
+        let auth = Self.resolvePPCAuth(credentials)
         var aeParams: [AERecordField] = []
         if let params = parameters {
             for (k, v) in params.sorted(by: { $0.key < $1.key }) where k.utf8.count == 4 {
@@ -231,15 +231,9 @@ extension StandaloneMCPBackend {
 
     // MARK: - PPC Helpers
 
-    /// Credentials for a Program Linking session: the explicit `credentials` argument, else the user
-    /// name and password inside an `eppc://user:password@host` target, else guest.
-    private static func resolvePPCAuth(_ ref: CredentialRef?, target: String?) throws -> PPCAuth {
-        guard let ref else {
-            if let target, isEPPCURL(target), let user = try EPPCURL.parse(target).username, !user.isEmpty {
-                return .registeredUser(username: user, password: try EPPCURL.parse(target).password ?? "")
-            }
-            return .guest
-        }
+    /// Credentials for a Program Linking session: the `credentials` argument, else guest.
+    private static func resolvePPCAuth(_ ref: CredentialRef?) -> PPCAuth {
+        guard let ref else { return .guest }
         let r = ref.resolve()
         if r.isGuest { return .guest }
         return .registeredUser(username: r.username ?? "", password: r.password ?? "")
@@ -253,6 +247,10 @@ extension StandaloneMCPBackend {
     static func parseEPPCTarget(_ target: String, transport: TransportSpec?) throws -> (host: String, port: UInt16)? {
         if isEPPCURL(target) {
             let url = try EPPCURL.parse(target)
+            // Targets are shown in the activity log, so a login has its own argument.
+            guard url.username == nil, url.password == nil else {
+                throw AfterTalkMCPError.invalidArgument("Pass the user name and password in 'credentials', not in the eppc:// target.")
+            }
             return (url.host, url.port)
         }
         if transport?.type?.lowercased() == "tcp" {
@@ -388,7 +386,7 @@ extension StandaloneMCPBackend {
             }
         }
 
-        let auth = try Self.resolvePPCAuth(credentials, target: defaultTarget)
+        let auth = Self.resolvePPCAuth(credentials)
         let effectiveZone = (zone?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? zone!.trimmingCharacters(in: .whitespacesAndNewlines)
             : "*"
@@ -511,7 +509,7 @@ extension StandaloneMCPBackend {
         timeoutSeconds: Double
     ) async throws -> (payload: Value, pngData: Data?) {
         let effectivePort = (portName?.isEmpty == false) ? portName! : "Finder"
-        let auth = try Self.resolvePPCAuth(credentials, target: target)
+        let auth = Self.resolvePPCAuth(credentials)
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let reqType: AEFourCC?
         switch requestedType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -572,7 +570,7 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         let content = try Self.buildMCPClipboardContent(text: text, imagePath: try imagePath.map(resolveLocalPath), imageBase64: imageBase64)
         let effectivePort = (portName?.isEmpty == false) ? portName! : "Finder"
-        let auth = try Self.resolvePPCAuth(credentials, target: target)
+        let auth = Self.resolvePPCAuth(credentials)
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
 
         if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(target, transport: transport) {

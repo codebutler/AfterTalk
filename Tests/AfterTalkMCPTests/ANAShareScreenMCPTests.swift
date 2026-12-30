@@ -108,7 +108,6 @@ struct ANAShareScreenMCPTests {
                 "scale_to_fit": .bool(true),
                 "transport": .object(["type": .string("udp")]),
                 "credentials": .object([
-                    "username": .string("admin"),
                     "password": .string("secret"),
                 ]),
                 "timeout_seconds": .double(4.0),
@@ -148,7 +147,6 @@ struct ANAShareScreenMCPTests {
                 "duration_seconds": .double(0.15),
                 "transport": .object(["type": .string("udp")]),
                 "credentials": .object([
-                    "username": .string("admin"),
                     "password": .string("secret"),
                 ]),
                 "timeout_seconds": .double(4.0),

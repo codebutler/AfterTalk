@@ -61,10 +61,7 @@ struct DialInCLIOptions: ParsableArguments {
     @Option(name: .long, help: "Registered user account name for ARAP DES / PPP PAP & CHAP-MD5 auth")
     var user: String?
 
-    @Option(name: .long, help: "Password for --user (or set AFTERTALK_ARAP_PASSWORD / --password-stdin)")
-    var password: String?
-
-    @Flag(name: .long, help: "Read --user password from standard input")
+    @Flag(name: .long, help: "Read --user password from standard input (or set AFTERTALK_ARAP_PASSWORD)")
     var passwordStdin: Bool = false
 
     @Option(name: .long, help: "AppleTalk zone name for the ARAP dial-in network (default: Dial-In)")
@@ -171,14 +168,12 @@ struct DialInCLIOptions: ParsableArguments {
         var accounts: [ARAPUserAccount] = []
         if let rawUser = user?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUser.isEmpty {
             let resolvedPassword: String
-            if let explicit = password {
-                resolvedPassword = explicit
-            } else if passwordStdin {
+            if passwordStdin {
                 resolvedPassword = await TerminalHelpers.readLineAsync(strippingNewline: true) ?? ""
             } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_ARAP_PASSWORD"] {
                 resolvedPassword = envPass
             } else {
-                throw ValidationError("Provide --password, --password-stdin, or AFTERTALK_ARAP_PASSWORD when using --user.")
+                throw ValidationError("Provide --password-stdin or AFTERTALK_ARAP_PASSWORD when using --user.")
             }
             guard !resolvedPassword.isEmpty else {
                 throw ValidationError("--user '\(rawUser)' needs a non-empty password.")

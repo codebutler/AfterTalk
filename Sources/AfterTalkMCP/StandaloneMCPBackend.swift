@@ -127,7 +127,8 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
                     defaultInterface: configuration.defaultInterface,
                     defaultTransportType: configuration.defaultTransportType,
                     defaultReceiveInterface: configuration.defaultReceiveInterface,
-                    afterTalkVersion: configuration.serverVersion
+                    afterTalkVersion: configuration.serverVersion,
+                    volumeStateDirectory: configuration.volumeStateDirectory
                 ),
                 onServiceChanged: { sid in
                     if sid == "packets" {
@@ -226,29 +227,14 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         ])
     }
 
+    /// The desktop app's saved servers. They carry passwords only when this call may use stored
+    /// passwords (``MCPStoredSecrets``).
     func loadSavedServersSafe() -> [SavedServer] {
-        #if os(macOS)
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        let url = appSupport.appendingPathComponent("AfterTalkGUI/servers.json")
-        #else
-        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/aftertalk/servers.json")
-        #endif
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        let dec = JSONDecoder()
-        dec.dateDecodingStrategy = .iso8601
-        var loaded = (try? dec.decode([SavedServer].self, from: data)) ?? []
-        #if os(macOS)
-        for i in loaded.indices {
-            if loaded[i].password.isEmpty {
-                loaded[i].password = KeychainCredentialStore.get(serverKey: loaded[i].key, kind: .loginPassword)
-            }
-            if loaded[i].volumePassword.isEmpty {
-                loaded[i].volumePassword = KeychainCredentialStore.get(serverKey: loaded[i].key, kind: .volumePassword)
-            }
-        }
-        #endif
-        return loaded
+        Self.loadSavedServers(from: SavedServer.appListURL, passwords: .app)
+    }
+
+    static func loadSavedServers(from url: URL, passwords: SavedPasswordStore) -> [SavedServer] {
+        SavedServer.loadList(from: url, passwords: MCPStoredSecrets.areAllowed ? passwords : nil)
     }
 
     // MARK: - Internal Transport Helpers

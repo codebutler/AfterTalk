@@ -48,17 +48,15 @@ public enum MCPToolRegistrar {
                 }
 
                 let effectiveMutating = isMutating?(args) ?? mutating
-                let clientReadOnly: Bool
-                if effectiveMutating, let store = approvalStore {
-                    clientReadOnly = await store.isClientReadOnly(resolvedClientName)
-                } else {
-                    clientReadOnly = false
-                }
-                if effectiveMutating && (backend.configuration.readOnly || clientReadOnly) {
+                let clientReadOnly = await approvalStore?.isClientReadOnly(resolvedClientName) ?? false
+                let isReadOnly = backend.configuration.readOnly || clientReadOnly
+                if effectiveMutating && isReadOnly {
                     throw AfterTalkMCPError.readOnlyMode(tool.name)
                 }
                 do {
-                    let result = try await handler(args, ctx)
+                    let result = try await MCPStoredSecrets.$areAllowed.withValue(!isReadOnly) {
+                        try await handler(args, ctx)
+                    }
                     await approvalStore?.recordActivity(
                         clientName: resolvedClientName,
                         operation: tool.name,
@@ -140,7 +138,7 @@ public enum MCPToolRegistrar {
     static func credentialSchema() -> Value {
         .object([
             "type": "object",
-            "description": "Optional CredentialRef: {mode: 'guest'|'saved'|'env'|'keychain'|'password', username?, password_env?, password?, volume_password_env?, allow_cleartext_password?}. allow_cleartext_password (default false) lets an AFP login send the password unencrypted if the server accepts nothing else. Prefer password_env or AFTERTALK_PASSWORD over inline password. Environment variable names must begin with AFTERTALK_.",
+            "description": "Optional CredentialRef: {mode: 'guest'|'saved'|'env'|'keychain'|'password', username?, password_env?, password?, volume_password_env?, allow_cleartext_password?}. allow_cleartext_password (default false) lets an AFP login send the password unencrypted if the server accepts nothing else. Prefer password_env over an inline password; mode 'env' without password_env uses AFTERTALK_PASSWORD. Environment variable names must begin with AFTERTALK_. Read-only clients cannot use stored passwords (password_env, 'env', 'saved', 'keychain'): they pass password or mode 'guest'.",
         ])
     }
 
@@ -171,7 +169,7 @@ public enum MCPToolRegistrar {
             throw AfterTalkMCPError.invalidArgument("Malformed \(T.self) object: \(describeDecodingError(error))")
         }
         if let credentials = decoded as? CredentialRef {
-            try credentials.validateEnvironmentNames()
+            try credentials.validatePasswordSources()
         }
         return decoded
     }

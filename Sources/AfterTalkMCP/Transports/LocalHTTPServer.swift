@@ -7,7 +7,8 @@
 //
 // Authoritative specifications:
 // - Model Context Protocol (2025-11-25 / 2026-07-28), "Streamable HTTP Transport"
-// - RFC 9110: HTTP Semantics (parsed via SwiftNIO NIOHTTP1)
+// - RFC 9110: HTTP Semantics (parsed via SwiftNIO NIOHTTP1), §11 HTTP Authentication
+// - RFC 6750: Bearer Token Usage, §2.1 and §3
 
 #if !os(WASI)
 import Foundation
@@ -19,6 +20,9 @@ public import MCP
 
 /// SwiftNIO Streamable HTTP MCP server supporting both handshake (`Mcp-Session-Id`)
 /// and stateless (`2026-07-28`) MCP clients over `http://<bindHost>:<port>/mcp`.
+///
+/// Every request needs `Authorization: Bearer <token>` (RFC 6750 §2.1), also on loopback: any program or
+/// user account on this computer can open a loopback port, and the MCP tools can read and write files.
 public actor LocalMCPHTTPServer {
     private struct SessionEntry {
         let server: Server
@@ -33,7 +37,7 @@ public actor LocalMCPHTTPServer {
 
     private let bindHost: String
     private let port: Int
-    private let bearerToken: String?
+    private let bearerToken: String
     private let maxSessions: Int
     private let idleTimeout: Duration
     private var idleSweepTask: Task<Void, Never>?
@@ -49,7 +53,17 @@ public actor LocalMCPHTTPServer {
     public private(set) var boundPort: Int = 0
     public private(set) var isRunning = false
 
+    /// A new random bearer token: 256 bits from the system's secure generator, as 64 hexadecimal digits.
+    public static func makeBearerToken() -> String {
+        var rng = SystemRandomNumberGenerator()
+        return (0..<4).map { _ in
+            let digits = String(rng.next() as UInt64, radix: 16)
+            return String(repeating: "0", count: 16 - digits.count) + digits
+        }.joined()
+    }
+
     /// - Parameters:
+    ///   - bearerToken: Token that every request must carry. `start()` throws when it is empty.
     ///   - maxSessions: Most handshake sessions kept at once. A new client replaces the session that has
     ///     been idle longest.
     ///   - idleTimeout: How long a session without requests or an open event stream is kept. The client
@@ -57,7 +71,7 @@ public actor LocalMCPHTTPServer {
     public init(
         bindHost: String = "127.0.0.1",
         port: Int = LocalMCPHTTPServer.defaultPort,
-        bearerToken: String? = nil,
+        bearerToken: String,
         maxSessions: Int = LocalMCPHTTPServer.defaultMaxSessions,
         idleTimeout: Duration = .seconds(900),
         makeServer: @escaping @Sendable (String) async -> Server
@@ -75,12 +89,10 @@ public actor LocalMCPHTTPServer {
 
     public func start() async throws {
         guard !isRunning, !isStarting else { return }
-        let isLoopback = bindHost == "127.0.0.1" || bindHost == "::1" || bindHost.lowercased() == "localhost"
-        if !isLoopback && (bearerToken == nil || bearerToken!.isEmpty) {
-            throw AfterTalkMCPError.invalidArgument(
-                "Binding MCP HTTP to non-loopback address '\(bindHost)' requires a bearer token."
-            )
+        guard !bearerToken.isEmpty else {
+            throw AfterTalkMCPError.invalidArgument("The MCP HTTP server requires a bearer token.")
         }
+        let isLoopback = bindHost == "127.0.0.1" || bindHost == "::1" || bindHost.lowercased() == "localhost"
 
         isStarting = true
         lifecycleGeneration &+= 1
@@ -172,13 +184,14 @@ public actor LocalMCPHTTPServer {
     }
 
     fileprivate func handleHTTPRequest(_ request: HTTPRequest, path: String) async -> HTTPResponse {
-        // Constant-time bearer token check when configured
-        if let expected = bearerToken, !expected.isEmpty {
-            let authHeader = request.value(forHeader: "Authorization") ?? ""
-            guard authHeader.hasPrefix("Bearer "),
-                  Self.constantTimeEquals(String(authHeader.dropFirst(7)), expected) else {
-                return .error(statusCode: 401, .invalidRequest("Unauthorized"))
-            }
+        // Checked before the path, so that a caller without the token learns nothing about the server.
+        guard Self.isAuthorized(request.value(forHeader: "Authorization"), token: bearerToken) else {
+            // RFC 9110 §15.5.2: a 401 response carries a challenge.
+            return .error(
+                statusCode: 401,
+                .invalidRequest("Unauthorized. Send the header 'Authorization: Bearer <token>'."),
+                headers: ["WWW-Authenticate": "Bearer"]
+            )
         }
 
         let cleanPath = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
@@ -328,6 +341,14 @@ public actor LocalMCPHTTPServer {
         return obj["method"] as? String == "initialize"
     }
 
+    /// Whether an `Authorization` header value carries `token`. The scheme name ignores case (RFC 9110 §11.1).
+    private static func isAuthorized(_ header: String?, token: String) -> Bool {
+        let scheme = "Bearer "
+        guard let header, header.prefix(scheme.count).lowercased() == scheme.lowercased() else { return false }
+        return constantTimeEquals(String(header.dropFirst(scheme.count)), token)
+    }
+
+    /// Compares every byte, so the time taken does not show how much of a guess was right.
     private static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
         let a = Array(lhs.utf8)
         let b = Array(rhs.utf8)

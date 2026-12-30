@@ -67,10 +67,7 @@ struct AFPMountCommand: AsyncParsableCommand {
     @Option(name: .shortAndLong, help: "Username for authentication")
     var user: String?
 
-    @Option(name: [.customShort("P"), .long], help: "Password (prefer --password-stdin or AFTERTALK_PASSWORD env var)")
-    var pass: String?
-
-    @Flag(name: .long, help: "Read password from stdin")
+    @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD)")
     var passwordStdin: Bool = false
 
     @Flag(name: .shortAndLong, help: "Connect as guest")
@@ -78,9 +75,6 @@ struct AFPMountCommand: AsyncParsableCommand {
 
     @Option(name: .shortAndLong, help: "Volume name to mount (auto-selected if server has only one)")
     var volume: String?
-
-    @Option(name: .long, help: "Volume password (if the volume requires one). Visible in the process list, prefer AFTERTALK_VOLUME_PASSWORD")
-    var volumePassword: String?
 
     @Flag(name: .long, help: "Send the login password unencrypted if the server accepts nothing else. Anyone on the network could read it")
     var allowCleartextPassword: Bool = false
@@ -210,8 +204,6 @@ struct AFPMountCommand: AsyncParsableCommand {
                         throw ValidationError("Failed to read password from stdin")
                     }
                     password = stdinPass
-                } else if let p = pass {
-                    password = p
                 } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
                     password = envPass
                 } else {
@@ -262,7 +254,7 @@ struct AFPMountCommand: AsyncParsableCommand {
             }
 
             let needsVolumePassword = volumes.first { $0.name == selectedVolumeName }?.hasPassword ?? false
-            let volumeLoginPassword = volumePassword ?? AFPVolumePasswordEnvironment.value(ifNeeded: needsVolumePassword)
+            let volumeLoginPassword = try await AFPVolumePassword.resolve(ifNeeded: needsVolumePassword)
             let volID = try await client.openVolume(name: selectedVolumeName, password: volumeLoginPassword)
             let reconnectCreds = AFPFuseReconnectCredentials(
                 username: authUsername,

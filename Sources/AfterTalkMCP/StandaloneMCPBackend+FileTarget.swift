@@ -154,7 +154,11 @@ extension StandaloneMCPBackend {
                     try await session.getFileInfo(leaf)
                 }
                 let total: Int64? = includeRecursiveSize && info.isDirectory
-                    ? try await self.computeRecursiveAFPSize(session: session, components: Self.components(of: normPath))
+                    ? try await self.afpTreeSize(
+                        client: await session.afpClient,
+                        volumeID: try await Self.requireVolumeID(session),
+                        directoryID: info.nodeID
+                    )
                     : nil
                 return (volName, normPath, info, total)
             }
@@ -221,17 +225,19 @@ extension StandaloneMCPBackend {
                     guard remaining > 0 else { return (Data(), type) }
                     let readLen = Int(min(Int64(maxInline), remaining))
                     // `FPRead` offsets are signed 32-bit (Inside AppleTalk, 2nd Ed., ch. 13, FPRead).
-                    let end = Int32(clamping: startOffset + readLen)
-                    if isResource, let offset = Int32(exactly: startOffset) {
-                        return (try await session.readResourceForkRange(leaf, offset: offset, length: end - offset), type)
+                    guard let offset = Int32(exactly: startOffset) else {
+                        throw AfterTalkMCPError.invalidArgument("'offset' cannot be larger than \(Int32.max) for an AFP file.")
                     }
-                    if !isResource, Int64(end) < forkLen, end < Int32.max {
-                        let head = try await session.readFileHead(leaf, length: Int(end))
-                        return (MCPArgument.window(of: head, offset: startOffset, length: readLen), type)
+                    let fork = try await session.openFork(leaf, resourceFork: isResource, accessMode: .readOnly)
+                    let client = await session.afpClient
+                    do {
+                        let data = try await client.read(forkRefNum: fork, offset: offset, length: Int32(readLen))
+                        try? await client.closeFork(fork)
+                        return (data, type)
+                    } catch {
+                        try? await client.closeFork(fork)
+                        throw error
                     }
-                    let full = try await session.download(leaf)
-                    let fork = isResource ? full.resourceFork : full.dataFork
-                    return (MCPArgument.window(of: fork, offset: startOffset, length: readLen), type)
                 }
             }
             rawData = data
@@ -561,12 +567,14 @@ extension StandaloneMCPBackend {
                 return .object(["action": .string("copy"), "from": .string(normPath), "to": .string(normDest), "ok": .bool(true)])
 
             case "delete":
-                if recursive {
-                    try await self.deleteRecursiveAFP(session: session, components: Self.components(of: normPath))
-                } else {
-                    try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
-                        try await session.delete(leaf)
-                    }
+                try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                    guard recursive else { return try await session.delete(leaf) }
+                    try await self.deleteAFPTree(
+                        client: await session.afpClient,
+                        volumeID: try await Self.requireVolumeID(session),
+                        parentID: await session.directoryID,
+                        item: try await session.getFileInfo(leaf)
+                    )
                 }
                 return .object(["action": .string("delete"), "path": .string(normPath), "recursive": .bool(recursive), "ok": .bool(true)])
 
@@ -841,44 +849,37 @@ extension StandaloneMCPBackend {
         return file
     }
 
-    private func deleteRecursiveAFP(session: AFPSession, components: [String]) async throws {
-        let info = try await withRemoteParent(session: session, components: components) { leaf in
-            try await session.getFileInfo(leaf)
-        }
-        if info.isDirectory {
-            let listing = try await withRemoteDirectory(session: session, components: components) {
-                try await session.listDirectory(nil)
-            }
-            for child in listing.items {
-                // `changeDirectory` splits its argument at "/", so such a folder could not be entered
-                // and a different, nested folder might be emptied instead.
-                if child.isDirectory && child.name.contains("/") {
-                    throw AfterTalkMCPError.notSupported("Folder '\(child.name)' has \"/\" in its name and cannot be deleted recursively.")
-                }
-                try await deleteRecursiveAFP(session: session, components: components + [child.name])
+    /// Deletes `item` and everything in it. FPDelete removes only empty folders (*Inside AppleTalk, 2nd
+    /// Ed.*, ch. 13, FPDelete).
+    ///
+    /// Folders are addressed by directory ID and never by a joined path, because a Mac name may contain
+    /// "/", so a path could name a different, nested item.
+    private func deleteAFPTree(client: AFPClient, volumeID: UInt16, parentID: UInt32, item: AFPFileInfo) async throws {
+        if item.isDirectory {
+            for child in try await client.enumerate(volumeID: volumeID, directoryID: item.nodeID) {
+                try await deleteAFPTree(client: client, volumeID: volumeID, parentID: item.nodeID, item: child)
             }
         }
-        try await withRemoteParent(session: session, components: components) { leaf in
-            try await session.delete(leaf)
-        }
+        try await client.delete(volumeID: volumeID, directoryID: parentID, path: item.name)
     }
 
-    private func computeRecursiveAFPSize(session: AFPSession, components: [String]) async throws -> Int64 {
-        let listing = try await withRemoteDirectory(session: session, components: components) {
-            try await session.listDirectory(nil)
-        }
+    /// Bytes in both forks of every file below the folder `directoryID`, addressed as in
+    /// ``deleteAFPTree(client:volumeID:parentID:item:)``.
+    private func afpTreeSize(client: AFPClient, volumeID: UInt16, directoryID: UInt32) async throws -> Int64 {
         var total: Int64 = 0
-        for item in listing.items {
-            if item.isDirectory {
-                if item.name.contains("/") {
-                    throw AfterTalkMCPError.notSupported("Folder '\(item.name)' has \"/\" in its name and cannot be measured.")
-                }
-                total += try await computeRecursiveAFPSize(session: session, components: components + [item.name])
-            } else {
-                total += item.dataForkLength + item.resourceForkLength
-            }
+        for item in try await client.enumerate(volumeID: volumeID, directoryID: directoryID) {
+            total += item.isDirectory
+                ? try await afpTreeSize(client: client, volumeID: volumeID, directoryID: item.nodeID)
+                : item.dataForkLength + item.resourceForkLength
         }
         return total
+    }
+
+    private static func requireVolumeID(_ session: AFPSession) async throws -> UInt16 {
+        guard let volumeID = await session.currentVolumeID else {
+            throw AfterTalkMCPError.operationFailed("No AFP volume is open.")
+        }
+        return volumeID
     }
 
     static func encodeAFPFileInfo(_ info: AFPFileInfo, volumeName: String, parentComponents: [String]) -> Value {

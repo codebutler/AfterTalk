@@ -606,41 +606,9 @@ public protocol AfterTalkMCPBackend: Sendable {
     func shutdown() async
 }
 
-// MARK: - Backwards-Compatible Default Parameter Overloads
+// MARK: - Default Implementations
 
 public extension AfterTalkMCPBackend {
-    func connectAFP(
-        savedServer: String?,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        volume: String?,
-        readOnly: Bool?,
-        openInGUI: Bool
-    ) async throws -> Value {
-        try await connectAFP(
-            savedServer: savedServer,
-            transport: transport,
-            credentials: credentials,
-            volume: volume,
-            readOnly: readOnly,
-            openInGUI: openInGUI,
-            uam: nil
-        )
-    }
-
-    func encodeArchive(
-        source: FileTarget,
-        outputLocalPath: String,
-        format: String
-    ) async throws -> Value {
-        try await encodeArchive(
-            source: source,
-            outputLocalPath: outputLocalPath,
-            format: format,
-            macBinaryVersion: nil
-        )
-    }
-
     func unpackArchive(
         source: FileTarget,
         destination: FileTarget? = nil,
@@ -669,31 +637,6 @@ public extension AfterTalkMCPBackend {
             clearHasBeenInited: clearHasBeenInited,
             createParents: createParents
         )
-    }
-
-    func sendPrintJob(
-        printer: String,
-        localPath: String?,
-        textContent: String?,
-        postscriptContent: String?,
-        printerType: String?,
-        transport: TransportSpec?,
-        zone: String?
-    ) async throws -> Value {
-        try await sendPrintJob(
-            printer: printer,
-            localPath: localPath,
-            textContent: textContent,
-            postscriptContent: postscriptContent,
-            printerType: printerType,
-            transport: transport,
-            zone: zone,
-            color: false
-        )
-    }
-
-    func stopService(serviceID: String, graceSeconds: Int?) async throws -> Value {
-        try await stopService(serviceID: serviceID, graceSeconds: graceSeconds, message: nil)
     }
 
     func appUpdateCheck(channel: String?, manifestURL: String?) async throws -> Value {
@@ -732,63 +675,6 @@ public extension AfterTalkMCPBackend {
             appImagePath: config.appImagePath
         )
         return MCPValueCodec.encodeValue(report)
-    }
-
-    func ppcGetDictionary(
-        target: String,
-        portName: String,
-        transport: TransportSpec?,
-        credentials: CredentialRef?
-    ) async throws -> Value {
-        try await ppcGetDictionary(
-            target: target,
-            portName: portName,
-            transport: transport,
-            credentials: credentials,
-            language: 0
-        )
-    }
-
-    func anaInput(
-        target: String?,
-        anaSessionID: String?,
-        action: String,
-        x: Int?,
-        y: Int?,
-        toX: Int?,
-        toY: Int?,
-        steps: Int?,
-        key: String?,
-        text: String?,
-        modifiers: [String]?,
-        captureScreenshot: Bool,
-        settleMilliseconds: Int?,
-        keepSession: Bool,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> (payload: Value, pngData: Data?) {
-        try await anaInput(
-            target: target,
-            anaSessionID: anaSessionID,
-            action: action,
-            x: x,
-            y: y,
-            toX: toX,
-            toY: toY,
-            steps: steps,
-            key: key,
-            text: text,
-            modifiers: modifiers,
-            captureScreenshot: captureScreenshot,
-            settleMilliseconds: settleMilliseconds,
-            keepSession: keepSession,
-            maxWidth: nil,
-            maxHeight: nil,
-            transport: transport,
-            credentials: credentials,
-            timeoutSeconds: timeoutSeconds
-        )
     }
 
     func ppcClipboardGet(

@@ -100,6 +100,9 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         _ = openInGUI
         let (effectiveSpec, savedRecord) = try resolveAFPTargetSpec(savedServer: savedServer, transport: transport)
+        if credentials == nil, let savedRecord, !savedRecord.isGuest, !savedRecord.username.isEmpty {
+            try MCPStoredSecrets.require(for: "saved server '\(savedRecord.name)'")
+        }
         let (netTransport, serverAddr) = try effectiveSpec.resolveNetworkTransport(
             defaultInterface: configuration.defaultInterface,
             defaultTransportType: configuration.defaultTransportType
@@ -416,7 +419,9 @@ extension StandaloneMCPBackend {
         await eventBus.notifyResourceUpdated("aftertalk://sessions")
     }
 
+    /// A saved server's password belongs to its own address, so the caller cannot also give a transport.
     private func resolveAFPTargetSpec(savedServer: String?, transport: TransportSpec?) throws -> (TransportSpec, SavedServer?) {
+        try Self.requireOneAFPTarget(savedServer: savedServer, transport: transport)
         let savedRecord: SavedServer?
         if let name = savedServer, !name.isEmpty {
             let all = loadSavedServersSafe()
@@ -434,6 +439,12 @@ extension StandaloneMCPBackend {
             return (TransportSpec(type: s.transportType, host: s.host, port: s.port, interface: s.interface), s)
         } else {
             throw AfterTalkMCPError.invalidArgument("Provide either 'saved_server' or 'transport'.")
+        }
+    }
+
+    static func requireOneAFPTarget(savedServer: String?, transport: TransportSpec?) throws {
+        if transport != nil, let savedServer, !savedServer.isEmpty {
+            throw AfterTalkMCPError.invalidArgument("Provide either 'saved_server' or 'transport', not both.")
         }
     }
 
