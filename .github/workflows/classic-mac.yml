@@ -59,7 +59,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends basilisk2 hfsutils xvfb xdotool imagemagick ghostscript
 
       - name: Run tests
-        run: sudo python3 -u scripts/vm-lab/live_tests.py --aft aft-bin/aft --print-screenshots disconnect-8.1 disconnect-8.1b disconnect-8.1c disconnect-8.1d disconnect-8.1e disconnect-8.1f
+        run: sudo python3 -u scripts/vm-lab/live_tests.py --aft aft-bin/aft --print-screenshots
 
       - name: Upload screenshots
         if: always()

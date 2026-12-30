@@ -376,9 +376,6 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "disconnect-8.1": (test_disconnect_mid_write, MAC_OS_81),
 }
 
-for copy in "bcdef":  # Temporary: repeat the test that failed once
-    TESTS[f"disconnect-8.1{copy}"] = TESTS["disconnect-8.1"]
-
 
 def run_test(name: str, index: int, args: argparse.Namespace) -> bool:
     threading.current_thread().name = name
