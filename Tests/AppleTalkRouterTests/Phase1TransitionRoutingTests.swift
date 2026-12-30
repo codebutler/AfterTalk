@@ -314,6 +314,10 @@ struct Phase1TransitionRoutingTests {
 
     @Test("End-to-end EtherTalk Phase 1 transition port handles AARP 0x80F3, RTMP 3-byte tuples, ZIP single-zone, AEP, and NBP across Phase 1 <-> Phase 2")
     func endToEndEtherTalkPhase1TransitionAndNBPCrossBoundary() async throws {
+        // Upper bound for each reply. Every wait ends as soon as the frame shows up, so this is
+        // only reached when the router really doesn't answer.
+        let replyTimeout: Duration = .seconds(15)
+
         let lanMixed = Phase1TestSwitch()    // Port A: EtherTalk with Phase 1 transition routing ON (net 100, zone "ClassicLAN")
         let lanPhase2 = Phase1TestSwitch()   // Port B: Pure Phase 2 EtherTalk (nets 300-305, zones "ModernA", "ModernB")
         let ltoBus = LToUDPPacketBus()       // Port C: Non-extended LToUDP LocalTalk (net 200, zone "LocalTalk")
@@ -392,7 +396,7 @@ struct Phase1TransitionRoutingTests {
         defer { Task { await router.stop() } }
 
         // Wait for initial RTMP broadcasts on both lanMixed (Phase 1 + Phase 2) and LToUDP (Phase 1)
-        let bcastDeadline = ContinuousClock.now + .seconds(3)
+        let bcastDeadline = ContinuousClock.now + replyTimeout
         while ContinuousClock.now < bcastDeadline {
             let hasP1RTMP = tapLock.withLock {
                 phase1FramesFromRouter.contains { parsed in
@@ -450,7 +454,7 @@ struct Phase1TransitionRoutingTests {
         )
 
         var gotPhase1AARPReply = false
-        let aarpDeadline = ContinuousClock.now + .seconds(2)
+        let aarpDeadline = ContinuousClock.now + replyTimeout
         while ContinuousClock.now < aarpDeadline {
             gotPhase1AARPReply = tapLock.withLock {
                 phase1FramesFromRouter.contains { parsed in
@@ -487,7 +491,7 @@ struct Phase1TransitionRoutingTests {
         )
 
         var got4ByteRTMPResp = false
-        let rtmpRespDeadline = ContinuousClock.now + .seconds(2)
+        let rtmpRespDeadline = ContinuousClock.now + replyTimeout
         while ContinuousClock.now < rtmpRespDeadline {
             got4ByteRTMPResp = tapLock.withLock {
                 phase1FramesFromRouter.contains { parsed in
@@ -525,7 +529,7 @@ struct Phase1TransitionRoutingTests {
         )
 
         var zipReplyEntries: [(network: UInt16, zone: String)] = []
-        let zipDeadline = ContinuousClock.now + .seconds(2)
+        let zipDeadline = ContinuousClock.now + replyTimeout
         while ContinuousClock.now < zipDeadline {
             let found: (isExtended: Bool, entries: [(network: UInt16, zone: String)])? = tapLock.withLock {
                 for parsed in phase1FramesFromRouter {
@@ -559,7 +563,7 @@ struct Phase1TransitionRoutingTests {
         let modernIO = LocalAppleTalkService(device: modernDev, mac: modernMac)
         let (modernAddr, _) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
             interface: "ethPhase2", io: modernIO, replySocket: 0x20, preferredZone: "ModernB",
-            fetchZoneList: false, probeTimeout: .seconds(2)
+            fetchZoneList: false, probeTimeout: replyTimeout
         )
         #expect((300...305).contains(modernAddr.network))
 
@@ -610,7 +614,7 @@ struct Phase1TransitionRoutingTests {
         )
 
         var foundOnMacII: [NBPTuple] = []
-        let nbpDeadline = ContinuousClock.now + .seconds(3)
+        let nbpDeadline = ContinuousClock.now + replyTimeout
         while ContinuousClock.now < nbpDeadline {
             let matches: [NBPTuple]? = tapLock.withLock {
                 for parsed in phase1FramesFromRouter {
@@ -651,7 +655,7 @@ struct Phase1TransitionRoutingTests {
 
         var sawPhase1LkUp = false
         var sawPhase2LkUp = false
-        let revDeadline = ContinuousClock.now + .seconds(2)
+        let revDeadline = ContinuousClock.now + replyTimeout
         while ContinuousClock.now < revDeadline {
             (sawPhase1LkUp, sawPhase2LkUp) = tapLock.withLock {
                 let p1 = phase1FramesFromRouter.contains { parsed in

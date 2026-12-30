@@ -371,8 +371,8 @@ struct UDPEthernetDeviceTests {
         // Wait via event-driven waitForFrames(until:) and verify only the AARP frame passes the SNAP filter
         // (both devA's 8-byte AFTL2REG control datagram and the IPv4 frame are discarded).
         // Retransmit periodically on silence so a transient loopback UDP drop / ENOBUFS under
-        // parallel CI load cannot flake the test.
-        let deadline = ContinuousClock.now + .seconds(5)
+        // parallel CI load cannot flake the test. The deadline is only reached on a real failure.
+        let deadline = ContinuousClock.now + .seconds(30)
         let retryInterval: Duration = .milliseconds(300)
         var nextRetry = ContinuousClock.now + retryInterval
         var received: [Data] = []
@@ -391,8 +391,9 @@ struct UDPEthernetDeviceTests {
             _ = try await devB.waitForFrames(until: stepDeadline)
         }
 
-        #expect(received.count == 1)
         let firstFrame = try #require(received.first)
+        // A slow first read can also pick up a retransmitted copy, but never another kind of frame.
+        #expect(received.allSatisfy { $0 == firstFrame })
         let parsed = try #require(EtherTalkFramer.parse(firstFrame))
         #expect(parsed.isAppleTalk == false)
         let aarp = try #require(AARPHelper.parse(parsed.payload))
