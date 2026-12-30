@@ -1481,22 +1481,27 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 ## Control from the native AfterTalk app
 
-1. On a desktop host you want to manage remotely, open **Settings → Remote Management**, toggle remote management on, review **Allow MCP Tunneling** and **Allowed Root Folders**, and click **Generate Admin Key…**.
-2. On your client Mac or Linux desktop, choose **Connect to a remote AfterTalk host** right in the first-run **Setup Assistant** (or open **AfterTalk → Switch Host…**, the toolbar **Utilities ▾ → Switch Host…** menu, the Network Map Hub right-click menu, or click an `aftertalk://admin/…` invite link). Paste the key or link into the 3-line wrapping **Admin Key or Link** box and click **Connect** (direct LAN WebSocket fields stay tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure).
-3. While connected to a remote host, AfterTalk displays unmistakable Classic Platinum remote indicators — the window title bar appends the host name (`AfterTalk — Studio Pi`), a sunken Finder-style header bar sits directly beneath the title bar above the toolbar (`Remote Host: Studio Pi (P2P Direct, Admin)` with the dedicated Remote Management icon and **Disconnect**), and folder pickers open the sandboxed **Choose Folder on Studio Pi** remote path browser.
+1. On a desktop host you want to manage remotely, open **Settings → Remote Management**, toggle remote management on, review **Allow MCP Tunneling** and **Allowed Root Folders**, and click **Add…** beneath **Authorized Admin Keys** to generate a one-time key.
+2. On your client Mac or Linux desktop, choose **Connect to a remote AfterTalk host** right in the first-run **Setup Assistant** (or open **AfterTalk → Switch Host…**, the toolbar **Utilities ▾ → Switch Host…** menu, the Network Map Hub right-click menu, or click an `aftertalk://admin/…` invite link). Paste the key or link into the 3-line wrapping **Admin Key or Link** box and click **Connect** (optional direct LAN WebSocket URL entry stays tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure, using Trust-On-First-Use certificate pinning so you never have to type SHA-256 fingerprints manually).
+3. While connected to a remote host, AfterTalk displays unmistakable Classic Platinum remote indicators — the window title bar appends the host name (`AfterTalk — Studio Pi`), a sunken Finder-style header bar sits directly beneath the title bar above the toolbar (`Connected to Studio Pi` in Charcoal 12pt with transport and role details on hover, plus the dedicated Remote Management icon and **Disconnect**), and folder pickers open the sandboxed **Choose Folder on Studio Pi** remote path browser.
 
 ![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/wizard-remote-host.png)
 ![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/wizard-remote-host.png)
 
 *First-run Setup Assistant — Connect to Remote Host*
 
-![Remote Management settings in AfterTalk showing Authorized Admin Keys, Generate Admin Key, Allow MCP Tunneling, and Allowed Root Folders](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/remote-management-settings.png)
-![Remote Management settings in AfterTalk showing Authorized Admin Keys, Generate Admin Key, Allow MCP Tunneling, and Allowed Root Folders](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/remote-management-settings.png)
+![Remote Management settings in AfterTalk showing Authorized Admin Keys, Add and Revoke actions, Allow MCP Tunneling, and Allowed Root Folders](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/remote-management-settings.png)
+![Remote Management settings in AfterTalk showing Authorized Admin Keys, Add and Revoke actions, Allow MCP Tunneling, and Allowed Root Folders](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/remote-management-settings.png)
 
 *Settings → Remote Management on a managed host*
 
-![AfterTalk connected to a remote headless daemon showing the sunken Remote Host header bar and remote Network Map](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/remote-client-main.png)
-![AfterTalk connected to a remote headless daemon showing the sunken Remote Host header bar and remote Network Map](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/remote-client-main.png)
+![Add Admin Key modal in AfterTalk showing Label, Role, Generate, and 3-line wrapping admin key with Copy Key](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/add-admin-key-modal.png)
+![Add Admin Key modal in AfterTalk showing Label, Role, Generate, and 3-line wrapping admin key with Copy Key](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/add-admin-key-modal.png)
+
+*Add Admin Key modal*
+
+![AfterTalk connected to a remote headless daemon showing the sunken Connected to Studio Pi header bar and remote Network Map](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/remote-client-main.png)
+![AfterTalk connected to a remote headless daemon showing the sunken Connected to Studio Pi header bar and remote Network Map](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/remote-client-main.png)
 
 *Connected to a remote host in AfterTalk*
 
@@ -1505,10 +1510,15 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 *AfterTalk → Switch Host… dialog (default single-box view)*
 
-![Host Switcher dialog with Direct LAN Connection (Advanced) expanded showing WebSocket URL and TLS SHA-256 fingerprint](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/host-switcher-advanced.png)
-![Host Switcher dialog with Direct LAN Connection (Advanced) expanded showing WebSocket URL and TLS SHA-256 fingerprint](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/host-switcher-advanced.png)
+![Host Switcher dialog with Direct LAN Connection (Advanced) expanded showing WebSocket URL input](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/host-switcher-advanced.png)
+![Host Switcher dialog with Direct LAN Connection (Advanced) expanded showing WebSocket URL input](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/host-switcher-advanced.png)
 
 *Switch Host… with Direct LAN Connection (Advanced) expanded*
+
+![Trust Certificate dialog in AfterTalk displaying the daemon's self-signed TLS SHA-256 fingerprint for Trust-On-First-Use verification](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/trust-certificate-tofu.png)
+![Trust Certificate dialog in AfterTalk displaying the daemon's self-signed TLS SHA-256 fingerprint for Trust-On-First-Use verification](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/trust-certificate-tofu.png)
+
+*Trust-On-First-Use (TOFU) certificate confirmation dialog for direct LAN connections*
 
 ![Choose Folder on Studio Pi remote path browser dialog in AfterTalk](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/remote-folder-browser.png)
 ![Choose Folder on Studio Pi remote path browser dialog in AfterTalk](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/remote-folder-browser.png)
@@ -1519,10 +1529,10 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 ## Browser Admin GUI (`/admin/`)
 
-Manage your headless daemon from any modern browser — including Chromebooks, tablets, or locked-down workstations — using the **real WebAssembly Classic Mac OS 9 Platinum app** at `/AfterTalk/admin/` (sharing the exact same compiled WebAssembly module as `/AfterTalk/demo/`, booted directly onto a full-viewport WebGL2 canvas in standalone remote-admin mode with zero custom HTML forms and zero local virtual Macs).
+Manage your headless daemon from any modern browser — including Chromebooks, tablets, or locked-down workstations — using the **real WebAssembly Classic Mac OS 9 Platinum app** at `/AfterTalk/admin/` (sharing the exact same compiled WebAssembly module as `/AfterTalk/demo/`, booted directly onto a full-viewport WebGL2 canvas in standalone remote-admin mode with zero custom HTML forms, zero fake browser menu bar, and zero local virtual Macs).
 
-- Launches straight into the same 3-line wrapping **Connect to Remote Host** Platinum window (**Admin Key or Link** + **Connect**, supporting `aftadmin1…`, `aftertalk://admin/…`, and `#key=…` hash-only deep links, with direct LAN WebSocket fields tucked under a collapsed **Direct LAN Connection (Advanced)** disclosure triangle).
-- Once paired, transitions seamlessly on the exact same WebGL2 canvas into `AfterTalk — <Host>` with the sunken `Remote Host` bar above the toolbar.
+- Launches straight into the pure-P2P 3-line wrapping **Connect to Remote Host** Platinum window (**Admin Key or Link** + **Connect**, supporting `aftadmin1…`, `aftertalk://admin/…`, and `#key=…` hash-only deep links — P2P WebRTC automatically picks direct LAN ICE candidates when on the same network).
+- Once paired, transitions seamlessly on the exact same WebGL2 canvas into `AfterTalk — <Host>` with the sunken `Connected to <Host>` bar above the toolbar.
 - Generates a persistent browser Ed25519 identity stored locally in **IndexedDB** (reconnecting automatically on reload with no repeated pairing).
 - Dynamically adapts capability gates (NetBoot, MCP, FUSE, FSKit, AirPrint) to the remote host’s reported platform capabilities rather than the browser’s sandbox.
 
@@ -1530,11 +1540,6 @@ Manage your headless daemon from any modern browser — including Chromebooks, t
 ![AfterTalk Browser Admin GUI pairing screen in Classic Platinum](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/browser-admin-pair.png)
 
 *Browser Admin GUI (`/admin/`) pairing screen*
-
-![AfterTalk Browser Admin GUI with Direct LAN Connection (Advanced) expanded](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/browser-admin-pair-advanced.png)
-![AfterTalk Browser Admin GUI with Direct LAN Connection (Advanced) expanded](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/browser-admin-pair-advanced.png)
-
-*Browser Admin GUI with Direct LAN Connection (Advanced) expanded*
 
 ![AfterTalk Browser Admin GUI connected to a remote headless daemon showing live supervised services](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/browser-admin-connected.png)
 ![AfterTalk Browser Admin GUI connected to a remote headless daemon showing live supervised services](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/browser-admin-connected.png)
