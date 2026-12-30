@@ -95,11 +95,19 @@ struct TimeMachineAFPTests {
     private func be64Signed(_ v: Int64) -> [UInt8] { be64(UInt64(bitPattern: v)) }
 
     private func readBE16(_ data: Data, at offset: Int) -> UInt16 {
+        guard offset >= 0, data.count - offset >= 2 else {
+            Issue.record("Reply of \(data.count) bytes has no 16-bit field at \(offset)")
+            return 0
+        }
         let b = data.startIndex + offset
         return (UInt16(data[b]) << 8) | UInt16(data[b + 1])
     }
 
     private func readBE32(_ data: Data, at offset: Int) -> UInt32 {
+        guard offset >= 0, data.count - offset >= 4 else {
+            Issue.record("Reply of \(data.count) bytes has no 32-bit field at \(offset)")
+            return 0
+        }
         let b = data.startIndex + offset
         return (UInt32(data[b]) << 24) | (UInt32(data[b + 1]) << 16) | (UInt32(data[b + 2]) << 8) | UInt32(data[b + 3])
     }

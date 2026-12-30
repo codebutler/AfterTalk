@@ -2165,11 +2165,12 @@ actor LocalForkHandle: ForkHandle {
 
         if forWriting && !readOnly {
             if isSidecar { try AppleDoubleSidecar.makeWritable(at: url) }
-            // Create file if it doesn't exist (including resource fork AppleDouble files)
-            if !FileManager.default.fileExists(atPath: url.path) {
-                _ = FileManager.default.createFile(atPath: url.path, contents: nil)
-            }
-            fileHandle = try FileHandle(forUpdating: url)
+            // On macOS a file without a resource fork has no `..namedfork/rsrc`, and only `O_CREAT`
+            // makes one: `FileManager.createFile` fails there. The descriptor is kept because an
+            // empty fork need not outlive it.
+            let descriptor = unsafe open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o666)
+            guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            fileHandle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         } else {
             // For reading: if resource fork doesn't exist, return empty handle
             if isResourceFork && !FileManager.default.fileExists(atPath: url.path) {
