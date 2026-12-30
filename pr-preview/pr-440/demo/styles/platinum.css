@@ -170,51 +170,45 @@ html, body {
 .mac-window.is-active .mac-titlebar {
   background: var(--win-bg);
 }
+/* Titlebar widgets: the same 13x13 WDEF 64 bitmaps the AfterTalk app draws
+   (`platinum_widgets.cpp`). Sprite columns: close, zoom, collapse.
+   Rows: light, light pressed, dark, dark pressed. */
 .mac-close-box,
 .mac-zoom-box,
 .mac-collapse-box {
-  position: relative;
-  width: 12px;
-  height: 12px;
+  --widget-col: 0;
+  --widget-row: 0;
+  width: 13px;
+  height: 13px;
   padding: 0;
   flex-shrink: 0;
-  background: var(--win-bg);
-  border: 1px solid var(--win-border);
-  box-shadow: inset 1px 1px 0 var(--win-hi), inset -1px -1px 0 var(--win-lo);
+  border: 0;
+  background: url("titlebar-widgets.png") no-repeat
+    calc(var(--widget-col) * -13px) calc(var(--widget-row) * -13px) / 39px 52px;
+  image-rendering: pixelated;
   cursor: pointer;
 }
-.mac-close-box:active,
-.mac-zoom-box:active,
-.mac-collapse-box:active {
-  background: var(--win-lo);
+.mac-zoom-box {
+  --widget-col: 1;
 }
-/* Zoom box: small square nested in the top-left corner */
-.mac-zoom-box::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 6px;
-  height: 6px;
-  border: solid var(--win-text);
-  border-width: 0 1px 1px 0;
+.mac-collapse-box {
+  --widget-col: 2;
+  margin-left: -2px; /* 4px from the zoom box, as in the app */
 }
-/* Collapse box: two horizontal rules */
-.mac-collapse-box::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 3px;
-  height: 4px;
-  border: solid var(--win-text);
-  border-width: 1px 0;
+html[data-theme="dark"] :is(.mac-close-box, .mac-zoom-box, .mac-collapse-box) {
+  --widget-row: 2;
+}
+:is(.mac-close-box, .mac-zoom-box, .mac-collapse-box):active {
+  --widget-row: 1;
+}
+html[data-theme="dark"] :is(.mac-close-box, .mac-zoom-box, .mac-collapse-box):active {
+  --widget-row: 3;
 }
 .mac-window.is-collapsed > :not(.mac-titlebar) {
   display: none;
 }
 .mac-window.is-collapsed .mac-titlebar {
-  border-bottom: 0;
+  border-bottom-color: transparent; /* keep its space so the contents don't shift */
 }
 .mac-title-stripes {
   flex: 1;
