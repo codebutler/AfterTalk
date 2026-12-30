@@ -350,13 +350,10 @@ extension AppState {
     private func login(
         _ client: AFPClient, serverName: String, username: String, password: String
     ) async throws {
-        do {
-            try await client.login(username: username, password: password)
-        } catch AFPError.cleartextPasswordRequired {
-            guard await confirmCleartextPassword(serverName: serverName) else { throw CancellationError() }
-            try Task.checkCancellation()
-            try await client.login(username: username, password: password, allowCleartext: true)
-        }
+        try await CleartextLogin.run(
+            login: { try await client.login(username: username, password: password, allowCleartext: $0) },
+            confirm: { await self.confirmCleartextPassword(serverName: serverName) }
+        )
     }
 
     /// Ask whether `serverName` may receive the password unencrypted.

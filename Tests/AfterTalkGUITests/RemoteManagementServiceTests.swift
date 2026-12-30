@@ -1,0 +1,108 @@
+// RemoteManagementServiceTests.swift
+// AfterTalkGUITests
+
+import Foundation
+import Testing
+import AfterTalkDaemon
+import AppleTalkP2P
+@testable import AfterTalkGUI
+
+@Suite("Remote management settings and backup folders")
+@MainActor
+struct RemoteManagementServiceTests {
+    private func makeConfigURL(_ config: DaemonConfig? = nil) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("daemon.json")
+        if let config { try DaemonConfigStore.save(config, to: url) }
+        return url
+    }
+
+    private func admin(_ name: String) -> AuthorizedAdminKey {
+        AuthorizedAdminKey(
+            peerID: "aft1\(name)", fingerprint: "0000-0000", label: name, role: .admin, addedAt: Date()
+        )
+    }
+
+    @Test("Saving a switch keeps what another process changed in the meantime")
+    func keepsOtherChanges() async throws {
+        var config = DaemonConfig()
+        config.remoteManagement.authorizedAdmins = [admin("alice"), admin("bob")]
+        config.remoteManagement.lanFallback.certificatePath = "/etc/cert.pem"
+        let url = try makeConfigURL(config)
+        let service = RemoteManagementService(configURL: url)
+        #expect(service.authorizedAdmins.count == 2)
+
+        // `aft daemon keys revoke` runs while the settings window shows both keys.
+        try await DaemonConfigStore.update(at: url) {
+            $0.remoteManagement.authorizedAdmins.removeAll { $0.label == "alice" }
+            $0.remoteManagement.allowedBrowseRoots = ["/srv"]
+        }
+        service.allowMCPTunneling = false
+        service.persistConfig()
+        await service.lastSave?.value
+
+        let saved = try DaemonConfigStore.load(from: url).remoteManagement
+        #expect(saved.authorizedAdmins.map(\.label) == ["bob"])
+        #expect(saved.allowedBrowseRoots == ["/srv"])
+        #expect(!saved.allowMCPTunneling)
+        #expect(saved.lanFallback.certificatePath == "/etc/cert.pem")
+        #expect(service.authorizedAdmins.map(\.label) == ["bob"])
+
+        service.selectedAdminIndex = 0
+        service.revokeSelectedAdmin()
+        service.addAllowedBrowseRoot("/home")
+        await service.lastSave?.value
+        let after = try DaemonConfigStore.load(from: url).remoteManagement
+        #expect(after.authorizedAdmins.isEmpty && after.allowedBrowseRoots == ["/srv", "/home"])
+        #expect(service.selectedAdminIndex == -1 && service.errorMessage.isEmpty)
+    }
+
+    @Test("Editing an invite changes only that invite and never brings back a used one")
+    func pendingInvite() async throws {
+        let (_, pending, created) = try AdminPairingAuthority.generateInvite(
+            daemonIdentity: NodeIdentity(), hostName: "Studio"
+        )
+        var config = DaemonConfig()
+        config.remoteManagement.pendingInvites = [pending]
+        let url = try makeConfigURL(config)
+        let service = RemoteManagementService(configURL: url)
+        service.generatedAdminKey = created.adminKey
+        service.inviteLabel = " MacBook "
+        service.inviteRoleIndex = 1
+        service.updatePendingInvite()
+        await service.lastSave?.value
+        let invite = try #require(DaemonConfigStore.load(from: url).remoteManagement.pendingInvites.first)
+        #expect(invite.label == "MacBook" && invite.role == .readOnly)
+
+        try await DaemonConfigStore.update(at: url) { $0.remoteManagement.pendingInvites = [] }
+        service.updatePendingInvite()
+        await service.lastSave?.value
+        #expect(try DaemonConfigStore.load(from: url).remoteManagement.pendingInvites.isEmpty)
+    }
+
+    @Test("A damaged daemon.json is reported and left alone")
+    func damagedFile() async throws {
+        let url = try makeConfigURL()
+        try Data("{".utf8).write(to: url)
+        let service = RemoteManagementService(configURL: url)
+        service.persistConfig()
+        await service.lastSave?.value
+        #expect(!service.errorMessage.isEmpty)
+        #expect(try Data(contentsOf: url) == Data("{".utf8))
+    }
+
+    @Test("Two targets for one server get different default folders")
+    func backupFolders() {
+        let first = BackupService.defaultDestination(name: "Quadra", jobID: UUID().uuidString)
+        let second = BackupService.defaultDestination(name: "Quadra", jobID: UUID().uuidString)
+        #expect(first != second)
+        let base = BackupService.defaultBackupBaseDirectory().path
+        for name in ["Quadra", "a/b", ".."] {
+            let folder = URL(fileURLWithPath: BackupService.defaultDestination(name: name, jobID: "12345678-9"))
+            #expect(folder.deletingLastPathComponent().standardizedFileURL.path == base)
+            #expect(folder.lastPathComponent.hasSuffix("-12345678"))
+        }
+    }
+}

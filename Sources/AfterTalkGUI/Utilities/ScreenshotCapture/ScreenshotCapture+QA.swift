@@ -420,6 +420,12 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("10c-close-during-transfer-alert.png", in: outputDir, focusedOnly: true)
             appState.answerCloseDuringTransferPrompt(false)
+
+            // 10d. The same alert when quitting
+            _ = appState.confirmQuit()
+            await waitFrames(300)
+            await snap("10d-quit-during-transfer-alert.png", in: outputDir, focusedOnly: true)
+            appState.answerCloseDuringTransferPrompt(false)
             session.isTransferring = false
 
             // 11. Server Address standalone dialog (TCP/IP, LToUDP, and AURP modes)

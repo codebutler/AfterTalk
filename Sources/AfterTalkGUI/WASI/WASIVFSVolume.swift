@@ -74,27 +74,6 @@ private final class WASIVFSForkHandle: ForkHandle, @unchecked Sendable {
     func close() async throws {}
 }
 
-// MARK: - Legacy Manifest Migration Types
-
-private struct LegacyPersistedNodeMeta: Decodable {
-    let id: UInt32
-    let parentID: UInt32
-    let name: String
-    let isDirectory: Bool
-    let creationDate: UInt32
-    let modificationDate: UInt32
-    let attributes: UInt16
-    let finderInfoBase64: String
-    let hasDataFork: Bool
-    let hasResourceFork: Bool
-}
-
-private struct LegacyPersistedManifest: Decodable {
-    let version: Int?
-    let nextNodeID: UInt32?
-    let nodes: [LegacyPersistedNodeMeta]
-}
-
 // MARK: - WASIVFSVolume
 
 /// Real WASI VFS-backed `AFPServerVolume` serving files directly out of a POSIX
@@ -109,7 +88,6 @@ actor WASIVFSVolume: AFPServerVolume {
     nonisolated var isReadOnly: Bool { metadata.isReadOnly }
     nonisolated let rootPath: String
 
-    private let legacyMigrationDirectory: String?
     private let createdAtAFP: UInt32
 
     // Stable AFP CNID (nodeID) table keyed by folded MacRoman path (`FastRelString`).
@@ -124,8 +102,7 @@ actor WASIVFSVolume: AFPServerVolume {
         name: String,
         volumeID: UInt16 = 1,
         rootPath: String,
-        isReadOnly: Bool = false,
-        legacyMigrationDirectory: String? = nil
+        isReadOnly: Bool = false
     ) {
         self.metadata = WASIVFSVolumeMetadata(name: name, isReadOnly: isReadOnly)
         self.volumeID = volumeID
@@ -133,7 +110,6 @@ actor WASIVFSVolume: AFPServerVolume {
             ? String(rootPath.dropLast())
             : rootPath
         self.rootPath = trimmed
-        self.legacyMigrationDirectory = legacyMigrationDirectory
         self.createdAtAFP = Self.afpTimestamp(from: Date())
 
         // AFP volume root is always CNID 2 (parent 1; Inside AppleTalk Ch. 13 p. 13-11).
@@ -146,16 +122,13 @@ actor WASIVFSVolume: AFPServerVolume {
         if let isReadOnly { metadata.isReadOnly = isReadOnly }
     }
 
-    // MARK: - First-Boot Seeding & Legacy Volume Migration
+    // MARK: - First-Boot Seeding
 
     /// Ensures `rootPath` exists on the WASI VFS and returns `true` only when
     /// initial welcome files should be seeded:
     /// 1. If `rootPath` already exists as a directory, leaves all user files/edits/deletions
     ///    intact and returns `false`.
-    /// 2. Else if a legacy `shared-volume/manifest.json` exists, migrates its hierarchy, forks,
-    ///    and 32-byte FinderInfo into `rootPath` with native VFS xattrs, deletes the legacy dir,
-    ///    and returns `false`.
-    /// 3. Otherwise creates `rootPath` and returns `true` so the caller seeds initial files.
+    /// 2. Otherwise creates `rootPath` and returns `true` so the caller seeds initial files.
     func prepareAndNeedsSeed() -> Bool {
         let fm = FileManager.default
         var isDir: ObjCBool = false
@@ -163,102 +136,7 @@ actor WASIVFSVolume: AFPServerVolume {
             return false
         }
 
-        if let legacyDir = legacyMigrationDirectory {
-            let legacyManifest = "\(legacyDir)/manifest.json"
-            if fm.fileExists(atPath: legacyManifest) {
-                let migrated = migrateLegacyManifest(from: legacyDir)
-                try? fm.removeItem(atPath: legacyDir)
-                if migrated {
-                    return false
-                }
-            }
-        }
-
         try? fm.createDirectory(atPath: rootPath, withIntermediateDirectories: true)
-        return true
-    }
-
-    /// Migrates a legacy `~/.config/aftertalk/shared-volume/manifest.json` + `forks/<id>.data|rsrc`
-    /// volume into real files + VFS xattrs inside `rootPath`.
-    private func migrateLegacyManifest(from legacyDir: String) -> Bool {
-        let fm = FileManager.default
-        let manifestURL = URL(fileURLWithPath: "\(legacyDir)/manifest.json")
-        guard let raw = try? Data(contentsOf: manifestURL),
-              let manifest = try? JSONDecoder().decode(LegacyPersistedManifest.self, from: raw),
-              !manifest.nodes.isEmpty else {
-            return false
-        }
-
-        let byID = Dictionary(uniqueKeysWithValues: manifest.nodes.map { ($0.id, $0) })
-        guard let rootNode = byID[2] else { return false }
-
-        do {
-            try fm.createDirectory(atPath: rootPath, withIntermediateDirectories: true)
-        } catch {
-            return false
-        }
-
-        // Preserve root folder FinderInfo if non-zero.
-        if let rootFI = Data(base64Encoded: rootNode.finderInfoBase64),
-           rootFI.count == 32,
-           rootFI.contains(where: { $0 != 0 }) {
-            WASIVFSXattr.set(path: rootPath, name: WASIVFSXattr.finderInfo, value: rootFI)
-        }
-
-        // Group children by parentID and walk top-down from root (CNID 2).
-        var childrenByParent: [UInt32: [LegacyPersistedNodeMeta]] = [:]
-        for node in manifest.nodes where node.id != 2 {
-            childrenByParent[node.parentID, default: []].append(node)
-        }
-
-        let forksDir = "\(legacyDir)/forks"
-        var queue: [(parentID: UInt32, relBase: String)] = [(2, "")]
-        var idx = 0
-        while idx < queue.count {
-            let (parentID, relBase) = queue[idx]
-            idx += 1
-            let children = (childrenByParent[parentID] ?? []).sorted { $0.id < $1.id }
-            for child in children {
-                guard let hostLeaf = try? Self.hostElement(child.name) else { continue }
-                let relPath = Self.join(relBase, hostLeaf)
-                let full = fullPath(for: relPath)
-                let fi = Data(base64Encoded: child.finderInfoBase64)
-
-                if child.isDirectory {
-                    try? fm.createDirectory(atPath: full, withIntermediateDirectories: true)
-                    if let fi, fi.count == 32, fi.contains(where: { $0 != 0 }) {
-                        WASIVFSXattr.set(path: full, name: WASIVFSXattr.finderInfo, value: fi)
-                    }
-                    if child.attributes != 0 {
-                        attributesCache[Self.foldedPathKey(relPath)] = child.attributes
-                    }
-                    let modDate = Self.dateFromAFPTimestamp(child.modificationDate)
-                    try? fm.setAttributes([.modificationDate: modDate], ofItemAtPath: full)
-                    queue.append((child.id, relPath))
-                } else {
-                    let dataFork: Data
-                    if child.hasDataFork {
-                        dataFork = (try? Data(contentsOf: URL(fileURLWithPath: "\(forksDir)/\(child.id).data"))) ?? Data()
-                    } else {
-                        dataFork = Data()
-                    }
-                    _ = fm.createFile(atPath: full, contents: dataFork)
-                    if let fi, fi.count == 32, fi.contains(where: { $0 != 0 }) {
-                        WASIVFSXattr.set(path: full, name: WASIVFSXattr.finderInfo, value: fi)
-                    }
-                    if child.hasResourceFork,
-                       let rsrc = try? Data(contentsOf: URL(fileURLWithPath: "\(forksDir)/\(child.id).rsrc")),
-                       !rsrc.isEmpty {
-                        WASIVFSXattr.set(path: full, name: WASIVFSXattr.resourceFork, value: rsrc)
-                    }
-                    if child.attributes != 0 {
-                        attributesCache[Self.foldedPathKey(relPath)] = child.attributes
-                    }
-                    let modDate = Self.dateFromAFPTimestamp(child.modificationDate)
-                    try? fm.setAttributes([.modificationDate: modDate], ofItemAtPath: full)
-                }
-            }
-        }
         return true
     }
 

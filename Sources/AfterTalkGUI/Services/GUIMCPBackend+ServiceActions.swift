@@ -609,7 +609,7 @@ extension GUIMCPBackend {
 
             case ("gui:retro_proxy", "update_config"):
                 let parsed = try MCPServiceConfigParser.parseRetroProxy(p)
-                let hasMode = p["mode"] != nil || p["transform_mode"] != nil || p["transform"] != nil
+                let hasMode = p["mode"] != nil || p["transform_mode"] != nil
                 try await appState.retroProxyService.updateLiveHTTPConfiguration(
                     mode: hasMode ? parsed.httpConfig.transformMode : nil,
                     upgradeHTTPToHTTPS: p["upgrade_http_to_https"]?.boolValue,

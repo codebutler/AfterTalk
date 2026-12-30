@@ -151,7 +151,6 @@ extension GUIMCPBackend {
             case "gui:netboot": return appState.netBootService.isRunning
             case "gui:retro_proxy":
                 let wantTLS = cfg["enable_tls_bridge"]?.boolValue == true
-                    || cfg["enable_tls"]?.boolValue == true
                     || cfg["tls_presets"] != nil
                     || cfg["tls_forwards"] != nil
                 return appState.retroProxyService.isHTTPRunning && (!wantTLS || appState.retroProxyService.isTLSRunning)

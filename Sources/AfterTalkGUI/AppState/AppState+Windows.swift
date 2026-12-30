@@ -102,11 +102,31 @@ extension AppState {
         for session in sessions { session.isOpen = false }
     }
 
-    /// Answer the alert opened by `requestClose(_:)`.
+    /// Whether AfterTalk may quit now. While files are being transferred, this opens the alert and returns
+    /// `false`; choosing Quit there quits again and is not asked twice.
+    func confirmQuit() -> Bool {
+        if isQuitConfirmed {
+            isQuitConfirmed = false
+            return true
+        }
+        let open = browserSessions.filter(\.isOpen)
+        guard !skipQuitConfirmationForRelaunch,
+              let prompt = CloseDuringTransferPrompt(closing: open, isQuitting: true) else { return true }
+        closeDuringTransferPrompt = prompt
+        Application.activate()
+        SetWindowFocus.now(AfterTalkWindowID.closeDuringTransfer)
+        return false
+    }
+
+    /// Answer the alert opened by `requestClose(_:)` or `confirmQuit()`.
     func answerCloseDuringTransferPrompt(_ close: Bool) {
         guard let prompt = closeDuringTransferPrompt else { return }
         closeDuringTransferPrompt = nil
-        if close {
+        if close, prompt.isQuitting {
+            isQuitConfirmed = true
+            // Not from inside the alert's own frame.
+            Task { @MainActor in Application.quit() }
+        } else if close {
             for session in prompt.sessions { session.isOpen = false }
         }
     }

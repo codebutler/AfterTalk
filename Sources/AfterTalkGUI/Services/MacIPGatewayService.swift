@@ -17,7 +17,7 @@ private struct PersistedMacIPConfig: Codable {
     var selectedInterface: String
     var subnetCIDR: String
     var dnsServer: String
-    var autoStart: Bool?
+    var autoStart: Bool
 }
 
 @MainActor
@@ -139,7 +139,7 @@ final class MacIPGatewayService {
         selectedInterface = cfg.selectedInterface
         subnetCIDR = cfg.subnetCIDR
         dnsServer = cfg.dnsServer
-        autoStart = cfg.autoStart ?? false
+        autoStart = cfg.autoStart
     }
 
     // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.

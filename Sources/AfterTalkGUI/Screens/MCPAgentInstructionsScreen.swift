@@ -159,7 +159,10 @@ struct MCPAgentInstructionsView: Screen {
                 let draft = appState.setupWizard.draft
                 httpURL = MCPAgentSetupInstructions.localHTTPURL(enabled: draft.mcpEnableLocalHTTP, port: draft.mcpHTTPPort)
             }
-            return MCPAgentSetupContext(command: cmd, platform: appState.mountUIPlatform, httpURL: httpURL)
+            return MCPAgentSetupContext(
+                command: cmd, platform: appState.mountUIPlatform, httpURL: httpURL,
+                httpToken: httpURL == nil ? "" : appState.mcpService.currentHTTPToken()
+            )
         }
         return state.context(appState: appState)
     }
@@ -269,7 +272,7 @@ struct MCPAgentInstructionsView: Screen {
 
     /// Fixed Copy button width shared by every snippet (sized for the longest label).
     private var copyButtonWidth: Float {
-        let widest = ["Copy Command", "Copy JSON", "Copy TOML", "Copy URL", "Copied!"]
+        let widest = ["Copy Command", "Copy JSON", "Copy TOML", "Copied!"]
             .map { UI.calcTextSize($0).x }
             .max() ?? 90
         return max(112, ceil(widest + 28))

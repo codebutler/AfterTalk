@@ -139,9 +139,6 @@ final class BackupService {
                     self?.applyManagerSnapshot(snap)
                 }
             }
-            for job in await self.manager.listJobs() {
-                PasswordSlots.login.keepOldPassword(forLinked: job)
-            }
             await self.manager.refreshSnapshots()
             let initial = await self.manager.snapshot()
             self.applyManagerSnapshot(initial)
@@ -238,9 +235,9 @@ final class BackupService {
     func addBlankTarget(defaultInterface: String) {
         isDemoMode = false
         errorMessage = ""
-        let defaultDest = Self.defaultBackupBaseDirectory()
-            .appendingPathComponent("Vintage-Mac", isDirectory: true).path
+        let jobID = UUID().uuidString
         let job = AFPBackupJobConfig(
+            id: jobID,
             name: "Vintage Mac",
             transport: AFPBackupTransportConfig(
                 transportType: "tcp",
@@ -252,7 +249,7 @@ final class BackupService {
             username: "",
             volumeName: "Macintosh HD",
             remoteSubpath: "/",
-            destinationPath: defaultDest,
+            destinationPath: Self.defaultDestination(name: "Vintage-Mac", jobID: jobID),
             interval: .daily,
             enabled: true,
             maxSnapshotsToKeep: 14
@@ -263,12 +260,11 @@ final class BackupService {
     func addTarget(from saved: SavedServer) {
         isDemoMode = false
         errorMessage = ""
-        let safeFolder = Self.sanitizeFolderSlug(saved.name)
-        let dest = Self.defaultBackupBaseDirectory()
-            .appendingPathComponent(safeFolder, isDirectory: true).path
+        let jobID = UUID().uuidString
         let vol = saved.lastVolume
         let displayName = vol.isEmpty ? saved.name : "\(saved.name) — \(vol)"
         let job = AFPBackupJobConfig(
+            id: jobID,
             name: displayName,
             transport: AFPBackupTransportConfig(
                 transportType: saved.transportType,
@@ -281,7 +277,7 @@ final class BackupService {
             username: saved.username,
             volumeName: vol,
             remoteSubpath: "/",
-            destinationPath: dest,
+            destinationPath: Self.defaultDestination(name: saved.name, jobID: jobID),
             interval: .daily,
             enabled: true,
             maxSnapshotsToKeep: 14
@@ -396,8 +392,7 @@ final class BackupService {
             draftPort = "548"
             draftInterface = defaultInterface
             draftVolumeName = "Macintosh HD"
-            draftDestinationPath = Self.defaultBackupBaseDirectory()
-                .appendingPathComponent("Vintage-Mac", isDirectory: true).path
+            draftDestinationPath = Self.defaultDestination(name: "Vintage-Mac", jobID: draftJobID)
             draftIsGuest = true
             draftUsername = ""
         }
@@ -436,9 +431,7 @@ final class BackupService {
             draftName = vol.isEmpty ? saved.name : "\(saved.name) — \(vol)"
         }
         if !isEditingTargetModal || Self.trimASCII(draftDestinationPath).isEmpty {
-            let safeFolder = Self.sanitizeFolderSlug(saved.name)
-            draftDestinationPath = Self.defaultBackupBaseDirectory()
-                .appendingPathComponent(safeFolder, isDirectory: true).path
+            draftDestinationPath = Self.defaultDestination(name: saved.name, jobID: draftJobID)
         }
         targetModalError = ""
     }
@@ -1057,6 +1050,13 @@ final class BackupService {
     }
 
     // MARK: - Pure Swift WASI-Safe Helpers
+
+    /// Folder suggested for a new target. The start of its ID keeps two targets for the same server, or for
+    /// servers with the same name, out of one folder.
+    static func defaultDestination(name: String, jobID: String) -> String {
+        defaultBackupBaseDirectory()
+            .appendingPathComponent("\(sanitizeFolderSlug(name))-\(jobID.prefix(8))", isDirectory: true).path
+    }
 
     static func defaultBackupBaseDirectory() -> URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first

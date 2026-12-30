@@ -4,7 +4,27 @@
 // Mac OS 9 style caution alert shown before a password is sent unencrypted
 
 import Foundation
+import AFPProtocol
 import SwiftImGui
+
+/// Decides when a password may be sent unencrypted (GUI login).
+enum CleartextLogin {
+    /// Log in without allowing `Cleartxt Passwrd`. Only when the server offers nothing else, ask the user,
+    /// and only after a yes log in again with it allowed. A no throws `CancellationError`.
+    @MainActor
+    static func run(
+        login: @MainActor (_ allowCleartext: Bool) async throws -> Void,
+        confirm: @MainActor () async -> Bool
+    ) async throws {
+        do {
+            try await login(false)
+        } catch AFPError.cleartextPasswordRequired {
+            guard await confirm() else { throw CancellationError() }
+            try Task.checkCancellation()
+            try await login(true)
+        }
+    }
+}
 
 /// A login that is waiting for the user to allow or refuse sending the password unencrypted.
 struct CleartextPasswordPrompt {

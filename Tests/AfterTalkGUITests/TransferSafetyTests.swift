@@ -83,7 +83,56 @@ struct TransferSafetyTests {
         let prompt = CloseDuringTransferPrompt(closing: [idle, busy])
         #expect(prompt?.sessions.count == 2)
         #expect(prompt?.detail == "System.img")
+        #expect(prompt?.isQuitting == false)
         #expect(idle.isOpen && busy.isOpen)
+        #expect(CloseDuringTransferPrompt(closing: [idle, busy], isQuitting: true)?.message.contains("quit AfterTalk") == true)
+        #expect(CloseDuringTransferPrompt(closing: [], isQuitting: true) == nil)
+    }
+
+    @Test("A password is sent unencrypted only after the server requires it and the user agrees")
+    func cleartextLogin() async throws {
+        struct Refused: Error {}
+        var logins: [Bool] = [], questions = 0
+        func attempt(first: (any Error)?, answer: Bool) async throws {
+            logins = []
+            questions = 0
+            try await CleartextLogin.run(
+                login: { allowed in
+                    logins.append(allowed)
+                    if !allowed, let first { throw first }
+                },
+                confirm: {
+                    questions += 1
+                    return answer
+                }
+            )
+        }
+        try await attempt(first: nil, answer: true)
+        #expect(logins == [false] && questions == 0)
+
+        try await attempt(first: AFPError.cleartextPasswordRequired, answer: true)
+        #expect(logins == [false, true] && questions == 1)
+
+        await #expect(throws: CancellationError.self) {
+            try await attempt(first: AFPError.cleartextPasswordRequired, answer: false)
+        }
+        #expect(logins == [false] && questions == 1)
+
+        await #expect(throws: Refused.self) { try await attempt(first: Refused(), answer: true) }
+        #expect(logins == [false] && questions == 0)
+    }
+
+    @Test("Guests get write access to a share only while its setting is on")
+    func shareEditorGuestAccess() {
+        let sharing = FileSharingService()
+        sharing.allowGuest = true
+        sharing.readOnly = false
+        sharing.volumes = [SharedVolumeConfig(name: "Files", path: "/tmp")]
+        #expect(sharing.access(for: sharing.volumes[0]).guestReadOnly)
+        sharing.volumes[0].guestReadOnly = false
+        #expect(!sharing.access(for: sharing.volumes[0]).guestReadOnly)
+        sharing.volumes[0].isReadOnly = true
+        #expect(sharing.access(for: sharing.volumes[0]).guestReadOnly)
     }
 
     @Test("AppleShare and dial-in refuse to start with an account that has no password")
@@ -111,8 +160,8 @@ struct TransferSafetyTests {
         #expect(!dialIn.errorMessage.isEmpty)
     }
 
-    @Test("Dial-in is local and closed to guests by default, and keeps older settings")
-    func dialInDefaults() throws {
+    @Test("Dial-in is local and closed to guests by default")
+    func dialInDefaults() {
         let key = ARAPSharingService.defaultsKey
         let saved = UserDefaults.standard.data(forKey: key)
         defer { UserDefaults.standard.set(saved, forKey: key) }
@@ -126,20 +175,12 @@ struct TransferSafetyTests {
         #expect(!fresh.isStarting && !fresh.isRunning)
         #expect(fresh.errorMessage == ARAPSharingService.noAccessMessage)
 
-        // Settings from a version without the checkbox: guests on, listening on every interface.
         fresh.allowGuest = true
+        fresh.acceptsOtherComputers = true
         fresh.persistConfig()
-        let data = try #require(UserDefaults.standard.data(forKey: key))
-        var old = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        #expect(old.removeValue(forKey: "tcpBindHost") as? String == "127.0.0.1")
-        UserDefaults.standard.set(try JSONSerialization.data(withJSONObject: old), forKey: key)
-        let upgraded = ARAPSharingService()
-        #expect(upgraded.allowGuest && upgraded.acceptsOtherComputers)
-        #expect(upgraded.tcpBindHost == "0.0.0.0")
-
-        upgraded.acceptsOtherComputers = false
-        upgraded.persistConfig()
-        #expect(!ARAPSharingService().acceptsOtherComputers)
+        let restored = ARAPSharingService()
+        #expect(restored.allowGuest && restored.acceptsOtherComputers)
+        #expect(restored.tcpBindHost == "0.0.0.0")
     }
 
     @Test("Peer Sharing says why it has no identity instead of failing silently")
@@ -205,15 +246,10 @@ struct TransferSafetyTests {
         let proxy = try spec(.object(["url": .string("afp://192.0.2.1/Files"), "kind": .string("remote_afp")]))
         #expect(proxy.isRemoteAFP && access(proxy).guestReadOnly)
 
-        // The setting is saved, and a share saved without it keeps guest write access.
+        // The setting is saved, and guests cannot write unless a share says so.
         let data = try JSONEncoder().encode(closed)
         #expect(try JSONDecoder().decode(SharedVolumeConfig.self, from: data).guestReadOnly)
-        var old = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        old["guestReadOnly"] = nil
-        let restored = try JSONDecoder().decode(
-            SharedVolumeConfig.self, from: JSONSerialization.data(withJSONObject: old)
-        )
-        #expect(!restored.guestReadOnly && !access(restored).guestReadOnly)
+        #expect(SharedVolumeConfig(name: "C", path: "/tmp").guestReadOnly)
     }
 
     @Test("The temporary copy for Copy Items is removed once it is not needed")

@@ -41,7 +41,7 @@ struct ARAPActivityLogEntry: Identifiable, Equatable, Sendable {
 }
 
 private struct PersistedARAPConfig: Codable {
-    var protocolModeRaw: String?
+    var protocolModeRaw: String
     var enableSerial: Bool
     var serialDevicePath: String
     var baudRateIndex: Int32
@@ -49,17 +49,16 @@ private struct PersistedARAPConfig: Codable {
     var physicalModemAnswer: Bool
     var enableTCP: Bool
     var tcpPortText: String
-    /// Missing in settings from older versions, which always listened on every interface.
-    var tcpBindHost: String?
+    var tcpBindHost: String
     var serverName: String
     var networkText: String
     var zoneName: String
-    var pppSubnetCIDR: String?
-    var pppPrimaryDNS: String?
-    var pppSecondaryDNS: String?
+    var pppSubnetCIDR: String
+    var pppPrimaryDNS: String
+    var pppSecondaryDNS: String
     var allowGuest: Bool
     var registeredUsername: String
-    var autoStart: Bool?
+    var autoStart: Bool
 }
 
 /// Supported standard async serial baud rates for Classic Mac dial-in links.
@@ -307,7 +306,7 @@ final class ARAPSharingService {
         }
         registeredPassword = GUIKeychain.loadServiceSecret(.dialIn) ?? ""
         storedPassword = registeredPassword
-        if let raw = cfg.protocolModeRaw, let mode = DialInProtocolMode.parse(raw) {
+        if let mode = DialInProtocolMode.parse(cfg.protocolModeRaw) {
             setProtocolMode(mode)
         }
         enableSerial = cfg.enableSerial
@@ -317,16 +316,16 @@ final class ARAPSharingService {
         physicalModemAnswer = cfg.physicalModemAnswer
         enableTCP = cfg.enableTCP
         tcpPortText = cfg.tcpPortText
-        tcpBindHost = cfg.tcpBindHost ?? Self.anyInterfaceHost
+        tcpBindHost = cfg.tcpBindHost
         serverName = cfg.serverName
         networkText = cfg.networkText
         zoneName = cfg.zoneName
-        if let sub = cfg.pppSubnetCIDR, !sub.isEmpty { pppSubnetCIDR = sub }
-        if let dns = cfg.pppPrimaryDNS, !dns.isEmpty { pppPrimaryDNS = dns }
-        if let sec = cfg.pppSecondaryDNS { pppSecondaryDNS = sec }
+        if !cfg.pppSubnetCIDR.isEmpty { pppSubnetCIDR = cfg.pppSubnetCIDR }
+        if !cfg.pppPrimaryDNS.isEmpty { pppPrimaryDNS = cfg.pppPrimaryDNS }
+        pppSecondaryDNS = cfg.pppSecondaryDNS
         allowGuest = cfg.allowGuest
         registeredUsername = cfg.registeredUsername
-        autoStart = cfg.autoStart ?? false
+        autoStart = cfg.autoStart
     }
 
     // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.

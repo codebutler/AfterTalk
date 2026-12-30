@@ -27,56 +27,8 @@ private struct PersistedP2PPreferences: Codable {
     var turnHost: String
     var turnPort: String
     var turnUsername: String
-    var turnPassword: String
     var turnRelayOnly: Bool
     var autoLANBridgeEnabled: Bool
-
-    init(
-        enabled: Bool,
-        displayName: String,
-        zoneName: String,
-        note: String,
-        visibility: PeerVisibility,
-        privacyPolicy: RequestPrivacyPolicy,
-        relaysText: String,
-        turnHost: String,
-        turnPort: String,
-        turnUsername: String,
-        turnPassword: String,
-        turnRelayOnly: Bool,
-        autoLANBridgeEnabled: Bool = true
-    ) {
-        self.enabled = enabled
-        self.displayName = displayName
-        self.zoneName = zoneName
-        self.note = note
-        self.visibility = visibility
-        self.privacyPolicy = privacyPolicy
-        self.relaysText = relaysText
-        self.turnHost = turnHost
-        self.turnPort = turnPort
-        self.turnUsername = turnUsername
-        self.turnPassword = turnPassword
-        self.turnRelayOnly = turnRelayOnly
-        self.autoLANBridgeEnabled = autoLANBridgeEnabled
-    }
-
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.enabled = try c.decode(Bool.self, forKey: .enabled)
-        self.displayName = try c.decode(String.self, forKey: .displayName)
-        self.zoneName = try c.decode(String.self, forKey: .zoneName)
-        self.note = try c.decode(String.self, forKey: .note)
-        self.visibility = try c.decode(PeerVisibility.self, forKey: .visibility)
-        self.privacyPolicy = try c.decode(RequestPrivacyPolicy.self, forKey: .privacyPolicy)
-        self.relaysText = try c.decode(String.self, forKey: .relaysText)
-        self.turnHost = try c.decode(String.self, forKey: .turnHost)
-        self.turnPort = try c.decode(String.self, forKey: .turnPort)
-        self.turnUsername = try c.decode(String.self, forKey: .turnUsername)
-        self.turnPassword = try c.decode(String.self, forKey: .turnPassword)
-        self.turnRelayOnly = try c.decode(Bool.self, forKey: .turnRelayOnly)
-        self.autoLANBridgeEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoLANBridgeEnabled) ?? true
-    }
 }
 
 /// Timestamped P2P lifecycle, peer connection, trust, and signaling relay event shown in P2P Activity.
@@ -303,7 +255,6 @@ final class P2PService {
             turnHost: turnHost,
             turnPort: turnPort,
             turnUsername: turnUsername,
-            turnPassword: "", // Kept in the credential store, see above.
             turnRelayOnly: turnRelayOnly,
             autoLANBridgeEnabled: autoLANBridgeEnabled
         )
@@ -335,11 +286,6 @@ final class P2PService {
         turnPassword = storedTURNPassword
         turnRelayOnly = prefs.turnRelayOnly
         autoLANBridgeEnabled = prefs.autoLANBridgeEnabled
-        if !prefs.turnPassword.isEmpty {
-            // Older versions wrote this password into preferences: move it out.
-            turnPassword = prefs.turnPassword
-            persistPreferences()
-        }
     }
 
     // MARK: - Lifecycle

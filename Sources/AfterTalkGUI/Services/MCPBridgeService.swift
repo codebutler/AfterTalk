@@ -14,6 +14,7 @@
 
 import Foundation
 import MCP
+import AFPServer
 import AfterTalkClient
 import AfterTalkMCP
 import SwiftImGui
@@ -51,6 +52,7 @@ final class MCPBridgeService {
     @State var selectedPendingIndex: Int32 = -1
     @State var selectedApprovedIndex: Int32 = -1
     @State var socketPathCopied: Bool = false
+    @State var httpTokenCopied: Bool = false
     private(set) var startInvocationCount: Int = 0
 
     private let approvalStore: MCPApprovalStore
@@ -60,6 +62,8 @@ final class MCPBridgeService {
     private var lifecycleGeneration: UInt64 = 0
     private var lifecycleTask: Task<Void, Never>?
     private var socketPathCopiedTask: Task<Void, Never>?
+    private var httpTokenCopiedTask: Task<Void, Never>?
+    private var httpToken = ""
     private var isStartRequested: Bool = false
     private var notifiedPendingIDs: Set<UUID> = []
     var isDemoSeeded = false
@@ -92,6 +96,45 @@ final class MCPBridgeService {
         )
         if let data = try? JSONEncoder().encode(prefs) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
+    }
+
+    // MARK: - HTTP Token
+
+    /// Bearer token of the local HTTP endpoint, created and stored with the other passwords on first use.
+    func currentHTTPToken() -> String {
+        if httpToken.isEmpty {
+            if isDemoSeeded {
+                httpToken = String(repeating: "0123456789abcdef", count: 4)
+            } else if let stored = GUIKeychain.loadServiceSecret(.mcpHTTP), !stored.isEmpty {
+                httpToken = stored
+            } else {
+                createHTTPToken()
+            }
+        }
+        return httpToken
+    }
+
+    /// Replaces the token. Clients that use the old one are refused from now on.
+    func regenerateHTTPToken() {
+        guard !isDemoSeeded else { return }
+        createHTTPToken()
+        if enableLocalHTTP { restartIfRunning() }
+    }
+
+    private func createHTTPToken() {
+        httpToken = LocalMCPHTTPServer.makeBearerToken()
+        GUIKeychain.saveServiceSecret(httpToken, for: .mcpHTTP)
+    }
+
+    func copyHTTPToken() {
+        PlatformBridge.copyToClipboard(currentHTTPToken())
+        httpTokenCopied = true
+        httpTokenCopiedTask?.cancel()
+        httpTokenCopiedTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.httpTokenCopied = false
         }
     }
 
@@ -138,7 +181,7 @@ final class MCPBridgeService {
             }
             guard self.lifecycleGeneration == gen else { return }
 
-            let config = MCPConfiguration(
+            var config = MCPConfiguration(
                 serverName: "AfterTalk",
                 serverVersion: "1.0.0",
                 mode: .guiAttached,
@@ -148,6 +191,7 @@ final class MCPBridgeService {
                 useXPC: appState.shouldUseHelper(forInterface: appState.selectedInterfaceName),
                 socketPath: path
             )
+            config.volumeStateDirectory = AFPVolumeStateStore.defaultDirectory
             let backend = GUIMCPBackend(appState: appState, configuration: config)
             let store = self.approvalStore
 
@@ -190,7 +234,7 @@ final class MCPBridgeService {
                 let http = LocalMCPHTTPServer(
                     bindHost: "127.0.0.1",
                     port: max(1, min(65535, desiredPort)),
-                    bearerToken: nil,
+                    bearerToken: self.currentHTTPToken(),
                     makeServer: { transportDesc in
                         let (srv, _) = await MCPServerFactory.makeServer(
                             backend: backend,

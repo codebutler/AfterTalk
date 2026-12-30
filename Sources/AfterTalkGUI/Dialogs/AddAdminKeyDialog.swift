@@ -11,7 +11,6 @@
 import Foundation
 import SwiftImGui
 import CImGui
-import AfterTalkDaemon
 
 @MainActor
 struct AddAdminKeyDialog: Screen {
@@ -46,7 +45,7 @@ struct AddAdminKeyDialog: Screen {
             }()
 
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) {
-                syncPendingInviteMetadata(rm: rm)
+                rm.updatePendingInvite()
                 rm.showAddAdminKeyModal = false
             }
 
@@ -58,18 +57,18 @@ struct AddAdminKeyDialog: Screen {
 
             let labelBinding = Binding<String>(
                 get: { rm.inviteLabel },
-                set: { [self] newValue in
+                set: { newValue in
                     guard rm.inviteLabel != newValue else { return }
                     rm.inviteLabel = newValue
-                    syncPendingInviteMetadata(rm: rm)
+                    rm.updatePendingInvite()
                 }
             )
             let roleBinding = Binding<Int32>(
                 get: { rm.inviteRoleIndex },
-                set: { [self] newValue in
+                set: { newValue in
                     guard rm.inviteRoleIndex != newValue else { return }
                     rm.inviteRoleIndex = newValue
-                    syncPendingInviteMetadata(rm: rm)
+                    rm.updatePendingInvite()
                 }
             )
 
@@ -132,14 +131,14 @@ struct AddAdminKeyDialog: Screen {
             let copyLabel = rm.adminKeyCopied ? "Copied!" : "Copy Key"
             DialogButtonBar(
                 leading: [
-                    DialogButton(copyLabel, minWidth: 92, enabled: !rm.generatedAdminKey.isEmpty) { [self] in
-                        syncPendingInviteMetadata(rm: rm)
+                    DialogButton(copyLabel, minWidth: 92, enabled: !rm.generatedAdminKey.isEmpty) {
+                        rm.updatePendingInvite()
                         rm.copyGeneratedKey()
                     },
                 ],
                 trailing: [
-                    DialogButton("Done", minWidth: 82, isDefault: true) { [self] in
-                        syncPendingInviteMetadata(rm: rm)
+                    DialogButton("Done", minWidth: 82, isDefault: true) {
+                        rm.updatePendingInvite()
                         rm.showAddAdminKeyModal = false
                     },
                 ],
@@ -147,34 +146,5 @@ struct AddAdminKeyDialog: Screen {
             )
         }
         .dialogPadding()
-    }
-
-    /// Updates the matching pending invite's role and label in `daemon.json` in place
-    /// whenever the user edits `Label` or changes `Role` while the modal is open, keeping
-    /// the auto-generated `aftadmin1...` key live and stable.
-    private func syncPendingInviteMetadata(rm: RemoteManagementService) {
-        #if !os(WASI)
-        guard !rm.generatedAdminKey.isEmpty,
-              let parsed = try? AdminPairingKey.parse(rm.generatedAdminKey) else {
-            return
-        }
-        let secretHash = AdminPairingAuthority.sha256Hex(parsed.oneTimeSecret)
-        let configURL = DaemonConfigStore.defaultConfigURL()
-        guard var cfg = try? DaemonConfigStore.load(from: configURL),
-              let idx = cfg.remoteManagement.pendingInvites.lastIndex(where: { $0.secretHashHex == secretHash }) else {
-            return
-        }
-        let role: AdminRole = rm.inviteRoleIndex == 1 ? .readOnly : .admin
-        let trimmedLabel = rm.inviteLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard cfg.remoteManagement.pendingInvites[idx].role != role
-                || cfg.remoteManagement.pendingInvites[idx].label != trimmedLabel else {
-            return
-        }
-        cfg.remoteManagement.pendingInvites[idx].role = role
-        cfg.remoteManagement.pendingInvites[idx].label = trimmedLabel
-        try? DaemonConfigStore.save(cfg, to: configURL)
-        #else
-        _ = rm
-        #endif
     }
 }

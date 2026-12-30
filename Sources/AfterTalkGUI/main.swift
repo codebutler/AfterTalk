@@ -141,15 +141,23 @@ MainActor.assumeIsolated {
         }
     }
 
+    #if os(Linux)
+    // Confirm quit while files are being transferred
+    Application.onShouldQuit = {
+        HeadlessCaptureConfig.isCaptureOrCheckActive() || appState.confirmQuit()
+    }
+    #endif
+
     #if os(macOS)
-    // Confirm quit when File Sharing or Virtual LaserWriter is actively running
+    // Confirm quit while files are being transferred, or when File Sharing or Virtual LaserWriter is actively running
     Application.onShouldTerminate = {
         let isMockMode = ProcessInfo.processInfo.environment["AFTERTALK_MOCK"] == "1"
             || CommandLine.arguments.contains("--mock")
         guard !isMockMode,
               !HeadlessCaptureConfig.isCaptureOrCheckActive(),
-              !appState.skipQuitConfirmationForRelaunch,
-              appState.hasActiveBackgroundServices else { return .terminateNow }
+              !appState.skipQuitConfirmationForRelaunch else { return .terminateNow }
+        guard appState.confirmQuit() else { return .terminateCancel }
+        guard appState.hasActiveBackgroundServices else { return .terminateNow }
         let alert = NSAlert()
         alert.alertStyle = .warning
         let runningFile = appState.fileSharingService.isRunning

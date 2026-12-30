@@ -73,7 +73,6 @@ final class MCPAgentInstructionsState {
         case .json: return .json
         case .toml: return .toml
         case .shell: return .shell
-        case .url: return .url
         }
     }
 
@@ -103,7 +102,8 @@ final class MCPAgentInstructionsState {
             let draft = appState.setupWizard.draft
             httpURL = MCPAgentSetupInstructions.localHTTPURL(enabled: draft.mcpEnableLocalHTTP, port: draft.mcpHTTPPort)
         }
-        return MCPAgentSetupContext(command: commandPath, platform: appState.mountUIPlatform, httpURL: httpURL)
+        return MCPAgentSetupContext(command: commandPath, platform: appState.mountUIPlatform, httpURL: httpURL,
+                                    httpToken: httpURL == nil ? "" : appState.mcpService.currentHTTPToken())
     }
 
     /// Copy a snippet and swap its button label to "Copied!" for ~2 seconds.

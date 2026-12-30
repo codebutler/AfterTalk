@@ -21,7 +21,6 @@ extension AppState {
 
     func loadVolumePassword(for saved: SavedServer) -> String? {
         GUIKeychain.loadVolumePassword(account: saved.key)
-            ?? GUIKeychain.loadVolumePassword(account: saved.legacyKey)
     }
 
     func saveServer(

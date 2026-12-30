@@ -2399,7 +2399,8 @@ extension FileSharingService {
             minimumPasswordLength: minimumPasswordLength,
             disallowSamePassword: disallowSamePassword,
             loginMessage: loginMessage,
-            volumeAccess: volumeAccess
+            volumeAccess: volumeAccess,
+            volumeStateDirectory: AFPVolumeStateStore.defaultDirectory
         )
         if let mgr = p2pManagerProvider?() {
             let metaRegistry = liveVolumeMeta

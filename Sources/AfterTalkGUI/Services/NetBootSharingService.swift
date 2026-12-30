@@ -14,7 +14,7 @@ import NetBootServer
 import SwiftImGui
 
 private struct PersistedNetBootConfig: Codable {
-    var enablePowerPCNetBoot: Bool?
+    var enablePowerPCNetBoot: Bool
     var imagesDirectory: String
     var serverIPText: String
     var serverName: String
@@ -26,18 +26,18 @@ private struct PersistedNetBootConfig: Codable {
     var netBoot1RangeText: String
     var netBoot1MaskText: String
     var netBoot1ReservationsText: String
-    var autoStart: Bool?
+    var autoStart: Bool
 
     // Apple IIgs / Apple IIe (a2boot) persisted fields
-    var enableApple2: Bool?
-    var apple2BootDirectory: String?
-    var apple2Interface: String?
-    var apple2Zone: String?
-    var apple2SocketText: String?
-    var apple2EnableAFP: Bool?
-    var apple2AFPVolumeDirectory: String?
-    var apple2AFPVolumeName: String?
-    var apple2AFPAllowGuest: Bool?
+    var enableApple2: Bool
+    var apple2BootDirectory: String
+    var apple2Interface: String
+    var apple2Zone: String
+    var apple2SocketText: String
+    var apple2EnableAFP: Bool
+    var apple2AFPVolumeDirectory: String
+    var apple2AFPVolumeName: String
+    var apple2AFPAllowGuest: Bool
 }
 
 /// Unified activity table row merging BSDP/BOOTP, TFTP, and Apple II `a2boot` boot events.
@@ -355,7 +355,7 @@ final class NetBootSharingService {
               let cfg = try? JSONDecoder().decode(PersistedNetBootConfig.self, from: data) else {
             return
         }
-        enablePowerPCNetBoot = cfg.enablePowerPCNetBoot ?? true
+        enablePowerPCNetBoot = cfg.enablePowerPCNetBoot
         imagesDirectory = cfg.imagesDirectory
         if !cfg.serverIPText.isEmpty {
             serverIPText = cfg.serverIPText
@@ -369,25 +369,25 @@ final class NetBootSharingService {
         netBoot1RangeText = cfg.netBoot1RangeText
         netBoot1MaskText = cfg.netBoot1MaskText
         netBoot1ReservationsText = cfg.netBoot1ReservationsText
-        autoStart = cfg.autoStart ?? false
+        autoStart = cfg.autoStart
 
-        enableApple2 = cfg.enableApple2 ?? false
-        if let dir = cfg.apple2BootDirectory, !dir.isEmpty {
-            apple2BootDirectory = dir
+        enableApple2 = cfg.enableApple2
+        if !cfg.apple2BootDirectory.isEmpty {
+            apple2BootDirectory = cfg.apple2BootDirectory
         }
-        apple2Interface = cfg.apple2Interface ?? ""
-        if let z = cfg.apple2Zone, !z.isEmpty {
-            apple2Zone = z
+        apple2Interface = cfg.apple2Interface
+        if !cfg.apple2Zone.isEmpty {
+            apple2Zone = cfg.apple2Zone
         }
-        if let s = cfg.apple2SocketText, !s.isEmpty {
-            apple2SocketText = s
+        if !cfg.apple2SocketText.isEmpty {
+            apple2SocketText = cfg.apple2SocketText
         }
-        apple2EnableAFP = cfg.apple2EnableAFP ?? true
-        apple2AFPVolumeDirectory = cfg.apple2AFPVolumeDirectory ?? ""
-        if let v = cfg.apple2AFPVolumeName, !v.isEmpty {
-            apple2AFPVolumeName = v
+        apple2EnableAFP = cfg.apple2EnableAFP
+        apple2AFPVolumeDirectory = cfg.apple2AFPVolumeDirectory
+        if !cfg.apple2AFPVolumeName.isEmpty {
+            apple2AFPVolumeName = cfg.apple2AFPVolumeName
         }
-        apple2AFPAllowGuest = cfg.apple2AFPAllowGuest ?? true
+        apple2AFPAllowGuest = cfg.apple2AFPAllowGuest
     }
 
     private static func expandUserPath(_ path: String) -> String {

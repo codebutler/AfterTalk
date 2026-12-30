@@ -231,12 +231,18 @@ final class RemoteManagementService {
     @State var errorMessage: String = ""
 
     #if !os(WASI)
-    private var configURL: URL { DaemonConfigStore.defaultConfigURL() }
-    #endif
+    private let configURL: URL
+    /// Revision of the configuration shown, so that an older result cannot replace a newer one.
+    private var shownRevision: UInt64 = 0
+    /// The most recent change to `daemon.json`. Changes are saved in the order they were made.
+    private(set) var lastSave: Task<Void, Never>?
+    private var isGeneratingKey = false
 
-    init() {
+    init(configURL: URL = DaemonConfigStore.defaultConfigURL()) {
+        self.configURL = configURL
         loadFromDisk()
     }
+    #endif
 
     var statusSubtitle: String {
         if isRunning {
@@ -301,21 +307,55 @@ final class RemoteManagementService {
         )
     }
 
+    /// Saves the switches and the LAN port. The keys, invites and folders in the file stay as they are,
+    /// because the daemon and `aft daemon keys` change them too.
     func persistConfig() {
         #if !os(WASI)
-        do {
-            var cfg = (try? DaemonConfigStore.load(from: configURL)) ?? DaemonConfig()
-            let existingInvites = cfg.remoteManagement.pendingInvites
-            var updated = buildConfig()
-            updated.pendingInvites = existingInvites
-            cfg.remoteManagement = updated
-            try DaemonConfigStore.save(cfg, to: configURL)
-            errorMessage = ""
-        } catch {
-            errorMessage = error.localizedDescription
+        let new = buildConfig()
+        updateConfig { config in
+            config.enabled = new.enabled
+            config.allowP2P = new.allowP2P
+            config.allowMCPTunneling = new.allowMCPTunneling
+            config.lanFallback.enabled = new.lanFallback.enabled
+            config.lanFallback.bindHost = new.lanFallback.bindHost
+            config.lanFallback.port = new.lanFallback.port
+            config.lanFallback.tlsMode = new.lanFallback.tlsMode
+            config.lanFallback.serveBrowserAdminGUI = new.lanFallback.serveBrowserAdminGUI
         }
         #endif
     }
+
+    #if !os(WASI)
+    /// Changes the remote management part of `daemon.json` under its lock, then shows the keys and
+    /// folders that are now in the file, or the error.
+    private func updateConfig(
+        ifMissing fallback: DaemonConfig = DaemonConfig(),
+        _ edit: @escaping @Sendable (inout DaemonRemoteManagementConfig) -> Void
+    ) {
+        let url = configURL
+        lastSave = Task { [weak self, previous = lastSave] in
+            await previous?.value
+            do {
+                let saved = try await DaemonConfigStore.update(at: url, ifMissing: fallback) {
+                    edit(&$0.remoteManagement)
+                }
+                self?.showSaved(saved.config.remoteManagement, revision: saved.revision)
+                self?.errorMessage = ""
+            } catch {
+                self?.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func showSaved(_ config: DaemonRemoteManagementConfig, revision: UInt64) {
+        guard revision > shownRevision else { return }
+        shownRevision = revision
+        authorizedAdmins = config.authorizedAdmins
+        allowedBrowseRoots = config.allowedBrowseRoots
+        selectedAdminIndex = min(selectedAdminIndex, Int32(authorizedAdmins.count) - 1)
+        selectedRootIndex = min(selectedRootIndex, Int32(allowedBrowseRoots.count) - 1)
+    }
+    #endif
 
     func start() {
         isRunning = true
@@ -330,6 +370,7 @@ final class RemoteManagementService {
     /// Generates a real single-use `aftadmin1...` pairing key and persists only its SHA-256 hash.
     func generateAdminKey(hostName: String) {
         #if !os(WASI)
+        guard !isGeneratingKey else { return }
         do {
             let identity = try NodeIdentity.loadOrCreate()
             let role: AdminRole = inviteRoleIndex == 1 ? .readOnly : .admin
@@ -339,20 +380,51 @@ final class RemoteManagementService {
                 role: role,
                 label: inviteLabel
             )
-            var cfg = (try? DaemonConfigStore.load(from: configURL)) ?? DaemonConfig(hostName: hostName)
-            cfg.remoteManagement.enabled = true
-            cfg.remoteManagement.pendingInvites.append(pending)
-            try DaemonConfigStore.save(cfg, to: configURL)
-            isRunning = true
-            generatedAdminKey = created.adminKey
-            generatedAdminExpiresAt = created.expiresAt
-            adminKeyCopied = false
-            errorMessage = ""
+            isGeneratingKey = true
+            updateConfig(ifMissing: DaemonConfig(hostName: hostName)) { config in
+                config.enabled = true
+                config.pendingInvites.append(pending)
+            }
+            Task { [weak self, save = lastSave] in
+                await save?.value
+                guard let self else { return }
+                self.isGeneratingKey = false
+                // The key works only once its invite is in the file.
+                guard self.errorMessage.isEmpty else {
+                    self.errorMessage = "Failed to generate admin key: \(self.errorMessage)"
+                    return
+                }
+                self.isRunning = true
+                self.generatedAdminKey = created.adminKey
+                self.generatedAdminExpiresAt = created.expiresAt
+                self.adminKeyCopied = false
+                // The label or role may have changed while the invite was saved.
+                self.updatePendingInvite()
+            }
         } catch {
             errorMessage = "Failed to generate admin key: \(error.localizedDescription)"
         }
         #else
         errorMessage = "Connect to a remote host first to create admin keys."
+        #endif
+    }
+
+    /// Saves the label and role that the open dialog shows into the invite of the generated key. An invite
+    /// that was used or revoked in the meantime stays gone.
+    func updatePendingInvite() {
+        #if !os(WASI)
+        guard !generatedAdminKey.isEmpty,
+              let parsed = try? AdminPairingKey.parse(generatedAdminKey) else {
+            return
+        }
+        let secretHash = AdminPairingAuthority.sha256Hex(parsed.oneTimeSecret)
+        let role: AdminRole = inviteRoleIndex == 1 ? .readOnly : .admin
+        let label = inviteLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        updateConfig { config in
+            guard let idx = config.pendingInvites.lastIndex(where: { $0.secretHashHex == secretHash }) else { return }
+            config.pendingInvites[idx].role = role
+            config.pendingInvites[idx].label = label
+        }
         #endif
     }
 
@@ -369,31 +441,37 @@ final class RemoteManagementService {
     func revokeSelectedAdmin() {
         let idx = Int(selectedAdminIndex)
         guard idx >= 0, idx < authorizedAdmins.count else { return }
+        #if !os(WASI)
+        let peerID = authorizedAdmins[idx].peerID
+        updateConfig { $0.authorizedAdmins.removeAll { $0.peerID == peerID } }
+        #else
         authorizedAdmins.remove(at: idx)
-        if authorizedAdmins.isEmpty {
-            selectedAdminIndex = -1
-        } else {
-            selectedAdminIndex = Int32(min(idx, authorizedAdmins.count - 1))
-        }
-        persistConfig()
+        selectedAdminIndex = min(selectedAdminIndex, Int32(authorizedAdmins.count) - 1)
+        #endif
     }
 
     func addAllowedBrowseRoot(_ path: String) {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !allowedBrowseRoots.contains(trimmed) else { return }
+        #if !os(WASI)
+        updateConfig { config in
+            guard !config.allowedBrowseRoots.contains(trimmed) else { return }
+            config.allowedBrowseRoots.append(trimmed)
+        }
+        #else
         allowedBrowseRoots.append(trimmed)
-        persistConfig()
+        #endif
     }
 
     func removeSelectedBrowseRoot() {
         let idx = Int(selectedRootIndex)
         guard idx >= 0, idx < allowedBrowseRoots.count else { return }
+        #if !os(WASI)
+        let root = allowedBrowseRoots[idx]
+        updateConfig { $0.allowedBrowseRoots.removeAll { $0 == root } }
+        #else
         allowedBrowseRoots.remove(at: idx)
-        if allowedBrowseRoots.isEmpty {
-            selectedRootIndex = -1
-        } else {
-            selectedRootIndex = Int32(min(idx, allowedBrowseRoots.count - 1))
-        }
-        persistConfig()
+        selectedRootIndex = min(selectedRootIndex, Int32(allowedBrowseRoots.count) - 1)
+        #endif
     }
 }

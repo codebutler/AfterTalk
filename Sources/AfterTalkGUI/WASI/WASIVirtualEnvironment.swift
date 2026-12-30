@@ -540,7 +540,6 @@ final class WASIVirtualEnvironment {
     }()
 
     static let sharedVolumePath = "/home/aftertalk/Shared"
-    static let legacySharedVolumeDir = "/home/aftertalk/.config/aftertalk/shared-volume"
 
     var serverCore: AFPServerCore?
     var serverSocket: AppleTalkSocket?
@@ -670,12 +669,10 @@ final class WASIVirtualEnvironment {
         }
 
         let volumeName = Self.isVirtualLANMode ? "AfterTalk Shared" : "Macintosh HD"
-        let legacyDir = Self.isVirtualLANMode ? Self.legacySharedVolumeDir : nil
         let volume = WASIVFSVolume(
             name: volumeName,
             volumeID: 1,
-            rootPath: Self.sharedVolumePath,
-            legacyMigrationDirectory: legacyDir
+            rootPath: Self.sharedVolumePath
         )
         primaryVolume = volume
         let persistedSharingName = appState.fileSharingService.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -709,11 +706,11 @@ final class WASIVirtualEnvironment {
         appState.appleTalkBrowsingMode = 1
         WASIWebSerialBridge.configureDefaults(appState: appState)
 
-        // Initialize or migrate uncustomized P2P display names synchronously before the first
+        // Initialize uncustomized P2P display names synchronously before the first
         // frame renders so the Network Map Hub, Chooser, Settings -> Peers, and the public
         // Nostr Peers Directory immediately show a clean deterministic handle (e.g.,
-        // "AfterTalk-A7F2") instead of "localhost" or the legacy shared "AfterTalk Browser"
-        // default, while preserving any custom user-edited display name.
+        // "AfterTalk-A7F2") instead of "localhost", while preserving any custom user-edited
+        // display name.
         let p2p = appState.p2pService
         let hadPersistedP2P = UserDefaults.standard.data(forKey: "AfterTalkGUI.P2PPreferences.v1") != nil
         let resolvedFingerprint: String = {
@@ -723,10 +720,7 @@ final class WASIVirtualEnvironment {
             return ""
         }()
         let trimmedP2PName = p2p.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedP2PName.isEmpty
-            || trimmedP2PName.lowercased() == "localhost"
-            || trimmedP2PName == "AfterTalk Browser"
-        {
+        if trimmedP2PName.isEmpty || trimmedP2PName.lowercased() == "localhost" {
             p2p.displayName = NodeIdentity.defaultBrowserDisplayName(fingerprint: resolvedFingerprint)
             if hadPersistedP2P {
                 p2p.persistPreferences()
@@ -799,6 +793,8 @@ final class WASIVirtualEnvironment {
                 let defaultP2PAudience: AFPP2PAudience = persistedBuiltin?.p2pAudience
                     ?? (Self.isVirtualLANMode ? .publicReadOnly : .localLANOnly)
                 let builtinReadOnly = persistedBuiltin?.isReadOnly ?? false
+                // The emulated Mac signs in as a guest and must be able to save to its own shared folder.
+                let builtinGuestReadOnly = persistedBuiltin?.guestReadOnly ?? false
                 var afpConfig = AFPServerConfig(
                     serverName: serverName,
                     interface: "wasm0",
@@ -815,7 +811,7 @@ final class WASIVirtualEnvironment {
                 afpConfig.volumeAccess = [
                     volume.volumeID: AFPVolumeAccess(
                         guestAllowed: sharing.allowGuest,
-                        guestReadOnly: builtinReadOnly,
+                        guestReadOnly: builtinReadOnly || builtinGuestReadOnly,
                         p2pAudience: defaultP2PAudience
                     ),
                 ]
@@ -867,7 +863,8 @@ final class WASIVirtualEnvironment {
                     name: volumeName,
                     path: Self.sharedVolumePath,
                     p2pAudience: defaultP2PAudience,
-                    isReadOnly: builtinReadOnly
+                    isReadOnly: builtinReadOnly,
+                    guestReadOnly: builtinGuestReadOnly
                 )
                 if builtinConfig.path.hasPrefix("memory://") {
                     builtinConfig.path = Self.sharedVolumePath

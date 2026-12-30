@@ -67,7 +67,7 @@ extension SettingsScreen {
         let mcp = appState.mcpService
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Socket Path:", "HTTP Port:"],
+            labels: ["Socket Path:", "HTTP Port:", "HTTP Token:"],
             startX: 0,
             gap: 10
         )
@@ -148,6 +148,33 @@ extension SettingsScreen {
                 InputText("##mcp_http_port", text: portBinding)
                 SameLine(spacing: 10)
                 Caption("http://127.0.0.1:\(mcp.httpPort.isEmpty ? "8748" : mcp.httpPort)/mcp").alignTextToFramePadding()
+
+                let regenerateW: Float = 104
+                Text("HTTP Token:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                SetNextItemWidth(max(140, fieldWidth - copyBtnW - regenerateW - 16))
+                let maskedToken = Binding<String>(
+                    get: { mcp.enableLocalHTTP ? mcp.currentHTTPToken() : "" },
+                    set: { _ in }
+                )
+                InputText(
+                    "##mcp_http_token",
+                    text: maskedToken,
+                    flags: ImGuiInputTextFlags(
+                        ImGuiInputTextFlags_ReadOnly.rawValue | ImGuiInputTextFlags_Password.rawValue
+                    )
+                )
+                SameLine(spacing: 8)
+                let copyTokenLabel = mcp.httpTokenCopied ? "Copied!###copy_mcp_token" : "Copy###copy_mcp_token"
+                Button(copyTokenLabel, size: ImVec2(copyBtnW, 0)) {
+                    mcp.copyHTTPToken()
+                }
+                .tooltip("HTTP clients must send this token in the header \u{201C}Authorization: Bearer\u{201D}")
+                SameLine(spacing: 8)
+                Button("Regenerate##mcp_token", size: ImVec2(regenerateW, 0)) {
+                    mcp.regenerateHTTPToken()
+                }
+                .tooltip("Create a new token. Clients that use the old one can no longer connect.")
             }
         }
 
