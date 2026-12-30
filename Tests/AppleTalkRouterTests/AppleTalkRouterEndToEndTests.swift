@@ -893,7 +893,14 @@ struct AppleTalkRouterEndToEndTests {
         #expect(pingResult.replies.count == 2)
         #expect(pingResult.replies.allSatisfy { $0.responder == AppleTalkAddress(network: 300, node: 42, socket: DDPConstants.aepSocket) })
 
-        let snap = await router.snapshot()
+        // The router counts a datagram after its send returns, so the last echo reply can reach
+        // the workstation before it is counted.
+        var snap = await router.snapshot()
+        let forwardedDeadline = ContinuousClock.now + .seconds(3)
+        while snap.stats.totalForwarded < 4 && ContinuousClock.now < forwardedDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+            snap = await router.snapshot()
+        }
         #expect(snap.ports.contains(where: { $0.kind == .tashTalk && $0.isActive }))
         #expect(snap.stats.totalForwarded >= 4)
 
