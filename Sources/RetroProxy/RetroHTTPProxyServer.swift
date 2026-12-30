@@ -116,6 +116,9 @@ public actor RetroHTTPProxyServer {
     private let viaPseudonym = "aftertalk-\(UInt32.random(in: .min ... .max))"
     fileprivate nonisolated let limits: Limits
     fileprivate nonisolated let connectionLimiter: ConnectionLimiter
+    /// Bounds the connections that wait for the client to close after a response. Refused clients
+    /// are not in ``connectionLimiter``, so they need a bound of their own.
+    fileprivate nonisolated let lingerLimiter: ConnectionLimiter
 
     /// Time and connection limits and the standard ports. Fixed for users; tests use shorter
     /// times and unprivileged ports.
@@ -126,6 +129,8 @@ public actor RetroHTTPProxyServer {
         var clientIdle: TimeAmount = .seconds(120)
         /// A `CONNECT` tunnel without traffic in either direction for this long is closed.
         var tunnelIdle: TimeAmount = .minutes(30)
+        /// How long a client may take to close its side after a response (RFC 9112 §9.6).
+        var lingeringClose: TimeAmount = .seconds(2)
         var httpPort: UInt16 = 80
         var httpsPort: UInt16 = 443
     }
@@ -143,6 +148,7 @@ public actor RetroHTTPProxyServer {
         self.logBuffer = logBuffer
         self.limits = limits
         self.connectionLimiter = ConnectionLimiter(limit: limits.clientConnections)
+        self.lingerLimiter = ConnectionLimiter(limit: limits.clientConnections)
     }
 
     /// `true` while the TCP listening socket is bound and accepting Classic Mac connections.
@@ -1079,8 +1085,22 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
             while let slice = out.readSlice(length: min(Self.writeSliceBytes, out.readableBytes)), slice.readableBytes > 0 {
                 channel.write(slice, promise: nil)
             }
-            channel.writeAndFlush(channel.allocator.buffer(capacity: 0)).whenComplete { _ in
-                channel.close(promise: nil)
+            channel.writeAndFlush(channel.allocator.buffer(capacity: 0)).whenComplete { result in
+                guard case .success = result, self.server.lingerLimiter.acquire() else {
+                    channel.close(promise: nil)
+                    return
+                }
+                // RFC 9112 §9.6: closing while request bytes are unread makes TCP reset the
+                // connection, and the client may lose this response. Close only our side, discard
+                // what still arrives, and close fully when the client does or the time is up.
+                let deadline = channel.eventLoop.scheduleTask(in: self.server.limits.lingeringClose) {
+                    channel.close(promise: nil)
+                }
+                channel.closeFuture.whenComplete { _ in
+                    deadline.cancel()
+                    self.server.lingerLimiter.release()
+                }
+                channel.close(mode: .output).whenFailure { _ in channel.close(promise: nil) }
             }
         }
         if channel.eventLoop.inEventLoop {

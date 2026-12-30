@@ -5,6 +5,11 @@
 // process, requests for the proxy itself or for this computer, CONNECT, and request framing.
 
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 import Testing
 @testable import RetroProxy
 #if !os(WASI)
@@ -184,7 +189,8 @@ struct RetroProxyAccessControlTests {
                     .connect(host: "127.0.0.1", port: Int(proxyPort)).get()
                 let timeout = channel.eventLoop.scheduleTask(in: .seconds(60)) { channel.close(promise: nil) }
                 defer { timeout.cancel() }
-                try await channel.writeAndFlush(ByteBuffer(string: text)).get()
+                // Fails when the proxy has already answered; the answer is what counts.
+                try? await channel.writeAndFlush(ByteBuffer(string: text)).get()
                 return try await promise.futureResult.get()
             }
         } catch {
@@ -333,9 +339,12 @@ struct RetroProxyAccessControlTests {
             }
             return false
         }
-        try await withProxy(limits: { _ in .init(clientConnections: 1) }) { _, proxyPort, _, _, send in
+        try await withProxy(limits: { _ in .init(clientConnections: 1) }) { proxy, proxyPort, _, _, send in
             let (held, _) = try await open(proxyPort, sending: "GET ")
-            // The held connection counts once the proxy has accepted it, which happens in order.
+            // Connections run on different event loops, so wait until the held one is counted.
+            for _ in 0..<500 where await proxy.stats().activeConnections == 0 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             #expect(try await send("GET / HTTP/1.0\r\n\r\n").contains(" 503 "))
             try await held.close().get()
             #expect(try await servedAgain(send))
@@ -350,6 +359,34 @@ struct RetroProxyAccessControlTests {
         ) { _, proxyPort, originPort, _, _ in
             let (_, tunnel) = try await open(proxyPort, sending: "CONNECT 127.0.0.1:\(originPort) HTTP/1.0\r\n\r\n")
             #expect(try await tunnel.get().hasSuffix("220 ready\r\n"))
+        }
+    }
+
+    @Test("A client that is still sending when it is refused gets the whole answer")
+    func refusalSurvivesUnreadRequest() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        try await withProxy(limits: { _ in .init(clientConnections: 0) }) { _, proxyPort, _, _, _ in
+            // The refusal is on its way before the request is sent.
+            let (answer, end) = try await PlainSocketClient.exchange(port: proxyPort, request: "GET / HTTP/1.0\r\n\r\n")
+            #expect(answer.contains("too many open connections"))
+            #expect(end == 0, "The connection must end normally, not with a reset")
+        }
+        // A client that never closes is disconnected.
+        try await withProxy(limits: { _ in .init(clientConnections: 1, lingeringClose: .milliseconds(200)) }) { proxy, proxyPort, _, _, _ in
+            let promise = group.next().makePromise(of: String.self)
+            let channel = try await ClientBootstrap(group: group)
+                .channelInitializer { $0.pipeline.addHandler(Collector(promise: promise)) }
+                .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+                .connect(host: "127.0.0.1", port: Int(proxyPort)).get()
+            try await channel.writeAndFlush(ByteBuffer(string: "GET / HTTP/1.0\r\n\r\n")).get()
+            var closed = false
+            for _ in 0..<500 where !closed {
+                try await Task.sleep(for: .milliseconds(10))
+                let stats = await proxy.stats()
+                closed = stats.totalRequests > 0 && stats.activeConnections == 0
+            }
+            #expect(closed)
+            try? await channel.close().get()
         }
     }
 
@@ -391,3 +428,48 @@ struct RetroProxyAccessControlTests {
     }
 }
 #endif
+
+/// A blocking socket client. NIO closes its own side as soon as the server does, which hides whether
+/// the connection was closed or reset.
+private enum PlainSocketClient {
+    /// Connects, waits, sends `request`, and reads to the end.
+    /// - Returns: what was received, and the last result of `recv`: 0 for a normal end, -1 for a reset.
+    static func exchange(port: UInt16, request: String) async throws -> (answer: String, end: Int) {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global().async {
+                #if canImport(Glibc)
+                let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+                #else
+                let fd = socket(AF_INET, SOCK_STREAM, 0)
+                #endif
+                defer { _ = close(fd) }
+                var address = sockaddr_in()
+                address.sin_family = sa_family_t(AF_INET)
+                address.sin_port = port.bigEndian
+                address.sin_addr.s_addr = inet_addr("127.0.0.1")
+                let connected = withUnsafePointer(to: &address) { pointer in
+                    unsafe pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        unsafe connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+                guard connected == 0 else {
+                    continuation.resume(throwing: POSIXError(.ECONNREFUSED))
+                    return
+                }
+                usleep(100_000)
+                let bytes = Array(request.utf8)
+                _ = unsafe send(fd, bytes, bytes.count, 0)
+                usleep(100_000)
+                var received = Data()
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                var end = 0
+                while true {
+                    end = unsafe recv(fd, &buffer, buffer.count, 0)
+                    guard end > 0 else { break }
+                    received.append(contentsOf: buffer[..<end])
+                }
+                continuation.resume(returning: (String(decoding: received, as: UTF8.self), end))
+            }
+        }
+    }
+}
