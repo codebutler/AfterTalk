@@ -21,8 +21,8 @@ To require the desktop app’s approval and access policies (failing instead of 
 
 *MCP settings and client approval in AfterTalk*
 
-![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP URL](/AfterTalk/gui/light/mcp-agent-instructions.png)
-![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP URL](/AfterTalk/gui/dark/mcp-agent-instructions.png)
+![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP configuration](/AfterTalk/gui/light/mcp-agent-instructions.png)
+![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP configuration](/AfterTalk/gui/dark/mcp-agent-instructions.png)
 
 *Agent Setup Instructions in AfterTalk*
 
@@ -135,6 +135,26 @@ For clients that connect over Streamable HTTP, turn on **Local HTTP Endpoint** i
 http://127.0.0.1:8748/mcp
 ```
 
+Every HTTP request must carry the token shown in **Settings → MCP**, because other programs and user accounts on this computer can also reach the port. Click **Copy** next to **HTTP Token**, or copy a ready-made configuration from **Agent Instructions… → Other**:
+
+```json
+{
+  "mcpServers": {
+    "aftertalk": {
+      "type": "http",
+      "url": "http://127.0.0.1:8748/mcp",
+      "headers": {
+        "Authorization": "Bearer <HTTP Token>"
+      }
+    }
+  }
+}
+```
+
+Requests without the right token get `401 Unauthorized`. AfterTalk creates the token the first time you turn the endpoint on and keeps it in the Keychain on macOS or in an encrypted file on Linux. **Regenerate** replaces it, and clients that use the old one can no longer connect.
+
+`aft mcp --transport http` prints a new token at each start. To use your own, put it in an environment variable and name that variable with `--auth-token-env`.
+
 ## Available tools, profiles & resources
 
 Pass `--profile <all|core|services|p2p|mounts|remote|gui>` to restrict which tool groups are exposed (defaults to `all`). Adding `--read-only` disables all mutating operations across every profile. Both flags run a standalone server even while the desktop app is open; for the app’s own server, use **Settings → MCP**.
@@ -235,6 +255,9 @@ When managing services and transports through MCP tools (`talk_list_interfaces`,
 
 - **Zero-root UDP Ethernet (QEMU) router ports (`router`):** Pass string specs (`"udp-eth://127.0.0.1:15000:110-115:QEMU Lab"` or `"udp://127.0.0.1:15000:nonseed"`) or structured port objects (`{kind: "udp-eth", interface: "127.0.0.1:15000", seed_mode: "seed", network_range: "110-115", zones: ["QEMU Lab"]}`) in `service_start(kind: "router")` to bridge QEMU `-netdev dgram` Classic Mac VMs to P2P, EtherTalk, LToUDP, TashTalk, ARAP, and AURP without elevated privileges.
 - **TashTalk v2 Self-ID & hotplug:** Pass `probe_tashtalk: true` to `talk_list_interfaces` to probe USB serial bridges via Self-ID (`0x04`), omit `serial_device` (or pass `"auto"`) on `type: "tashtalk"` transports, and configure `tashtalk@auto:<net>:<zone>` plus optional `tashtalk_hotplug: false` on `router` services (whose `service_status` counters include `bogus_source_drops`).
-- **Passwords from the environment (`password_env` and the other `…_env` arguments):** The variable's name must begin with `AFTERTALK_`, so an assistant cannot send any other secret of this computer to a server. For AFP servers that accept passwords only unencrypted, pass `uam: "cleartext"` where the tool has it, or `allow_cleartext_password: true` in `credentials`.
+- **Passwords from the environment (`password_env` and the other `…_env` arguments):** The variable's name must begin with `AFTERTALK_`, so an assistant cannot send any other secret of this computer to a server. `credentials.mode: "env"` without `password_env` uses `AFTERTALK_PASSWORD`; nothing is taken from the environment unless a call asks for it. For AFP servers that accept passwords only unencrypted, pass `uam: "cleartext"` where the tool has it, or `allow_cleartext_password: true` in `credentials`.
+- **Saved servers:** With `saved_server`, the server signs in with the user name and password that the AfterTalk desktop app saved for that entry, on macOS and on Linux. If you give another `username`, it uses the password saved for that user. On macOS, the Keychain may ask you to allow access.
+- **Read-only clients and stored passwords:** A read-only client chooses which server it signs in to, so it cannot use passwords that this computer holds: `password_env` and the other `…_env` arguments, `credentials.mode` `env`, `saved` or `keychain`, and saved servers with a password. The call fails with "Read-only clients cannot use passwords stored on this computer". Such a client can sign in as guest or with a `password` it was given. This also applies to every client of a server started with `--read-only`.
+- **Saved servers:** Pass either `saved_server` or `transport`. A saved password is only sent to the saved address.
 - **Ports that dial-in and MacIP clients may reach (`arap`, `macip`):** Clients reach the standard ports of AfterTalk's services on this computer. List others in `additional_host_ports` (for example `[8080]`).
-- **Classic AFP server quirk guards & bridged TCP proxy volumes (`afp_server` / `file_sharing`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` / `auto_restore_type_creator` (boolean, server-wide or per-volume), `guest_write` (boolean, default `false`, server-wide or per-volume: lets guests change files), `uam_policy` (`"uniform"`, `"all"`, `"strict-tcp"`, `"modern-tcp"`; only `"all"` or an explicit list offers Cleartext on TCP/IP), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Bridge upstream AFP-over-TCP servers directly without host mounting by passing `proxy_volumes: [{ host, port?, volume, display_name?, username?, password?, password_env?, guest?, read_only?, guest_write?, allow_cleartext_password? }]` (or `afp://...` URLs) in `service_start` or live via `service_action(action: "add_volume", params: { kind: "remote_afp", ... })`; `service_status` and `list_volumes` report bridged volume metadata with passwords redacted. Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
+- **Classic AFP server quirk guards & bridged TCP proxy volumes (`afp_server` / `file_sharing`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` (boolean, server-wide or per-volume), `guest_write` (boolean, default `false`, server-wide or per-volume: lets guests change files), `uam_policy` (`"uniform"`, `"all"`, `"strict-tcp"`, `"modern-tcp"`; only `"all"` or an explicit list offers Cleartext on TCP/IP), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Bridge upstream AFP-over-TCP servers directly without host mounting by passing `proxy_volumes: [{ host, port?, volume, display_name?, username?, password?, password_env?, guest?, read_only?, guest_write?, allow_cleartext_password? }]` (or `afp://...` URLs) in `service_start` or live via `service_action(action: "add_volume", params: { kind: "remote_afp", ... })`; `service_status` and `list_volumes` report bridged volume metadata with passwords redacted. Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
