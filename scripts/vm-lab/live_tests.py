@@ -71,6 +71,7 @@ class Desktop:
     laserwriter: Point
     first_choice: Tuple[int, int, int, int]  # First row of the Chooser's list
     first_zone: Point  # First row of the Chooser's zone list, shown once there is a router
+    friend_volumes: Tuple[Point, Point]  # Two mounted volumes, with nothing else added to the desktop
     special_menu: Point
     shut_down_item: Point
     hard_disk: Point
@@ -91,6 +92,7 @@ SYSTEM_755 = Desktop(
     laserwriter=(245, 222),
     first_choice=(332, 105, 520, 115),
     first_zone=(120, 237),
+    friend_volumes=((599, 148), (599, 200)),
     special_menu=(231, 10),
     shut_down_item=(231, 140),
     hard_disk=(597, 50),
@@ -111,6 +113,7 @@ MAC_OS_81 = Desktop(
     laserwriter=(201, 211),
     first_choice=(292, 152, 420, 162),
     first_zone=(75, 284),
+    friend_volumes=((591, 168), (591, 232)),
     special_menu=(181, 10),
     shut_down_item=(181, 103),
     hard_disk=(588, 50),
@@ -423,29 +426,39 @@ def test_disconnect_mid_write(lab: Lab) -> None:
 
 
 def test_friends(lab: Lab) -> None:
-    """EXPLORE"""
-    for name in FRIENDS:
-        (lab.dir / name).mkdir()
-        (lab.dir / name / f"From {name}.bin").write_bytes(payload(6, 90_001))
+    """Copy files from two friends who connected at once and share a network number."""
+    files = {name: payload(seed, 300_001) for seed, name in enumerate(FRIENDS, start=6)}
+    for name, data in files.items():
+        lab.dir.joinpath(name).mkdir()
+        lab.dir.joinpath(name, f"From {name}").write_bytes(data)
     friends = lab.start_peers()
     lab.boot()
     for row, name in enumerate(FRIENDS, start=1):  # Row 0 is Alice, the Mac's own zone
         lab.mount(friends[name], f"{name} Files", row)
-    lab.mac.wait_stable(3)
-    lab.mac.screenshot("both")
+
+    for name, icon in zip(FRIENDS, lab.at.friend_volumes):
+        log(f"Copying {name}'s files to the Mac's hard disk")
+        lab.mac.act(lambda: lab.mac.drag(icon, lab.at.hard_disk), 120)
+        lab.mac.wait_stable(6, 120)
+        lab.mac.screenshot(f"copied-{name.lower()}")
+
+    lab.shut_down()
+    with HFSDisk(lab.mac.disk) as disk:
+        for name, wanted in files.items():
+            expect_same(f"{name}'s file", disk.read_file(f":{name} Files:From {name}")[0], wanted)
+    for friend in friends.values():
+        friend.assert_alive()
 
 
 TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
-    "friends-7.5.5": (test_friends, SYSTEM_755),
-    "friends-8.1": (test_friends, MAC_OS_81),
-}
-OTHER_TESTS = {
     "copy-7.5.5": (test_mount_and_copy, SYSTEM_755),
     "print-7.5.5": (test_print, SYSTEM_755),
     "disconnect-7.5.5": (test_disconnect_mid_write, SYSTEM_755),
+    "friends-7.5.5": (test_friends, SYSTEM_755),
     "copy-8.1": (test_mount_and_copy, MAC_OS_81),
     "print-8.1": (test_print, MAC_OS_81),
     "disconnect-8.1": (test_disconnect_mid_write, MAC_OS_81),
+    "friends-8.1": (test_friends, MAC_OS_81),
 }
 
 
