@@ -865,6 +865,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.proDOSInfo = (proDOSInfoCache[rootKey] ?? AFPProDOSInfo.defaultDirectory).wireData
             info.creationDate = afpTimestamp(from: Date())
             info.modificationDate = afpTimestamp(from: Date())
+            // The System 7.5 Finder trusts this count when a whole volume is dragged to another
+            // disk: with 0 it makes an empty folder and never asks for the contents.
+            info.offspringCount = offspringCount(ofDirectoryAt: rootPath)
             logger.debug("getFileDirParams: returning root directory info")
             return info
         }
@@ -1586,13 +1589,20 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 }
                 #endif
             }
-            // Count offspring
-            if let contents = try? FileManager.default.contentsOfDirectory(atPath: url.path) {
-                info.offspringCount = UInt16(contents.filter { !$0.hasPrefix(".") }.count)
-            }
+            info.offspringCount = offspringCount(ofDirectoryAt: url)
         }
 
         return info
+    }
+
+    /// Offspring Count (directory bitmap bit 9): the files and directories directly inside a
+    /// directory, leaving out the dot files that ``enumerate(directoryID:path:)`` hides
+    /// (*Inside AppleTalk*, 2nd Ed., Ch. 13, directory parameters, pp. 13-15–13-16).
+    ///
+    /// The field is two bytes, so larger directories report 65,535.
+    private func offspringCount(ofDirectoryAt url: URL) -> UInt16 {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+        return UInt16(clamping: names.count { !$0.hasPrefix(".") })
     }
 
     private func afpTimestamp(from date: Date) -> UInt32 {

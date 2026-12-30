@@ -133,6 +133,27 @@ struct LocalFilesystemVolumeTests {
         #expect(volume.isReadOnly == false)
     }
 
+    @Test("The volume root reports how many items it holds, like any folder")
+    func testRootOffspringCount() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        let folder = tempDir.appendingPathComponent("Folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        for name in ["One.txt", "Two.txt", "._Two.txt", "Folder/Three.txt"] {
+            try Data("x".utf8).write(to: tempDir.appendingPathComponent(name))
+        }
+
+        let volume = LocalFilesystemVolume(name: "Test", volumeID: 1, rootPath: tempDir, readOnly: false)
+
+        let root = try await volume.getFileDirParams(directoryID: 2, path: "")
+        #expect(root.offspringCount == 3)
+        let listed = try await volume.enumerate(directoryID: 2, path: "")
+        #expect(listed.count == 3)
+        let inner = try await volume.getFileDirParams(directoryID: 2, path: "Folder")
+        #expect(inner.offspringCount == 1)
+    }
+
     @Test("LocalFilesystemVolume read-only mode")
     func testReadOnlyMode() async throws {
         let tempDir = FileManager.default.temporaryDirectory
