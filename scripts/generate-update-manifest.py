@@ -23,6 +23,7 @@ from typing import Dict, Optional, Tuple
 SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 DC_NS = "http://purl.org/dc/elements/1.1/"
 
+# The first match counts, so the CLI tarballs come before the wider desktop pattern.
 # Maps asset filename glob -> UpdateAssetKey in Sources/AfterTalkClient/Update/UpdateManifest.swift.
 ASSET_PATTERNS: Tuple[Tuple[str, str], ...] = (
     ("AfterTalk-*-macOS.dmg", "macos-dmg"),
@@ -34,10 +35,10 @@ ASSET_PATTERNS: Tuple[Tuple[str, str], ...] = (
     ("AfterTalk-*-linux-aarch64.AppImage", "linux-appimage-aarch64"),
     ("AfterTalk-*-linux-x86_64.AppImage.zsync", "linux-appimage-zsync-x86_64"),
     ("AfterTalk-*-linux-aarch64.AppImage.zsync", "linux-appimage-zsync-aarch64"),
-    ("AfterTalk-*-linux-x86_64.tar.gz", "linux-tarball-x86_64"),
-    ("AfterTalk-*-linux-aarch64.tar.gz", "linux-tarball-aarch64"),
     ("AfterTalk-CLI-*-linux-x86_64.tar.gz", "linux-cli-tarball-x86_64"),
     ("AfterTalk-CLI-*-linux-aarch64.tar.gz", "linux-cli-tarball-aarch64"),
+    ("AfterTalk-*-linux-x86_64.tar.gz", "linux-tarball-x86_64"),
+    ("AfterTalk-*-linux-aarch64.tar.gz", "linux-tarball-aarch64"),
 )
 
 

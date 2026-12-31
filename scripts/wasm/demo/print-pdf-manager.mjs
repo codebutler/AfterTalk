@@ -205,10 +205,11 @@ export class PrintPDFManager {
     if (download) {
       return this._triggerDownload(record);
     }
-    const opened = window.open(record.blobUrl, '_blank', 'noopener');
-    if (!opened) {
-      return this._triggerDownload(record);
-    }
+    // With `noopener`, `window.open` returns null whether or not a window has opened (HTML Standard,
+    // "window open steps"). The new page is our own PDF, so take the link to this page away by hand.
+    const opened = window.open(record.blobUrl, '_blank');
+    if (!opened) return this._triggerDownload(record); // blocked
+    try { opened.opener = null; } catch {}
     return true;
   }
 

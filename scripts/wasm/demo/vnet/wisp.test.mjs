@@ -579,3 +579,79 @@ test('VirtualTCPIPRouter Wisp uplink refuses to forward private, loopback, link-
 
   router.destroy();
 });
+
+test('UDP streams are not held back by credit that only TCP streams get', () => {
+  const sock = makeFakeSocket();
+  const client = new WispClient({ url: 'wss://relay.local/', initialBuffer: 2, connect: () => sock, reconnectMs: 0 });
+  sock.emitOpen();
+  const stream = client.open('udp', '1.1.1.1', 123);
+  for (let i = 0; i < 300; i++) stream.send(enc.encode('x'));
+  assert.equal(sock.sent.length, 301);
+  client.destroy();
+});
+
+/** A guest with an open TCP connection to an off-LAN host through a relay that grants `credit`. */
+function guestThroughRelay(credit) {
+  const sw = new L2EthernetSwitch();
+  const router = new VirtualTCPIPRouter({ halfCloseGraceMs: 2000 });
+  router.attachToSwitch(sw);
+  const guestMac = parseMac('b2:22:33:44:55:66');
+  const guestRx = [];
+  sw.attach('guest', (f) => guestRx.push(parseEthernet(f)));
+  const sock = makeFakeSocket();
+  router.enableWisp({ url: 'wss://mock.local/', wispVersion: 1, connect: () => sock, reconnectMs: 0 });
+  sock.emitOpen();
+  router.wisp.client.initialBuffer = credit;
+  let seq = 1000;
+  let ackn = 0;
+  const guestSend = (fields, data) => {
+    sw.send('guest', encodeEthernetFrame({
+      eth: { dest: router.gatewayMac, src: guestMac, ethertype: ETHERTYPE_IPV4 },
+      ipv4: { proto: IPV4_PROTO_TCP, src: parseIpv4('10.0.2.100'), dest: parseIpv4('93.184.216.34') },
+      tcp: { sport: 45000, dport: 21, seq, ackn, winsize: 32768, ack: true, ...fields },
+      tcpData: data,
+    }));
+    seq += (data?.byteLength || 0) + (fields?.syn || fields?.fin ? 1 : 0);
+  };
+  guestSend({ syn: true, ack: false });
+  ackn = guestRx.at(-1).tcp.seq + 1;
+  guestSend({});
+  const frames = (type) => sock.sent.map(parseWispFrame).filter((f) => f.type === type);
+  const acknowledge = (n) => { ackn += n; guestSend({}); };
+  return { router, sock, guestRx, guestSend, frames, acknowledge, streamId: frames(WISP_TYPE.CONNECT)[0].streamId };
+}
+
+test('data queued for the relay is sent before the stream closes', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { router, sock, guestSend, frames, streamId } = guestThroughRelay(4);
+  for (let i = 0; i < 10; i++) guestSend({ psh: true }, enc.encode('chunk'));
+  guestSend({ fin: true });
+  t.mock.timers.tick(10_000);
+  assert.equal(frames(WISP_TYPE.DATA).length, 4);
+  assert.equal(frames(WISP_TYPE.CLOSE).length, 0);
+
+  sock.emitFrame(encodeContinue(streamId, 100));
+  assert.equal(frames(WISP_TYPE.DATA).length, 10);
+  t.mock.timers.tick(2000);
+  assert.equal(frames(WISP_TYPE.CLOSE).length, 1);
+  router.destroy();
+});
+
+test('a guest that closes only its sending side still gets the reply', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { router, sock, guestRx, guestSend, frames, acknowledge, streamId } = guestThroughRelay(100);
+  guestSend({ psh: true }, enc.encode('GET /'));
+  guestSend({ fin: true });
+  t.mock.timers.tick(1500);
+  sock.emitFrame(encodeData(streamId, enc.encode('part 1')));
+  assert.equal(dec.decode(guestRx.at(-1).tcpData), 'part 1');
+  acknowledge(6);
+  t.mock.timers.tick(1500);
+  sock.emitFrame(encodeData(streamId, enc.encode('part 2')));
+  assert.equal(dec.decode(guestRx.at(-1).tcpData), 'part 2');
+  acknowledge(6);
+  assert.equal(frames(WISP_TYPE.CLOSE).length, 0);
+  sock.emitFrame(encodeClose(streamId, WISP_CLOSE.VOLUNTARY));
+  assert.equal(guestRx.at(-1).tcp.fin, true);
+  router.destroy();
+});

@@ -38,12 +38,13 @@ final class IconTextureCache {
     private let client: AFPClient
     private let volumeID: UInt16
 
-    /// Current directory ID (updated by BrowserSession on navigation)
-    var currentDirectoryID: UInt32 = 2
+    /// The folder an item is in: in an expanded list, not the folder the window shows.
+    private let folderID: @MainActor (AFPFileInfo) -> UInt32?
 
-    init(client: AFPClient, volumeID: UInt16) {
+    init(client: AFPClient, volumeID: UInt16, folderID: @escaping @MainActor (AFPFileInfo) -> UInt32?) {
         self.client = client
         self.volumeID = volumeID
+        self.folderID = folderID
     }
 
     deinit {
@@ -88,7 +89,7 @@ final class IconTextureCache {
                 guard item.finderInfo != nil else { return nil }
             }
 
-            let dirID = currentDirectoryID
+            guard let dirID = folderID(item) else { return nil }
             pending.insert(key)
             fetchTasks[key] = Task { @MainActor [weak self] in
                 guard let self else { return }

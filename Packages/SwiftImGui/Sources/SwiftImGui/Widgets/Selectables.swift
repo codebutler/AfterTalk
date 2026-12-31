@@ -53,8 +53,9 @@ public struct Selectable: UIComponent {
         if clicked {
             action?()
             // In native multi-window combo popups, selecting an item closes the popup cleanly.
+            // A list in a dialog stays open.
             if NativeWindowManager.shared.isEnabled,
-               NativeWindowManager.shared.currentRenderingOverlayKey != nil,
+               NativeWindowManager.shared.isRenderingPopup,
                (flags & Int32(ImGuiSelectableFlags_NoAutoClosePopups.rawValue)) == 0 {
                 NativeWindowManager.shared.closeCurrentOverlay()
             }

@@ -940,7 +940,7 @@ if enableGUI {
     packageTargets.append(
         .testTarget(
             name: "AfterTalkGUITests",
-            dependencies: ["AfterTalkGUI", "AFPProtocol", "AppleNetworkAssistant", "AppleTalkCore"],
+            dependencies: ["TestSupport", "AfterTalkGUI", "AFPProtocol", "AppleNetworkAssistant", "AppleTalkCore"],
             swiftSettings: [
                 .interoperabilityMode(.Cxx),
             ],
@@ -1019,7 +1019,7 @@ let nonisolatedNonsendingTargets: Set<String> = [
 /// test bundles just to run `SwiftImGuiTests`.
 if ProcessInfo.processInfo.environment["AFTERTALK_ONLY_GUI_TESTS"] == "1" {
     packageTargets.removeAll {
-        $0.name == "TestSupport" || $0.type == .test && !["SwiftImGuiTests", "AfterTalkGUITests"].contains($0.name)
+        $0.type == .test && !["SwiftImGuiTests", "AfterTalkGUITests"].contains($0.name)
     }
 }
 

@@ -11,16 +11,46 @@ import {
   selectMainAfterTalkRect,
 } from '../ui/desktop-layout.mjs';
 
-export function resolveAssetBase(manifest) {
+function isLoopbackHost(hostname) {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+}
+
+/**
+ * Finds where the emulator engines, ROMs and disk images come from.
+ *
+ * `?assets=` (or `?assetBase=`) in the page address picks another place, for tests. The engines are
+ * JavaScript that runs in this site's origin, and anyone can make a link, so the address may only
+ * name this site, the asset host of the manifest or the page's own configuration, or, while the page
+ * itself is served from this computer, another local server.
+ *
+ * @param {object} manifest - Parsed `machines.json`
+ * @param {{ location?: Location, configured?: string }} [page]
+ */
+export function resolveAssetBase(
+  manifest,
+  { location = globalThis.location, configured = globalThis.window?.AFTERTALK_DEMO_ASSET_BASE } = {},
+) {
+  const known = [configured, manifest.assetBaseUrl, manifest.defaultAssetBaseUrl].filter(Boolean);
+  let base = known[0] || './assets/';
+
   const params = new URLSearchParams(location.search);
-  const override =
-    params.get('assets') ||
-    params.get('assetBase') ||
-    window.AFTERTALK_DEMO_ASSET_BASE ||
-    manifest.assetBaseUrl ||
-    manifest.defaultAssetBaseUrl ||
-    './assets/';
-  return override.endsWith('/') ? override : `${override}/`;
+  const requested = params.get('assets') || params.get('assetBase');
+  if (requested) {
+    const here = new URL(location.href);
+    const url = URL.canParse(requested, here) ? new URL(requested, here) : null;
+    const isWeb = url?.protocol === 'https:' || url?.protocol === 'http:';
+    const trusted = isWeb && (
+      url.origin === here.origin
+      || known.some((entry) => new URL(entry, here).origin === url.origin)
+      || (isLoopbackHost(here.hostname) && isLoopbackHost(url.hostname))
+    );
+    if (trusted) {
+      base = requested;
+    } else {
+      console.warn('[demo] Ignored the asset address in the link: it is not on a known host.');
+    }
+  }
+  return base.endsWith('/') ? base : `${base}/`;
 }
 
 export async function fetchBinaryWithProgress(url, label, onProgress) {
@@ -103,9 +133,10 @@ export function createMachineLauncher({
     }
     machines.delete(machineId);
     rec.detachSwitch?.();
-    try { await rec.host?.destroy(); } catch {}
+    // Before the emulator stops, since the user can open this machine again meanwhile.
     wm.unregister(`machine-${machineId}`);
     rec.winEl.remove();
+    try { await rec.host?.destroy(); } catch {}
     onMachinesChanged?.();
   }
 
@@ -113,9 +144,10 @@ export function createMachineLauncher({
     for (const [machineId, rec] of Array.from(machines.entries())) {
       machines.delete(machineId);
       rec.detachSwitch?.();
-      try { await rec.host?.destroy(); } catch {}
+      // Before the emulator stops, since the user can open this machine again meanwhile.
       wm.unregister(`machine-${machineId}`);
       rec.winEl.remove();
+      try { await rec.host?.destroy(); } catch {}
     }
     onMachinesChanged?.();
   }
@@ -310,7 +342,8 @@ export function createMachineLauncher({
         }
       }
 
-      if (!machines.has(machineId)) return null; // closed while loading
+      // Closed while loading, and perhaps opened again since: then a newer record starts this machine.
+      if (machines.get(machineId) !== record) return null;
 
       if (bootSub) bootSub.textContent = 'Booting Classic Mac OS over EtherTalk Phase 2…';
       record.state = 'booting';
@@ -378,6 +411,10 @@ export function createMachineLauncher({
               ...commonCallbacks,
             });
 
+      if (machines.get(machineId) !== record) { // closed while the emulator started
+        await host.destroy();
+        return null;
+      }
       record.host = host;
       record.detachSwitch = ethSwitch.attach(portId, (frame) => {
         pulseLed();

@@ -28,6 +28,7 @@ import {
   encodeTashTalkSetNodeIDs,
   encodeTashTalkTransmit,
   encodeTashTalkEscapedRX,
+  TashTalkEtherTalkBridge,
   TashTalkRXDecoder,
   syntheticLocalTalkMac,
   isWebSerialSupported,
@@ -428,4 +429,64 @@ test('TashTalk WebSerial bridge translates LLAP <-> EtherTalk Phase 2 over L2Eth
   await bridge.closeTashTalk();
   assert.equal(bridge.getStatus().tashtalkPortOpen, false);
   assert.equal(sw.snapshot().ports.includes('tashtalk-webserial'), false);
+});
+
+test('only AARP and RTMP teach the TashTalk bridge the network number of its cable', () => {
+  const sent = [];
+  const bridge = new TashTalkEtherTalkBridge({ sendEtherTalk: (f) => sent.push(f), sendLLAP: () => {} });
+  const peerMac = [0x02, 0, 0, 0, 0, 9];
+  const snap = (oui, pid, payload) => Uint8Array.from([
+    0x09, 0, 7, 0xff, 0xff, 0xff, ...peerMac, 0, 8 + payload.length, 0xaa, 0xaa, 3, ...oui, pid >> 8, pid & 0xff, ...payload,
+  ]);
+  const ddp = (net, socket, type) => snap([8, 0, 7], 0x809b, [
+    0, 17, 0, 0, 0, 0, net >> 8, net & 0xff, 0xff, 7, socket, socket, type, 1, 2, 3, 4,
+  ]);
+  const aarp = (func, net) => snap([0, 0, 0], 0x80f3, [
+    0, 1, 0x80, 0x9b, 6, 4, 0, func, ...peerMac, 0, net >> 8, net & 0xff, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9,
+  ]);
+  const networkOfShortPacket = () => {
+    bridge.handleLLAPFromTashTalk({
+      destinationNode: 20, sourceNode: 10, lapType: LLAP_TYPE_DDP_SHORT, payload: Uint8Array.from([0, 6, 2, 2, 4, 1]),
+    });
+    const frame = sent.at(-1);
+    return [(frame[26] << 8) | frame[27], (frame[28] << 8) | frame[29]];
+  };
+
+  bridge.handleEtherTalkFromSwitch(ddp(40000, 4, 4)); // from another network, through a router or peer
+  assert.deepEqual(networkOfShortPacket(), [0xff00, 0xff00]);
+  bridge.handleEtherTalkFromSwitch(aarp(2, 1000));
+  assert.deepEqual(networkOfShortPacket(), [1000, 1000]);
+  bridge.handleEtherTalkFromSwitch(ddp(1001, 1, 1)); // RTMP data
+  assert.deepEqual(networkOfShortPacket(), [1001, 1001]);
+});
+
+test('a serial line error does not close the port, a fatal one does', async () => {
+  const virtual = createVirtualSerialPort();
+  const streams = [virtual.port.readable];
+  const controllers = [];
+  const nextStream = () => new ReadableStream({ start(c) { controllers.push(c); } });
+  streams.push(nextStream(), null);
+  // Web Serial: after an error, `readable` is a new stream, or null when the port is lost.
+  Object.defineProperty(virtual.port, 'readable', { get: () => streams[0] });
+  const received = [];
+  const reasons = [];
+  const bridge = new WebSerialBridge({
+    serialProvider: createMockSerialProvider([virtual.port]),
+    onArapRx: (bytes) => received.push(new TextDecoder().decode(bytes)),
+    onArapDisconnect: (reason) => reasons.push(reason),
+  });
+  await bridge.openArap({ baudRate: 19_200, hardwareFlowControl: false });
+
+  const fail = (failNow) => { streams.shift(); failNow(); };
+  fail(() => virtual.errorRx(new DOMException('framing', 'FramingError')));
+  await flush();
+  controllers[0].enqueue(new TextEncoder().encode('ATZ'));
+  await flush();
+  assert.equal(bridge.getStatus().arapPortOpen, true);
+  assert.deepEqual(received, ['ATZ']);
+
+  fail(() => controllers[0].error(new DOMException('gone', 'NetworkError')));
+  await flush();
+  assert.equal(bridge.getStatus().arapPortOpen, false);
+  assert.match(reasons[0], /gone/);
 });

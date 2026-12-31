@@ -160,12 +160,7 @@ extension WASIMCPBridge {
 
         case "open":
             let vol = try reqString(args, "volume")
-            try await managed.session.openVolume(vol)
-            if var fresh = afpSessions[sid],
-               !fresh.openedVolumes.contains(where: { $0.caseInsensitiveCompare(vol) == .orderedSame }) {
-                fresh.openedVolumes.append(vol)
-                afpSessions[sid] = fresh
-            }
+            try await ensureVolumeOpen(vol, sessionID: sid)
             return .successJSON(.object([
                 "session_id": .string(sid),
                 "volume": .string(vol),
@@ -249,6 +244,7 @@ extension WASIMCPBridge {
             "volume": .string(volume),
             "path": .string(normalizedPath.isEmpty ? "/" : normalizedPath),
             "entry": Self.encodeAFPFileInfo(info),
+            "finder_info": info.finderInfo.map { .string($0.data.base64EncodedString()) } ?? .null,
         ]))
     }
 
@@ -326,10 +322,15 @@ extension WASIMCPBridge {
     func handleAFPWriteFile(args: [String: WASIJSONValue]) async throws -> WASIMCPCallResult {
         let sid = try reqString(args, "session_id")
         let path = Self.normalizeAFPPath(try reqString(args, "path"))
-        let content = try reqString(args, "content")
+        // An empty data fork is normal for a Classic Mac application, which is all resource fork.
+        guard let content = args["content"]?.stringValue else {
+            throw WASIMCPError.invalidArgument("Missing required string parameter 'content'.")
+        }
         let encoding = (args["encoding"]?.stringValue ?? "macroman").lowercased()
         let fileType = args["file_type"]?.stringValue
         let creator = args["creator"]?.stringValue
+        let resourceFork = try Self.optionalBase64(args, "resource_fork") ?? Data()
+        let finderInfo = try Self.optionalFinderInfo(args)
         let overwrite = args["overwrite"]?.boolValue ?? false
         let createParents = args["create_parents"]?.boolValue ?? false
 
@@ -374,10 +375,13 @@ extension WASIMCPBridge {
         guard !name.isEmpty else {
             throw WASIMCPError.invalidArgument("The path must specify a file name.")
         }
+        let newInfo = finderInfo
         if overwrite {
-            try await session.replaceFile(name, in: folder) { try await session.upload(payloadData, to: $0, in: folder) }
+            try await session.replaceFile(name, in: folder) {
+                try await session.upload(payloadData, resourceFork: resourceFork, finderInfo: newInfo, to: $0, in: folder)
+            }
         } else {
-            try await session.upload(payloadData, to: name, in: folder)
+            try await session.upload(payloadData, resourceFork: resourceFork, finderInfo: newInfo, to: name, in: folder)
         }
         if let ft = fileType, ft.count == 4, let cr = creator, cr.count == 4 {
             try await session.setTypeCreator(name, in: folder, type: ft, creator: cr)
@@ -387,6 +391,7 @@ extension WASIMCPBridge {
             "session_id": .string(sid),
             "path": .string(path),
             "bytes_written": .int(payloadData.count),
+            "resource_fork_bytes_written": .int(resourceFork.count),
             "encoding": .string(encoding),
         ]))
     }
@@ -413,7 +418,13 @@ extension WASIMCPBridge {
 
         switch action {
         case "mkdir":
+            let finderInfo = try Self.optionalFinderInfo(args)
             try await managed.session.createDirectory(name, in: folder)
+            if let finderInfo, let volumeID = await managed.session.currentVolumeID {
+                try await managed.session.afpClient.setFileDirParams(
+                    volumeID: volumeID, directoryID: folder, path: name, finderInfo: finderInfo
+                )
+            }
             return .successJSON(.object(["session_id": .string(sid), "action": "mkdir", "path": .string(path), "ok": true]))
         case "rename":
             let dst = try reqString(args, "destination")
@@ -421,11 +432,25 @@ extension WASIMCPBridge {
             let newName = dst.replacingOccurrences(of: ":", with: "/")
             try await managed.session.rename(from: name, to: newName, in: folder)
             return .successJSON(.object(["session_id": .string(sid), "action": "rename", "path": .string(path), "destination": .string(dst), "ok": true]))
+        case "move":
+            // The server moves the item itself (FPMoveAndRename; *Inside AppleTalk, 2nd Ed.*, Ch. 13), so
+            // the resource fork, Finder information, dates and the contents of a folder all stay.
+            let dst = Self.normalizeAFPPath(try reqString(args, "destination"))
+            let (newFolder, newName) = try await managed.session.locate(AFPPath("/" + dst))
+            guard !newName.isEmpty else {
+                throw WASIMCPError.invalidArgument("'destination' must be the full new path of the entry.")
+            }
+            if newFolder == folder {
+                try await managed.session.rename(from: name, to: newName, in: folder)
+            } else {
+                try await managed.session.move(name, from: folder, to: newFolder, as: newName)
+            }
+            return .successJSON(.object(["session_id": .string(sid), "action": "move", "path": .string(path), "destination": .string(dst), "ok": true]))
         case "delete":
             try await managed.session.delete(name, in: folder)
             return .successJSON(.object(["session_id": .string(sid), "action": "delete", "path": .string(path), "ok": true]))
         default:
-            throw WASIMCPError.invalidArgument("Unsupported afp_manage_entry action '\(action)'. Expected mkdir, rename, or delete.")
+            throw WASIMCPError.invalidArgument("Unsupported afp_manage_entry action '\(action)'. Expected mkdir, rename, move, or delete.")
         }
     }
 }

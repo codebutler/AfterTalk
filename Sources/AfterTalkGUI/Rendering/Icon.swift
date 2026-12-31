@@ -24,7 +24,12 @@ struct Icon: Screen {
     }
 
     @UIBuilder var body: Void {
-        let resolved = IconRenderer.resolveTexture(for: item, size: size, cache: cache, transform: transform)
+        // An icon that is scrolled out of view is not loaded: a large folder has more of them than the
+        // cache holds, and each would be fetched again as soon as another took its place.
+        let isVisible = UI.isRectVisible(ImVec2(size, size))
+        let resolved = IconRenderer.resolveTexture(
+            for: item, size: size, cache: isVisible ? cache : nil, transform: transform
+        )
         Image(textureID: resolved.textureID, size: ImVec2(size, size), tintColor: resolved.tint)
     }
 }

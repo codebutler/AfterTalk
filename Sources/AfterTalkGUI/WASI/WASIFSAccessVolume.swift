@@ -461,6 +461,7 @@ actor WASIFSAccessForkHandle: ForkHandle {
     /// *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-147–13-148).
     func write(offset: Int64, data: Data) async throws -> Int64 {
         guard !readOnly else { throw AFPVolumeError.accessDenied }
+        let end = try await newLength(offset: offset, adding: data.count)
         if isResourceFork {
             _ = try await bridge.writeResourceFork(
                 handleID: handleID,
@@ -478,7 +479,22 @@ actor WASIFSAccessForkHandle: ForkHandle {
                 truncate: false
             )
         }
-        return offset + Int64(data.count)
+        return end
+    }
+
+    /// Checks where a write or a new fork length ends.
+    ///
+    /// `FPWriteExt` and `FPSetForkParms` (*AFP 3.x*) carry 64-bit values, and the page fills the gap
+    /// between the old end and the new offset with zeros in memory. A fork may therefore grow by at
+    /// most the free space the volume reports, else `kFPDiskFull` (*Inside AppleTalk* p. 13-148).
+    private func newLength(offset: Int64, adding count: Int) async throws -> Int64 {
+        let (end, overflow) = max(0, offset).addingReportingOverflow(Int64(count))
+        guard !overflow else { throw AFPVolumeError.diskFull }
+        if end > WASIFSAccessVolume.reportedFreeBytes {
+            let current = try await getLength()
+            guard end - current <= WASIFSAccessVolume.reportedFreeBytes else { throw AFPVolumeError.diskFull }
+        }
+        return end
     }
 
     /// Queries the current fork length in bytes (`FPGetForkParms`, *Inside AppleTalk* p. 13-96).
@@ -491,7 +507,7 @@ actor WASIFSAccessForkHandle: ForkHandle {
     /// *Inside AppleTalk* p. 13-141).
     func setLength(_ length: Int64) async throws {
         guard !readOnly else { throw AFPVolumeError.accessDenied }
-        let clamped = max(0, length)
+        let clamped = try await newLength(offset: length, adding: 0)
         if isResourceFork {
             _ = try await bridge.writeResourceFork(
                 handleID: handleID,
@@ -572,6 +588,9 @@ actor WASIFSAccessVolume: AFPServerVolume {
 
     // MARK: - AFPServerVolume Conformance
 
+    /// Free space reported to Macs, and the most that one write may add to a fork.
+    static let reportedFreeBytes: Int64 = 256 * 1024 * 1024
+
     /// Reports AFP volume parameters (`FPGetVolParms`, *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-102).
     ///
     /// Uses a 512 MiB Classic-Mac-safe capacity because File System Access does not expose raw
@@ -582,7 +601,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
         info.creationDate = createdAtAFP
         info.modificationDate = Self.afpTimestamp(fromUnixSeconds: Date().timeIntervalSince1970)
         info.totalBytes = 512 * 1024 * 1024
-        info.freeBytes = isReadOnly ? 0 : 256 * 1024 * 1024
+        info.freeBytes = isReadOnly ? 0 : UInt64(Self.reportedFreeBytes)
         info.blockSize = 4096
         return info
     }

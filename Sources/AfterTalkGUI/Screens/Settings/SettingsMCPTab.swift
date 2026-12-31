@@ -181,8 +181,8 @@ extension SettingsScreen {
         Spacing()
 
         // Group 2: Approved Clients & Pending Approvals
-        let hasPendingSelection = mcp.selectedPendingIndex >= 0 && Int(mcp.selectedPendingIndex) < mcp.pendingApprovals.count
-        let hasApprovedSelection = !hasPendingSelection && mcp.selectedApprovedIndex >= 0 && Int(mcp.selectedApprovedIndex) < mcp.approvedClients.count
+        let hasPendingSelection = mcp.selectedPending != nil
+        let hasApprovedSelection = !hasPendingSelection && mcp.selectedApproved != nil
         let mcpErrorReserve: Float = mcp.errorMessage.isEmpty ? 0 : 24
         let clientsTableH = max(130, (UI.contentRegionAvail.y - 68 - mcpErrorReserve).rounded(.down))
 
@@ -214,7 +214,7 @@ extension SettingsScreen {
                         // Pending approval requests first so new connection prompts stand out immediately
                         ForEachIndex(0..<pending.count) { i in
                             let row = pending[i]
-                            let isSelected = (mcp.selectedPendingIndex == Int32(i))
+                            let isSelected = (mcp.selectedPendingID == row.id)
                             let textCol = UI.platinumRowTextColor(selected: isSelected)
                             let statusCol = isSelected ? textCol : UI.platinumWarningTextColor
                             TableNextRow()
@@ -228,15 +228,15 @@ extension SettingsScreen {
                             TableNextColumn()
                             let label = row.version.isEmpty ? row.displayName : "\(row.displayName) \(row.version)"
                             Selectable(
-                                "\(label)##mcp_pend_\(i)",
+                                "\(label)##mcp_pend_\(row.id)",
                                 selected: .constant(isSelected),
                                 flags: ImGuiSelectableFlags(
                                     ImGuiSelectableFlags_SpanAllColumns.rawValue |
                                     ImGuiSelectableFlags_AllowOverlap.rawValue
                                 )
                             ) {
-                                mcp.selectedPendingIndex = Int32(i)
-                                mcp.selectedApprovedIndex = -1
+                                mcp.selectedPendingID = row.id
+                                mcp.selectedApprovedID = nil
                             }
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                             .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
@@ -244,8 +244,8 @@ extension SettingsScreen {
                             .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
                             .contextMenu {
                                 let _ = {
-                                    mcp.selectedPendingIndex = Int32(i)
-                                    mcp.selectedApprovedIndex = -1
+                                    mcp.selectedPendingID = row.id
+                                    mcp.selectedApprovedID = nil
                                 }()
                                 MenuItem("Approve") { mcp.approveSelectedPending() }
                                 MenuItem("Deny") { mcp.denySelectedPending() }
@@ -267,7 +267,7 @@ extension SettingsScreen {
                         // Approved clients
                         ForEachIndex(0..<approved.count) { i in
                             let row = approved[i]
-                            let isSelected = (!hasPendingSelection && mcp.selectedApprovedIndex == Int32(i))
+                            let isSelected = (!hasPendingSelection && mcp.selectedApprovedID == row.id)
                             let textCol = UI.platinumRowTextColor(selected: isSelected)
                             TableNextRow()
                             if isSelected {
@@ -280,15 +280,15 @@ extension SettingsScreen {
                             TableNextColumn()
                             let label = row.version.isEmpty ? row.displayName : "\(row.displayName) \(row.version)"
                             Selectable(
-                                "\(label)##mcp_appr_\(i)",
+                                "\(label)##mcp_appr_\(row.id)",
                                 selected: .constant(isSelected),
                                 flags: ImGuiSelectableFlags(
                                     ImGuiSelectableFlags_SpanAllColumns.rawValue |
                                     ImGuiSelectableFlags_AllowOverlap.rawValue
                                 )
                             ) {
-                                mcp.selectedApprovedIndex = Int32(i)
-                                mcp.selectedPendingIndex = -1
+                                mcp.selectedApprovedID = row.id
+                                mcp.selectedPendingID = nil
                             }
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                             .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
@@ -296,8 +296,8 @@ extension SettingsScreen {
                             .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
                             .contextMenu {
                                 let _ = {
-                                    mcp.selectedApprovedIndex = Int32(i)
-                                    mcp.selectedPendingIndex = -1
+                                    mcp.selectedApprovedID = row.id
+                                    mcp.selectedPendingID = nil
                                 }()
                                 MenuItem("Revoke") { mcp.revokeSelectedApproved() }
                             }

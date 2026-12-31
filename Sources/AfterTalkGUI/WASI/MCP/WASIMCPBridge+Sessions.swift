@@ -122,7 +122,10 @@ extension WASIMCPBridge {
             if let v = requestedVolume, !v.isEmpty {
                 try await ensureVolumeOpen(v, sessionID: sid)
                 volName = v
-            } else if let existing = managed.openedVolumes.first {
+            } else if let current = await managed.session.volumeName {
+                volName = current
+            } else if let existing = managed.openedVolumes.last {
+                try await ensureVolumeOpen(existing, sessionID: sid)
                 volName = existing
             } else {
                 let vols = try await managed.session.listVolumes()
@@ -189,12 +192,17 @@ extension WASIMCPBridge {
         throw WASIMCPError.invalidArgument("Provide 'session_id' (from afp_connect), 'target', or 'server'.")
     }
 
+    /// Makes `volumeName` the session's current volume, which every file operation of `AFPSession` acts
+    /// on. A volume that was opened earlier is opened again when another one became current since.
     func ensureVolumeOpen(_ volumeName: String, sessionID: String) async throws {
         guard let managed = afpSessions[sessionID] else {
             throw WASIMCPError.sessionNotFound(sessionID)
         }
-        if !managed.openedVolumes.contains(where: { $0.caseInsensitiveCompare(volumeName) == .orderedSame }) {
-            try await managed.session.openVolume(volumeName)
+        let current = await managed.session.volumeName
+        if current?.caseInsensitiveCompare(volumeName) != .orderedSame {
+            // Under the name it was opened with, so that `afp_volumes` closes the same volume.
+            let knownName = managed.openedVolumes.first { $0.caseInsensitiveCompare(volumeName) == .orderedSame }
+            try await managed.session.openVolume(knownName ?? volumeName)
             guard var fresh = afpSessions[sessionID] else {
                 throw WASIMCPError.sessionNotFound(sessionID)
             }

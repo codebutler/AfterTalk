@@ -79,13 +79,7 @@ public struct KeyboardShortcut: UIComponent {
         }
 
         // Require exact match across all modifier keys.
-        // Dear ImGui swaps ImGuiMod_Super <-> ImGuiMod_Ctrl when ConfigMacOSXBehaviors is true.
-        let commandDown = io.pointee.ConfigMacOSXBehaviors ? io.pointee.KeyCtrl : io.pointee.KeySuper
-        let controlDown = io.pointee.ConfigMacOSXBehaviors ? io.pointee.KeySuper : io.pointee.KeyCtrl
-        if modifiers.contains(.command) != commandDown        { return }
-        if modifiers.contains(.shift)   != io.pointee.KeyShift { return }
-        if modifiers.contains(.alt)     != io.pointee.KeyAlt   { return }
-        if modifiers.contains(.ctrl)    != controlDown        { return }
+        if modifiers != UI.heldModifiers { return }
 
         if ImGui.IsKeyPressed(key, false) {
             action()

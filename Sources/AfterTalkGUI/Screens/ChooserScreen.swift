@@ -127,10 +127,6 @@ struct ChooserBodyView: Screen {
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
             .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
         }
-
-        // Classic Mac OS 9 Network Assistant & Timbuktu modals
-        ANAActionModals(appState: state)
-        TimbuktuActionModals(appState: state)
     }
 
     // MARK: - Left Column (Classic Chooser Icon Well + Optional AppleTalk Zones List)
@@ -771,9 +767,7 @@ struct ChooserBodyView: Screen {
                 tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
             }
             MenuItem("Send FlashNote...") { [self] in
-                tb.flashNoteHostID = tbEntry.id
-                tb.flashNoteDraft = ""
-                tb.showFlashNoteModal = true
+                tb.promptFlashNote(to: tbEntry)
             }
         }
         if machine != nil, let tbEntry {
@@ -785,9 +779,7 @@ struct ChooserBodyView: Screen {
                 tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
             }
             MenuItem("Send FlashNote...") { [self] in
-                tb.flashNoteHostID = tbEntry.id
-                tb.flashNoteDraft = ""
-                tb.showFlashNoteModal = true
+                tb.promptFlashNote(to: tbEntry)
             }
         }
         if let ppcEP = host.programLinkingEndpoint {

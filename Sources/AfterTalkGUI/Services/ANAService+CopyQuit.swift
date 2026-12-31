@@ -122,7 +122,7 @@ extension ANAService {
 
         if let session = machine.activeSession {
             let staged = takeStagedCopyItem(at: trimmedPath)
-            copyItemsRunning += 1
+            copyingMachineIDs.append(machine.id)
             copyItemsProgressFraction = 0
             copyItemsProgressLabel = "Preparing \(displayName)..."
             statusFeedback = "Copying \"\(displayName)\" to \(machine.endpoint.name)..."
@@ -131,7 +131,9 @@ extension ANAService {
                 defer { staged.map(StagedItem.remove(at:)) }
                 guard let self else { return }
                 defer {
-                    self.copyItemsRunning -= 1
+                    if let index = self.copyingMachineIDs.firstIndex(of: machine.id) {
+                        self.copyingMachineIDs.remove(at: index)
+                    }
                 }
                 do {
                     let item = try await PlatformBridge.loadLocalANACopyItem(
@@ -165,7 +167,7 @@ extension ANAService {
                         win.statusText = win.isControlMode ? "Controlling" : "Observing"
                     }
                 } catch {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    self.requestFailed(error, session: session, machine: machine)
                 }
             }
         } else {
@@ -226,7 +228,7 @@ extension ANAService {
                     self.statusFeedback = res.message
                     self.errorMessage = ""
                 } catch {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    self.requestFailed(error, session: session, machine: machine)
                 }
             }
         } else {
