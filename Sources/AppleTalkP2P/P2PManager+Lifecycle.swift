@@ -233,13 +233,17 @@ extension P2PManager {
 
     // MARK: - Visibility
 
-    /// Announces the settings if the relays or the visibility are not those in `old`; `nil` always announces.
-    func configChanged(from old: P2PNodeConfig?) async {
+    /// Announces the settings if the relays or the visibility in `new` are not those in `old`; `nil` always
+    /// announces. `config` can already be newer than `new`, and is what is applied.
+    func configChanged(from old: P2PNodeConfig?, to new: P2PNodeConfig) async {
         // First: guests can read shares until they are gone, and connecting to relays can take seconds.
         await dropInboundGuestsUnlessPublic()
-        let relaysChanged = old.map { $0.relays != config.relays } ?? false
-        if relaysChanged { await signaling.setRelays(config.relays) }
-        guard isRunning, relaysChanged || config.visibility != old?.visibility else { return }
+        let relaysChanged = old.map { $0.relays != new.relays } ?? false
+        if relaysChanged {
+            await signaling.setRelays(config.relays)
+            relayChangesInProgress -= 1
+        }
+        guard isRunning, relaysChanged || new.visibility != old?.visibility else { return }
         if relaysChanged {
             // New relays have neither this node's key card (§3.2.1) nor its Directory card. The
             // schedule sees only the number of relays, which a swap does not change.

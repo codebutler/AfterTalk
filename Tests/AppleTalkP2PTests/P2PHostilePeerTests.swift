@@ -877,6 +877,50 @@ struct P2PLinkAndGuestTests {
         await node.stop()
     }
 
+    /// An announcement can come due at any time, also while the relays are being changed.
+    @Test("New Directory details go only to the new relays")
+    func directoryCardDuringRelayChange() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(try identity(112), signaling: signaling, visibility: .discoverable)
+        await node.start()
+        let topic = TrysteroTopics.directoryTopicHash
+        let before = signaling.contents(topic).count
+        let during = Mutex<Int?>(nil)
+        signaling.onSetRelays {
+            await node.periodicMaintenance(publishPresence: true)
+            during.withLock { $0 = signaling.contents(topic).count }
+        }
+        await node.updateConfig {
+            $0.note = "new"
+            $0.relays = ["ws://127.0.0.1:9/"]
+        }
+        #expect(during.withLock { $0 } == before)
+        #expect(signaling.contents(topic).count == before + 1)
+        await node.periodicMaintenance(publishPresence: true)
+        #expect(signaling.contents(topic).count == before + 2)
+        await node.stop()
+    }
+
+    @Test("A node still announces itself after its relays were changed and changed back at once")
+    func directoryCardAfterRevertedRelayChange() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(try identity(113), signaling: signaling, visibility: .discoverable)
+        await node.start()
+        let relays = await node.currentConfig().relays
+        // The change back arrives while the first one still waits for the relays or the guests.
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<50 {
+                group.addTask { await node.updateConfig { $0.relays = ["ws://127.0.0.1:9/"]; $0.zoneName = "Z" } }
+                group.addTask { await node.updateConfig { $0.relays = relays; $0.zoneName = "Y" } }
+            }
+        }
+        #expect(await node.relayChangesInProgress == 0)
+        let before = signaling.contents(TrysteroTopics.directoryTopicHash).count
+        await node.periodicMaintenance(publishPresence: true)
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == before + 1)
+        await node.stop()
+    }
+
     /// `docs/P2P_PROTOCOL.md` §3.2.1: the number of relays stays the same, so only the settings tell.
     @Test("An unlisted node gives its key card to a relay that replaces another")
     func keyCardAfterRelaySwap() async throws {
