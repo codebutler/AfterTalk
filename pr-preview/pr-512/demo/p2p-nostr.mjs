@@ -211,16 +211,18 @@ export class NostrRelayPool {
   }
 
   publish(topicTag, content, ephemeral = true) {
-    const kind = ephemeral ? 20000 : 30078;
-    const built = buildSignedNostrEvent({
-      secretKey32: this._ephemeralSecret,
-      kind,
-      topicTag,
-      content,
+    return this._publish({
+      secretKey32: this._ephemeralSecret, kind: ephemeral ? 20000 : 30078, topicTag, content,
     });
-    if (!built) {
-      throw new Error('Failed to sign NIP-01 Nostr event');
-    }
+  }
+
+  /** Publishes content that relays store and that replaces what `secretKey32` published there before. */
+  publishReplacing(topicTag, content, secretKey32) {
+    return this._publish({ secretKey32, kind: 30078, topicTag, content, dTag: topicTag });
+  }
+
+  _publish(fields) {
+    const built = buildSignedNostrEvent(fields);
     this._recordSeen(built.id);
     let sent = 0;
     for (const slot of this._slots.values()) {
