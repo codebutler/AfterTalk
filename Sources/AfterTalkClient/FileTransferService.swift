@@ -199,33 +199,31 @@ public actor FileTransferService {
             resourceFork: resourceFork,
             accessMode: .readOnly
         )
-        // Close on every path, including a thrown error or cancellation: a
-        // leaked fork reference stays open on the server until the session ends.
-        defer { await closeFork(forkRef) }
+        return try await closing(forkRef) {
+            var transferred: Int64 = 0
+            while transferred < expectedLength {
+                try Task.checkCancellation()
 
-        var transferred: Int64 = 0
-        while transferred < expectedLength {
-            try Task.checkCancellation()
+                let remaining = expectedLength - transferred
+                let toRead = Int32(min(Int64(Self.chunkSize), remaining))
+                let chunk = try await client.read(
+                    forkRefNum: forkRef, offset: Int32(transferred), length: toRead)
 
-            let remaining = expectedLength - transferred
-            let toRead = Int32(min(Int64(Self.chunkSize), remaining))
-            let chunk = try await client.read(
-                forkRefNum: forkRef, offset: Int32(transferred), length: toRead)
+                if chunk.isEmpty {
+                    // The fork ended early. Accepting this as "done", which both
+                    // frontends did, produces a truncated file that reports
+                    // success.
+                    throw TransferError.prematureEndOfFile(
+                        expected: expectedLength, received: transferred)
+                }
 
-            if chunk.isEmpty {
-                // The fork ended early. Accepting this as "done", which both
-                // frontends did, produces a truncated file that reports
-                // success.
-                throw TransferError.prematureEndOfFile(
-                    expected: expectedLength, received: transferred)
+                try output.write(contentsOf: chunk)
+                transferred += Int64(chunk.count)
+                progress(transferred)
             }
 
-            try output.write(contentsOf: chunk)
-            transferred += Int64(chunk.count)
-            progress(transferred)
+            return transferred
         }
-
-        return transferred
     }
 
     private func downloadResourceFork(
@@ -313,86 +311,86 @@ public actor FileTransferService {
                 resourceFork: false,
                 accessMode: .readWrite
             )
-            defer { await closeFork(forkRef) }
+            return try await closing(forkRef) {
+                let input = try FileHandle(forReadingFrom: source)
+                defer { try? input.close() }
 
-            let input = try FileHandle(forReadingFrom: source)
-            defer { try? input.close() }
+                let writeChunk = await writeChunkSize()
+                var offset: Int64 = 0
+                while offset < size {
+                    try Task.checkCancellation()
 
-            let writeChunk = await writeChunkSize()
-            var offset: Int64 = 0
-            while offset < size {
-                try Task.checkCancellation()
+                    let remaining = size - offset
+                    let toRead = Int(min(Int64(writeChunk), remaining))
+                    guard let chunk = try input.read(upToCount: toRead), !chunk.isEmpty else {
+                        throw TransferError.prematureEndOfFile(expected: size, received: offset)
+                    }
 
-                let remaining = size - offset
-                let toRead = Int(min(Int64(writeChunk), remaining))
-                guard let chunk = try input.read(upToCount: toRead), !chunk.isEmpty else {
-                    throw TransferError.prematureEndOfFile(expected: size, received: offset)
+                    let written = try await client.write(
+                        forkRefNum: forkRef, offset: Int32(offset), data: chunk)
+                    // The server reports the offset just past the last byte it
+                    // wrote. A short write is not a failure — over ASP the server
+                    // takes at most one quantum per request, so a large chunk is
+                    // expected to come back short — but no progress at all is,
+                    // because continuing would spin forever writing nothing.
+                    guard Int64(written) > offset else {
+                        throw TransferError.prematureEndOfFile(
+                            expected: size, received: Int64(written))
+                    }
+                    guard Int64(written) <= offset + Int64(chunk.count) else {
+                        throw TransferError.prematureEndOfFile(
+                            expected: size, received: Int64(written))
+                    }
+
+                    if Int64(written) != offset + Int64(chunk.count) {
+                        // The server took less than was offered, so the next read
+                        // has to start where it actually stopped rather than where
+                        // the file handle happens to be.
+                        try input.seek(toOffset: UInt64(written))
+                    }
+                    offset = Int64(written)
+                    bytesSent = offset
+                    progress?(
+                        TransferProgress(
+                            bytesTransferred: offset,
+                            totalBytes: size,
+                            entriesCompleted: 0,
+                            totalEntries: 1,
+                            currentEntry: name
+                        ))
                 }
 
-                let written = try await client.write(
-                    forkRefNum: forkRef, offset: Int32(offset), data: chunk)
-                // The server reports the offset just past the last byte it
-                // wrote. A short write is not a failure — over ASP the server
-                // takes at most one quantum per request, so a large chunk is
-                // expected to come back short — but no progress at all is,
-                // because continuing would spin forever writing nothing.
-                guard Int64(written) > offset else {
-                    throw TransferError.prematureEndOfFile(
-                        expected: size, received: Int64(written))
-                }
-                guard Int64(written) <= offset + Int64(chunk.count) else {
-                    throw TransferError.prematureEndOfFile(
-                        expected: size, received: Int64(written))
+                // Ask the server to commit the data fork before moving on, so a
+                // failure here is reported rather than discovered later.
+                try await client.flushFork(forkRef)
+
+                if request.metadata.contains(.resourceFork),
+                   let resourceFork = MetadataWriter.readResourceFork(at: source),
+                   !resourceFork.isEmpty {
+                    try await uploadResourceFork(
+                        resourceFork,
+                        volumeID: volumeID,
+                        directoryID: directoryID,
+                        name: name
+                    )
                 }
 
-                if Int64(written) != offset + Int64(chunk.count) {
-                    // The server took less than was offered, so the next read
-                    // has to start where it actually stopped rather than where
-                    // the file handle happens to be.
-                    try input.seek(toOffset: UInt64(written))
+                if request.metadata.contains(.finderInfo),
+                   let rawFinderInfo = MetadataWriter.readFinderInfo(at: source),
+                   rawFinderInfo.count >= 32 {
+                    // A metadata failure fails the transfer: a file that arrives
+                    // without its type and creator opens as the wrong thing on a
+                    // Classic Mac, which is not a successful copy.
+                    try await client.setFileDirParams(
+                        volumeID: volumeID,
+                        directoryID: directoryID,
+                        path: name,
+                        finderInfo: FinderInfo(data: Data(rawFinderInfo.prefix(32)))
+                    )
                 }
-                offset = Int64(written)
-                bytesSent = offset
-                progress?(
-                    TransferProgress(
-                        bytesTransferred: offset,
-                        totalBytes: size,
-                        entriesCompleted: 0,
-                        totalEntries: 1,
-                        currentEntry: name
-                    ))
+
+                return .succeeded(bytesTransferred: offset)
             }
-
-            // Ask the server to commit the data fork before moving on, so a
-            // failure here is reported rather than discovered later.
-            try await client.flushFork(forkRef)
-
-            if request.metadata.contains(.resourceFork),
-               let resourceFork = MetadataWriter.readResourceFork(at: source),
-               !resourceFork.isEmpty {
-                try await uploadResourceFork(
-                    resourceFork,
-                    volumeID: volumeID,
-                    directoryID: directoryID,
-                    name: name
-                )
-            }
-
-            if request.metadata.contains(.finderInfo),
-               let rawFinderInfo = MetadataWriter.readFinderInfo(at: source),
-               rawFinderInfo.count >= 32 {
-                // A metadata failure fails the transfer: a file that arrives
-                // without its type and creator opens as the wrong thing on a
-                // Classic Mac, which is not a successful copy.
-                try await client.setFileDirParams(
-                    volumeID: volumeID,
-                    directoryID: directoryID,
-                    path: name,
-                    finderInfo: FinderInfo(data: Data(rawFinderInfo.prefix(32)))
-                )
-            }
-
-            return .succeeded(bytesTransferred: offset)
         } catch is CancellationError {
             return .cancelled(completed: [], partialEntry: name)
         } catch {
@@ -449,32 +447,41 @@ public actor FileTransferService {
             resourceFork: true,
             accessMode: .readWrite
         )
-        defer { await closeFork(forkRef) }
-
-        let writeChunk = await writeChunkSize()
-        var offset = 0
-        while offset < data.count {
-            try Task.checkCancellation()
-            let end = min(offset + writeChunk, data.count)
-            let chunk = data.subdata(in: offset..<end)
-            let written = try await client.write(
-                forkRefNum: forkRef, offset: Int32(offset), data: chunk)
-            // As with the data fork: a short write is the server taking one
-            // quantum, not a failure. No progress is a failure.
-            guard Int(written) > offset, Int(written) <= end else {
-                throw TransferError.prematureEndOfFile(
-                    expected: Int64(data.count), received: Int64(written))
+        return try await closing(forkRef) {
+            let writeChunk = await writeChunkSize()
+            var offset = 0
+            while offset < data.count {
+                try Task.checkCancellation()
+                let end = min(offset + writeChunk, data.count)
+                let chunk = data.subdata(in: offset..<end)
+                let written = try await client.write(
+                    forkRefNum: forkRef, offset: Int32(offset), data: chunk)
+                // As with the data fork: a short write is the server taking one
+                // quantum, not a failure. No progress is a failure.
+                guard Int(written) > offset, Int(written) <= end else {
+                    throw TransferError.prematureEndOfFile(
+                        expected: Int64(data.count), received: Int64(written))
+                }
+                offset = Int(written)
             }
-            offset = Int(written)
-        }
 
-        try await client.flushFork(forkRef)
+            try await client.flushFork(forkRef)
+        }
     }
 
-    /// Closes the fork before the transfer returns, also a cancelled one: the caller may delete the partial file, which
-    /// a server refuses while a fork is open.
-    private func closeFork(_ forkRef: UInt16) async {
-        await Task { [client] in try? await client.closeFork(forkRef) }.value
+    /// Runs `transfer`, then closes the fork before it returns, also after an error or a cancellation: the caller may
+    /// delete the partial file, which a server refuses while a fork is open. A cancelled task can't send requests, so
+    /// another one does.
+    private func closing<Result>(_ forkRef: UInt16, _ transfer: () async throws -> Result) async throws -> Result {
+        let close = { [client] in await Task { try? await client.closeFork(forkRef) }.value }
+        do {
+            let result = try await transfer()
+            await close()
+            return result
+        } catch {
+            await close()
+            throw error
+        }
     }
 
     private func remoteExists(volumeID: UInt16, directoryID: UInt32, name: String) async -> Bool {
