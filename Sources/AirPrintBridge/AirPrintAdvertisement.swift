@@ -169,6 +169,8 @@ public enum AirPrintAdvertisement {
 public final class AirPrintBonjourAdvertiser: @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.airprint.bonjour")
     private let queue = DispatchQueue(label: "com.codebutler.aftertalk.airprint.bonjour", qos: .utility)
+    /// Set on ``queue`` only.
+    private let isOnQueue = DispatchSpecificKey<Bool>()
 
     #if os(macOS)
     private var serviceRefs: [DNSServiceRef] = unsafe []
@@ -176,10 +178,18 @@ public final class AirPrintBonjourAdvertiser: @unchecked Sendable {
     private var avahiProcesses: [Process] = []
     #endif
 
-    public init() {}
+    public init() {
+        queue.setSpecific(key: isOnQueue, value: true)
+    }
 
+    /// The last reference can go away on the queue itself, at the end of ``stop()``. Waiting for the
+    /// queue there would end the process.
     deinit {
-        stopSync()
+        if DispatchQueue.getSpecific(key: isOnQueue) == true {
+            teardownOnQueue()
+        } else {
+            queue.sync { teardownOnQueue() }
+        }
     }
 
     /// Start advertising all enabled `printers` at `port` (using `host` in `adminurl=`).
@@ -200,13 +210,6 @@ public final class AirPrintBonjourAdvertiser: @unchecked Sendable {
     /// Stop all active Bonjour / Avahi advertisements asynchronously on the advertiser's serial queue.
     public func stop() {
         queue.async { [self] in
-            self.teardownOnQueue()
-        }
-    }
-
-    /// Synchronously tear down registrations (used in `deinit` and deterministic test cleanup).
-    public func stopSync() {
-        queue.sync { [self] in
             self.teardownOnQueue()
         }
     }

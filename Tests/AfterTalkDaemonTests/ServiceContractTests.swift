@@ -221,15 +221,12 @@ struct ServiceContract: Sendable, CustomTestStringConvertible {
 }
 
 /// A supervisor whose peers use an identity of their own and no relays.
-private func makeSupervisor() async throws -> DaemonSupervisor {
-    let supervisor = DaemonSupervisor(config: DaemonConfig(hostName: "Contract"))
-    let peers = P2PManager(
+private func makeSupervisor() throws -> DaemonSupervisor {
+    DaemonSupervisor(config: DaemonConfig(hostName: "Contract"), p2pManager: P2PManager(
         identity: try NodeIdentity(), trustStore: TrustStore(storageURL: nil),
         signaling: InMemorySignalingClient(hub: InMemorySignalingHub()),
         inMemoryPeerNetwork: InMemoryPeerNetwork(), enableSTUN: false
-    )
-    await supervisor.setP2PManager(peers, started: false)
-    return supervisor
+    ))
 }
 
 /// `value` as one line for each field, with `*` for what differs from run to run.
@@ -298,7 +295,7 @@ struct ServiceContractTests {
     func answers(contract: ServiceContract) async throws {
         let setup = try Setup()
         defer { setup.remove() }
-        let supervisor = try await makeSupervisor()
+        let supervisor = try makeSupervisor()
         let config = contract.config(setup.here)
         var found = ["# start"]
         found += await answer(setup.here) {
@@ -322,7 +319,7 @@ struct ServiceContractTests {
     func actionsWithoutService() async throws {
         let setup = try Setup()
         defer { setup.remove() }
-        let supervisor = try await makeSupervisor()
+        let supervisor = try makeSupervisor()
         var found: [String] = []
         for request in ServiceContract.withoutService {
             found.append("# \(request.serviceID) \(request.action)")
@@ -336,12 +333,38 @@ struct ServiceContractTests {
         try check(found, "without service")
     }
 
+    /// `aft daemon config add-service` names a service after its kind.
+    @Test("A running service named after its kind answers for itself", arguments: ["netboot", "backup"])
+    func serviceNamedAfterItsKind(kind: String) async throws {
+        let setup = try Setup()
+        defer { setup.remove() }
+        let supervisor = try makeSupervisor()
+        let contract = try #require(ServiceContract.all.first { $0.kind == kind })
+        _ = try await supervisor.startService(kind: kind, config: contract.config(setup.here), serviceID: kind)
+        let own = kind == "backup" ? ("list_snapshots", ["job_id": DaemonValue.string("first")]) : ("list_images", [:])
+        let answer = try await supervisor.serviceAction(serviceID: kind, action: own.0, params: own.1)
+        #expect(answer["service_id"]?.stringValue == kind)
+        // It can also look into another folder.
+        let folder = DaemonValue.string(setup.here.folder)
+        let other = try await supervisor.serviceAction(
+            serviceID: kind, action: own.0, params: kind == "backup" ? ["destination": folder] : ["images_dir": folder]
+        )
+        #expect(other[kind == "backup" ? "destination" : "images_dir"] == folder)
+        if kind == "netboot" {
+            for name in ["clients_dir", "boot_dir"] {
+                let answer = try await supervisor.serviceAction(serviceID: kind, action: own.0, params: [name: folder])
+                #expect(answer["images_dir"] != nil, "\(name) is about another folder too")
+            }
+        }
+        await supervisor.shutdown()
+    }
+
     /// A leftover listener would keep the port, and a leftover AppleTalk node its place on the network.
     @Test("A stopped service leaves nothing open and starts again under the same ID", arguments: ServiceContract.all)
     func startAgain(contract: ServiceContract) async throws {
         let setup = try Setup()
         defer { setup.remove() }
-        let supervisor = try await makeSupervisor()
+        let supervisor = try makeSupervisor()
         let config = contract.config(setup.here).merging(contract.on(port: try await freePort())) { $1 }
         for _ in 1...2 {
             _ = try await supervisor.startService(kind: contract.kind, config: config, serviceID: "it")
@@ -356,6 +379,31 @@ struct ServiceContractTests {
         #expect(summaries.map(\.kind) == [try #require(DaemonServiceKind.parse(contract.kind))])
         await supervisor.shutdown()
         #expect(await supervisor.listServiceSummaries().isEmpty)
+        #expect(await setup.hub.waitForPeerCount(0))
+    }
+
+    /// All monitors share one list of packets. Opening the network takes a while, so the first one is
+    /// still starting when the second one is asked for.
+    @Test("Of two packet monitors that start at once, one is refused")
+    func twoMonitors() async throws {
+        let setup = try Setup()
+        defer { setup.remove() }
+        let supervisor = try makeSupervisor()
+        let config = ["transport": setup.here.transport]
+        let started = await withTaskGroup(of: Bool.self) { group in
+            for id in ["a", "b"] {
+                group.addTask {
+                    (try? await supervisor.startService(kind: "packet_monitor", config: config, serviceID: id)) != nil
+                }
+            }
+            return await group.reduce(into: [Bool]()) { $0.append($1) }
+        }
+        #expect(started.count { $0 } == 1)
+        #expect(await supervisor.packetBufferSnapshot().isCapturing)
+        // The refused one holds nothing, so another can start once the first stops.
+        for service in await supervisor.listServiceSummaries() { _ = try await supervisor.stopService(serviceID: service.id) }
+        _ = try await supervisor.startService(kind: "packet_monitor", config: config, serviceID: "c")
+        await supervisor.shutdown()
         #expect(await setup.hub.waitForPeerCount(0))
     }
 
@@ -379,7 +427,7 @@ struct ServiceContractTests {
         default:
             break
         }
-        let supervisor = try await makeSupervisor()
+        let supervisor = try makeSupervisor()
         await #expect(throws: (any Error).self) { try await supervisor.startService(kind: kind, config: config) }
         #expect(await supervisor.listServiceSummaries().isEmpty)
         #expect(await setup.hub.waitForPeerCount(0))
