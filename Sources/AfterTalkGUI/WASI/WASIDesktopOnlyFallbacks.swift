@@ -2,8 +2,8 @@
 // AfterTalkGUI
 //
 // Browser/WASI fallbacks for desktop-only OS services (local Unix/HTTP MCP server,
-// macOS FSKit / Linux FUSE 3 filesystem mounts, and privileged UDP BSDP/TFTP NetBoot).
-// Isolating these here allows all native MCP, FSKit, NetBoot, and ScreenshotCapture
+// macOS FSKit / Linux FUSE 3 filesystem mounts).
+// Isolating these here allows all native MCP, FSKit, and ScreenshotCapture
 // files to remain 100% free of `#if os(WASI)` guards.
 
 #if os(WASI)
@@ -12,7 +12,6 @@ import Foundation
 import AfterTalkClient
 import AppleTalkCore
 import CImGui
-import NetBootServer
 import SwiftImGui
 
 // MARK: - Browser WebMCP Bridge & Platinum UI
@@ -531,179 +530,6 @@ final class FSKitMountService {
             statusMessage = ""
         }
     }
-}
-
-// MARK: - NetBoot Server Fallback
-
-struct NetBootActivityRow: Sendable, Equatable, Identifiable {
-    let id: String
-    let protocolLabel: String
-    let clientLabel: String
-    let hardwareOrIPLabel: String
-    let detailLabel: String
-    let timestamp: Date
-}
-
-@MainActor
-final class NetBootSharingService {
-    @State var selectedModeTab: Int32 = 0
-    @State var enablePowerPCNetBoot: Bool = true
-    @State var imagesDirectory: String = ""
-    @State var serverIPText: String = "127.0.0.1"
-    @State var serverName: String = "AfterTalk NetBoot"
-    @State var tftpPortText: String = "69"
-    @State var bsdpPortText: String = "67"
-    @State var afpPortText: String = "548"
-    @State var startAFPServer: Bool = true
-    @State var autoStart: Bool = false
-
-    @State var enableNetBoot1: Bool = false
-    @State var netBoot1RangeText: String = ""
-    @State var netBoot1MaskText: String = "255.255.255.0"
-    @State var netBoot1ReservationsText: String = ""
-    @State var showReservationsModal: Bool = false
-    @State var selectedReservationIndex: Int32 = -1
-    @State var draftReservationMAC: String = ""
-    @State var draftReservationIP: String = ""
-    @State var reservationModalError: String = ""
-
-    var staticReservationsList: [NetBoot1StaticReservationEntry] {
-        NetBoot1StaticReservationEntry.parseList(netBoot1ReservationsText)
-    }
-
-    var canAddDraftReservation: Bool {
-        NetBootMACAddress(string: draftReservationMAC) != nil
-            && NetBootIPv4(string: draftReservationIP) != nil
-    }
-
-    func openReservationsModal() {
-        draftReservationMAC = ""
-        draftReservationIP = ""
-        reservationModalError = ""
-        selectedReservationIndex = staticReservationsList.isEmpty ? -1 : 0
-        showReservationsModal = true
-    }
-
-    func addDraftReservation() {
-        guard let mac = NetBootMACAddress(string: draftReservationMAC) else {
-            reservationModalError = "Enter a valid MAC address (e.g. 00:05:02:8a:14:c2)."
-            return
-        }
-        guard let ip = NetBootIPv4(string: draftReservationIP) else {
-            reservationModalError = "Enter a valid IPv4 address (e.g. 172.29.84.201)."
-            return
-        }
-        var entries = staticReservationsList
-        let entry = NetBoot1StaticReservationEntry(mac: mac.description, ip: ip.description)
-        if let idx = entries.firstIndex(where: { $0.mac == entry.mac }) {
-            entries[idx] = entry
-            selectedReservationIndex = Int32(idx)
-        } else {
-            entries.append(entry)
-            selectedReservationIndex = Int32(entries.count - 1)
-        }
-        netBoot1ReservationsText = NetBoot1StaticReservationEntry.formatList(entries)
-        draftReservationMAC = ""
-        draftReservationIP = ""
-        reservationModalError = ""
-    }
-
-    func removeSelectedReservation() {
-        var entries = staticReservationsList
-        let idx = Int(selectedReservationIndex)
-        guard idx >= 0, idx < entries.count else { return }
-        entries.remove(at: idx)
-        netBoot1ReservationsText = NetBoot1StaticReservationEntry.formatList(entries)
-        selectedReservationIndex = entries.isEmpty ? -1 : Int32(min(idx, entries.count - 1))
-        reservationModalError = ""
-    }
-
-    @State var enableApple2: Bool = false
-    @State var apple2BootDirectory: String = ""
-    @State var apple2Interface: String = ""
-    @State var apple2Zone: String = "*"
-    @State var apple2SocketText: String = "3"
-    @State var apple2EnableAFP: Bool = true
-    @State var apple2AFPVolumeDirectory: String = ""
-    @State var apple2AFPVolumeName: String = A2BootConstants.defaultAFPVolumeName
-    @State var apple2AFPAllowGuest: Bool = true
-
-    var clientsDirectory: String = ""
-    var bindHost: String = "0.0.0.0"
-    var sharedVolumeName: String = "NetBootSP0"
-    var shadowVolumeName: String = "NetBootClients"
-    var afpUsername: String = "netboot"
-    var afpPassword: String = "netboot"
-    var defaultShadowSizeBytes: UInt64 = 128 * 1024 * 1024
-    var netBoot1RouterText: String = ""
-    var netBoot1DNSText: String = ""
-    var netBoot1LeaseSeconds: UInt32 = 86400
-    var apple2ProDOS16BootBlocksPath: String = ""
-    var apple2IIeBootBlocksPath: String = ""
-    var apple2ProDOS16ImagePath: String = ""
-
-    @State var isRunning: Bool = false
-    @State var isStarting: Bool = false
-    @State var statusMessage: String = "NetBoot Server is off."
-    @State var errorMessage: String = ""
-
-    @State var boundTFTPPort: UInt16? = nil
-    @State var boundBSDPPort: UInt16? = nil
-    @State var boundAFPPort: UInt16? = nil
-    @State var afpRunning: Bool = false
-    @State var afpConnectedClients: Int = 0
-
-    @State var bsdpListCount: UInt64 = 0
-    @State var bsdpSelectCount: UInt64 = 0
-    @State var netBoot1Count: UInt64 = 0
-    @State var tftpTransfersCompleted: UInt64 = 0
-    @State var tftpBytesSent: UInt64 = 0
-
-    @State var apple2Running: Bool = false
-    @State var apple2BoundAddress: String = ""
-    @State var apple2RegisteredNBPTypes: [String] = []
-    @State var apple2BootFiles: [A2BootFileInfo] = []
-    @State var apple2BlocksServed: UInt64 = 0
-    @State var apple2BytesServed: UInt64 = 0
-    @State var apple2CompletedBoots: UInt64 = 0
-    @State var apple2AFPRunning: Bool = false
-    @State var apple2AFPConnectedClients: Int = 0
-
-    @State var discoveredImages: [NetBootImageSet] = []
-    @State var recentActivity: [NetBootActivityRow] = []
-    @State var activityFilterIndex: Int32 = 0
-
-    init() {}
-
-    var resolvedImagesDirectoryURL: URL { URL(fileURLWithPath: imagesDirectory, isDirectory: true) }
-    var resolvedApple2BootDirectoryURL: URL { URL(fileURLWithPath: apple2BootDirectory, isDirectory: true) }
-    var resolvedClientsDirectoryURL: URL { URL(fileURLWithPath: clientsDirectory, isDirectory: true) }
-    var parsedServerIP: NetBootIPv4? { NetBootIPv4(string: serverIPText) }
-    var parsedTFTPPort: UInt16? { UInt16(tftpPortText) }
-    var parsedBSDPPort: UInt16? { UInt16(bsdpPortText) }
-    var parsedAFPPort: UInt16? { UInt16(afpPortText) }
-    var parsedApple2Socket: UInt8? { UInt8(apple2SocketText) }
-    var parsedNetBoot1Range: NetBoot1IPRange? { nil }
-    var parsedNetBoot1Reservations: (map: [NetBootMACAddress: NetBootIPv4], invalidToken: String?) { ([:], nil) }
-    var hasPrivilegedPort: Bool { false }
-    var canStart: Bool { false }
-
-    func persistConfig() {}
-    func rescanImages() {}
-    func reloadImages() async -> [NetBootImageSet] { [] }
-    func start(availableInterfaces: [String] = [], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
-        _ = (availableInterfaces, useXPC, allowEphemeralPort)
-        errorMessage = "NetBoot Server requires the native desktop app."
-    }
-    func stop(persistStop: Bool = true) {
-        _ = persistStop
-        isRunning = false
-        isStarting = false
-        statusMessage = "NetBoot Server is off."
-    }
-    func clearActivityLog() { recentActivity = [] }
-    func seedDemo(withNetBoot1: Bool = false, withApple2: Bool = false) { _ = (withNetBoot1, withApple2) }
-    func clearDemo() { recentActivity = [] }
 }
 
 #endif
