@@ -1,0 +1,32 @@
+name: Temporary helper install check
+on:
+  push:
+    branches: [claude/project-thread-aavfjd]
+permissions:
+  contents: read
+jobs:
+  helper:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+      - name: Run install-daemon.sh
+        run: |
+          printf 'CODE_SIGN_STYLE = Manual\nCODE_SIGN_IDENTITY = -\nPROVISIONING_PROFILE_SPECIFIER =\nCOMPILER_INDEX_STORE_ENABLE = NO\n' > /tmp/adhoc.xcconfig
+          export XCODE_XCCONFIG_FILE=/tmp/adhoc.xcconfig
+          sed 's/-derivedDataPath "$DERIVED_DATA"/-derivedDataPath "$DERIVED_DATA" -skipMacroValidation -skipPackagePluginValidation CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- /' scripts/install-daemon.sh > scripts/install-test.sh
+          diff scripts/install-daemon.sh scripts/install-test.sh || true
+          bash scripts/install-test.sh Debug
+      - name: Inspect
+        if: always()
+        run: |
+          D=/Library/PrivilegedHelperTools/AfterTalk
+          sudo find $D -maxdepth 3 | xargs ls -ld
+          otool -L $D/MacOS/AfterTalkHelper | grep -v /usr/lib
+          otool -l $D/MacOS/AfterTalkHelper | grep -A2 LC_RPATH
+          sudo launchctl print system/com.codebutler.aftertalk.helper | head -40
+          ps aux | grep '[A]fterTalkHelper'
+          echo "--- the helper alone, as installed before:"
+          mkdir -p /tmp/alone && cp $D/MacOS/AfterTalkHelper /tmp/alone/ && (/tmp/alone/AfterTalkHelper & p=$!; sleep 3; kill $p) 2>&1 | head -8
+          ls ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports 2>/dev/null
