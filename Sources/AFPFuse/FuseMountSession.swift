@@ -77,6 +77,7 @@ public struct FuseMountedVolumeInfo: Sendable, Equatable {
     }
 }
 
+/// Reasons a volume cannot be mounted on Linux.
 public enum FuseMountError: Error, LocalizedError, Sendable {
     case unsupportedPlatform
     case fusermountNotFound

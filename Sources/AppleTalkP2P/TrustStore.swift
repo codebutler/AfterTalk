@@ -64,6 +64,7 @@ public enum RequestPrivacyPolicy: String, Codable, CaseIterable, Sendable {
 
 // MARK: - Per-Peer Permissions & Connection State
 
+/// What a trusted peer may use.
 public struct PeerPermissions: Codable, Equatable, Sendable {
     public var allowAppleShare: Bool
     public var allowPrinting: Bool
@@ -108,6 +109,7 @@ public struct PeerPermissions: Codable, Equatable, Sendable {
     }
 }
 
+/// How far the connection to a peer has come.
 public enum PeerConnectionState: Equatable, Sendable {
     case offline
     case connecting
@@ -141,6 +143,7 @@ public enum PeerConnectionState: Equatable, Sendable {
 
 // MARK: - Records
 
+/// A saved peer that the person trusts.
 public struct TrustedPeerRecord: Identifiable, Codable, Equatable, Sendable {
     public var id: String { peerID }
     /// 64 lowercase hex digits, see `NodeIdentity.peerID`.
@@ -177,11 +180,13 @@ public struct TrustedPeerRecord: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// Whether a trust request was received or sent.
 public enum TrustRequestDirection: String, Codable, Sendable {
     case incoming
     case outgoing
 }
 
+/// A trust request that has not been answered yet.
 public struct PendingTrustRequest: Identifiable, Codable, Equatable, Sendable {
     public var id: String { "\(direction.rawValue):\(peerID)" }
     public let direction: TrustRequestDirection
@@ -226,6 +231,7 @@ public struct PendingTrustRequest: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// A peer whose requests are ignored.
 public struct BlockedPeerRecord: Identifiable, Codable, Equatable, Sendable {
     public var id: String { peerID }
     public let peerID: String
@@ -241,6 +247,7 @@ public struct BlockedPeerRecord: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// An invite that approves the first peer to use it, until it expires.
 public struct OneTimeInviteToken: Identifiable, Codable, Equatable, Sendable {
     public var id: String { token }
     public let token: String
@@ -310,6 +317,7 @@ public struct DirectoryPeerCard: Identifiable, Codable, Equatable, Sendable {
 
 // MARK: - Incoming Request Outcome
 
+/// What happened to a trust request when it arrived.
 public enum IncomingRequestDisposition: Equatable, Sendable {
     case queued(PendingTrustRequest)
     case autoApprovedByInvite(TrustedPeerRecord)
@@ -319,6 +327,7 @@ public enum IncomingRequestDisposition: Equatable, Sendable {
 
 // MARK: - TrustStore
 
+/// Saved peers, requests, blocks and invites of this node.
 public final class TrustStore: @unchecked Sendable {
     private struct PersistedState: Codable {
         static let currentVersion = 2

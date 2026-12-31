@@ -11,6 +11,7 @@ import Foundation
 
 // MARK: - Configuration & Notifications
 
+/// How this node presents itself to peers and connects to them.
 public struct P2PNodeConfig: Equatable, Sendable {
     public var displayName: String
     public var zoneName: String
@@ -60,6 +61,7 @@ public struct P2PNodeConfig: Equatable, Sendable {
     }
 }
 
+/// Something about a peer that the person may want to know.
 public enum P2PNotificationEvent: Equatable, Sendable {
     case incomingTrustRequest(PendingTrustRequest)
     case trustAutoApproved(TrustedPeerRecord)
@@ -72,6 +74,7 @@ public enum P2PNotificationEvent: Equatable, Sendable {
     case snapshotChanged
 }
 
+/// State of this node and its peers at one moment.
 public struct P2PSnapshot: Equatable, Sendable {
     public let isRunning: Bool
     public let peerID: String

@@ -7,6 +7,7 @@ public import Foundation
 
 // MARK: - Peer Transport Errors & Configuration
 
+/// Reasons a connection to a peer cannot be made or used.
 public enum PeerTransportError: Error, LocalizedError, Sendable {
     case closed
     case handshakeTimeout
@@ -27,6 +28,7 @@ public enum PeerTransportError: Error, LocalizedError, Sendable {
     }
 }
 
+/// Address and login of a TURN relay (RFC 8656).
 public struct TURNServerConfig: Codable, Equatable, Sendable {
     public var host: String
     public var port: UInt16
@@ -50,6 +52,7 @@ public struct TURNServerConfig: Codable, Equatable, Sendable {
 
 // MARK: - PeerChannelLink Protocol
 
+/// An open connection to one peer with its `ddp`, `ctrl` and `admin` channels (`docs/P2P_PROTOCOL.md`).
 public protocol PeerChannelLink: Sendable {
     var peerID: String { get }
     var isRelayed: Bool { get }

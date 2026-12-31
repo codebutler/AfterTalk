@@ -250,28 +250,15 @@ public indirect enum FileTarget: Codable, Equatable, Sendable {
 /// A Mac name may contain "/". It is written as ":" in a slash path (``AFPPath/names(inTyped:)``) and
 /// as it is in an HFS path.
 public enum MCPPathNormalizer {
-    /// Normalizes a user/LLM-supplied AFP or HFS path (accepting both `/System Folder/Finder`
-    /// and `Macintosh HD:System Folder:Finder`).
+    /// The names in a user/LLM-supplied AFP or HFS path (``AFPPath/names(inSlashOrColonPath:volumeName:)``).
     ///
-    /// A path is an HFS path when it starts with the volume's name and ":", or has a ":" but no "/".
+    /// Also accepts surrounding spaces, "." for the current folder, and the volume's name at the start of
+    /// an absolute slash path (`/Macintosh HD/System Folder`).
     public static func normalizeComponents(_ rawPath: String, volumeName: String? = nil) -> [String] {
-        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed == "/" || trimmed == ":" || trimmed == "." {
-            return []
-        }
-
-        let colonParts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-        let startsWithVolume = colonParts.count > 1
-            && volumeName.map { colonParts[0].caseInsensitiveCompare($0) == .orderedSame } ?? false
-        var names: [String]
-        if startsWithVolume || (!trimmed.contains("/") && colonParts.count > 1) {
-            names = colonParts.dropFirst(startsWithVolume ? 1 : 0).filter { !$0.isEmpty }
-        } else {
-            names = AFPPath.names(inTyped: trimmed)
-            if trimmed.hasPrefix("/"), let vol = volumeName, let first = names.first,
-               first.caseInsensitiveCompare(vol) == .orderedSame {
-                names.removeFirst()
-            }
+        let path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        var names = AFPPath.names(inSlashOrColonPath: path, volumeName: volumeName)
+        if path.hasPrefix("/"), let volumeName, names.first?.caseInsensitiveCompare(volumeName) == .orderedSame {
+            names.removeFirst()
         }
         return names.filter { $0 != "." }
     }

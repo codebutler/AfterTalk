@@ -26,8 +26,16 @@ struct VolumeSelectScreen: Screen {
     )
 
     @UIBuilder var body: Void {
-        // Movable modal (no close box, matching LoginScreen — Cancel / Escape dismisses)
+        // Movable modal: the close box, Cancel and Escape all dismiss it.
+        let openBinding = Binding<Bool>(
+            get: { true },
+            set: { [self] isOpen in
+                if !isOpen { state.dismissVolumeSelect() }
+            }
+        )
+
         Window("Select Volume\(AfterTalkWindowID.volumeSelect)",
+               open: openBinding,
                size: ImVec2(dialogWidth, 0),
                sizeCondition: .always,
                isModal: true,

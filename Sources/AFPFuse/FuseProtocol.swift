@@ -9,6 +9,8 @@ public import Foundation
 
 // MARK: - Protocol Constants
 
+/// Protocol version, limits and flag bits of the FUSE kernel interface (`include/uapi/linux/fuse.h`,
+/// version 7.31).
 public enum FuseProtocolConstants {
     public static let kernelVersion: UInt32 = 7
     public static let kernelMinorVersion: UInt32 = 31
@@ -98,6 +100,7 @@ public enum FuseErrno: Int32, Sendable, Equatable {
 
 // MARK: - FUSE Opcodes
 
+/// Operation the kernel asks for (`enum fuse_opcode`, `linux/fuse.h`).
 public enum FuseOpcode: UInt32, Sendable, Equatable {
     case lookup      = 1
     case forget      = 2
@@ -137,6 +140,7 @@ public enum FuseOpcode: UInt32, Sendable, Equatable {
 
 // MARK: - Wire Headers & Structures
 
+/// Header of every request from the kernel (`struct fuse_in_header`, `linux/fuse.h`).
 public struct FuseInHeader: Sendable, Equatable {
     public static let size = 40
 
@@ -188,6 +192,7 @@ public struct FuseInHeader: Sendable, Equatable {
     }
 }
 
+/// Header of every reply to the kernel (`struct fuse_out_header`, `linux/fuse.h`).
 public struct FuseOutHeader: Sendable, Equatable {
     public static let size = 16
 
@@ -231,6 +236,7 @@ public struct FuseOutHeader: Sendable, Equatable {
     }
 }
 
+/// Versions and features the kernel offers (`struct fuse_init_in`, `linux/fuse.h`).
 public struct FuseInitIn: Sendable, Equatable {
     public static let minSize = 16
     public let major: UInt32
@@ -249,6 +255,7 @@ public struct FuseInitIn: Sendable, Equatable {
     }
 }
 
+/// Versions, features and limits we accept (`struct fuse_init_out`, `linux/fuse.h`).
 public struct FuseInitOut: Sendable, Equatable {
     public static let size = 64
 
@@ -282,6 +289,7 @@ public struct FuseInitOut: Sendable, Equatable {
     }
 }
 
+/// Attributes of a file (`struct fuse_attr`, `linux/fuse.h`).
 public struct FuseAttr: Sendable, Equatable {
     public static let size = 88
 
@@ -367,6 +375,7 @@ public struct FuseAttr: Sendable, Equatable {
     }
 }
 
+/// Attributes and how long the kernel may keep them (`struct fuse_attr_out`, `linux/fuse.h`).
 public struct FuseAttrOut: Sendable, Equatable {
     public static let size = 104
 
@@ -390,6 +399,7 @@ public struct FuseAttrOut: Sendable, Equatable {
     }
 }
 
+/// Result of a name lookup: node and attributes (`struct fuse_entry_out`, `linux/fuse.h`).
 public struct FuseEntryOut: Sendable, Equatable {
     public static let size = 128
 
@@ -432,6 +442,7 @@ public struct FuseEntryOut: Sendable, Equatable {
     }
 }
 
+/// Flags of an open request (`struct fuse_open_in`, `linux/fuse.h`).
 public struct FuseOpenIn: Sendable, Equatable {
     public static let size = 8
     public let flags: UInt32
@@ -443,6 +454,7 @@ public struct FuseOpenIn: Sendable, Equatable {
     }
 }
 
+/// Handle of the opened file (`struct fuse_open_out`, `linux/fuse.h`).
 public struct FuseOpenOut: Sendable, Equatable {
     public static let size = 16
     public let fh: UInt64
@@ -462,6 +474,7 @@ public struct FuseOpenOut: Sendable, Equatable {
     }
 }
 
+/// Request to create and open a file (`struct fuse_create_in`, `linux/fuse.h`), then the name.
 public struct FuseCreateIn: Sendable, Equatable {
     public static let headerSize = 16
     public let flags: UInt32
@@ -483,6 +496,7 @@ public struct FuseCreateIn: Sendable, Equatable {
     }
 }
 
+/// Request to create a folder (`struct fuse_mkdir_in`, `linux/fuse.h`), then the name.
 public struct FuseMkdirIn: Sendable, Equatable {
     public static let headerSize = 8
     public let mode: UInt32
@@ -496,6 +510,7 @@ public struct FuseMkdirIn: Sendable, Equatable {
     }
 }
 
+/// Request to read from a file (`struct fuse_read_in`, `linux/fuse.h`).
 public struct FuseReadIn: Sendable, Equatable {
     public static let size = 40
     public let fh: UInt64
@@ -518,6 +533,7 @@ public struct FuseReadIn: Sendable, Equatable {
     }
 }
 
+/// Request to write to a file (`struct fuse_write_in`, `linux/fuse.h`), then the data.
 public struct FuseWriteIn: Sendable, Equatable {
     public static let headerSize = 40
     public let fh: UInt64
@@ -546,6 +562,7 @@ public struct FuseWriteIn: Sendable, Equatable {
     }
 }
 
+/// Number of bytes written (`struct fuse_write_out`, `linux/fuse.h`).
 public struct FuseWriteOut: Sendable, Equatable {
     public static let size = 8
     public let size: UInt32
@@ -560,6 +577,7 @@ public struct FuseWriteOut: Sendable, Equatable {
     }
 }
 
+/// Request to close a file (`struct fuse_release_in`, `linux/fuse.h`).
 public struct FuseReleaseIn: Sendable, Equatable {
     public static let size = 24
     public let fh: UInt64
@@ -576,6 +594,7 @@ public struct FuseReleaseIn: Sendable, Equatable {
     }
 }
 
+/// Request sent when a program closes its descriptor (`struct fuse_flush_in`, `linux/fuse.h`).
 public struct FuseFlushIn: Sendable, Equatable {
     public static let size = 24
     public let fh: UInt64
@@ -586,6 +605,8 @@ public struct FuseFlushIn: Sendable, Equatable {
     }
 }
 
+/// Request to change attributes. A mask says which fields count (`struct fuse_setattr_in`,
+/// `linux/fuse.h`).
 public struct FuseSetattrIn: Sendable, Equatable {
     public static let size = 88
     public let valid: UInt32
@@ -614,6 +635,7 @@ public struct FuseSetattrIn: Sendable, Equatable {
     }
 }
 
+/// Request to rename or move (`struct fuse_rename_in` and `fuse_rename2_in`, `linux/fuse.h`).
 public struct FuseRenameIn: Sendable, Equatable {
     public let newDir: UInt64
     public let flags: UInt32
@@ -642,6 +664,7 @@ public struct FuseRenameIn: Sendable, Equatable {
     }
 }
 
+/// Size and free space of the volume (`struct fuse_kstatfs`, `linux/fuse.h`).
 public struct FuseStatfsOut: Sendable, Equatable {
     public static let size = 80
 
@@ -690,6 +713,7 @@ public struct FuseStatfsOut: Sendable, Equatable {
     }
 }
 
+/// Request to read or list extended attributes (`struct fuse_getxattr_in`, `linux/fuse.h`).
 public struct FuseGetxattrIn: Sendable, Equatable {
     public static let headerSize = 8
     public let size: UInt32
@@ -703,6 +727,7 @@ public struct FuseGetxattrIn: Sendable, Equatable {
     }
 }
 
+/// Request to set an extended attribute (`struct fuse_setxattr_in`, `linux/fuse.h`).
 public struct FuseSetxattrIn: Sendable, Equatable {
     public static let headerSize = 8
     public let size: UInt32
@@ -724,6 +749,8 @@ public struct FuseSetxattrIn: Sendable, Equatable {
     }
 }
 
+/// Writes folder entries, each padded to 8 bytes (`struct fuse_dirent` and `fuse_direntplus`,
+/// `linux/fuse.h`).
 public enum FuseDirentEncoder {
     public static func encodedSize(nameByteCount: Int) -> Int {
         (24 + nameByteCount + 7) & ~7

@@ -239,6 +239,7 @@ public actor InMemoryDesktopDatabase: AFPDesktopDatabase {
     }
 }
 
+/// Largest comment and icon the Desktop database accepts (*Inside AppleTalk, 2nd Ed.*, Ch. 13).
 public enum AFPDesktopLimits {
     /// "If the comment length is greater than 199 bytes, the comment will
     /// be truncated to 199 bytes" (FPAddComment, *Inside AppleTalk* p. 13-53).

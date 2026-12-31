@@ -16,6 +16,7 @@ private let bridgeLogger = Logger(label: "com.codebutler.aftertalk.p2p.bridge")
 
 // MARK: - Control Channel Messages ("ctrl", reliable sequenced)
 
+/// One network range a peer offers, with its distance and zones (`docs/P2P_PROTOCOL.md`).
 public struct P2PRouteAdvertisement: Codable, Equatable, Sendable {
     public let networkStart: UInt16
     public let networkEnd: UInt16
@@ -30,6 +31,7 @@ public struct P2PRouteAdvertisement: Codable, Equatable, Sendable {
     }
 }
 
+/// Message on the `ctrl` channel between two peers (`docs/P2P_PROTOCOL.md`).
 public enum P2PControlMessage: Codable, Equatable, Sendable {
     case hello(peerID: String, displayName: String, zoneName: String, virtualNetwork: UInt16, localNode: UInt8)
     case routesSync(routes: [P2PRouteAdvertisement])
@@ -208,6 +210,7 @@ enum P2PNetworkOwnership {
 
 // MARK: - P2PRouterPort (Hot-Pluggable Exterior Router Port with Auto Network Remapping)
 
+/// Router port that carries DDP to one peer over the `ddp` channel (`docs/P2P_PROTOCOL.md`).
 public actor P2PRouterPort: RouterPort {
     public nonisolated let id: String
     public nonisolated let config: RouterPortConfig

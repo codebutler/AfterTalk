@@ -17,6 +17,16 @@ struct CommandSafetyTests {
         computer = try AftComputer("safety")
     }
 
+    @Test("The status of a daemon that does not run is valid JSON for any path")
+    func daemonStatusJSON() async throws {
+        defer { computer.remove() }
+        let result = try await computer.aft(["daemon", "status", "--json", "--status-file", "no \"such\" file"])
+        #expect(result.exitCode == 1)
+        let status = try #require(try JSONSerialization.jsonObject(with: Data(result.output.utf8)) as? [String: Any])
+        #expect(status["running"] as? Bool == false)
+        #expect((status["status_file"] as? String)?.hasSuffix("no \"such\" file") == true)
+    }
+
     @Test("Peer commands act only on a peer that was clearly named")
     func peerNames() async throws {
         defer { computer.remove() }

@@ -132,6 +132,8 @@ public enum AppleTalkAddressAcquirer {
     }
 }
 
+/// Interface setting that may name one interface for sending and another for receiving, as
+/// `send,receive`.
 struct AppleTalkInterfaceSpec {
     let sendInterface: String
     let receiveInterface: String?

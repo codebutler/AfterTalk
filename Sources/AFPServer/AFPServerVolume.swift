@@ -210,6 +210,8 @@ public struct SettableFileDirParams: Sendable, Equatable {
     }
 }
 
+/// A volume the AFP server shares: a folder, a disk image or a volume of another server. AFP calls reach
+/// the storage only through it.
 public protocol AFPServerVolume: Sendable {
     var name: String { get }
     var volumeID: UInt16 { get }
@@ -2044,6 +2046,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
 // MARK: - Local Fork Handle
 
+/// An open data or resource fork of a file in a shared folder.
 actor LocalForkHandle: ForkHandle {
     /// File system calls block, so they run on the fork's own queue.
     private nonisolated let ioExecutor = BlockingIOExecutor(label: "com.codebutler.aftertalk.fork.io")
