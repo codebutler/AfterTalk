@@ -388,6 +388,10 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
                 return nil
             }
             switch AppleTalkNodeRouting.destination(of: datagram) {
+            case .socket where io.isSingleSocketBound && Self.isNameLookup(datagram):
+                // The macOS helper passes on broadcasts too, but not the socket they were for.
+                stats.routed += 1
+                return services
             case .services:
                 // RTMP is the transport's business: it learns its network number from it.
                 guard datagram.destinationSocket != RTMPConstants.socket else {
@@ -409,6 +413,10 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
             }
         }
         target?.push(datagram)
+    }
+
+    private static func isNameLookup(_ datagram: AppleTalkDatagram) -> Bool {
+        datagram.protocolType == DDPConstants.protocolNBP && NBPParser.parseAnswerableLookup(datagram.payload) != nil
     }
 
     /// Whether a datagram from the transport is for the node at `local`.
