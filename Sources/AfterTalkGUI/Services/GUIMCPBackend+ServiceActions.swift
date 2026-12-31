@@ -8,6 +8,7 @@
 import Foundation
 import MCP
 import AfterTalkClient
+import AfterTalkDaemon
 import AfterTalkMCP
 import AppleTalkCore
 import NetBootServer
@@ -381,18 +382,14 @@ extension GUIMCPBackend {
                 return .object(["service_id": .string(serviceID), "count": .int(vols.count), "volumes": .array(vols)])
 
             case ("gui:file_sharing", "add_volume"):
-                let explicitKind = p["kind"]?.stringValue?.lowercased()
                 let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
-                if explicitKind == "remote_afp" || explicitKind == "proxy" || p["host"] != nil || p["url"] != nil {
-                    let parsedProxy = try MCPServiceConfigParser.parseProxyVolumeValue(.object(p))
-                    guard let proxyCfg = parsedProxy.remoteAFPConfig else {
-                        throw AfterTalkMCPError.invalidArgument("Invalid remote_afp proxy volume parameters.")
-                    }
+                let spec = try MCPServiceConfigParser.parseVolume(p)
+                if let proxyCfg = spec.remoteAFPConfig {
                     let added = await appState.fileSharingService.addProxyVolumeLive(
                         config: proxyCfg,
                         password: proxyCfg.password,
                         p2pAudience: audience,
-                        guestReadOnly: parsedProxy.guestReadOnly
+                        guestReadOnly: spec.guestReadOnly
                     )
                     return .object([
                         "service_id": .string(serviceID),
@@ -413,33 +410,17 @@ extension GUIMCPBackend {
                         "ok": .bool(true),
                     ])
                 }
-                let explicitImagePath = p["image_path"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let rawPath = (explicitImagePath ?? p["local_path"]?.stringValue ?? p["path"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !rawPath.isEmpty else {
-                    throw AfterTalkMCPError.invalidArgument("'local_path', 'image_path', or remote AFP 'host'+'volume'/'url' is required for add_volume.")
-                }
-                let localPath = MCPPathNormalizer.expandLocalPath(rawPath)
-                let isDiskImage = (explicitImagePath != nil && !explicitImagePath!.isEmpty)
-                    || explicitKind == "disk_image"
-                    || explicitKind == "image"
-                    || p["image"]?.boolValue == true
-                    || p["is_disk_image"]?.boolValue == true
-                    || AFPVolumeFactory.isDiskImageFile(at: localPath)
-                let name = p["name"]?.stringValue ?? ""
-                let readOnly = isDiskImage ? true : (p["read_only"]?.boolValue ?? false)
-                let timeMachine = isDiskImage ? false : ((p["time_machine"]?.boolValue ?? false) && !readOnly)
-                let quotaMB: UInt64? = isDiskImage ? nil : p["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
                 guard let added = await appState.fileSharingService.addVolumeLive(
-                    name: name,
-                    path: localPath,
-                    kind: isDiskImage ? .diskImage : .folder,
-                    isReadOnly: readOnly,
+                    name: spec.name,
+                    path: spec.localPath,
+                    kind: spec.kind,
+                    isReadOnly: spec.readOnly,
                     p2pAudience: audience,
-                    isTimeMachineTarget: timeMachine,
-                    quotaMegabytes: quotaMB,
-                    guestReadOnly: p["guest_write"]?.boolValue != true
+                    isTimeMachineTarget: spec.isTimeMachineTarget,
+                    quotaMegabytes: spec.quotaMegabytes,
+                    guestReadOnly: !spec.guestWrite
                 ) else {
-                    throw AfterTalkMCPError.invalidArgument("Could not add volume (missing/invalid path or duplicate): \(localPath)")
+                    throw AfterTalkMCPError.invalidArgument("Could not add volume (missing/invalid path or duplicate): \(spec.localPath)")
                 }
                 return .object([
                     "service_id": .string(serviceID),
@@ -474,11 +455,7 @@ extension GUIMCPBackend {
                 let timeMachine = p["time_machine"]?.boolValue
                 let quotaMB: UInt64??
                 if p.keys.contains("quota_mb") {
-                    if let q = p["quota_mb"]?.intValue, q > 0 {
-                        quotaMB = .some(UInt64(q))
-                    } else {
-                        quotaMB = .some(nil)
-                    }
+                    quotaMB = .some(try MCPServiceConfigParser.quotaMegabytes(p["quota_mb"]))
                 } else {
                     quotaMB = nil
                 }

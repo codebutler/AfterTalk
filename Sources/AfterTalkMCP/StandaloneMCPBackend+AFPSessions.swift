@@ -6,6 +6,7 @@
 // (`afp_connect`, `afp_disconnect`, `afp_volumes`).
 
 #if !os(WASI)
+public import AfterTalkDaemon
 import Foundation
 public import MCP
 import AppleTalkCore

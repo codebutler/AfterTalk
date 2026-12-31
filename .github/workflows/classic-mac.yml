@@ -62,6 +62,34 @@ jobs:
             basilisk2 hfsutils xvfb xdotool imagemagick ghostscript socat \
             fuse3 qemu-system-ppc openbios-ppc seabios genisoimage
 
+      - name: Restore SheepShaver
+        id: sheepshaver
+        uses: actions/cache@v4
+        with:
+          path: sheepshaver
+          key: sheepshaver-1087827042c35d83b0098dd44c6bb04d92791519
+
+      # Ubuntu does not package this emulator.
+      - name: Build SheepShaver
+        if: steps.sheepshaver.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool pkg-config libsdl2-dev
+          git init -q /tmp/macemu && cd /tmp/macemu
+          git fetch -q --depth 1 https://github.com/kanjitalk755/macemu 1087827042c35d83b0098dd44c6bb04d92791519
+          git checkout -q FETCH_HEAD
+          make -C SheepShaver links
+          cd SheepShaver/src/Unix
+          NO_CONFIGURE=1 ./autogen.sh
+          ./configure --enable-sdl-video --enable-sdl-audio --with-sdl2 --without-gtk --without-esd --disable-vosf
+          make -j"$(nproc)"
+          mkdir "$GITHUB_WORKSPACE/sheepshaver"
+          cp SheepShaver "$GITHUB_WORKSPACE/sheepshaver/"
+
+      - name: Install SheepShaver
+        run: |
+          sudo cp sheepshaver/SheepShaver /usr/local/bin/
+          sudo sysctl vm.mmap_min_addr=0  # It puts the Mac's memory at address 0
+
       - name: Mount a server on Linux
         run: sudo python3 -u scripts/vm-lab/live_fuse_test.py --aft aft-bin/aft
 

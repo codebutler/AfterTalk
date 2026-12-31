@@ -11,6 +11,7 @@ import Testing
 import MCP
 import AirPrintBridge
 import PAPProtocol
+import AfterTalkDaemon
 import AfterTalkMCP
 
 @Suite("AirPrint Bridge MCP Service Parity")
