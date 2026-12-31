@@ -768,7 +768,8 @@ def test_macip(lab: Lab) -> None:
 def nearly_full_disk(lab: Lab) -> Iterator[None]:
     """Share a folder on a disk with less than 2 GB free, and far more used than the Mac has room for.
 
-    The Finder once took the disk's used space for the size of the shared files and refused to copy them.
+    The Finder takes the used space it is told for the size of the shared files, and refuses to copy them when
+    they would not fit. A disk of its own also keeps the other tests from changing the free space.
     """
     image, disk = lab.dir / "server-disk.img", lab.dir / "server-disk"
     disk.mkdir()

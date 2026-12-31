@@ -231,10 +231,8 @@ public actor TunneledAFPTransport: AFPTransport {
         pending.removeValue(forKey: id)?.resume(throwing: error)
     }
 
-    /// Fails what still waits for a reply when its channel ends.
-    ///
-    /// ``AFPClient`` disconnects and connects again to log in. The first channel's reader can end
-    /// after that, and must leave the requests of the new channel alone.
+    /// Fails the requests that wait for `ended`. After a reconnect the waiting requests belong to the
+    /// new channel, and the end of the old one says nothing about them.
     private func channelEnded(_ ended: BinaryTunnelChannel) {
         guard channel === ended else { return }
         failAllPending("AFP tunnel closed.")

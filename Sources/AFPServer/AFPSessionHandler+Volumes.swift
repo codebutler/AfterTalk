@@ -329,9 +329,9 @@ extension AFPSessionHandler {
         if !isAFP3, info.isWholeHostDisk {
             // Before it copies a volume by its icon, the Finder checks that the used space, total
             // minus free, fits on the destination. With the figures of the whole host disk, Mac OS
-            // 8.1 refused with "the disk is too small": over AFP 2.2 always, and in the 32-bit
-            // fields once the host had less than 2 GB free. The size of the shared files is not
-            // known, so show no used space, but never a volume without any size.
+            // 8.1 (AFP 2.2) refused with "the disk is too small". The 32-bit fields would also show
+            // the host's used space once it has less than 2 GB free. The size of the shared files
+            // is not known, so show no used space, but never a volume without any size.
             sizes.total32 = max(sizes.free32, info.blockSize)
             sizes.extTotal = max(sizes.extFree, UInt64(info.blockSize))
         }
