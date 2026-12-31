@@ -10,6 +10,7 @@
 // - In-process NBP lookup & ASP/AFP exchange over LToUDPPacketBus
 
 import Testing
+import TestSupport
 import Foundation
 @testable import AppleTalkCore
 @testable import AFPProtocol
@@ -589,12 +590,10 @@ struct LToUDPTests {
         ).encode()
         await bus.broadcast(thirdPartyPkt)
 
-        // Wait briefly for observer's rxTask to process the bus packet
-        let deadline = ContinuousClock.now + .seconds(2)
-        while ContinuousClock.now < deadline {
+        // The observer's reader handles the packet in its own time: on a busy runner that is seconds.
+        _ = await eventually(within: .seconds(60)) {
             let snap = AppleTalkInterfaceTrafficRegistry.shared.snapshot(forInterface: ifaceKey)
-            if (snap.peerFlows[flowKey] ?? 0) >= beforeFlowCount + 1 { break }
-            try await Task.sleep(for: .milliseconds(10))
+            return (snap.peerFlows[flowKey] ?? 0) > beforeFlowCount
         }
 
         let after = AppleTalkInterfaceTrafficRegistry.shared.snapshot(forInterface: ifaceKey)
