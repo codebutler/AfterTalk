@@ -253,6 +253,31 @@ struct RemoteAdminHandshakeTests {
         await rpc.close()
     }
 
+    @Test("Switching Remote Management off in daemon.json ends open sessions and refuses new ones", .timeLimit(.minutes(1)))
+    func switchingOffEndsSessions() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let configURL = dir.appendingPathComponent("daemon.json")
+        let client = try NodeIdentity()
+        let rig = try Rig(authorized: [(client, .admin)], configURL: configURL)
+        let pair = TransportPair()
+        let session = rig.serve(pair.daemon)
+        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID.signingPublicKey)
+        _ = try await rpc.call(.getStatus)
+
+        try await DaemonConfigStore.update(at: configURL) { $0.remoteManagement.enabled = false }
+        // Returns only when the daemon closes the session.
+        _ = await session.value
+        await rpc.close()
+        let second = TransportPair()
+        let refused = rig.serve(second.daemon)
+        await #expect(throws: (any Error).self) {
+            _ = try await connect(second, as: client, to: rig.daemonID.signingPublicKey)
+        }
+        await second.client.close()
+        _ = await refused.value
+    }
+
     @Test("An invite keeps what another process wrote to daemon.json")
     func inviteKeepsDiskEdits() async throws {
         let dir = try makeTempDir()

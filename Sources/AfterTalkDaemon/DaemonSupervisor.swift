@@ -133,6 +133,8 @@ public actor DaemonSupervisor {
     public typealias ChangeCallback = @Sendable (String) async -> Void
 
     private let logger = Logger(label: "com.codebutler.aftertalk.daemon.supervisor")
+    /// For the print servers' job callbacks, which do not run on this actor.
+    private static let printLogger = Logger(label: "com.codebutler.aftertalk.daemon.print")
 
     public private(set) var config: DaemonConfig
     public let options: DaemonSupervisorOptions
@@ -507,6 +509,43 @@ public actor DaemonSupervisor {
         let cfg = rawCfg ?? [:]
         let effectiveDefaultInterface = options.defaultInterface ?? self.config.defaultInterface
 
+        // A service is made of several parts, and nothing can stop those that run already when a
+        // later one fails, because the service never gets into the registry.
+        var started: [@Sendable () async -> Void] = []
+        do {
+            try await launchService(
+                kind: kind,
+                config: cfg,
+                serviceID: sid,
+                defaultInterface: effectiveDefaultInterface,
+                started: &started
+            )
+        } catch {
+            for stop in started.reversed() { await stop() }
+            throw error
+        }
+
+        if isShuttingDown {
+            _ = try? await stopService(serviceID: sid, graceSeconds: 0, message: nil)
+            throw DaemonError.operationFailed("Daemon supervisor is shutting down.")
+        }
+
+        await onServiceChanged?(sid)
+        return try await serviceStatus(serviceID: sid)
+    }
+
+    /// Starts all parts of a service and registers it.
+    ///
+    /// - Parameter started: How to stop each part, added before the part starts. The caller runs
+    ///   these in reverse order when this throws.
+    private func launchService(
+        kind: String,
+        config cfg: [String: DaemonValue],
+        serviceID sid: String,
+        defaultInterface effectiveDefaultInterface: String?,
+        started: inout [@Sendable () async -> Void]
+    ) async throws {
+        let lowerKind = kind.lowercased()
         switch lowerKind {
         case "packet_monitor":
             let txSpec = DaemonTransportSpec.decode(from: cfg["transport"])
@@ -692,6 +731,7 @@ public actor DaemonSupervisor {
                     let primarySocket = papConfigs[0].slsSocket
                     let opened = try await openDatagramIO(transport: tx, replySocket: primarySocket, isServerNode: true)
                     openedIO = opened.io
+                    started.append { await opened.io.close() }
                     let multi = PAPMultiPrinterServer(
                         io: opened.io,
                         interface: opened.interface,
@@ -700,14 +740,21 @@ public actor DaemonSupervisor {
                         onJobReceived: { job in
                             let title = job.metadata.title ?? "Untitled"
                             let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                            let detail = (try? await PrintOutputBackend.processAsync(
-                                job: job,
-                                mode: outputMode,
-                                options: processingOptions
-                            ).detail) ?? "saved"
+                            let detail: String
+                            do {
+                                detail = try await PrintOutputBackend.processAsync(
+                                    job: job,
+                                    mode: outputMode,
+                                    options: processingOptions
+                                ).detail
+                            } catch {
+                                detail = "Failed: \(error)"
+                                Self.printLogger.error("Print job \(title.debugDescription) from \(from) failed: \(error)")
+                            }
                             recorder.record(title: title, source: from, byteCount: job.data.count, outputDetail: detail)
                         }
                     )
+                    started.append { await multi.stop() }
                     let bound = try await multi.start()
                     boundPrinters = bound.map { b in
                         .object([
@@ -724,9 +771,16 @@ public actor DaemonSupervisor {
             if parsed.serviceConfig.enableLPR {
                 let lprCfg = parsed.serviceConfig.buildLPRConfiguration()
                 let lpr = LPRServer(configuration: lprCfg) { job in
-                    let detail = (try? await PrintOutputBackend.processAsync(job: job, mode: outputMode).detail) ?? "saved"
+                    let detail: String
+                    do {
+                        detail = try await PrintOutputBackend.processAsync(job: job, mode: outputMode).detail
+                    } catch {
+                        detail = "Failed: \(error)"
+                        Self.printLogger.error("LPR print job failed: \(error)")
+                    }
                     recorder.record(title: job.metadata.title ?? "LPR Job", source: "LPR", byteCount: job.data.count, outputDetail: detail)
                 }
+                started.append { await lpr.stop() }
                 boundLPRPort = try await lpr.start()
                 lprServer = lpr
             }
@@ -761,6 +815,7 @@ public actor DaemonSupervisor {
                 let tx = try resolveAppleTalkTransport(parsed.transportSpec)
                 let opened = try await openDatagramIO(transport: tx, replySocket: 0x24, isServerNode: false)
                 openedIO = opened.io
+                started.append { await opened.io.close() }
                 ifaceName = opened.interface
             }
             let bridge = AirPrintBridge(
@@ -770,6 +825,7 @@ public actor DaemonSupervisor {
                 ownsIO: false,
                 replySocket: 0x24
             )
+            started.append { await bridge.stop() }
             _ = try await bridge.start()
             services[sid] = ManagedServiceEntry(
                 id: sid,
@@ -784,6 +840,7 @@ public actor DaemonSupervisor {
         case "router":
             let rCfg = try DaemonServiceConfigParser.parseRouter(cfg)
             let router = AppleTalkRouter(config: rCfg)
+            started.append { await router.stop() }
             try await router.start()
             services[sid] = ManagedServiceEntry(
                 id: sid,
@@ -799,7 +856,9 @@ public actor DaemonSupervisor {
             let parsed = try DaemonServiceConfigParser.parseMacIP(cfg, serviceHostPorts: await macServicePorts())
             let tx = try resolveAppleTalkTransport(parsed.transportSpec)
             let opened = try await openDatagramIO(transport: tx, replySocket: parsed.config.socket, isServerNode: true)
+            started.append { await opened.io.close() }
             let gw = MacIPGateway(io: opened.io, interface: opened.interface, ownsIO: false, configuration: parsed.config)
+            started.append { await gw.stop() }
             _ = try await gw.start()
             services[sid] = ManagedServiceEntry(
                 id: sid,
@@ -825,13 +884,16 @@ public actor DaemonSupervisor {
                     isServerNode: true
                 )
                 openedIO = opened.io
+                started.append { await opened.io.close() }
                 let tl = TimeLordServer(io: opened.io, interface: opened.interface, ownsIO: false, configuration: tlCfg)
+                started.append { await tl.stop() }
                 _ = try await tl.start()
                 timeLord = tl
             }
             if parsed.serviceConfig.enableSNTP {
                 let sCfg = parsed.serviceConfig.buildSNTPConfiguration()
                 let srv = SNTPServer(configuration: sCfg)
+                started.append { await srv.stop() }
                 _ = try await srv.start()
                 sntp = srv
             }
@@ -866,12 +928,14 @@ public actor DaemonSupervisor {
             var tlsSrv: RetroTLSBridgeServer? = nil
             if parsed.enableHTTP {
                 let h = RetroHTTPProxyServer(configuration: parsed.httpConfig, logBuffer: logBuffer)
+                started.append { await h.stop() }
                 _ = try await h.start()
                 httpSrv = h
             }
             if parsed.enableTLS {
                 let t = RetroTLSBridgeServer(logBuffer: logBuffer)
                 let rules = parsed.tlsRules ?? TLSBridgePreset.defaultRules()
+                started.append { await t.stop() }
                 _ = try await t.start(rules: rules)
                 tlsSrv = t
             }
@@ -921,6 +985,7 @@ public actor DaemonSupervisor {
             } else {
                 arap = ARAPServer(configuration: parsed.config)
             }
+            started.append { await arap.stop() }
             try await arap.start()
             services[sid] = ManagedServiceEntry(
                 id: sid,
@@ -1021,14 +1086,6 @@ public actor DaemonSupervisor {
         default:
             throw DaemonError.unknownServiceKind(kind)
         }
-
-        if isShuttingDown {
-            _ = try? await stopService(serviceID: sid, graceSeconds: 0, message: nil)
-            throw DaemonError.operationFailed("Daemon supervisor is shutting down.")
-        }
-
-        await onServiceChanged?(sid)
-        return try await serviceStatus(serviceID: sid)
     }
 
     public func stopService(
