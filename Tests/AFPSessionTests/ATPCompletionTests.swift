@@ -25,7 +25,8 @@ private struct SentRequest: Sendable {
 
 /// An IO that hands each datagram the client sends to `respond`, and
 /// delivers whatever it returns via an event-driven continuation (no polling jitter).
-private final class RespondingDatagramIO: AppleTalkDatagramIO, @unchecked Sendable {
+private final class RespondingDatagramIO: AppleTalkBoundSocketIO, @unchecked Sendable {
+    let boundAddress = AppleTalkAddress(network: 0xFF00, node: 9, socket: 130)
     typealias Responder = @Sendable (SentRequest, Data) -> [(payload: Data, from: AppleTalkAddress)]
     private let lock = NSLock()
     private var queue: [AppleTalkDatagram] = []
@@ -681,7 +682,7 @@ struct SlowAndFailedSessionTests {
             default: return []
             }
         }
-        let transport = AppleTalkTransport(interface: "x", serverSLS: sls, sourceSocket: 130, ioFactory: { io })
+        let transport = AppleTalkTransport(serverSLS: sls, socket: io)
         try await transport.connect()
         await #expect(throws: ATPResponseTimeout.self) { try await transport.openSession() }
         await transport.disconnect()

@@ -28,6 +28,8 @@ public actor AppleTalkTransport: AFPTransport {
     private var aspClient: ASPClient?
     private var isConnected = false
     private var hasSession = false
+    /// Whether other sockets use the same link, so that this one can stay open without keeping them out.
+    private let sharesLink: Bool
     private let timing: ASPSessionTiming
     private var lossHandler: (@Sendable (ASPSessionLoss) -> Void)?
     private var lost = false
@@ -40,7 +42,7 @@ public actor AppleTalkTransport: AFPTransport {
 
     public init(
         interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 244, localNode: UInt8 = 1,
-        timing: ASPSessionTiming = .standard,
+        timing: ASPSessionTiming = .standard, sharesLink: Bool = false,
         ioFactory: @escaping @Sendable () throws -> any AppleTalkDatagramIO
     ) {
         self.interface = interface
@@ -48,6 +50,7 @@ public actor AppleTalkTransport: AFPTransport {
         self.sourceSocket = sourceSocket
         self.localNode = localNode
         self.timing = timing
+        self.sharesLink = sharesLink
         self.ioFactory = ioFactory
     }
 
@@ -57,7 +60,7 @@ public actor AppleTalkTransport: AFPTransport {
     public init(serverSLS: AppleTalkAddress, socket: any AppleTalkBoundSocketIO, timing: ASPSessionTiming = .standard) {
         self.init(
             interface: "node", serverSLS: serverSLS, sourceSocket: socket.boundAddress.socket,
-            localNode: socket.boundAddress.node, timing: timing, ioFactory: { socket }
+            localNode: socket.boundAddress.node, timing: timing, sharesLink: true, ioFactory: { socket }
         )
     }
 
@@ -311,10 +314,12 @@ public actor AppleTalkTransport: AFPTransport {
     /// Unlike DSI, ASP needs no new connection between GetStatus and OpenSess (Inside AppleTalk, 2nd Ed., Ch. 11,
     /// p. 11-29), so `AFPClient` does not call this between them.
     ///
-    /// The network interface stays open a little longer (at most 20 s) after an OpenSess that got no reply: a reply
-    /// that still arrives opened a session, which has to be closed from the same socket.
+    /// A socket of a node stays open a little longer (at most 20 s) after an OpenSess that got no reply: a reply that
+    /// still arrives opened a session, which has to be closed from the same socket. An interface of our own is let go
+    /// at once, because the caller may want it again (a TashTalk port has one user); the server then ends such a
+    /// session itself when its maintenance timer runs out.
     public func disconnect() async {
-        guard !hasSession, let aspClient, let dispatcher, await dispatcher.hasAbandonedTransactions,
+        guard sharesLink, !hasSession, let aspClient, let dispatcher, await dispatcher.hasAbandonedTransactions,
               self.aspClient === aspClient else {
             await close()
             return
