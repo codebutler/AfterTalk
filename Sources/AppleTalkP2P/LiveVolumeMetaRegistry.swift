@@ -4,27 +4,20 @@
 // The names and peer audiences of the shared folders, for the file servers of the desktop app and the daemon.
 
 public import AFPServer
-#if os(WASI)
-import FoundationEssentials
-#else
-import Foundation
-#endif
+import Utilities
 
 /// Thread-safe live metadata table backing ``P2PManager/makeAFPAccessResolver(shareNameForVolumeID:)`` so live
 /// shared-folder adds, removes, renames, read-only toggles, and P2P audience edits take
 /// effect immediately for connected P2P peers without restarting `AFPServerCore`.
 public final class LiveVolumeMetaRegistry: @unchecked Sendable {
-    private let lock = NSLock()
+    private let lock = PlatformLock()
     private var entries: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)] = [:]
-
     private var lastRefresh = 0, appliedRefresh = 0
 
     public init() {}
 
     public func reset(_ map: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)]) {
-        lock.lock()
-        entries = map
-        lock.unlock()
+        lock.withLock { entries = map }
     }
 
     /// Replaces everything by what `read` returns, unless a refresh that began later is done already. That
@@ -45,20 +38,14 @@ public final class LiveVolumeMetaRegistry: @unchecked Sendable {
     }
 
     public func set(volumeID: UInt16, name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool) {
-        lock.lock()
-        entries[volumeID] = (name, defaultAudience, isReadOnly)
-        lock.unlock()
+        lock.withLock { entries[volumeID] = (name, defaultAudience, isReadOnly) }
     }
 
     public func remove(volumeID: UInt16) {
-        lock.lock()
-        entries.removeValue(forKey: volumeID)
-        lock.unlock()
+        lock.withLock { entries[volumeID] = nil }
     }
 
     public func lookup(volumeID: UInt16) -> (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)? {
-        lock.lock()
-        defer { lock.unlock() }
-        return entries[volumeID]
+        lock.withLock { entries[volumeID] }
     }
 }
