@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -114,12 +114,31 @@ def boot_files(reply: bytes, rom: bytes) -> Dict[str, bytes]:
     return {"BOOT.FTH": start.encode(), "SCRIPT": script, "ROM": rom}
 
 
+def write_zero_checksums(port: str, inside: List[str]) -> None:
+    """Send a TCP checksum of zero as 0x0000, not 0xFFFF.
+
+    Linux writes 0xFFFF when it has to add the checksum itself. The two mean the same (RFC 1624, section 3),
+    but the network start-up code in "Mac OS ROM" takes 0xFFFF for an error. The server then repeats the
+    same packet for ever, about once in 65,000 packets.
+    """
+    run([*inside, "ethtool", "-K", port, "tx", "off"], stdout=subprocess.DEVNULL)  # Checksums are final on the wire
+    run(["nft", "-f", "-"], text=True, input=f"""
+        table netdev {NAMESPACE}
+        delete table netdev {NAMESPACE}
+        table netdev {NAMESPACE} {{
+            chain ingress {{
+                type filter hook ingress device "{port}p" priority 0
+                tcp checksum 0xffff tcp checksum set 0
+            }}
+        }}""")
+
+
 class PowerMac:
     def __init__(self, folder: Path, shots: Path, bridge: str, cd: Path):
         hook = folder / "plug-in"
         hook.write_text(f'#!/bin/sh\nip link set "$1" master {bridge} up\n')
         hook.chmod(0o755)
-        self.monitor, self.shots, self.count = folder / "monitor", shots, 0
+        self.monitor, self.shots = folder / "monitor", shots
         self.log = (folder / "qemu.log").open("wb")
         self.process = subprocess.Popen([
             "qemu-system-ppc", "-L", str(VIDEO_DRIVER.parent), "-L", "/usr/share/qemu", "-L", "/usr/share/seabios",
@@ -131,6 +150,12 @@ class PowerMac:
             "-monitor", f"unix:{self.monitor},server=on,wait=off", "-serial", f"file:{folder / 'serial.log'}",
         ], stdout=self.log, stderr=subprocess.STDOUT)
         wait_until("QEMU", self.monitor.exists, 20)
+
+    def stop(self) -> None:
+        self.process.kill()
+        self.process.wait()
+        self.log.close()
+        self.monitor.unlink(missing_ok=True)
 
     def command(self, text: str) -> None:
         with socket.socket(socket.AF_UNIX) as link:
@@ -148,8 +173,7 @@ class PowerMac:
         return any(int(count) > 1000 for count in re.findall(r"(\d+): .*#%s" % LOGO_BLUE, colours))
 
     def screenshot(self, name: str) -> Path:
-        self.count += 1
-        path = self.shots / f"power-mac-{self.count:02d}-{name}.png"
+        path = self.shots / f"power-mac-{len(list(self.shots.glob('*.png'))) + 1:02d}-{name}.png"
         raw = path.with_suffix(".ppm")
         self.command(f"screendump {raw}")
         run(["convert", str(raw), "-colors", "64", f"png8:{path}"])
@@ -194,6 +218,7 @@ def main() -> int:
             run([*inside, "ip", "link", "set", port, "up"])
             run([*inside, "ip", "link", "set", "lo", "up"])
             run([*inside, "ip", "route", "add", "default", "via", TESTER])
+            write_zero_checksums(port, inside)
             run(["ip", "addr", "add", f"{TESTER}/24", "dev", tester])
             # Docker, where installed, drops IP packets between the ports of other bridges.
             run(["iptables", "-I", "FORWARD", "-i", network.bridge, "-j", "ACCEPT"])
@@ -215,7 +240,18 @@ def main() -> int:
             for name, data in boot_files(reply, rom).items():
                 cd.joinpath(name).write_bytes(data)
             run(["genisoimage", "-quiet", "-hfs", "-part", "-r", "-V", "Start", "-o", str(folder / "cd.iso"), str(cd)], stderr=subprocess.DEVNULL)
-            mac = PowerMac(folder, shots, network.bridge, folder / "cd.iso")
+            for attempt in range(1, 4):
+                mac = PowerMac(folder, shots, network.bridge, folder / "cd.iso")
+                try:
+                    wait_until("the Mac to connect to the server", lambda: "DSI session 1 opened" in server.text(), 60)
+                    break
+                except LiveMacError:
+                    # On a busy computer, QEMU's firmware sometimes returns to its prompt without starting the ROM.
+                    mac.screenshot("firmware")
+                    if attempt == 3:
+                        raise
+                    log("The firmware did not start the ROM; trying again")
+                    mac.stop()
             wait_until("the Mac OS 9 start-up picture", mac.shows_mac_os, 240, 5)
             mac.screenshot("welcome")
             time.sleep(75)
@@ -239,14 +275,14 @@ def main() -> int:
             raise
         finally:
             if mac:
-                mac.process.kill()
-                mac.process.wait()
+                mac.stop()
             for name in ("qemu.log", "serial.log"):
                 if folder.joinpath(name).exists():
                     print(name, folder.joinpath(name).read_text(errors="replace")[-3000:])
             if server:
                 server.stop()
             subprocess.run(["iptables", "-D", "FORWARD", "-i", network.bridge, "-j", "ACCEPT"], stderr=subprocess.DEVNULL)
+            subprocess.run(["nft", "delete", "table", "netdev", NAMESPACE], stderr=subprocess.DEVNULL)
             subprocess.run(["ip", "netns", "del", NAMESPACE], stderr=subprocess.DEVNULL)
     log("PASSED")
     if args.print_screenshots:
