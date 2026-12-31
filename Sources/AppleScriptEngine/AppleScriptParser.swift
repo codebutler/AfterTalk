@@ -88,7 +88,8 @@ public struct AppleScriptParser: Sendable {
             if isSet || isLoop || isCopy { names.insert(name) }
         }
         let resolver = AppleScriptTermResolver()
-        return names.filter { resolver.resolvePropertyCode(named: $0) == nil }
+        // `length of` and `count of` are expressions, whatever variables there are.
+        return names.subtracting(["length", "count"]).filter { resolver.resolvePropertyCode(named: $0) == nil }
     }
 
     /// Finds every `on <name>` at the start of a statement, because a handler may be called above its

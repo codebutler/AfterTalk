@@ -197,6 +197,17 @@ struct AppleScriptSemanticsTests {
         #expect(describe(variable.first) == #"getd every «class file» whose (...) of «class cfol» "Docs""#)
     }
 
+    @Test("A variable named like an expression does not replace the expression in a test")
+    func expressionInTest() async throws {
+        let transport = RecordingTransport()
+        _ = try? await AppleScriptInterpreter.run(
+            "set length to 20\ntell application \"Finder\" of machine \"m\"\n"
+                + "get (every file of folder \"Docs\" whose size is length of \"Report\")\nend tell",
+            transport: transport
+        )
+        #expect(describe(await transport.sent.first) == #"getd every «class file» whose (...) of «class cfol» "Docs""#)
+    }
+
     @Test("A script that cannot be sent as written sends nothing", arguments: [
         // `delete` has no such parameter, and without it the command would mean more files.
         #"delete every file using folder "Old""#,
