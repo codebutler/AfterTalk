@@ -515,7 +515,7 @@ private final class DSIConnectionLimiter: @unchecked Sendable {
     /// AFP allows 255 sessions (one-byte session IDs); status queries come and go besides.
     static let maxTotal = 512
     static let maxPerPeer = 64
-    private let lock = ServerLock()
+    private let lock = PlatformLock()
     private var total = 0
     private var byPeer: [String: Int] = [:]
 

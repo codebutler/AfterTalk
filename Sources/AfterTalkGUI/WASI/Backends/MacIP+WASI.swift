@@ -12,10 +12,6 @@ import MacIPGateway
 
 // MARK: - MacIPGatewayService WASI Backend (AppleTalk DDP Type 22 <-> VirtualTCPIPRouter)
 
-private final class WASIMacIPRuntime {
-    var gateway: MacIPGateway?
-}
-
 extension MacIPGatewayService {
     func start(availableInterfaces: [String], useXPC: Bool = false) {
         _ = (availableInterfaces, useXPC)
@@ -52,18 +48,14 @@ extension MacIPGatewayService {
             return
         }
 
-        isStarting = true
         errorMessage = ""
-        statusMessage = "Registering IPGATEWAY on wasm0 (\(config.gatewayIP))..."
-
-        let runtime = WASIMacIPRuntime()
-        platformRuntime = runtime
-
-        gatewayTask?.cancel()
-        gatewayTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+        persistConfig()
+        run(
+            gatewayIP: config.gatewayIP,
+            startingStatus: "Registering IPGATEWAY on wasm0 (\(config.gatewayIP))..."
+        ) { [self] run in
             let hosts = WASIMacIPHosts()
-            let gw = MacIPGateway(
+            let gateway = MacIPGateway(
                 node: WASIVirtualEnvironment.node,
                 interfaceName: "wasm0",
                 configuration: config,
@@ -74,51 +66,17 @@ extension MacIPGatewayService {
                 onEvent: { hosts.update(for: $0) },
                 uplink: { WASIMacIPUplink(hosts: hosts, send: $0) }
             )
-            runtime.gateway = gw
-            do {
-                let bound = try await gw.start()
-                guard !Task.isCancelled else {
-                    await gw.stop()
-                    return
-                }
-                self.isStarting = false
-                self.isRunning = true
-                self.boundInterface = "wasm0"
-                self.boundAddress = "\(bound.network).\(bound.node).\(bound.socket)"
-                self.gatewayIPDisplay = config.gatewayIP.description
-                self.errorMessage = ""
-                self.statusMessage = "Active on wasm0, \(bound.network).\(bound.node).\(bound.socket), \(config.gatewayIP)"
-                self.persistConfig()
-                while !Task.isCancelled {
-                    self.applySnapshot(await gw.snapshot())
-                    try? await Task.sleep(for: .milliseconds(500))
-                }
-            } catch {
-                self.isStarting = false
-                self.isRunning = false
-                self.errorMessage = error.localizedDescription
-                self.statusMessage = "MacIP Gateway failed to start."
-            }
-        }
-    }
-
-    func stop(persistStop: Bool = true) {
-        gatewayTask?.cancel()
-        gatewayTask = nil
-        let gw = (platformRuntime as? WASIMacIPRuntime)?.gateway
-        platformRuntime = nil
-        isRunning = false
-        isStarting = false
-        boundInterface = ""
-        boundAddress = ""
-        errorMessage = ""
-        statusMessage = "MacIP Gateway is off."
-        if persistStop {
-            autoStart = false
-            persistConfig()
-        }
-        if let gw {
-            Task { await gw.stop() }
+            run.onStop { await gateway.stop() }
+            let bound = try await gateway.start()
+            try run.checkWanted()
+            showStarted(
+                gateway,
+                address: bound,
+                gatewayIP: config.gatewayIP,
+                interface: "wasm0",
+                status: "Active on wasm0, \(bound.network).\(bound.node).\(bound.socket), \(config.gatewayIP)"
+            )
+            await run.poll { await gateway.snapshot() } show: { applySnapshot($0) }
         }
     }
 }

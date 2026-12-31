@@ -3,6 +3,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import Utilities
 
 /// A frame device fed by its owner instead of a file descriptor: a port on
 /// a host's virtual LAN, or an in-process hub in tests.
@@ -17,7 +18,7 @@ public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
         let timer: Task<Void, Never>?
     }
 
-    private let lock = FrameDeviceLock()
+    private let lock = PlatformLock()
     private let transmit: @Sendable (Data) -> Void
     private let capacity: Int
     private var queue: [Data] = []
@@ -138,17 +139,3 @@ public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
 /// Swift 6.2.1 on macOS crashes in IR generation (`hashValue` of a local
 /// enum) when this enum is local to the continuation closure.
 private enum FrameWaitOutcome { case parked, ready, closed, cancelled }
-
-/// The device's lock. WASI has no threads, so there it is a no-op.
-final class FrameDeviceLock: @unchecked Sendable {
-    #if os(WASI)
-    func withLock<T>(_ body: () throws -> T) rethrows -> T { try body() }
-    #else
-    private let lock = NSLock()
-    func withLock<T>(_ body: () throws -> T) rethrows -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return try body()
-    }
-    #endif
-}

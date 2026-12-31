@@ -155,8 +155,6 @@ final class P2PService {
     private var lastSyncedGameLobbyCount: Int = 0
     private var lastSyncedGameLobbySockets: Set<UInt8> = []
 
-    var onOpenPeerInChooser: ((String, String) -> Void)?
-
     /// Reports a peer connection the user asked for that did not come up (title, message).
     var onConnectionFailure: ((String, String) -> Void)?
 
@@ -666,21 +664,6 @@ final class P2PService {
         guard !generatedInviteURI.isEmpty else { return }
         PlatformBridge.copyToClipboard(generatedInviteURI)
         setTransientFeedback("Copied one-time Invite Link (single-use, expires in 7 days).")
-    }
-
-    func createAndCopyInviteLink() {
-        if demoMode {
-            let fake = "aftertalk://peer/\(snapshot.peerCode)?invite=7a9c4e12f801"
-            PlatformBridge.copyToClipboard(fake)
-            setTransientFeedback("Copied one-time Invite Link to clipboard.")
-            return
-        }
-        guard let mgr = manager else { return }
-        Task { @MainActor [weak self] in
-            let res = await mgr.createInviteURI(permissions: .defaultTrusted)
-            PlatformBridge.copyToClipboard(res.uri)
-            self?.setTransientFeedback("Copied one-time Invite Link (single-use, expires in 7 days).")
-        }
     }
 
     func sendTrustRequestFromDraft() {

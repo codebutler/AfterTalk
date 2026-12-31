@@ -3,7 +3,6 @@
 //
 // Unit and loopback tests for Issue #353 real-hardware AppleTalk L2/DDP/TashTalk
 // interoperability quirk guards:
-// - TashTalk v2 Self-ID probe (`0x04` -> `0x00 0xFB 'TT'vvv`, `lampmerchant/tashtalk #2`)
 // - TashTalk USB hotplug disconnect/reconnect recovery & non-hanging shutdown (`tashrouter #12`)
 // - BlueSCSI Wi-Fi DaynaPORT 4-byte-padded 802.3 LLC length tolerance (`BlueSCSI-v2 #400`)
 // - Linux 6.9+ bogus `0.0` (and `0xFF`) source datagram drop (`tashrouter #8`)
@@ -16,61 +15,9 @@ import Foundation
 @Suite("Real-Hardware AppleTalk & TashTalk Quirk Guards (#353)")
 struct RealHardwareQuirkGuardTests {
 
-    // MARK: - TashTalk v2 Self-ID Wire Codec & Discovery (lampmerchant/tashtalk #2)
+    // MARK: - The only USB serial port
 
-    @Test("TashTalk v2 Self-ID wire query, response, and RXDecoder mid-frame interleaving")
-    func tashTalkSelfIDWireAndDecoder() {
-        #expect(TashTalkFrameCodec.encodeSelfIDQuery() == Data([0x04]))
-
-        let selfID = TashTalkSelfID(major: 2, minor: 1, patch: 3)
-        #expect(selfID.displayVersion == "2.1.3")
-        #expect("\(selfID.magic)\(selfID.rawVersion)" == "TT213")
-
-        let encoded = TashTalkFrameCodec.encodeSelfIDResponse(selfID)
-        #expect(encoded == Data([0x00, 0xFB, 0x54, 0x54, 0x32, 0x31, 0x33]))
-
-        // Build an escaped LLAP frame and interleave the Self-ID response RIGHT IN THE MIDDLE
-        // of the frame bytes, then feed byte-by-byte to verify out-of-band parsing never
-        // corrupts the LLAP frame in progress.
-        let llap = Data([0x01, 0x02, 0x01, 0x00, 0x05, 0x20, 0x20, 0x04])
-        let withFCS = LocalTalkFCS.appendFCS(to: llap)
-        let wireFrame = TashTalkFrameCodec.encodeEscapedRXBytes(withFCS)
-
-        // Split at byte 3 (between LLAP header `[01, 02, 01]` and escaped literal zero `[00, FF]`)
-        // so the Self-ID sequence arrives on a valid byte boundary mid-frame.
-        var combined = Data()
-        combined.append(wireFrame.prefix(3))
-        combined.append(encoded)
-        combined.append(wireFrame.dropFirst(3))
-
-        var decoder = TashTalkFrameCodec.RXDecoder()
-        var events: [TashTalkFrameCodec.RXEvent] = []
-        for byte in combined {
-            events.append(contentsOf: decoder.feed(Data([byte])))
-        }
-
-        #expect(events.count == 2)
-        if case .selfID(let parsed) = events[0] {
-            #expect(parsed == selfID)
-        } else {
-            Issue.record("Expected first event to be .selfID, got \(events[0])")
-        }
-        if case .frame(let parsedFrame) = events[1] {
-            #expect(parsedFrame.destinationNode == 0x01)
-            #expect(parsedFrame.sourceNode == 0x02)
-            #expect(parsedFrame.lapType == 0x01)
-            #expect(parsedFrame.payload == Data([0x00, 0x05, 0x20, 0x20, 0x04]))
-        } else {
-            Issue.record("Expected second event to be .frame, got \(events[1])")
-        }
-
-        // Malformed Self-ID magic ("XX213") must be discarded cleanly without emitting .selfID
-        var badDecoder = TashTalkFrameCodec.RXDecoder()
-        let badEvents = badDecoder.feed(Data([0x00, 0xFB, 0x58, 0x58, 0x32, 0x31, 0x33]))
-        #expect(badEvents.isEmpty)
-    }
-
-    @Test("TashTalkConstants parses 'auto' and 'tashtalk://auto' Self-ID discovery specs")
+    @Test("TashTalkConstants parses 'auto' and 'tashtalk://auto'")
     func tashTalkAutoSpecs() {
         #expect(TashTalkConstants.parseSpec("auto") == "auto")
         #expect(TashTalkConstants.parseSpec("AUTO") == "auto")
@@ -82,31 +29,25 @@ struct RealHardwareQuirkGuardTests {
         #expect(!TashTalkConstants.isAutoSpec("/dev/cu.usbserial-TT1"))
     }
 
-    @Test("TashTalkDiscovery probes candidate serial ports and identifies v2 bridges vs silent ports")
-    func tashTalkSelfIDDiscovery() async {
-        let bus = VirtualTashTalkBus()
-        let bridgeStream = bus.attachPort(
-            name: "bridge-v2",
-            selfID: TashTalkSelfID(major: 2, minor: 2, patch: 0),
-            overrideSelfID: true
-        )
-        let legacyStream = bus.attachPort(name: "legacy-v1", selfID: nil, overrideSelfID: true)
+    @Test("'auto' means the only USB serial port, and names the ports when there are several")
+    func onlySerialPort() throws {
+        let one = SerialPortDevice(path: "/dev/ttyUSB0"), other = SerialPortDevice(path: "/dev/ttyACM0", kind: .usbModem)
+        var others: Set<String> = []
+        #expect(try SerialPortDiscovery.onlyDevice(among: [one], besides: &others) == one)
+        #expect(throws: SerialPortError.noDevice) { try SerialPortDiscovery.onlyDevice(among: [], besides: &others) }
+        #expect(throws: SerialPortError.severalDevices([one.path, other.path])) {
+            try SerialPortDiscovery.onlyDevice(among: [one, other], besides: &others)
+        }
+    }
 
-        let discovered = await TashTalkDiscovery.discoverDevices(
-            candidates: [
-                SerialPortDevice(path: "/dev/cu.usbserial-legacy", name: "legacy", kind: .usbSerial),
-                SerialPortDevice(path: "/dev/cu.usbserial-tt220", name: "tt220", kind: .usbSerial),
-            ],
-            timeout: .milliseconds(150),
-            streamFactory: { device in
-                if device.path.contains("tt220") { return bridgeStream }
-                return legacyStream
-            }
-        )
-
-        #expect(discovered.count == 1)
-        #expect(discovered[0].device.path == "/dev/cu.usbserial-tt220")
-        #expect(discovered[0].selfID == TashTalkSelfID(major: 2, minor: 2, patch: 0))
+    @Test("After an unplug, 'auto' leaves another adapter alone, but takes its path once that one is gone")
+    func returningSerialPort() throws {
+        let other = SerialPortDevice(path: "/dev/ttyUSB0"), returned = SerialPortDevice(path: "/dev/ttyUSB1")
+        var others: Set<String> = [other.path]
+        #expect(throws: SerialPortError.noDevice) { try SerialPortDiscovery.onlyDevice(among: [other], besides: &others) }
+        #expect(try SerialPortDiscovery.onlyDevice(among: [other, returned], besides: &others) == returned)
+        #expect(throws: SerialPortError.noDevice) { try SerialPortDiscovery.onlyDevice(among: [], besides: &others) }
+        #expect(try SerialPortDiscovery.onlyDevice(among: [other], besides: &others) == other)
     }
 
     // MARK: - TashTalk USB Hotplug Recovery & Non-Hanging Shutdown (tashrouter #12)

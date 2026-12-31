@@ -223,7 +223,7 @@ final class LaserWriterUtilityService {
                 let name = printing.printerName.trimmingCharacters(in: .whitespacesAndNewlines)
                 result.append(LaserWriterTargetPrinter(
                     id: "local:\(addrKey)",
-                    name: name.isEmpty ? PrintServerServiceConfiguration.Defaults.printerName : name,
+                    name: name.isEmpty ? PrintSharingService.defaultPrinterName : name,
                     nbpType: PAPConstants.nbpType,
                     zone: printing.zone,
                     address: parsedAddr,

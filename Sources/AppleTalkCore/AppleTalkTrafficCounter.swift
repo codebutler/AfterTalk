@@ -12,6 +12,8 @@
 //   never attributed to an individual peer entry).
 // - Network `0x0000` denotes "this network" on unseeded or non-extended links.
 
+import Utilities
+
 /// A 24-bit AppleTalk station identifier `(network, node)` used to key per-peer
 /// DDP packet counters (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-6–4-8).
 public struct AppleTalkPeerKey: Hashable, Sendable, Equatable {
@@ -112,7 +114,7 @@ public struct AppleTalkTrafficSnapshot: Equatable, Sendable {
 /// per-peer `(network, node)` RX/TX counts, and directed third-party / routed
 /// `(source -> destination)` peer flows with zero allocations on steady-state updates.
 ///
-/// Backed by ``FrameDeviceLock`` so it works identically on macOS, Linux, and WASI
+/// Backed by ``PlatformLock`` so it works identically on macOS, Linux, and WASI
 /// without ever blocking Swift's cooperative thread pool.
 public final class AppleTalkTrafficTracker: @unchecked Sendable {
     /// Upper bound on distinct tracked peer keys per node/interface so spoofed or
@@ -122,7 +124,7 @@ public final class AppleTalkTrafficTracker: @unchecked Sendable {
     /// once full, new distinct flows evict the oldest tracked entry in O(1) via a ring buffer.
     public static let maxTrackedFlows = 256
 
-    private let lock = FrameDeviceLock()
+    private let lock = PlatformLock()
     private var interfaceCounts = AppleTalkPacketCounts()
     private var peers: [AppleTalkPeerKey: AppleTalkPacketCounts] = [:]
     private var flows: [AppleTalkFlowKey: UInt64] = [:]
@@ -271,7 +273,7 @@ public final class AppleTalkInterfaceTrafficRegistry: @unchecked Sendable {
 
     /// Most interfaces tracked at once. One more replaces the interface that has been quiet longest.
     static let maxTrackedInterfaces = 32
-    private let lock = FrameDeviceLock()
+    private let lock = PlatformLock()
     private var trackersByInterface: [String: AppleTalkTrafficTracker] = [:]
     /// When each tracked interface last recorded a packet, as a value of ``recordCount``.
     private var lastRecordByInterface: [String: UInt64] = [:]

@@ -49,7 +49,7 @@ Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share
 | `-i, --interface <iface>` | Wired Ethernet interface (such as `en0`, `eth0`, `vmenet0`). Without it, EtherTalk uses the default Ethernet interface. |
 | `--ltoudp` | Use zero-privilege LocalTalk over UDP multicast (`239.192.76.84:1954`). |
 | `--ltoudp-group <group[:port]>` | Custom LocalTalk over UDP multicast group and port. Selects LocalTalk over UDP without `--ltoudp`. |
-| `--serial-device <path\|auto>` | TashTalk USB LocalTalk serial device (for example `/dev/cu.usbserial-...`, `/dev/ttyUSB0`, or `auto` for v2 Self-ID auto-discovery). |
+| `--serial-device <path\|auto>` | TashTalk USB LocalTalk serial device (for example `/dev/cu.usbserial-...`, `/dev/ttyUSB0`, or `auto` for the only one). |
 | `--aurp <host[:port]>` | Tunnel AppleTalk over AURP (RFC 1504, default UDP port `387`). |
 | `--aurp-local-port <port>` | Local UDP port for AURP peering (default `387`). |
 | `--transport <kind>` | Explicitly pick a transport (`ethertalk`, `ltoudp`, `tashtalk`, `aurp`, or `tcp` / `udp` where supported). |
@@ -68,7 +68,6 @@ Discover zones and services, resolve addresses, send AEP echo pings, inspect liv
 | `aft talk ping <target>` | Send AppleTalk Echo Protocol (AEP) echo requests | `-c, --count <n>` (`0` = unlimited), `--interval <sec>`, `-s, --size <0-585>`, `-t, --timeout <sec>`, `--local-node <1-254>` |
 | `aft talk info <target>` | Multi-protocol Remote Computer / Printer Get Info probe (NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, PPC, PAP, optional Finder AE) | `--zone <zone>`, `--tcp`, `--port <port>`, `--ping-count <n>`, `--timeout <sec>`, `--deep`, `-u, --user <name>`, `--password-stdin`, `--json` |
 | `aft talk sniff` | Live AppleTalk packet dissector | `--filter <aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp>`, `-c, --count <n>`, `--hex` |
-| `aft talk tashtalk` | Probe attached USB serial ports via TashTalk v2 Self-ID (`0x04`) | `--device <path>`, `--timeout-ms <400>`, `--json` |
 | `aft talk dialin` *(alias: `arap`)* | Run unified ARAP 1.0/2.0 & PPP dial-in server over serial or TCP | `--protocol <auto\|arap\|ppp>`, `--ppp`, `--serial <dev>`, `--list-serial-ports`, `--baud <rate>`, `--no-flow-control`, `--tcp-port <port>`, `--tcp-host <ip>`, `--modem-answer`, `--modem-init <AT>`, `--guest`, `--user <name>`, `--password <pass>`, `--password-stdin`, `--zone <zone>`, `--network <net>`, `--server-name <name>`, `--banner <text>`, `--max-connect-time <sec>`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip\|none>`, `--ppp-auth <auto\|pap\|chap\|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable), `--bridge-port <spec>` |
 
 ```bash

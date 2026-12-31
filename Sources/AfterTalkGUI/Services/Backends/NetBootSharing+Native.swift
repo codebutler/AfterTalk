@@ -11,13 +11,6 @@ import AFPSession
 import AppleTalkCore
 import NetBootServer
 
-private final class NetBootNativeState {
-    var coordinator: NetBootServerCoordinator?
-    var serviceTask: Task<Void, Never>?
-    var pendingStopTask: Task<Void, Never>?
-    var runToken: UInt64 = 0
-}
-
 extension NetBootSharingService {
     static let isSupported = true
     static var defaultServerIP: String { NetBootServerCoordinator.detectDefaultServerIP().description }
@@ -26,15 +19,8 @@ extension NetBootSharingService {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(name).path
     }
 
-    private var runtime: NetBootNativeState {
-        if let existing = platformRuntime as? NetBootNativeState { return existing }
-        let created = NetBootNativeState()
-        platformRuntime = created
-        return created
-    }
-
     /// Currently running `NetBootServerCoordinator` actor (if active).
-    var activeCoordinator: NetBootServerCoordinator? { runtime.coordinator }
+    var activeCoordinator: NetBootServerCoordinator? { platformRuntime as? NetBootServerCoordinator }
 
     /// Scan `imagesDirectory` for PowerPC `.nbi` sets and `apple2BootDirectory` for Apple II `a2boot` files.
     func rescanImages() {
@@ -216,76 +202,23 @@ extension NetBootSharingService {
             return (built.io, built.openSpec)
         }
 
-        runtime.runToken &+= 1
-        let myToken = runtime.runToken
-        let priorStop = runtime.pendingStopTask
-
-        runtime.serviceTask = Task { @MainActor [weak self] in
-            if let priorStop {
-                await priorStop.value
+        runner.start { [self] run in
+            let coordinator = NetBootServerCoordinator(configuration: config, appleTalkIOFactory: ioFactory)
+            run.onStop { await coordinator.stop() }
+            let initial = try await coordinator.start()
+            try run.checkWanted()
+            platformRuntime = coordinator
+            isStarting = false
+            isRunning = true
+            applySnapshot(initial)
+            await run.poll { await coordinator.snapshot() } show: { applySnapshot($0) }
+        } ended: { [self] error in
+            showStopped()
+            if let error {
+                errorMessage = error.localizedDescription
             }
-            guard let self, self.runtime.runToken == myToken, !Task.isCancelled else { return }
-            let coord = NetBootServerCoordinator(configuration: config, appleTalkIOFactory: ioFactory)
-            do {
-                let initial = try await coord.start()
-                guard self.runtime.runToken == myToken, !Task.isCancelled else {
-                    await coord.stop()
-                    return
-                }
-                self.runtime.coordinator = coord
-                self.isStarting = false
-                self.isRunning = true
-                self.applySnapshot(initial)
-
-                while !Task.isCancelled && self.runtime.runToken == myToken && self.isRunning {
-                    let snap = await coord.snapshot()
-                    guard !Task.isCancelled, self.runtime.runToken == myToken, self.isRunning else { break }
-                    self.applySnapshot(snap)
-                    try? await Task.sleep(for: .milliseconds(500))
-                }
-
-                await coord.stop()
-            } catch {
-                await coord.stop()
-                if self.runtime.runToken == myToken && !Task.isCancelled {
-                    self.errorMessage = error.localizedDescription
-                }
-            }
-
-            guard self.runtime.runToken == myToken else { return }
-            self.runtime.coordinator = nil
-            self.isStarting = false
-            self.isRunning = false
-            self.clearConnectionStatus()
-            self.statusMessage = self.errorMessage.isEmpty ? "NetBoot Server is off." : "NetBoot Server stopped."
+            statusMessage = errorMessage.isEmpty ? "NetBoot Server is off." : "NetBoot Server stopped."
         }
-    }
-
-    func stop(persistStop: Bool = true) {
-        runtime.runToken &+= 1
-        if persistStop {
-            autoStart = false
-            persistConfig()
-        }
-        guard isRunning || isStarting || runtime.coordinator != nil else {
-            statusMessage = "NetBoot Server is off."
-            return
-        }
-        statusMessage = "Stopping NetBoot Server..."
-        isRunning = false
-        isStarting = false
-        let running = runtime.serviceTask
-        running?.cancel()
-        runtime.serviceTask = nil
-
-        let active = runtime.coordinator
-        runtime.coordinator = nil
-        // A server stopped while it was still starting is closed by its own task.
-        runtime.pendingStopTask = Task {
-            await active?.stop()
-            await running?.value
-        }
-        clearConnectionStatus()
     }
 
     private func applySnapshot(_ snap: NetBootServerSnapshot) {

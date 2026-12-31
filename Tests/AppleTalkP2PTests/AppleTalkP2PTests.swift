@@ -7,7 +7,7 @@
 // - NetworkNumberRemapper (identity pass-through, collision alias allocation, bidirectional DDP + checksum + NBP tuple rewriting)
 // - AppleTalkRouter hot-plug (`attachPort`/`detachPort`) & strict pairwise P2P transit isolation
 // - AFPServer per-peer ACL enforcement (`Hidden` omitted from FPGetSrvrParms, `Read-Only` write refusal, `disconnectPeer`)
-// - STUN RFC 5389 packet encode/decode + WebRTCDataChannelTransport (libdatachannel) real localhost loopback
+// - WebRTCDataChannelTransport (libdatachannel) real localhost loopback
 // - Cross-language Swift <-> JS golden vectors (NodeIdentity, BIP-340); those of messages are in HybridCryptoTests
 // - Full End-to-End P2P Trust + Offline Inbox + NBP/AFP + Live Revocation loopback
 
@@ -384,19 +384,10 @@ struct NetworkNumberRemapperTests {
     }
 }
 
-// MARK: - 4. STUN & Real WebRTCDataChannelTransport (libdatachannel) Localhost Loopback
+// MARK: - 4. Real WebRTCDataChannelTransport (libdatachannel) Localhost Loopback
 
-@Suite("P2P Transport & STUN")
+@Suite("P2P Transport")
 struct PeerTransportTests {
-
-    @Test("RFC 5389 STUN Binding Request & XOR-MAPPED-ADDRESS round-trip")
-    func stunRoundTrip() {
-        let (req, txID) = STUNClient.buildBindingRequest()
-        #expect(req.count == 20)
-        let resp = STUNClient.buildBindingResponse(txID: txID, mappedHost: "203.0.113.42", mappedPort: 51820)
-        let parsed = STUNClient.parseBindingResponse(resp, expectedTxID: txID)
-        #expect(parsed == STUNMappedAddress(host: "203.0.113.42", port: 51820))
-    }
 
     /// Waits for `predicate` to become true, re-evaluating immediately after every wake
     /// so a delayed sleep never discards an already-reached state.

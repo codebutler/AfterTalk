@@ -433,7 +433,7 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
             iface = "\(parsed.group):\(parsed.port)"
             portID = "ltoudp"
         } else if lowerHead == "tashtalk" {
-            // Shorthand `tashtalk:300:LocalTalk` or `tashtalk:nonseed` -> auto-discover via TashTalk v2 Self-ID
+            // Shorthand `tashtalk:300:LocalTalk` or `tashtalk:nonseed` -> the only USB serial port
             kind = .tashTalk
             iface = TashTalkConstants.autoDeviceToken
             portID = "tashtalk:auto"

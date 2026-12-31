@@ -91,6 +91,8 @@ public struct SerialPortConfiguration: Equatable, Hashable, Sendable {
 /// Errors from opening, configuring, reading, or writing a serial port.
 public enum SerialPortError: Error, LocalizedError, Equatable, Sendable {
     case emptyDevicePath
+    case noDevice
+    case severalDevices([String])
     case openFailed(path: String, errno: Int32, message: String)
     case configurationFailed(operation: String, errno: Int32, message: String)
     case unsupportedBaudRate(UInt32)
@@ -102,6 +104,10 @@ public enum SerialPortError: Error, LocalizedError, Equatable, Sendable {
         switch self {
         case .emptyDevicePath:
             return "No serial device path specified."
+        case .noDevice:
+            return "No USB serial adapter is connected."
+        case .severalDevices(let paths):
+            return "Several USB serial adapters are connected. Choose one of them: \(paths.joined(separator: ", "))"
         case .openFailed(let path, let code, let message):
             return "Failed to open serial port '\(path)' (errno \(code): \(message))"
         case .configurationFailed(let op, let code, let message):
@@ -150,6 +156,18 @@ public enum SerialPortDiscovery {
         #else
         return scanDirectory(at: "/dev")
         #endif
+    }
+
+    /// The device that `auto` stands for. TashTalk firmware can't identify itself, so with several there is no telling.
+    ///
+    /// - Parameter others: Paths of other devices, which don't count. A path is dropped once its device is gone,
+    ///   because the system may give it to the next one.
+    static func onlyDevice(among all: [SerialPortDevice], besides others: inout Set<String>) throws -> SerialPortDevice {
+        others.formIntersection(all.map(\.path))
+        let devices = all.filter { !others.contains($0.path) }
+        guard let device = devices.first else { throw SerialPortError.noDevice }
+        guard devices.count == 1 else { throw SerialPortError.severalDevices(devices.map(\.path)) }
+        return device
     }
 
     #if !os(WASI)

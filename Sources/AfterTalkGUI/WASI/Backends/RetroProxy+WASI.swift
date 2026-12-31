@@ -11,237 +11,138 @@ import RetroProxy
 
 // MARK: - RetroProxyService WASI Backend (Virtual TCP 10.0.2.1:<port>)
 
-private final class WASIRetroProxyRuntime {
-    var httpServer: WASIRetroHTTPProxy?
-    var tlsListeners: [WASIVNetTCPListener] = []
+/// The TCP ports of the TLS bridge on the virtual network.
+private final class WASITLSBridge {
+    let listeners: [WASIVNetTCPListener]
+
+    init(listeners: [WASIVNetTCPListener]) { self.listeners = listeners }
+
+    func close() {
+        for listener in listeners { listener.close() }
+    }
 }
 
 extension RetroProxyService {
-    private var wasiRuntime: WASIRetroProxyRuntime {
-        if let existing = platformRuntime as? WASIRetroProxyRuntime {
-            return existing
-        }
-        let created = WASIRetroProxyRuntime()
-        platformRuntime = created
-        return created
-    }
+    static let startsAgainAtLaunch = false
+    /// The virtual network has no free port to choose from.
+    static let ephemeralHTTPPort: UInt16 = 8080
 
     func updateLiveHTTPServerConfiguration(_ cfg: RetroHTTPProxyConfiguration) {
-        guard let server = (platformRuntime as? WASIRetroProxyRuntime)?.httpServer else { return }
+        guard let server = httpRuntime as? WASIRetroHTTPProxy else { return }
         Task { await server.updateConfiguration(cfg) }
     }
 
     func updateLiveHTTPServerConfigurationAsync(_ cfg: RetroHTTPProxyConfiguration) async {
-        guard let server = (platformRuntime as? WASIRetroProxyRuntime)?.httpServer else { return }
-        await server.updateConfiguration(cfg)
+        await (httpRuntime as? WASIRetroHTTPProxy)?.updateConfiguration(cfg)
     }
 
-    func startHTTPProxy(allowEphemeralPort: Bool = false) {
-        guard !isHTTPRunning && !isHTTPStarting else { return }
-        let requestedPort: UInt16
-        if allowEphemeralPort && (parsedHTTPPort == nil || parsedHTTPPort == 0) {
-            requestedPort = 8080
-        } else {
-            guard let p = parsedHTTPPort else {
-                httpErrorMessage = "Enter a valid HTTP proxy port (1-65535)."
-                return
-            }
-            requestedPort = p
-        }
-
-        let cfg: RetroHTTPProxyConfiguration
-        do {
-            cfg = try makeHTTPConfiguration(port: requestedPort)
-        } catch {
-            httpErrorMessage = error.localizedDescription
-            return
-        }
-
-        isHTTPStarting = true
-        httpErrorMessage = ""
-        httpStatusMessage = "Starting Retro HTTP Proxy on 10.0.2.1:\(requestedPort)..."
-        httpRunToken &+= 1
-        let token = httpRunToken
-        let runtime = wasiRuntime
-
-        httpTask?.cancel()
-        httpTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let server = WASIRetroHTTPProxy(
-                configuration: cfg,
-                logBuffer: self.logBuffer,
-                onUpdate: { [weak self] stats in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.httpRunToken == token else { return }
-                        self.httpActiveConnections = stats.activeConnections
-                        self.httpTotalRequests = stats.totalRequests
-                        self.httpTotalBytes = stats.totalBytes
-                        self.refreshLogSnapshot()
-                    }
+    /// Runs the HTTP proxy until it is stopped.
+    func serveHTTP(_ run: ServiceRunner.Run, configuration: RetroHTTPProxyConfiguration) async throws {
+        let server = WASIRetroHTTPProxy(
+            configuration: configuration,
+            logBuffer: logBuffer,
+            onUpdate: { [weak self] stats in
+                Task { @MainActor [weak self] in
+                    guard let self, run.isWanted else { return }
+                    self.httpActiveConnections = stats.activeConnections
+                    self.httpTotalRequests = stats.totalRequests
+                    self.httpTotalBytes = stats.totalBytes
+                    self.refreshLogSnapshot()
                 }
+            }
+        )
+        run.onStop { await server.stop() }
+        let port = try await server.start()
+        try run.checkWanted()
+        showHTTPStarted(server, port: port, status: "Listening on 10.0.2.1:\(port) (aftertalk.internal)")
+        await run.untilStopped()
+    }
+
+    /// Runs the TLS bridge until it is stopped. A port that is taken is left out.
+    func serveTLS(_ run: ServiceRunner.Run, rules: [TLSBridgeForwardRule]) async throws {
+        let opened = rules.compactMap { rule in
+            (try? WASIVNetTCPListener.listen(port: rule.localPort)).map { (rule: rule, listener: $0) }
+        }
+        guard !opened.isEmpty else {
+            throw StartProblem("TLS Bridge could not bind virtual ports.")
+        }
+        let bridge = WASITLSBridge(listeners: opened.map(\.listener))
+        run.onStop { bridge.close() }
+        for (rule, listener) in opened {
+            Task { [weak self] in
+                for await connection in listener.incoming {
+                    Task { [weak self] in await self?.forward(connection, rule: rule, run: run) }
+                }
+            }
+        }
+        showTLSStarted(
+            bridge, listeners: opened.count,
+            status: "Active on 10.0.2.1 (\(PlatinumForm.plural(opened.count, "port")) bound, Wisp-ready)"
+        )
+        await run.untilStopped()
+    }
+
+    /// Carries one connection to the server that `rule` names, through the Wisp relay.
+    private func forward(
+        _ connection: WASIVNetTCPConnection,
+        rule: TLSBridgeForwardRule,
+        run: ServiceRunner.Run
+    ) async {
+        defer { connection.close() }
+        guard run.isWanted else { return }
+        tlsActiveSessions += 1
+        tlsTotalSessions &+= 1
+        defer {
+            if run.isWanted { tlsActiveSessions = max(0, tlsActiveSessions - 1) }
+        }
+        let client = connection.remoteHost.isEmpty ? "10.0.2.x" : connection.remoteHost
+        let summary = "\(rule.name) (:\(rule.localPort) -> \(rule.remoteHost):\(rule.remotePort))"
+        guard let upstream = try? await WASIVNetTCPConnection.connect(
+            host: rule.remoteHost,
+            port: rule.remotePort,
+            timeout: .seconds(4)
+        ) else {
+            let notice = "NOTICE * :Enable a Wisp relay (?wisp=wss://...) to tunnel \(rule.remoteHost):\(rule.remotePort) from the browser.\r\n"
+            try? connection.write(Data(notice.utf8))
+            _ = logBuffer.append(
+                kind: .tlsBridge,
+                clientAddress: client,
+                summary: summary,
+                status: "Wisp Uplink Off",
+                bytesTransferred: UInt64(notice.utf8.count),
+                isError: true
             )
-            do {
-                let bound = try await server.start()
-                guard self.httpRunToken == token else {
-                    await server.stop()
-                    return
-                }
-                runtime.httpServer = server
-                self.httpBoundPort = bound
-                self.isHTTPStarting = false
-                self.isHTTPRunning = true
-                self.httpErrorMessage = ""
-                self.httpStatusMessage = "Listening on 10.0.2.1:\(bound) (aftertalk.internal)"
-                self.persistConfig()
-            } catch {
-                guard self.httpRunToken == token else { return }
-                self.isHTTPStarting = false
-                self.isHTTPRunning = false
-                self.httpBoundPort = 0
-                self.httpErrorMessage = error.localizedDescription
-                self.httpStatusMessage = "HTTP Proxy failed to start."
-            }
-        }
-    }
-
-    func stopHTTPProxy(persistStop: Bool = true) {
-        httpRunToken &+= 1
-        httpTask?.cancel()
-        httpTask = nil
-        let runtime = platformRuntime as? WASIRetroProxyRuntime
-        let server = runtime?.httpServer
-        runtime?.httpServer = nil
-        isHTTPRunning = false
-        isHTTPStarting = false
-        httpBoundPort = 0
-        httpActiveConnections = 0
-        httpErrorMessage = ""
-        httpStatusMessage = "HTTP Proxy is off."
-        if persistStop {
-            autoStartHTTP = false
-            persistConfig()
-        }
-        if let server {
-            httpStoppingTask = Task { await server.stop() }
-        }
-    }
-
-    func startTLSBridge() {
-        guard !isTLSRunning && !isTLSStarting else { return }
-        let enabledRules = tlsRules.filter(\.enabled)
-        guard !enabledRules.isEmpty else {
-            tlsErrorMessage = "Enable at least one TLS Bridge rule."
+            refreshLogSnapshot()
             return
         }
-        isTLSStarting = true
-        tlsErrorMessage = ""
-        let runtime = wasiRuntime
-        let logBuf = logBuffer
-        var opened: [WASIVNetTCPListener] = []
-        for rule in enabledRules {
-            if let listener = try? WASIVNetTCPListener.listen(port: rule.localPort) {
-                opened.append(listener)
-                Task { [weak self] in
-                    for await conn in listener.incoming {
-                        Task { [weak self] in
-                            await MainActor.run {
-                                self?.tlsActiveSessions += 1
-                                self?.tlsTotalSessions &+= 1
-                            }
-                            defer {
-                                conn.close()
-                                Task { @MainActor [weak self] in
-                                    self?.tlsActiveSessions = max(0, (self?.tlsActiveSessions ?? 1) - 1)
-                                }
-                            }
-                            let clientAddr = conn.remoteHost.isEmpty ? "10.0.2.x" : conn.remoteHost
-                            let summary = "\(rule.name) (:\(rule.localPort) -> \(rule.remoteHost):\(rule.remotePort))"
-                            guard let upstream = try? await WASIVNetTCPConnection.connect(
-                                host: rule.remoteHost,
-                                port: rule.remotePort,
-                                timeout: .seconds(4)
-                            ) else {
-                                let notice = "NOTICE * :Enable a Wisp relay (?wisp=wss://...) to tunnel \(rule.remoteHost):\(rule.remotePort) from the browser.\r\n"
-                                try? conn.write(Data(notice.utf8))
-                                _ = logBuf.append(
-                                    kind: .tlsBridge,
-                                    clientAddress: clientAddr,
-                                    summary: summary,
-                                    status: "Wisp Uplink Off",
-                                    bytesTransferred: UInt64(notice.utf8.count),
-                                    isError: true
-                                )
-                                await MainActor.run { self?.refreshLogSnapshot() }
-                                return
-                            }
-                            defer { upstream.close() }
-                            _ = logBuf.append(
-                                kind: .tlsBridge,
-                                clientAddress: clientAddr,
-                                summary: summary,
-                                status: "Wisp TCP Connected",
-                                bytesTransferred: 0
-                            )
-                            await MainActor.run { self?.refreshLogSnapshot() }
+        defer { upstream.close() }
+        _ = logBuffer.append(
+            kind: .tlsBridge,
+            clientAddress: client,
+            summary: summary,
+            status: "Wisp TCP Connected",
+            bytesTransferred: 0
+        )
+        refreshLogSnapshot()
 
-                            await withTaskGroup(of: UInt64.self) { group in
-                                group.addTask {
-                                    var sent: UInt64 = 0
-                                    while let chunk = await conn.read() {
-                                        guard (try? upstream.write(chunk)) != nil else { break }
-                                        sent &+= UInt64(chunk.count)
-                                    }
-                                    upstream.close()
-                                    return sent
-                                }
-                                group.addTask {
-                                    var recvd: UInt64 = 0
-                                    while let chunk = await upstream.read() {
-                                        guard (try? conn.write(chunk)) != nil else { break }
-                                        recvd &+= UInt64(chunk.count)
-                                    }
-                                    conn.close()
-                                    return recvd
-                                }
-                                var bytes: UInt64 = 0
-                                for await n in group { bytes &+= n }
-                                await MainActor.run { [weak self] in
-                                    self?.tlsTotalBytes &+= bytes
-                                    self?.refreshLogSnapshot()
-                                }
-                            }
-                        }
+        let bytes = await withTaskGroup(of: UInt64.self) { group in
+            for (from, to) in [(connection, upstream), (upstream, connection)] {
+                group.addTask {
+                    var copied: UInt64 = 0
+                    while let chunk = await from.read() {
+                        guard (try? to.write(chunk)) != nil else { break }
+                        copied &+= UInt64(chunk.count)
                     }
+                    to.close()
+                    return copied
                 }
             }
+            var total: UInt64 = 0
+            for await copied in group { total &+= copied }
+            return total
         }
-        runtime.tlsListeners = opened
-        isTLSStarting = false
-        isTLSRunning = !opened.isEmpty
-        tlsActiveListeners = opened.count
-        tlsStatusMessage = opened.isEmpty
-            ? "TLS Bridge could not bind virtual ports."
-            : "Active on 10.0.2.1 (\(PlatinumForm.plural(opened.count, "port")) bound, Wisp-ready)"
-    }
-
-    func stopTLSBridge(persistStop: Bool = true) {
-        tlsRunToken &+= 1
-        tlsTask?.cancel()
-        tlsTask = nil
-        if let runtime = platformRuntime as? WASIRetroProxyRuntime {
-            for l in runtime.tlsListeners { l.close() }
-            runtime.tlsListeners.removeAll()
-        }
-        isTLSRunning = false
-        isTLSStarting = false
-        tlsActiveListeners = 0
-        tlsActiveSessions = 0
-        tlsErrorMessage = ""
-        tlsStatusMessage = "TLS Bridge is off."
-        if persistStop {
-            autoStartTLS = false
-            persistConfig()
-        }
+        tlsTotalBytes &+= bytes
+        refreshLogSnapshot()
     }
 }
 

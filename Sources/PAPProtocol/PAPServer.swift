@@ -375,7 +375,6 @@ public actor PAPServer {
     private var acceptingCandidates: [PAPArbitrationCandidate] = []
 
     private var customStatus: String?
-    private var customStatusBytes: Data?
     private var isRunning = false
     private var readerTask: Task<Void, Never>?
 
@@ -440,23 +439,12 @@ public actor PAPServer {
     /// Current number of active job connections.
     public var activeJobCount: Int { activeConnections.count }
 
-    /// Current PAP status string reported in `Status` and `OpenConnReply`.
-    public var currentStatus: String {
-        if let customStatus, !customStatus.isEmpty {
-            return customStatus
-        }
-        return activeConnections.isEmpty ? configuration.idleStatus : configuration.busyStatus
-    }
-
     /// Current raw PAP status bytes emitted on the wire in `Status` and `OpenConnReply`.
     ///
     /// For `.imageWriterII` and `.imageWriterLQ`, returns the authentic 2-byte binary bitmask
     /// (`[0x80, 0x00]` idle color / `[0x80, 0x80]` busy color per `PDEF 5` `FUN_0000137a`).
     /// For `.deskWriter`, returns `"status:idle\r"` / `"status:busy\r"` (`PDEF 100` `FUN_00000b3c`).
     public var currentStatusBytes: Data {
-        if let customStatusBytes, !customStatusBytes.isEmpty {
-            return customStatusBytes
-        }
         if let customStatus, !customStatus.isEmpty {
             return Data(AppleTalkNameCodec.encode(customStatus, maxBytes: PAPConstants.maxStatusStringLength))
         }
@@ -466,17 +454,6 @@ public actor PAPServer {
     /// Update the server's text status string (equivalent to PAP `HeresStatus`).
     public func setStatus(_ status: String?) {
         self.customStatus = status
-        if status != nil {
-            self.customStatusBytes = nil
-        }
-    }
-
-    /// Update the server's raw binary status payload (for ImageWriter II/LQ bitmasks).
-    public func setStatusBytes(_ statusBytes: Data?) {
-        self.customStatusBytes = statusBytes
-        if statusBytes != nil {
-            self.customStatus = nil
-        }
     }
 
     private var isStarting = false
@@ -802,9 +779,7 @@ public actor PAPServer {
         // When accepting a connection (`result == .noError`), report idle status unless a
         // custom status override is active; report busy status on `.printerBusy` rejections.
         let statusBytes: Data
-        if let customStatusBytes, !customStatusBytes.isEmpty {
-            statusBytes = customStatusBytes
-        } else if let customStatus, !customStatus.isEmpty {
+        if let customStatus, !customStatus.isEmpty {
             statusBytes = Data(AppleTalkNameCodec.encode(customStatus, maxBytes: PAPConstants.maxStatusStringLength))
         } else {
             statusBytes = (result == .noError) ? configuration.idleStatusBytes : configuration.busyStatusBytes

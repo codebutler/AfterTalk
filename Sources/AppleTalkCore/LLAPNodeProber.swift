@@ -9,6 +9,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import Utilities
 
 /// Finds a node ID that no other station on a LocalTalk link uses.
 ///
@@ -30,7 +31,7 @@ public final class LLAPNodeProber: @unchecked Sendable {
     private let probeInterval: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
 
-    private let lock = FrameDeviceLock()
+    private let lock = PlatformLock()
     /// Changes when a search starts or is cancelled, so that an older one notices.
     private var search: UInt64 = 0
     /// The node being probed.

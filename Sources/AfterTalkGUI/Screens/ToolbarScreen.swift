@@ -63,7 +63,6 @@ struct MainToolbarStrip: Screen {
     static let stripHeight: Float = expandedStripHeight
     static let connectGap: Float = 10
     static let utilitiesGap: Float = 10
-    static let modeToggleGap: Float = 8
     private static let minCompactStripWidth: Float = 240
 
     private let nonScrollingChildFlags = ImGuiWindowFlags(

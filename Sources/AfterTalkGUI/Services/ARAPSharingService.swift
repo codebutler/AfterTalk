@@ -100,7 +100,7 @@ final class ARAPSharingService {
         ]
     )
 
-    var runToken: UInt64 = 0
+    private let runner = ServiceRunner()
 
     // MARK: - User Configuration State
 
@@ -161,10 +161,10 @@ final class ARAPSharingService {
     /// Password as last read from or written to the credential store, so an unreadable entry is
     /// not erased by the next unrelated settings change.
     private var storedPassword = ""
+    /// The server of this platform, while it runs.
     var platformRuntime: AnyObject?
-    var serviceTask: Task<Void, Never>?
-    var lastClientPhases: [String: ARAPSessionPhase] = [:]
-    var lastClientLabels: [String: String] = [:]
+    private var lastClientPhases: [String: ARAPSessionPhase] = [:]
+    private var lastClientLabels: [String: String] = [:]
     static let maxLogEntries = 200
 
     init() {
@@ -287,7 +287,132 @@ final class ARAPSharingService {
         storedPassword = registeredPassword
     }
 
-    // Platform lifecycle lives in `Backends/ARAP+Native.swift` and `WASI/Backends/ARAP+WASI.swift`.
+    // MARK: - Starting and Stopping
+
+    /// Starts the server. The server itself is started by `serve`, which each platform has its own
+    /// version of in `Backends/ARAP+Native.swift` and `WASI/Backends/ARAP+WASI.swift`.
+    func start(attachedRouter: AppleTalkRouter? = nil, allowEphemeralPort: Bool = false) {
+        guard !isRunning, !isStarting else { return }
+        errorMessage = ""
+        let configuration: ARAPServerConfiguration
+        do {
+            configuration = try configurationForStart(allowEphemeralPort: allowEphemeralPort)
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        if Self.startsAgainAtLaunch && !allowEphemeralPort {
+            autoStart = true
+        }
+        persistConfig()
+        isStarting = true
+        statusMessage = startingStatus(configuration)
+        runner.start { [self] run in
+            try await serve(run, configuration: configuration, router: attachedRouter)
+        } ended: { [self] error in
+            showStopped()
+            guard let error else {
+                appendLog(event: "Stopped", clientLabel: logLabel, detail: "Dial-In transport closed.")
+                return
+            }
+            errorMessage = error.localizedDescription
+            statusMessage = "Dial-In Server failed to start."
+            appendLog(event: "Error", clientLabel: logLabel, detail: error.localizedDescription, isError: true)
+        }
+    }
+
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
+        let wasRunning = isRunning || isStarting
+        showStopped()
+        if wasRunning {
+            appendLog(event: "Stopped", clientLabel: logLabel, detail: "Dial-In Server stopped.")
+        }
+        runner.stop()
+    }
+
+    /// The settings to start with. Throws a message for the user when one is missing or wrong.
+    private func configurationForStart(allowEphemeralPort: Bool) throws -> ARAPServerConfiguration {
+        guard enableSerial || enableTCP else {
+            throw StartProblem("Enable a serial port and/or TCP listener before starting.")
+        }
+        let link = try linkForStart()
+        var port: UInt16?
+        if enableTCP {
+            if let parsed = parsedTCPPort {
+                port = parsed
+            } else if allowEphemeralPort && tcpPortText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+                port = link.ephemeralTCPPort
+            } else {
+                throw StartProblem("Enter a valid TCP port (1–65535).")
+            }
+        }
+        if selectedProtocolMode != .ppp && parsedNetwork == nil {
+            throw StartProblem("Enter a valid AppleTalk network number (1–65279).")
+        }
+
+        let user = registeredUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let accounts = (user.isEmpty ? [] : [ARAPUserAccount(username: user, password: registeredPassword)])
+            + additionalUsers
+        guard allowGuest || !accounts.isEmpty else {
+            throw StartProblem(Self.noAccessMessage)
+        }
+        if let message = missingPasswordMessage {
+            throw StartProblem(message)
+        }
+
+        return try ARAPServerConfiguration.build(
+            protocolMode: selectedProtocolMode,
+            serialDevicePath: link.serialDevicePath,
+            serialBaudRate: selectedBaudRate,
+            serialHardwareFlowControl: hardwareFlowControl,
+            tcpBindHost: link.tcpBindHost,
+            enableTCP: enableTCP,
+            tcpPort: port,
+            modemMode: modemModeOverride ?? (physicalModemAnswer ? .physicalModemAnswer : .nullModemEmulator),
+            physicalModemInit: physicalModemInit,
+            network: parsedNetwork ?? ARAPServerConfiguration.Defaults.network,
+            zone: zoneName,
+            serverName: serverName,
+            banner: banner,
+            allowGuest: allowGuest,
+            users: accounts,
+            maxConnectTimeSeconds: maxConnectTimeSeconds,
+            pppSubnetCIDR: pppSubnetCIDR,
+            pppGatewayIP: pppGatewayIP,
+            pppPoolStart: pppPoolStart,
+            pppPoolEnd: pppPoolEnd,
+            pppPrimaryDNS: pppPrimaryDNS,
+            pppSecondaryDNS: pppSecondaryDNS,
+            pppAuthMode: pppAuthMode,
+            pppMRU: pppMRU,
+            pppEnableICMPProxy: pppEnableICMPProxy,
+            pppServiceTCPPorts: hostPortsProvider?() ?? []
+        )
+    }
+
+    /// Called by `serve` when the server is up.
+    func showStarted(_ snapshot: ARAPServerSnapshot) {
+        isStarting = false
+        isRunning = true
+        applySnapshot(snapshot)
+        appendLog(event: "Started", clientLabel: logLabel, detail: statusMessage)
+    }
+
+    private func showStopped() {
+        platformRuntime = nil
+        isStarting = false
+        isRunning = false
+        snapshot = .stopped
+        selectedClientIndex = -1
+        lastClientPhases.removeAll()
+        lastClientLabels.removeAll()
+        statusMessage = "Dial-In Server is off."
+    }
 
     func clearLog() {
         logEntries.removeAll()

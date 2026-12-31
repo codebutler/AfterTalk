@@ -71,11 +71,6 @@ public actor TashTalkRouterPort: RouterPort {
         await link.state
     }
 
-    /// TashTalk v2 Self-ID response observed on this router port, if supported by firmware.
-    public func currentSelfID() async -> TashTalkSelfID? {
-        await link.selfID
-    }
-
     /// Count of completed USB hotplug reconnect recoveries on this router port.
     public func hotplugReconnectCount() async -> UInt64 {
         await link.reconnectCount
