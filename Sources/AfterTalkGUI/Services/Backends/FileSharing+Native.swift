@@ -143,10 +143,9 @@ extension FileSharingService {
         runner.start { [self] run in
             let core = try await AFPServerCore(config: config, volumes: serverVolumes, ioFactory: ioFactory)
             run.onStop { await core.stop() }
-            await core.setSessionObserver { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    let sessions = await core.sessions()
-                    guard let self, run.isWanted else { return }
+            await core.setSessionObserver { [weak self, weak core] _ in
+                Task { @MainActor [weak self, weak core] in
+                    guard let sessions = await core?.sessions(), let self, run.isWanted else { return }
                     self.connectedSessions = sessions
                     self.connectedClients = sessions.count
                 }

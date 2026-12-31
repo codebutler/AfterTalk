@@ -69,9 +69,9 @@ private final class FakeServer {
 
 @MainActor
 private func waitUntil(_ condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(20)
+    let deadline = ContinuousClock.now + .seconds(10)
     while !condition() {
-        try #require(ContinuousClock.now < deadline, "Nothing happened for 20 seconds.")
+        try #require(ContinuousClock.now < deadline, "Nothing happened for 10 seconds.")
         try await Task.sleep(for: .milliseconds(1))
     }
 }
@@ -263,5 +263,27 @@ struct ServiceRunnerTests {
         gate.open()
         await runner.waitUntilStopped()
         #expect(mostStopping == 1 && stopping == 0)
+    }
+
+    @Test("A stopped server is released, even if it reports to its run")
+    func releasesServer() async throws {
+        final class Server { var onUpdate: (() -> Bool)? }
+        let runner = ServiceRunner()
+        weak var latest: Server?
+        for stopsItself in [false, true] {
+            var hasBegun = false
+            runner.start { run in
+                let server = Server()
+                server.onUpdate = { run.isWanted }
+                run.onStop { _ = server }
+                latest = server
+                hasBegun = true
+                if !stopsItself { await run.untilStopped() }
+            } ended: { _ in }
+            try await waitUntil { hasBegun }
+            if !stopsItself { runner.stop() }
+            await runner.waitUntilStopped()
+            try await waitUntil { latest == nil }
+        }
     }
 }

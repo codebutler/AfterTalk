@@ -121,7 +121,9 @@ final class PrintSharingService {
 
     // MARK: - Virtual Classic AppleTalk Printers & LPR Config
 
-    @State var printerName: String = "AfterTalk"
+    /// Also used when the user leaves the name empty.
+    static let defaultPrinterName = "AfterTalk"
+    @State var printerName: String = defaultPrinterName
     @State var selectedInterface: String = ""
     @State var enableLaserWriter: Bool = true
     @State var enableImageWriterII: Bool = false
@@ -446,7 +448,7 @@ final class PrintSharingService {
     func serverConfiguration(lprPort: UInt16, appleTalk: Bool) -> PrintServerServiceConfiguration {
         let name = printerName.trimmingCharacters(in: .whitespacesAndNewlines)
         return PrintServerServiceConfiguration(
-            printerName: name.isEmpty ? PrintServerServiceConfiguration.Defaults.printerName : name,
+            printerName: name.isEmpty ? Self.defaultPrinterName : name,
             printerTypes: enabledPrinterTypes,
             zone: zone,
             maxConcurrentJobs: maxConcurrentJobs,

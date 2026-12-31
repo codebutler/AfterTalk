@@ -97,6 +97,13 @@ final class ServiceRunner {
             stopping = task
             await task.value
         }
+
+        /// Stops all parts for the last time and lets go of them. A server that reports to its run
+        /// would otherwise keep the run, and with it itself, in memory.
+        fileprivate func finish() async {
+            await stopParts()
+            parts = []
+        }
     }
 
     private var current: Run?
@@ -136,7 +143,7 @@ final class ServiceRunner {
                     failure = error
                 }
             }
-            await run.stopParts()
+            await run.finish()
             guard run.isWanted else { return }
             self.current = nil
             ended(failure)

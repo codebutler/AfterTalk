@@ -22,6 +22,7 @@ private struct ToggledService {
     let error: () -> String
     /// Keys of the settings that starting saves.
     let settingsKeys: [String]
+    var server: () -> AnyObject? = { nil }
 }
 
 @MainActor
@@ -78,6 +79,26 @@ struct ServiceTogglingTests {
             try await wait("the status says \(service.status())") { service.status() == off }
             #expect(!service.isRunning() && !service.isStarting())
         }
+    }
+
+    @Test("A stopped AppleShare or dial-in server is released", arguments: [Kind.appleShare, .dialIn])
+    func releasesServer(kind: Kind) async throws {
+        try await withService(kind) { service in
+            service.start()
+            try await wait { service.isRunning() }
+            weak var server: AnyObject?
+            server = service.server()
+            #expect(server != nil)
+            service.stop()
+            try await wait("the server is still in memory") { server == nil }
+        }
+    }
+
+    @Test("Printers without a name are called AfterTalk")
+    func blankPrinterName() {
+        let printing = PrintSharingService()
+        printing.printerName = " "
+        #expect(printing.serverConfiguration(lprPort: 515, appleTalk: true).printerName == "AfterTalk")
     }
 
     // MARK: - The services
@@ -171,7 +192,8 @@ struct ServiceTogglingTests {
                 stop: { sharing.stop() },
                 isStarting: { sharing.isStarting }, isRunning: { sharing.isRunning },
                 status: { sharing.statusMessage }, error: { sharing.errorMessage },
-                settingsKeys: [FileSharingService.settings.key]
+                settingsKeys: [FileSharingService.settings.key],
+                server: { sharing.serverCore }
             )
         case .dialIn:
             let dialIn = ARAPSharingService()
@@ -185,7 +207,8 @@ struct ServiceTogglingTests {
                 start: { dialIn.start() }, stop: { dialIn.stop() },
                 isStarting: { dialIn.isStarting }, isRunning: { dialIn.isRunning },
                 status: { dialIn.statusMessage }, error: { dialIn.errorMessage },
-                settingsKeys: [ARAPSharingService.settings.key]
+                settingsKeys: [ARAPSharingService.settings.key],
+                server: { dialIn.platformRuntime }
             )
         case .netBoot:
             let netBoot = NetBootSharingService()
