@@ -268,3 +268,27 @@ struct NetBootLimitsTests {
         #expect(!NetBootServerCoordinator.resolveApple2AFPVolumeDirectory(configuration, fallback: folder).isReadOnly)
     }
 }
+
+@Suite("NetBoot image numbers")
+struct NetBootImageNumberTests {
+    /// A Mac stores the number of its image, so another image must not take it over.
+    @Test("An image without a number keeps its automatic one when others are added")
+    func stableIndex() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("netboot-index-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func addImage(_ name: String) throws {
+            let folder = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(repeating: 1, count: 1024).write(to: folder.appendingPathComponent("Mac OS ROM"))
+            try Data(repeating: 2, count: 4096).write(to: folder.appendingPathComponent("NetBoot HD.img"))
+        }
+        try addImage("Music Lab")
+        let manager = NetBootImageManager(imagesDirectory: root)
+        let before = try #require(await manager.discoverImages().first).id
+        #expect((1...4095).contains(before.index))
+        try addImage("Art Room")
+        let images = await manager.discoverImages()
+        #expect(images.first { $0.folderName == "Music Lab" }?.id == before)
+        #expect(Set(images.map(\.id)).count == 2)
+    }
+}

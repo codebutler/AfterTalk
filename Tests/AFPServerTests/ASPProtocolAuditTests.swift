@@ -507,3 +507,27 @@ struct ASPProtocolAuditTests {
         #expect(r7.errorCode == 0)
     }
 }
+
+@Suite("AppleShare server name lookups")
+struct ASPNameLookupTests {
+    @Test("A lookup that a router passed on is answered")
+    func forwardedLookup() async throws {
+        let io = AuditASPIO()
+        let server = try await ASPServer(name: "Files", interface: "en0", localNode: 1, network: 100, ioFactory: { io })
+        await server.registerNBP(object: "Files")
+        try await server.startListening()
+        defer { Task { await server.stopListening() } }
+        var lookup = NBPBuilder.lookupPacket(
+            object: "Files", type: "AFPServer", zone: "Lab", id: 7, address: .init(network: 300, node: 42, socket: 130)
+        )
+        lookup[0] = NBPConstants.fwdReq << 4 | 1
+        await io.inject(AppleTalkDatagram(
+            sourceNet: 100, sourceNode: 254, sourceSocket: 2, destinationNet: 100, destinationNode: 1, destinationSocket: 2,
+            protocolType: DDPConstants.protocolNBP, payload: lookup
+        ))
+        try #require(await io.waitForSent(count: 1))
+        let reply = try #require(await io.sent.first)
+        #expect(reply.destination == AppleTalkAddress(network: 300, node: 42, socket: 130))
+        #expect(NBPParser.parseLookupReply(reply.payload).first?.object == "Files")
+    }
+}

@@ -946,7 +946,6 @@ final class QuickLookController {
         switch encoding {
         case 1:
             decoded = MacRomanCodec.decode(data)
-                ?? String(data: data, encoding: .macOSRoman)
                 ?? "(binary data, \(data.count) bytes)"
         case 2:
             decoded = String(data: data, encoding: .utf8)
@@ -954,7 +953,6 @@ final class QuickLookController {
         default:
             decoded = String(data: data, encoding: .utf8)
                 ?? MacRomanCodec.decode(data)
-                ?? String(data: data, encoding: .macOSRoman)
                 ?? "(binary data, \(data.count) bytes)"
         }
         return decoded

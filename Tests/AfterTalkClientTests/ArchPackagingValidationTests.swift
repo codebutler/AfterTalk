@@ -96,7 +96,7 @@ struct ArchPackagingValidationTests {
 
         #expect(installScript.contains("post_install()"))
         #expect(installScript.contains("post_upgrade()"))
-        #expect(installScript.contains("cap_net_raw,cap_net_admin=eip"))
+        #expect(installScript.contains("cap_net_raw,cap_net_bind_service=p"))
         #expect(installScript.contains("/usr/bin/aft"))
         #expect(installScript.contains("/usr/bin/AfterTalkGUI"))
         #expect(installScript.contains("|| true"))

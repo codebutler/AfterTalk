@@ -53,7 +53,9 @@ AFT_PATH="$(command -v aft)"
 echo "Using aft binary: $AFT_PATH"
 
 if ! id -u aftertalk >/dev/null 2>&1; then
-  useradd --system --home-dir /var/lib/aftertalk --create-home --shell /usr/sbin/nologin aftertalk
+  # The aft package may already have created the group.
+  getent group aftertalk >/dev/null || groupadd --system aftertalk
+  useradd --system --gid aftertalk --home-dir /var/lib/aftertalk --create-home --shell /usr/sbin/nologin aftertalk
 fi
 
 mkdir -p /etc/aftertalk /var/lib/aftertalk/shares /run/aftertalk
@@ -84,8 +86,9 @@ Group=aftertalk
 StateDirectory=aftertalk
 RuntimeDirectory=aftertalk
 ConfigurationDirectory=aftertalk
-AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+# For an aft without file capabilities. The packaged one has its own, which the aftertalk group may use.
+AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_BIND_SERVICE
 ExecStart=${AFT_PATH} daemon run --config /etc/aftertalk/daemon.json --status-file /run/aftertalk/daemon-status.json ${EXTRA_FLAGS}
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure

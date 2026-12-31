@@ -327,6 +327,11 @@ public actor TimeLordServer {
             if let preferred = preferredAddress {
                 try await io.setLocalAddress(network: preferred.network, node: preferred.node)
                 acquired = preferred
+            } else if let selfAddressing = io as? any AppleTalkSelfAddressingIO,
+                      let assigned = await selfAddressing.acquiredLocalAddress(), assigned.network != 0 {
+                // The transport already owns an address (LToUDP, TashTalk). Without a network
+                // number it is not complete: the discovery below keeps it and asks a router.
+                acquired = assigned
             } else {
                 let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                     interface: interface,
@@ -433,8 +438,20 @@ public actor TimeLordServer {
         }
     }
 
+    /// Takes over the address that a self-addressing transport has now. TashTalk picks its node after
+    /// the port opens, and a LocalTalk node learns its network number only from a router's RTMP
+    /// broadcast (*Inside AppleTalk, 2nd Ed.*, Ch. 4 and 5), which may be long after the start.
+    private func refreshStandaloneAddress() async {
+        guard isStandaloneMode,
+              let selfAddressing = serverIO as? any AppleTalkSelfAddressingIO,
+              let live = await selfAddressing.acquiredLocalAddress(), live.network != 0,
+              let known = serverAddress, known.network != live.network || known.node != live.node else { return }
+        serverAddress = AppleTalkAddress(network: live.network, node: live.node, socket: known.socket)
+    }
+
     /// Filter and dispatch an incoming DDP datagram to standalone NBP NIS handling or ATP handling.
     private func handleIncomingDatagram(_ datagram: AppleTalkDatagram) async {
+        await refreshStandaloneAddress()
         guard let srvAddr = serverAddress else { return }
 
         if isStandaloneMode {
@@ -526,16 +543,7 @@ public actor TimeLordServer {
 
         // Ch. 8 p. 8-20: reply directly to the internet address embedded in the NBP request tuple
         // (essential when a router forwarded the request via FwdReq from another network).
-        let requester: AppleTalkAddress
-        if req.node != 0 || req.socket != 0 {
-            requester = AppleTalkAddress(network: req.network, node: req.node, socket: req.socket)
-        } else {
-            requester = AppleTalkAddress(
-                network: datagram.sourceNet,
-                node: datagram.sourceNode,
-                socket: datagram.sourceSocket
-            )
-        }
+        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
 
         let isDirectLocal = (requester.network == datagram.sourceNet || requester.network == 0)
             && requester.node == datagram.sourceNode
@@ -771,6 +779,7 @@ public enum TimeLordClient {
                 // Match DDP type 3 (ATP), our local reply socket, TResp, and exact TID (Ch. 9 p. 9-23).
                 guard datagram.protocolType == DDPConstants.protocolATP,
                       datagram.destinationSocket == localSocket,
+                      isFromServer(datagram, serverAddress),
                       let atp = TimeLordATPHeader.parse(datagram.payload),
                       atp.isResponse,
                       atp.transactionID == transactionID else {
@@ -815,6 +824,16 @@ public enum TimeLordClient {
         }
 
         throw TimeLordClientError.timeout
+    }
+
+    /// Whether a response came from the server that was asked. A transaction ID is only unique
+    /// between two sockets (*Inside AppleTalk*, 2nd Ed., Ch. 9 p. 9-8), so without this check any
+    /// node could set the clock by guessing 16 bits. Network `0` means "this network" on either
+    /// side (Ch. 4 p. 4-7).
+    private static func isFromServer(_ datagram: AppleTalkDatagram, _ server: AppleTalkAddress) -> Bool {
+        datagram.sourceNode == server.node
+            && datagram.sourceSocket == server.socket
+            && (datagram.sourceNet == server.network || datagram.sourceNet == 0 || server.network == 0)
     }
 }
 

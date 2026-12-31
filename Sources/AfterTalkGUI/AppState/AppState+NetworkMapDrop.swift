@@ -834,12 +834,7 @@ extension AppState {
             Task.detached(priority: .userInitiated) { [weak self] in
                 do {
                     try FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
-                    for srcURL in urls {
-                        let destURL = destRoot.appendingPathComponent(
-                            LocalNaming.uniqueName(for: srcURL.lastPathComponent, in: destRoot)
-                        )
-                        try FileManager.default.copyItem(at: srcURL, to: destURL)
-                    }
+                    try LocalNaming.copyFiles(urls, into: destRoot)
                     await MainActor.run { [weak self] in
                         self?.networkMapState.blinkLED(nodeID: NetworkMapSnapshot.hubNodeID, mode: .tx)
                     }

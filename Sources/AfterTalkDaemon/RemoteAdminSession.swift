@@ -227,20 +227,22 @@ public actor RemoteAdminDispatcher {
     /// Whether the session may still act with the role that it authenticated with.
     func isSessionAuthorized(_ id: UUID) -> Bool {
         guard let session = sessions[id] else { return false }
-        return AdminPairingAuthority.roleForClient(peerID: session.publicKeyHex, in: configSnapshot) == session.role
+        return currentRole(of: session.publicKeyHex) == session.role
     }
 
     /// Whether an unknown client could currently pair.
     func hasPendingInvite() async -> Bool {
         await syncRemoteManagementFromDisk()
+        guard configSnapshot.remoteManagement.enabled else { return false }
         return configSnapshot.remoteManagement.pendingInvites.contains { !$0.isExpired(at: Date()) }
     }
 
-    /// Ends every session whose key was revoked or given another role.
+    /// Ends every session whose key was revoked or given another role, and all of them once Remote
+    /// Management is switched off.
     private func endUnauthorizedSessions() {
         for (id, session) in sessions where !isSessionAuthorized(id) {
             sessions.removeValue(forKey: id)
-            logger.notice("Closing admin session of \(session.publicKeyHex.prefix(12)): its key was revoked or its role changed.")
+            logger.notice("Closing admin session of \(session.publicKeyHex.prefix(12)): its key was revoked, its role changed, or Remote Management was switched off.")
             Task {
                 // Lets the reply to a client that revoked its own key go out first. The session
                 // is already refused everything else.
@@ -323,6 +325,7 @@ public actor RemoteAdminDispatcher {
         guard revision > configRevision else { return }
         configRevision = revision
         configSnapshot.services = onDisk.services
+        configSnapshot.remoteManagement.enabled = onDisk.remoteManagement.enabled
         configSnapshot.remoteManagement.pendingInvites = onDisk.remoteManagement.pendingInvites
         configSnapshot.remoteManagement.authorizedAdmins = onDisk.remoteManagement.authorizedAdmins
         configSnapshot.remoteManagement.allowedBrowseRoots = onDisk.remoteManagement.allowedBrowseRoots
@@ -353,16 +356,9 @@ public actor RemoteAdminDispatcher {
         _ request: AdminPairingRequest,
         sessionTranscript: Data
     ) async throws -> AdminPairingResult {
-        // `enabled` can come from a command-line option, so the running value decides.
-        guard configSnapshot.remoteManagement.enabled else {
-            throw DaemonError.unauthorized("Remote Management is disabled on this daemon.")
-        }
         let identity = daemonIdentity
         var result = try await editConfig { config in
-            let storedEnabled = config.remoteManagement.enabled
-            config.remoteManagement.enabled = true
-            defer { config.remoteManagement.enabled = storedEnabled }
-            return try AdminPairingAuthority.verifyAndConsumePairing(
+            try AdminPairingAuthority.verifyAndConsumePairing(
                 request: request,
                 daemonIdentity: identity,
                 config: &config,
@@ -379,6 +375,12 @@ public actor RemoteAdminDispatcher {
     /// Pass only a key that the peer has proved to hold.
     public func roleForPeer(_ peerID: String) async -> AdminRole? {
         await syncRemoteManagementFromDisk()
+        return currentRole(of: peerID)
+    }
+
+    /// The role of a paired key, or nil for everyone while Remote Management is switched off.
+    private func currentRole(of peerID: String) -> AdminRole? {
+        guard configSnapshot.remoteManagement.enabled else { return nil }
         return AdminPairingAuthority.roleForClient(peerID: peerID, in: configSnapshot)
     }
 

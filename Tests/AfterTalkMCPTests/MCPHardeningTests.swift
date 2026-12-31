@@ -21,6 +21,7 @@ import ARAPServer
 import AfterTalkClient
 import AfterTalkDaemon
 import MacIPGateway
+import NetBootServer
 import PPCToolbox
 import Utilities
 @testable import AfterTalkMCP
@@ -741,3 +742,47 @@ struct MCPHardeningTests {
     }
 }
 #endif
+
+@Suite("Numbers and passwords in service_start settings")
+struct ServiceConfigValueTests {
+    /// Quietly using the nearest number would start the service on another node or network.
+    @Test("Numbers that do not fit are refused")
+    func rangesAreChecked() {
+        func refused(_ parse: () throws -> Any, _ label: String) {
+            #expect(throws: AfterTalkMCPError.self, "\(label)") { _ = try parse() }
+        }
+        refused({ try MCPServiceConfigParser.parseAFPServer(["local_node": .int(300)], requireVolumes: false) }, "node")
+        refused({ try MCPServiceConfigParser.parseAFPServer(["network": .int(-1)], requireVolumes: false) }, "network")
+        refused({ try MCPServiceConfigParser.parseTimeServer(["socket": .int(256)]) }, "time socket")
+        refused({ try MCPServiceConfigParser.parseTimeServer(["stratum": .int(999)]) }, "stratum")
+        refused({ try MCPServiceConfigParser.parseMacIP(["socket": .int(1000)]) }, "MacIP socket")
+        refused({ try MCPServiceConfigParser.parseARAP(["network": .int(70_000)]) }, "ARAP network")
+        refused({ try MCPServiceConfigParser.parseARAP(["ppp_mru": .int(70_000)]) }, "MRU")
+        func router(_ port: [String: Value]) -> [String: Value] {
+            ["ports": .array([.object(port.merging(["kind": .string("ethertalk"), "interface": .string("en0")]) { $1 })])]
+        }
+        refused({ try MCPServiceConfigParser.parseRouter(router(["network_start": .int(70_000)])) }, "range")
+        refused({ try MCPServiceConfigParser.parseRouter(router(["preferred_node": .int(300)])) }, "router node")
+    }
+
+    @Test("Passwords can come from the environment for proxy volumes and NetBoot")
+    func passwordsFromEnvironment() throws {
+        unsafe setenv("AFTERTALK_TEST_VOLUME_PW", "sesame", 1)
+        defer { unsafe unsetenv("AFTERTALK_TEST_VOLUME_PW") }
+        let server = try MCPServiceConfigParser.parseAFPServer(["proxy_volumes": .array([.object([
+            "host": .string("10.0.0.5"), "volume": .string("Old"), "volume_password_env": .string("AFTERTALK_TEST_VOLUME_PW"),
+        ])])])
+        #expect(server.volumes.first?.remoteAFPConfig?.volumePassword == "sesame")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("netboot-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let netboot = try MCPServiceConfigParser.parseNetBoot([
+            "images_dir": .string(folder.path), "afp_username": .string("boot"),
+            "afp_password_env": .string("AFTERTALK_TEST_VOLUME_PW"),
+        ])
+        #expect(netboot.afpPassword == "sesame")
+        #expect(throws: AfterTalkMCPError.self) {
+            _ = try MCPServiceConfigParser.parseNetBoot(["images_dir": .string(folder.path), "afp_password_env": .string("HOME")])
+        }
+    }
+}

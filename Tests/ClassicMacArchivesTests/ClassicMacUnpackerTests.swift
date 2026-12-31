@@ -585,3 +585,17 @@ struct ClassicMacUnpackerTests {
         #expect(!HFSVolume.isSupportedDiskImage(dataFork: hfs, resourceFork: rsrc))
     }
 }
+
+@Suite("ZIP content inside archives")
+struct NestedZipTests {
+    @Test("A document that uses ZIP stays whole, an archive is unpacked")
+    func documents() throws {
+        let inner = try MacZipArchive.encode(ClassicMacFile(filename: "word.xml", dataFork: Data("<w/>".utf8)))
+        func names(_ filename: String) throws -> [String] {
+            let outer = MacBinary.encode(ClassicMacFile(filename: filename, dataFork: inner), version: .v3)
+            return try ClassicMacUnpacker.unpack(dataFork: outer, filename: "wrapped.bin").flattenedFiles.map(\.file.filename)
+        }
+        #expect(try names("Report.docx") == ["Report.docx"])
+        #expect(try names("Files.zip") == ["word.xml"])
+    }
+}

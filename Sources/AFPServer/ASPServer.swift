@@ -1073,8 +1073,8 @@ public actor ASPServer: AFPServerTransport {
     // MARK: - NBP Support
 
     private func handleNBPPacket(_ datagram: AppleTalkDatagram) async {
-        // Parse as lookup request
-        guard let (nbpID, requestTuple) = NBPParser.parseLookupRequest(datagram.payload) else {
+        // Parse as lookup request, sent directly or passed on by a router
+        guard let (nbpID, requestTuple, isForwarded) = NBPParser.parseAnswerableLookup(datagram.payload) else {
             return
         }
 
@@ -1109,7 +1109,10 @@ public actor ASPServer: AFPServerTransport {
         var matchingTuples: [NBPTuple] = []
 
         for (regObject, regType, regZone) in registeredNames {
+            // A router has already picked the zone of a forwarded request, and an entity in "this
+            // zone" may not know that zone's name yet.
             let zoneMatched = isNonExtendedTransport
+                || (isForwarded && (regZone.isEmpty || regZone == "*"))
                 || AppleTalkNameCodec.matchesNBPZone(pattern: requestTuple.zone, entityZone: regZone, localZone: localZone)
             if AppleTalkNameCodec.matchesNBPField(pattern: requestTuple.object, value: regObject) &&
                AppleTalkNameCodec.matchesNBPField(pattern: requestTuple.type, value: regType) &&
@@ -1130,38 +1133,44 @@ public actor ASPServer: AFPServerTransport {
         if !matchingTuples.isEmpty {
             // Inside AppleTalk Ch. 8 p. 8-20: reply to the NBP tuple's requester address
             // (not the incoming DDP source, which is the router on a routed network).
-            let replyTarget: AppleTalkAddress
-            if requestTuple.node != 0 || requestTuple.socket != 0 {
-                replyTarget = AppleTalkAddress(
-                    network: requestTuple.network,
-                    node: requestTuple.node,
-                    socket: requestTuple.socket
-                )
-            } else {
-                replyTarget = AppleTalkAddress(
-                    network: datagram.sourceNet,
-                    node: datagram.sourceNode,
-                    socket: datagram.sourceSocket
-                )
-            }
-            await sendNBPReply(to: replyTarget, id: nbpID, tuples: matchingTuples)
+            guard let replyTarget = NBPParser.replyAddress(for: requestTuple, in: datagram) else { return }
+            let isDirectLocalRequester = (replyTarget.network == datagram.sourceNet || replyTarget.network == 0)
+                && replyTarget.node == datagram.sourceNode
+            await sendNBPReply(
+                to: replyTarget, id: nbpID, tuples: matchingTuples,
+                linkSource: isDirectLocalRequester ? datagram.linkSource : nil
+            )
         }
     }
 
-    private func sendNBPReply(to destination: AppleTalkAddress, id: UInt8, tuples: [NBPTuple]) async {
-        let packet = NBPBuilder.lookupReplyPacket(id: id, tuples: tuples)
-
+    private func sendNBPReply(
+        to destination: AppleTalkAddress, id: UInt8, tuples: [NBPTuple], linkSource: [UInt8]?
+    ) async {
         logger.debug("Sending NBP reply to \(destination.network).\(destination.node):\(destination.socket) with \(tuples.count) tuple(s)")
 
-        do {
-            try await io.sendDDP(
-                destination: destination,
-                sourceSocket: NBPConstants.nisSocket,  // Reply from NIS socket (2)
-                protocolType: DDPConstants.protocolNBP,
-                payload: packet
-            )
-        } catch {
-            logger.error("Failed to send NBP reply: \(error)")
+        // Each packet holds at most 15 tuples and 586 bytes (Ch. 7 p. 7-15 & Ch. 4 p. 4-13).
+        for packet in NBPBuilder.lookupReplyPackets(id: id, tuples: tuples) {
+            do {
+                // Reply from the NIS socket (2).
+                if let local = io as? LocalAppleTalkService, let linkSource {
+                    try await local.sendDDP(
+                        destination: destination,
+                        sourceSocket: NBPConstants.nisSocket,
+                        protocolType: DDPConstants.protocolNBP,
+                        payload: packet,
+                        replyingTo: linkSource
+                    )
+                } else {
+                    try await io.sendDDP(
+                        destination: destination,
+                        sourceSocket: NBPConstants.nisSocket,
+                        protocolType: DDPConstants.protocolNBP,
+                        payload: packet
+                    )
+                }
+            } catch {
+                logger.error("Failed to send NBP reply: \(error)")
+            }
         }
     }
 

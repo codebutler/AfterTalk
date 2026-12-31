@@ -475,7 +475,7 @@ Check GitHub Releases against your installed version and print channel-specific 
 
 ### Linux & Raspberry Pi (`systemd`)
 
-Install `aftertalk-cli` from the [APT repository](/AfterTalk/docs/install/#linux) (which grants `cap_net_raw` and `cap_net_admin` to `/usr/bin/aft`), then create a systemd service unit:
+Install `aftertalk-cli` from the [APT repository](/AfterTalk/docs/install/#linux) (which lets members of the `aftertalk` group use Ethernet AppleTalk and ports below 1024), then create a systemd service unit:
 
 ```ini title="/etc/systemd/system/aftertalk-afp.service"
 [Unit]
@@ -490,7 +490,7 @@ Environment="AFTERTALK_SERVER_PASSWORD=changeme"
 ExecStart=/usr/bin/aft afp serve --interface eth0 --tcp --name "Pi AppleShare" --auth-user pi --no-guest --volume /srv/mac-share:Shared
 Restart=on-failure
 RestartSec=5
-AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+SupplementaryGroups=aftertalk
 
 [Install]
 WantedBy=multi-user.target

@@ -248,8 +248,24 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
             resolver: resolver,
             depth: 0,
             indentStep: max(1, indentStep),
-            maxInlineWidth: max(16, maxInlineWidth)
+            maxInlineWidth: max(16, maxInlineWidth),
+            nesting: 0
         )
+    }
+
+    /// Deepest nesting that is written out. A reply may hold undecoded data inside undecoded data
+    /// (`whose` tests, ranges), to which the decoder's own limit does not apply, and formatting
+    /// must not use up the stack.
+    fileprivate static let maxFormattedNesting = 100
+
+    /// Stands for whatever is nested more deeply than that.
+    fileprivate static let tooDeeplyNested = "…"
+
+    /// Formats a descriptor that is part of an object specifier, `nesting` levels down.
+    fileprivate static func pretty(_ desc: PPCToolbox.AEDesc, resolver: AppleScriptTermResolver, nesting: Int) -> String {
+        guard nesting < maxFormattedNesting else { return tooDeeplyNested }
+        return fromAEDesc(desc, termResolver: resolver)
+            .formatPretty(resolver: resolver, depth: 0, indentStep: 2, maxInlineWidth: 64, nesting: nesting)
     }
 
     /// Whether this value is a non-empty structured container (`.list` or `.record`) that
@@ -267,8 +283,10 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         resolver: AppleScriptTermResolver,
         depth: Int,
         indentStep: Int,
-        maxInlineWidth: Int
+        maxInlineWidth: Int,
+        nesting: Int
     ) -> String {
+        guard nesting < Self.maxFormattedNesting else { return Self.tooDeeplyNested }
         switch self {
         case .null:
             return ""
@@ -299,7 +317,7 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
             }
             return "«constant \(code.description)»"
         case .objectSpecifier(let spec):
-            return spec.prettyDescription(resolver: resolver)
+            return spec.prettyDescription(resolver: resolver, nesting: nesting + 1)
         case .alias(let data):
             if data.isEmpty {
                 return "alias (0 bytes)"
@@ -317,80 +335,45 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
             }
             return "«data \(type.description) (\(data.count) bytes: \(Self.uppercaseHex(data.prefix(8)))…)»"
         case .list(let items):
-            guard !items.isEmpty else { return "{}" }
-            let hasNested = items.contains(where: \.isNonEmptyContainer)
-            if !hasNested {
-                let inlineParts = items.map {
-                    $0.formatPretty(resolver: resolver, depth: depth + 1, indentStep: indentStep, maxInlineWidth: maxInlineWidth)
-                }
-                let inline = "{\(inlineParts.joined(separator: ", "))}"
-                if !inline.contains("\n") && inline.count <= maxInlineWidth {
-                    return inline
-                }
-            }
-            let currentIndent = String(repeating: " ", count: depth * indentStep)
-            let childIndent = String(repeating: " ", count: (depth + 1) * indentStep)
-            var out = "{\n"
-            for (idx, item) in items.enumerated() {
-                let formatted = item.formatPretty(
-                    resolver: resolver,
-                    depth: depth + 1,
-                    indentStep: indentStep,
-                    maxInlineWidth: maxInlineWidth
-                )
-                out += childIndent
-                out += formatted
-                if idx + 1 < items.count {
-                    out += ","
-                }
-                out += "\n"
-            }
-            out += currentIndent
-            out += "}"
-            return out
+            return Self.layOut(
+                items.map {
+                    $0.formatPretty(resolver: resolver, depth: depth + 1, indentStep: indentStep, maxInlineWidth: maxInlineWidth, nesting: nesting + 1)
+                },
+                forcesLines: items.contains(where: \.isNonEmptyContainer),
+                depth: depth, indentStep: indentStep, maxInlineWidth: maxInlineWidth
+            )
         case .record(let fields):
-            guard !fields.isEmpty else { return "{}" }
-            let hasNested = fields.contains(where: { $0.value.isNonEmptyContainer })
-            if !hasNested {
-                let inlineParts = fields.map { field -> String in
-                    let keyName = Self.resolvedRecordKey(field.key, resolver: resolver)
-                    let valStr = field.value.formatPretty(
-                        resolver: resolver,
-                        depth: depth + 1,
-                        indentStep: indentStep,
-                        maxInlineWidth: maxInlineWidth
-                    )
-                    return "\(keyName): \(valStr)"
-                }
-                let inline = "{\(inlineParts.joined(separator: ", "))}"
-                if !inline.contains("\n") && inline.count <= maxInlineWidth {
-                    return inline
-                }
-            }
-            let currentIndent = String(repeating: " ", count: depth * indentStep)
-            let childIndent = String(repeating: " ", count: (depth + 1) * indentStep)
-            var out = "{\n"
-            for (idx, field) in fields.enumerated() {
-                let keyName = Self.resolvedRecordKey(field.key, resolver: resolver)
-                let formatted = field.value.formatPretty(
-                    resolver: resolver,
-                    depth: depth + 1,
-                    indentStep: indentStep,
-                    maxInlineWidth: maxInlineWidth
-                )
-                out += childIndent
-                out += keyName
-                out += ": "
-                out += formatted
-                if idx + 1 < fields.count {
-                    out += ","
-                }
-                out += "\n"
-            }
-            out += currentIndent
-            out += "}"
-            return out
+            return Self.layOut(
+                fields.map { field in
+                    let value = field.value.formatPretty(resolver: resolver, depth: depth + 1, indentStep: indentStep, maxInlineWidth: maxInlineWidth, nesting: nesting + 1)
+                    return "\(Self.resolvedRecordKey(field.key, resolver: resolver)): \(value)"
+                },
+                forcesLines: fields.contains(where: { $0.value.isNonEmptyContainer }),
+                depth: depth, indentStep: indentStep, maxInlineWidth: maxInlineWidth
+            )
         }
+    }
+
+    /// Puts formatted elements between braces, on one line if they fit there and on a line each
+    /// otherwise. Taking them as text means that each is formatted once: formatting them again for
+    /// the second layout would double the work at every level.
+    private static func layOut(
+        _ elements: [String],
+        forcesLines: Bool,
+        depth: Int,
+        indentStep: Int,
+        maxInlineWidth: Int
+    ) -> String {
+        guard !elements.isEmpty else { return "{}" }
+        if !forcesLines {
+            let inline = "{\(elements.joined(separator: ", "))}"
+            if !inline.contains("\n") && inline.count <= maxInlineWidth {
+                return inline
+            }
+        }
+        let childIndent = String(repeating: " ", count: (depth + 1) * indentStep)
+        let lines = elements.map { childIndent + $0 }.joined(separator: ",\n")
+        return "{\n\(lines)\n\(String(repeating: " ", count: depth * indentStep))}"
     }
 
     /// Resolve a raw 4CC record key (e.g. `"pnam"` -> `"name"`) when it is not already an
@@ -858,6 +841,11 @@ extension AEObjectSpecifier {
 
     /// Format this `'obj '` specifier chain using a pre-built ``AppleScriptTermResolver``.
     public func prettyDescription(resolver: AppleScriptTermResolver) -> String {
+        prettyDescription(resolver: resolver, nesting: 0)
+    }
+
+    fileprivate func prettyDescription(resolver: AppleScriptTermResolver, nesting: Int) -> String {
+        guard nesting < AppleScriptValue.maxFormattedNesting else { return AppleScriptValue.tooDeeplyNested }
         let classLabel = resolver.className(for: desiredClass) ?? "«class \(desiredClass.description)»"
         let head: String
         switch keyForm {
@@ -868,8 +856,7 @@ extension AEObjectSpecifier {
                 head = "property \(keyData.displayString)"
             }
         case AEConstants.formName:
-            let nameDesc = AppleScriptValue.fromAEDesc(keyData, termResolver: resolver)
-                .prettyAppleScriptDescription(resolver: resolver)
+            let nameDesc = AppleScriptValue.pretty(keyData, resolver: resolver, nesting: nesting + 1)
             head = "\(classLabel) \(nameDesc)"
         case AEConstants.formAbsolutePosition:
             if case .raw(let t, let d) = keyData, t == AEConstants.typeAbsoluteOrdinal, let ord = AEFourCC(data: d) {
@@ -886,8 +873,7 @@ extension AEObjectSpecifier {
                 head = "\(classLabel) \(keyData.displayString)"
             }
         case AEConstants.formUniqueID:
-            let idDesc = AppleScriptValue.fromAEDesc(keyData, termResolver: resolver)
-                .prettyAppleScriptDescription(resolver: resolver)
+            let idDesc = AppleScriptValue.pretty(keyData, resolver: resolver, nesting: nesting + 1)
             head = "\(classLabel) id \(idDesc)"
         case AEConstants.formRelativePosition:
             if case .enumerated(let rel) = keyData {
@@ -901,13 +887,13 @@ extension AEObjectSpecifier {
                 head = "\(classLabel) (\(keyForm.description): \(keyData.displayString))"
             }
         case AEConstants.formTest:
-            if let decodedTest = Self.prettyTestClause(keyData, resolver: resolver) {
+            if let decodedTest = Self.prettyTestClause(keyData, resolver: resolver, nesting: nesting + 1) {
                 head = "every \(classLabel) whose \(decodedTest)"
             } else {
                 head = "every \(classLabel) whose (...)"
             }
         case AEConstants.formRange:
-            if let decodedRange = Self.prettyRangeBounds(keyData, resolver: resolver) {
+            if let decodedRange = Self.prettyRangeBounds(keyData, resolver: resolver, nesting: nesting + 1) {
                 head = "\(classLabel) \(decodedRange.start) thru \(decodedRange.stop)"
             } else {
                 head = "\(classLabel) range"
@@ -917,15 +903,14 @@ extension AEObjectSpecifier {
         }
 
         if case .objectSpecifier(let parent) = container {
-            return "\(head) of \(parent.prettyDescription(resolver: resolver))"
+            return "\(head) of \(parent.prettyDescription(resolver: resolver, nesting: nesting + 1))"
         }
         if container != .null {
             // Avoid printing `'exmn'` (object-being-examined inside a whose predicate) as a container
             if case .raw(let t, _) = container, t == AEConstants.typeObjectBeingExamined {
                 return head
             }
-            let parentStr = AppleScriptValue.fromAEDesc(container, termResolver: resolver)
-                .prettyAppleScriptDescription(resolver: resolver)
+            let parentStr = AppleScriptValue.pretty(container, resolver: resolver, nesting: nesting + 1)
             if !parentStr.isEmpty {
                 return "\(head) of \(parentStr)"
             }
@@ -935,8 +920,8 @@ extension AEObjectSpecifier {
 
     /// Decode a `'cmpd'` or `'logi'` `whose` test descriptor into readable English
     /// (*Inside Macintosh: IAC*, Ch. 6 pp. 6-20–6-23).
-    private static func prettyTestClause(_ desc: PPCToolbox.AEDesc, resolver: AppleScriptTermResolver) -> String? {
-        guard case .raw(let type, let data) = desc,
+    private static func prettyTestClause(_ desc: PPCToolbox.AEDesc, resolver: AppleScriptTermResolver, nesting: Int) -> String? {
+        guard nesting < AppleScriptValue.maxFormattedNesting, case .raw(let type, let data) = desc,
               let fields = try? AEDescCodec.decodeCoercedRecordFields(data) else {
             return nil
         }
@@ -962,10 +947,8 @@ extension AEObjectSpecifier {
             } else {
                 opStr = reloDesc.displayString
             }
-            let lhs = AppleScriptValue.fromAEDesc(obj1, termResolver: resolver)
-                .prettyAppleScriptDescription(resolver: resolver)
-            let rhs = AppleScriptValue.fromAEDesc(obj2, termResolver: resolver)
-                .prettyAppleScriptDescription(resolver: resolver)
+            let lhs = AppleScriptValue.pretty(obj1, resolver: resolver, nesting: nesting + 1)
+            let rhs = AppleScriptValue.pretty(obj2, resolver: resolver, nesting: nesting + 1)
             return "\(lhs) \(opStr) \(rhs)"
         }
         if type == AEConstants.typeLogicalDescriptor {
@@ -973,7 +956,7 @@ extension AEObjectSpecifier {
                   case .list(let terms) = fields.first(where: { $0.keyword == AEConstants.keyAELogicalTerms })?.value else {
                 return nil
             }
-            let decodedTerms = terms.compactMap { prettyTestClause($0, resolver: resolver) }
+            let decodedTerms = terms.compactMap { prettyTestClause($0, resolver: resolver, nesting: nesting + 1) }
             guard decodedTerms.count == terms.count, !decodedTerms.isEmpty else { return nil }
             if case .enumerated(let logOp) = opDesc {
                 switch logOp {
@@ -993,8 +976,8 @@ extension AEObjectSpecifier {
 
     /// Decode a `'rang'` descriptor's `'star'` and `'stop'` boundary indices/names
     /// (*Inside Macintosh: IAC*, Ch. 6 p. 6-17).
-    private static func prettyRangeBounds(_ desc: PPCToolbox.AEDesc, resolver: AppleScriptTermResolver) -> (start: String, stop: String)? {
-        guard case .raw(let type, let data) = desc,
+    private static func prettyRangeBounds(_ desc: PPCToolbox.AEDesc, resolver: AppleScriptTermResolver, nesting: Int) -> (start: String, stop: String)? {
+        guard nesting < AppleScriptValue.maxFormattedNesting, case .raw(let type, let data) = desc,
               type == AEConstants.typeRangeDescriptor,
               let fields = try? AEDescCodec.decodeCoercedRecordFields(data),
               let startDesc = fields.first(where: { $0.keyword == AEConstants.keyAERangeStart })?.value,
@@ -1004,13 +987,11 @@ extension AEObjectSpecifier {
         func formatBound(_ d: PPCToolbox.AEDesc) -> String {
             if case .objectSpecifier(let spec) = d {
                 if spec.keyForm == AEConstants.formAbsolutePosition || spec.keyForm == AEConstants.formName {
-                    return AppleScriptValue.fromAEDesc(spec.keyData, termResolver: resolver)
-                        .prettyAppleScriptDescription(resolver: resolver)
+                    return AppleScriptValue.pretty(spec.keyData, resolver: resolver, nesting: nesting + 1)
                 }
-                return spec.prettyDescription(resolver: resolver)
+                return spec.prettyDescription(resolver: resolver, nesting: nesting + 1)
             }
-            return AppleScriptValue.fromAEDesc(d, termResolver: resolver)
-                .prettyAppleScriptDescription(resolver: resolver)
+            return AppleScriptValue.pretty(d, resolver: resolver, nesting: nesting + 1)
         }
         return (formatBound(startDesc), formatBound(stopDesc))
     }

@@ -81,7 +81,7 @@ extension AFPSessionHandler {
             // Find volume in the live shared registry using authentic ASIP 6.2.0 MacRoman
             // FastRelString (s1[0x2904c]). Preserves kFPObjectNotFound (-5018) for unknown or
             // live-removed volume names (matching AfterTalkEmbed / EmbedClientOpsTests expectations).
-            guard let entry = shared.volume(named: volumeName) else {
+            guard let entry = shared.volume(named: volumeName, classicEncoding: isAFP3 ? nil : config.macEncoding) else {
                 return .error(AFPServerResultCode.objectNotFound.rawValue)
             }
             let access = entry.access
@@ -371,7 +371,7 @@ extension AFPSessionHandler {
                 response.append(UInt8(utf8Bytes.count))
                 response.append(contentsOf: utf8Bytes)
             } else {
-                let nameBytes = config.macEncoding.encodeTruncated(entry.name, maxBytes: 27)
+                let nameBytes = shared.classicName(of: entry, encoding: config.macEncoding)
                 response.append(UInt8(nameBytes.count))
                 response.append(nameBytes)
             }

@@ -206,18 +206,11 @@ public actor NetBootImageManager {
         let fm = FileManager.default
         var results: [NetBootImageSet] = []
         var usedIndices = Set<UInt16>()
-        var nextAutoIndex: UInt16 = 1
 
+        /// The index from `NBImageInfo.plist`, or 0 for an image that gets an automatic one below.
         func allocateIndex(preferred: UInt16?) -> UInt16 {
-            if let preferred, preferred > 0, !usedIndices.contains(preferred) {
-                usedIndices.insert(preferred)
-                return preferred
-            }
-            while usedIndices.contains(nextAutoIndex) && nextAutoIndex < UInt16.max {
-                nextAutoIndex += 1
-            }
-            usedIndices.insert(nextAutoIndex)
-            return nextAutoIndex
+            guard let preferred, preferred > 0, usedIndices.insert(preferred).inserted else { return 0 }
+            return preferred
         }
 
         // First, inspect immediate subdirectories (both *.nbi bundles and plain image folders).
@@ -246,6 +239,16 @@ public actor NetBootImageManager {
             results.append(rootImage)
         }
 
+        // Macs store the ID of their boot image, so an automatic index must not change when other
+        // images come and go. It is derived from the folder name.
+        for position in results.indices where results[position].id.index == 0 {
+            var index = Self.automaticIndex(forFolder: results[position].folderName)
+            while !usedIndices.insert(index).inserted {
+                index = index % Self.maxAutomaticIndex + 1
+            }
+            results[position].id = BSDPImageID(rawValue: results[position].id.rawValue | UInt32(index))
+        }
+
         // Guarantee exactly one enabled image is marked default when at least one image exists.
         if !results.isEmpty && !results.contains(where: \.isDefault) {
             if let firstEnabledIdx = results.firstIndex(where: \.isEnabled) {
@@ -256,6 +259,16 @@ public actor NetBootImageManager {
         }
 
         return results
+    }
+
+    /// Indexes 1 to 4095 are for images of a single server; higher ones stand for the same image on
+    /// several servers (Apple BSDP, boot image ID `index`).
+    private static let maxAutomaticIndex: UInt16 = 4095
+
+    /// Index for an image folder without one in `NBImageInfo.plist`: its name's FNV-1a hash.
+    static func automaticIndex(forFolder name: String) -> UInt16 {
+        let hash = name.utf8.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
+        return UInt16(hash % UInt32(maxAutomaticIndex)) + 1
     }
 
     /// Canonical Classic Mac Disk Copy 6 / NetBoot `.LANDisk` FinderInfo (`'dimg'` / `'ddsk'`).
@@ -1257,7 +1270,6 @@ public actor NetBootServerCoordinator {
                 )
 
                 let mgr = self.imageManager
-                let imageByID = Dictionary(uniqueKeysWithValues: images.map { ($0.id, $0) })
                 let sharedVolName = configuration.sharedVolumeName
                 let shadowVolName = configuration.shadowVolumeName
                 let afpUser = effectiveUser
@@ -1265,8 +1277,9 @@ public actor NetBootServerCoordinator {
 
                 let bsdp = BSDPServer(
                     configuration: bsdpConfig,
-                    shadowProvisioner: { mac, advImage in
-                        let imageSet = imageByID[advImage.id]
+                    shadowProvisioner: { [weak self] mac, advImage in
+                        // Look the image up now: `reloadImages()` may have added or changed it.
+                        let imageSet = await self?.discoveredImages.first { $0.id == advImage.id }
                         do {
                             let alloc = try await mgr.provisionShadowImage(forClientMAC: mac, image: imageSet)
                             return NetBootShadowReplyInfo(

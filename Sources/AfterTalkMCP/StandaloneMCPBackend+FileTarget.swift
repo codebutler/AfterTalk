@@ -527,19 +527,15 @@ extension StandaloneMCPBackend {
                         try await session.rename(from: sLeaf, to: dLeaf)
                     }
                 } else {
-                    let downloaded = try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
-                        try await session.download(leaf)
+                    // The server moves the item itself, so nothing can be lost on the way, and dates,
+                    // comments and the contents of folders are kept. Look the item up first, so that a
+                    // wrong name does not leave new folders behind.
+                    let source = try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
+                        _ = try await session.getFileInfo(leaf)
+                        return (folder: await session.directoryID, name: leaf)
                     }
                     try await self.withRemoteParent(session: session, slashPath: normDest, createParents: true) { leaf in
-                        try await session.upload(
-                            downloaded.dataFork,
-                            resourceFork: downloaded.resourceFork,
-                            finderInfo: downloaded.finderInfo,
-                            to: leaf
-                        )
-                    }
-                    try await self.withRemoteParent(session: session, slashPath: normPath) { leaf in
-                        try await session.delete(leaf)
+                        try await session.move(source.name, from: source.folder, to: await session.directoryID, as: leaf)
                     }
                 }
                 return .object(["action": .string(action), "from": .string(normPath), "to": .string(normDest), "ok": .bool(true)])

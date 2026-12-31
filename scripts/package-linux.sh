@@ -527,8 +527,17 @@ set -e
 
 case "$1" in
   configure)
-    if command -v setcap >/dev/null 2>&1; then
-      setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft /usr/bin/AfterTalkGUI 2>/dev/null || true
+    # Raw Ethernet frames and ports below 1024 are for members of the aftertalk group: the programs
+    # check that before they use these capabilities (Sources/CLinuxCapabilities).
+    if ! getent group aftertalk >/dev/null 2>&1; then
+      groupadd --system aftertalk 2>/dev/null || true
+    fi
+    if command -v setcap >/dev/null 2>&1 \
+        && setcap cap_net_raw,cap_net_bind_service=p /usr/bin/aft /usr/bin/AfterTalkGUI 2>/dev/null; then
+      if [ -z "$2" ]; then
+        echo "AfterTalk: to use EtherTalk and ports below 1024 without sudo, add yourself to the"
+        echo "aftertalk group and log in again: sudo usermod -aG aftertalk <your user name>"
+      fi
     fi
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
       gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
@@ -612,8 +621,17 @@ set -e
 
 case "$1" in
   configure)
-    if command -v setcap >/dev/null 2>&1; then
-      setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft 2>/dev/null || true
+    # Raw Ethernet frames and ports below 1024 are for members of the aftertalk group: the programs
+    # check that before they use these capabilities (Sources/CLinuxCapabilities).
+    if ! getent group aftertalk >/dev/null 2>&1; then
+      groupadd --system aftertalk 2>/dev/null || true
+    fi
+    if command -v setcap >/dev/null 2>&1 \
+        && setcap cap_net_raw,cap_net_bind_service=p /usr/bin/aft 2>/dev/null; then
+      if [ -z "$2" ]; then
+        echo "AfterTalk: to use EtherTalk and ports below 1024 without sudo, add yourself to the"
+        echo "aftertalk group and log in again: sudo usermod -aG aftertalk <your user name>"
+      fi
     fi
     ;;
 esac

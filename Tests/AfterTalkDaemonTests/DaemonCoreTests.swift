@@ -144,3 +144,24 @@ struct DaemonCoreTests {
 }
 
 #endif
+
+@Suite("Services that start only partly", .timeLimit(.minutes(1)))
+struct PartialServiceStartTests {
+    /// The web proxy starts before the TLS bridge, whose port is taken here.
+    @Test("What already runs is stopped when a later part fails")
+    func startedPartsAreStopped() async throws {
+        let supervisor = DaemonSupervisor(config: DaemonConfig(hostName: "Partial"))
+        func start(tlsPort: Int, httpPort: Int) async throws {
+            _ = try await supervisor.startService(kind: "retro_proxy", config: [
+                "enable_http": .bool(true), "http_port": .int(httpPort), "bind_host": .string("127.0.0.1"),
+                "enable_tls_bridge": .bool(true), "tls_bind_host": .string("127.0.0.1"),
+                "tls_forwards": .array([.string("\(tlsPort):127.0.0.1:9")]),
+            ])
+        }
+        // The first attempt fails: both parts want the same port.
+        await #expect(throws: (any Error).self) { try await start(tlsPort: 39_481, httpPort: 39_481) }
+        // If the proxy of the first attempt still ran, its port would be taken.
+        try await start(tlsPort: 39_482, httpPort: 39_481)
+        await supervisor.shutdown()
+    }
+}

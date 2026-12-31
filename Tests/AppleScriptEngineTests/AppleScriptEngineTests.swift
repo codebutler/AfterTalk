@@ -741,6 +741,37 @@ struct AppleScriptEngineTests {
         try await AppleScriptInterpreter.run(source).value
     }
 
+    @Test("div and mod take reals as they are", arguments: [
+        ("7.5 div 2", AppleScriptValue.integer(3)), ("7 div 2.5", .integer(2)), ("-7.5 div 2", .integer(-3)),
+        ("7.5 mod 2", .real(1.5)), ("7 div 2", .integer(3)), ("7 mod 2", .integer(1)),
+    ])
+    func realDivision(expression: String, expected: AppleScriptValue) async throws {
+        #expect(try await evaluate("return \(expression)") == expected)
+    }
+
+    @Test func listItemWithVariableIndexIsSet() async throws {
+        #expect(try await evaluate("""
+        set theList to {1, 2, 3}
+        repeat with i from 1 to 3
+            set item i of theList to i * 10
+        end repeat
+        set item (1 + 1) of theList to 5
+        return theList
+        """) == .list([.integer(10), .integer(5), .integer(30)]))
+    }
+
+    @Test("Deeply nested data is formatted in time and without using up the stack")
+    func deepNestingIsCutOff() {
+        // More than the formatter writes out (100), far more than a script can build (64). Not
+        // thousands: releasing the list is recursive too, and test threads on macOS have 512 KB.
+        var value = AppleScriptValue.integer(1)
+        for _ in 0..<200 { value = .list([value]) }
+        #expect(value.prettyAppleScriptDescription().contains("…"))
+        var shallow = AppleScriptValue.integer(1)
+        for _ in 0..<40 { shallow = .list([shallow, .integer(2)]) }
+        #expect(shallow.prettyAppleScriptDescription().contains("2"))
+    }
+
     @Test func integerOverflowBecomesReal() async throws {
         let max = "9223372036854775807"
         #expect(try await evaluate("return \(max) + 1") == .real(9_223_372_036_854_775_808))

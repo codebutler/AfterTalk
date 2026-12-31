@@ -70,10 +70,12 @@ public enum MetadataPreserver {
         guard let data = try? Data(contentsOf: appleDoubleURL(for: path)),
               let parsed = AppleDouble.parse(data),
               let fi = parsed.finderInfo,
-              fi.count == 32 else {
+              fi.count >= 32 else {
             return nil
         }
-        return FinderInfo(data: fi)
+        // macOS keeps extended attributes inside this entry, after the 32 bytes of Finder
+        // information (RFC 1740 entry ID 9), so the entry is often longer.
+        return FinderInfo(data: Data(fi.prefix(32)))
     }
 
     public static func setFinderInfo(_ info: FinderInfo, at path: String) {

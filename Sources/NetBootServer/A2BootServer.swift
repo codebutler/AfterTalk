@@ -610,16 +610,7 @@ public actor AppleTalkDatagramMultiplexer {
         let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: matchedTuples)
 
         // Reply to the internet address embedded in the NBP request tuple (Ch. 8 p. 8-20).
-        let requester: AppleTalkAddress
-        if req.node != 0 || req.socket != 0 {
-            requester = AppleTalkAddress(network: req.network, node: req.node, socket: req.socket)
-        } else {
-            requester = AppleTalkAddress(
-                network: datagram.sourceNet,
-                node: datagram.sourceNode,
-                socket: datagram.sourceSocket
-            )
-        }
+        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
 
         let isDirectLocal = (requester.network == datagram.sourceNet || requester.network == 0)
             && requester.node == datagram.sourceNode
@@ -1060,16 +1051,7 @@ public actor A2BootServer {
         guard !matchedTuples.isEmpty else { return }
 
         let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: matchedTuples)
-        let requester: AppleTalkAddress
-        if req.node != 0 || req.socket != 0 {
-            requester = AppleTalkAddress(network: req.network, node: req.node, socket: req.socket)
-        } else {
-            requester = AppleTalkAddress(
-                network: datagram.sourceNet,
-                node: datagram.sourceNode,
-                socket: datagram.sourceSocket
-            )
-        }
+        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
 
         let isDirectLocal = (requester.network == datagram.sourceNet || requester.network == 0)
             && requester.node == datagram.sourceNode

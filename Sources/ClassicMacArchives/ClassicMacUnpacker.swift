@@ -665,6 +665,17 @@ public enum ClassicMacUnpacker {
 
     // MARK: - Recursive Layer Peeling Engine
 
+    /// Whether a file with ZIP content is an archive to its owner, and not a document that uses ZIP
+    /// as its container (`.docx`, `.xlsx`, `.jar`, `.epub`, ...). Those must stay whole.
+    ///
+    /// An archive is named `.zip`, has a ZIP file type (`'ZIP '` is what Mac OS and StuffIt use,
+    /// `'pZIP'` ZipIt's), or holds the `__MACOSX` folder that the Finder adds.
+    private static func isZipArchive(_ file: ClassicMacFile) -> Bool {
+        lowercaseExtension(of: file.filename) == "zip"
+            || ["ZIP ", "pZIP"].contains(file.fileType.stringValue)
+            || MacZipArchive.containsMacOSXMetadata(file.dataFork)
+    }
+
     /// Decide whether an extracted `ClassicMacFile` should be peeled further or emitted as a leaf.
     ///
     /// Enforces `options.maxDepth` and `options.depthLimitPolicy`, and on inner layers (`depth > 0`)
@@ -681,7 +692,7 @@ public enum ClassicMacUnpacker {
             dataFork: file.dataFork,
             resourceFork: rsrcOpt,
             options: budget.options
-        ) else {
+        ), nextFormat != .macZip || isZipArchive(file) else {
             // Plain Classic Mac file — charge leaf budget and emit verbatim.
             try budget.chargeLeafFile(file)
             return [.file(file)]

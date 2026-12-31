@@ -595,3 +595,91 @@ struct SNTPServerLoopbackTests {
         #expect(snap.recentSyncs.count == 3)
     }
 }
+
+/// Answers every request itself, as a script says.
+private actor ScriptedTimeIO: AppleTalkDatagramIO {
+    private var replies: [AppleTalkDatagram]
+    init(replies: [AppleTalkDatagram]) { self.replies = replies }
+    func open(interface: String, promiscuous: Bool) async throws {}
+    func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+    func close() async {}
+    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {}
+    func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
+    func readDDP() async throws -> AppleTalkDatagram? { replies.isEmpty ? nil : replies.removeFirst() }
+}
+
+@Suite("TimeLord client")
+struct TimeLordClientSenderTests {
+    @Test("Only the server that was asked can set the time")
+    func senderIsChecked() async throws {
+        let server = AppleTalkAddress(network: 10, node: 5, socket: 200)
+        func reply(network: UInt16, node: UInt8, socket: UInt8, time: UInt32) -> AppleTalkDatagram {
+            AppleTalkDatagram(
+                sourceNet: network, sourceNode: node, sourceSocket: socket, destinationNet: 10, destinationNode: 9,
+                destinationSocket: 130, protocolType: DDPConstants.protocolATP,
+                payload: TimeLordResponse.ok(macTimestamp: time).encodeATPResponse(transactionID: 77)
+            )
+        }
+        func query(_ replies: [AppleTalkDatagram]) async throws -> UInt32 {
+            try await TimeLordClient.query(
+                io: ScriptedTimeIO(replies: replies), localSocket: 130, serverAddress: server, transactionID: 77,
+                timeout: .milliseconds(100)
+            ).macTimestamp
+        }
+        let genuine = reply(network: 10, node: 5, socket: 200, time: 1)
+        for forged in [
+            reply(network: 10, node: 6, socket: 200, time: 2),
+            reply(network: 10, node: 5, socket: 201, time: 2),
+            reply(network: 11, node: 5, socket: 200, time: 2),
+        ] {
+            #expect(try await query([forged, genuine]) == 1)
+        }
+        // Network 0 means "this network".
+        #expect(try await query([reply(network: 0, node: 5, socket: 200, time: 3)]) == 3)
+    }
+}
+
+/// A TashTalk port: it has a node from the start, but learns its network number from a router later.
+private actor LateNetworkIO: AppleTalkSelfAddressingIO {
+    private var network: UInt16 = 0
+    private var incoming: [AppleTalkDatagram] = []
+    private(set) var sent: [Data] = []
+
+    func learn(network: UInt16) { self.network = network }
+    func receive(_ datagram: AppleTalkDatagram) { incoming.append(datagram) }
+
+    func acquiredLocalAddress() async -> AppleTalkAddress? { AppleTalkAddress(network: network, node: 9, socket: 0) }
+    func open(interface: String, promiscuous: Bool) async throws {}
+    func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+    func close() async {}
+    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
+        if protocolType == DDPConstants.protocolNBP { sent.append(payload) }
+    }
+    func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
+    func readDDP() async throws -> AppleTalkDatagram? { incoming.isEmpty ? nil : incoming.removeFirst() }
+}
+
+@Suite("TimeLord on LocalTalk", .timeLimit(.minutes(1)))
+struct TimeLordLateNetworkTests {
+    @Test("A network number learned after the start is used in NBP replies")
+    func lateNetworkNumber() async throws {
+        let io = LateNetworkIO()
+        let server = TimeLordServer(
+            io: io, interface: "tashtalk-test", ownsIO: true,
+            configuration: TimeLordServerConfiguration(serverName: "Clock", zone: "*", socket: 204)
+        )
+        #expect(try await server.start().network == 0)
+        await io.learn(network: 42)
+        let requester = AppleTalkAddress(network: 42, node: 7, socket: 130)
+        await io.receive(AppleTalkDatagram(
+            sourceNet: 42, sourceNode: 7, sourceSocket: 130, destinationNet: 42, destinationNode: 0xFF,
+            destinationSocket: NBPConstants.nisSocket, protocolType: DDPConstants.protocolNBP,
+            payload: NBPBuilder.lookupPacket(object: "=", type: TimeLordConstants.nbpType, zone: "*", id: 1, address: requester)
+        ))
+        while await io.sent.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let tuple = try #require(NBPParser.parseLookupReply(await io.sent[0]).first)
+        #expect(tuple.network == 42)
+        #expect(tuple.node == 9)
+        await server.stop()
+    }
+}

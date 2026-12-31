@@ -63,7 +63,8 @@ cat > "$PKG_ROOT/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
 if ! id -u aftertalk >/dev/null 2>&1; then
-  useradd --system --home-dir /var/lib/aftertalk --create-home --shell /usr/sbin/nologin aftertalk
+  getent group aftertalk >/dev/null || groupadd --system aftertalk
+  useradd --system --gid aftertalk --home-dir /var/lib/aftertalk --create-home --shell /usr/sbin/nologin aftertalk
 fi
 mkdir -p /etc/aftertalk /var/lib/aftertalk /run/aftertalk
 chown -R aftertalk:aftertalk /etc/aftertalk /var/lib/aftertalk /run/aftertalk

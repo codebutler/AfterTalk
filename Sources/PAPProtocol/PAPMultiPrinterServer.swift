@@ -481,26 +481,14 @@ public actor PAPMultiPrinterServer {
         }
         guard !matchedTuples.isEmpty else { return }
 
-        let requester: AppleTalkAddress
-        if req.node != 0 || req.socket != 0 {
-            requester = AppleTalkAddress(network: req.network, node: req.node, socket: req.socket)
-        } else {
-            requester = AppleTalkAddress(
-                network: datagram.sourceNet,
-                node: datagram.sourceNode,
-                socket: datagram.sourceSocket
-            )
-        }
+        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
 
         let isDirectLocalRequester = (requester.network == datagram.sourceNet || requester.network == 0)
             && requester.node == datagram.sourceNode
 
-        // Chunk tuples to <= 15 per NBP LkUp-Reply packet (Inside AppleTalk Ch. 7 p. 7-15: 4-bit Tuple Count).
-        var cursor = 0
-        while cursor < matchedTuples.count {
-            let end = min(matchedTuples.count, cursor + 15)
-            let chunk = Array(matchedTuples[cursor..<end])
-            let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: chunk)
+        // Each LkUp-Reply holds at most 15 tuples and 586 bytes (Inside AppleTalk, 2nd Ed., Ch. 7
+        // p. 7-15 & Ch. 4 p. 4-13). Long printer names reach the byte limit first.
+        for reply in NBPBuilder.lookupReplyPackets(id: id, tuples: matchedTuples) {
             if let local = io as? LocalAppleTalkService,
                isDirectLocalRequester,
                let mac = datagram.linkSource {
@@ -519,7 +507,6 @@ public actor PAPMultiPrinterServer {
                     payload: reply
                 )
             }
-            cursor = end
         }
     }
 

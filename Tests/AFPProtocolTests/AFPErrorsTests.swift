@@ -714,34 +714,17 @@ struct AFPResultCodeTests {
         #expect(code.description == "Password policy violation")
     }
 
-    @Test("alreadyMounted code")
-    func alreadyMountedCode() {
-        let code = AFPResultCode.alreadyMounted
-        #expect(code.rawValue == -5047)
-        #expect(code.description == "Volume already mounted")
-    }
-
-    @Test("syncErr code")
-    func syncErrCode() {
-        let code = AFPResultCode.syncErr
-        #expect(code.rawValue == -5048)
-        #expect(code.description == "Sync error")
-    }
-
-    @Test("cantSetUnixInfo code")
-    func cantSetUnixInfoCode() {
-        let code = AFPResultCode.cantSetUnixInfo
-        #expect(code.rawValue == -5049)
-        #expect(code.description == "Cannot set Unix info")
-    }
-
-    // MARK: - Additional Result Code Tests
-
-    @Test("cantMountVolume code")
-    func cantMountVolumeCode() {
-        let code = AFPResultCode.cantMountVolume
-        #expect(code.rawValue == -5063)
-        #expect(code.description == "Cannot mount volume")
+    /// Values from Apple's `MacErrors.h` (`afpAlreadyLoggedInErr` and following).
+    @Test("Codes after the password errors", arguments: [
+        (AFPResultCode.alreadyLoggedInErr, Int32(-5047), "Already logged in from another computer"),
+        (.callNotAllowed, -5048, "Not allowed at the moment"),
+        (.cantMountMoreServers, -5061, "Too many server connections"),
+        (.alreadyMounted, -5062, "Volume already mounted"),
+        (.sameNodeErr, -5063, "The server runs on this computer"),
+    ])
+    func lateCodes(code: AFPResultCode, value: Int32, description: String) {
+        #expect(code.rawValue == value)
+        #expect(code.description == description)
     }
 
     // MARK: - Raw Value Round Trip Tests
@@ -759,7 +742,7 @@ struct AFPResultCodeTests {
             .containsSharedErr, .idNotFound, .idExists, .diffVolErr, .catalogChanged,
             .sameObjectErr, .badIDErr, .pwdSameErr, .pwdTooShortErr, .pwdExpiredErr,
             .insideSharedErr, .insideTrashErr, .pwdNeedsChangeErr, .pwdPolicyErr,
-            .alreadyMounted, .syncErr, .cantSetUnixInfo, .cantMountVolume
+            .alreadyLoggedInErr, .callNotAllowed, .cantMountMoreServers, .alreadyMounted, .sameNodeErr
         ]
 
         for code in allCodes {
@@ -805,7 +788,7 @@ struct AFPResultCodeTests {
             .containsSharedErr, .idNotFound, .idExists, .diffVolErr, .catalogChanged,
             .sameObjectErr, .badIDErr, .pwdSameErr, .pwdTooShortErr, .pwdExpiredErr,
             .insideSharedErr, .insideTrashErr, .pwdNeedsChangeErr, .pwdPolicyErr,
-            .alreadyMounted, .syncErr, .cantSetUnixInfo, .cantMountVolume
+            .alreadyLoggedInErr, .callNotAllowed, .cantMountMoreServers, .alreadyMounted, .sameNodeErr
         ]
 
         for code in allCodes {

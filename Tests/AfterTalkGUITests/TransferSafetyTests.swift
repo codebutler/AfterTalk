@@ -7,9 +7,11 @@ import AFPProtocol
 import AFPServer
 import AfterTalkClient
 import AfterTalkMCP
+import AppleTalkCore
 import AppleTalkP2P
 import ClassicMacArchives
 import MCP
+import PPCToolbox
 import RetroProxy
 @testable import AfterTalkGUI
 
@@ -369,5 +371,49 @@ struct TransferSafetyTests {
         #expect(cache.snapshot == NetworkMapSnapshot.build(from: input))
         let newLayout = cache.layout(.topDown)
         #expect(newLayout != layout)
+    }
+
+    @Test("A scan in the background never moves the selection to another Mac")
+    func chooserScanKeepsSelection() {
+        func entry(_ name: String, node: UInt8) -> PPCHostEntry {
+            PPCHostEntry(host: PPCHost(name: name, address: AppleTalkAddress(network: 1, node: node, socket: 3)), interface: "en0")
+        }
+        let quadra = entry("Quadra", node: 5), classic = entry("Classic", node: 6)
+        let service = PPCService()
+        service.applyChooserScan([classic, quadra])
+        #expect(service.selectedHost == classic)
+        service.selectedHostIndex = 1
+        // The scan finds the Macs in another order, then misses the selected one.
+        service.applyChooserScan([quadra, classic])
+        #expect(service.selectedHost == quadra)
+        service.applyChooserScan([classic])
+        #expect(service.selectedHost == quadra)
+        #expect(service.hosts.contains(classic))
+    }
+
+    @Test("A status update does not change what is typed in the backup dialog")
+    func backupDraftIsKept() {
+        func status(_ name: String) -> AFPBackupJobStatus {
+            AFPBackupJobStatus(
+                job: AFPBackupJobConfig(
+                    id: name, name: name, transport: AFPBackupTransportConfig(host: "192.0.2.1"), destinationPath: "/tmp/\(name)"
+                ),
+                health: .neverBackedUp, isRunning: false, lastSnapshot: nil, lastSuccessfulAt: nil, nextScheduledAt: nil,
+                overdueBySeconds: nil, overdueWarning: nil, lastError: nil, snapshotCount: 0, activeProgress: nil
+            )
+        }
+        let snapshot = AFPBackupManagerSnapshot(
+            isSchedulerRunning: false, jobs: [status("First"), status("Second")], overdueCount: 0, runningCount: 0
+        )
+        let service = BackupService()
+        service.showTargetModal = true
+        service.draftJobID = "New"
+        service.draftName = "Typed by hand"
+        service.applyManagerSnapshot(snapshot)
+        #expect(service.draftJobID == "New")
+        #expect(service.draftName == "Typed by hand")
+        service.showTargetModal = false
+        service.applyManagerSnapshot(snapshot)
+        #expect(service.draftJobID == "First")
     }
 }

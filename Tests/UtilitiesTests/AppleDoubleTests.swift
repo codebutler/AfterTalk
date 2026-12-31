@@ -544,3 +544,23 @@ import Testing
         data.append(UInt8(value & 0xFF))
     }
 }
+
+@Suite("Finder information in sidecar files")
+struct SidecarFinderInfoTests {
+    /// macOS writes extended attributes after the 32 bytes of the Finder information entry.
+    @Test("An entry longer than 32 bytes is read")
+    func longEntry() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("sidecar-\(UUID().uuidString)")
+        let sidecar = file.deletingLastPathComponent().appendingPathComponent("._" + file.lastPathComponent)
+        defer { try? FileManager.default.removeItem(at: file); try? FileManager.default.removeItem(at: sidecar) }
+        try Data("x".utf8).write(to: file)
+        // RFC 1740: header, one entry descriptor (ID 9, offset 38, length 48), then the entry.
+        var data = Data([0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00]) + Data(count: 16) + Data([0, 1])
+        data += Data([0, 0, 0, 9, 0, 0, 0, 38, 0, 0, 0, 48])
+        data += Data("TEXTttxt".utf8) + Data(count: 24) + Data("ATTR............".utf8)
+        try data.write(to: sidecar)
+        #if !os(macOS)
+        #expect(MetadataPreserver.getFinderInfo(at: file.path)?.fileType == FourCharCode("TEXT"))
+        #endif
+    }
+}

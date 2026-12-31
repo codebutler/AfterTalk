@@ -39,9 +39,27 @@ enum MCPArgument {
 
     /// Returns `raw` (or `fallback` when omitted) as an unsigned 32-bit value.
     static func uint32(_ raw: Int?, name: String, default fallback: UInt32) throws -> UInt32 {
-        guard let raw else { return fallback }
-        guard let value = UInt32(exactly: raw) else {
-            throw AfterTalkMCPError.invalidArgument("'\(name)' must be between 0 and \(UInt32.max) (got \(raw)).")
+        try integer(raw, name: name, default: fallback)
+    }
+
+    /// Returns `raw` (or `fallback` when omitted) as a `T` within `range`. A number that does not
+    /// fit is refused: quietly using the nearest one starts a service on another node or network
+    /// than the caller asked for.
+    static func integer<T: FixedWidthInteger & Sendable>(
+        _ raw: Int?, name: String, default fallback: T, in range: ClosedRange<T> = T.min...T.max
+    ) throws -> T {
+        try optionalInteger(raw, name: name, in: range) ?? fallback
+    }
+
+    /// ``integer(_:name:default:in:)`` for a field without a default.
+    static func optionalInteger<T: FixedWidthInteger & Sendable>(
+        _ raw: Int?, name: String, in range: ClosedRange<T> = T.min...T.max
+    ) throws -> T? {
+        guard let raw else { return nil }
+        guard let value = T(exactly: raw), range.contains(value) else {
+            throw AfterTalkMCPError.invalidArgument(
+                "'\(name)' must be between \(range.lowerBound) and \(range.upperBound) (got \(raw))."
+            )
         }
         return value
     }

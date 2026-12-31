@@ -84,6 +84,34 @@ struct BrowserSafetyTests {
         #expect(LocalNaming.uniqueName(for: "App", in: folder) == "App")
     }
 
+    @Test("A file and its companion are copied as a pair with one name")
+    func companionPairs() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let source = root.appendingPathComponent("from"), share = root.appendingPathComponent("share")
+        for folder in [source, share] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        func write(_ text: String, _ folder: URL, _ name: String) throws {
+            try Data(text.utf8).write(to: folder.appendingPathComponent(name))
+        }
+        func read(_ name: String) -> String? {
+            (try? Data(contentsOf: share.appendingPathComponent(name))).map { String(decoding: $0, as: UTF8.self) }
+        }
+        try write("new", source, "App"); try write("new icon", source, "._App")
+        try write("plain", source, "Note")
+        // One name is in use, and another has only a leftover companion.
+        try write("old", share, "App"); try write("old icon", share, "._Note")
+
+        try LocalNaming.copyFiles(["._App", "App", "Note"].map { source.appendingPathComponent($0) }, into: share)
+        #expect(read("App") == "old")
+        #expect(read("App 2") == "new")
+        #expect(read("._App 2") == "new icon")
+        #expect(read("Note") == nil)
+        #expect(read("Note 2") == "plain")
+        #expect(read("._Note 2") == nil)
+    }
+
     @Test("Sharing accounts without a password are found")
     func sharingAccounts() {
         #expect(SharingAccounts.firstMissingPassword([("alex", "x"), ("  ", ""), ("sam", "")]) == "sam")

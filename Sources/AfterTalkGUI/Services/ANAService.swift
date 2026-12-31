@@ -293,7 +293,9 @@ final class ANAService {
     @State var copyItemsCustomPathDraft: String = "Macintosh HD:"
     @State var copyItemsConflictMode: Int32 = 0
     @State var copyItemsUnwrapArchives: Bool = true
-    @State var copyItemsInProgress: Bool = false
+    /// How many copies are running or waiting for their turn.
+    @State var copyItemsRunning: Int = 0
+    var copyItemsInProgress: Bool { copyItemsRunning > 0 }
     @State var copyItemsProgressFraction: Float = 0
     @State var copyItemsProgressLabel: String = ""
     @State var copyItemsErrorText: String = ""

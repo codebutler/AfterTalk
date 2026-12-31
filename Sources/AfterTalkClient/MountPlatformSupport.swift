@@ -216,7 +216,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         case .macOS:
             return "AfterTalk Helper is needed to access this network interface. Enable it in Settings > Finder."
         case .linux:
-            return "Permission denied accessing this network interface. Raw EtherTalk on Linux requires root or CAP_NET_RAW (LToUDP, AURP, and TCP/IP work without elevated privileges)."
+            return "Permission denied accessing this network interface. Raw EtherTalk on Linux requires root or membership in the aftertalk group (LToUDP, AURP, and TCP/IP work without elevated privileges)."
         case .web:
             return "This network interface is not available in the browser."
         }

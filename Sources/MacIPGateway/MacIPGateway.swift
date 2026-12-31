@@ -284,8 +284,14 @@ public actor MacIPGateway {
 
     private struct CachedXOReply {
         let payload: Data
-        let createdAt: Date
+        var lastActivityAt: Date
+        /// How long the client asked the reply to be kept (Ch. 9 p. 9-15, TRel timeout).
+        let releaseTimeout: TimeInterval
     }
+
+    /// Most exactly-once replies kept at a time. Clients whose TRel is lost, or never sent, would
+    /// otherwise fill memory. Losing one only means that the request is answered again.
+    private static let maxCachedReplies = 256
 
     public let configuration: MacIPGatewayConfiguration
     private let mode: Mode
@@ -306,6 +312,7 @@ public actor MacIPGateway {
 
     private var readerTask: Task<Void, Never>?
     private var xoCache: [XOKey: CachedXOReply] = [:]
+    var keptReplyCount: Int { xoCache.count }
     private var pendingNBPPackets: [IPv4Address: [(data: Data, queuedAt: Date)]] = [:]
     private var lastNBPLookupSent: [IPv4Address: Date] = [:]
     private var nextNBPID: UInt8 = 1
@@ -434,6 +441,13 @@ public actor MacIPGateway {
                 if let preferred = preferredAddress {
                     try await io.setLocalAddress(network: preferred.network, node: preferred.node)
                     acquired = preferred
+                } else if let selfAddressing = io as? any AppleTalkSelfAddressingIO,
+                          let assigned = await selfAddressing.acquiredLocalAddress(), assigned.network != 0 {
+                    // The transport already owns an address (LToUDP, TashTalk): probing for a
+                    // second one would answer from an address that the link does not receive on.
+                    // Without a network number it is not complete: the discovery below keeps it
+                    // and asks a router.
+                    acquired = assigned
                 } else {
                     let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                         interface: interface,
@@ -576,7 +590,19 @@ public actor MacIPGateway {
         }
     }
 
+    /// Takes over the address that a self-addressing transport has now. TashTalk picks its node after
+    /// the port opens, and a LocalTalk node learns its network number only from a router's RTMP
+    /// broadcast (*Inside AppleTalk, 2nd Ed.*, Ch. 4 and 5), which may be long after the start.
+    private func refreshStandaloneAddress() async {
+        guard isStandaloneMode,
+              let selfAddressing = gatewayIO as? any AppleTalkSelfAddressingIO,
+              let live = await selfAddressing.acquiredLocalAddress(), live.network != 0,
+              let known = gatewayAddress, known.network != live.network || known.node != live.node else { return }
+        gatewayAddress = AppleTalkAddress(network: live.network, node: live.node, socket: known.socket)
+    }
+
     private func handleIncomingDatagram(_ datagram: AppleTalkDatagram) async {
+        await refreshStandaloneAddress()
         guard let gwAddr = gatewayAddress else { return }
 
         if isStandaloneMode {
@@ -644,7 +670,10 @@ public actor MacIPGateway {
         guard let (id, req) = NBPParser.parseLookupRequest(payload) else { return }
 
         let zoneMatches: Bool
-        if isForwarded && (configuration.zone.isEmpty || configuration.zone == "*") {
+        if (gatewayIO?.isNonExtendedLocalTalk ?? false)
+            || (isForwarded && (configuration.zone.isEmpty || configuration.zone == "*")) {
+            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-7 & Ch. 7 p. 7-11: a non-extended LocalTalk
+            // link has at most one zone, and a router has already picked the zone of a FwdReq.
             zoneMatches = true
         } else {
             zoneMatches = AppleTalkNameCodec.matchesNBPZone(
@@ -735,12 +764,7 @@ public actor MacIPGateway {
         guard !tuples.isEmpty else { return }
 
         let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: tuples)
-        let requester: AppleTalkAddress
-        if req.node != 0 || req.socket != 0 {
-            requester = AppleTalkAddress(network: req.network, node: req.node, socket: req.socket)
-        } else {
-            requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
-        }
+        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
         let isDirectLocal = (requester.network == datagram.sourceNet || requester.network == 0)
             && requester.node == datagram.sourceNode
         if let local = gatewayIO as? LocalAppleTalkService,
@@ -835,15 +859,18 @@ public actor MacIPGateway {
 
         guard atp.isRequest else { return }
 
-        // Expire stale XO entries (> 30s).
+        // Ch. 9 p. 9-25: a kept reply expires when its release timer runs out.
         let now = Date()
         if !xoCache.isEmpty {
-            xoCache = xoCache.filter { now.timeIntervalSince($0.value.createdAt) < 30.0 }
+            xoCache = xoCache.filter { now.timeIntervalSince($0.value.lastActivityAt) < $0.value.releaseTimeout }
         }
 
         // If XO duplicate TReq, re-send cached reply without re-executing!
         let xoKey = XOKey(requester: requester, transactionID: atp.transactionID)
-        if atp.isXO, let cached = xoCache[xoKey] {
+        if atp.isXO, var cached = xoCache[xoKey] {
+            // Ch. 9 pp. 9-24 to 9-25: each retransmission restarts the release timer.
+            cached.lastActivityAt = now
+            xoCache[xoKey] = cached
             await sendGatewayReply(
                 cached.payload,
                 protocolType: DDPConstants.protocolATP,
@@ -897,7 +924,15 @@ public actor MacIPGateway {
         )
 
         if atp.isXO {
-            xoCache[key] = CachedXOReply(payload: atpReply, createdAt: Date())
+            if xoCache.count >= Self.maxCachedReplies,
+               let oldest = xoCache.min(by: { $0.value.lastActivityAt < $1.value.lastActivityAt }) {
+                xoCache.removeValue(forKey: oldest.key)
+            }
+            xoCache[key] = CachedXOReply(
+                payload: atpReply,
+                lastActivityAt: Date(),
+                releaseTimeout: atp.releaseTimeoutSeconds
+            )
         }
 
         await sendGatewayReply(

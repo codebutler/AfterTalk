@@ -79,7 +79,9 @@ public struct VirtualLaserWriterState: Sendable {
                 || text.contains("/FontName")) {
             return true
         }
-        // Interactive console snippets (no `%!PS-Adobe` document header, explicitly prints/flushes output)
+        // Interactive console snippets (no `%!PS-Adobe` document header, explicitly prints/flushes output).
+        // A query is never delivered as a print job, so everything in it must be PostScript: a text
+        // file that merely contains the word "print" or an equals sign is a document.
         let trimmed = trim(text)
         if !trimmed.hasPrefix("%!PS-Adobe")
             && !trimmed.hasPrefix("%!PS")
@@ -94,9 +96,48 @@ public struct VirtualLaserWriterState: Sendable {
                 || trimmed.contains("dostartpage")
                 || trimmed.contains("FontDirectory")
                 || trimmed.hasSuffix("flush")) {
-            return true
+            return isConsoleSnippet(trimmed)
         }
         return false
+    }
+
+    /// Longest console snippet, far above anything typed by hand.
+    private static let maxSnippetBytes = 64 * 1024
+
+    /// Whether `source` is short, ends with an operator, and consists only of PostScript literals,
+    /// built-in operators and names it defines itself (PLRM 2nd Ed. §3.2.2).
+    ///
+    /// A mistyped operator must still get its "undefined" error, so other words are allowed when the
+    /// last token only prints the operand stack (`==`, `=`, `pstack`) or is a `flush` on its own
+    /// line, as ``LaserWriterPostScriptBuilder/buildExecutiveSnippet(_:)`` adds. No plain text ends so.
+    private func isConsoleSnippet(_ source: String) -> Bool {
+        let bytes = Array(source.utf8)
+        guard bytes.count <= Self.maxSnippetBytes else { return false }
+        let tokens = PostScriptSyntaxHighlighter.tokenize(source)
+        func text(_ token: PostScriptHighlightToken) -> String {
+            String(decoding: bytes[token.utf8Range], as: UTF8.self)
+        }
+        let defined = Set(tokens.lazy.filter { $0.kind == .name }.map { String(text($0).drop { $0 == "/" }) })
+        let last = tokens.last { token in
+            token.kind != .comment && !(token.kind == .plain && text(token).allSatisfy(\.isWhitespace))
+        }
+        guard let last, last.kind == .operator else { return false }
+        let start = last.utf8Range.lowerBound
+        let isOnOwnLine = start > 0 && (bytes[start - 1] == 0x0D || bytes[start - 1] == 0x0A)
+        let allowsOtherWords = ["==", "=", "pstack"].contains(text(last)) || (text(last) == "flush" && isOnOwnLine)
+        for token in tokens {
+            switch token.kind {
+            case .plain where !allowsOtherWords:
+                // Adjacent unknown words and whitespace share one token.
+                let words = text(token).split { $0.isWhitespace || $0 == "\0" }
+                guard words.allSatisfy({ defined.contains(String($0)) }) else { return false }
+            case .delimiter:
+                if text(token) == ")" { return false }
+            case .plain, .operator, .comment, .errorDiagnostic, .string, .name, .number:
+                break
+            }
+        }
+        return true
     }
 
     /// Evaluate a LaserWriter Utility query, `exitserver` admin command, font download, or

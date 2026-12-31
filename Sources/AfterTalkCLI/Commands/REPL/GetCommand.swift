@@ -147,34 +147,14 @@ struct Get: AsyncParsableCommand {
                 item: AFPFileInfo,
                 resourceFork: Bool
             ) async throws -> Data {
-                let forkLen = resourceFork ? item.resourceForkLength : item.dataForkLength
-                guard forkLen > 0 else { return Data() }
-                let totalSize = Int32(clamping: forkLen)
-                let chunkSize: Int32 = 65536
-                let forkRef = try await client.openFork(
+                try await AFPSession.readWholeFork(
+                    client: client,
                     volumeID: volumeID,
                     directoryID: directoryID,
                     path: item.name,
                     resourceFork: resourceFork,
-                    accessMode: .readOnly
+                    size: resourceFork ? item.resourceForkLength : item.dataForkLength
                 )
-                do {
-                    var out = Data()
-                    out.reserveCapacity(Int(totalSize))
-                    var offset: Int32 = 0
-                    while offset < totalSize {
-                        let toRead = min(chunkSize, totalSize - offset)
-                        let chunk = try await client.read(forkRefNum: forkRef, offset: offset, length: toRead)
-                        if chunk.isEmpty { break }
-                        out.append(chunk)
-                        offset += Int32(chunk.count)
-                    }
-                    try? await client.closeFork(forkRef)
-                    return out
-                } catch {
-                    try? await client.closeFork(forkRef)
-                    throw error
-                }
             }
 
             var visited: Set<UInt32> = [info.nodeID]

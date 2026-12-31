@@ -116,6 +116,18 @@ public struct KIPATPHeader: Sendable, Equatable {
     public var isRelease: Bool { function == Self.funcTRel }
     /// True if Exactly-Once (`XO`) is set in Control Information.
     public var isXO: Bool { (controlInfo & Self.flagXO) != 0 }
+    /// How long the responder keeps an exactly-once reply when no TRel arrives, from Control
+    /// Information bits `2..0`: 30 s, 1, 2, 4 or 8 minutes. Reserved values count as 30 s
+    /// (*Inside AppleTalk*, 2nd Ed., Ch. 9 p. 9-15).
+    public var releaseTimeoutSeconds: TimeInterval {
+        switch controlInfo & 0x07 {
+        case 1: return 60
+        case 2: return 120
+        case 3: return 240
+        case 4: return 480
+        default: return 30
+        }
+    }
     /// True if End-of-Message (`EOM`) is set in Control Information.
     public var isEOM: Bool { (controlInfo & Self.flagEOM) != 0 }
 

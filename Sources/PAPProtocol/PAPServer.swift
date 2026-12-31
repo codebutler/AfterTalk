@@ -947,12 +947,7 @@ public actor PAPServer {
             )
         }
         let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: tuples)
-        let requester: AppleTalkAddress
-        if req.node != 0 || req.socket != 0 {
-            requester = AppleTalkAddress(network: req.network, node: req.node, socket: req.socket)
-        } else {
-            requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
-        }
+        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
         let isDirectLocalRequester = (requester.network == datagram.sourceNet || requester.network == 0)
             && requester.node == datagram.sourceNode
         if let local = slsIO as? LocalAppleTalkService,

@@ -69,6 +69,22 @@ struct P2PNetworkOwnershipTests {
         await service.close()
     }
 
+    @Test("A datagram for a network nobody owns goes to no peer")
+    func unknownNetworkIsDropped() async throws {
+        let (service, far) = await makeService()
+        try await service.sendDDP(
+            destination: AppleTalkAddress(network: 41_234, node: 5, socket: 200), sourceSocket: 200, protocolType: 4,
+            payload: Data("private".utf8)
+        )
+        try await service.sendDDP(
+            destination: AppleTalkAddress(network: 50000, node: 5, socket: 200), sourceSocket: 200, protocolType: 4,
+            payload: Data("for B".utf8)
+        )
+        var received = far.incomingDDP.makeAsyncIterator()
+        #expect(await received.next()?.suffix(5) == Data("for B".utf8))
+        await service.close()
+    }
+
     @Test("NBP tuples do not make a network the peer's")
     func nbpTupleIsNotAnAdvertisement() async throws {
         let (service, far) = await makeService()

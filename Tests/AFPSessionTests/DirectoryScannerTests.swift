@@ -157,3 +157,71 @@ struct DirectoryScannerTests {
         #expect(scan.skippedDirs.count == 1)
     }
 }
+
+/// One file whose size is given as 1000 bytes. Reads return at most 300 bytes and end at `available`.
+private actor ShortReadVolume: AFPServerVolume {
+    nonisolated let name = "Disk"
+    nonisolated let volumeID: UInt16 = 1
+    nonisolated let isReadOnly = true
+    let available: Int
+    init(available: Int) { self.available = available }
+
+    struct Fork: ForkHandle {
+        let available: Int
+        func read(offset: Int64, length: Int32) async throws -> Data {
+            Data((Int(offset)..<max(Int(offset), min(available, Int(offset) + min(300, Int(length))))).map { UInt8($0 & 0xFF) })
+        }
+        func write(offset: Int64, data: Data) async throws -> Int64 { throw AFPVolumeError.accessDenied }
+        func getLength() async -> Int64 { 1000 }
+        func setLength(_ length: Int64) async throws {}
+        func close() async throws {}
+    }
+
+    func getVolumeInfo() async -> VolumeInfo { VolumeInfo() }
+    func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] { [] }
+    func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
+        var info = ServerFileInfo()
+        info.nodeID = path.isEmpty ? 2 : 20
+        info.parentDirectoryID = path.isEmpty ? 1 : 2
+        info.isDirectory = path.isEmpty
+        info.name = path.isEmpty ? name : path
+        info.dataForkLength = path.isEmpty ? 0 : 1000
+        return info
+    }
+    func createFile(directoryID: UInt32, name: String) async throws {}
+    func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 { 0 }
+    func delete(directoryID: UInt32, path: String) async throws {}
+    func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {}
+    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
+        Fork(available: available)
+    }
+}
+
+extension DirectoryScannerTests {
+    @Test("A download is complete or fails, however little each read returns")
+    func shortReads() async throws {
+        let whole = try await openSession(ShortReadVolume(available: 1000))
+        #expect(try await whole.download("File").dataFork == Data((0..<1000).map { UInt8($0 & 0xFF) }))
+        await whole.disconnect()
+        let cut = try await openSession(ShortReadVolume(available: 700))
+        await #expect(throws: AFPSessionError.self) { _ = try await cut.download("File") }
+        await cut.disconnect()
+    }
+
+    @Test("Moving a file to another folder keeps its identity")
+    func moveOnServer() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aft-move-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Target"), withIntermediateDirectories: true)
+        try Data("text".utf8).write(to: root.appendingPathComponent("Letter"))
+        let session = try await openSession(
+            LocalFilesystemVolume(name: "Disk", volumeID: 1, rootPath: root, readOnly: false), readOnly: false
+        )
+        let target = try await session.getFileInfo("Target").nodeID
+        let before = try await session.getFileInfo("Letter").nodeID
+        try await session.move("Letter", from: 2, to: target, as: "Moved")
+        #expect(try await session.getFileInfo("Moved", in: target).nodeID == before)
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Letter").path))
+        await session.disconnect()
+    }
+}

@@ -235,6 +235,9 @@ struct DaemonCommand: AsyncParsableCommand {
 
             // Optional direct LAN HTTP/HTTPS + WebSocket `/ws` + `/api/v1/transfers/{id}` listener
             var lanConfig = daemonConfig.remoteManagement.lanFallback
+            // `enabled: false` switches the configured listener off. A listener asked for on the
+            // command line opens, but refuses every key until Remote Management is switched on.
+            lanConfig.enabled = lanConfig.enabled && daemonConfig.remoteManagement.enabled
             if let listenSpec = listen, !listenSpec.isEmpty {
                 let (lHost, lPort) = try parseHostPortAllowZero(listenSpec)
                 lanConfig.enabled = true

@@ -718,7 +718,9 @@ final class BackupService {
         }
     }
 
-    private func applyManagerSnapshot(_ snap: AFPBackupManagerSnapshot) {
+    /// Shows the manager's state. While the Add or Edit dialog is open, the draft belongs to the
+    /// dialog and is left alone: Save writes it to the target that `draftJobID` names.
+    func applyManagerSnapshot(_ snap: AFPBackupManagerSnapshot) {
         guard !isDemoMode else { return }
         let prevSelectedID = selectedJobStatus?.job.id
 
@@ -730,16 +732,16 @@ final class BackupService {
         if let prevID = prevSelectedID,
            let newIdx = jobStatuses.firstIndex(where: { $0.job.id == prevID }) {
             selectedJobIndex = Int32(newIdx)
-            if draftJobID != prevID {
+            if draftJobID != prevID, !showTargetModal {
                 loadDraft(from: jobStatuses[newIdx].job)
             }
         } else if !jobStatuses.isEmpty {
             selectedJobIndex = 0
-            loadDraft(from: jobStatuses[0].job)
+            if !showTargetModal { loadDraft(from: jobStatuses[0].job) }
             loadSnapshotsForSelectedJob()
         } else {
             selectedJobIndex = -1
-            clearDraft()
+            if !showTargetModal { clearDraft() }
             selectedSnapshots = []
             selectedSnapshotIndex = -1
         }

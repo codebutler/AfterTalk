@@ -246,3 +246,57 @@ struct PrintLimitsTests {
     }
     #endif
 }
+
+@Suite("Print jobs that fail, and console queries")
+struct FailedPrintJobTests {
+    private func makeFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("failed-job-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// The Mac was told that the job printed, so it can't send it again.
+    @Test("The original of a job that can't be spooled or saved is kept")
+    func originalIsKept() throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let data = Data("%!PS-Adobe-3.0\nshowpage\n".utf8)
+        // A plain file in place of the output folder: nothing can be saved there.
+        let blocked = folder.appendingPathComponent("not a folder")
+        try Data().write(to: blocked)
+        let modes: [PrintOutputMode] = [
+            .cupsPrinter(name: "no-such-queue-\(UUID().uuidString)"), .savePostScript(directory: blocked),
+        ]
+        for (index, mode) in modes.enumerated() {
+            let recovery = folder.appendingPathComponent("recovery \(index)")
+            do {
+                _ = try PrintOutputBackend.process(
+                    data: data, title: "Letter", receivedAt: Date(), mode: mode, printerType: .laserWriter,
+                    options: PrintProcessingOptions(recoveryDirectory: recovery)
+                )
+                Issue.record("\(mode) did not fail")
+            } catch PrintBackendError.originalKept(let reason, let path) {
+                #expect(!reason.isEmpty)
+                #expect(path.hasPrefix(recovery.path))
+                #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == data)
+            }
+        }
+    }
+
+    @Test("Only PostScript is taken for a console query")
+    func consoleQueries() {
+        let state = VirtualLaserWriterState()
+        for query in [
+            "statusdict begin pagecount == flush end", "(Hello) print flush", "version == flush",
+            "/x 3 def x 4 add =", "% a comment\nvmstatus pstack flush", "nonexistentoperator ==", "mistyped\rflush\r",
+        ] {
+            #expect(state.isUtilityPayload(Data(query.utf8)), "\(query)")
+        }
+        for document in [
+            "Please print this letter.", "Total = 12 dollars", "Dear Ann,\r= see page two\r",
+            "if (a == b) { print(a) }", "Please print", "He had a royal flush", "U29tZSB0ZXh0IQ==",
+        ] {
+            #expect(!state.isUtilityPayload(Data(document.utf8)), "\(document)")
+        }
+    }
+}

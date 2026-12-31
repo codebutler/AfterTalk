@@ -358,14 +358,20 @@ public struct AppleScriptParser: Sendable {
         // Check `item <index> of <listVar>`
         if checkWord("item") {
             let saved = cursor
-            advance() // item
-            let idxExpr = try parseAdditive()
-            if matchWord("of"), case .word(let varName) = current.kind,
-               (stopAtTo ? checkWord("to", offset: 1) : (peek(offset: 1).kind == .newline || peek(offset: 1).kind == .eof)) {
-                advance()
-                return .listElement(listVar: varName, index: idxExpr)
+            // A bare variable first: as a longer expression, `i of myList` is the property `i`.
+            let forms: [(inout Self) throws -> AppleScriptExpr] = [
+                { try $0.parseSimpleIndex() },
+                { try $0.parseAdditive() },
+            ]
+            for parsesIndex in forms {
+                advance() // item
+                if let idxExpr = try? parsesIndex(&self), matchWord("of"), case .word(let varName) = current.kind,
+                   (stopAtTo ? checkWord("to", offset: 1) : (peek(offset: 1).kind == .newline || peek(offset: 1).kind == .eof)) {
+                    advance()
+                    return .listElement(listVar: varName, index: idxExpr)
+                }
+                cursor = saved
             }
-            cursor = saved
         }
 
         let expr = try parseExpression(stopAtTo: stopAtTo)
@@ -380,6 +386,14 @@ public struct AppleScriptParser: Sendable {
                 location: current.location
             )
         }
+    }
+
+    /// A literal, variable or parenthesized expression, optionally negated, without a following `of`.
+    private mutating func parseSimpleIndex() throws -> AppleScriptExpr {
+        let loc = current.location
+        guard current.kind == .minus else { return try parsePrimary() }
+        advance()
+        return .unary(op: .negate, operand: try parsePrimary(), location: loc)
     }
 
     // MARK: - `if` Statement

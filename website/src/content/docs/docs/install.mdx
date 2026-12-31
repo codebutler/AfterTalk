@@ -125,7 +125,7 @@ swift build -c release --product aft
 
 - **macOS 26+ app with Finder mounts:** Install [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), run `xcodegen generate`, and build the `AfterTalk` scheme in Xcode.
 - **macOS 15+ (CLI & desktop app without Finder mounts):** Run `swift build -c release`.
-- **Linux desktop app:** Install SDL3, OpenGL, `libpng`, and `fuse3` development packages, then run `swift build -c release`. For rootless Ethernet AppleTalk on source builds, run `sudo setcap cap_net_raw,cap_net_admin=eip .build/release/aft`.
+- **Linux desktop app:** Install SDL3, OpenGL, `libpng`, and `fuse3` development packages, then run `swift build -c release`. For rootless Ethernet AppleTalk on source builds, run `sudo setcap cap_net_raw,cap_net_bind_service=ep .build/release/aft`.
 
 </details>
 

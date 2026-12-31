@@ -763,6 +763,21 @@ public actor AFPSession {
         )
     }
 
+    /// Moves an item to another folder of the open volume, on the server (FPMoveAndRename;
+    /// *Inside AppleTalk, 2nd Ed.*, Ch. 13).
+    public func move(
+        _ name: String, from sourceDirectoryID: UInt32, to destinationDirectoryID: UInt32, as newName: String
+    ) async throws {
+        let (volume, _) = try requireVolume()
+        try await client.moveAndRename(
+            volumeID: volume.volumeID,
+            sourceDirectoryID: sourceDirectoryID,
+            destDirectoryID: destinationDirectoryID,
+            sourcePath: name,
+            newName: newName
+        )
+    }
+
     /// Set file type and creator codes
     public func setTypeCreator(_ path: String, in directoryID: UInt32? = nil, type: String, creator: String) async throws {
         guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
@@ -831,46 +846,61 @@ public actor AFPSession {
         progress: (any ProgressHandler)?
     ) async throws -> Data {
         guard size > 0 else { return Data() }
-
-        let forkRef = try await client.openFork(
+        return try await Self.readWholeFork(
+            client: client,
             volumeID: volumeID,
             directoryID: directoryID ?? currentDirectoryID,
             path: path,
             resourceFork: resourceFork,
+            size: size
+        ) { received in
+            progress?.update(bytesTransferred: baseProgress + received, totalBytes: totalSize)
+        }
+    }
+
+    /// Reads all `size` bytes of a fork, or throws.
+    ///
+    /// The server decides how much each FPRead returns, and an empty reply means that the fork ends
+    /// there (*Inside AppleTalk, 2nd Ed.*, Ch. 13, FPRead). A fork that ends early is an error here:
+    /// callers delete or replace files on the strength of this copy. `readExt` reaches past 2 GB
+    /// with FPReadExt on AFP 3.0 and later.
+    public static func readWholeFork(
+        client: AFPClient,
+        volumeID: UInt16,
+        directoryID: UInt32,
+        path: String,
+        resourceFork: Bool,
+        size: Int64,
+        onProgress: ((Int64) -> Void)? = nil
+    ) async throws -> Data {
+        guard size > 0 else { return Data() }
+        let forkRef = try await client.openFork(
+            volumeID: volumeID,
+            directoryID: directoryID,
+            path: path,
+            resourceFork: resourceFork,
             accessMode: .readOnly
         )
-
-        defer {
-            Task { try? await client.closeFork(forkRef) }
+        do {
+            // The size is the server's word, so nothing is reserved for it.
+            var data = Data()
+            var offset: Int64 = 0
+            while offset < size {
+                let wanted = Int32(min(65536, size - offset))
+                let chunk = try await client.readExt(forkRefNum: forkRef, offset: offset, length: wanted)
+                guard !chunk.isEmpty else {
+                    throw AFPSessionError.incompleteTransfer(path, expected: size, transferred: offset)
+                }
+                data.append(chunk)
+                offset += Int64(chunk.count)
+                onProgress?(offset)
+            }
+            try? await client.closeFork(forkRef)
+            return data
+        } catch {
+            try? await client.closeFork(forkRef)
+            throw error
         }
-
-        var data = Data()
-        var offset: Int32 = 0
-        let chunkSize: Int32 = 65536
-        // The size is the server's word: never trap on it (AFP 2.x forks
-        // are at most 2^31 - 1 bytes).
-        let limit = Int32(clamping: size)
-
-        while offset < limit {
-            let toRead = min(chunkSize, limit - offset)
-            let chunk = try await client.read(
-                forkRefNum: forkRef,
-                offset: offset,
-                length: toRead
-            )
-            let taken = chunk.prefix(Int(toRead))
-            data.append(taken)
-            offset += Int32(taken.count)
-
-            progress?.update(
-                bytesTransferred: baseProgress + Int64(offset),
-                totalBytes: totalSize
-            )
-
-            if chunk.isEmpty { break }
-        }
-
-        return data
     }
 
     private func uploadFork(
@@ -894,20 +924,18 @@ public actor AFPSession {
             Task { try? await client.closeFork(forkRef) }
         }
 
-        var offset: Int32 = 0
+        var offset = 0
         let chunkSize = max(1, min(AFPConstants.writeChunkSize, await client.maximumWriteSize))
 
-        while offset < Int32(data.count) {
-            let end = min(Int(offset) + chunkSize, data.count)
-            let chunk = data.subdata(in: Int(offset)..<end)
+        while offset < data.count {
+            let start = data.index(data.startIndex, offsetBy: offset)
+            let chunk = Data(data[start...].prefix(chunkSize))
 
-            _ = try await client.write(
-                forkRefNum: forkRef,
-                offset: offset,
-                data: chunk
-            )
+            // A server may take less than it was sent (FPWrite returns the offset after the last
+            // byte written); `writeExt` sends the rest again until all of the chunk is stored.
+            _ = try await client.writeExt(forkRefNum: forkRef, offset: Int64(offset), data: chunk)
 
-            offset += Int32(chunk.count)
+            offset += chunk.count
             progress?.update(
                 bytesTransferred: baseProgress + Int64(offset),
                 totalBytes: totalSize
@@ -991,6 +1019,8 @@ public enum AFPSessionError: Error, LocalizedError {
     case notADirectory(String)
     case isADirectory(String)
     case fileNotFound(String)
+    /// A fork ended before the length the server gave for it.
+    case incompleteTransfer(String, expected: Int64, transferred: Int64)
 
     public var errorDescription: String? {
         switch self {
@@ -1008,6 +1038,8 @@ public enum AFPSessionError: Error, LocalizedError {
             return "Is a directory: \(path)"
         case .fileNotFound(let path):
             return "File not found: \(path)"
+        case .incompleteTransfer(let path, let expected, let transferred):
+            return "'\(path)' was not transferred completely: the server sent \(transferred) of \(expected) bytes."
         }
     }
 }

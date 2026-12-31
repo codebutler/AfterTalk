@@ -96,7 +96,7 @@ When connected to an AFP server, login greetings, live server broadcast messages
 - **Swift 6.4+**
 - **macOS 14+** for the CLI tool and AfterTalk desktop app
 - **macOS 26 (Tahoe)** for the FSKit extension app
-- **Linux** - Building from source requires Swift 6.4+; prebuilt release packages statically link the Swift runtime (`--static-swift-stdlib`) with a **Debian 12 Bookworm (`glibc 2.36`) compatibility floor** so they run with zero Swift installation on Raspberry Pi OS Bookworm (Debian 12, glibc 2.36) and Trixie (Debian 13, glibc 2.41), Debian 12+, Ubuntu 22.04/24.04+, and Arch Linux / Omarchy (`x86_64` & `aarch64`). Root privileges or `setcap cap_net_raw,cap_net_admin=eip` are required for raw EtherTalk (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges). The AfterTalk desktop app uses SDL3, OpenGL 3.3 Core (or automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), `libpng`, and `fuse3`.
+- **Linux** - Building from source requires Swift 6.4+; prebuilt release packages statically link the Swift runtime (`--static-swift-stdlib`) with a **Debian 12 Bookworm (`glibc 2.36`) compatibility floor** so they run with zero Swift installation on Raspberry Pi OS Bookworm (Debian 12, glibc 2.36) and Trixie (Debian 13, glibc 2.41), Debian 12+, Ubuntu 22.04/24.04+, and Arch Linux / Omarchy (`x86_64` & `aarch64`). Raw EtherTalk needs root or, with the packages, membership in the `aftertalk` group (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges). The AfterTalk desktop app uses SDL3, OpenGL 3.3 Core (or automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), `libpng`, and `fuse3`.
 
 ## Installation & Packaging
 
@@ -107,8 +107,8 @@ Tagged releases (`v*`) publish prebuilt, checksummed artifacts on the [GitHub Re
 | Platform | Artifact | Notes |
 | --- | --- | --- |
 | **macOS** | `AfterTalk-<version>-macOS.dmg` | Universal (**Apple Silicon & Intel**, `arm64` + `x86_64`), Developer ID signed, hardened runtime, Apple notarized & stapled (required for `AfterTalkFS.appex` FSKit extension). Includes `AfterTalk.app` (`AfterTalkFS.appex`, `AfterTalkHelper`, and bundled `aft` CLI at `AfterTalk.app/Contents/MacOS/aft`). |
-| **Raspberry Pi / Headless Linux** (`arm64`, `amd64`) | `aftertalk-cli_<version>_<arm64\|amd64>.deb` / `AfterTalk-CLI-<version>-linux-<arch>.tar.gz` | Headless `aft` CLI only with **zero GUI dependencies** (`libsdl3`/`libgl1`/`libpng` not required), statically linked Swift runtime (`--static-swift-stdlib`), Debian 12 Bookworm **glibc 2.36+ floor** (runs on Raspberry Pi OS Bookworm & Trixie, Debian 12+, Ubuntu 22.04+/24.04+), and `setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft` in `postinst`. |
-| **Desktop Debian / Ubuntu / Raspberry Pi OS** (`amd64`, `arm64`) | `aftertalk_<version>_<amd64\|arm64>.deb` | Installs `aft`, the AfterTalk desktop app (OpenGL 3.3 Core + automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), resources, desktop entry, icons, statically linked Swift runtime (glibc 2.36+ floor), `fuse3` & SDL3 dependencies, and rootless EtherTalk capabilities (`setcap`) in `postinst`. |
+| **Raspberry Pi / Headless Linux** (`arm64`, `amd64`) | `aftertalk-cli_<version>_<arm64\|amd64>.deb` / `AfterTalk-CLI-<version>-linux-<arch>.tar.gz` | Headless `aft` CLI only with **zero GUI dependencies** (`libsdl3`/`libgl1`/`libpng` not required), statically linked Swift runtime (`--static-swift-stdlib`), Debian 12 Bookworm **glibc 2.36+ floor** (runs on Raspberry Pi OS Bookworm & Trixie, Debian 12+, Ubuntu 22.04+/24.04+), and rootless EtherTalk and ports below 1024 for members of the `aftertalk` group. |
+| **Desktop Debian / Ubuntu / Raspberry Pi OS** (`amd64`, `arm64`) | `aftertalk_<version>_<amd64\|arm64>.deb` | Installs `aft`, the AfterTalk desktop app (OpenGL 3.3 Core + automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), resources, desktop entry, icons, statically linked Swift runtime (glibc 2.36+ floor), `fuse3` & SDL3 dependencies, and rootless EtherTalk for members of the `aftertalk` group. |
 | **Linux Tarball / Arch** (`x86_64`, `aarch64`) | `AfterTalk-<version>-linux-<arch>.tar.gz` | Prebuilt statically linked Swift runtime binaries, resources, desktop entry, and hicolor icons; consumed directly by `packaging/arch/PKGBUILD-bin` (`aftertalk-bin`). |
 | **WebAssembly** | `AfterTalkEmbed-<version>.wasm` | Optimized (`wasm-opt -Oz`) WASI station reactor module verified against all station proofs. |
 | **Checksums** | `SHA256SUMS.txt` | Verify with `sha256sum -c SHA256SUMS.txt --ignore-missing` (or `shasum -a 256 -c`). |
@@ -125,7 +125,7 @@ Tagged releases (`v*`) publish prebuilt, checksummed artifacts on the [GitHub Re
 Prebuilt `arm64` / `aarch64` release packages are compiled inside Debian 12 Bookworm (`glibc 2.36` floor) with `--static-swift-stdlib`, so **no Swift installation is required** and the same binaries run on both **Raspberry Pi OS Bookworm (Debian 12, glibc 2.36)** and **Raspberry Pi OS Trixie (Debian 13, glibc 2.41)**:
 
 - **Headless / Raspberry Pi OS Lite (`aftertalk-cli` — recommended for dedicated bridges, AFP/PAP/NetBoot/Router/ARAP appliances):**
-  Zero GUI dependencies (`libsdl3`, `libgl1`, and `libpng` are not required) and automatic `setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft` for rootless EtherTalk:
+  Zero GUI dependencies (`libsdl3`, `libgl1`, and `libpng` are not required), and rootless EtherTalk after `sudo usermod -aG aftertalk $USER`:
   ```bash
   sudo apt install ./aftertalk-cli_<version>_arm64.deb
   # Or extract the standalone tarball:
@@ -173,11 +173,13 @@ makepkg -si
 
 The package installs `/usr/bin/aft`, `/usr/bin/AfterTalkGUI`, `/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources/`, hicolor PNG app icons (`16x16`–`512x512`), and `/usr/share/applications/aftertalk.desktop` (picked up automatically by Omarchy's Quickshell launcher and standard freedesktop desktops).
 
-**Rootless Native EtherTalk (`setcap`):** `packaging/arch/aftertalk.install` automatically grants Linux network capabilities on `post_install` and `post_upgrade` so native `AF_PACKET` EtherTalk works without `sudo`:
+**Rootless Native EtherTalk (`aftertalk` group):** The Arch and Debian packages give `aft` and the desktop app the capabilities for raw Ethernet frames (`AF_PACKET`) and ports below 1024. The programs use them only for root and members of the `aftertalk` group, and give them up for everyone else, so that not every account on the computer can read the network. Add yourself, then log in again:
 
 ```bash
-sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft /usr/bin/AfterTalkGUI
+sudo usermod -aG aftertalk $USER
 ```
+
+For a binary you built yourself, `sudo setcap cap_net_raw,cap_net_bind_service=ep .build/release/aft` lets everyone who can run it use them.
 
 **Omarchy Desktop Polish:** FUSE-mounted AFP volumes open directly in Omarchy's default file manager via `xdg-open`, and selecting **System** under **Settings → Appearance → Platinum Variation** automatically reads `~/.config/omarchy/current/theme/` (`colors.toml`, `hyprland.conf`, `waybar.css`, or `alacritty.toml`) — or your desktop `accent-color` on other Linux desktops — and maps the active accent color to a Classic Mac OS 9 Platinum highlight ramp (in both Light and Dark Platinum modes).
 
@@ -937,7 +939,7 @@ aft mac hypercard Home.stak --scripts
     - `ana_udp` (`TunneledANADatagramTransport` for ANA UDP 3283 + audio)
     - `packet_monitor` (`TunneledPacketMonitorStream` batched CBOR packet streaming)
 - **Single-Key Pairing (`aftadmin1…` / `aftertalk://admin/…`):** Encodes `daemonPeerID` + 256-bit `oneTimeSecret`. The daemon persists only `SHA256(oneTimeSecret)` + role (`admin` or `read_only`), verifies constant-time HMAC-SHA256 + Ed25519 signature, burns the invite immediately on use, and records the client's persistent Ed25519 `aft1…` key in `authorized_admins`. The secret is never sent. Every connection starts with the signed handshake version 2 ([`P2P_PROTOCOL.md`](P2P_PROTOCOL.md), Section 10), in which the daemon proves its key first; older clients and daemons are refused.
-- **Roles:** `read_only` sessions get no raw DSI, DDP, Timbuktu, Program Linking or ANA tunnels, only read commands on `afp` tunnels, and downloads only below configured `allowed_browse_roots`. Tools of a tunnelled MCP session follow the same folders for local files; a read-write session is limited only when at least one folder is configured. Revoking a key ends its open sessions.
+- **Roles:** `read_only` sessions get no raw DSI, DDP, Timbuktu, Program Linking or ANA tunnels, only read commands on `afp` tunnels, and downloads only below configured `allowed_browse_roots`. Tools of a tunnelled MCP session follow the same folders for local files; a read-write session is limited only when at least one folder is configured. Revoking a key ends its open sessions. Turning Remote Management off (`remote_management.enabled`) ends all of them, and the `--listen` port then accepts none.
 - **AFP service options:** `guest_write` (default `false`, server-wide or per volume), `allow_cleartext_password` (default `false`, on a bridged AFP volume). A configured user without a password is an error.
 - **Direct LAN HTTPS/WSS Connections (`--listen`):** Serves `/ws` (identical CBOR + binary tunnel frames), Ed25519-signed streaming `PUT`/`GET /api/v1/transfers/{id}?path=...`, `/healthz`, and optional static Browser Admin GUI assets (`/admin/`) over TLS with persistent pure-Swift RFC 5280 self-signed X.509 v3 ECDSA P-256 certificates (`--tls-mode auto|custom|proxy`) and SHA-256 fingerprint pinning.
 

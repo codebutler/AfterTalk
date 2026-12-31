@@ -333,17 +333,23 @@ final class PPCService {
             let result = await Self.discoverHosts(targets: targets, zone: zoneCopy)
             guard !Task.isCancelled, self.chooserScanGeneration == gen else { return }
 
-            let previousID = self.selectedHost?.id
-            self.hosts = result.hosts
-            if let previousID,
-               let newIdx = result.hosts.firstIndex(where: { $0.id == previousID }) {
-                self.selectedHostIndex = Int32(newIdx)
-            } else if result.hosts.isEmpty {
-                self.selectedHostIndex = -1
-            } else if self.selectedHostIndex < 0 || Int(self.selectedHostIndex) >= result.hosts.count {
-                self.selectedHostIndex = 0
-            }
+            self.applyChooserScan(result.hosts)
         }
+    }
+
+    /// Takes over the hosts of a scan that the user did not ask for.
+    ///
+    /// The selected Mac stays selected, also when this scan missed it: NBP lookups are broadcast
+    /// without confirmation, so one missing answer says little. Moving the selection would send
+    /// Shut Down, and the password typed for this Mac, to another one.
+    func applyChooserScan(_ found: [PPCHostEntry]) {
+        guard let selected = selectedHost else {
+            hosts = found
+            selectedHostIndex = found.isEmpty ? -1 : 0
+            return
+        }
+        hosts = found.contains { $0.id == selected.id } ? found : found + [selected]
+        selectedHostIndex = Int32(hosts.firstIndex { $0.id == selected.id } ?? -1)
     }
 
     /// Deduplicate discovered `PPCToolBox` hosts across multiple Settings interfaces.

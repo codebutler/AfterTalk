@@ -35,6 +35,9 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
     /// Continuations waiting for frames from NIO handler
     private var waiters: [CheckedContinuation<Data, any Error>] = []
 
+    /// Received data that no caller has taken yet. Reading from the network pauses above its limit.
+    private var backlog = FrameBacklog()
+
     /// Error from channel closure
     private var channelError: (any Error)?
 
@@ -82,9 +85,12 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
         #endif
         logger.info("Connecting to \(self.host):\(self.port)")
 
+        let backlog = FrameBacklog()
+        self.backlog = backlog
+
         // One consumer, so frames and the end of the connection arrive in order.
         let (events, continuation) = AsyncStream.makeStream(of: Result<Data, any Error>.self)
-        let handler = NIODSIFrameHandler { frameData in
+        let handler = NIODSIFrameHandler(backlog: backlog) { frameData in
             continuation.yield(.success(frameData))
         } onError: { error in
             continuation.yield(.failure(error ?? DSIError.connectionClosed))
@@ -143,7 +149,9 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
     public func recv() async throws -> Data {
         // If there's a queued frame, return it immediately
         if !frameQueue.isEmpty {
-            return frameQueue.removeFirst()
+            let frame = frameQueue.removeFirst()
+            frameTaken(frame)
+            return frame
         }
 
         // If the channel is closed, throw
@@ -190,8 +198,15 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
         if !waiters.isEmpty {
             let waiter = waiters.removeFirst()
             waiter.resume(returning: frameData)
+            frameTaken(frameData)
         } else {
             frameQueue.append(frameData)
+        }
+    }
+
+    private func frameTaken(_ frame: Data) {
+        if backlog.remove(bytes: frame.count), let channel {
+            channel.setOption(ChannelOptions.autoRead, value: true).whenFailure { _ in }
         }
     }
 
@@ -208,6 +223,44 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
     }
 }
 
+// MARK: - Back-Pressure
+
+/// Counts the frames between the network and `recv()`, so that a server that sends faster than the
+/// caller reads can't fill memory. The limits are those of the macOS helper's `DSIHandler`.
+final class FrameBacklog: @unchecked Sendable {
+    static let maxFrames = 64
+    static let maxBytes = 8 * 1024 * 1024
+    static let resumeFrames = 16
+    static let resumeBytes = 2 * 1024 * 1024
+
+    private let lock = NSLock()
+    private var frames = 0
+    private var bytes = 0
+    private var isPaused = false
+
+    /// Counts a received frame. Returns `true` when reading has to pause now.
+    func add(bytes count: Int) -> Bool {
+        lock.withLock {
+            frames += 1
+            bytes += count
+            guard !isPaused, frames >= Self.maxFrames || bytes >= Self.maxBytes else { return false }
+            isPaused = true
+            return true
+        }
+    }
+
+    /// Counts a frame that a caller took. Returns `true` when reading can go on.
+    func remove(bytes count: Int) -> Bool {
+        lock.withLock {
+            frames -= 1
+            bytes -= count
+            guard isPaused, frames <= Self.resumeFrames, bytes <= Self.resumeBytes else { return false }
+            isPaused = false
+            return true
+        }
+    }
+}
+
 // MARK: - NIO Channel Handler
 
 /// Channel handler that extracts complete DSI frames and delivers them
@@ -215,10 +268,12 @@ private final class NIODSIFrameHandler: ChannelInboundHandler, @unchecked Sendab
     typealias InboundIn = ByteBuffer
 
     private var framer = DSIFramer()
+    private let backlog: FrameBacklog
     private let onFrame: @Sendable (Data) -> Void
     private let onError: @Sendable ((any Error)?) -> Void
 
-    init(onFrame: @escaping @Sendable (Data) -> Void, onError: @escaping @Sendable ((any Error)?) -> Void) {
+    init(backlog: FrameBacklog, onFrame: @escaping @Sendable (Data) -> Void, onError: @escaping @Sendable ((any Error)?) -> Void) {
+        self.backlog = backlog
         self.onFrame = onFrame
         self.onError = onError
     }
@@ -242,10 +297,15 @@ private final class NIODSIFrameHandler: ChannelInboundHandler, @unchecked Sendab
                 )
                 var frame = headerData
                 frame.append(packet.payload)
+                if backlog.add(bytes: frame.count) {
+                    context.channel.setOption(ChannelOptions.autoRead, value: false).whenFailure { _ in }
+                }
                 onFrame(frame)
             }
         } catch {
+            // The stream has no frame boundary to continue from.
             onError(error)
+            context.close(promise: nil)
         }
     }
 

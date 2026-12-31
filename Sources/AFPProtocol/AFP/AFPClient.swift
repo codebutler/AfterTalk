@@ -1744,14 +1744,15 @@ public actor AFPClient {
                 if response.count >= 8 {
                     let hi = UInt64(response.readUInt32(at: 0)) << 32
                     let lo = UInt64(response.readUInt32(at: 4))
-                    let written = Int64(bitPattern: hi | lo) - currentOffset
+                    let lastWritten = Int64(bitPattern: hi | lo)
                     // LastWritten is the byte after the last one written. A server that took
                     // less than it was sent gets the rest again; one that took nothing, or
                     // claims more than it was sent, has failed.
-                    guard written > 0, written <= Int64(slice.count) else {
+                    // Compared first: the value is the server's, and subtracting from it could overflow.
+                    guard lastWritten > currentOffset, lastWritten - currentOffset <= Int64(slice.count) else {
                         throw AFPError.afpError(code: AFPResultCode.miscErr.rawValue)
                     }
-                    currentOffset += written
+                    currentOffset = lastWritten
                 } else {
                     currentOffset += Int64(slice.count)
                 }

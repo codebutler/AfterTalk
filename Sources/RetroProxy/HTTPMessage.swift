@@ -719,8 +719,12 @@ public struct IncrementalHTTPResponseParser: Sendable {
         return nil
     }
 
-    /// Signals upstream EOF (`channelInactive`) to complete close-delimited HTTP/1.0 bodies
-    /// or return a best-effort truncated body when permissible.
+    /// Signals upstream EOF (`channelInactive`) to complete close-delimited HTTP/1.0 bodies.
+    ///
+    /// A body that ends before its `Content-Length`, or without the last chunk, is incomplete and
+    /// must not be passed on as complete (RFC 9112 §8), or a cut-off archive looks like a finished
+    /// download. Only HTML is delivered as far as it goes: part of a page is readable, and old
+    /// servers sometimes announce a wrong length.
     public mutating func finishEOF() throws -> HTTPResponse? {
         if let already = try advance() {
             return already
@@ -731,19 +735,33 @@ public struct IncrementalHTTPResponseParser: Sendable {
                 throw HTTPParseError.invalidStatusLine("Truncated response headers")
             }
             return nil
-        case .readingFixedBody, .readingUntilEOF:
+        case .readingUntilEOF:
             state = .completed
             return makeResponse()
-        case .readingChunkSize, .readingChunkData, .readingChunkCRLF, .readingChunkTrailers:
-            // Tolerate legacy servers that drop TCP after sending partial valid chunks.
-            if decodedAnyChunk {
-                state = .completed
-                return makeResponse()
-            }
-            throw HTTPParseError.invalidChunkedEncoding
+        case .readingFixedBody:
+            guard isHTML, !body.isEmpty else { throw HTTPParseError.incomplete }
+            state = .completed
+            return makeResponse()
+        case .readingChunkSize, .readingChunkData, .readingChunkCRLF:
+            guard isHTML, decodedAnyChunk else { throw HTTPParseError.incomplete }
+            state = .completed
+            return makeResponse()
+        case .readingChunkTrailers:
+            // The last chunk has arrived, so the body is whole.
+            state = .completed
+            return makeResponse()
         case .completed:
             return nil
         }
+    }
+
+    /// Whether the response is an uncompressed HTML page. A cut-off compressed one can't be decoded.
+    private var isHTML: Bool {
+        func value(_ name: String) -> String? {
+            headers.first { $0.name.lowercased() == name }?.value.lowercased()
+        }
+        guard value("content-encoding").map({ $0 == "identity" }) ?? true else { return false }
+        return value("content-type")?.hasPrefix("text/html") ?? false
     }
 
     // MARK: - State Machine Driver

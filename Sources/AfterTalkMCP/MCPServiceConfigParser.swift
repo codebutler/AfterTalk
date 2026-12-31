@@ -81,7 +81,8 @@ public enum MCPServiceConfigParser {
     }
 
     /// Parse a single MCP remote AFP proxy volume definition (either an `afp://...` string or
-    /// an object `{ host, port?, volume, display_name|name?, username?, password?, password_env?, guest?, read_only? }`).
+    /// an object `{ host, port?, volume, display_name|name?, username?, password?, password_env?,
+    /// volume_password?, volume_password_env?, guest?, read_only? }`).
     public static func parseProxyVolumeValue(
         _ value: Value,
         defaultReadOnly: Bool = false,
@@ -130,6 +131,9 @@ public enum MCPServiceConfigParser {
             if let pwd = try secret(obj, key: "password", envKey: "password_env") {
                 parsed.password = pwd
             }
+            if let pwd = try secret(obj, key: "volume_password", envKey: "volume_password_env") {
+                parsed.volumePassword = pwd
+            }
             if let allowCleartext = obj["allow_cleartext_password"]?.boolValue {
                 parsed.allowCleartextPassword = allowCleartext
             }
@@ -171,7 +175,7 @@ public enum MCPServiceConfigParser {
         let username = (obj["username"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let password = try secret(obj, key: "password", envKey: "password_env")
-        let volumePassword = obj["volume_password"]?.stringValue
+        let volumePassword = try secret(obj, key: "volume_password", envKey: "volume_password_env")
         let isGuest = obj["guest"]?.boolValue ?? username.isEmpty
         let isReadOnly = obj["read_only"]?.boolValue ?? defaultReadOnly
 
@@ -439,8 +443,8 @@ public enum MCPServiceConfigParser {
         let minPasswordLength = cfg["minimum_password_length"]?.intValue ?? AFPServerConfig.Defaults.minimumPasswordLength
         let disallowSamePassword = cfg["disallow_same_password"]?.boolValue ?? AFPServerConfig.Defaults.disallowSamePassword
         let loginMessage = cfg["login_message"]?.stringValue ?? AFPServerConfig.Defaults.loginMessage
-        let localNode = UInt8(clamping: cfg["local_node"]?.intValue ?? Int(AFPServerConfig.Defaults.localNode))
-        let network = UInt16(clamping: cfg["network"]?.intValue ?? Int(AFPServerConfig.Defaults.network))
+        let localNode = try MCPArgument.integer(cfg["local_node"]?.intValue, name: "local_node", default: AFPServerConfig.Defaults.localNode)
+        let network = try MCPArgument.integer(cfg["network"]?.intValue, name: "network", default: AFPServerConfig.Defaults.network)
         let machineType = cfg["machine_type"]?.stringValue ?? AFPServerConfig.Defaults.machineType
 
         let authUserRaw = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -686,9 +690,9 @@ public enum MCPServiceConfigParser {
             tzMode = TimeServerServiceConfiguration.Defaults.timeZoneMode
         }
 
-        let socket = cfg["socket"]?.intValue.map { UInt8(clamping: $0) }
+        let socket: UInt8? = try MCPArgument.optionalInteger(cfg["socket"]?.intValue, name: "socket")
         let sntpPort = try MCPArgument.port(cfg["sntp_port"]?.intValue, name: "sntp_port", default: TimeServerServiceConfiguration.Defaults.sntpPort)
-        let stratum = UInt8(clamping: cfg["stratum"]?.intValue ?? Int(TimeServerServiceConfiguration.Defaults.sntpStratum))
+        let stratum = try MCPArgument.integer(cfg["stratum"]?.intValue, name: "stratum", default: TimeServerServiceConfiguration.Defaults.sntpStratum)
 
         let serviceConfig = try TimeServerServiceConfiguration.build(
             enableTimeLord: enableTL,
@@ -714,7 +718,7 @@ public enum MCPServiceConfigParser {
 
     /// Parse MCP `macip` config using ``MacIPGatewayConfiguration/build``.
     public static func parseMacIP(_ cfg: [String: Value]) throws -> ParsedMacIPConfig {
-        let socket = UInt8(clamping: cfg["socket"]?.intValue ?? Int(MacIPGatewayConfiguration.Defaults.socket))
+        let socket = try MCPArgument.integer(cfg["socket"]?.intValue, name: "socket", default: MacIPGatewayConfiguration.Defaults.socket)
         let mtu = cfg["mtu"]?.intValue ?? MacIPGatewayConfiguration.Defaults.mtu
         let leaseDuration = cfg["lease_duration"]?.numericDoubleValue ?? MacIPGatewayConfiguration.Defaults.leaseDuration
         let enableICMP = cfg["enable_icmp_proxy"]?.boolValue ?? MacIPGatewayConfiguration.Defaults.enableICMPProxy
@@ -807,10 +811,10 @@ public enum MCPServiceConfigParser {
             modemMode = ARAPServerConfiguration.Defaults.modemMode
         }
 
-        let network = UInt16(clamping: cfg["network"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.network))
+        let network = try MCPArgument.integer(cfg["network"]?.intValue, name: "network", default: ARAPServerConfiguration.Defaults.network)
         // Without a value, the library lets guests in only while there are no accounts.
         let allowGuest = cfg["allow_guest"]?.boolValue
-        let maxConnect = UInt32(clamping: cfg["max_connect_time_seconds"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.maxConnectTimeSeconds))
+        let maxConnect = try MCPArgument.uint32(cfg["max_connect_time_seconds"]?.intValue, name: "max_connect_time_seconds", default: ARAPServerConfiguration.Defaults.maxConnectTimeSeconds)
 
         var users: [ARAPUserAccount] = []
         if let authUser = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !authUser.isEmpty {
@@ -830,7 +834,7 @@ public enum MCPServiceConfigParser {
             }
         }
 
-        let pppMRU = UInt16(clamping: cfg["ppp_mru"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.pppMRU))
+        let pppMRU = try MCPArgument.integer(cfg["ppp_mru"]?.intValue, name: "ppp_mru", default: ARAPServerConfiguration.Defaults.pppMRU)
         let pppICMP = cfg["ppp_enable_icmp_proxy"]?.boolValue ?? ARAPServerConfiguration.Defaults.pppEnableICMPProxy
 
         let config = try ARAPServerConfiguration.build(
@@ -906,14 +910,14 @@ public enum MCPServiceConfigParser {
                     let range: AppleTalkNetworkRange?
                     if let rangeStr = obj["network_range"]?.stringValue {
                         range = try RouterPortConfig.parseNetworkRange(rangeStr)
-                    } else if let start = obj["network_start"]?.intValue {
-                        let end = obj["network_end"]?.intValue ?? start
-                        range = AppleTalkNetworkRange(start: UInt16(clamping: start), end: UInt16(clamping: end))
+                    } else if let start: UInt16 = try MCPArgument.optionalInteger(obj["network_start"]?.intValue, name: "network_start") {
+                        let end = try MCPArgument.integer(obj["network_end"]?.intValue, name: "network_end", default: start)
+                        range = AppleTalkNetworkRange(start: start, end: end)
                     } else {
                         range = nil
                     }
                     let zones = obj["zones"]?.arrayValue?.compactMap(\.stringValue) ?? []
-                    let preferredNode = obj["preferred_node"]?.intValue.map { UInt8(clamping: $0) }
+                    let preferredNode: UInt8? = try MCPArgument.optionalInteger(obj["preferred_node"]?.intValue, name: "preferred_node")
                     let localPort = try MCPArgument.port(obj["local_port"]?.intValue, name: "local_port", default: AppleTalkRouterConfig.Defaults.aurpLocalPort)
                     let passiveOnly = obj["passive_only"]?.boolValue ?? false
                     let phase1Transition = obj["phase1_transition"]?.boolValue ?? false
@@ -1014,9 +1018,9 @@ public enum MCPServiceConfigParser {
             : nil
         let a2Name = a2Obj?["server_name"]?.stringValue ?? cfg["apple2_server_name"]?.stringValue
         let a2Zone = a2Obj?["zone"]?.stringValue ?? cfg["apple2_zone"]?.stringValue
-        let a2Socket = (a2Obj?["socket"]?.intValue ?? cfg["apple2_socket"]?.intValue).flatMap { v -> UInt8? in
-            (1...254).contains(v) ? UInt8(v) : nil
-        }
+        let a2Socket: UInt8? = try MCPArgument.optionalInteger(
+            a2Obj?["socket"]?.intValue ?? cfg["apple2_socket"]?.intValue, name: "apple2 socket", in: 1...254
+        )
         let a2P16Blocks = a2Obj?["prodos16_boot_blocks"]?.stringValue ?? cfg["apple2_prodos16_boot_blocks"]?.stringValue
         let a2IIeBlocks = a2Obj?["apple2e_boot_blocks"]?.stringValue ?? cfg["apple2_apple2e_boot_blocks"]?.stringValue
         let a2P16Img = a2Obj?["prodos16_image"]?.stringValue ?? cfg["apple2_prodos16_image"]?.stringValue
@@ -1029,8 +1033,9 @@ public enum MCPServiceConfigParser {
         let defaultEnablePPC = !(enableA2 && cfg["images_dir"] == nil)
         let enablePPC = cfg["enable_ppc"]?.boolValue ?? defaultEnablePPC
 
-        let shadowBytes = cfg["default_shadow_size_bytes"]?.intValue.map { UInt64(max(0, $0)) }
-            ?? NetBootServerConfiguration.Defaults.defaultShadowSizeBytes
+        let shadowBytes = try MCPArgument.optionalInteger(
+            cfg["default_shadow_size_bytes"]?.intValue, name: "default_shadow_size_bytes"
+        ) ?? NetBootServerConfiguration.Defaults.defaultShadowSizeBytes
 
         return try NetBootServerConfiguration.build(
             enablePowerPCNetBoot: enablePPC,
@@ -1046,7 +1051,7 @@ public enum MCPServiceConfigParser {
             sharedVolumeName: cfg["shared_volume_name"]?.stringValue,
             shadowVolumeName: cfg["shadow_volume_name"]?.stringValue,
             afpUsername: cfg["afp_username"]?.stringValue,
-            afpPassword: cfg["afp_password"]?.stringValue,
+            afpPassword: try secret(cfg, key: "afp_password", envKey: "afp_password_env"),
             defaultShadowSizeBytes: shadowBytes,
             enableNetBoot1: enableNB1,
             netBoot1IPRange: nb1Range,
@@ -1229,9 +1234,11 @@ public enum MCPServiceConfigParser {
             ?? transportObj?["type"]?.stringValue
             ?? dict["transport"]?.stringValue
             ?? "tcp").lowercased()
-        let port = UInt16(clamping: dict["port"]?.intValue ?? transportObj?["port"]?.intValue ?? 548)
+        let port = try MCPArgument.port(dict["port"]?.intValue ?? transportObj?["port"]?.intValue, name: "port", default: 548)
         let iface = dict["interface"]?.stringValue ?? transportObj?["interface"]?.stringValue
-        let localNode = (dict["local_node"]?.intValue ?? transportObj?["local_node"]?.intValue).flatMap { UInt8(exactly: $0) }
+        let localNode: UInt8? = try MCPArgument.optionalInteger(
+            dict["local_node"]?.intValue ?? transportObj?["local_node"]?.intValue, name: "local_node"
+        )
         let uam = dict["uam"]?.stringValue
 
         let volumeName = (dict["volume"]?.stringValue ?? "")

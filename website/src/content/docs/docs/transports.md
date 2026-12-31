@@ -10,7 +10,7 @@ AfterTalk supports every common way vintage Macs connect to a local network — 
 Any vintage Mac with built-in Ethernet, a NuBus or PDS Ethernet card, or a SCSI-to-Ethernet adapter works directly over AppleTalk Phase 2 (EtherTalk).
 
 1. Connect your vintage Mac and modern computer to the same unmanaged Ethernet switch, or directly to each other with an Ethernet cable.
-2. On **macOS**, **Setup Assistant** installs the **AfterTalk Helper** automatically so AfterTalk can use physical Ethernet without `sudo`. On **Linux**, the `.deb` and Arch packages configure Ethernet access automatically on install.
+2. On **macOS**, **Setup Assistant** installs the **AfterTalk Helper** automatically so AfterTalk can use physical Ethernet without `sudo`. On **Linux**, the `.deb` and Arch packages give Ethernet access to the members of the `aftertalk` group. Run `sudo usermod -aG aftertalk $USER` once, then log out and in again.
 3. Open **Settings → Network → Interfaces**. Leave **Automatically use all active interfaces** selected, or clear it to pick a specific wired Ethernet port.
 
 ![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](/AfterTalk/gui/light/network-interfaces.png)

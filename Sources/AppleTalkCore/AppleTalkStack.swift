@@ -539,6 +539,36 @@ public enum NBPParser {
         return (id: parsed.id, tuple: parsed.tuple)
     }
 
+    /// Parse a lookup that a names information socket must answer: a `LkUp` (function `2`), or a
+    /// `FwdReq` (function `4`) that a router sent to this node.
+    ///
+    /// A `FwdReq` normally ends at the router of the destination network, which broadcasts it as a
+    /// `LkUp` (*Inside AppleTalk*, 2nd Ed., Ch. 8 p. 8-20). A router with a single-node link behind
+    /// it can pass it on unchanged. The tuple layout is the same (Ch. 7 Fig. 7-2 p. 7-15).
+    /// - Returns: The NBP ID, the lookup tuple, and whether a router forwarded it. A router has
+    ///   already picked the zone of a forwarded request.
+    public static func parseAnswerableLookup(_ data: Data) -> (id: UInt8, tuple: NBPTuple, isForwarded: Bool)? {
+        guard let parsed = parseSingleTupleRequest(data),
+              parsed.function == NBPConstants.lookup || parsed.function == NBPConstants.fwdReq else { return nil }
+        return (id: parsed.id, tuple: parsed.tuple, isForwarded: parsed.function == NBPConstants.fwdReq)
+    }
+
+    /// Where the answer to a lookup goes: the originator's address inside the tuple, because on a
+    /// routed network the datagram comes from the router (*Inside AppleTalk*, 2nd Ed., Ch. 7
+    /// p. 7-15 & Ch. 8 p. 8-20). If that is not a usable unicast address (node and socket
+    /// `1...254`, Ch. 4 pp. 4-5 to 4-7), the datagram's sender is used.
+    /// - Returns: `nil` if neither address can receive a reply.
+    public static func replyAddress(for tuple: NBPTuple, in datagram: AppleTalkDatagram) -> AppleTalkAddress? {
+        let unicast: ClosedRange<UInt8> = 1...254
+        if unicast.contains(tuple.node), unicast.contains(tuple.socket) {
+            return AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
+        }
+        if unicast.contains(datagram.sourceNode), unicast.contains(datagram.sourceSocket) {
+            return AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
+        }
+        return nil
+    }
+
     /// Parse an NBP `LkUp-Reply` (function `3`) packet into its constituent tuples
     /// (*Inside AppleTalk*, 2nd Ed., Ch. 7 Fig. 7-2 pp. 7-15–7-17).
     ///

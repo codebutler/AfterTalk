@@ -122,7 +122,7 @@ extension ANAService {
 
         if let session = machine.activeSession {
             let staged = takeStagedCopyItem(at: trimmedPath)
-            copyItemsInProgress = true
+            copyItemsRunning += 1
             copyItemsProgressFraction = 0
             copyItemsProgressLabel = "Preparing \(displayName)..."
             statusFeedback = "Copying \"\(displayName)\" to \(machine.endpoint.name)..."
@@ -131,7 +131,7 @@ extension ANAService {
                 defer { staged.map(StagedItem.remove(at:)) }
                 guard let self else { return }
                 defer {
-                    self.copyItemsInProgress = false
+                    self.copyItemsRunning -= 1
                 }
                 do {
                     let item = try await PlatformBridge.loadLocalANACopyItem(

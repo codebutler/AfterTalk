@@ -98,6 +98,8 @@ public actor AFPFuseFileSystem {
         let writable: Bool
         /// Identifies the file when its fork is reopened on a new session.
         let creationDate: Date?
+        /// The reconnect generation of the oldest write that no flush has confirmed.
+        var unflushedGeneration: UInt64?
     }
 
     /// Ephemeral server-side AFP fork reference (`OForkRefNum`, *Inside AppleTalk* Ch. 13, p. 13-63)
@@ -933,10 +935,9 @@ public actor AFPFuseFileSystem {
         guard openFileDescriptors[req.fh] != nil else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .ebadf)
         }
-        guard req.offset <= UInt64(Int32.max) else {
-            return FuseOutHeader.encodeSuccess(unique: header.unique, payload: Data())
+        guard let offset = Int64(exactly: req.offset), let readLen = Int32(exactly: req.size) else {
+            return FuseOutHeader.encodeError(unique: header.unique, errno: .einval)
         }
-        let readLen = Int32(min(UInt64(req.size), UInt64(Int32.max) - req.offset))
         guard readLen > 0 else {
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: Data())
         }
@@ -944,11 +945,9 @@ public actor AFPFuseFileSystem {
         do {
             let data = try await performWithReconnect(.safeToRepeat) {
                 let forkRef = try await ensureValidFork(for: req.fh, requireWrite: false)
-                return try await client.read(
-                    forkRefNum: forkRef,
-                    offset: Int32(req.offset),
-                    length: readLen
-                )
+                // FPReadExt on AFP 3.0 and later. Older servers have no forks past 2^31 - 1 bytes,
+                // and refuse an offset past it instead of reporting the end of the file.
+                return try await client.readExt(forkRefNum: forkRef, offset: offset, length: readLen)
             }
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: data)
         } catch {
@@ -977,7 +976,11 @@ public actor AFPFuseFileSystem {
         do {
             let written: Int = try await performWithReconnect(.mustNotRepeat) {
                 let forkRef = try await ensureValidFork(for: req.fh, requireWrite: true)
+                let generation = reconnectGeneration
                 try await writeAll(req.data, forkRefNum: forkRef, offset: Int(req.offset))
+                if openFileDescriptors[req.fh]?.unflushedGeneration == nil {
+                    openFileDescriptors[req.fh]?.unflushedGeneration = generation
+                }
                 return req.data.count
             }
 
@@ -1002,9 +1005,18 @@ public actor AFPFuseFileSystem {
         guard let req = FuseFlushIn.decode(from: payload) else {
             return FuseOutHeader.encodeSuccess(unique: header.unique)
         }
-        guard let descriptor = openFileDescriptors[req.fh],
-              descriptor.writable,
-              let binding = openForks[req.fh],
+        guard let descriptor = openFileDescriptors[req.fh], descriptor.writable else {
+            return FuseOutHeader.encodeSuccess(unique: header.unique)
+        }
+        // Like fsync(2) on Linux, a loss is reported once, to the first flush or close after it.
+        openFileDescriptors[req.fh]?.unflushedGeneration = nil
+        // FPWrite only promises that the server has the bytes, FPFlushFork that they are on disk
+        // (Inside AppleTalk, 2nd Ed., Ch. 13). The session that took these bytes ended before a
+        // flush, perhaps because the server went down, so nobody knows whether they were kept.
+        if let written = descriptor.unflushedGeneration, written != reconnectGeneration || needsReconnect {
+            return FuseOutHeader.encodeError(unique: header.unique, errno: .eio)
+        }
+        guard let binding = openForks[req.fh],
               binding.generation == reconnectGeneration else {
             return FuseOutHeader.encodeSuccess(unique: header.unique)
         }

@@ -1,9 +1,14 @@
 # Arch Linux pacman install scriptlet for AfterTalk
-# Grants Linux file capabilities so native EtherTalk (AF_PACKET) works without sudo.
+# Lets members of the aftertalk group use native EtherTalk (AF_PACKET) and ports below 1024 without
+# sudo. The programs check the group before they use the capabilities (Sources/CLinuxCapabilities).
 
 _grant_ethertalk_caps() {
-  local caps="cap_net_raw,cap_net_admin=eip"
+  local caps="cap_net_raw,cap_net_bind_service=p"
   local failed=0
+
+  if ! getent group aftertalk >/dev/null 2>&1; then
+    groupadd --system aftertalk 2>/dev/null || failed=1
+  fi
 
   if command -v setcap >/dev/null 2>&1; then
     for bin in /usr/bin/aft /usr/bin/AfterTalkGUI; do
@@ -19,8 +24,9 @@ _grant_ethertalk_caps() {
 
   if [[ "$failed" -eq 0 ]]; then
     cat <<'EOF'
-==> AfterTalk: granted cap_net_raw,cap_net_admin=eip on /usr/bin/aft and /usr/bin/AfterTalkGUI.
-    Native EtherTalk (AF_PACKET) now works without sudo.
+==> AfterTalk: members of the aftertalk group can use native EtherTalk (AF_PACKET) and
+    ports below 1024 without sudo. Add yourself, then log in again:
+      sudo usermod -aG aftertalk <your user name>
     (LToUDP, AURP, and AFP-over-TCP/DSI require no extra capabilities.)
 EOF
   else
@@ -28,7 +34,9 @@ EOF
 ==> AfterTalk: could not apply Linux file capabilities automatically
     (expected inside unprivileged containers or filesystems without xattr support).
     To enable rootless native EtherTalk (AF_PACKET), run:
-      sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft /usr/bin/AfterTalkGUI
+      sudo groupadd --system aftertalk
+      sudo usermod -aG aftertalk <your user name>
+      sudo setcap cap_net_raw,cap_net_bind_service=p /usr/bin/aft /usr/bin/AfterTalkGUI
     LToUDP, AURP, and AFP-over-TCP/DSI work without elevated privileges.
 EOF
   fi
