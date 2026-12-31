@@ -167,10 +167,11 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
     /// - `StyleWriter 1200` v2.1.1 & `Color SW 1500` v2.2.1: `"StyleWriter1200"`
     /// - `Color SW 2200/2400/2500`: `"ColorStyleWriter2400"` (canonical `nbpType`)
     /// - `Color SW Pro` v1.5.2: `"ColorStyleWriterPro"`
+    /// - `StyleWriter II` v1.2 (System 7.5.5): `"StyleWriterII"`, seen on the network
     public var aliasNBPTypes: [String] {
         switch self {
         case .styleWriter:
-            return ["StyleWriter1200", "ColorStyleWriterPro"]
+            return ["StyleWriter1200", "ColorStyleWriterPro", "StyleWriterII"]
         default:
             return []
         }
@@ -190,6 +191,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         "ColorStyleWriter2400",
         "StyleWriter1200",
         "ColorStyleWriterPro",
+        "StyleWriterII",
     ]
 
     /// AppleTalk transport layer spoken by this printer family (PAP vs. ADSP GrayShare).
@@ -413,7 +415,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
             return .imageWriterLQ
         case "deskwriter":
             return .deskWriter
-        case "stylewriter1200", "colorstylewriter2400", "colorstylewriterpro",
+        case "stylewriter1200", "stylewriterii", "colorstylewriter2400", "colorstylewriterpro",
              "colorstylewriter1500", "colorstylewriter2200", "colorstylewriter2500",
              "color stylewriter", "color stylewriter pro", "stylewriter", "grayshare":
             return .styleWriter

@@ -209,7 +209,14 @@ public enum AirPrintJobRenderer {
                 title: title,
                 colorMode: colorMode
             )
-        case .imageWriterII, .imageWriterLQ, .deskWriter, .styleWriter:
+        case .styleWriter:
+            return try renderForStyleWriter(
+                documentData: documentData,
+                format: format,
+                title: title,
+                colorMode: colorMode
+            )
+        case .imageWriterII, .imageWriterLQ, .deskWriter:
             return try renderForRasterPrinter(
                 documentData: documentData,
                 format: format,
@@ -305,9 +312,9 @@ public enum AirPrintJobRenderer {
                 wire = VintagePrinterEncoder.encodeTextForImageWriterII(text)
             case .imageWriterLQ:
                 wire = VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
-            case .deskWriter, .styleWriter:
+            case .deskWriter:
                 wire = VintagePrinterEncoder.encodeTextForDeskWriter(text)
-            case .laserWriter:
+            case .laserWriter, .styleWriter: // Not raster printers
                 wire = PrintOutputBackend.wrapPlainTextAsPostScript(text)
             }
             return AirPrintRenderedJob(
@@ -329,11 +336,11 @@ public enum AirPrintJobRenderer {
             // ~6.67 inches at 216 DPI (`ESC C` 24-pin graphics).
             targetWidth = 1440
             targetDPI = 216
-        case .deskWriter, .styleWriter:
+        case .deskWriter:
             // 8.0 inches at 150 DPI PCL3 raster.
             targetWidth = 1200
             targetDPI = 150
-        case .laserWriter:
+        case .laserWriter, .styleWriter: // Not raster printers
             targetWidth = 1200
             targetDPI = 150
         }
@@ -361,19 +368,19 @@ public enum AirPrintJobRenderer {
                     dithered,
                     colorMode: colorMode
                 )
-            case .deskWriter, .styleWriter:
+            case .deskWriter:
                 encoded = VintagePrinterEncoder.encodeImageForDeskWriter(
                     dithered,
                     colorMode: colorMode ? .kcmy : .monochrome,
                     compression: .tiffPackBits,
                     dpi: targetDPI
                 )
-            case .laserWriter:
+            case .laserWriter, .styleWriter: // Not raster printers
                 encoded = encodePagesAsPostScript([dithered], title: "AirPrint", colorMode: colorMode)
             }
             combined.append(encoded)
             pageCount += 1
-            try checkWireSize(combined)
+            try checkWireSize(combined.count)
         }
 
         return AirPrintRenderedJob(
@@ -384,11 +391,42 @@ public enum AirPrintJobRenderer {
         )
     }
 
+    // MARK: - StyleWriter shared by a Mac
+
+    /// Makes a print file. The Mac that shares the printer scales and dithers, so pages keep their grays and colors.
+    private static func renderForStyleWriter(
+        documentData: Data,
+        format: AirPrintDocumentFormat,
+        title: String,
+        colorMode: Bool
+    ) throws -> AirPrintRenderedJob {
+        var file = StyleWriterPrintFile()
+        if format == .plainText {
+            file.appendText(String(data: documentData, encoding: .utf8) ?? String(decoding: documentData, as: UTF8.self))
+        } else {
+            // A picture has no paper size, so it goes to the top left of the printable area.
+            let isSheet = format != .png && format != .jpeg
+            var size = 0
+            try forEachPage(documentData: documentData, format: format, dpi: StyleWriterPrintFile.imageDPI) { page in
+                file.appendImage(page, isSheet: isSheet, color: colorMode)
+                size += file.pages.last?.count ?? 0
+                try checkWireSize(size)
+            }
+        }
+        let printer = ClassicPrinterType.styleWriter.displayName
+        return AirPrintRenderedJob(
+            wireData: file.job(title: title),
+            sourceFormat: format,
+            pageCount: file.pages.count,
+            summary: "\(format.rawValue) (\(file.pages.count)p) -> \(printer)\(colorMode ? " Color" : "")"
+        )
+    }
+
     // MARK: - Raster Decoding Helpers
 
     /// Reject a job whose converted output grows past `maxWireBytes`.
-    private static func checkWireSize(_ wire: Data) throws {
-        guard wire.count <= maxWireBytes else {
+    private static func checkWireSize(_ size: Int) throws {
+        guard size <= maxWireBytes else {
             throw AirPrintRenderError.rasterDecodeFailed("Converted print job is too large")
         }
     }
@@ -519,7 +557,7 @@ public enum AirPrintJobRenderer {
         try producePages { page in
             pageCount += 1
             appendPostScriptPage(page, number: pageCount, colorMode: colorMode, paper: &paper, to: &body)
-            try checkWireSize(body)
+            try checkWireSize(body.count)
         }
         return (postScriptDocument(title: title, pageCount: pageCount, body: body), pageCount)
     }

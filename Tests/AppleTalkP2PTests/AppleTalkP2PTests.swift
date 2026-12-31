@@ -794,6 +794,7 @@ struct P2PRouterIntegrationTests {
             "StyleWriter1200",
             "ColorStyleWriter2400",
             "ColorStyleWriterPro",
+            "StyleWriterII",
             "GrayShare",
             "Printer Share",
         ]

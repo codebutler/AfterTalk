@@ -8,6 +8,7 @@ import AppleTalkRouter
 import Foundation
 import Testing
 @testable import AfterTalkGUI
+import PAPProtocol
 
 @MainActor
 @Suite("Network Map input")
@@ -46,13 +47,17 @@ struct NetworkMapCollectorTests {
     }
 
     @Test("A printer without a driver is shown as a printer, but takes no files")
-    func styleWriter() throws {
+    func printerWithoutDriver() throws {
         app.discovery.nbp.allEntries = [entity("Inkjet", "ColorStyleWriter2400", network: 100, node: 9)]
         let input = collect()
         #expect(input.nbpEntities.map(\.isPrinter) == [true])
         let node = try #require(NetworkMapSnapshot.build(from: input).nodes.first { $0.title == "Inkjet" })
         #expect(node.supportsPrinting)
-        #expect(NetworkMapDropResolver.resolveAction(for: node, payload: .init(filenames: ["Letter.pdf"])) == nil)
+        func action() -> NetworkMapDropAction? {
+            NetworkMapDropResolver.resolveAction(for: node, payload: .init(filenames: ["Letter.txt"]))
+        }
+        #expect(PrinterDrivers.$registered.withValue([PAPPrinterDriver()], operation: action) == nil)
+        #expect(action() != nil)
     }
 
     @Test("Only connected peers are shown, with their own services on them and routed zones")

@@ -1,0 +1,455 @@
+// StyleWriterPrintFile.swift
+// PAPProtocol
+//
+// The print file that a Mac takes for a StyleWriter it shares.
+//
+// References:
+// - Recorded between two System 7.5.5 Macs, `StyleWriter II` 1.2 printing to `Printer Share` 1.1.1
+//   (`docs/reverse-engineering/05-printers.md` §4.4). Offsets below are from those files.
+// - Inside Macintosh: Imaging With QuickDraw (1994), Chapter 9: the `TPrint` record (p. 9-47).
+// - Inside Macintosh: Imaging With QuickDraw (1994), Appendix A: picture opcodes.
+// - Inside Macintosh: More Macintosh Toolbox (1993), Chapter 1: resource forks (p. 1-121).
+
+public import Foundation
+import AppleTalkCore
+import Utilities
+
+/// A StyleWriter print file: a data fork with one QuickDraw picture per page, and a resource fork that names
+/// the document and its owner.
+///
+/// Data fork, big-endian:
+/// ```
+/// 0x00  u16  version, 1
+/// 0x02  u32  length of the data fork
+/// 0x06  u32  0
+/// 0x0A  u16  number of pages
+/// 0x0C  120  print record (`TPrint`)
+/// 0x84  the pages: u32 0, a version 2 picture, u32 offset of the page's first byte
+/// ```
+/// Coordinates are points (1/72 inch) from the top left of the printable area.
+public struct StyleWriterPrintFile: Sendable, Equatable {
+    /// The printable area of a US Letter page, in points (`rPage`: 0, 0, 752, 576).
+    public static let pageWidth = 576
+    public static let pageHeight = 752
+    /// Where the sheet starts, seen from the printable area (`rPaper`: -19, -17, 772, 594).
+    static let paperLeft = -17
+    static let paperTop = -19
+
+    /// Resolution of pages that are sent as images. At 180 dpi, five pixels are exactly two points, so
+    /// ``appendImage(_:isSheet:color:)`` can cut an image into bands that meet without a seam.
+    public static let imageDPI = 180
+
+    private static let version: UInt16 = 1
+    private static let headerSize = 0x84
+    private static let bandHeight = 40
+
+    /// One version 2 picture per page.
+    public private(set) var pages: [Data] = []
+
+    public init() {}
+
+    // MARK: - Data fork
+
+    /// The data fork, as it goes into opcode `0x0E` with flag 0.
+    public func dataFork() -> Data {
+        var out = Data(count: Self.headerSize)
+        for page in pages {
+            let start = UInt32(out.count)
+            out.append(be32: 0)
+            out.append(page)
+            out.append(be32: start)
+        }
+        var header = Data(capacity: Self.headerSize)
+        header.append(be16: Self.version)
+        header.append(be32: UInt32(out.count))
+        header.append(be32: 0)
+        header.append(be16: UInt16(pages.count))
+        header.append(Self.printRecord)
+        out.replaceSubrange(0..<Self.headerSize, with: header)
+        return out
+    }
+
+    /// Both forks, one after the other. The length in the header tells where the resource fork starts.
+    ///
+    /// AfterTalk keeps a job in this form, and also saves received ones this way.
+    public func job(title: String) -> Data {
+        dataFork() + Self.resourceFork(title: title, user: "AfterTalk")
+    }
+
+    /// Splits what ``job(title:)`` makes. `nil` if it is not a StyleWriter print file.
+    static func forks(of job: Data) -> (data: Data, resources: Data)? {
+        guard Self(dataFork: job) != nil else { return nil }
+        let bytes = [UInt8](job)
+        let length = bytes[2..<6].reduce(0) { $0 << 8 | Int($1) }
+        return (Data(bytes[..<length]), Data(bytes[length...]))
+    }
+
+    /// Reads a data fork. Bytes after it are ignored. `nil` if it is not a StyleWriter print file.
+    ///
+    /// The pages are found from the end, because only the offset after each page tells where it starts.
+    public init?(dataFork: Data) {
+        let bytes = [UInt8](dataFork)
+        func be32(_ at: Int) -> Int { bytes[at..<(at + 4)].reduce(0) { $0 << 8 | Int($1) } }
+        guard bytes.count >= Self.headerSize,
+              bytes[0] == 0, bytes[1] == UInt8(Self.version),
+              be32(2) <= bytes.count, be32(2) >= Self.headerSize else { return nil }
+        var end = be32(2)
+        let count = Int(bytes[10]) << 8 | Int(bytes[11])
+        var found: [Data] = []
+        while end > Self.headerSize {
+            guard end - Self.headerSize >= 8 else { return nil }
+            let start = be32(end - 4)
+            guard start >= Self.headerSize, start <= end - 8 else { return nil }
+            found.append(Data(bytes[(start + 4)..<(end - 4)]))
+            end = start
+        }
+        guard found.count == count else { return nil }
+        pages = found.reversed()
+    }
+
+    /// The print record for one copy of all pages on US Letter paper, upright, at the driver's normal quality.
+    ///
+    /// The recorded record, without the address of the application's idle procedure, which means nothing here.
+    static let printRecord: Data = {
+        var record = Data()
+        record.append(be16: 0x000C) // iPrVersion: driver version 12
+        for value in [0, 72, 72, 0, 0, pageHeight, pageWidth] { record.append(be16: UInt16(value)) } // prInfo
+        for value in [paperTop, paperLeft, 772, 594] { record.append(be16: UInt16(bitPattern: Int16(value))) } // rPaper
+        // prStl: wDev, page height and width in 1/120 inch (11 x 8.5), cut-sheet feed
+        for value: UInt16 in [0x6402, 1320, 1020, 0x0100] { record.append(be16: value) }
+        // prInfoPT: the printable area at 360 dpi
+        for value in [0, 360, 360, 0, 0, pageHeight * 5, pageWidth * 5] { record.append(be16: UInt16(value)) }
+        // prXInfo: the driver's own band sizes
+        for value: UInt16 in [1, 0x0100, 100, 1, 0, 1, 0, 0] { record.append(be16: value) }
+        // prJob: first and last page, copies, bJDocLoop 0 and fFromUsr 1, no idle procedure, no file
+        for value: UInt16 in [1, 9999, 1, 0x0001, 0, 0, 0, 0, 0, 0] { record.append(be16: value) }
+        // printX: the driver's private part. After a flag, it has the paper at 360 dpi.
+        for value in [0x4000, 0, 0, 0, 0, 0, -99, -89, 3860, 2970, 8, 0, 0, 1, 0, 0, 0, 0, 0] {
+            record.append(be16: UInt16(truncatingIfNeeded: value))
+        }
+        return record
+    }()
+
+    // MARK: - Pages
+
+    /// Adds pages of text in Monaco 9, which the sharing Mac draws with its own font.
+    ///
+    /// Lines wrap at the right edge. A form feed starts a new page.
+    public mutating func appendText(_ text: String) {
+        let margin = 18, characterWidth = 6, lineHeight = 11
+        let columns = (Self.pageWidth - 2 * margin) / characterWidth
+        let rows = (Self.pageHeight - 2 * margin) / lineHeight
+
+        var lines: [[UInt8]] = []
+        func finishPage() -> Data {
+            defer { lines = [] }
+            var picture = Self.pictureStart()
+            // fontName (0x002C): the name counts if the Mac has another font under this number.
+            let name = Array("Monaco".utf8)
+            picture.append(be16: 0x002C)
+            picture.append(be16: UInt16(3 + name.count))
+            picture.append(be16: 4)
+            picture.append(UInt8(name.count))
+            picture.append(contentsOf: name)
+            if picture.count % 2 != 0 { picture.append(0) }
+            picture.append(be16: 0x0003) // TxFont
+            picture.append(be16: 4)
+            picture.append(be16: 0x000D) // TxSize
+            picture.append(be16: 9)
+            for (row, line) in lines.enumerated() where !line.isEmpty {
+                picture.append(be16: 0x0028) // LongText: baseline and left edge, then a Pascal string
+                picture.append(be16: UInt16(margin + (row + 1) * lineHeight))
+                picture.append(be16: UInt16(margin))
+                picture.append(UInt8(line.count))
+                picture.append(contentsOf: line)
+                if picture.count % 2 != 0 { picture.append(0) }
+            }
+            return Self.finished(picture)
+        }
+
+        var line: [UInt8] = []
+        func newLine() {
+            if lines.count == rows { pages.append(finishPage()) }
+            lines.append(line)
+            line = []
+        }
+        for character in text {
+            switch character {
+            case "\n", "\r", "\r\n":
+                newLine()
+            case "\u{0C}":
+                if !line.isEmpty { newLine() }
+                pages.append(finishPage())
+            case "\t":
+                line.append(contentsOf: [UInt8](repeating: 0x20, count: 8 - line.count % 8))
+            default:
+                for byte in MacRomanCodec.encode(String(character)).map(Array.init) ?? [0x3F] where byte >= 0x20 {
+                    if line.count >= columns { newLine() }
+                    line.append(byte)
+                }
+            }
+        }
+        if !line.isEmpty { newLine() }
+        if !lines.isEmpty || pages.isEmpty { pages.append(finishPage()) }
+    }
+
+    /// Adds a page with an image, at its size in ``RasterPage/dpiX`` and ``RasterPage/dpiY``.
+    ///
+    /// An image that is larger than the printable area is shrunk to fit.
+    ///
+    /// - Parameter isSheet: Whether the image is a whole sheet of paper, with its margins. One that fits on the
+    ///   paper keeps its size.
+    public mutating func appendImage(_ image: RasterPage, isSheet: Bool, color: Bool) {
+        let canvas = Self.canvas(for: image, isSheet: isSheet)
+        var picture = Self.pictureStart()
+        // In bands, as the Mac's own files, so that the Mac needs little memory at a time.
+        for top in stride(from: 0, to: canvas.height, by: Self.bandHeight) {
+            let bottom = min(top + Self.bandHeight, canvas.height)
+            let band = canvas.rgba[(top * canvas.width * 4)..<(bottom * canvas.width * 4)]
+            if band.allSatisfy({ $0 == 0xFF }) { continue }
+            if color {
+                Self.appendColorBand(Array(band), canvas: canvas, top: top, bottom: bottom, to: &picture)
+            } else {
+                Self.appendGrayBand(Array(band), canvas: canvas, top: top, bottom: bottom, to: &picture)
+            }
+        }
+        pages.append(Self.finished(picture))
+    }
+
+    /// The printable area at ``imageDPI``, white, with the image on it.
+    private static func canvas(for image: RasterPage, isSheet: Bool) -> RasterPage {
+        let perPoint = Double(imageDPI) / 72
+        var width = image.widthPoints, height = image.heightPoints
+        var left = 0.0, top = 0.0
+        if isSheet, width <= 613, height <= 793 { // US Letter, with a point to spare for rounding
+            left = Double(paperLeft)
+            top = Double(paperTop)
+        } else if width > Double(pageWidth) || height > Double(pageHeight) {
+            let factor = min(Double(pageWidth) / width, Double(pageHeight) / height)
+            width *= factor
+            height *= factor
+        }
+        var canvas = RasterPage(
+            width: pageWidth * imageDPI / 72, height: pageHeight * imageDPI / 72, dpiX: imageDPI, dpiY: imageDPI
+        )
+        let originX = Int((left * perPoint).rounded()), originY = Int((top * perPoint).rounded())
+        let columns = max(1, Int((width * perPoint).rounded())), rows = max(1, Int((height * perPoint).rounded()))
+        /// The source pixels under one pixel of the canvas: their average when shrinking, the nearest when enlarging.
+        func span(_ index: Int, of count: Int, in size: Int) -> Range<Int> {
+            let start = index * size / count
+            return start..<max(start + 1, (index + 1) * size / count)
+        }
+        for y in max(0, originY)..<min(canvas.height, originY + rows) {
+            let sourceRows = span(y - originY, of: rows, in: image.height)
+            for x in max(0, originX)..<min(canvas.width, originX + columns) {
+                let sourceColumns = span(x - originX, of: columns, in: image.width)
+                var sums = (0, 0, 0)
+                for sourceY in sourceRows {
+                    for sourceX in sourceColumns {
+                        let at = (sourceY * image.width + sourceX) * 4
+                        // On white paper, as QuickDraw has no transparency.
+                        let alpha = Int(image.rgba[at + 3]), white = 255 * (255 - alpha)
+                        sums.0 += (Int(image.rgba[at]) * alpha + white) / 255
+                        sums.1 += (Int(image.rgba[at + 1]) * alpha + white) / 255
+                        sums.2 += (Int(image.rgba[at + 2]) * alpha + white) / 255
+                    }
+                }
+                let count = sourceRows.count * sourceColumns.count
+                let at = (y * canvas.width + x) * 4
+                canvas.rgba[at] = UInt8(sums.0 / count)
+                canvas.rgba[at + 1] = UInt8(sums.1 / count)
+                canvas.rgba[at + 2] = UInt8(sums.2 / count)
+            }
+        }
+        return canvas
+    }
+
+    /// `PackBitsRect` (0x0098) with a gray `PixMap` of 8 bits per pixel (Appendix A p. A-17).
+    private static func appendGrayBand(
+        _ rgba: [UInt8], canvas: RasterPage, top: Int, bottom: Int, to picture: inout Data
+    ) {
+        let width = canvas.width
+        picture.append(be16: 0x0098)
+        picture.append(be16: 0x8000 | UInt16(width)) // rowBytes, with the bit that marks a PixMap
+        appendRect(top: 0, left: 0, bottom: bottom - top, right: width, to: &picture)
+        for value: UInt16 in [0, 0] { picture.append(be16: value) } // pmVersion, packType
+        for value: UInt32 in [0, 72 << 16, 72 << 16] { picture.append(be32: value) } // packSize, hRes, vRes
+        for value: UInt16 in [0, 8, 1, 8] { picture.append(be16: value) } // pixelType, pixelSize, cmpCount, cmpSize
+        for value: UInt32 in [0, 0, 0] { picture.append(be32: value) } // planeBytes, pmTable, pmReserved
+        // The color table: 256 grays, the value of a pixel being its brightness.
+        picture.append(be32: 0)
+        picture.append(be16: 0)
+        picture.append(be16: 255)
+        for level: UInt16 in 0...255 {
+            for value in [level, level * 257, level * 257, level * 257] { picture.append(be16: value) }
+        }
+        appendPlacement(canvas: canvas, top: top, bottom: bottom, to: &picture)
+        var row = [UInt8](repeating: 0, count: width)
+        for y in 0..<(bottom - top) {
+            for x in 0..<width {
+                let at = (y * width + x) * 4
+                // Luma of ITU-R BT.601
+                row[x] = UInt8((Int(rgba[at]) * 299 + Int(rgba[at + 1]) * 587 + Int(rgba[at + 2]) * 114 + 500) / 1000)
+            }
+            appendPackedRow(row, to: &picture)
+        }
+        if picture.count % 2 != 0 { picture.append(0) }
+    }
+
+    /// `DirectBitsRect` (0x009A) with a 32-bit `PixMap`, each row packed as its red, green and blue parts
+    /// (Appendix A p. A-18, `packType` 4).
+    private static func appendColorBand(
+        _ rgba: [UInt8], canvas: RasterPage, top: Int, bottom: Int, to picture: inout Data
+    ) {
+        let width = canvas.width
+        picture.append(be16: 0x009A)
+        picture.append(be32: 0x0000_00FF) // baseAddr, always this value in a picture
+        picture.append(be16: 0x8000 | UInt16(width * 4))
+        appendRect(top: 0, left: 0, bottom: bottom - top, right: width, to: &picture)
+        for value: UInt16 in [0, 4] { picture.append(be16: value) } // pmVersion, packType
+        for value: UInt32 in [0, 72 << 16, 72 << 16] { picture.append(be32: value) } // packSize, hRes, vRes
+        for value: UInt16 in [16, 32, 3, 8] { picture.append(be16: value) } // RGBDirect, 32 bits, 3 parts of 8 bits
+        for value: UInt32 in [0, 0, 0] { picture.append(be32: value) } // planeBytes, pmTable, pmReserved
+        appendPlacement(canvas: canvas, top: top, bottom: bottom, to: &picture)
+        var row = [UInt8](repeating: 0, count: width * 3)
+        for y in 0..<(bottom - top) {
+            for x in 0..<width {
+                let at = (y * width + x) * 4
+                row[x] = rgba[at]
+                row[width + x] = rgba[at + 1]
+                row[2 * width + x] = rgba[at + 2]
+            }
+            appendPackedRow(row, to: &picture)
+        }
+        if picture.count % 2 != 0 { picture.append(0) }
+    }
+
+    /// Source and destination rectangle, and the transfer mode `srcCopy`.
+    private static func appendPlacement(canvas: RasterPage, top: Int, bottom: Int, to picture: inout Data) {
+        appendRect(top: 0, left: 0, bottom: bottom - top, right: canvas.width, to: &picture)
+        appendRect(
+            top: top * 72 / imageDPI, left: 0, bottom: bottom * 72 / imageDPI, right: pageWidth, to: &picture
+        )
+        picture.append(be16: 0)
+    }
+
+    /// One PackBits row. Its length takes two bytes, because `rowBytes` is over 250 (Appendix A p. A-17).
+    private static func appendPackedRow(_ row: [UInt8], to picture: inout Data) {
+        let packed = VintagePrinterEncoder.compressPCL3TIFFPackBits(row)
+        picture.append(be16: UInt16(packed.count))
+        picture.append(contentsOf: packed)
+    }
+
+    /// The first part of a version 2 picture as large as the printable area (Appendix A p. A-20).
+    private static func pictureStart() -> Data {
+        var picture = Data()
+        picture.append(be16: 0) // picSize, set by `finished`
+        appendRect(top: 0, left: 0, bottom: pageHeight, right: pageWidth, to: &picture)
+        for value: UInt16 in [0x0011, 0x02FF, 0x0C00] { picture.append(be16: value) } // VersionOp, version 2, HeaderOp
+        picture.append(be32: 0xFFFF_FFFF)
+        for edge in [0, 0, pageWidth, pageHeight] { picture.append(be32: UInt32(edge) << 16) } // As fixed-point numbers
+        picture.append(be32: 0)
+        picture.append(be16: 0x0001) // Clip, a rectangular region
+        picture.append(be16: 10)
+        appendRect(top: 0, left: 0, bottom: pageHeight, right: pageWidth, to: &picture)
+        return picture
+    }
+
+    private static func finished(_ picture: Data) -> Data {
+        var picture = picture
+        picture.append(be16: 0x00FF) // OpEndPic
+        // picSize has the low 16 bits of the length (Imaging With QuickDraw, p. 7-28).
+        picture[0] = UInt8(truncatingIfNeeded: picture.count >> 8)
+        picture[1] = UInt8(truncatingIfNeeded: picture.count)
+        return picture
+    }
+
+    private static func appendRect(top: Int, left: Int, bottom: Int, right: Int, to data: inout Data) {
+        for edge in [top, left, bottom, right] { data.append(be16: UInt16(truncatingIfNeeded: edge)) }
+    }
+
+    // MARK: - Resource fork
+
+    /// The resource fork, as it goes into opcode `0x0E` with flag 1.
+    ///
+    /// The recorded one also has `ics#` 131, the icon of the application that printed, which is left out.
+    public static func resourceFork(title: String, user: String) -> Data {
+        var target = Data()
+        target.append(be16: 0xFFFF)
+        // PSEL: the user, the shared printer, an empty name, and who gets the Mac's messages, as name, type and zone.
+        // Nobody listens for messages here, so that part has no name.
+        for name in [user, "Shared Printer", "StyleWriterII", "*", "", "", "Printer Share", "*"] {
+            target.append(name.pascalField(34))
+        }
+        var application = Data() // PREC 126: what the Mac prints the file with
+        for value: UInt16 in [1, 0, 2, 1] { application.append(be16: value) }
+        application.append(contentsOf: "IJR2".utf8) // Creator of `StyleWriter II`
+        application.append("PrintMonitor".pascalField(13))
+        return resourceFork([
+            ("STR ", [(-8189, Data([0]) + title.pascalField(79)), (-7998, Data([0]) + user.pascalField(31))]),
+            ("PREC", [(124, "StyleWriter II".pascalField(15)), (-6900, printRecord), (126, application)]),
+            ("PSEL", [(-8191, target)]),
+        ])
+    }
+
+    /// The title and the user in a resource fork, where it has them.
+    static func names(inResourceFork fork: Data) -> (title: String?, user: String?) {
+        func string(_ id: Int16) -> String? {
+            guard let field = ResourceFork.getResource(from: fork, type: "STR ", id: id).map(Array.init),
+                  field.count >= 2, field[1] > 0, 2 + Int(field[1]) <= field.count else { return nil }
+            return AppleTalkNameCodec.decode(field[2..<(2 + Int(field[1]))])
+        }
+        return (string(-8189), string(-7998))
+    }
+
+    /// Builds a resource fork: header, data, and a map of types and resources (pp. 1-121 to 1-125).
+    private static func resourceFork(_ types: [(type: String, items: [(id: Int16, data: Data)])]) -> Data {
+        var data = Data(), references = Data(), list = Data()
+        let listSize = 2 + 8 * types.count
+        list.append(be16: UInt16(types.count - 1))
+        for (type, items) in types {
+            list.append(contentsOf: type.utf8)
+            list.append(be16: UInt16(items.count - 1))
+            list.append(be16: UInt16(listSize + references.count))
+            for item in items {
+                references.append(be16: UInt16(bitPattern: item.id))
+                references.append(be16: 0xFFFF) // No name
+                references.append(be32: UInt32(data.count)) // Attributes 0 and the offset
+                references.append(be32: 0) // Reserved for a handle
+                data.append(be32: UInt32(item.data.count))
+                data.append(item.data)
+            }
+        }
+        let mapHeader = 28, dataStart = 256 // 16 bytes of header, then room for the system and the application
+        let mapSize = mapHeader + list.count + references.count
+        var header = Data()
+        for value in [dataStart, dataStart + data.count, data.count, mapSize] { header.append(be32: UInt32(value)) }
+        var fork = header + Data(count: dataStart - header.count) + data
+        fork.append(header) // The map starts with a copy of the header
+        fork.append(Data(count: 8)) // Handle, file number and attributes
+        fork.append(be16: UInt16(mapHeader)) // Offset of the type list
+        fork.append(be16: UInt16(mapSize)) // Offset of the name list, which is empty
+        fork.append(list)
+        fork.append(references)
+        return fork
+    }
+}
+
+extension String {
+    /// A Pascal string in MacRoman in a field of a fixed size, filled up with zeros.
+    fileprivate func pascalField(_ size: Int) -> Data {
+        let bytes = AppleTalkNameCodec.encode(self, maxBytes: min(size - 1, 255))
+        return Data([UInt8(bytes.count)]) + Data(bytes) + Data(count: size - 1 - bytes.count)
+    }
+}
+
+extension Data {
+    fileprivate mutating func append(be16 value: UInt16) {
+        append(contentsOf: [UInt8(value >> 8), UInt8(value & 0xFF)])
+    }
+
+    fileprivate mutating func append(be32 value: UInt32) {
+        append(be16: UInt16(value >> 16))
+        append(be16: UInt16(value & 0xFFFF))
+    }
+}

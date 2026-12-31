@@ -375,7 +375,7 @@ struct AirPrintLimitsTests {
     }
 
     @Test("AirPrint does not offer a printer without a driver")
-    func styleWriterIsRefused() throws {
+    func refusesPrinterWithoutDriver() throws {
         func build(enabled: Bool) throws -> AirPrintBridgeConfiguration {
             try .build(
                 printers: [AirPrintBridgedPrinterConfig(
@@ -385,7 +385,29 @@ struct AirPrintLimitsTests {
                 requireActivePrinters: false
             )
         }
-        #expect(throws: PrintBackendError.printerNotSupported(.styleWriter)) { try build(enabled: true) }
-        #expect(try build(enabled: false).activePrinters.isEmpty)
+        try PrinterDrivers.$registered.withValue([PAPPrinterDriver()]) {
+            #expect(throws: PrintBackendError.printerNotSupported(.styleWriter)) { try build(enabled: true) }
+            #expect(try build(enabled: false).activePrinters.isEmpty)
+        }
+        #expect(try build(enabled: true).activePrinters.count == 1)
+    }
+
+    @Test("A StyleWriter gets one picture per page, in grays or colors")
+    func styleWriterPages() throws {
+        var picture = RasterPage(width: 300, height: 1_500, dpiX: 72, dpiY: 72)
+        for y in 0..<picture.height { picture.setPixel(x: 5, y: y, color: .black) }
+        for color in [false, true] {
+            let job = try AirPrintJobRenderer.render(
+                documentData: RasterPageEncoder.encodePNG(picture), declaredMimeType: "image/png", title: "Tall",
+                targetPrinterType: .styleWriter, colorMode: color
+            )
+            #expect(job.pageCount == 1)
+            #expect(StyleWriterPrintFile(dataFork: job.wireData)?.pages.count == 1)
+        }
+        let text = try AirPrintJobRenderer.render(
+            documentData: Data("One\u{0C}Two".utf8), declaredMimeType: "text/plain", title: "Notes",
+            targetPrinterType: .styleWriter, colorMode: false
+        )
+        #expect(text.pageCount == 2)
     }
 }

@@ -74,7 +74,7 @@ public enum PrinterDrivers {
     /// The list to add a new driver to. Its printers then show in the Chooser and can be printed to everywhere.
     ///
     /// Tests can give a task a list of their own.
-    @TaskLocal public static var registered: [any PrinterDriver] = [PAPPrinterDriver()]
+    @TaskLocal public static var registered: [any PrinterDriver] = [PAPPrinterDriver(), StyleWriterPrinterDriver()]
 
     /// The driver for printers of this NBP type, or `nil` if AfterTalk can't print to them.
     public static func driver(forNBPType nbpType: String) -> (any PrinterDriver)? {
@@ -108,9 +108,7 @@ public enum PrinterDrivers {
 
 /// Prints over PAP (*Inside AppleTalk, 2nd Ed.*, Ch. 10), as LaserWriters, ImageWriters and DeskWriters do.
 ///
-/// Color StyleWriters that a Mac shares are not among them. They listen for ADSP connections and take a
-/// QuickDraw spool file (`Printer Share` 1.1.3 `CODE 12` and `13`, `docs/reverse-engineering/05-printers.md`
-/// §4). A PAP `OpenConn` gets no answer from them.
+/// StyleWriters that a Mac shares are not among them, see ``StyleWriterPrinterDriver``.
 public struct PAPPrinterDriver: PrinterDriver {
     public init() {}
 

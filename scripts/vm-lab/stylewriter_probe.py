@@ -318,4 +318,166 @@ def share():
     in_lab("share", work)
 
 
-{"disks": disks, "facts": facts, "share": share}[sys.argv[1]]()
+
+SHARED = "Shared Printer:StyleWriterII"
+
+
+def share_printer(lab):
+    host = lab.mac
+    choose_stylewriter(lab)
+    host.click(400, 112)
+    time.sleep(1)
+    host.click(*SETUP)
+    time.sleep(4)
+    host.click(167, 90)  # Share this Printer
+    time.sleep(1)
+    host.key("Return")
+    time.sleep(5)
+    host.click(*lab.at.chooser_close)
+    time.sleep(4)
+    host.key("Return")
+    time.sleep(3)
+
+
+def aft(lab, *args, timeout=120):
+    out = subprocess.run([str(lab.aft), *map(str, args)], capture_output=True, text=True, timeout=timeout)
+    print("aft", *args, "->", out.returncode, out.stdout[-2500:], out.stderr[-1500:])
+    return out
+
+
+def photo(path, width=600, height=400):
+    """Color bars over a gray ramp."""
+    rows = bytearray()
+    bars = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (255, 0, 255), (0, 255, 255), (0, 0, 0), (255, 255, 255)]
+    for y in range(height):
+        for x in range(width):
+            rows += bytes(bars[x * 8 // width]) if y < height // 2 else bytes([x * 255 // width] * 3)
+    path.write_bytes(b"P6\n%d %d\n255\n" % (width, height) + rows)
+
+
+def samples(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "Letter.txt").write_text("Hello from AfterTalk\n\n" + "\n".join(f"Line {n} of a letter. " + "word " * 25 for n in range(1, 70)))
+    photo(folder / "Photo.ppm")
+    return folder / "Letter.txt", folder / "Photo.ppm"
+
+
+def jobs(lab, folder):
+    """What `aft` makes of the samples: sent to its own printer, which saves them."""
+    saved = folder / "saved"
+    port, sender = lab.network.add_host_port("sv"), lab.network.add_host_port("se")
+    server = lt.Server("own printer", [str(lab.aft), "--log-level", "debug", "print", "--interface", port, "serve", "--type",
+                       "stylewriter", "--name", "AfterTalk SW", "--output-dir", str(saved)], lab.dir / "own.log")
+    lab.servers.append(server)
+    server.wait_for("Press Ctrl+C", 30)
+    letter, picture = samples(folder)
+    found = []
+    aft(lab, "print", "--interface", sender, "list")
+    for args in ([letter], [picture], [picture, "--color"]):
+        aft(lab, "print", "--interface", sender, "send", *args, "-p", "AfterTalk SW")
+        time.sleep(1)
+        new = [f for f in saved.rglob("*") if f.is_file() and f not in found]
+        print("saved", [(f.name, f.stat().st_size) for f in new])
+        found += new
+    return server, saved, found
+
+
+def pages(blob):
+    end, found = struct.unpack_from(">I", blob, 2)[0], []
+    while end > 0x84:
+        start = struct.unpack_from(">I", blob, end - 4)[0]
+        found.insert(0, blob[start + 4:end - 4])
+        end = start
+    return found
+
+
+def to_mac():
+    """`aft` prints to a Mac that shares its StyleWriter."""
+    def work(lab):
+        host = lab.mac
+        _, _, saved = jobs(lab, lab.dir / "samples")
+        lab.boot()
+        tap = (host.dir / "tap").read_text().strip()
+        pcap = lab.dir / "wire.pcap"
+        tcpdump = subprocess.Popen(["tcpdump", "-i", tap, "-s0", "-U", "-w", str(pcap)])
+        share_printer(lab)
+        host.screenshot("shared")
+        port = lab.network.add_host_port("li")
+        letter, picture = samples(lab.dir / "samples")
+        aft(lab, "print", "--interface", port, "list")
+        aft(lab, "print", "--interface", port, "status", SHARED)
+        blob = saved[0].read_bytes()
+        size = struct.unpack_from(">I", blob, 2)[0]
+        bare = lab.dir / "Bare.swraw"
+        bare.write_bytes(blob[:size])
+        for name, args in (("letter", [letter]), ("gray", [picture]), ("color", [picture, "--color"]), ("no-resources", [bare])):
+            aft(lab, "print", "--interface", port, "send", *args, "-p", SHARED)
+            for n in range(4):
+                time.sleep(8)
+                host.screenshot(f"{name}-{n}")
+        # The spool folder and PrintMonitor's own window
+        host.key("Return")
+        time.sleep(10)
+        host.screenshot("after-return")
+        tcpdump.send_signal(signal.SIGINT)
+        tcpdump.wait()
+        show(pcap.read_bytes())
+    in_lab("to-mac", work)
+
+
+def from_mac():
+    """A Mac opens the pages that `aft` makes, and prints to `aft`."""
+    def work(lab):
+        mac = lab.mac
+        server, saved, found = jobs(lab, lab.dir / "samples")
+        drawings = {}
+        for letter, file in zip("abc", found):
+            for number, page in enumerate(pages(file.read_bytes())[:2]):
+                drawings[f"{letter}{number}page"] = bytes(512) + page
+        mac.prepare()
+        with HFSDisk(mac.disk) as disk:
+            for name, data in {**drawings, "wWords": documents()["bWords"]}.items():
+                local = mac.dir / "document"
+                local.write_bytes(desktop_file(name, b"PICT", b"ttxt", data))
+                disk.add_macbinary(":Desktop Folder:", local)
+        lab.boot()
+        for name in drawings:
+            mac.click(400, 400)
+            mac.type(name)
+            time.sleep(1)
+            mac.key("alt+o")
+            time.sleep(10)
+            mac.screenshot(f"open-{name}")
+            mac.key("alt+q")
+            time.sleep(3)
+        choose_stylewriter(lab)
+        mac.screenshot("printers")
+        mac.click(420, 144)
+        time.sleep(4)
+        mac.screenshot("picked")
+        mac.click(*lab.at.chooser_close)
+        time.sleep(4)
+        mac.screenshot("closed")
+        mac.key("Return")
+        time.sleep(2)
+        mac.click(400, 400)
+        mac.type("wWords")
+        time.sleep(1)
+        mac.key("alt+o")
+        time.sleep(6)
+        mac.key("alt+p")
+        time.sleep(5)
+        mac.screenshot("dialog")
+        mac.key("Return")
+        time.sleep(25)
+        mac.screenshot("printed")
+        new = [f for f in saved.rglob("*") if f.is_file() and f not in found]
+        print("saved from the Mac", [(f.name, f.stat().st_size) for f in new])
+        for f in new:
+            blob = f.read_bytes()
+            print(blob[:16].hex(), "pages", len(pages(blob)))
+        print(server.text()[-6000:])
+    in_lab("from-mac", work)
+
+
+{"disks": disks, "facts": facts, "share": share, "to-mac": to_mac, "from-mac": from_mac}[sys.argv[1]]()

@@ -67,6 +67,9 @@ public enum StyleWriterStreamFormat: String, Sendable, Equatable {
     /// Authentic Classic Mac GrayShare dual-fork QuickDraw `strm` spool (`strm 128` tags:
     /// `Indx`, `Shpe`, `Text`, `Rgn `, `Poly`, `BitM`, `PixM`, `Mask`, `CTab`, `PixP`, `Stte`, `Patt`).
     case quickDrawStream
+    /// The print file of a StyleWriter driver, with a QuickDraw picture per page (``StyleWriterPrintFile``).
+    /// It is saved as received, as `.swraw`.
+    case printFile
     /// Embedded HP PCL3 raster stream (e.g., Color StyleWriter Pro / compatible test senders).
     case pcl3Raster
     /// Printable plain text (e.g., diagnostic or CLI text print job).
@@ -149,6 +152,15 @@ public struct StyleWriterDecoder: Sendable {
                 pages: [],
                 summary: "Empty StyleWriter job (0 bytes)",
                 rawByteCount: 0
+            )
+        }
+
+        if let file = StyleWriterPrintFile(dataFork: data) {
+            return StyleWriterDecodeResult(
+                detectedFormat: .printFile,
+                pages: [],
+                summary: "StyleWriter print file (\(file.pages.count) page(s), \(data.count) bytes)",
+                rawByteCount: data.count
             )
         }
 

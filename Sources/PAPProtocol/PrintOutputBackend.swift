@@ -681,7 +681,7 @@ public enum PrintOutputBackend {
 
     /// Prepare a local file for transmission to any classic AppleTalk printer over PAP:
     /// - `.laserWriter`: delegates to ``preparePostScript(from:)``.
-    /// - `.styleWriter`: throws ``PrintBackendError/printerNotSupported(_:)``.
+    /// - `.styleWriter`: throws ``PrintBackendError/printerNotSupported(_:)``. ``StyleWriterPrinterDriver`` makes its jobs.
     /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`:
     ///   - Raw printer escape streams (`.iw2`, `.iwlq`, `.pcl`, `.prn`, `.raw`, or leading `ESC`) pass through verbatim.
     ///   - Raster images (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.ppm`, `.tif`, `.tiff`, `.gif`) are decoded to RGBA
@@ -717,14 +717,14 @@ public enum PrintOutputBackend {
                     return VintagePrinterEncoder.encodeImageForImageWriterII(page, colorMode: colorMode, pitch: .extended72)
                 case .imageWriterLQ:
                     return VintagePrinterEncoder.encodeImageForImageWriterLQ(page, colorMode: colorMode)
-                case .deskWriter, .styleWriter:
+                case .deskWriter:
                     return VintagePrinterEncoder.encodeImageForDeskWriter(
                         page,
                         colorMode: colorMode ? .cmy : .monochrome,
                         compression: .tiffPackBits,
                         dpi: 150
                     )
-                case .laserWriter:
+                case .laserWriter, .styleWriter:
                     break
                 }
             }
@@ -740,21 +740,23 @@ public enum PrintOutputBackend {
             return VintagePrinterEncoder.encodeTextForImageWriterII(text)
         case .imageWriterLQ:
             return VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
-        case .deskWriter, .styleWriter:
+        case .deskWriter:
             return VintagePrinterEncoder.encodeTextForDeskWriter(text)
         case .laserWriter:
             return wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
+        case .styleWriter:
+            throw PrintBackendError.printerNotSupported(printerType)
         }
     }
 
     /// File name extensions treated as raster images.
-    private static let imageExts: Set<String> = ["png", "jpg", "jpeg", "bmp", "ppm", "tif", "tiff", "gif"]
+    static let imageExts: Set<String> = ["png", "jpg", "jpeg", "bmp", "ppm", "tif", "tiff", "gif"]
 
     /// Throw ``PrintBackendError/unsupportedInputFormat(_:)`` unless `data` can be printed as text.
     ///
     /// Rejects images and PDF by extension or signature, and any data with a NUL byte, which no
     /// text encoding supported here (UTF-8, MacRoman, ASCII) uses.
-    private static func requirePlainText(_ data: Data, fileExtension ext: String) throws {
+    static func requirePlainText(_ data: Data, fileExtension ext: String) throws {
         if ext == "pdf" || data.starts(with: Data("%PDF-".utf8)) {
             throw PrintBackendError.unsupportedInputFormat("PDF files can only be sent to a PostScript printer")
         }
@@ -1129,7 +1131,7 @@ public enum PrintOutputBackend {
 
     /// Decode a local raster image file (PNG/JPEG/BMP/TIFF via ImageIO on macOS, or PPM P6 cross-platform)
     /// into a ``RasterPage`` scaled to fit `maxWidth`.
-    private static func loadRasterImage(from data: Data, maxWidth: Int) -> RasterPage? {
+    static func loadRasterImage(from data: Data, maxWidth: Int) -> RasterPage? {
         // Cross-platform PPM P6 ("P6\nW H\n255\n<RGB>") decoder (works on both macOS and Linux)
         if data.count > 10 && data[data.startIndex] == 0x50 && data[data.startIndex + 1] == 0x36 {
             if let ppm = decodeBinaryPPM(data) {

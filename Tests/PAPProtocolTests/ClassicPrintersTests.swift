@@ -52,7 +52,7 @@ struct ClassicPrintersTests {
         #expect(ClassicPrinterType.deskWriter.nbpType == "DeskWriter")
         // Authentic Classic Mac OS spaceless GrayShare NBP types (`STR -9001` / `PSEL -8192`)
         #expect(ClassicPrinterType.styleWriter.nbpType == "ColorStyleWriter2400")
-        #expect(ClassicPrinterType.styleWriter.aliasNBPTypes == ["StyleWriter1200", "ColorStyleWriterPro"])
+        #expect(ClassicPrinterType.styleWriter.aliasNBPTypes == ["StyleWriter1200", "ColorStyleWriterPro", "StyleWriterII"])
         #expect(ClassicPrinterType.styleWriter.transport == .adspGrayShare)
         #expect(ClassicPrinterType.laserWriter.transport == .pap)
 
@@ -94,6 +94,7 @@ struct ClassicPrintersTests {
         #expect(ClassicPrinterType.from(nbpType: "StyleWriter1200") == .styleWriter)
         #expect(ClassicPrinterType.from(nbpType: "ColorStyleWriter2400") == .styleWriter)
         #expect(ClassicPrinterType.from(nbpType: "ColorStyleWriterPro") == .styleWriter)
+        #expect(ClassicPrinterType.from(nbpType: "StyleWriterII") == .styleWriter)
         #expect(ClassicPrinterType.from(nbpType: "Color StyleWriter") == .styleWriter)
         #expect(ClassicPrinterType.from(nbpType: "GrayShare") == .styleWriter)
 
@@ -928,7 +929,7 @@ struct ClassicPrintersTests {
                 #expect(openReply.version == GrayShareConstants.protocolVersion)
                 #expect(openReply.passwordRequired == false)
                 // Opcode 0x0A (`FUN_00001398 @ 0x14b6`) allocates & returns a non-zero 4-byte spoolJobToken
-                let spoolToken = try await gsClient.getStatus(jobToken: openReply.jobToken)
+                let spoolToken = try await gsClient.createSpoolFile(jobToken: openReply.jobToken)
                 #expect(spoolToken != 0)
 
                 var qdSpool = Data([0x00, 0x01, 0x00, 0x00])
@@ -937,7 +938,7 @@ struct ClassicPrintersTests {
                 qdSpool.append(contentsOf: Array("Text".utf8))
                 qdSpool.append(contentsOf: Array("Hello GrayShare ADSP".utf8))
 
-                try await gsClient.writeDataFork(jobToken: spoolToken, data: qdSpool)
+                try await gsClient.writeFork(.data, spoolToken: spoolToken, data: qdSpool)
                 try await gsClient.addSpoolResource(
                     jobToken: spoolToken,
                     type: "PREC",
@@ -1006,7 +1007,7 @@ struct ClassicPrintersTests {
             _ = try await second.open()
         }
         // The refusal does not disturb the open session, and its end frees the place.
-        #expect(try await first.getStatus(jobToken: token) != 0)
+        #expect(try await first.createSpoolFile(jobToken: token) != 0)
         try await first.closeSession(jobToken: token)
         await first.close()
         var isAccepted = false
