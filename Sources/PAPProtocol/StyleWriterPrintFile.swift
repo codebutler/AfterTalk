@@ -386,7 +386,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         application.append(contentsOf: "IJR2".utf8) // Creator of `StyleWriter II`
         application.append("PrintMonitor".pascalField(13))
         return resourceFork([
-            ("STR ", [(-8189, Data([0]) + title.pascalField(79)), (-7998, Data([0]) + user.pascalField(31))]),
+            ("STR ", [(-8189, title.pascalField(80)), (-7998, user.pascalField(32))]),
             ("PREC", [(124, "StyleWriter II".pascalField(15)), (-6900, printRecord), (126, application)]),
             ("PSEL", [(-8191, target)]),
         ])
@@ -396,8 +396,8 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     static func names(inResourceFork fork: Data) -> (title: String?, user: String?) {
         func string(_ id: Int16) -> String? {
             guard let field = ResourceFork.getResource(from: fork, type: "STR ", id: id).map(Array.init),
-                  field.count >= 2, field[1] > 0, 2 + Int(field[1]) <= field.count else { return nil }
-            return AppleTalkNameCodec.decode(field[2..<(2 + Int(field[1]))])
+                  let length = field.first.map(Int.init), length > 0, length < field.count else { return nil }
+            return AppleTalkNameCodec.decode(field[1...length])
         }
         return (string(-8189), string(-7998))
     }

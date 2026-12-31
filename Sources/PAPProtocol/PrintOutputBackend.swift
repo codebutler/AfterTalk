@@ -750,7 +750,7 @@ public enum PrintOutputBackend {
     }
 
     /// File name extensions treated as raster images.
-    static let imageExts: Set<String> = ["png", "jpg", "jpeg", "bmp", "ppm", "tif", "tiff", "gif"]
+    private static let imageExts: Set<String> = ["png", "jpg", "jpeg", "bmp", "ppm", "tif", "tiff", "gif"]
 
     /// Throw ``PrintBackendError/unsupportedInputFormat(_:)`` unless `data` can be printed as text.
     ///

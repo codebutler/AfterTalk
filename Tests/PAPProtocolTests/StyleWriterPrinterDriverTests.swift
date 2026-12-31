@@ -76,6 +76,10 @@ import Utilities
         let names = StyleWriterPrintFile.names(inResourceFork: fork)
         #expect(names.title == "Caf\u{E9} menu")
         #expect(names.user == "Ada")
+        // The sizes in Apple's file
+        #expect(ResourceFork.getResource(from: fork, type: "STR ", id: -8189)?.count == 80)
+        #expect(ResourceFork.getResource(from: fork, type: "STR ", id: -7998)?.prefix(4) == Data([3]) + Data("Ada".utf8))
+        #expect(ResourceFork.getResource(from: fork, type: "PREC", id: 126)?.count == 25)
         #expect(ResourceFork.getResource(from: fork, type: "PREC", id: -6900) == StyleWriterPrintFile.printRecord)
         #expect(ResourceFork.getResource(from: fork, type: "PSEL", id: -8191)?.count == 274)
         #expect(StyleWriterPrintFile.names(inResourceFork: Data()).title == nil)

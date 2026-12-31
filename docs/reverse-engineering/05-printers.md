@@ -17,7 +17,7 @@ Reverse engineering the authentic 68k and PowerPC Classic Mac OS printer drivers
 1. **GrayShare / Color StyleWriter is NOT PAP and does NOT send raster bands (`MISMATCH — ARCHITECTURAL`)**:
    - Authentic `Printer Share` v1.1.3 (`INIT/pbc2`) and `StyleWriter 1200` / `Color SW 1500` / `Color SW 2500` / `Color SW Pro` run over **ADSP (AppleTalk Data Stream Protocol)** — never PAP.
    - Their real NBP entity types have **no spaces**: `"StyleWriter1200"`, `"ColorStyleWriter2400"` (used by 2200/2400/2500), and `"ColorStyleWriterPro"` — none of AfterTalk's `"Color StyleWriter"`, `"StyleWriter"`, or `"GrayShare"` match Chooser lookups.
-   - **Can we decode GrayShare raster bands directly to PNG/PDF? No — GrayShare does not transmit raster bands.** Over ADSP, the client uses a 12-opcode binary RPC protocol (`0x00..0x16`) to stream a **dual-fork QuickDraw `strm` spool file** (12 tagged stream types: `Indx`, `Shpe`, `Text`, `Rgn `, `Poly`, `BitM`, `PixM`, `Mask`, `CTab`, `PixP`, `Stte`, `Patt` plus Mac resources). Rasterization occurs exclusively on the host Mac.
+   - **Can we decode GrayShare raster bands directly to PNG/PDF? No — GrayShare does not transmit raster bands.** Over ADSP, the client uses a 12-opcode binary RPC protocol (`0x00..0x16`) to stream a **print file with one QuickDraw picture per page** (§4.4). Rasterization occurs exclusively on the host Mac.
 2. **ImageWriter II & LQ PAP Status is a Binary Bitmask, NOT `"status: idle"` (`MISMATCH — BREAKS REAL DRIVERS`)**:
    - `AppleTalk ImageWriter` v7.0.1 and `LQ AppleTalk ImageWriter` v7.0.1 test individual bits in the PAP `Status` payload via `_BitTst` (`0xA85D`). Sending ASCII `"status: idle"` sets byte 0 to `'s'` (`0x73 = 0b0111_0011`), which asserts **Sheet Feeder + Out of Paper + Cover Open**, causing real Classic Mac drivers to immediately throw hardware-fault alerts and abort printing. Idle status must be binary `[0x80, 0x00]` (color ribbon) or `[0x00, 0x00]` (mono), and busy `[0x80, 0x80]`.
 3. **ImageWriter LQ Requires Interactive `ESC ?` -> `"LQ[C][E/Fn][P]\r"` Device ID Handshake (`MISSING — BREAKS LQ`)**:
@@ -196,10 +196,11 @@ Verified from `StyleWriter 1200` / `Color SW 1500` / `Color SW 2500` `CODE_-8224
 
 | Classic Mac OS Driver | Version | Resource | Exact NBP Type String |
 |---|---|---|---|
-| `StyleWriter 1200` (and StyleWriter II GrayShare) | 2.1.1 | `STR -9001` | **`"StyleWriter1200"`** |
+| `StyleWriter 1200` | 2.1.1 | `STR -9001` | **`"StyleWriter1200"`** |
 | `Color SW 1500` | 2.2.1 | `STR -9001` | **`"StyleWriter1200"`** |
 | `Color SW 2500` (and 2200 / 2400 series) | 2.2.1 | `STR -9001` | **`"ColorStyleWriter2400"`** |
 | `Color SW Pro` | 1.5.2 | `PSEL -8192` | **`"ColorStyleWriterPro"`** |
+| `StyleWriter II` (System 7.5.5) | 1.2 | seen on the network | **`"StyleWriterII"`** |
 
 None of AfterTalk's current NBP types (`"Color StyleWriter"`, `"StyleWriter"`, `"GrayShare"` in `ClassicPrinterType.swift:59,71,88-90`) match any real Classic Mac Chooser driver!
 
@@ -235,10 +236,10 @@ Decoded from `Printer Share` `CODE_12_adspRecipient_Seg` (`FUN_000000b2` dispatc
 | `0x02` | `0x03` | `FUN_00000300` | **Close / Abort Session** | `jobToken (4B)` | (empty) |
 | `0x04` | `0x05` | `FUN_0000045a` | **Authenticate** | **70 B:** `jobToken (4B)` + `scrambledPassword (66B)` | (empty; `errorCode = 0x0702` if mismatch) |
 | `0x06` | `0x07` | `FUN_00000622` | **Query Printer Capability** | **8 B:** `jobToken (4B)` + `selector (u32)` | **4 B:** `value (u32)` |
-| `0x08` | `0x09` | `FUN_000007ae` | **Query Installed Fonts** | `jobToken (4B)` + Pascal font name list | Array of **4 B** entries: `(fontID: i16 or -1, index: u16)` checked via `_GetFNum`/`_GetFontName` |
-| `0x0A` | `0x0B` | `FUN_00001398` | **Get Status** | `jobToken (4B)` | **4 B:** `status (u32)` |
+| `0x08` | `0x09` | `FUN_000007ae` | **Query Installed Fonts** | `jobToken (4B)` + `count (u16)` + `listBytes (u32)`, then the Pascal font names. `payloadLen` counts only the 10 bytes before the names | Array of **4 B** entries: `(fontID: i16 or -1, index: u16)` checked via `_GetFNum`/`_GetFontName` |
+| `0x0A` | `0x0B` | `FUN_00001398` | **Create Spool File** | `jobToken (4B)` | **4 B:** `spoolToken (u32)`, which `0x0C` and `0x0E` take instead of `jobToken` |
 | `0x0C` | `0x0D` | `FUN_00001508` | **Commit / Cancel Job** | **6 B:** `jobToken (4B)` + `cancelFlag (u16)` | (empty; `cancelFlag == 0` commits spool file to queue, non-zero deletes) |
-| `0x0E` | `0x0F` | `FUN_000016e6` (`192a`/`1b74`) | **Write Spool Data Fork** | `jobToken (4B)` + raw bytes streamed in `0x200`-byte ADSP chunks | (empty) |
+| `0x0E` | `0x0F` | `FUN_000016e6` (`192a`/`1b74`) | **Write a Fork of the Spool File** | **10 B header:** `[spoolToken: u32][fork: u8][pad: u8][byteCount: u32]` + the whole fork, in `0x200`-byte ADSP chunks. Fork 0 is the data fork, 1 the resource fork | (empty) |
 | `0x10` | `0x11` | `FUN_00000b16` | **Get Driver Resource** | `jobToken (4B)` + `resType (4B)` + `resID (i16)` | `byteCount (u32)` + raw resource bytes from host printer file (`_Get1Resource`) |
 | `0x12` | `0x13` | `FUN_00000f9a` | **Count / Check Resource** | `jobToken (4B)` + `resType (4B)` | Count / presence info |
 | `0x14` | `0x15` | `FUN_0000111a` | **Send Named Resource / Profile** | `jobToken (4B)` + two chunked handles (`0x200` B chunks, e.g., ColorSync / font data) | (empty) |
@@ -246,18 +247,44 @@ Decoded from `Printer Share` `CODE_12_adspRecipient_Seg` (`FUN_000000b2` dispatc
 
 - **Password XOR Cipher (`CODE_PS_12_adspRecipient` `FUN_0000045a` & `CODE_CSW1500_RemotePrinter` `FUN_00000cd4`):** Uses a deterministic PRNG-based XOR stream initialized with constants `0x7607` and `0xAB` over the 66-byte password block (when `passwordRequired == 0` in `0x01`, `0x04` is skipped).
 
-### 4.4 Definitive Answer: Can We Decode GrayShare Raster Bands Directly to PNG/PDF?
-**NO — GrayShare does NOT transmit raster bands over the network!**
+### 4.4 The Print File
 
-- Inspection of `StyleWriter 1200` / `Color SW 1500` / `Color SW 2500` / `Color SW Pro` (`strm 128` resource and code segments `RemoteCapture`, `IndexStreamerWrite`, `ShapesWrite`, `BitMapWrite`, `PixMapWrite`, `TextWrite`, `StatesWrite`) proves that the client captures **QuickDraw drawing calls** into a **dual-fork QuickDraw Spool File** and streams:
-  - **Data fork** (via opcode `0x0E`): Tagged QuickDraw stream records using 12 four-character stream type tags (`strm 128`):
-    - `Indx` (page/record index), `Shpe` (QuickDraw shapes), `Text` (text runs), `Rgn ` (regions), `Poly` (polygons), `BitM` (1-bit BitMaps), `PixM` (color PixMaps), `Mask` (clipping/transfer masks), `CTab` (ColorTables), `PixP` (PixPats), `Stte` (GrafPort/CGrafPort state), `Patt` (8×8 Patterns).
-  - **Resource fork** (via opcode `0x16`): Print record (`PREC`), ColorSync profiles, and font/spool metadata.
-- Rasterization to Canon BubbleJet / HP PCL3 ink bands happens **exclusively on the host Mac** (`EnginePrinting` / `BandColor` / `EngineDiffusion` segments) after the entire QuickDraw spool file is received and committed via opcode `0x0C`.
-- **Implementation Roadmap for Authentic GrayShare Support in AfterTalk:**
-  1. Register an **ADSP listener** (reusing AfterTalk's existing ADSP library) with NBP types `"StyleWriter1200"`, `"ColorStyleWriter2400"`, and `"ColorStyleWriterPro"`.
-  2. Implement the 12-opcode GrayShare ADSP RPC state machine (`0x00..0x17`) to accept the dual-fork spool file (and answer font/capability/driver-resource queries).
-  3. Capture the QuickDraw `strm` data fork + resource fork (and optionally implement a QuickDraw `strm` renderer for `BitM`/`PixM`/`Shpe`/`Text` -> PNG/PDF, or convert embedded `BitM`/`PixM` bands and vector primitives to PDF).
+The network carries no raster bands. The client sends a file with QuickDraw pictures, and the Mac that shares the printer makes the ink bands with its own driver (`EnginePrinting` / `BandColor` / `EngineDiffusion` segments).
+
+An earlier version of this section described the data fork as the 12 record types of `strm 128` (`Indx`, `Shpe`, `Text`, ...), concluded from the drivers' code alone. None of them is in the recorded files.
+
+Recorded between two emulated Macs with System 7.5.5: `StyleWriter II` 1.2 (creator `IJR2`) printing to `Printer Share` 1.1.1. Three files of two pages each: shapes, text and a gray image. A Color StyleWriter 2500 driver was seen to start its file with the same version number, but no whole file from a color driver has been read yet.
+
+**Order of requests:** `0x00` open, `0x06` `'qd  '`, `0x08` if the document has text, `0x0A`, `0x0E` with fork 0, `0x0E` with fork 1, `0x0C`, `0x02`.
+
+**Data fork** (big-endian):
+
+```
+Offset  Size  Field
+0x00    2     version = 1
+0x02    4     length of the data fork
+0x06    4     0
+0x0A    2     number of pages
+0x0C    120   print record (TPrint, Imaging With QuickDraw p. 9-47)
+0x84          the pages, each:
+        4     0
+        N     version 2 picture (Imaging With QuickDraw, Appendix A)
+        4     offset of the page's first byte (its 0) in the data fork
+```
+
+The pictures use points, from the top left of the printable area. For US Letter that is 576 × 752 points, on paper that reaches from (-17, -19) to (594, 772). Images come in bands of 40 rows.
+
+**Resource fork**, sent whole:
+
+| Resource | Size | Content |
+|---|---:|---|
+| `STR -8189` | 80 | the document's title as a Pascal string |
+| `STR -7998` | 32 | the user's name |
+| `PREC -6900` | 120 | the print record again |
+| `PREC 124` | 15 | `StyleWriter II` |
+| `PREC 126` | 25 | `0001 0000 0002 0001`, `IJR2`, `PrintMonitor` |
+| `PSEL -8191` | 274 | `FFFF`, then eight names of 34 bytes: user; the printer's name, type and zone; an empty one; and the client's name, `Printer Share...` and zone, for messages back |
+| `ics# 131` | 64 | small icon of the application that printed |
 
 ---
 

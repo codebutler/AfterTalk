@@ -10,7 +10,7 @@
 // - The order of requests was recorded from Apple's `StyleWriter II` 1.2 on System 7.5.5.
 
 public import Foundation
-import AppleTalkCore
+public import AppleTalkCore
 
 /// Prints to StyleWriters that a Mac shares with Apple's Printer Share.
 ///
