@@ -131,6 +131,31 @@ struct NATAndGatewayRobustnessTests {
 
     @Test("Nothing is sent twice over a slow line that loses nothing")
     func slowLine() async throws {
+        // The engine's retransmission timer runs on real time. When the machine stops this process for
+        // about a second, an acknowledgement is late and sending again is right, so a run with such a
+        // pause proves nothing either way.
+        for attempt in 1...6 {
+            let longestPause = Locked(Duration.zero)
+            let watcher = Task {
+                var last = ContinuousClock.now
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(10))
+                    let now = ContinuousClock.now
+                    let pause = last.duration(to: now)
+                    longestPause.update { $0 = max($0, pause) }
+                    last = now
+                }
+            }
+            defer { watcher.cancel() }
+            let resent = try await segmentsSentAgainOverSlowLine()
+            if resent > 0, longestPause.value > .milliseconds(200), attempt < 6 { continue }
+            #expect(resent == 0, "Longest pause: \(longestPause.value)")
+            return
+        }
+    }
+
+    /// Receive 8,000 bytes as over a 9,600 bps modem. Returns how many segments came out of turn.
+    private func segmentsSentAgainOverSlowLine() async throws -> Int {
         let total = 8_000
         let (server, port) = try await tcpServer(greeting: Data(repeating: 7, count: total))
         let harness = await Harness(ports: [port])
@@ -139,20 +164,22 @@ struct NATAndGatewayRobustnessTests {
         let start = synAck.sequenceNumber &+ 1
         var expected = start
         await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected)
-        var received = 0
+        var outOfTurn = 0
         while Int(expected &- start) < total {
             let segment = try #require(try await harness.nextTCP())
             guard !segment.payload.isEmpty else { continue }
-            received += segment.payload.count
-            #expect(segment.sequenceNumber == expected)
-            // As a 9,600 bps modem would: ten bits for each byte.
+            // Ten bits for each byte.
             try await Task.sleep(for: .milliseconds((segment.payload.count + 40) * 10_000 / 9_600))
-            if segment.sequenceNumber == expected { expected &+= UInt32(segment.payload.count) }
+            if segment.sequenceNumber == expected {
+                expected &+= UInt32(segment.payload.count)
+            } else {
+                outOfTurn += 1
+            }
             await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected)
         }
-        #expect(received == total)
         await harness.nat.stop()
         try await server.close()
+        return outOfTurn
     }
 
     @Test("Keep-alive probes and a repeated FIN are answered")

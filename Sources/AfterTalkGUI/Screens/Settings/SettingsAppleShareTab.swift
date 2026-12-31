@@ -29,7 +29,7 @@ extension SettingsScreen {
             control = .running { [self] in sharing.stop() }
         } else if sharing.isStarting {
             title = "Starting AppleShare..."
-            subtitle = "Waiting for AppleTalk network registration..."
+            subtitle = sharing.statusMessage
             control = .starting { [self] in sharing.stop() }
         } else {
             title = "AppleShare is off."
@@ -70,15 +70,23 @@ extension SettingsScreen {
         )
         let fieldWidth = max(120, boxInnerWidth - labelColX)
 
+        #if os(WASI)
+        let interfaces = appState.links.interfaceItems
+        #else
+        let interfaces = appState.links.interfaceItems + [
+            NetworkInterfaceItem(bsdName: FileSharingService.tcpOnlyInterface, displayName: "")
+        ]
+        #endif
         let ifaceBinding = Binding<String>(
             get: {
-                if !sharing.selectedInterface.isEmpty && appState.links.interfaces.contains(sharing.selectedInterface) {
+                if sharing.isTCPOnly || appState.links.interfaces.contains(sharing.selectedInterface) {
                     return sharing.selectedInterface
                 }
                 return appState.links.defaultInterface
             },
             set: { newBSD in
                 sharing.selectedInterface = newBSD
+                if sharing.isTCPOnly { sharing.enableTCP = true }
                 sharing.persistConfig()
             }
         )
@@ -98,7 +106,7 @@ extension SettingsScreen {
                 SameLine(offsetFromStartX: labelColX)
                 NetworkInterfacePicker(
                     "##fs_iface",
-                    items: appState.links.interfaceItems,
+                    items: interfaces,
                     selectedBSDName: ifaceBinding,
                     width: fieldWidth
                 )
@@ -130,7 +138,9 @@ extension SettingsScreen {
                     get: { sharing.tcpPort },
                     set: { sharing.tcpPort = String($0.filter(\.isNumber).prefix(5)); sharing.persistConfig() }
                 )
-                Checkbox("Enable TCP/IP", value: tcpBinding)
+                BeginDisabled(sharing.isTCPOnly) {
+                    Checkbox("Enable TCP/IP", value: tcpBinding)
+                }
                 if sharing.enableTCP {
                     SameLine(spacing: 14)
                     Text("Port:").alignTextToFramePadding()

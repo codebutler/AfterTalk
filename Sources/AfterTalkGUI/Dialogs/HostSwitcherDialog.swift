@@ -171,7 +171,7 @@ struct AddRemoteHostDialog: Screen {
         Window(
             "Connect to Remote Host\(AfterTalkWindowID.addRemoteHost)",
             style: .dialog,
-            open: appState.remoteHost.$showAddHost,
+            open: Binding(get: { appState.remoteHost.showAddHost }, set: { appState.remoteHost.showAddHost = $0 }),
             size: ImVec2(dialogWidth, 0),
             sizeCondition: .always,
             minSize: ImVec2(dialogWidth, 0),
@@ -190,6 +190,10 @@ struct AddRemoteHostDialog: Screen {
                 idPrefix: "add_remote_host",
                 showConnectButton: false
             )
+
+            if !appState.remoteHost.pairingStatus.isEmpty {
+                Caption(appState.remoteHost.pairingStatus, wrapped: true)
+            }
 
             if hasError {
                 Spacing()
@@ -243,7 +247,9 @@ struct HostSwitcherDialog: Screen {
         Window(
             title,
             style: .dialog,
-            open: isStandaloneBrowserAdmin ? nil : appState.remoteHost.$showSwitcher,
+            open: isStandaloneBrowserAdmin ? nil : Binding(
+                get: { appState.remoteHost.showSwitcher }, set: { appState.remoteHost.showSwitcher = $0 }
+            ),
             size: ImVec2(dialogWidth, 0),
             sizeCondition: .always,
             position: centeredPos,
@@ -317,6 +323,10 @@ struct HostSwitcherDialog: Screen {
                 }
 
                 renderSavedHostsTable(width: innerW, height: 156, isStandaloneBrowserAdmin: false)
+
+                if !appState.remoteHost.pairingStatus.isEmpty {
+                    Caption(appState.remoteHost.pairingStatus, wrapped: true)
+                }
 
                 if hasError {
                     Spacing()

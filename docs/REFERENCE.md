@@ -688,7 +688,7 @@ In AfterTalk, open **Chooser → Remote Control** (or **Network → Program Link
 
 ### AFP Client (`aft afp connect`)
 
-Supply passwords via `--password-stdin` or the `AFTERTALK_PASSWORD` environment variable (or use `--guest` for guest access).
+For a TCP login, `aft afp connect --user` tries `--password-stdin`, then `AFTERTALK_PASSWORD`, then the desktop app's saved password for the exact host, port and username. If none is available, it prompts. Use `--guest` for guest access.
 
 **Connect via TCP/IP (DSI, port 548):**
 ```bash
@@ -757,6 +757,8 @@ AFTERTALK_PASSWORD="<password>" aft afp unpack ~/Downloads/Marathon.img.sit.hqx 
 AFP login greetings, live server broadcast messages, and server shutdown countdown warnings (`FPGetSrvrMsg` and ASP/DSI Attention) are emitted cleanly to `stderr` so `stdout` stays script-safe when piping or running `--command`.
 
 ### AFP Server (`aft afp serve`)
+
+In the desktop app, choose **Settings → AppleShare → Share on → TCP/IP Only** to serve AFP without opening an Ethernet device. Choose an Ethernet interface for EtherTalk. On macOS, EtherTalk requires access to a BPF device through the helper or suitable local permissions.
 
 Share local directories (`--volume local_path:VolumeName`), live **read-only classic Mac disk images** (`--image path[:VolumeName]` for `.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, and Disk Copy 6.x NDIF), and **bridged remote AFP-over-TCP (DSI) volumes** (`--proxy-volume afp://[user@]host[:port]/VolumeName[?name=DisplayName&ro=1]`, with the password in `AFTERTALK_PROXY_PASSWORD`, or `AFTERTALK_PROXY_PASSWORD_2` for the second one, and so on) over native EtherTalk, LToUDP, AFP-over-TCP (DSI, port 548), or **AppleTalk + TCP/IP simultaneously**. Bridged remote AFP volumes (`RemoteAFPProxyVolume`) connect directly to upstream TCP-only AFP servers (Mac OS X 10.6+, Netatalk, NAS) with **zero host OS mounting**, preserving both data and resource forks, 32-byte FinderInfo, timestamps, and node IDs, with transparent upstream TCP reconnect recovery. Disk image volumes preserve HFS CNIDs, data & resource forks, 32-byte FinderInfo, creation/modification/backup dates, and blessed System Folder metadata, advertise `kReadOnly`, reject writes with `kFPVolLocked` (`-5031`, or `kFPAccessDenied` `-5000` on AFP 1.1), and support `FPCatSearch` / `FPCatSearchExt`:
 
@@ -967,7 +969,9 @@ aft daemon remote mount-proxy --peer aft1... --endpoint wss://192.168.1.50:8749/
 aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749 --identity-path ~/.config/aftertalk/client-id.json
 ```
 
-Reference `systemd`, `launchd`, Docker (`Dockerfile` / `docker-compose.yml`), and turnkey Raspberry Pi installer / `.deb` appliance scripts live in [`deploy/`](../deploy/).
+In the desktop app, use **Switch Host → Add → Direct LAN Connection** with the daemon's `wss://` URL and a single-use Admin Key. Check the certificate fingerprint against the daemon before trusting it. The app saves the paired identity and certificate pin. Connecting to that saved host verifies access again. Desktop service controls still operate locally. Use the browser admin page or `aft daemon remote` to manage the daemon.
+
+Reference `systemd`, `launchd`, Docker (`Dockerfile` / `docker-compose.yml`), and turnkey Raspberry Pi installer / `.deb` appliance scripts live in [`deploy/`](../deploy/). When deploying a macOS SwiftPM build, install its matching Sentry framework beside `aft` as described in the [launchd instructions](../deploy/README.md#macos-launchd).
 
 ### Software Updates (`aft update`)
 
