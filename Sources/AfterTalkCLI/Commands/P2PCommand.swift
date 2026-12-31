@@ -689,6 +689,16 @@ struct P2PCommand: AsyncParsableCommand {
 
             await manager.start()
 
+            func emitJSON(_ dict: [String: Any]) {
+                guard statusJson,
+                      let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+                      let line = String(data: data, encoding: .utf8) else {
+                    return
+                }
+                print(line)
+                fflush(nil)
+            }
+
             if !trust.isEmpty {
                 // Allow signaling relay connection(s) to complete before publishing sealed Trust Request(s)
                 for _ in 0..<40 {
@@ -702,21 +712,12 @@ struct P2PCommand: AsyncParsableCommand {
                             print("[TRUST] Sent Trust Request to \(req.displayName) [\(req.fingerprint)].")
                         }
                     } catch {
+                        emitJSON(["event": "trust_request_failed", "peer": ref, "message": error.localizedDescription])
                         if !statusJson {
                             print("[TRUST ERROR] Failed to send Trust Request: \(error.localizedDescription)")
                         }
                     }
                 }
-            }
-
-            func emitJSON(_ dict: [String: Any]) {
-                guard statusJson,
-                      let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
-                      let line = String(data: data, encoding: .utf8) else {
-                    return
-                }
-                print(line)
-                fflush(nil)
             }
 
             let initialSnap = await manager.snapshot()

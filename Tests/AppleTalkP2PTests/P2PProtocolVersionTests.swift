@@ -248,21 +248,33 @@ struct P2PProtocolVersionTests {
     @Test("A notice ends the wait of whoever sent the request, each time it is sent")
     func reportsNotice() async throws {
         let setup = try await setUp()
-        let notice = try P2PVersionNotice(identity: setup.peer, recipientPeerID: setup.host.peerID, version: P2PProtocol.version + 1)
-        // Nobody asked: a stranger's notice is ignored.
-        try await setup.sendInbox(notice)
         var events = setup.node.notifications.makeAsyncIterator()
-        for _ in 0..<2 {
-            try await setup.node.sendTrustRequest(peerReference: setup.peer.peerCode)
-            try await setup.sendInbox(notice)
+        // Signatures must differ, so each notice has its own second.
+        func notice(_ version: Int, age: Double) throws -> P2PVersionNotice {
+            try P2PVersionNotice(
+                identity: setup.peer, recipientPeerID: setup.host.peerID, version: version, now: Date(timeIntervalSinceNow: -age)
+            )
+        }
+        func nextProblem() async -> P2PVersionProblem? {
             while let event = await events.next() {
-                guard case .peerIncompatible(let peerID, _, let problem) = event else { continue }
-                #expect(peerID == setup.peer.peerID)
-                #expect(problem == .thisSideIsOutdated)
-                break
+                if case .peerIncompatible(setup.peer.peerID, _, let problem) = event { return problem }
             }
+            return nil
+        }
+        // Nobody asked: a stranger's notice is ignored.
+        try await setup.sendInbox(try notice(P2PProtocol.version + 1, age: 90))
+        let first = try notice(P2PProtocol.version + 1, age: 60)
+        for sent in [first, try notice(P2PProtocol.version + 1, age: 30)] {
+            try await setup.node.sendTrustRequest(peerReference: setup.peer.peerCode)
+            try await setup.sendInbox(sent)
+            #expect(await nextProblem() == .thisSideIsOutdated)
             #expect(await setup.state() == .incompatible(.thisSideIsOutdated))
         }
+        // A relay repeating the first one does not end the next attempt; a new notice does.
+        try await setup.node.sendTrustRequest(peerReference: setup.peer.peerCode)
+        try await setup.sendInbox(first)
+        try await setup.sendInbox(try notice(P2PProtocol.version - 1, age: 0))
+        #expect(await nextProblem() == .peerIsOutdated)
         await setup.node.stop()
     }
 

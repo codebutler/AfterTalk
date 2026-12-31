@@ -472,7 +472,9 @@ export class BrowserP2PBridge {
 
     // 1. Same-browser multi-tab BroadcastChannel (optional offline shortcut)
     if (this._BroadcastChannel) {
-      const channelName = `aftertalk-demo-p2p-v1:${this.roomName}`;
+      // Named after the protocol version (§3.0), so that a tab still running another version is not
+      // linked here. It appears in the Directory as incompatible instead.
+      const channelName = `aftertalk-demo-p2p-v${P2P_PROTOCOL_VERSION}:${this.roomName}`;
       this._channel = new this._BroadcastChannel(channelName);
       this._channel.onmessage = (ev) => this._handleBroadcastMessage(ev?.data);
       this._broadcastHello(true);
@@ -916,6 +918,9 @@ export class BrowserP2PBridge {
       minRequestPowDifficulty: Math.min(this.powDifficulty, 8),
     });
     if (!msg || msg.fromPeerID === this.identity.peerID) return;
+    // A relay may deliver a notice again; it must not end a later visit.
+    if (msg.kind === VERSION_NOTICE_KIND
+        && !this._markSignalHandled(msg.fromPeerID, textEncoder.encode(msg.signatureHex.toLowerCase()))) return;
     if (msg.kind === VERSION_NOTICE_KIND || msg.kind === 'other_version') {
       this._reportOtherVersion(msg.kind, msg.fromPeerID, msg.fromEncryptionPublicKeyHex, msg.version, false);
       return;
@@ -1465,6 +1470,7 @@ export class BrowserP2PBridge {
     await this._waitForIceGathering(pc, iceTimeoutMs);
 
     const code = encodeSignalCode(OFFER_PREFIX, {
+      version: P2P_PROTOCOL_VERSION,
       offerId,
       peerId: this.peerId,
       displayName: this.displayName,
@@ -1483,6 +1489,9 @@ export class BrowserP2PBridge {
     const decoded = decodeSignalCode(signalCode);
     if (!decoded) {
       throw new Error('Invalid AfterTalk WebRTC offer/answer code');
+    }
+    if (decoded.version !== P2P_PROTOCOL_VERSION) {
+      throw new Error('This code is from another version of AfterTalk. Both sides need the same version.');
     }
     if (!this.running) this.start();
 
@@ -1522,6 +1531,7 @@ export class BrowserP2PBridge {
       await this._waitForIceGathering(pc, iceTimeoutMs);
 
       const answerCode = encodeSignalCode(ANSWER_PREFIX, {
+        version: P2P_PROTOCOL_VERSION,
         offerId: pending.id,
         peerId: this.peerId,
         displayName: this.displayName,

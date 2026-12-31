@@ -1882,7 +1882,9 @@ public actor P2PManager {
     private func handleVersionNotice(_ plaintext: Data) async {
         guard let notice = try? JSONDecoder().decode(P2PVersionNotice.self, from: plaintext),
               notice.verify(recipientPeerID: identity.peerID),
-              notice.version != P2PProtocol.version else { return }
+              notice.version != P2PProtocol.version,
+              // A relay may deliver a notice again; it must not end a later visit.
+              markSignalHandled(Data(notice.signatureHex.lowercased().utf8), from: notice.fromPeerID) else { return }
         recordPeerVersion(notice.version, peerID: notice.fromPeerID)
         // A visit to a Public peer ends here. Requests and trust stay: the peer may update.
         if publicGuests[notice.fromPeerID]?.isInbound == false {
@@ -3438,8 +3440,11 @@ public actor P2PManager {
         for card in directoryPeers where card.peerID != identity.peerID && !trustStore.isBlocked(card.peerID) {
             nextDir[card.peerID] = card
         }
+        // Every snapshot repeats the cards received so far. Only a new one says something about the
+        // peer's version now; an old one must not undo a version notice that came after it.
+        let newCards = nextDir.values.filter { nostrDirectoryCards[$0.peerID] != $0 }
         self.nostrDirectoryCards = nextDir
-        for card in nextDir.values {
+        for card in newCards {
             recordPeerVersion(card.protocolVersion, peerID: card.peerID)
         }
 

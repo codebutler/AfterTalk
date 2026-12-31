@@ -15,6 +15,7 @@ import {
   decodeSignalCode,
   encodeSignalCode,
 } from './p2p-bridge.mjs';
+import { P2P_PROTOCOL_VERSION } from './p2p-crypto.mjs';
 
 /** Minimal in-process BroadcastChannel mock for deterministic unit testing. */
 function createMockBroadcastChannelClass() {
@@ -130,9 +131,31 @@ test('split-horizon prevents 3-tab broadcast storms', () => {
   bridges.forEach((b) => b.stop());
 });
 
+test('tabs and pairing codes of another protocol version are refused', async () => {
+  const names = [];
+  class NamedBC {
+    constructor(name) { names.push(name); }
+    postMessage() {}
+    close() {}
+  }
+  const bridge = new BrowserP2PBridge({
+    ethSwitch: new L2EthernetSwitch(), peerId: 'peerAAAA', BroadcastChannelImpl: NamedBC, RTCPeerConnectionImpl: class {},
+  });
+  bridge.start();
+  assert.match(names[0], new RegExp(`-v${P2P_PROTOCOL_VERSION}:`));
+  for (const version of [undefined, P2P_PROTOCOL_VERSION - 1, P2P_PROTOCOL_VERSION + 1]) {
+    for (const prefix of [OFFER_PREFIX, ANSWER_PREFIX]) {
+      const code = encodeSignalCode(prefix, { version, offerId: 'o', peerId: 'p', sdp: 'v=0' });
+      await assert.rejects(bridge.acceptWebRTCSignal(code), /another version/);
+    }
+  }
+  bridge.stop();
+});
+
 test('WebRTC SDP offer/answer code round-trip and mock RTCPeerConnection data-channel bridging', async () => {
   // Encode/decode sanity
   const sampleOffer = encodeSignalCode(OFFER_PREFIX, {
+    version: P2P_PROTOCOL_VERSION,
     offerId: 'o1',
     peerId: 'p1',
     displayName: 'Quadra A',

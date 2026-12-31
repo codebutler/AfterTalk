@@ -747,8 +747,11 @@ test('contact with a peer on another protocol version is reported, not dropped',
     version: 4, kind: 'new_kind', fromPeerID: alice.peerID, fromEncryptionPublicKeyHex: alice.encryptionPublicKeyHex,
   }));
   assert.deepEqual(got.splice(0), expected('other_version', 4, false));
-  await bridge._handleInboxEvent(await seal(createVersionNotice({ identity: alice, recipientPeerID: bob.peerID, version: 4 })));
+  const notice = createVersionNotice({ identity: alice, recipientPeerID: bob.peerID, version: 4 });
+  await bridge._handleInboxEvent(await seal(notice));
   assert.deepEqual(got.splice(0), expected('unsupported_version', 4, false, ''));
+  await bridge._handleInboxEvent(await seal(notice));
+  assert.deepEqual(got.splice(0), [], 'a repeated notice is ignored');
   // Forged notices, and messages of this version that use the internal names, go nowhere.
   await bridge._handleInboxEvent(await seal({
     ...createVersionNotice({ identity: alice, recipientPeerID: bob.peerID, version: 4 }), version: 5,

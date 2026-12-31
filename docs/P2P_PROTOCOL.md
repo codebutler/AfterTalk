@@ -177,6 +177,7 @@ The P2P protocol has **one version number, currently `3`**. Directory cards, inb
 | A Directory card with another version (§3.3) | Lists the peer as *Incompatible* and refuses to connect or send a Trust Request. |
 | An inbox message with another version (§3.4) | Drops it and answers with a version notice (§3.4.1). |
 | A pairwise signal with another version (§3.5) | Drops it, shows the trusted peer as *Incompatible*, and answers with a version notice. |
+| A manual WebRTC pairing code of the Web Demo with another version, or none | Refuses it with an error. |
 | A version notice for something it sent (§3.4.1) | Tells the user, shows the peer as *Incompatible*, and ends a guest visit. |
 
 The lower number is the outdated side, so the user is told either that the peer needs to update or that their own AfterTalk does.
@@ -367,7 +368,7 @@ signedData = field("aftertalk.version") || field(decimal(version)) || field(from
 ```
 
 - **Sending:** the message that triggers a notice is unauthenticated, because the format of its signature may have changed. The sender of the notice believes nothing it says, and sends at most one notice per peer in **10 seconds** and **20 per minute** in total. It sends none to blocked peers, to peers below version 3, or in answer to a notice.
-- **Receiving:** `version` differs from the receiver's own, `toPeerID` is the receiver's `peerID`, `|now - timestamp| <= 300` seconds, and the signature is valid. It has an effect only if the receiver has a Trust Request waiting for that peer, is visiting it as a guest, or trusts it. Requests and trust are kept, since either side may update.
+- **Receiving:** `version` differs from the receiver's own, `toPeerID` is the receiver's `peerID`, `|now - timestamp| <= 300` seconds, and the signature is valid. A notice that is delivered again is ignored. It has an effect only if the receiver has a Trust Request waiting for that peer, is visiting it as a guest, or trusts it. Requests and trust are kept, since either side may update.
 - **Privacy:** a notice tells whoever knows a node's Peer Code that the node is online.
 
 ### 3.5 Pairwise WebRTC Matchmaking Signaling (`PairwiseSignalMessage`)
@@ -501,7 +502,7 @@ In the browser `/demo/`, `BrowserP2PBridge` connects the in-browser `L2EthernetS
 - **Standalone JS Mode (Fallback / Unit Tests without WASI Router):**
   - When `routedLinkMode` is `false` (standalone JS harnesses/tests), `BrowserP2PBridge` performs EtherTalk Phase 2 ↔ raw DDP adaptation and proxy AARP directly against `L2EthernetSwitch` (`"ddp"` DataChannel) and sends a minimal `"ctrl"` `hello` JSON message.
 - **Optional Same-Browser Multi-Tab Shortcut & Manual Copy/Paste SDP:**
-  - Same-origin tabs also discover each other offline via `BroadcastChannel("aftertalk-demo-p2p-v1:<roomName>")` (`hello` / `hello-ack` / `ddp` / `ctrl` / `bye` in `routedLinkMode`, or `eth` in standalone JS mode; 3-second heartbeat, 12-second stale pruning).
+  - Same-origin tabs also discover each other offline via `BroadcastChannel("aftertalk-demo-p2p-v<version>:<roomName>")` (`hello` / `hello-ack` / `ddp` / `ctrl` / `bye` in `routedLinkMode`, or `eth` in standalone JS mode; 3-second heartbeat, 12-second stale pruning). The channel name contains the protocol version (§3.0), so tabs on different versions are not linked.
   - Manual copy/paste SDP peering (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) opens standard `"ddp"` + `"ctrl"` DataChannels in `routedLinkMode` (or one `"aftertalk-l2"` channel with Ethernet frames in standalone JS mode) for air-gapped or relay-less testing.
 - **WASI C-ABI Bridge (`WASIVNetBridge.swift` ↔ `aftertalk-host.mjs`):**
   - WASI → JS imports: `aftertalk_p2p_start`, `aftertalk_p2p_update_config`, `aftertalk_p2p_stop`, `aftertalk_p2p_action` (`send_trust_request`, `connect_public_guest`, `accept_public_guest`, `approve_request`, `connect_trusted`, `revoke_peer`, `disconnect_peer`), `aftertalk_p2p_accept_signal`, `aftertalk_p2p_send_ddp`, `aftertalk_p2p_send_ctrl`.
