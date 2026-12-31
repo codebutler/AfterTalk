@@ -28,12 +28,12 @@ extension AppleTalkPacketMonitorService {
 }
 
 extension GUIMCPBackend {
-    /// The app's packets, `nil` if it has none and captures none.
-    private func appPackets() async -> DaemonSupervisor.PacketBufferSnapshot? {
+    /// The app's packets and the protocols that its monitor shows, `nil` if it has none and captures none.
+    private func appPackets() async -> (buffer: DaemonSupervisor.PacketBufferSnapshot, shown: Set<AppleTalkPacketProtocol>)? {
         await MainActor.run { [weak appState] in
             guard let monitor = appState?.packetMonitor,
                   monitor.isCapturing || !monitor.packets.isEmpty else { return nil }
-            return monitor.bufferSnapshot
+            return (monitor.bufferSnapshot, monitor.enabledProtocols)
         }
     }
 
@@ -64,7 +64,8 @@ extension GUIMCPBackend {
             )
         }
         return try StandaloneMCPBackend.queryPackets(
-            in: packets,
+            in: packets.buffer,
+            shownProtocols: packets.shown,
             packetID: packetID,
             protocols: protocols,
             search: search,
@@ -80,6 +81,6 @@ extension GUIMCPBackend {
 
     func packetsResourceSnapshot() async -> Value {
         guard let packets = await appPackets() else { return await standalone.packetsResourceSnapshot() }
-        return DaemonServiceSnapshots.encodePacketBuffer(packets).toMCPValue()
+        return DaemonServiceSnapshots.encodePacketBuffer(packets.buffer).toMCPValue()
     }
 }

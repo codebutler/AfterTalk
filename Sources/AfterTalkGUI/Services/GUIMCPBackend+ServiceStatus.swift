@@ -42,9 +42,11 @@ extension GUIMCPBackend {
         case "gui:file_sharing":
             guard let server = appState.fileSharingService.serverCore else { return nil }
             let volumes = await server.activeVolumes()
+            var config = await server.config
+            config.loginMessage = await server.loginMessage
             return DaemonServiceSnapshots.encodeAFPServerSnapshot(
                 config: DaemonServiceSnapshots.encodeAFPServerConfig(
-                    await server.config, boundTCPPort: await server.boundTCPPort, volumes: volumes
+                    config, boundTCPPort: await server.boundTCPPort, volumes: volumes
                 ),
                 volumes: volumes,
                 sessions: await server.sessions(),

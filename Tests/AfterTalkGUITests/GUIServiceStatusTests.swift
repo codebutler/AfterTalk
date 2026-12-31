@@ -5,6 +5,7 @@ import AFPServer
 import AfterTalkDaemon
 import AfterTalkMCP
 import AirPrintBridge
+import AppleTalkCore
 import AppleTalkRouter
 import Foundation
 import MCP
@@ -66,8 +67,10 @@ struct GUIServiceStatusTests {
         case .fileSharing:
             let service = app.fileSharingService
             service.volumes = [SharedVolumeConfig(name: "Work", path: setup.folder.path)]
-            service.authUsername = "owner"
-            service.authPassword = "secret"
+            // Without an account, so that the saved password stays as it is.
+            service.authUsername = ""
+            service.additionalUsers = []
+            service.allowGuest = true
             service.enableTCP = true
             service.tcpHost = "127.0.0.1"
             service.tcpPort = "0"
@@ -153,7 +156,7 @@ struct GUIServiceStatusTests {
             [
                 "enable_appletalk": .bool(false), "tcp_host": .string("127.0.0.1"), "tcp_port": .int(0),
                 "enable_bonjour": .bool(false), "enable_slp": .bool(false),
-                "auth_user": .string("owner"), "auth_pass": .string("secret"),
+                "allow_guest": .bool(true),
                 "volumes": .array([.object(["name": .string("Work"), "local_path": .string(setup.folder.path)])]),
             ]
         case .printSharing:
@@ -374,6 +377,113 @@ struct GUIServiceStatusTests {
             if isRunning {
                 _ = try await setup.backend.stopService(serviceID: "gui:file_sharing", graceSeconds: 0, message: nil)
             }
+            await setup.remove()
+        }
+    }
+
+    /// Asks the app's service, which must be one of the app.
+    private func ask(
+        _ setup: Setup, _ kind: Kind, _ action: String, _ params: [String: Value] = [:]
+    ) async throws -> [String: Value] {
+        let answer = try await setup.backend.serviceAction(serviceID: kind.rawValue, action: action, params: params)
+        return try #require(answer.objectValue)
+    }
+
+    @Test("A volume ID means that volume, also when another has the same name", arguments: ["update_volume", "remove_volume"])
+    func sameNames(action: String) async throws {
+        try await keepingSettings {
+            let setup = try Setup()
+            let service = setup.app.fileSharingService
+            service.volumes = [
+                SharedVolumeConfig(name: "Work", path: "/one"), SharedVolumeConfig(name: "Work", path: "/two"),
+            ]
+            let answer = try await ask(setup, .fileSharing, action, ["volume_id": .int(2), "read_only": .bool(true)])
+            #expect(answer["ok"] == .bool(true))
+            if action == "update_volume" {
+                #expect(service.volumes.map(\.isReadOnly) == [false, true])
+            } else {
+                #expect(service.volumes.map(\.path) == ["/one"])
+            }
+            await setup.remove()
+        }
+    }
+
+    @Test("The limit for old Macs reaches a volume of another server")
+    func remoteVolumeLimit() async throws {
+        try await keepingSettings {
+            let setup = try Setup()
+            setup.app.fileSharingService.volumes = []
+            _ = try await ask(setup, .fileSharing, "add_volume", [
+                "url": .string("afp://127.0.0.1:9/Other"), "legacy_volume_cap": .string("2gb"),
+            ])
+            #expect(setup.app.fileSharingService.volumes.last?.legacyVolumeSizeCap == .cap2GB)
+            await setup.remove()
+        }
+    }
+
+    @Test("The status shows a new login message")
+    func loginMessage() async throws {
+        try await keepingSettings {
+            let setup = try Setup()
+            try await start(.fileSharing, setup)
+            _ = try await ask(setup, .fileSharing, "set_login_message", ["message": .string("Welcome")])
+            let status = try await setup.backend.serviceStatus(serviceID: Kind.fileSharing.rawValue)
+            #expect(status.objectValue?["config"]?.objectValue?["login_message"] == .string("Welcome"))
+            _ = try await setup.backend.stopService(serviceID: Kind.fileSharing.rawValue, graceSeconds: 0, message: nil)
+            await setup.remove()
+        }
+    }
+
+    @Test("A running NetBoot lists the folders that were asked for", arguments: ["images_dir", "clients_dir", "boot_dir"])
+    func netBootFolders(parameter: String) async throws {
+        try await keepingSettings {
+            let setup = try Setup()
+            try await start(.netBoot, setup)
+            let answer = try await ask(setup, .netBoot, "list_images", [parameter: .string(setup.folder.path + "/none")])
+            // Only an answer about folders names one.
+            #expect(answer["images_dir"] != nil)
+            _ = try await setup.backend.stopService(serviceID: Kind.netBoot.rawValue, graceSeconds: 0, message: nil)
+            await setup.remove()
+        }
+    }
+
+    @Test("Printers of a stopped AirPrint bridge have no address")
+    func stoppedPrinters() async throws {
+        try await keepingSettings {
+            let setup = try Setup()
+            setup.app.printSharingService.airPrintPrinters = [
+                AirPrintBridgedPrinterConfig(displayName: "Office", appleTalkTarget: "Office", enabled: true),
+            ]
+            let printers = try await ask(setup, .airPrint, "list_printers")["printers"]?.arrayValue ?? []
+            #expect(printers.map { $0.objectValue?["ipp_uri"] } == [.null])
+            await setup.remove()
+        }
+    }
+
+    @Test("No packets when the monitor shows no protocol")
+    func noProtocols() async throws {
+        try await keepingSettings {
+            let setup = try Setup()
+            let monitor = setup.app.packetMonitor
+            monitor.seedDemo()
+            func count(_ protocols: [String]?) async throws -> Int? {
+                try await setup.backend.queryPackets(
+                    packetID: nil, protocols: protocols, search: nil, source: nil, destination: nil, sinceID: nil,
+                    limit: 50, includeDetails: false, includeHex: false, redactCredentials: true
+                ).objectValue?["matched_count"]?.intValue
+            }
+            #expect(try await count(nil) == monitor.packets.count)
+            monitor.filterAARP = false
+            monitor.filterRTMP = false
+            monitor.filterZIP = false
+            monitor.filterNBP = false
+            monitor.filterASP = false
+            monitor.filterPAP = false
+            monitor.filterAEP = false
+            #expect(try await count(nil) == 0)
+            let named = monitor.packets.count { $0.protocolKind == .nbp }
+            #expect(named > 0)
+            #expect(try await count(["nbp"]) == named)
             await setup.remove()
         }
     }

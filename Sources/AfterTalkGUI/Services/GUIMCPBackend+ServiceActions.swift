@@ -106,7 +106,7 @@ extension GUIMCPBackend {
             let volume = try await volume(in: params, for: action, of: service)
             answer["volume_id"] = volume.id.map { .int(Int($0)) }
             let removed = if let found = volume.found {
-                await service.removeVolumeLive(volumeID: found.volumeID, name: found.name)
+                await service.removeVolumeLive(volumeID: found.volumeID)
             } else {
                 false
             }
@@ -121,7 +121,6 @@ extension GUIMCPBackend {
             let updated = if let found = volume.found {
                 await service.updateVolumeLive(
                     volumeID: found.volumeID,
-                    name: found.name,
                     newName: params["new_name"]?.stringValue,
                     isReadOnly: params["read_only"]?.boolValue,
                     p2pAudience: audience,
@@ -184,7 +183,8 @@ extension GUIMCPBackend {
                 config: remote,
                 password: remote.password,
                 p2pAudience: audience,
-                guestReadOnly: settings.guestReadOnly
+                guestReadOnly: settings.guestReadOnly,
+                legacyVolumeSizeCap: settings.legacyVolumeSizeCap
             )
         } else if let volume = await service.addVolumeLive(
             name: settings.name,
@@ -344,8 +344,9 @@ extension GUIMCPBackend {
     private func listNetBootImages(
         _ params: [String: Value], of service: NetBootSharingService, id: String
     ) async throws -> Value {
-        guard params["images_dir"] == nil, let coordinator = await service.activeCoordinator else {
-            // Another folder than the server's, or no server: the app's folders where none are named.
+        let namesFolder = ["images_dir", "clients_dir", "boot_dir"].contains { params[$0] != nil }
+        guard !namesFolder, let coordinator = await service.activeCoordinator else {
+            // Other folders than the server's, or no server: the app's folders where none are named.
             var folders: [String: Value] = await MainActor.run {
                 [
                     "images_dir": .string(service.resolvedImagesDirectoryURL.path),

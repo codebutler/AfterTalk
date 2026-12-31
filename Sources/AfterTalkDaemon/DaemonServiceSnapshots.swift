@@ -257,7 +257,9 @@ public enum DaemonServiceSnapshots {
             "display_name": .string(p.displayName),
             "appletalk_target": .string(p.appleTalkTarget),
             "printer_type": .string(p.printerType.rawValue),
-            "ipp_uri": .string("ipp://\(snap.advertisedHost):\(snap.boundPort)/\(p.resourcePath)"),
+            // A bridge that is off has no address.
+            "ipp_uri": snap.boundPort == 0
+                ? .null : .string("ipp://\(snap.advertisedHost):\(snap.boundPort)/\(p.resourcePath)"),
             "color_supported": .bool(p.colorSupported),
         ]
     }

@@ -8,7 +8,7 @@
 #if !os(WASI)
 public import Foundation
 public import MCP
-import AppleTalkCore
+public import AppleTalkCore
 public import AfterTalkDaemon
 
 extension StandaloneMCPBackend {
@@ -109,8 +109,12 @@ extension StandaloneMCPBackend {
     }
 
     /// Finds packets in `snap`, the buffer of the daemon's packet monitor or of the app's.
+    ///
+    /// - Parameter shownProtocols: What to find when `protocols` names none. `nil` stands for the
+    ///   filter of `snap`, where an empty set means every protocol.
     public nonisolated static func queryPackets(
         in snap: DaemonSupervisor.PacketBufferSnapshot,
+        shownProtocols: Set<AppleTalkPacketProtocol>? = nil,
         packetID: String?,
         protocols: [String]?,
         search: String?,
@@ -136,11 +140,12 @@ extension StandaloneMCPBackend {
         }
 
         let explicitFilter = parseProtocolFilter(protocols)
-        let allowed = explicitFilter.isEmpty ? snap.activeProtocolFilter : explicitFilter
+        let active = shownProtocols ?? (snap.activeProtocolFilter.isEmpty ? nil : snap.activeProtocolFilter)
+        let allowed = explicitFilter.isEmpty ? active : explicitFilter
         let query = search?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let filtered = snap.packets.filter { pkt in
             if let since = sinceID, pkt.id <= since { return false }
-            if !allowed.isEmpty && !allowed.contains(pkt.protocolKind) { return false }
+            if let allowed, !allowed.contains(pkt.protocolKind) { return false }
             if !query.isEmpty && !pkt.matches(protocols: [], searchQuery: query) { return false }
             if let src = source, !src.isEmpty, !pkt.sourceAddress.localizedCaseInsensitiveContains(src) { return false }
             if let dst = destination, !dst.isEmpty, !pkt.destinationAddress.localizedCaseInsensitiveContains(dst) { return false }
