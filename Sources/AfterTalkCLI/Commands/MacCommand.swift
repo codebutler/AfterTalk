@@ -18,6 +18,7 @@ import ArgumentParser
 import Foundation
 import AfterTalkClient
 import ClassicMacArchives
+import Shared
 import Utilities
 
 struct MacCommand: AsyncParsableCommand {
@@ -459,7 +460,7 @@ struct MacCommand: AsyncParsableCommand {
                 let data = try MacCommandHelpers.readFileData(at: imageURL)
                 let volume = try HFSVolume.parse(data)
 
-                let dirID = try MacCommandHelpers.resolveHFSDirectoryID(volume: volume, path: path)
+                let dirID = try volume.directoryID(at: AFPPath.names(inSlashOrColonPath: path, volumeName: volume.volumeName))
                 let items = volume.contents(ofDirectoryID: dirID)
 
                 MacCommandHelpers.printHFSVolumeHeader(volume)
@@ -492,7 +493,7 @@ struct MacCommand: AsyncParsableCommand {
                 let data = try MacCommandHelpers.readFileData(at: imageURL)
                 let volume = try HFSVolume.parse(data)
 
-                let item = try MacCommandHelpers.resolveHFSItem(volume: volume, path: innerPath)
+                let item = try volume.item(at: AFPPath.names(inSlashOrColonPath: innerPath, volumeName: volume.volumeName))
                 guard !item.isDirectory else {
                     throw ValidationError("'\(innerPath)' is a directory; specify a file path to extract.")
                 }
@@ -1142,51 +1143,6 @@ enum MacCommandHelpers {
                 print("\(indent)[FILE] \(safeName)  \(typeStr)/\(creatorStr)  data=\(item.dataForkLength)B  rsrc=\(item.resourceForkLength)B")
             }
         }
-    }
-
-    static func splitHFSPath(_ path: String) -> [String] {
-        let normalized = path.replacingOccurrences(of: ":", with: "/")
-        return normalized
-            .split(separator: "/", omittingEmptySubsequences: true)
-            .map(String.init)
-    }
-
-    static func resolveHFSDirectoryID(volume: HFSVolume, path: String) throws -> UInt32 {
-        let components = splitHFSPath(path)
-        var currentID = HFSVolume.rootDirectoryID
-        for comp in components {
-            let children = volume.contents(ofDirectoryID: currentID)
-            guard let match = children.first(where: { $0.name.caseInsensitiveCompare(comp) == .orderedSame }) else {
-                throw ValidationError("HFS path component '\(comp)' not found in '\(path)'.")
-            }
-            guard match.isDirectory else {
-                throw ValidationError("'\(comp)' in '\(path)' is a file, not a directory.")
-            }
-            currentID = match.nodeID
-        }
-        return currentID
-    }
-
-    static func resolveHFSItem(volume: HFSVolume, path: String) throws -> HFSCatalogItem {
-        let components = splitHFSPath(path)
-        guard !components.isEmpty else {
-            throw ValidationError("Inner HFS path cannot be empty.")
-        }
-        var currentID = HFSVolume.rootDirectoryID
-        for (idx, comp) in components.enumerated() {
-            let children = volume.contents(ofDirectoryID: currentID)
-            guard let match = children.first(where: { $0.name.caseInsensitiveCompare(comp) == .orderedSame }) else {
-                throw ValidationError("HFS path component '\(comp)' not found in '\(path)'.")
-            }
-            if idx == components.count - 1 {
-                return match
-            }
-            guard match.isDirectory else {
-                throw ValidationError("'\(comp)' in '\(path)' is a file, not a directory.")
-            }
-            currentID = match.nodeID
-        }
-        throw ValidationError("Could not resolve HFS path '\(path)'.")
     }
 
     static func printResourceSummary(_ resources: [ResourceFork.Resource]) {

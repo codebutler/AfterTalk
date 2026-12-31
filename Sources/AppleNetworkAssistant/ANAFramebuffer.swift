@@ -622,6 +622,7 @@ public struct ANABufferedTilePacket: Sendable, Equatable {
     }
 }
 
+/// Puts screen-sharing packets back in order and says which ones to ask for again.
 public struct ANAScreenARQReceiver: Sendable {
     public let sessionID: UInt16
     public private(set) var lastInOrderSeq: UInt32 = 0

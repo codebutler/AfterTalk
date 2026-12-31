@@ -13,6 +13,7 @@ private let papServerLogger = Logger(label: "com.codebutler.aftertalk.pap.server
 
 // MARK: - Configuration & Received Job
 
+/// Name, type, zone and limits of a printer that AfterTalk offers on the network.
 public struct PAPServerConfiguration: Sendable, Equatable {
     public var printerName: String
     public var printerType: ClassicPrinterType
@@ -114,6 +115,7 @@ public struct PAPServerConfiguration: Sendable, Equatable {
     }
 }
 
+/// A complete print job with its sender and what its PostScript comments say about it.
 public struct PAPReceivedJob: Sendable, Equatable {
     public let id: UUID
     public let data: Data
@@ -144,6 +146,8 @@ public struct PAPReceivedJob: Sendable, Equatable {
 
 // MARK: - Server Arbitration State Machine (Inside AppleTalk Fig. 10-2)
 
+/// State of a print server's arbitration between waiting workstations (*Inside AppleTalk, 2nd Ed.*, Fig.
+/// 10-2).
 public enum PAPServerState: Equatable, Sendable {
     case blocked
     case waiting
@@ -151,6 +155,8 @@ public enum PAPServerState: Equatable, Sendable {
     case unblocked
 }
 
+/// One workstation's `OpenConn` request that takes part in arbitration (*Inside AppleTalk, 2nd Ed.*, Ch.
+/// 10).
 public struct PAPArbitrationCandidate: Equatable, Sendable {
     public let requester: AppleTalkAddress
     public let transactionID: UInt16
@@ -170,6 +176,8 @@ public struct PAPArbitrationCandidate: Equatable, Sendable {
     }
 }
 
+/// What the server does with an `OpenConn` request. The workstation that has waited longest wins (*Inside
+/// AppleTalk, 2nd Ed.*, Ch. 10).
 public enum PAPArbitrationAction: Equatable, Sendable {
     case replyBusy(PAPArbitrationCandidate)
     case startArbitration
@@ -286,6 +294,7 @@ public struct PAPArbitrationStateMachine: Sendable {
 
 // MARK: - Standalone Socket Multiplexer (for AppleTalkDatagramIO mode)
 
+/// Shares one datagram link between the listening socket and the connection sockets of a print server.
 internal final class PAPSocketMux: @unchecked Sendable {
     private let io: any AppleTalkDatagramIO
     private let lock = PAPServerLock()
@@ -414,6 +423,7 @@ internal final class PAPSocketMux: @unchecked Sendable {
     }
 }
 
+/// One socket of a ``PAPSocketMux``, used like a link of its own.
 internal final class PAPMuxedSocketIO: AppleTalkDatagramIO, AppleTalkDirectReplying, @unchecked Sendable {
     private let parentIO: any AppleTalkDatagramIO
     let socketNumber: UInt8

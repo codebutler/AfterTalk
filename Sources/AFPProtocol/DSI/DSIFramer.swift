@@ -3,6 +3,9 @@
 //
 // DSI packet framing - accumulates incoming data and extracts complete packets
 // This is a pure state machine with no network dependencies
+//
+// Every DSI packet starts with a 16-byte header whose bytes 8 to 11 give the length of the data that
+// follows (Apple Filing Protocol Specification, *DSI Packet Format*; layout in `DSIHeader.swift`).
 
 #if os(WASI)
 public import FoundationEssentials

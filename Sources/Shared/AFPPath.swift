@@ -58,6 +58,23 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
         path.split(separator: "/", omittingEmptySubsequences: true).map { swapSeparators(String($0)) }
     }
 
+    /// The exact names in a path that is written either way: with "/" as in ``names(inTyped:)``, or as an
+    /// HFS path with ":", which may start with the volume's name (`Macintosh HD:System Folder:Finder`).
+    ///
+    /// A path is an HFS path when it starts with the volume's name and ":", or has a ":" but no "/".
+    /// Spaces and "." are kept, because both can be part of a Mac name.
+    public static func names(inSlashOrColonPath path: String, volumeName: String? = nil) -> [String] {
+        let colonParts = path.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard colonParts.count > 1 else { return names(inTyped: path) }
+        let startsWithVolume = volumeName.map { isSameName(colonParts[0], $0) } ?? false
+        guard startsWithVolume || !path.contains("/") else { return names(inTyped: path) }
+        return colonParts.dropFirst(startsWithVolume ? 1 : 0).filter { !$0.isEmpty }
+    }
+
+    /// Mac file and volume names ignore case (*Inside Macintosh: Files*, Ch. 1). Written without
+    /// `caseInsensitiveCompare`, which the browser build does not have.
+    private static func isSameName(_ a: String, _ b: String) -> Bool { a.lowercased() == b.lowercased() }
+
     /// `name` as written in a typed path: the inverse of ``names(inTyped:)`` for one name.
     public static func typed(_ name: String) -> String { swapSeparators(name) }
 

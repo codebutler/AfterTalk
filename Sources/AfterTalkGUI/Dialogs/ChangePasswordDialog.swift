@@ -31,7 +31,16 @@ struct ChangePasswordDialog: Screen {
     )
 
     @UIBuilder var body: Void {
+        // The close box does what Cancel does, and like Cancel it waits while the server is answering.
+        let openBinding = Binding<Bool>(
+            get: { true },
+            set: { [self] isOpen in
+                if !isOpen && !state.login.changePassword.isWorking { state.login.cancelChangePassword() }
+            }
+        )
+
         Window("Change Password\(AfterTalkWindowID.changePassword)",
+               open: openBinding,
                size: ImVec2(dialogWidth, 0),
                sizeCondition: .always,
                isModal: true,

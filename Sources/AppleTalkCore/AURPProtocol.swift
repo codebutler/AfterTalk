@@ -18,6 +18,8 @@ public import Foundation
 
 // MARK: - Constants & Spec Parsing
 
+/// Fixed values of AURP, the AppleTalk Update-Based Routing Protocol (RFC 1504): UDP port, domain header
+/// fields and DDP packet types.
 public enum AURPConstants {
     /// Well-known UDP port for AURP (RFC 1504, Section 2.5).
     public static let defaultPort: UInt16 = 387
@@ -122,6 +124,8 @@ public enum AURPConstants {
 
 // MARK: - Domain Identifier & Domain Header (RFC 1504 Section 2.3 & 2.5)
 
+/// Names one end of an AURP tunnel: a length byte, an authority byte and an identifier (RFC 1504, Section
+/// 2.3).
 public enum AURPDomainIdentifier: Equatable, Hashable, Sendable {
     /// Null DI (`[0x01, 0x00]`, 2 bytes total).
     case null
@@ -190,6 +194,8 @@ public enum AURPDomainIdentifier: Equatable, Hashable, Sendable {
     }
 }
 
+/// Header in front of every packet in a tunnel: destination and source domain identifiers, version and
+/// packet type (RFC 1504, Section 2.5).
 public struct AURPDomainHeader: Equatable, Sendable {
     public let destinationDI: AURPDomainIdentifier
     public let sourceDI: AURPDomainIdentifier
@@ -246,6 +252,7 @@ public struct AURPDomainHeader: Equatable, Sendable {
 
 // MARK: - AURP-Tr / AURP Header, Command Codes, Flags & Error Codes
 
+/// Command code in the AURP header, which says what the packet asks for or answers (RFC 1504).
 public enum AURPCommandCode: UInt16, Sendable, Equatable {
     case riReq = 1
     case riRsp = 2
@@ -260,6 +267,8 @@ public enum AURPCommandCode: UInt16, Sendable, Equatable {
     case tickleAck = 15
 }
 
+/// Subcode of the Zone Information and Get Zones packets, which says how the zone data is laid out (RFC
+/// 1504).
 public enum AURPZoneSubcode: UInt16, Sendable, Equatable {
     case zoneInfoNonExtended = 1
     case zoneInfoExtended = 2
@@ -267,6 +276,7 @@ public enum AURPZoneSubcode: UInt16, Sendable, Equatable {
     case getDomainZoneList = 4
 }
 
+/// Flag bits of the AURP header. Their meaning depends on the command (RFC 1504).
 public struct AURPFlags: OptionSet, Sendable, Equatable, Hashable {
     public let rawValue: UInt16
 
@@ -295,6 +305,7 @@ public struct AURPFlags: OptionSet, Sendable, Equatable, Hashable {
     public static let allSUI: AURPFlags = [.suiNA, .suiNDAndNRC, .suiNDC, .suiZC]
 }
 
+/// Reason an exterior router gives when it refuses or closes a connection (RFC 1504).
 public enum AURPErrorCode: Int16, Sendable, Equatable {
     case normalClose = -1
     case routingLoop = -2
@@ -441,6 +452,7 @@ public struct AURPRouteTuple: Equatable, Hashable, Sendable {
     }
 }
 
+/// Kind of change reported by one event tuple of a Routing Information Update (RFC 1504).
 public enum AURPEventCode: UInt8, Sendable, Equatable {
     case null = 0
     case netAdded = 1
@@ -521,6 +533,7 @@ public struct AURPEventTuple: Equatable, Sendable {
 
 // MARK: - Zone Tuples & Zone Payloads (ZI-Req, ZI-Rsp, GZN, GDZL)
 
+/// One network number and the name of a zone on it, as carried in Zone Information packets (RFC 1504).
 public struct AURPZoneTuple: Equatable, Hashable, Sendable {
     public let network: UInt16
     public let zoneName: String
@@ -872,6 +885,8 @@ public enum AURPCommand: Equatable, Sendable {
 
 // MARK: - Complete AURP Wire Packet
 
+/// A whole AURP datagram: the domain header, then either a tunnelled DDP packet or an AURP command (RFC
+/// 1504).
 public struct AURPPacket: Equatable, Sendable {
     public enum Body: Equatable, Sendable {
         case appleTalkDDP(Data)

@@ -12,6 +12,7 @@ private let papLogger = Logger(label: "com.codebutler.aftertalk.pap.client")
 
 // MARK: - Errors & Result Types
 
+/// Reasons a print connection cannot be opened or used.
 public enum PAPError: Error, Sendable, Equatable, CustomStringConvertible {
     case notConnected
     case alreadyConnected
@@ -53,6 +54,8 @@ public enum PAPError: Error, Sendable, Equatable, CustomStringConvertible {
     }
 }
 
+/// What the printer answered to `OpenConn`: its socket, flow quantum and status string (*Inside
+/// AppleTalk, 2nd Ed.*, Ch. 10).
 public struct PAPOpenResult: Equatable, Sendable {
     public let connID: UInt8
     public let serverSocket: UInt8
@@ -67,6 +70,7 @@ public struct PAPOpenResult: Equatable, Sendable {
     }
 }
 
+/// Data from one `PAPRead` and whether it was the last (*Inside AppleTalk, 2nd Ed.*, Ch. 10).
 public struct PAPReadResult: Equatable, Sendable {
     public let data: Data
     public let eof: Bool

@@ -33,6 +33,8 @@ import Glibc
 
 // MARK: - LToUDP Wire Constants & Framing (WASI-safe)
 
+/// Multicast group, port and frame values of LocalTalk over UDP: LLAP frames in UDP datagrams, as Mini
+/// vMac and TashRouter send them (LLAP: *Inside AppleTalk, 2nd Ed.*, Ch. 1).
 public enum LToUDPConstants {
     /// Standard LToUDP IPv4 multicast group ("LT" = 76.84).
     public static let defaultMulticastGroup = "239.192.76.84"
@@ -205,6 +207,7 @@ public actor LToUDPPacketBus {
 
 private let ltoUDPLogger = Logger(label: "com.codebutler.aftertalk.ltoudp")
 
+/// Reasons a LocalTalk over UDP socket cannot be opened.
 public enum LToUDPError: Error, LocalizedError, Sendable {
     case socketFailed(operation: String, errno: Int32)
     case invalidAddress(String)

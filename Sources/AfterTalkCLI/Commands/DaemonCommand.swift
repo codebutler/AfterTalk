@@ -441,7 +441,13 @@ struct DaemonCommand: AsyncParsableCommand {
 
             guard let status = DaemonConfigStore.readStatus(from: statusURL) else {
                 if json {
-                    print("{\"running\":false,\"status_file\":\"\(statusURL.path)\"}")
+                    struct NotRunning: Encodable {
+                        let running = false
+                        let status_file: String
+                    }
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                    print(String(decoding: try encoder.encode(NotRunning(status_file: statusURL.path)), as: UTF8.self))
                 } else {
                     print("AfterTalk daemon is not running (no status file at \(statusURL.path)).")
                 }

@@ -5,6 +5,7 @@ public import Foundation
 #endif
 import Utilities
 
+/// A 48-bit IEEE 802 hardware address.
 public struct MacAddress: Equatable, Hashable, Sendable {
     public let bytes: [UInt8]
 
@@ -200,6 +201,8 @@ final class AARPCache {
     }
 }
 
+/// IEEE 802.2 and SNAP header values that mark DDP and AARP frames on Phase 2 EtherTalk (*Inside
+/// AppleTalk, 2nd Ed.*, Ch. 3).
 public enum EtherTalkConstants {
     public static let dsap: UInt8 = 0xAA
     public static let ssap: UInt8 = 0xAA
@@ -218,6 +221,8 @@ public enum EtherTalkConstants {
     public static let phase1BroadcastMac = MacAddress(bytes: [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
 }
 
+/// Header sizes, field masks and protocol types of the Datagram Delivery Protocol (*Inside AppleTalk, 2nd
+/// Ed.*, Ch. 4).
 public enum DDPConstants {
     public static let shortHeaderSize = 5
     public static let longHeaderSize = 13
@@ -624,6 +629,8 @@ public enum NBPParser {
     }
 }
 
+/// A parsed DDP datagram with the fields of its short or extended header (*Inside AppleTalk, 2nd Ed.*,
+/// Ch. 4, "DDP packet format").
 public struct DDPDatagram: Equatable, Sendable {
     public let source: AppleTalkAddress
     public let destination: AppleTalkAddress
@@ -1071,6 +1078,8 @@ public enum EtherTalkFramer {
     }
 }
 
+/// Builds and parses DDP datagrams with short and extended headers, and computes their checksum (*Inside
+/// AppleTalk, 2nd Ed.*, Ch. 4).
 public enum DDPHelper {
     public static func buildShortHeader(
         destination: AppleTalkAddress,

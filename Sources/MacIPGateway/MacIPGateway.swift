@@ -40,6 +40,7 @@ public enum MacIPGatewayConfigError: Error, LocalizedError, Equatable, Sendable 
     }
 }
 
+/// Name, addresses and limits of the MacIP gateway.
 public struct MacIPGatewayConfiguration: Sendable, Equatable {
     /// Canonical single-source-of-truth defaults shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
     public enum Defaults {
@@ -184,6 +185,7 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
     }
 }
 
+/// Something the gateway did, for logs and activity windows.
 public enum MacIPGatewayEvent: Sendable, Equatable {
     case started(address: AppleTalkAddress, interface: String)
     case leaseAssigned(MacIPLease)
@@ -193,6 +195,7 @@ public enum MacIPGatewayEvent: Sendable, Equatable {
     case stopped
 }
 
+/// State of the gateway and its leases at one moment.
 public struct MacIPGatewaySnapshot: Sendable, Equatable {
     public let isRunning: Bool
     public let gatewayName: String

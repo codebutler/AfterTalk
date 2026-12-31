@@ -4,6 +4,8 @@ public import FoundationEssentials
 public import Foundation
 #endif
 
+/// Sends and receives DDP datagrams on one socket, whatever the link below is (*Inside AppleTalk, 2nd
+/// Ed.*, Ch. 4).
 public protocol AppleTalkDatagramIO: Sendable {
     func open(interface: String, promiscuous: Bool) async throws
     func close() async
@@ -64,6 +66,7 @@ public protocol AppleTalkRouterConfigurable: AppleTalkDatagramIO {
     func setRouter(_ router: AppleTalkRouterInfo?) async
 }
 
+/// Sends and receives whole Ethernet frames, for code that builds its own link headers.
 public protocol AppleTalkFrameIO: Sendable {
     func sendFrame(_ frame: Data) async throws
     func readFrame() async throws -> Data?

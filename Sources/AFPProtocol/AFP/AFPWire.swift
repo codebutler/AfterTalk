@@ -88,6 +88,8 @@ public struct AFPOpenedVolume: Sendable, Equatable {
     public var bytesTotal: UInt32
 }
 
+/// Builds AFP request blocks and parses replies, with the bitmaps they use (*Inside AppleTalk, 2nd Ed.*,
+/// Ch. 13).
 public enum AFPWire {
     /// The ASP quantum: the most data one ATP transaction carries (8 × 578).
     public static let quantum = 4624

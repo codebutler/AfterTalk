@@ -16,6 +16,7 @@ public import Foundation
 
 // MARK: - RFC 5389 STUN Client
 
+/// This computer's address as the STUN server sees it (RFC 8489, XOR-MAPPED-ADDRESS).
 public struct STUNMappedAddress: Equatable, Sendable {
     public let host: String
     public let port: UInt16
@@ -115,6 +116,7 @@ public enum STUNClient {
 
 // MARK: - InMemoryPeerNetwork (Deterministic Zero-Network Link Factory for Unit & E2E Tests)
 
+/// A link between two peers in one process, for tests.
 public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable {
     public let peerID: String
     public let isRelayed: Bool
