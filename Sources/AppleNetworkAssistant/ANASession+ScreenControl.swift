@@ -74,6 +74,7 @@ extension ANASession {
         activeScreenSessionID = sessionID
         classicBatchFrameSeq = 0
         classicBatchReceivedMask = 0
+        classicBatchEndsPicture = false
         activeScreenControlMode = controlMode
         screenTilesApplied = 0
         screenPictureComplete = false
@@ -261,6 +262,7 @@ extension ANASession {
             if frameSeq != classicBatchFrameSeq {
                 classicBatchFrameSeq = frameSeq
                 classicBatchReceivedMask = 0
+                classicBatchEndsPicture = false
             }
             if pktIdx < 32 {
                 classicBatchReceivedMask |= (UInt32(1) << UInt32(pktIdx))
@@ -273,10 +275,13 @@ extension ANASession {
                     )
                 }
             }
-            if endOfFrame, Int(rect.bottom) >= fb.height { screenPictureComplete = true }
             let expectedCount = min(32, Int(lastPktIdx) + 1)
             let expectedMask: UInt32 = expectedCount >= 32 ? 0xFFFF_FFFF : ((UInt32(1) << UInt32(expectedCount)) - 1)
             let batchComplete = (expectedMask & ~classicBatchReceivedMask) == 0
+            // Every band ends with `endOfFrame`, so only the band at the bottom of the screen ends the
+            // picture, and only once a retransmission has filled any gap in its batch.
+            if endOfFrame, Int(rect.bottom) >= fb.height { classicBatchEndsPicture = true }
+            if classicBatchEndsPicture, batchComplete { screenPictureComplete = true }
             // Acknowledge immediately at batch boundary (`pktIdx == lastPktIdx || endOfFrame`),
             // or as soon as a `sub=3` retransmission fills the final missing packet (`ARD Agent`
             // `Handler_0x03` line 220: `bVar12 = (*param_3 == 3)`).

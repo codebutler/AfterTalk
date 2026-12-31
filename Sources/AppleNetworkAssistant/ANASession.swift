@@ -68,6 +68,8 @@ public actor ANASession {
     /// bit `pktIdx` = `1 << pktIdx` for `pktIdx` in `0...min(31, lastPacketIndex)`).
     internal var classicBatchFrameSeq: UInt32 = 0
     internal var classicBatchReceivedMask: UInt32 = 0
+    /// Whether the batch holds the `endOfFrame` packet that reaches the bottom of the screen.
+    internal var classicBatchEndsPicture = false
     internal var screenTilesApplied: Int = 0
     /// Whether the workstation has sent its whole screen since the last `0x23 sub=1` start.
     internal var screenPictureComplete = false
