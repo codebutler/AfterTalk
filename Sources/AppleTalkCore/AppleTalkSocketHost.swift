@@ -1,0 +1,568 @@
+// AppleTalkSocketHost.swift
+// AppleTalkCore
+//
+// One AppleTalk node for servers on a transport that carries whole datagrams: LToUDP, TashTalk, AURP,
+// peer-to-peer, or raw Ethernet through a `LocalAppleTalkService`. It does for them what
+// `AppleTalkNode` does on a frame device: it owns the address, is the only reader of the transport,
+// hands each datagram to the socket it is for, and answers name lookups and echoes.
+//
+//   transport ─▶ pump ─▶ route ─┬─▶ socket 2, 4 ─▶ services task (NBP, AEP)
+//                               ├─▶ bound socket N ─▶ its queue ─▶ its reader
+//                               └─▶ not for us, or unbound: dropped, counted
+//
+// - Inside AppleTalk, Second Edition (1990), Chapter 4: Datagram Delivery Protocol
+// - Inside AppleTalk, Second Edition (1990), Chapter 6: AppleTalk Echo Protocol
+// - Inside AppleTalk, Second Edition (1990), Chapter 7: Name Binding Protocol
+
+#if os(WASI)
+public import FoundationEssentials
+#else
+public import Foundation
+#endif
+import Logging
+
+private let logger = Logger(label: "com.codebutler.aftertalk.host")
+
+/// Gives out sockets on any `AppleTalkDatagramIO`, so that servers need not know which transport they
+/// run on.
+///
+/// The address is not fixed when the host starts. TashTalk picks its node after the port opens, and a
+/// LocalTalk node learns its network number only from a router's RTMP broadcast (*Inside AppleTalk,
+/// 2nd Ed.*, Ch. 4 p. 4-7 & Ch. 5), which may be long after the start. The host therefore asks the
+/// transport for its address again for every datagram.
+///
+/// A host can be started again after `stop()`. Sockets do not survive that.
+public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendable {
+    public struct Options: Sendable {
+        /// Open the transport in `start()` and close it in `stop()`. Otherwise it is the caller's, and
+        /// is open already.
+        public var ownsTransport = true
+        /// Use this address instead of acquiring one.
+        public var address: AppleTalkAddress?
+        /// The socket that asks for a router during the start. No server has it yet.
+        public var probeSocket: UInt8 = 0x21
+        /// How long to wait for a router's answer during the start.
+        public var routerProbeTimeout: Duration = .milliseconds(350)
+        /// Datagrams that a socket holds while its reader is busy. The oldest is dropped when full.
+        public var socketQueue = 256
+        /// Lookups and echoes held for the host itself.
+        public var servicesQueue = 512
+        /// Names on all sockets together.
+        public var names = 256
+
+        public init(ownsTransport: Bool = true, address: AppleTalkAddress? = nil) {
+            self.ownsTransport = ownsTransport
+            self.address = address
+        }
+    }
+
+    private enum Phase {
+        case stopped
+        case starting(Task<AppleTalkAddress, any Error>)
+        case running
+        /// The transport was closed under the host. `stop()` is still to come.
+        case ended
+        case stopping(Task<Void, Never>)
+    }
+
+    /// What `start()` does next.
+    private enum StartStep {
+        case done(AppleTalkAddress), attempt(Task<AppleTalkAddress, any Error>), afterStop(Task<Void, Never>)
+    }
+
+    /// What `stop()` does next.
+    private enum StopStep {
+        case done, cancel(Task<AppleTalkAddress, any Error>), end(Task<Void, Never>)
+    }
+
+    fileprivate let io: any AppleTalkDatagramIO
+    private let selfAddressing: (any AppleTalkSelfAddressingIO)?
+    private let interface: String
+    private let options: Options
+    private let sleep: @Sendable (Duration) async throws -> Void
+
+    private let lock = FrameDeviceLock()
+    private var phase = Phase.stopped
+    private var currentAddress: AppleTalkAddress?
+    private var learnedZone: String?
+    private var sockets: [UInt8: AppleTalkHostSocket] = [:]
+    private var names: NBPNameTable
+    private var dynamicNumbers = DynamicSocketNumbers()
+    private var services: DatagramQueue?
+    private var tasks: [Task<Void, Never>] = []
+    private var stats = AppleTalkNode.Statistics()
+
+    /// - Parameters:
+    ///   - io: The transport. Nothing else may read from it while the host runs.
+    ///   - interface: What `io.open` is given.
+    public convenience init(io: any AppleTalkDatagramIO, interface: String, options: Options = Options()) {
+        self.init(io: io, interface: interface, options: options, sleep: { try await Task.sleep(for: $0) })
+    }
+
+    /// - Parameter sleep: Times the pauses of the read loop. Tests pass their own.
+    init(
+        io: any AppleTalkDatagramIO, interface: String, options: Options,
+        sleep: @escaping @Sendable (Duration) async throws -> Void
+    ) {
+        self.io = io
+        self.selfAddressing = io as? any AppleTalkSelfAddressingIO
+        self.interface = interface
+        self.options = options
+        self.sleep = sleep
+        self.names = NBPNameTable(limit: options.names)
+    }
+
+    /// The node's address now, or `nil` while the host is not running.
+    public var address: AppleTalkAddress? {
+        lock.withLock { currentAddress.map { AppleTalkAddress(network: $0.network, node: $0.node, socket: 0) } }
+    }
+
+    public var hasSingleSocket: Bool { io.isSingleSocketBound }
+
+    /// Socket numbers bound now.
+    public var boundSockets: [UInt8] { lock.withLock { sockets.keys.sorted() } }
+
+    public var statistics: AppleTalkNode.Statistics {
+        lock.withLock {
+            var result = stats
+            result.overflowed += (services?.dropped ?? 0) + sockets.values.reduce(0) { $0 + $1.queue.dropped }
+            return result
+        }
+    }
+
+    // MARK: - Start and stop
+
+    /// Opens the transport, finds this node's address and starts reading. Callers that come meanwhile
+    /// share the attempt. Cancelling one of them, or `stop()`, ends it with a `CancellationError`.
+    @discardableResult
+    public func start() async throws -> AppleTalkAddress {
+        while true {
+            let step: StartStep = try lock.withLock {
+                switch phase {
+                case .running:
+                    guard let currentAddress else { throw AppleTalkNodeError.closed }
+                    return .done(currentAddress)
+                case .starting(let attempt):
+                    return .attempt(attempt)
+                case .stopping(let end):
+                    return .afterStop(end)
+                case .ended:
+                    throw AppleTalkNodeError.closed
+                case .stopped:
+                    let attempt = Task { try await self.bringUp() }
+                    phase = .starting(attempt)
+                    return .attempt(attempt)
+                }
+            }
+            switch step {
+            case .done(let address):
+                return address
+            case .attempt(let attempt):
+                return try await withTaskCancellationHandler { try await attempt.value } onCancel: { attempt.cancel() }
+            case .afterStop(let end):
+                await end.value
+            }
+        }
+    }
+
+    private func bringUp() async throws -> AppleTalkAddress {
+        do {
+            if options.ownsTransport { try await io.open(interface: interface, promiscuous: true) }
+            try Task.checkCancellation()
+            let (address, zone) = try await acquireAddress()
+            try Task.checkCancellation()
+            let queue = DatagramQueue(capacity: options.servicesQueue)
+            lock.withLock {
+                currentAddress = address
+                learnedZone = zone
+                services = queue
+                stats = AppleTalkNode.Statistics()
+                tasks = [Task { await self.pump() }, Task { await self.runServices(queue) }]
+                phase = .running
+            }
+            logger.debug("host \(address.network).\(address.node) up on \(interface)")
+            return address
+        } catch {
+            if options.ownsTransport { await io.close() }
+            lock.withLock { phase = .stopped }
+            throw error
+        }
+    }
+
+    private func acquireAddress() async throws -> (AppleTalkAddress, zone: String?) {
+        if let address = options.address {
+            try await io.setLocalAddress(network: address.network, node: address.node)
+            return (address, nil)
+        }
+        // A transport that addresses itself is not asked to take a second address: it would not receive
+        // on that one. Without a network number its address is not complete, though, so the discovery
+        // below keeps the node and asks a router for the network (Ch. 4 p. 4-7).
+        if let own = await selfAddressing?.acquiredLocalAddress(), own.network != 0 {
+            return (own, nil)
+        }
+        let (address, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: interface,
+            io: io,
+            replySocket: options.probeSocket,
+            fetchZoneList: false,
+            probeTimeout: options.routerProbeTimeout
+        )
+        return (address, discovery.myZone)
+    }
+
+    /// Closes every socket, stops reading and closes the transport if the host owns it. Returns when
+    /// that is done.
+    public func stop() async {
+        while true {
+            let step: StopStep = lock.withLock {
+                switch phase {
+                case .stopped:
+                    return .done
+                case .starting(let attempt):
+                    return .cancel(attempt)
+                case .stopping(let end):
+                    return .end(end)
+                case .running, .ended:
+                    closeSocketsLocked()
+                    tasks.forEach { $0.cancel() }
+                    tasks.removeAll()
+                    let end = Task {
+                        if self.options.ownsTransport { await self.io.close() }
+                        self.lock.withLock { self.phase = .stopped }
+                    }
+                    phase = .stopping(end)
+                    return .end(end)
+                }
+            }
+            switch step {
+            case .done:
+                return
+            case .cancel(let attempt):
+                attempt.cancel()
+                // It may have finished just before: look again.
+                _ = await attempt.result
+            case .end(let end):
+                await end.value
+                return
+            }
+        }
+    }
+
+    /// Ends every reader, so that a server notices that nothing will arrive any more.
+    private func closeSocketsLocked() {
+        for socket in sockets.values {
+            stats.overflowed += socket.queue.dropped
+            socket.queue.close()
+        }
+        sockets.removeAll()
+        names.removeAll()
+        stats.overflowed += services?.dropped ?? 0
+        services?.close()
+        services = nil
+        currentAddress = nil
+        learnedZone = nil
+    }
+
+    // MARK: - Sockets
+
+    public func bindSocket(_ number: UInt8?) async throws -> any AppleTalkServerSocket {
+        try openSocket(number)
+    }
+
+    /// Binds `number`, or the next free dynamic socket when `nil`. On a transport that has only one
+    /// socket, the first caller gets that one and later callers get ``AppleTalkNodeError/noFreeSocket``.
+    public func openSocket(_ number: UInt8? = nil, capacity: Int? = nil) throws -> AppleTalkHostSocket {
+        try lock.withLock {
+            guard case .running = phase, let currentAddress else { throw AppleTalkNodeError.closed }
+            var wanted = number
+            if io.isSingleSocketBound {
+                guard sockets.isEmpty else { throw AppleTalkNodeError.noFreeSocket }
+                if currentAddress.socket != 0 { wanted = currentAddress.socket }
+            }
+            let chosen: UInt8
+            if let wanted {
+                guard AppleTalkNode.canBind(wanted) else { throw AppleTalkNodeError.invalidSocket(wanted) }
+                guard sockets[wanted] == nil else { throw AppleTalkNodeError.socketInUse(wanted) }
+                chosen = wanted
+            } else {
+                guard let free = dynamicNumbers.take(where: { sockets[$0] == nil }) else {
+                    throw AppleTalkNodeError.noFreeSocket
+                }
+                chosen = free
+            }
+            let socket = AppleTalkHostSocket(
+                host: self, number: chosen, address: currentAddress, capacity: capacity ?? options.socketQueue
+            )
+            sockets[chosen] = socket
+            return socket
+        }
+    }
+
+    fileprivate func release(_ socket: AppleTalkHostSocket) {
+        lock.withLock {
+            guard sockets[socket.number] === socket else { return }
+            stats.overflowed += socket.queue.dropped
+            sockets[socket.number] = nil
+            names.removeAll(socket: socket.number)
+        }
+        socket.queue.close()
+    }
+
+    /// Changes the names of a socket that is still bound.
+    fileprivate func changeNames(of socket: AppleTalkHostSocket, _ change: (inout NBPNameTable) throws -> Void) throws {
+        try lock.withLock {
+            guard sockets[socket.number] === socket else { throw AppleTalkNodeError.closed }
+            try change(&names)
+        }
+    }
+
+    /// The name of this node's zone: what a router said at the start, or else what the transport knows.
+    fileprivate func localZoneName() async -> String? {
+        if let learned = lock.withLock({ learnedZone }), !learned.isEmpty { return learned }
+        return await selfAddressing?.localZoneName()
+    }
+
+    // MARK: - Reading
+
+    private func pump() async {
+        var failures = 0
+        var pacer = BurstPacer()
+        while !Task.isCancelled {
+            do {
+                let began = ContinuousClock.now
+                let received = try await io.readDDP()
+                failures = 0
+                if let received {
+                    await refreshAddress()
+                    if Task.isCancelled { return }
+                    route(received)
+                    await pacer.step()
+                } else if ContinuousClock.now - began < .milliseconds(1) {
+                    // A transport that waits for a datagram itself needs no pause here. One that cannot
+                    // wait would keep this loop busy.
+                    try await sleep(.milliseconds(5))
+                }
+            } catch {
+                if Task.isCancelled { return }
+                if let error = error as? AppleTalkIOError, error == .deviceClosed || error == .deviceNotOpen {
+                    logger.debug("host on \(interface) stopped reading: \(error)")
+                    transportEnded()
+                    return
+                }
+                // Other errors can last, for example while an interface is down: say so once and wait
+                // longer each time, up to a second.
+                if failures == 0 { logger.warning("read error on \(interface): \(error)") }
+                failures = min(failures + 1, 7)
+                try? await sleep(.milliseconds(min(1000, 10 << failures)))
+            }
+        }
+    }
+
+    private func transportEnded() {
+        lock.withLock {
+            guard case .running = phase else { return }
+            closeSocketsLocked()
+            phase = .ended
+        }
+    }
+
+    /// Takes over the address that the transport has now. An unknown part (0) does not replace a known one.
+    private func refreshAddress() async {
+        guard let live = await selfAddressing?.acquiredLocalAddress() else { return }
+        lock.withLock {
+            guard let known = currentAddress else { return }
+            let network = live.network == 0 ? known.network : live.network
+            let node = live.node == 0 ? known.node : live.node
+            guard network != known.network || node != known.node else { return }
+            logger.debug("host on \(interface) is now \(network).\(node)")
+            let address = AppleTalkAddress(network: network, node: node, socket: known.socket)
+            currentAddress = address
+            for socket in sockets.values { socket.moved(to: address) }
+        }
+    }
+
+    private func route(_ datagram: AppleTalkDatagram) {
+        let target: DatagramQueue? = lock.withLock {
+            guard let currentAddress, Self.accepts(datagram, at: currentAddress) else {
+                stats.filtered += 1
+                return nil
+            }
+            switch AppleTalkNodeRouting.destination(of: datagram) {
+            case .services:
+                // RTMP is the transport's business: it learns its network number from it.
+                guard datagram.destinationSocket != RTMPConstants.socket else {
+                    stats.filtered += 1
+                    return nil
+                }
+                stats.routed += 1
+                return services
+            case .socket(let number):
+                guard let socket = sockets[number] else {
+                    stats.unbound += 1
+                    return nil
+                }
+                stats.routed += 1
+                return socket.queue
+            case .drop:
+                stats.filtered += 1
+                return nil
+            }
+        }
+        target?.push(datagram)
+    }
+
+    /// Whether a datagram from the transport is for the node at `local`.
+    ///
+    /// - It did not come from this node: some links hand back what was sent.
+    /// - It is for the broadcast node 255, on any network: a transport delivers only broadcasts for
+    ///   its own cable, and the number may be any in the cable's range (*Inside AppleTalk, 2nd Ed.*,
+    ///   Ch. 4).
+    /// - Or it is for this node on this network. A promiscuous Ethernet interface also delivers
+    ///   datagrams for the same node number on another network. Network 0 means "this network", and
+    ///   until this node knows its network, any number may be meant.
+    /// - Or it is a name lookup for node 0, which is how a router sends a `FwdReq` to every node of a
+    ///   network (Ch. 7 & Ch. 8 p. 8-20).
+    static func accepts(_ datagram: AppleTalkDatagram, at local: AppleTalkAddress) -> Bool {
+        if datagram.sourceNode == local.node, datagram.sourceNet == local.network || datagram.sourceNet == 0 {
+            return false
+        }
+        if datagram.destinationNode == 0xFF { return true }
+        guard datagram.destinationNet == 0 || local.network == 0 || datagram.destinationNet == local.network else {
+            return false
+        }
+        if datagram.destinationNode == 0 {
+            return datagram.protocolType == DDPConstants.protocolNBP
+                && datagram.destinationSocket == NBPConstants.nisSocket
+        }
+        return datagram.destinationNode == local.node
+    }
+
+    // MARK: - NBP and AEP
+
+    /// Answers lookups and echoes. A task of its own, so that a reply that cannot be sent yet does not
+    /// hold up the other sockets.
+    private func runServices(_ queue: DatagramQueue) async {
+        var pacer = BurstPacer()
+        while !Task.isCancelled {
+            guard let datagram = try? await queue.pop() else { return }
+            await pacer.step()
+            let state = lock.withLock { currentAddress.map { ($0, learnedZone, names) } }
+            guard let (address, zone, names) = state else { return }
+            if datagram.protocolType == DDPConstants.protocolNBP {
+                await io.answerNBPLookup(datagram, at: address, localZone: zone) { names.candidates(for: $0) }
+            } else if let reply = AEPResponder.makeReply(for: datagram, localAddress: address) {
+                // Most transports answer echoes themselves and do not pass them on.
+                try? await io.sendReply(
+                    [reply.payload], to: reply.destination, from: reply.sourceSocket,
+                    protocolType: reply.protocolType, replyingTo: reply.replyHardwareAddress
+                )
+            }
+        }
+    }
+}
+
+/// One bound socket of an ``AppleTalkSocketHost``. Reads return only datagrams for it, and everything
+/// it sends leaves from it. After `close()`, reading and sending throw `AppleTalkIOError.deviceClosed`.
+public final class AppleTalkHostSocket: AppleTalkServerSocket, AppleTalkSelfAddressingIO, AppleTalkDeliveryFeedback,
+    @unchecked Sendable {
+    public let number: UInt8
+    public let isNonExtendedLocalTalk: Bool
+    public let isSingleSocketBound: Bool
+    let queue: DatagramQueue
+    private let host: AppleTalkSocketHost
+    private let lock = FrameDeviceLock()
+    private var address: AppleTalkAddress
+    private var pacer = BurstPacer()
+
+    fileprivate init(host: AppleTalkSocketHost, number: UInt8, address: AppleTalkAddress, capacity: Int) {
+        self.host = host
+        self.number = number
+        self.address = AppleTalkAddress(network: address.network, node: address.node, socket: number)
+        self.queue = DatagramQueue(capacity: capacity)
+        self.isNonExtendedLocalTalk = host.io.isNonExtendedLocalTalk
+        self.isSingleSocketBound = host.io.isSingleSocketBound
+    }
+
+    /// The address that others reach this socket at now. It changes when the transport learns its
+    /// network number, so ask each time instead of keeping it.
+    public var boundAddress: AppleTalkAddress { lock.withLock { address } }
+    public var isClosed: Bool { queue.isClosed }
+    /// Datagrams dropped because this socket's queue was full.
+    public var droppedDatagrams: Int { queue.dropped }
+
+    fileprivate func moved(to node: AppleTalkAddress) {
+        lock.withLock { address = AppleTalkAddress(network: node.network, node: node.node, socket: number) }
+    }
+
+    // MARK: AppleTalkDatagramIO
+
+    /// The host has opened the transport already.
+    public func open(interface: String, promiscuous: Bool) async throws {}
+
+    /// Ignored: the address belongs to the host.
+    public func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+
+    /// Releases the socket and its names. Safe to call more than once.
+    public func close() async { closeNow() }
+
+    public func closeNow() { host.release(self) }
+
+    /// Sends from this socket. `sourceSocket` is ignored: a socket sends as itself.
+    public func sendDDP(
+        destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data
+    ) async throws {
+        guard !isClosed else { throw AppleTalkIOError.deviceClosed }
+        try await host.io.sendDDP(
+            destination: destination, sourceSocket: number, protocolType: protocolType, payload: payload
+        )
+    }
+
+    public func sendDDPBatch(
+        destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]
+    ) async throws {
+        guard !isClosed else { throw AppleTalkIOError.deviceClosed }
+        try await host.io.sendDDPBatch(
+            destination: destination, sourceSocket: number, protocolType: protocolType, payloads: payloads
+        )
+    }
+
+    public func sendDDPReplies(
+        destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
+    ) async throws {
+        guard !isClosed else { throw AppleTalkIOError.deviceClosed }
+        try await host.io.sendReply(
+            payloads, to: destination, from: number, protocolType: protocolType, replyingTo: hardwareAddress
+        )
+    }
+
+    /// The next datagram for this socket, however long that takes.
+    public func readDDP() async throws -> AppleTalkDatagram? {
+        let datagram = try await queue.pop()
+        if lock.withLock({ pacer.count() }) { await Task.yield() }
+        return datagram
+    }
+
+    // MARK: Address and names
+
+    public func acquiredLocalAddress() async -> AppleTalkAddress? { boundAddress }
+
+    public func localZoneName() async -> String? { await host.localZoneName() }
+
+    public func deliveryFailed(to address: AppleTalkAddress) async {
+        await (host.io as? any AppleTalkDeliveryFeedback)?.deliveryFailed(to: address)
+    }
+
+    public func registerNBPName(object: String, type: String, zone: String) throws {
+        try host.changeNames(of: self) {
+            try $0.register(NBPName(object: object, type: type, zone: zone), socket: number)
+        }
+    }
+
+    public func replaceNBPNames(_ names: [NBPName]) throws {
+        try host.changeNames(of: self) { try $0.replace(with: names, socket: number) }
+    }
+
+    public func answerNBPLookups(with source: NBPNameSource?) throws {
+        try host.changeNames(of: self) { $0.setSource(source, socket: number) }
+    }
+}
