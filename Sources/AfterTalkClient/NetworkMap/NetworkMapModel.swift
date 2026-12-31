@@ -13,6 +13,7 @@
 // - Level 3: Active devices hanging cleanly from their Level-2 gateway.
 
 public import Foundation
+import PAPProtocol
 
 // MARK: - Persisted Main Window View Mode & Map Orientation
 
@@ -444,6 +445,14 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
 
     public var supportsPrinting: Bool {
         printerID != nil || services.contains(.pap)
+    }
+
+    /// Whether AfterTalk can print to this node. Its printers may be of a kind without a driver
+    /// (``PrinterDrivers``), which only Macs with that printer's own driver can use.
+    public var canPrint: Bool {
+        guard supportsPrinting else { return false }
+        let printers = rawServiceNames.filter { ClassicPrinterType.from(nbpType: $0) != nil }
+        return printers.isEmpty || printers.contains { PrinterDrivers.driver(forNBPType: $0) != nil }
     }
 
     public var supportsRemoteControl: Bool {
