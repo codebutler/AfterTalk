@@ -2296,6 +2296,9 @@ struct NetworkMapView: Screen {
             if node.kind == .hub {
                 return ("PAP Print Server", "Virtual LaserWriter & CUPS Bridge Active")
             }
+            if !node.canPrint {
+                return ("AppleTalk Printer", "Only for Macs with its driver")
+            }
             return ("PAP Printing", "AppleTalk Printer, Ready via PAP")
 
         case .ppc:

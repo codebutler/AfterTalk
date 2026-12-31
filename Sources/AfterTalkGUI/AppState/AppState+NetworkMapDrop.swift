@@ -379,7 +379,7 @@ extension AppState {
             if let byAddr = chooserPrinters.printers.first(where: { $0.network == net && $0.node == nd }) {
                 return byAddr
             }
-            let nbpType = node.rawServiceNames.first(where: { ClassicPrinterType.from(nbpType: $0) != nil })
+            let nbpType = node.rawServiceNames.first(where: { PrinterDrivers.driver(forNBPType: $0) != nil })
                 ?? "LaserWriter"
             return DiscoveredServer(
                 object: node.title,

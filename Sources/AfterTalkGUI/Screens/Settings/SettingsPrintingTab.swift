@@ -573,7 +573,7 @@ extension SettingsScreen {
                     Combo(
                         "##ap_draft_type",
                         currentItem: typeBinding,
-                        items: ClassicPrinterType.allCases.map(\.displayName)
+                        items: PrinterDrivers.supportedTypes.map(\.displayName)
                     )
                     .itemWidth(typeW)
                     SameLine(spacing: 6)
