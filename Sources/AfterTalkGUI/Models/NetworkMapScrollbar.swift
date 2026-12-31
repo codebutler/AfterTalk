@@ -90,12 +90,19 @@ struct NetworkMapScrollbar: Equatable {
         max(1, end - start - (Self.arrowSize * 2 - 2))
     }
 
-    /// The thumb as drawn, along `axis` in screen points.
-    var thumb: ClosedRange<Float> {
-        let size = min(trackLength, max(Self.minThumbSize, (grabMax - grabMin) * trackLength))
-        let middle = start + (grabMin + grabMax) * 0.5 * trackLength
-        let top = min(start + trackLength - size, max(start, middle - size * 0.5))
-        return top...(top + size)
+    /// The points the thumb covers, along `axis`: the same whole points, cut off the same way, as
+    /// `_draw_vertical_scrollbar` and `_draw_horizontal_scrollbar` in `platinum_cdef.cpp`.
+    var thumb: Range<Float> {
+        let start = start.rounded()
+        let track = max(1, end.rounded() - start - (Self.arrowSize * 2 - 2))
+        var top = (grabMin * track).rounded(.towardZero)
+        var size = (grabMax * track).rounded(.towardZero) - top
+        if size < Self.minThumbSize {
+            size = Self.minThumbSize
+            top = ((grabMin + grabMax) * 0.5 * track).rounded(.towardZero) - size * 0.5
+        }
+        top = min(max(top, 0), max(0, track - size))
+        return (start + top)..<(start + top + size)
     }
 
     /// What a press at `position` (y for the vertical bar, x for the horizontal one) does.

@@ -171,7 +171,7 @@ struct LToUDPTests {
 
         // 1. Short DDP (lapType = 1)
         let shortPayload = Data("hello short ddp".utf8)
-        try await nodeA.sendShortDDP(
+        try await nodeA.sendDDP(
             destination: AppleTalkAddress(network: 0, node: 22, socket: 250),
             sourceSocket: 244,
             protocolType: DDPConstants.protocolATP,
@@ -190,7 +190,7 @@ struct LToUDPTests {
         try await nodeA.setLocalAddress(network: 100, node: 11)
         try await nodeB.setLocalAddress(network: 100, node: 22)
         let longPayload = Data("hello long ddp".utf8)
-        try await nodeA.sendLongDDP(
+        try await nodeA.sendDDP(
             destination: AppleTalkAddress(network: 100, node: 22, socket: 250),
             sourceSocket: 244,
             protocolType: DDPConstants.protocolATP,

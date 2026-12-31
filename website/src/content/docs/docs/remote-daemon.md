@@ -194,6 +194,8 @@ aft daemon remote ws-status wss://192.168.1.50:8749/ws \
   --identity-path ~/.config/aftertalk/client-id.json
 ```
 
+In the desktop app, open **Switch Host… → Add…**, expand **Direct LAN Connection (Advanced)**, and enter the daemon's `wss://` address and an Admin Key. Compare the certificate fingerprint with the one that the daemon printed before you trust it. AfterTalk then saves the host, and **Connect** checks later that it still accepts this computer. The desktop app's controls keep applying to this computer: to manage the daemon, use its admin page in a browser or `aft daemon remote`.
+
 Supported `--tls-mode` values:
 - `auto` *(default)* — generates and persists a self-signed X.509 v3 ECDSA P-384 certificate (`lan-tls-cert.pem` / `0600` `lan-tls-key.pem`) next to `daemon.json` and reports its SHA-256 fingerprint in `daemon-status.json` and `/healthz`.
 - `custom` — uses your own PEM files via `--tls-cert` and `--tls-key`.

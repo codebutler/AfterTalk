@@ -258,6 +258,9 @@ struct SetupWizardScreen: Screen {
             )
         }
 
+        if !appState.remoteHost.pairingStatus.isEmpty {
+            Caption(appState.remoteHost.pairingStatus, wrapped: true)
+        }
         if !appState.remoteHost.errorMessage.isEmpty {
             Spacing()
             ErrorText(appState.remoteHost.errorMessage)
@@ -915,6 +918,7 @@ struct SetupWizardScreen: Screen {
         let trailing: [DialogButton] = [
             DialogButton("Go Back", minWidth: 92, enabled: !isFirst) { [self] in
                 if let prev = step.previous(mode: wizard.setupMode) {
+                    if isRemoteStep { appState.remoteHost.cancelHostCheck() }
                     wizard.currentStep = prev
                 }
             },

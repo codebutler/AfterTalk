@@ -190,17 +190,21 @@ public final class AppleTalkNode: @unchecked Sendable {
     public static let echoerSocket: UInt8 = 4
     static let protocolAEP: UInt8 = 4
 
+    /// Whether a client may bind `number`: not 0 and 255, and not the sockets of the node's own RTMP,
+    /// NBP and AEP processes (*Inside AppleTalk, 2nd Ed.*, Ch. 4 p. 4-5).
+    static func canBind(_ number: UInt8) -> Bool {
+        ![0, 255, RTMPConstants.socket, NBPConstants.nisSocket, echoerSocket].contains(number)
+    }
+
     public let limits: Limits
     let service: LocalAppleTalkService
     private let lock = FrameDeviceLock()
     private let servicesQueue: DatagramQueue
 
     private var sockets: [UInt8: AppleTalkSocket] = [:]
-    /// Registered NBP entity names on this node, each carrying a per-socket
-    /// 8-bit enumerator (`0...255`) per *Inside AppleTalk*, 2nd Ed., Ch. 7 p. 7-9 & Fig. 7-2 (p. 7-15).
-    private var names: [NBPRegisteredName] = []
+    private var names: NBPNameTable
     private var lookups: [UInt8: LookupCollector] = [:]
-    private var nextDynamic = dynamicSockets.lowerBound
+    private var dynamicNumbers = DynamicSocketNumbers()
     private var acquisition: Task<AppleTalkAddress, any Error>?
     private var currentAddress: AppleTalkAddress?
     private var routerInfo: AppleTalkRouterInfo?
@@ -218,6 +222,7 @@ public final class AppleTalkNode: @unchecked Sendable {
         isDirectNetwork: @escaping @Sendable (UInt16) -> Bool = { _ in false }
     ) {
         self.limits = limits
+        self.names = NBPNameTable(limit: limits.names)
         // AppleTalkNode runs its own Echoer in `runServices()` (supporting intranode echoes and stats).
         self.service = LocalAppleTalkService(
             device: device, mac: mac, autoRespondToAEP: false, isDirectNetwork: isDirectNetwork
@@ -465,14 +470,13 @@ public final class AppleTalkNode: @unchecked Sendable {
             if isClosed { throw AppleTalkNodeError.closed }
             let chosen: UInt8
             if let number {
-                guard number != 0, number != 255, number != RTMPConstants.socket,
-                      number != NBPConstants.nisSocket, number != Self.echoerSocket else {
-                    throw AppleTalkNodeError.invalidSocket(number)
-                }
+                guard Self.canBind(number) else { throw AppleTalkNodeError.invalidSocket(number) }
                 guard sockets[number] == nil else { throw AppleTalkNodeError.socketInUse(number) }
                 chosen = number
             } else {
-                guard let free = nextFreeDynamicSocket() else { throw AppleTalkNodeError.noFreeSocket }
+                guard let free = dynamicNumbers.take(where: { sockets[$0] == nil }) else {
+                    throw AppleTalkNodeError.noFreeSocket
+                }
                 chosen = free
             }
             let socket = AppleTalkSocket(
@@ -485,53 +489,21 @@ public final class AppleTalkNode: @unchecked Sendable {
         }
     }
 
-    /// Round-robin over the dynamic range, so a released number is not handed
-    /// out again at once (late datagrams for an old session go nowhere).
-    private func nextFreeDynamicSocket() -> UInt8? {
-        let range = Self.dynamicSockets
-        let count = Int(range.upperBound - range.lowerBound) + 1
-        for step in 0..<count {
-            let offset = (Int(nextDynamic - range.lowerBound) + step) % count
-            let candidate = range.lowerBound + UInt8(offset)
-            if sockets[candidate] == nil {
-                let following = (offset + 1) % count
-                nextDynamic = range.lowerBound + UInt8(following)
-                return candidate
-            }
-        }
-        return nil
-    }
-
     func release(_ socket: AppleTalkSocket) {
         lock.withLock {
             if sockets[socket.address.socket] === socket {
                 sockets[socket.address.socket] = nil
             }
-            names.removeAll { $0.socket == socket.address.socket }
+            names.removeAll(socket: socket.address.socket)
         }
         socket.queue.close()
     }
 
-    func register(object: String, type: String, zone: String, socket: AppleTalkSocket) throws {
-        for field in [object, type, zone] where !AppleTalkNameCodec.fitsNameField(field) {
-            throw AppleTalkNodeError.invalidName
-        }
+    /// Changes the names of a socket that is still bound.
+    func changeNames(of socket: AppleTalkSocket, _ change: (inout NBPNameTable) throws -> Void) throws {
         try lock.withLock {
             guard sockets[socket.address.socket] === socket else { throw AppleTalkNodeError.closed }
-            // Registering the same name on the same socket again is a no-op.
-            if names.contains(where: { $0.object == object && $0.type == type && $0.zone == zone && $0.socket == socket.address.socket }) {
-                return
-            }
-            guard names.count < limits.names else { throw AppleTalkNodeError.limitReached }
-            let usedEnumerators = Set(names.filter { $0.socket == socket.address.socket }.map(\.enumerator))
-            // Per Inside AppleTalk Ch. 7 p. 7-9 & Fig. 7-2 (p. 7-15), each alias registered
-            // on the same socket carries a distinct 8-bit enumerator (0...255).
-            guard let nextEnum = (UInt8(0)...UInt8.max).first(where: { !usedEnumerators.contains($0) }) else {
-                throw AppleTalkNodeError.limitReached
-            }
-            names.append(NBPRegisteredName(
-                object: object, type: type, zone: zone, socket: socket.address.socket, enumerator: nextEnum
-            ))
+            try change(&names)
         }
     }
 
@@ -731,7 +703,7 @@ public final class AppleTalkNode: @unchecked Sendable {
             guard let (address, localZone, names) = namesTable(),
                   let reply = NBPResponder.reply(
                       to: datagram, at: address, localZone: localZone,
-                      isNonExtendedLink: service.isNonExtendedLocalTalk, names: names
+                      isNonExtendedLink: service.isNonExtendedLocalTalk, candidates: names.candidates(for:)
                   ) else { return }
             for packet in reply.packets {
                 do {
@@ -773,7 +745,7 @@ public final class AppleTalkNode: @unchecked Sendable {
 
     /// This node's address, the name of its zone if a router told it, and its names table. `nil`
     /// before the node has an address.
-    private func namesTable() -> (address: AppleTalkAddress, localZone: String?, names: [NBPRegisteredName])? {
+    private func namesTable() -> (address: AppleTalkAddress, localZone: String?, names: NBPNameTable)? {
         lock.withLock {
             guard let local = currentAddress else { return nil }
             if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
@@ -787,10 +759,12 @@ public final class AppleTalkNode: @unchecked Sendable {
     /// Names registered on this node that match a lookup made by the node itself.
     func localMatches(object: String, type: String, zone: String) -> [NBPTuple] {
         guard let (address, localZone, names) = namesTable() else { return [] }
-        return names
-            .filter {
-                $0.matches(object: object, type: type) && $0.isInZone(zone, localZone: localZone, scope: .link)
-            }
+        let request = NBPTuple(
+            network: address.network, node: address.node, socket: NBPConstants.nisSocket, enumerator: 0,
+            object: object, type: type, zone: zone
+        )
+        return names.candidates(for: request)
+            .filter { $0.isInZone(zone, localZone: localZone, scope: .link) }
             .map { $0.tuple(network: address.network, node: address.node) }
     }
 
@@ -970,8 +944,8 @@ final class LookupCollector {
 /// One bound DDP socket on a node: reads return only datagrams addressed to
 /// it; sends leave from it. `close()` releases the number; later reads and
 /// sends throw `AppleTalkIOError.deviceClosed`.
-public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegistering, AppleTalkDeliveryFeedback,
-    AppleTalkDirectReplying, AppleTalkLinkVerifying, @unchecked Sendable {
+public final class AppleTalkSocket: AppleTalkServerSocket, AppleTalkDeliveryFeedback, AppleTalkLinkVerifying,
+    @unchecked Sendable {
     public let address: AppleTalkAddress
     let queue: DatagramQueue
     private weak var node: AppleTalkNode?
@@ -1074,8 +1048,20 @@ public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegiste
     }
 
     public func registerNBPName(object: String, type: String, zone: String) throws {
+        try changeNames { try $0.register(NBPName(object: object, type: type, zone: zone), socket: number) }
+    }
+
+    public func replaceNBPNames(_ names: [NBPName]) throws {
+        try changeNames { try $0.replace(with: names, socket: number) }
+    }
+
+    public func answerNBPLookups(with source: NBPNameSource?) throws {
+        try changeNames { $0.setSource(source, socket: number) }
+    }
+
+    private func changeNames(_ change: (inout NBPNameTable) throws -> Void) throws {
         guard let node else { throw AppleTalkIOError.deviceClosed }
-        try node.register(object: object, type: type, zone: zone, socket: self)
+        try node.changeNames(of: self, change)
     }
 }
 
