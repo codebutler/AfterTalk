@@ -6,9 +6,10 @@ Every cryptographic derivation, Nostr event envelope, JSON schema, WebRTC DataCh
 
 | Layer | Native Swift (`Sources/`) | Browser / WASI (`scripts/wasm/demo/`, `Sources/AfterTalkGUI/WASI/`) |
 | --- | --- | --- |
-| **Identity, Bech32, PoW, BIP-340** | `Sources/AppleTalkP2P/P2PIdentity.swift` | `scripts/wasm/demo/p2p-crypto.mjs` |
+| **Keys, signed and sealed messages, records** | `Sources/HybridCrypto/`, `Sources/CPostQuantum/` | `scripts/wasm/crypto/hybrid.mjs` |
+| **Identity, Bech32, BIP-340** | `Sources/AppleTalkP2P/P2PIdentity.swift`, `P2PIdentity+PeerCode.swift` | `scripts/wasm/demo/p2p-crypto.mjs`, `scripts/wasm/crypto/bech32.mjs`, `scripts/wasm/crypto/nostr.mjs` |
 | **Trust Store & AFP Share ACLs** | `Sources/AppleTalkP2P/TrustStore.swift`, `Sources/AFPServer/AFPServerConfig.swift`, `Sources/AFPServer/AFPServerTransport.swift` | `Sources/AppleTalkP2P/TrustStore.swift` (compiled into WASI) |
-| **Nostr / Trystero Signaling** | `Sources/AppleTalkP2P/SignalingModels.swift`, `Sources/AppleTalkP2P/TrysteroSignaling.swift` | `scripts/wasm/demo/p2p-nostr.mjs`, `scripts/wasm/demo/p2p-crypto.mjs` |
+| **Nostr / Trystero Signaling** | `Sources/AppleTalkP2P/SignalingModels.swift`, `Sources/AppleTalkP2P/P2PMessages.swift`, `Sources/AppleTalkP2P/TrysteroSignaling.swift` | `scripts/wasm/demo/p2p-nostr.mjs`, `scripts/wasm/demo/p2p-crypto.mjs` |
 | **WebRTC DataChannel Transport** | `Sources/AppleTalkP2P/WebRTCDataChannelTransport.swift`, `Sources/AppleTalkP2P/PeerTransportModels.swift`, `Sources/AppleTalkP2P/PeerTransport.swift` | `scripts/wasm/demo/p2p-bridge.mjs` |
 | **Bridge, Control Channel & Filter** | `Sources/AppleTalkP2P/P2PAppleTalkBridge.swift` | `Sources/AppleTalkP2P/P2PAppleTalkBridge.swift` (compiled into WASI), `scripts/wasm/demo/p2p-bridge.mjs` |
 | **Low-Latency DDP Priority Queue** | `Sources/AppleTalkP2P/P2PGameModeScheduler.swift` | `Sources/AppleTalkP2P/P2PGameModeScheduler.swift` (compiled into WASI) |
@@ -26,61 +27,74 @@ AfterTalk P2P lets Classic Macs and modern AfterTalk nodes share AppleShare volu
 Core design goals:
 
 1. **Zero Central Infrastructure (Serverless Signaling):** Rendezvous uses standard public NIP-01 Nostr WebSocket relays (`wss://`), matching Trystero's topic-isolation pattern. Relays see only ephemeral secp256k1 pubkeys, hashed topic tags, and AEAD ciphertexts; they never see IP addresses in public presence cards and cannot read Trust Inbox or SDP payloads.
-2. **Pairwise Cryptographic Trust Model:** Every node holds a single persistent 32-byte Ed25519 master seed from which its signing identity, X25519 encryption key, Bech32 peer code (`aft1...`), short fingerprint, and default virtual AppleTalk address are deterministically derived. Relationships are strictly pairwise (`Trusted Peer` or opt-in `Public Guest`), with per-peer service permissions, per-share AFP ACLs, and instant session revocation.
+2. **Pairwise Cryptographic Trust Model:** Every node holds a single persistent 32-byte master seed from which its hybrid signing and encryption keys, Bech32 peer code (`aft1...`), short fingerprint, and default virtual AppleTalk address are deterministically derived. Relationships are strictly pairwise (`Trusted Peer` or opt-in `Public Guest`), with per-peer service permissions, per-share AFP ACLs, and instant session revocation.
 3. **DDP-Only Layer-3 Tunneling:** The P2P data plane carries raw AppleTalk Long-Header DDP datagrams (`13..599` bytes per datagram) over an unreliable, unordered WebRTC DataChannel (`"ddp"`), paired with a reliable, ordered JSON control channel (`"ctrl"`). Raw Ethernet broadcast noise (ARP, IPv4, IPv6, mDNS) and TCP/IP traffic are never tunneled over P2P.
 4. **Native ↔ Browser Wire Compatibility:** Native Swift nodes use vendored `libdatachannel` (`libjuice` ICE/STUN/TURN + `CNIOBoringSSL` DTLS 1.2 + `usrsctp` SCTP/DCEP), while browser `/demo/` nodes use standard `WebSocket` + `RTCPeerConnection` (with zero Wisp proxy dependency). Both sides execute byte-identical crypto, Nostr framing, SDP glare resolution, and `"ddp"`/`"ctrl"` DataChannel framing.
-5. **Strict Router & GlobalTalk Isolation:** When bridged into `AppleTalkRouter`, `.p2p` exterior ports enforce unconditional exterior-to-exterior isolation (no `.p2p ↔ .p2p`, `.p2p ↔ .aurp`, or `.aurp ↔ .aurp` transit) and restrict LAN bridging strictly to directly connected local segments (`distance == 0 && nextIR == nil`), preventing accidental route leakage or forwarding across external Apple Internet Router / GlobalTalk networks.
+5. **Post-Quantum Security:** Every signature and every key agreement combines an established elliptic-curve algorithm with a post-quantum one (§2.1), and AfterTalk encrypts its traffic itself instead of relying on DTLS (§4.4). Traffic recorded today therefore stays secret even if a quantum computer breaks elliptic curves later.
+6. **Strict Router & GlobalTalk Isolation:** When bridged into `AppleTalkRouter`, `.p2p` exterior ports enforce unconditional exterior-to-exterior isolation (no `.p2p ↔ .p2p`, `.p2p ↔ .aurp`, or `.aurp ↔ .aurp` transit) and restrict LAN bridging strictly to directly connected local segments (`distance == 0 && nextIR == nil`), preventing accidental route leakage or forwarding across external Apple Internet Router / GlobalTalk networks.
 
 ---
 
 ## 2. Cryptographic Identities, Peer Codes & Trust Model
 
-### 2.1 Persistent Node Identity & Key Derivation (`NodeIdentity`)
+### 2.1 Persistent Node Identity & Key Derivation (`NodeIdentity`, `NodeKeys`)
 
-A node's entire cryptographic identity is derived deterministically from a single **32-byte Ed25519 private seed** (`seed`), so identity backup and restore require safeguarding only 32 bytes.
+All keys of a node are derived from one random **32-byte seed**, so a backup holds a single secret, and yet no two algorithms share a key.
+
+Every key is a **hybrid** of a post-quantum algorithm of NSA's CNSA 2.0 family and an established elliptic-curve one. An attacker has to break both. There is one fixed set of algorithms and no negotiation, so nobody can talk two peers into a weaker one.
+
+| Purpose | Algorithm | Specification |
+| --- | --- | --- |
+| Signatures | ML-DSA-65 and Ed25519 together | `MLDSA65-Ed25519-SHA512` in draft-ietf-lamps-pq-composite-sigs; FIPS 204; RFC 8032 |
+| Key encapsulation | X-Wing: ML-KEM-768 and X25519 together | draft-connolly-cfrg-xwing-kem; FIPS 203; RFC 7748 |
+| Encryption | AES-256-GCM | FIPS 197, SP 800-38D |
+| Hashes, key derivation | SHA-256, HKDF-SHA256, HMAC-SHA256 | FIPS 180-4, RFC 5869, RFC 2104 |
+
+ML-DSA and ML-KEM come from BoringSSL natively (`CPostQuantum`) and from `@noble/post-quantum` in the browser (`scripts/wasm/crypto/hybrid.mjs`).
 
 - **Native persistence:** `~/.config/aftertalk/p2p_identity.json` (`0o600` permissions):
   ```json
   { "version": 1, "seedHex": "<64-lowercase-hex-chars>" }
   ```
   The file is created with these permissions, never widened afterwards. If it exists but cannot be read or decoded, the node reports the error and leaves the file alone; it must not replace the identity with a new one.
-- **Canonical spelling:** Key fields accept ASCII hex digits only, so each key has exactly one `peerID`.
-- **Browser / WASI persistence:** Stored in browser IndexedDB (`DemoPersistenceStore` key `p2pIdentitySeedHex`), derived by `p2p-crypto.mjs`, and injected into WASI before `wasi_gui_init` (mirrored to `~/.config/aftertalk/p2p_identity_wasi.json`, `version: 2`).
+- **Browser persistence:** the seed is stored in IndexedDB (`DemoPersistenceStore` key `p2pIdentitySeedHex`). The page's JavaScript owns the keys and does all signing and encryption. The WebAssembly app only learns peer IDs.
 
-Derivations from `seed` (32 bytes):
+Derivations from `seed` (32 bytes), where `derive(name) = HKDF-SHA256(IKM = seed, salt = "aftertalk.identity.v2", info = name, L = 32)`:
 
 | Derived Artifact | Algorithm / Specification | Format / Range |
 | --- | --- | --- |
-| **Ed25519 Signing Keypair** | RFC 8032 §5.1 (`Curve25519.Signing.PrivateKey(rawRepresentation: seed)`) | 32-byte `signingPublicKey` |
-| **Canonical `peerID`** | `lowercase_hex(signingPublicKey)` | 64 lowercase ASCII hex chars |
-| **X25519 Encryption Seed** | `HKDF-SHA256(IKM = seed, salt = UTF8("aftertalk.x25519.v1"), info = UTF8("encryption-key"), L = 32)` (RFC 5869) | 32 bytes |
-| **X25519 Encryption Keypair** | RFC 7748 (`Curve25519.KeyAgreement.PrivateKey(rawRepresentation: x25519Seed)`) | 32-byte `encryptionPublicKey` (`encryptionPublicKeyHex` = 64 lowercase hex chars) |
-| **Short Fingerprint** | `H = SHA256(signingPublicKey)`; `UPPER_HEX(H[0..1]) + "-" + UPPER_HEX(H[2..3])` | `XXXX-XXXX` (e.g., `FE81-2C12`) |
-| **Default Virtual Network** | `H = SHA256(UTF8("aftertalk.net.v1:") \|\| signingPublicKey)`; `10000 + (UInt16_BE(H[0..1]) % 55000)` | `UInt16` in `10000...64999` |
-| **Default Virtual Node** | `H = SHA256(UTF8("aftertalk.node.v1:") \|\| signingPublicKey)`; `1 + (H[0] % 253)` | `UInt8` in `1...253` |
-| **Browser Default Display Name** | Strip non-hex ASCII chars from `fingerprint`, uppercase, take first 4 hex chars right-padded with `'0'` → `"AfterTalk-<4HEX>"` | `14` ASCII bytes (e.g., `AfterTalk-FE81`; fits 31-byte NBP/AFP limit) |
+| **ML-DSA-65 key** | `derive("mldsa65")` as the seed ξ of FIPS 204 algorithm 1 | 1952-byte public key |
+| **Ed25519 key** | `derive("ed25519")` as the private key of RFC 8032 §5.1 | 32-byte public key |
+| **X-Wing key** | `derive("xwing")` as the X-Wing seed | 1216-byte public key |
+| **Relay key for the key card** (§3.2.1) | `derive("nostr-key-card")` as a secp256k1 secret key | 32 bytes |
+| **Key bundle** | `ML-DSA-65 public key \|\| Ed25519 public key \|\| X-Wing public key` | 3200 bytes |
+| **Canonical `peerID`** | `lowercase_hex(SHA256("aftertalk.peer-id.v2" \|\| bundle))` | 64 lowercase ASCII hex chars |
+| **Short Fingerprint** | `H = SHA256(ID bytes)`; `UPPER_HEX(H[0..1]) + "-" + UPPER_HEX(H[2..3])` | `XXXX-XXXX` (e.g., `BBE8-1F10`) |
+| **Default Virtual Network** | `H = SHA256("aftertalk.net.v1:" \|\| ID bytes)`; `10000 + (UInt16_BE(H[0..1]) % 55000)` | `UInt16` in `10000...64999` |
+| **Default Virtual Node** | `H = SHA256("aftertalk.node.v1:" \|\| ID bytes)`; `1 + (H[0] % 253)` | `UInt8` in `1...253` |
+| **Browser Default Display Name** | Strip non-hex ASCII chars from `fingerprint`, uppercase, take first 4 hex chars right-padded with `'0'` → `"AfterTalk-<4HEX>"` | `14` ASCII bytes (e.g., `AfterTalk-BBE8`; fits 31-byte NBP/AFP limit) |
+
+The `peerID` is a hash of all public keys. Whoever knows it can check which keys belong to the peer, wherever they came from, and nobody can exchange one of them.
 
 #### Cross-Language Golden Vector (`seed = 0x07 × 32`)
 
-Verified identically in `Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift`, `scripts/wasm/demo/p2p-crypto.test.mjs`, and `scripts/wasm/demo/p2p-nostr.test.mjs`:
+Verified identically in `Tests/AppleTalkP2PTests/` and `scripts/wasm/demo/p2p-crypto.test.mjs`:
 
 - `seedHex`: `0707070707070707070707070707070707070707070707070707070707070707`
-- `peerID`: `ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c`
-- `encryptionPublicKeyHex`: `bc4633967198cd9bc70812b93977bcd444c0a5db1bff5978fa1e78552e995403`
-- `peerCode`: `aft1af9xcclzn3fq40h42pa3xtk9lx25wa4wh6l8hyjzrm4xj9zx6gktc33njece3nvmcuyp9wfew77dg3xq5hd3hl6e0rapu7z496v4gqcfyrukf`
-- `fingerprint`: `FE81-2C12`
-- `defaultBrowserDisplayName`: `AfterTalk-FE81`
-- `defaultVirtualNetwork`: `44644`
+- `peerID`: `2906c0c1af3820f658a56acfa75c0c00891c669ad8ea68ad64adcfb025cf42f2`
+- `peerCode`: `aft1qy5sdsxp4uuzpajc544vlf6upsqgj8rxntvw569dvjkulvp9eap0ycd95my`
+- `fingerprint`: `BBE8-1F10`
+- `defaultBrowserDisplayName`: `AfterTalk-BBE8`
+- `defaultVirtualNetwork`: `44559`
 
 ### 2.2 Bech32 Peer Codes (`aft1...`) & Invite URIs
 
 - **Encoding:** Standard BIP-173 Bech32 (NOT Bech32m; constant `1`), HRP `"aft"`, alphabet `qpzry9x8gf2tvdw0s3jn54khce6mua7l`, generator polynomial `[0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]`, 8-to-5 bit grouping with zero padding, 6-character checksum.
-- **Canonical Payload (64 bytes):** `signingPublicKey (32 bytes) || encryptionPublicKey (32 bytes)`.
+- **Payload (33 bytes):** the format byte `0x01`, then the 32 bytes of the `peerID`. The code has no room for the keys themselves (3200 bytes). A node that has only the code gets them from the peer's key card (§3.2.1).
 - **Accepted Inputs in `parsePeerReference`:**
-  1. Full 64-byte Bech32 peer code (`aft1...`) — carries both Ed25519 signing and X25519 encryption public keys.
-  2. Signing-only 32-byte Bech32 peer code (`aft1...`) or raw 64-char hex `peerID` — requires resolving `encryptionPublicKeyHex` from a cached `DirectoryPeerCard` before sending a sealed Trust Request.
-  3. Shareable Peer URI: `aftertalk://peer/aft1...`
-  4. Single-Use Invite URI: `aftertalk://peer/aft1...?invite=<token>[&name=<displayName>]`
+  1. Bech32 peer code (`aft1...`) or the 64-char hex `peerID`.
+  2. Shareable Peer URI: `aftertalk://peer/aft1...`
+  3. Single-Use Invite URI: `aftertalk://peer/aft1...?invite=<token>[&name=<displayName>]`
      - `token`: 16 cryptographically random bytes encoded as 32 lowercase hex chars (`OneTimeInviteToken`).
      - Default expiration: `7 days` (`604,800 s`; configurable via `aft p2p invite --expires-hours`).
      - Single-use: consumed and deleted from `TrustStore` immediately upon matching an incoming `trust_request`.
@@ -92,7 +106,7 @@ Exported via `NodeIdentity.exportEncryptedBackup(passphrase:)` (GUI default file
 ```json
 {
   "ciphertextHex": "<120-hex-chars: 12B nonce || 32B ciphertext || 16B GCM tag>",
-  "fingerprint": "FE81-2C12",
+  "fingerprint": "BBE8-1F10",
   "iterations": 100000,
   "kdf": "pbkdf2-hmac-sha256",
   "saltHex": "<32-hex-chars: 16 random salt bytes>",
@@ -106,7 +120,7 @@ Exported via `NodeIdentity.exportEncryptedBackup(passphrase:)` (GUI default file
 
 ### 2.4 Trust Store, Roles, Permissions & AFP Share ACLs (`TrustStore`)
 
-Persisted atomically at `~/.config/aftertalk/p2p_trust.json` (`version: 1`) with `0o600` permissions, containing `trustedPeers`, `pendingRequests`, `blockedPeers`, `inviteTokens`, `ignoredCooldownUntil`, and the optional `inboxMarks` (handled inbox messages, Section 3.4). A file that cannot be decoded is kept as `p2p_trust.json.unreadable`.
+Persisted atomically at `~/.config/aftertalk/p2p_trust.json` (`version: 2`) with `0o600` permissions, containing `trustedPeers`, `pendingRequests`, `blockedPeers`, `inviteTokens`, `ignoredCooldownUntil`, `inboxMarks` (handled inbox messages, Section 3.4) and `peerKeys` (the key bundles of trusted and requested peers, checked against their IDs on every start). A file of another version or that cannot be decoded is kept as `p2p_trust.json.unreadable`.
 
 #### Visibility & Request Privacy
 
@@ -147,7 +161,7 @@ AfterTalk defines two distinct P2P peer roles:
 
 #### Effective AFP Share Access Resolution (`TrustStore.effectiveShareAccess`)
 
-Verified P2P peers (`AFPSessionOrigin.isVerifiedP2PPeer == true`) are authenticated cryptographically via Ed25519 + DTLS 1.2, so `AFPServerCore` always permits password-free Guest (`"No User Authent"`) UAM login for them in `ASPGetStatus` / `FPGetSrvrInfo` and `FPLogin` even when local LAN `allowGuest == false`. Per-volume visibility and write enforcement are resolved dynamically:
+Verified P2P peers (`AFPSessionOrigin.isVerifiedP2PPeer == true`) are authenticated cryptographically by their hybrid signatures and channel keys (§4.4), so `AFPServerCore` always permits password-free Guest (`"No User Authent"`) UAM login for them in `ASPGetStatus` / `FPGetSrvrInfo` and `FPLogin` even when local LAN `allowGuest == false`. Per-volume visibility and write enforcement are resolved dynamically:
 
 | Origin | `AFPP2PAudience` (`defaultAudience`) | Per-Peer `shareOverrides[name]` | Underlying `volumeReadOnly == true` | Effective `AFPShareAccessLevel` |
 | --- | --- | --- | --- | --- |
@@ -169,28 +183,28 @@ Verified P2P peers (`AFPSessionOrigin.isVerifiedP2PPeer == true`) are authentica
 
 ### 3.0 Protocol Version (`P2PProtocol.version`, `P2P_PROTOCOL_VERSION`)
 
-The P2P protocol has **one version number, currently `3`**. Directory cards, inbox messages and pairwise signals all carry it. Two peers work together only if their numbers are **equal**: there is no negotiation, and no side speaks an older format. A peer on another version is reported to the user instead of being ignored:
+The P2P protocol has **one version number, currently `4`**. Directory cards, inbox messages, pairwise signals and manual pairing codes all carry it. Two peers work together only if their numbers are **equal**: there is no negotiation, and no side speaks an older format. A peer on another version is reported to the user instead of being ignored:
 
 | What this side sees | What it does |
 | --- | --- |
 | A Directory card with another version (§3.3) | Lists the peer as *Incompatible* and refuses to connect or send a Trust Request. |
 | An inbox message with another version (§3.4) | Drops it and answers with a version notice (§3.4.1). |
 | A pairwise signal with another version (§3.5) | Drops it, shows the trusted peer as *Incompatible*, and answers with a version notice. |
-| A manual WebRTC pairing code of the Web Demo with another version, or none | Refuses it with an error and saves no Trust Request. |
+| A manual pairing code with another version, or none (§3.6) | Refuses it with an error and saves no Trust Request. |
 | A version notice for something it sent (§3.4.1) | Tells the user, shows the peer as *Incompatible*, and ends a guest visit. |
 
-The lower number is the outdated side, so the user is told either that the peer needs to update or that their own AfterTalk does.
+The lower number is the outdated side, so the user is told either that the peer needs to update or that their own AfterTalk does. Only validly signed messages count.
 
-**Raise the number** with every change that a peer on the previous version could misread: signaling payloads, topic names, key derivation, control messages (§5) or DataChannel framing. The test `P2PProtocolVersionTests.formats` fails when a signaling or control format changes and the number does not.
+**Raise the number** with every change that a peer on the previous version could misread: signaling payloads, key agreement, control messages (§5) or DataChannel framing. The test `P2PProtocolVersionTests.formats` fails when a signaling or control format changes and the number does not.
 
-**Frozen formats.** These are how versions recognise each other, so they must stay readable in every version:
+**Frozen formats.** These are how versions recognise each other, so they must stay readable in every later version:
 
-1. the Directory topic and the whole Directory card, including its signed bytes (§3.3);
-2. the inbox topic, the sealed box, and these fields of the JSON inside it: `version`, `kind`, `fromPeerID`, `fromEncryptionPublicKeyHex` (§3.4);
+1. the topics (§3.1), key cards (§3.2.1), and signed and sealed messages with their labels (§3.2);
+2. `version` and `timestamp` in the payload of a Directory card, inbox message and pairwise signal, and `kind` in that of an inbox message;
 3. the version notice (§3.4.1);
-4. the pairwise topic, `K_AB`, and the fields `version`, `fromPeerID` and `timestamp` of a pairwise signal (§3.5).
+4. `version` and `peerId` of a manual pairing code (§3.6).
 
-**Older peers.** Before version 3 the Directory card said `1` and the inbox message `1` or `2`, and pairwise signals had no version (read as `1`). Those peers are recognised as outdated from their card or signal. They ignore everything a newer peer sends, including its card, so they do not list it, and they do not know the version notice, so they are not sent one. A request to such a peer by Peer Code gets no answer.
+**Before version 4** peers used other keys, topics and formats, without post-quantum algorithms. Versions 3 and 4 cannot find each other at all, so there is no message about it. Peers and admin clients have to be paired again.
 
 ### 3.1 Relay Pool & Outer NIP-01 Event Envelope
 
@@ -204,14 +218,14 @@ The lower number is the outdated side, so the user is told either that the peer 
 - **Verification:** Relays are not trusted. A receiver recomputes the event `id` and checks the BIP-340 signature **before** it records the ID as seen, so a relay cannot suppress a genuine event by sending a forged one with the same ID. A WebSocket message is limited to **1 MiB** in total, across all its fragments.
 - **Dead connections:** A relay connection that has been silent for 30 seconds gets a WebSocket Ping (RFC 6455 §5.5.2). It is closed, and opened again, after three silent periods in a row.
 - **Deduplication:** Multi-relay fan-in deduplicates by NIP-01 event `id` using a bounded FIFO ring of **4,096** event IDs (`seenEventIDs` / `_seenIds`). Locally published event IDs are pre-recorded to suppress self-echo.
-- **Outer Nostr Identity (Metadata Unlinkability):** Each `NostrRelayPool` generates a fresh **ephemeral 32-byte secp256k1 secret key** in memory at startup. Outer NIP-01 events are signed with **BIP-340 secp256k1 Schnorr** (`Secp256k1Schnorr` in Swift / `bip340Sign` in JS) so relays accept the events without ever seeing the node's persistent Ed25519 identity.
+- **Outer Nostr Identity (Metadata Unlinkability):** Each `NostrRelayPool` generates a fresh **ephemeral 32-byte secp256k1 secret key** in memory at startup. Outer NIP-01 events are signed with **BIP-340 secp256k1 Schnorr** (`Secp256k1Schnorr` in Swift / `bip340Sign` in JS) so relays accept the events without ever seeing the node's persistent identity. The key card alone is signed with a fixed relay key (§3.2.1). This signature is no part of AfterTalk's security: whoever could forge it could only put more unreadable events on a relay.
 
 #### NIP-01 Event Kinds & Subscription Frames
 
 | Kind | NIP Classification | Tags | Used For |
 | --- | --- | --- | --- |
-| **`20000`** | Ephemeral (relays forward live only, do not store) | `[["t","<topicTag>"]]` | Public Directory presence cards, `public_hello`, all pairwise WebRTC SDP/ICE/bye signals |
-| **`30078`** | NIP-33 Parameterized Replaceable (retained by relays for offline delivery) | `[["t","<topicTag>"],["d","<16-hex-random>"]]` | Sealed Trust Inbox `trust_request`, `trust_accepted`, `trust_revoked` |
+| **`20000`** | Ephemeral (relays forward live only, do not store) | `[["t","<topicTag>"]]` | Public Directory presence cards, `public_hello`, version notices, all pairwise WebRTC SDP and bye signals |
+| **`30078`** | NIP-33 Parameterized Replaceable (retained by relays for offline delivery) | `[["t","<topicTag>"],["d","<16-hex-random>"]]`, for a key card `["d","<topicTag>"]` | Sealed Trust Inbox `trust_request`, `trust_accepted`, `trust_revoked`; key cards |
 
 - **NIP-01 Canonical ID Commitment:**
   `id = lowercase_hex(SHA256(UTF8([0, "<pubkeyHex>", <created_at>, <kind>, <tags>, "<content>"])))`
@@ -227,80 +241,116 @@ All `#t` topic tags are lowercase 64-char SHA-256 hex digests:
 | Channel | Topic Seed | Default Subscription `since` |
 | --- | --- | --- |
 | **App Identifier** | `"aftertalk.v1"` | — |
-| **Public Directory** | `SHA256("aftertalk.directory.v1")` | `now - 180` (3 minutes) |
-| **Personal Trust Inbox** | `SHA256("aftertalk.inbox.v1:" + peerID.lowercased())` | `now - 604800` (7 days, for offline delivery) |
-| **Pairwise Signaling** | `SHA256("aftertalk.pair.v1:" + min(a, b) + ":" + max(a, b))` (lowercase hex `peerID`s) | omitted (live ephemeral signals) |
+| **Public Directory** | `SHA256("aftertalk.directory.v2")` | `now - 540` (9 minutes) |
+| **Personal Trust Inbox** | `SHA256("aftertalk.inbox.v2:" + peerID.lowercased())` | `now - 604800` (7 days, for offline delivery) |
+| **Pairwise Signaling** | `SHA256("aftertalk.pair.v2:" + min(a, b) + ":" + max(a, b))` (lowercase hex `peerID`s) | omitted (live ephemeral signals) |
+| **Key Card** (§3.2.1) | `SHA256("aftertalk.keycard.v2:" + peerID.lowercased())` | omitted |
+| **Remote Admin** (§10.2) | `SHA256("aftertalk.admin.v2:" + daemonPeerID)` | omitted |
 
-### 3.2 Anti-Spam Proof-of-Work (`NIP13PoW`)
+### 3.2 Signed & Sealed Messages (`SignedMessage`, `SealedMessage`)
 
-To deter spam on public topics without central rate limiters, AfterTalk applies a lightweight SHA-256 hashcash check over the canonical signing preimage:
+Directory cards, inbox messages, pairwise signals, manual pairing codes and admin offers (§10.2) share one format. Implementation: `Sources/HybridCrypto/SignedMessage.swift` and `scripts/wasm/crypto/hybrid.mjs`.
 
-- **Condition:** `leadingZeroBits(SHA256(canonicalBytes || UTF8(":" + decimal(powNonce)))) >= difficulty`
-- **Default mining difficulty:** `12` leading zero bits (~4,096 hashes, `< 5 ms` on desktop CPUs; configurable via `P2PNodeConfig.powDifficulty` / `--pow`).
-- **Verification threshold:** Receivers enforce `min(config.powDifficulty, 8)` leading zero bits on `SignedDirectoryCard` and on `trust_request` and `public_hello` inbox messages.
-- **Exemptions:** `powNonce = 0` (no PoW required) for `trust_accepted` and `trust_revoked`. A `trust_request` with an `inviteToken` is **not** exempt: a receiver cannot know whether the token is valid before it has done the work of checking the message.
+**Labels.** Every message is made for one purpose and is refused as any other:
 
-### 3.3 Public Directory Presence (`SignedDirectoryCard`)
+| Label | Message |
+| --- | --- |
+| `aftertalk.directory.v2` | Directory card (§3.3) |
+| `aftertalk.inbox.v2` | Inbox message (§3.4) |
+| `aftertalk.signal.v2` | Pairwise signal (§3.5) |
+| `aftertalk.pairing-code.v2` | Manual pairing code of the Web Demo (§3.6) |
+| `aftertalk.admin-signal.v2` | Admin offer or answer (§10.2) |
 
-Published as raw UTF-8 JSON inside NIP-01 **kind `20000`** on `directoryTopicHash`. **NEVER contains IP addresses, ports, or SDP.** **NEVER published when `visibility == .unlisted`.**
+**Signed message:**
+
+```text
+frame     = hasKeys (1B, 0 or 1) || [sender's key bundle (3200B)] || nonce (8B, big-endian) || signature (3373B) || payload
+signed    = recipient ID (32B, zeros for everybody) || sender ID (32B) || nonce || payload
+signature = ML-DSA-65 signature (3309B) || Ed25519 signature (64B)
+```
+
+- Both signatures are over `"CompositeAlgorithmSignatures2025" || "COMPSIG-MLDSA65-Ed25519-SHA512" || len(label) (1B) || label || SHA512(signed)`. ML-DSA additionally uses `"COMPSIG-MLDSA65-Ed25519-SHA512"` as its context string. Both must verify.
+- The payload is UTF-8 JSON. It is checked as the bytes that were sent, and parsed afterwards, so two implementations cannot disagree about what was signed.
+- The signature names the recipient, so a recipient cannot pass a message on to somebody else as if it were addressed to them.
+- The keys are included where the receiver may not know them yet. If the receiver does know the sender, the included keys must be the same.
+- `SHA256(signed)` names the message, both for replay detection and in answers.
+
+**Sealed message.** All but the Directory card are also encrypted to the recipient. Nobody else can see who the sender is, or link two messages of one sender:
+
+```text
+1. (ct, ss) = X-Wing.Encapsulate(recipient's X-Wing key)          ct 1120B, ss 32B
+2. key      = HKDF-SHA256(IKM = ss, salt = SHA256(ct || recipient's X-Wing key),
+                          info = UTF8(label + "|") || recipient ID, L = 32)
+3. sealed   = 0x01 || ct || AES-256-GCM(key, nonce = 12 zero bytes, frame) || tag (16B)
+```
+
+Each key encrypts exactly one message, so the nonce can be constant. The leading `0x01` names the format.
+
+**Relay content** is the Base64 of the frame or the sealed message, about 9 KB for a Directory card and 11 KB for an inbox message.
+
+**Proof of work.** To deter spam without central rate limits, messages that a stranger can send unasked need a SHA-256 proof of work, similar to NIP-13:
+
+- **Condition:** `leadingZeroBits(SHA256(SHA256(UTF8(label) || recipient ID || sender ID || payload) || nonce)) >= difficulty`
+- **Default mining difficulty:** `12` leading zero bits (~4,096 hashes; configurable via `P2PNodeConfig.powDifficulty` / `--pow`).
+- **Verification threshold:** Receivers enforce `min(config.powDifficulty, 8)` bits on Directory cards, `trust_request` and `public_hello`, before they check the much slower signature.
+- **Exemptions:** `trust_accepted`, `trust_revoked`, version notices and pairwise signals. A `trust_request` with an `inviteToken` is **not** exempt: a receiver cannot know whether the token is valid before it has done the work of checking the message.
+
+#### 3.2.1 Key Cards (`KeyCard`)
+
+A Peer Code contains only the peer's ID. The keys are on the relays, so that a Trust Request can be sent to a peer that is offline:
+
+```text
+key     = HKDF-SHA256(IKM = ID bytes, salt = "aftertalk.key-card.v2", info = "content", L = 32)
+content = Base64(nonce (12B, random) || AES-256-GCM(key, nonce, bundle) || tag)
+```
+
+- **Topic:** `SHA256("aftertalk.keycard.v2:" + peerID)`. The card is a replaceable event of **kind `30078`** with the topic as its `d` tag, signed with the relay key derived from the seed (§2.1). A relay therefore keeps one card per node.
+- **Publishing:** after each new relay connection, and every hour.
+- **Privacy:** a relay sees neither the ID nor the keys, unless it knows the Peer Code. An unlisted node publishes a key card too, since only those with its Peer Code can find it.
+- **Reading:** anybody can publish to the topic. A receiver accepts a card only if the hash of its keys is the ID that it asked for, so a relay or a stranger can withhold the keys but not replace them.
+- **Waiting:** a Trust Request or a link to a peer whose keys are not known yet is kept, shown as not sent, and goes out as soon as the card arrives. The subscription stays open, so the card may also be published later.
+
+A node also learns keys from Directory cards and inbox messages, which carry them. It stores the keys of trusted and requested peers (§2.4).
+
+### 3.3 Public Directory Presence (`DirectoryCard`)
+
+A signed message (§3.2) to everybody, with the sender's keys and proof of work, not sealed, inside NIP-01 **kind `20000`** on `directoryTopicHash`. **NEVER contains IP addresses, ports, or SDP.** **NEVER published when `visibility == .unlisted`.** Its payload:
 
 ```json
 {
-  "version": 3,
-  "peerID": "<64-hex Ed25519 pubkey>",
-  "encryptionPublicKeyHex": "<64-hex X25519 pubkey>",
+  "version": 4,
   "displayName": "Alice's Quadra",
   "zoneName": "AfterTalk",
   "note": "Retro games & System 7 files",
   "accessMode": "approval",
   "services": ["AppleShare"],
-  "timestamp": 1735387200,
-  "powNonce": 2914,
-  "signatureHex": "<128-hex Ed25519 signature>"
+  "timestamp": 1735387200
 }
 ```
 
-- **`version`:** the sender's protocol version (§3.0). The format of the card is frozen and does not depend on it.
+- **`version`:** the sender's protocol version (§3.0).
+- **Sender:** the signing keys, not a field of the payload.
 - **Field bounds:** `displayName` truncated to `48` chars, `zoneName` to `32` chars, `note` to `96` chars; `accessMode` is `"approval"` (`discoverable`) or `"public"` (`publicOpen`).
-- **Canonical signing preimage:**
-  ```text
-  canonical = UTF8("dir|" + version + "|" + peerID.lower + "|" + encryptionPublicKeyHex.lower + "|"
-                   + displayName + "|" + zoneName + "|" + note + "|"
-                   + accessMode + "|" + services.sorted().joined(",") + "|" + timestamp)
-  signedData = canonical || UTF8(":" + powNonce)
-  signatureHex = hex(Ed25519.sign(signedData, seed))
-  ```
-- **Receiver validation:**
-  1. `version >= 1`, valid 32B `peerID`, 32B `encryptionPublicKeyHex`, 64B `signatureHex`, not self, not blocked.
-  2. Replay/freshness window: `|now - timestamp| <= 300` seconds.
-  3. PoW valid for `min(config.powDifficulty, 8)` bits.
-  4. Valid Ed25519 signature over `signedData` under `peerID`.
+- **Receiver validation:** proof of work, signature, `version >= 1`, `|now - timestamp| <= 300` seconds, not self, not blocked.
 - **Presence cadence & cache:**
-  - Published immediately on start and every **60 seconds** (`periodicMaintenance` every 12×5s ticks natively; `DIRECTORY_PUBLISH_INTERVAL_MS = 60_000` in JS).
-  - Cached cards expire after **180 seconds** (`directoryTTLSeconds`) and are capped at **500 entries** (oldest `seenAt` evicted).
+  - Published immediately on start and every **180 seconds**.
+  - Cached cards expire after **540 seconds** (`directoryTTLSeconds`) and are capped at **500 entries** (oldest `seenAt` evicted).
   - **Late-joiner instant discovery:** Because kind `20000` is ephemeral, when a visible node sees a previously unseen peer appear on the Directory topic, it immediately re-publishes its own presence card (rate-limited to at most once per `500 ms`, deferring one reply if within cooldown).
 
-### 3.4 Sealed Trust Inbox (`SignedInboxMessage` + X25519 Sealed Box)
+### 3.4 Sealed Trust Inbox (`InboxMessage`)
 
-Published on `inboxTag(recipientPeerID)` as a Base64-encoded X25519 ephemeral sealed box. Uses NIP-01 **kind `30078`** (retained for offline delivery) for `trust_request`, `trust_accepted`, and `trust_revoked`, and **kind `20000`** (ephemeral) for `public_hello`.
-
-#### Inner Plaintext JSON (`SignedInboxMessage`)
+A signed message with the sender's keys, sealed to the recipient (§3.2), on `inboxTag(recipientPeerID)`. Uses NIP-01 **kind `30078`** (retained for offline delivery) for `trust_request`, `trust_accepted`, and `trust_revoked`, and **kind `20000`** (ephemeral) for `public_hello` and version notices. Its payload:
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "kind": "trust_request",
-  "fromPeerID": "<64-hex sender Ed25519 pubkey>",
-  "toPeerID": "<64-hex recipient Ed25519 pubkey>",
-  "fromEncryptionPublicKeyHex": "<64-hex sender X25519 pubkey>",
   "displayName": "Bob's PowerBook",
   "zoneName": "Studio",
   "note": "Hey, met you on MacChat!",
   "inviteToken": null,
   "viaDirectory": true,
-  "timestamp": 1735387200,
-  "powNonce": 1482,
-  "signatureHex": "<128-hex Ed25519 signature>"
+  "timestamp": 1735387200
 }
 ```
 
@@ -311,111 +361,45 @@ Published on `inboxTag(recipientPeerID)` as a Base64-encoded X25519 ephemeral se
   - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen`.
 - **Field bounds:** `displayName` max `48` chars, `zoneName` max `32` chars, `note` max `140` chars.
 - **`viaDirectory`** (optional, `false` if absent): the sender picked the recipient from the public Directory instead of using a Peer Code or Invite Link.
-- **Canonical signing preimage:** each field is written as its UTF-8 length in decimal, a colon, and its bytes, so no field can run into the next.
-  ```text
-  field(s)  = UTF8(decimal(len(UTF8(s))) + ":") || UTF8(s)
-  canonical = field("aftertalk.inbox") || field(decimal(version)) || field(kind)
-              || field(fromPeerID.lower) || field(toPeerID.lower) || field(fromEncryptionPublicKeyHex.lower)
-              || field(displayName) || field(zoneName) || field(note)
-              || field(inviteToken ?? "") || field(viaDirectory ? "directory" : "") || field(decimal(timestamp))
-  signedData = canonical || UTF8(":" + powNonce)
-  signatureHex = hex(Ed25519.sign(signedData, seed))
-  ```
-
-- **Receiver validation:** `version` is the receiver's own (§3.0); `toPeerID` is the receiver's own `peerID`, so a recipient cannot pass a message on to somebody else as if it were addressed to them; the timestamp is at most **7 days** old (the inbox retention) and at most **300 seconds** in the future; PoW and signature are valid.
+- **Receiver validation:** the seal opens; proof of work and signature are valid for the receiver's own ID; `version` is the receiver's own (§3.0); the timestamp is at most **7 days** old (the inbox retention; **300 seconds** for the ephemeral kinds) and at most **300 seconds** in the future.
 - **Once only:** Relays keep inbox messages and deliver them again on every subscription. A receiver remembers what it has handled, across restarts, and ignores a message that it has seen or that is older than the newest one handled from the same peer. Otherwise an old `trust_accepted` could undo a later revocation.
 
-#### Outer X25519 Ephemeral Sealed Box (`NodeIdentity.seal` / `sealInboxBox`)
+#### 3.4.1 Version Notice
 
-Because the sender generates a fresh ephemeral X25519 keypair per message, relays cannot link the sender even across multiple inbox messages:
+The answer to an inbox message or pairwise signal in another protocol version, so that its sender learns why nothing happens. It is an inbox message with `kind` = `"unsupported_version"`, the version of the peer that sends the notice, and empty names, published as NIP-01 **kind `20000`** (ephemeral).
 
-```text
-1. Generate ephemeral X25519 keypair (ephPriv, ephPub)            [32B, 32B]
-2. shared = X25519(ephPriv, recipientEncPub)                       [32B]
-3. sym    = HKDF-SHA256(
-              IKM  = shared,
-              salt = ephPub || recipientEncPub,                    [64B]
-              info = UTF8("aftertalk.inbox.v1"),
-              L    = 32
-            )
-4. nonce  = CSPRNG(12 bytes)
-5. ct_tag = AES-256-GCM-Encrypt(key = sym, nonce = nonce, AAD = empty, plaintext = UTF8(JSON))
-6. wire   = ephPub (32B) || nonce (12B) || ciphertext (N B) || tag (16B)
-7. content = Base64(wire)                                          (wire length > 60 bytes)
-```
-
-Decryption reverses steps 2–5 using `(myEncPriv, ephPub)` and `salt = ephPub || myEncPub`, parses JSON, rejects `fromPeerID == myPeerID`, and applies the receiver validation above.
-
-#### 3.4.1 Version Notice (`P2PVersionNotice`)
-
-The answer to an inbox message or pairwise signal in another protocol version, so that its sender learns why nothing happens. It is sealed like an inbox message and published on the sender's inbox topic as NIP-01 **kind `20000`** (ephemeral). Its format is frozen (§3.0).
-
-```json
-{
-  "kind": "unsupported_version",
-  "version": 3,
-  "fromPeerID": "<64-hex pubkey of the peer that sends the notice>",
-  "toPeerID": "<64-hex pubkey of the peer it answers>",
-  "timestamp": 1735387200,
-  "signatureHex": "<128-hex Ed25519 signature>"
-}
-```
-
-```text
-signedData = field("aftertalk.version") || field(decimal(version)) || field(fromPeerID)
-             || field(toPeerID) || field(decimal(timestamp))        (field() as above)
-```
-
-- **Sending:** the message that triggers a notice is unauthenticated, because the format of its signature may have changed. The sender of the notice believes nothing it says, and sends at most one notice per peer in **10 seconds** and **20 per minute** in total. It sends none to blocked peers, to peers below version 3, or in answer to a notice.
-- **Receiving:** `version` differs from the receiver's own, `toPeerID` is the receiver's `peerID`, `|now - timestamp| <= 300` seconds, and the signature is valid. A notice that is delivered again is ignored. It has an effect only if the receiver has a Trust Request waiting for that peer, is visiting it as a guest, or trusts it. Requests and trust are kept, since either side may update.
+- **Sending:** at most one notice per peer in **10 seconds** and **20 per minute** in total. None goes to blocked peers or in answer to a notice.
+- **Receiving:** `version` differs from the receiver's own, and the message is valid as above. A notice that is delivered again is ignored. It has an effect only if the receiver has a Trust Request waiting for that peer, is visiting it as a guest, or trusts it. Requests and trust are kept, since either side may update.
 - **Privacy:** a notice tells whoever knows a node's Peer Code that the node is online.
 
-### 3.5 Pairwise WebRTC Matchmaking Signaling (`PairwiseSignalMessage`)
+### 3.5 Pairwise WebRTC Matchmaking Signaling (`PairwiseSignal`)
 
-Published on `pairwiseTopicHash(peerA, peerB)` as NIP-01 **kind `20000`** (ephemeral), encrypted under the symmetric pairwise ECDH key `K_AB`:
-
-```text
-1. shared = X25519(myEncPriv, peerEncPub)                          [32B]
-2. K_AB   = HKDF-SHA256(
-              IKM  = shared,
-              salt = UTF8("aftertalk.p2p.salt.v1"),
-              info = UTF8("aftertalk.pair.v1"),
-              L    = 32
-            )
-3. nonce  = CSPRNG(12 bytes)
-4. combined = nonce (12B) || AES-256-GCM-Encrypt(key = K_AB, nonce = nonce, AAD = empty, plaintext = UTF8(JSON))
-5. content = Base64(combined)
-```
-
-#### Inner Plaintext JSON (`PairwiseSignalMessage`)
+A signed message sealed to the peer (§3.2), without keys, on `pairwiseTopicHash(peerA, peerB)` as NIP-01 **kind `20000`** (ephemeral). Its payload:
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "kind": "offer",
-  "fromPeerID": "<64-hex sender Ed25519 pubkey>",
   "sessionNonce": "<16-hex random per-attempt nonce>",
   "sdp": "v=0\r\no=- ... a=fingerprint:sha-256 ...",
-  "candidate": null,
-  "mid": null,
+  "keyExchange": "<Base64>",
   "timestamp": 1735387200
 }
 ```
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `version` | `Int` | Sender's protocol version (§3.0). Read as `1` if absent. A signal with another version is not processed further. |
-| `kind` | `String` | `"offer"`, `"answer"`, `"candidate"`, `"ice_restart"`, or `"bye"` |
-| `fromPeerID` | `String` | Sender's canonical lowercase 64-char hex `peerID` (verified equal to expected peer after decryption) |
-| `sessionNonce` | `String` | 16-char lowercase hex identifier binding offers, answers, and trickle candidates to one negotiation attempt |
-| `sdp` | `String?` | RFC 8866 / RFC 8841 WebRTC SDP offer or answer (present for `"offer"`, `"answer"`, `"ice_restart"`) |
-| `candidate` | `String?` | Optional trickle ICE candidate line (`a=candidate:...`, present for `"candidate"`) |
-| `mid` | `String?` | Optional SDP media ID for trickle ICE (`"0"` default in browser) |
-| `timestamp` | `Int64` | Unix epoch seconds. Required: a signal without it is refused. |
+| `version` | `Int` | Sender's protocol version (§3.0). A signal with another version is not processed further. |
+| `kind` | `String` | `"offer"`, `"answer"` or `"bye"` |
+| `sessionNonce` | `String` | 16-char lowercase hex identifier binding an answer to one negotiation attempt |
+| `sdp` | `String?` | RFC 8866 / RFC 8841 WebRTC SDP with all ICE candidates (`"offer"`, `"answer"`) |
+| `keyExchange` | `String?` | Offer: a one-time X-Wing public key (1216 bytes). Answer: an X-Wing ciphertext for it (1120 bytes). See §4.4. |
+| `offerHash` | `String?` | Answer: `SHA256(signed)` of the offer that it answers (32 bytes). An answer to another offer is ignored. |
+| `timestamp` | `Int64` | Unix epoch seconds. |
 
 #### Freshness & Replay
 
-`K_AB` is the same for every session of a pair, so a relay could store a signal and send it again later. A receiver therefore:
+A relay could store a signal and send it again later. A receiver therefore:
 
 1. accepts a signal only if `|now - timestamp| <= 300` seconds;
 2. remembers each signal it has handled for at least that long, and ignores a second copy;
@@ -435,6 +419,18 @@ isInitiator(localPeerID, remotePeerID) := localPeerID.lowercased() > remotePeerI
 - **Polite peer (`isInitiator == false`, lexicographically lower `peerID`):** Closes its superseded pending `PeerConnection`, removes any stale session, accepts the initiator's SDP offer, gathers ICE, and publishes `"answer"` with the initiator's `sessionNonce`.
 - **Late offers:** Relays do not keep the order of events, so the polite peer's superseded offer can arrive after its answer. The offerer ignores an offer whose `timestamp` is not later than that of the answer it has accepted from the same peer.
 
+### 3.6 Manual Pairing Codes (Web Demo)
+
+Two browsers can also connect without a relay: one shows an offer code, the other answers with an answer code, and people copy both by hand. A code is `aftertalk-offer:` or `aftertalk-answer:` and the unpadded Base64url (RFC 4648 §5) of
+
+```json
+{ "version": 4, "peerId": "<64-hex sender ID>", "message": "<Base64 of a signed message, label aftertalk.pairing-code.v2>" }
+```
+
+The signed message brings the sender's keys. Its payload has `sdp`, `keyExchange` and, in an answer, `offerHash`, as in §3.5. An offer is for everybody, because the sender cannot know yet who will read it; an answer is for the sender of the offer. The codes are not encrypted, so they show the IP addresses in the SDP to whoever sees them. The connection itself is protected as in §4.4.
+
+`version` and `peerId` stand outside the signature only so that a code from another version can be refused with a useful message.
+
 ---
 
 ## 4. Transport Layer (WebRTC DataChannels, ICE / STUN / TURN & Native ↔ Browser Interop)
@@ -446,7 +442,7 @@ Live Internet P2P tunnels do **not** use a custom UDP crypto framing protocol. B
 - **RFC 6347 / RFC 8827:** DTLS 1.2 authenticated by SDP `a=fingerprint:sha-256` (ECDSA certificate)
 - **RFC 4960 / RFC 8831 / RFC 8832:** SCTP over DTLS + DataChannel Establishment Protocol (DCEP)
 
-Because SDP certificates and fingerprints are transported exclusively inside the `K_AB`-encrypted pairwise Nostr signaling channel (Section 3.5), DTLS 1.2 provides forward-secret ephemeral ECDHE key agreement, per-record AEAD confidentiality/integrity, replay protection, and peer authentication with zero extra encapsulation overhead and full native ↔ browser wire parity.
+AfterTalk encrypts both channels itself (§4.4) inside of this. DTLS uses classical key agreement, so AfterTalk treats it only as WebRTC's required framing and does not depend on it for security.
 
 ### 4.1 Native Transport (`WebRTCDataChannelTransport`)
 
@@ -457,11 +453,11 @@ Backed by vendored `libdatachannel` (`CLibDataChannel`, wrapping `libjuice` + `C
   - `iceTransportPolicy = RTC_TRANSPORT_POLICY_RELAY` when `TURNServerConfig.relayOnly == true`, otherwise `RTC_TRANSPORT_POLICY_ALL`
   - `enableIceTcp = false`, `enableIceUdpMux = false`
   - `disableAutoNegotiation = true` (explicit offer/answer control)
-  - `maxMessageSize = 262_144` (256 KiB SCTP max message size; DDP frames are at most 599 bytes and never require SCTP fragmentation)
+  - `maxMessageSize = 262_144` (256 KiB SCTP max message size; DDP records are at most 623 bytes and never require SCTP fragmentation)
 - **Default ICE Servers:**
   - STUN (when `enableSTUN == true && !turnConfig.relayOnly`): `stun:stun.l.google.com:19302`, `stun:stun.cloudflare.com:3478`
   - Optional TURN (`TURNServerConfig`): `turn:<username>:<password>@<host>:<port>` with user name and password percent-encoded (RFC 3986 §3.2.1) (or `turn:<host>:<port>`, default port `3478`). Setting `relayOnly = true` suppresses all host and STUN reflexive candidates so peer IP addresses are never exposed.
-- **Vanilla ICE Gathering Window:** Waits until `RTC_GATHERING_COMPLETE` or `gatherTimeoutMs` (`2500 ms` with STUN enabled; `800 ms` when `--no-stun` / localhost testing), then fetches the gathered SDP via `rtcGetLocalDescription`. Additional trickle candidates are supported via `onTrickleCandidate` and `addRemoteCandidate(candidate:mid:)`.
+- **Vanilla ICE Gathering Window:** Waits until `RTC_GATHERING_COMPLETE` or `gatherTimeoutMs` (`2500 ms` with STUN enabled; `800 ms` when `--no-stun` / localhost testing), then fetches the gathered SDP via `rtcGetLocalDescription`.
 - **Stand-alone RFC 5389 STUN Codec (`STUNClient` in `PeerTransport.swift`):** Provides a pure-Swift 20-byte Binding Request (`0x0001`, magic cookie `0x2112A442`, 12-byte random `txID`) and Binding Success Response (`0x0101`) parser supporting `XOR-MAPPED-ADDRESS` (`0x0020`, IPv4) with fallback to `MAPPED-ADDRESS` (`0x0001`).
 - **Connection State & Relay Detection:**
   - Reports `.connectedDirect(latencyMs:)` or `.connectedRelayed(latencyMs:)` once `"ddp"` opens, inspecting `rtcGetSelectedCandidatePair` for `"typ relay"` (or `turnConfig.relayOnly`).
@@ -476,10 +472,10 @@ The offerer opens two DCEP-negotiated DataChannels:
 
 | Channel Label | Ordered | Reliability | Binary / Payload | Pre-Open Queue (Native) | Purpose |
 | --- | --- | --- | --- | --- | --- |
-| **`"ddp"`** | `false` (`unordered = true`) | Unreliable, `maxRetransmits = 0` (PR-SCTP) | Binary (`arraybuffer` in JS) | Up to `32` frames | Raw Long-Header AppleTalk DDP datagrams (`13..599` bytes) |
-| **`"ctrl"`** | `true` (`unordered = false`) | Reliable (`unreliable = false`) | Binary UTF-8 JSON (`arraybuffer` in JS) | Up to `64` messages | `P2PControlMessage` handshake, route sync, capabilities, teardown |
+| **`"ddp"`** | `false` (`unordered = true`) | Unreliable, `maxRetransmits = 0` (PR-SCTP) | Encrypted record (§4.4) | Up to `32` frames | Raw Long-Header AppleTalk DDP datagrams (`13..599` bytes) |
+| **`"ctrl"`** | `true` (`unordered = false`) | Reliable (`unreliable = false`) | Encrypted record (§4.4) with UTF-8 JSON | Up to `64` messages | `P2PControlMessage` handshake, route sync, capabilities, teardown |
 
-A native node closes the connection when more than **8 MiB** or **4096 messages** wait unread, counted over all channels. It drops `"ddp"` messages longer than 599 bytes and deletes incoming channels with another label or a repeated one.
+A native node closes the connection when more than **8 MiB** or **4096 messages** wait unread, counted over all channels. It drops `"ddp"` records longer than 623 bytes and deletes incoming channels with another label or a repeated one.
 
 > **Why unordered + zero retransmits for `"ddp"`?** AppleTalk DDP is a best-effort datagram layer; higher layers (ATP, ASP, PAP, ADSP) implement their own retransmission and sequencing, while real-time LAN games (Marathon, Bolo, Spectre) require immediate delivery without SCTP head-of-line blocking.
 
@@ -503,10 +499,39 @@ In the browser `/demo/`, `BrowserP2PBridge` connects the in-browser `L2EthernetS
   - When `routedLinkMode` is `false` (standalone JS harnesses/tests), `BrowserP2PBridge` performs EtherTalk Phase 2 ↔ raw DDP adaptation and proxy AARP directly against `L2EthernetSwitch` (`"ddp"` DataChannel) and sends a minimal `"ctrl"` `hello` JSON message.
 - **Optional Same-Browser Multi-Tab Shortcut & Manual Copy/Paste SDP:**
   - Same-origin tabs also discover each other offline via `BroadcastChannel("aftertalk-demo-p2p-v<version>:<roomName>")` (`hello` / `hello-ack` / `ddp` / `ctrl` / `bye` in `routedLinkMode`, or `eth` in standalone JS mode; 3-second heartbeat, 12-second stale pruning). The channel name contains the protocol version (§3.0), so tabs on different versions are not linked.
-  - Manual copy/paste SDP peering (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) opens standard `"ddp"` + `"ctrl"` DataChannels in `routedLinkMode` (or one `"aftertalk-l2"` channel with Ethernet frames in standalone JS mode) for air-gapped or relay-less testing.
+  - Manual copy/paste SDP peering (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) opens standard `"ddp"` + `"ctrl"` DataChannels in `routedLinkMode` (or one `"aftertalk-l2"` channel with Ethernet frames in standalone JS mode) for testing without a relay (§3.6).
 - **WASI C-ABI Bridge (`WASIVNetBridge.swift` ↔ `aftertalk-host.mjs`):**
   - WASI → JS imports: `aftertalk_p2p_start`, `aftertalk_p2p_update_config`, `aftertalk_p2p_stop`, `aftertalk_p2p_action` (`send_trust_request`, `connect_public_guest`, `accept_public_guest`, `approve_request`, `connect_trusted`, `revoke_peer`, `disconnect_peer`), `aftertalk_p2p_accept_signal`, `aftertalk_p2p_send_ddp`, `aftertalk_p2p_send_ctrl`.
-  - JS → WASI exports: `aftertalk_p2p_set_identity_json`, `aftertalk_p2p_on_state_json` (peers, verified directory cards, per-relay statuses), `aftertalk_p2p_on_inbox_json` (unsealed & signature-verified `SignedInboxMessage` delivery into WASI `P2PManager`), `aftertalk_p2p_on_ddp_rx`, `aftertalk_p2p_on_ctrl_rx`.
+  - JS → WASI exports: `aftertalk_p2p_set_identity_json`, `aftertalk_p2p_on_state_json` (peers, verified directory cards, per-relay statuses), `aftertalk_p2p_on_inbox_json` (unsealed & signature-verified inbox message delivery into WASI `P2PManager`), `aftertalk_p2p_on_ddp_rx`, `aftertalk_p2p_on_ctrl_rx`.
+
+### 4.4 Encryption of the Channels (`SessionSecrets`, `RecordSealer`, `RecordOpener`)
+
+The key exchange of DTLS 1.2 is classical, and browsers offer no choice. AfterTalk therefore does not rely on DTLS: it encrypts everything on `"ddp"` and `"ctrl"` itself, with keys that offer and answer agree on.
+
+```text
+offerer:   creates a one-time X-Wing key pair for this connection, sends the public key in the offer
+answerer:  (ct, ss) = X-Wing.Encapsulate(public key), sends ct in the answer
+both:      transcript = SHA256("aftertalk.p2p-session.v1" || SHA256(signed offer) || SHA256(signed answer))
+           PRK        = HKDF-Extract(salt = transcript, IKM = ss)
+           key        = HKDF-Expand(PRK, "aftertalk.session.v1|" + channel + "|" + sender, 32)
+```
+
+`channel` is `ddp` or `ctrl`. `sender` is `initiator` for the offerer and `responder` for the answerer, so each channel and direction has its own key.
+
+Each message on a channel is one record:
+
+```text
+record = counter (8B, big-endian, from 0) || AES-256-GCM(key, nonce = 0x00000000 || counter, message) || tag (16B)
+```
+
+- **Authentication:** both signals are signed with the peers' hybrid keys, and the keys depend on both, so nobody in the middle can take part.
+- **Forward secrecy:** the one-time key is forgotten after the answer. Seeds that leak later do not open recorded traffic.
+- **`"ddp"`:** records may get lost or overtake each other. A receiver keeps a window of the last 1024 counters, accepts none twice, and drops records that are invalid or older.
+- **`"ctrl"`:** the channel is reliable and ordered, so each record must have the next counter. Anything else means interference and closes the connection.
+- **No plaintext:** a link without agreed keys carries nothing.
+- **Size:** a record is 24 bytes longer than its message, so at most 623 bytes on `"ddp"`.
+
+DTLS stays in place underneath, because WebRTC requires it. The `BroadcastChannel` between two tabs of the same browser is not encrypted: it never leaves the browser.
 
 ---
 
@@ -534,7 +559,7 @@ Sent immediately by both peers when `"ctrl"` opens. Announces the sender's ident
 
 | Field | Type | Semantics |
 | --- | --- | --- |
-| `peerID` | `String` | Lowercase 64-char hex Ed25519 peer ID |
+| `peerID` | `String` | Lowercase 64-char hex peer ID (§2.1) |
 | `displayName` | `String` | Human-readable node name |
 | `zoneName` | `String` | Node's default AppleTalk zone name (empty string falls back to `"*"`) |
 | `virtualNetwork` | `UInt16` | Sender's virtual AppleTalk network (`10000...64999`) |
@@ -820,27 +845,33 @@ sequenceDiagram
     participant Bob as Bob (Native / Browser)
 
     Note over Alice,Bob: Both use ephemeral secp256k1 keys for outer NIP-01 envelopes
-    Alice->>Relay: REQ Directory (kind 20000/30078, #t=SHA256("aftertalk.directory.v1"))
-    Alice->>Relay: REQ Inbox (kind 20000/30078, #t=SHA256("aftertalk.inbox.v1:"+aliceID), since=now-7d)
-    Bob->>Relay: EVENT kind 20000 #t=Directory: SignedDirectoryCard (Ed25519 + NIP-13 PoW, no IP/SDP)
+    Alice->>Relay: REQ Directory (kind 20000/30078, #t=SHA256("aftertalk.directory.v2"))
+    Alice->>Relay: REQ Inbox (kind 20000/30078, #t=SHA256("aftertalk.inbox.v2:"+aliceID), since=now-7d)
+    Bob->>Relay: EVENT kind 20000 #t=Directory: Signed(DirectoryCard) with Bob's keys and PoW, no IP/SDP
     Relay-->>Alice: EVENT Directory card for Bob
 
+    Note over Alice: Or Alice has only Bob's Peer Code
+    Alice->>Relay: REQ Key card (#t=SHA256("aftertalk.keycard.v2:"+bobID))
+    Relay-->>Alice: EVENT kind 30078: Bob's keys, encrypted under bobID
+    Alice->>Alice: check that SHA256(keys) is bobID
+
     Note over Alice: Alice sends Trust Request (works even if Bob is offline)
-    Alice->>Relay: REQ Pairwise (#t=SHA256("aftertalk.pair.v1:"+lo+":"+hi))
-    Alice->>Relay: EVENT kind 30078 #t=Inbox(Bob), d=rand16: Base64(X25519_Seal(SignedInboxMessage: trust_request))
+    Alice->>Relay: REQ Pairwise (#t=SHA256("aftertalk.pair.v2:"+lo+":"+hi))
+    Alice->>Relay: EVENT kind 30078 #t=Inbox(Bob), d=rand16: Base64(Seal(Bob, Signed(trust_request)))
     Relay-->>Bob: EVENT Inbox(Bob) (live or on reconnect within 7 days)
-    Bob->>Bob: X25519 unseal + verify PoW + verify Ed25519 sig
+    Bob->>Bob: unseal, verify PoW, verify both signatures
 
     Note over Bob: Bob approves (or auto-approves via one-time inviteToken)
-    Bob->>Relay: REQ Pairwise (#t=SHA256("aftertalk.pair.v1:"+lo+":"+hi))
-    Bob->>Relay: EVENT kind 30078 #t=Inbox(Alice), d=rand16: Base64(X25519_Seal(SignedInboxMessage: trust_accepted))
+    Bob->>Relay: REQ Pairwise (#t=SHA256("aftertalk.pair.v2:"+lo+":"+hi))
+    Bob->>Relay: EVENT kind 30078 #t=Inbox(Alice), d=rand16: Base64(Seal(Alice, Signed(trust_accepted)))
     Relay-->>Alice: EVENT Inbox(Alice)
 
-    Note over Alice,Bob: Pairwise ECDH K_AB = HKDF-SHA256(X25519, salt="aftertalk.p2p.salt.v1", info="aftertalk.pair.v1")
-    Alice->>Relay: EVENT kind 20000 #t=Pairwise: Base64(AES-GCM(K_AB, {kind:"offer", sessionNonce, sdp}))
+    Note over Alice: Creates a one-time X-Wing key pair
+    Alice->>Relay: EVENT kind 20000 #t=Pairwise: Base64(Seal(Bob, Signed(offer: sessionNonce, sdp, one-time public key)))
     Relay-->>Bob: EVENT Pairwise offer
-    Bob->>Relay: EVENT kind 20000 #t=Pairwise: Base64(AES-GCM(K_AB, {kind:"answer", sessionNonce, sdp}))
+    Bob->>Relay: EVENT kind 20000 #t=Pairwise: Base64(Seal(Alice, Signed(answer: sessionNonce, sdp, X-Wing ciphertext, offer hash)))
     Relay-->>Alice: EVENT Pairwise answer
+    Note over Alice,Bob: Both derive the channel keys from the X-Wing secret and both signed messages
 ```
 
 ### 8.2 WebRTC DataChannel Session & `"ctrl"` Route Sync
@@ -858,6 +889,7 @@ sequenceDiagram
     Alice->>Bob: DCEP OPEN "ddp" (unordered, maxRetransmits=0, binary)
     Alice->>Bob: DCEP OPEN "ctrl" (ordered, reliable, binary UTF-8 JSON)
 
+    Note over Alice,Bob: Every message below is an encrypted record
     Alice->>Bob: ["ctrl"] {"hello":{"peerID":"...","displayName":"Alice","zoneName":"Studio","virtualNetwork":44644,"localNode":1}}
     Bob->>Alice: ["ctrl"] {"hello":{"peerID":"...","displayName":"Bob","zoneName":"Lab","virtualNetwork":21903,"localNode":1}}
     Alice->>Bob: ["ctrl"] {"routesSync":{"routes":[{"networkStart":100,"networkEnd":105,"distance":1,"zones":["Studio"]}]}}
@@ -917,60 +949,41 @@ Alice's Mac SE/30 now opens an ASP/AFP session directly to `40000.77:250`, and e
 
 Remote management of a daemon uses the ordered, reliable `"admin"` DataChannel, a WebSocket (`/ws`), or the local control socket. All three start with the same handshake. Implementation: `Sources/AfterTalkDaemon/AdminHandshake.swift`, `P2PAdminSignaling.swift` and `AdminPairing.swift`; browser client: `scripts/wasm/admin/`.
 
-### 10.1 Handshake Version 2
+### 10.1 Handshake Version 3
 
-Each frame is one CBOR value (RFC 8949). The client knows the daemon's Ed25519 key beforehand, from the `aftadmin1…` key or an earlier pairing.
+Each frame is one CBOR value (RFC 8949). The client knows the daemon's ID, the hash of its keys (§2.1), beforehand, from the `aftadmin1…` key or an earlier pairing.
 
-| # | Direction | Content |
-|---|---|---|
-| 1 | client → daemon | `handshake_version` = 2, `client_public_key_hex`, `client_nonce` (32 random bytes) |
-| 2 | daemon → client | `handshake_version` = 2, `daemon_public_key_hex`, `daemon_nonce` (32 random bytes), `channel_binding`, `signature` |
-| 3 | client → daemon | `pair` (first connection) or `auth` (paired key) |
-| 4 | daemon → client | `accepted` or `rejected` |
+| # | Direction | Encrypted | Content |
+|---|---|---|---|
+| 1 | client → daemon | no | `handshake_version` = 3, `key_exchange` (one-time X-Wing public key) |
+| 2 | daemon → client | no | `handshake_version` = 3, `daemon_keys` (key bundle), `key_exchange` (X-Wing ciphertext), `signature` |
+| 3 | client → daemon | yes | `client_keys` (key bundle), `client_label`, `pairing_proof` (first connection only), `signature` |
+| 4 | daemon → client | yes | `accepted` or `rejected` |
 
 ```
-transcript = SHA256("aftertalk-admin-handshake-v2" || clientKey || daemonKey
-                    || clientNonce || daemonNonce || channelBinding)
-frame 2 signature = Ed25519(daemon, "aftertalk-admin-challenge-v2" || transcript)
-auth signature    = Ed25519(client, "aftertalk-admin-auth-v2" || transcript)
-pair hmac_proof   = HMAC-SHA256(SHA256(oneTimeSecret), clientKey || daemonKey || nonce || transcript)
-pair signature    = Ed25519(client, SHA256("aftertalk-admin-pair-v2" || clientKey || daemonKey
-                                           || nonce || hmac_proof || transcript))
+frame 2 signature = sign(daemon, "aftertalk.admin-daemon.v2", SHA256(frame 1) || daemonID || X-Wing ciphertext)
+transcript        = SHA256("aftertalk.admin-session.v3" || SHA256(frame 1) || SHA256(frame 2))
+pairing_proof     = HMAC-SHA256(SHA256(oneTimeSecret), clientID || daemonID || transcript)
+frame 3 signature = sign(client, "aftertalk.admin-client.v2", transcript || pairing_proof)
 ```
 
-- The client sends frame 3 only if the signature of frame 2 verifies with the key that it already trusts and `channel_binding` names the channel that it sees.
-- The daemon takes the role from the key that signed. `clientPeerID` in the frame is only information.
+`sign(node, label, message)` is the composite signature of §3.2. Frames 3 and 4 and everything after them are records as in §4.4, with this `transcript`, the channel name `admin`, the client as `initiator`, and strict order.
+
+- The client says nothing about itself before frame 2 has proved that the daemon holds the expected keys.
+- The daemon takes the role from the keys that signed frame 3.
 - The one-time secret is never sent.
-- Both sides refuse a peer that does not speak version 2. There is no fallback to a weaker exchange.
+- Somebody in the middle who forwards every frame sees only ciphertext. The layer below (DTLS, TLS or a local socket) is therefore not trusted, and the browser client does not depend on its certificate.
+- Both sides refuse a peer that does not speak version 3. There is no fallback to a weaker exchange.
+- The daemon rejects frame 1 in the clear, because there are no keys yet. Such a message proves nothing about its sender.
 
-**Channel binding** (in the sense of RFC 5056) makes a forwarded handshake fail:
-
-| Channel | `channel_binding` |
-|---|---|
-| WebRTC | `"webrtc:" + hex(SHA256("aftertalk-admin-webrtc-v2" LF hex(SHA256(offerSDP)) LF hex(SHA256(answerSDP))))` |
-| `wss://` | `"tls:" + hex(SHA256(server certificate))` |
-| `ws://`, local control socket, TLS ended by a reverse proxy | `"none"` |
-
-A browser page cannot read the certificate of its own TLS connection. The browser client therefore accepts any `tls:` value on `wss://` and relies on the browser's certificate check.
+**Admin keys** (`aftadmin1…`) are Bech32 (§2.2) of `0x02 || daemonID (32B) || oneTimeSecret (32B)`.
 
 ### 10.2 Signaling Messages
 
-SDP offers and answers are JSON in kind `20000` events on the topic `SHA256("aftertalk.admin.v1:" + daemonPeerID)`, with the fields `v` = 2, `kind` (`admin_offer` or `admin_answer`), `session_id`, `from_peer_id`, `to_peer_id`, `sdp`, `offer_sha256` (hex digest of the answered offer, empty in an offer) and `signature` (Base64):
+SDP offers and answers are signed and sealed messages (§3.2, label `aftertalk.admin-signal.v2`) in kind `20000` events on the topic `SHA256("aftertalk.admin.v2:" + daemonPeerID)`. The client gets the daemon's keys from its key card (§3.2.1). An offer brings the client's keys. The payload:
 
-```
-signature = Ed25519(sender, "aftertalk-admin-signal-v2" LF kind LF session_id LF from_peer_id
-                            LF to_peer_id LF offer_sha256 LF sdp)
-```
-
-The SDP contains the DTLS certificate fingerprint, so a valid signature means that the DTLS channel ends at the owner of that key. Unsigned messages, and answers to another offer, are ignored. The daemon answers an unknown key only while an invite is open, and the key that signed the offer is the only one that may complete the handshake.
-
-### 10.3 Signed HTTP Transfers
-
-`GET` and `PUT /api/v1/transfers/{id}?path=…` carry `X-AfterTalk-Peer`, `-Timestamp` (Unix seconds, at most 120 seconds off), `-Nonce` (32 random bytes as hex, accepted once), `-Signature` (Base64) and, for `PUT`, `-SHA256` (digest of the body):
-
-```
-signature = Ed25519(client, "aftertalk-admin-http-v2" LF METHOD LF URI LF timestamp LF nonce
-                            LF hex(daemonKey) LF bodySHA256)
+```json
+{ "version": 3, "kind": "admin_offer", "sdp": "v=0…", "timestamp": 1735387200 }
 ```
 
-An upload is stored in a temporary file and replaces the target only when length and digest match.
+An answer has `kind` = `admin_answer` and `offer_hash`, the Base64 of the offer's `SHA256(signed)`. Answers to another offer are ignored, and so is every message that is more than 300 seconds off or was handled before. The daemon answers unknown keys only while an invite is open, and the keys that signed the offer are the only ones that may complete the handshake.

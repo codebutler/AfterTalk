@@ -24,6 +24,7 @@ import Darwin
 import Glibc
 #endif
 import Crypto
+import HybridCrypto
 @preconcurrency import NIOCore
 @preconcurrency import NIOPosix
 @preconcurrency import NIOHTTP1
@@ -265,10 +266,11 @@ public actor LANWebSocketServer {
                 throw DaemonError.invalidConfig("No X.509 certificate found in '\(certPath)'.")
             }
             let key = try NIOSSLPrivateKey(file: DaemonConfigStore.expandPath(keyPath), format: .pem)
-            let tlsCfg = TLSConfiguration.makeServerConfiguration(
+            var tlsCfg = TLSConfiguration.makeServerConfiguration(
                 certificateChain: certs.map { .certificate($0) },
                 privateKey: .privateKey(key)
             )
+            tlsCfg.preferHybridKeyExchange()
             let fp = try SelfSignedTLSIdentity.sha256Fingerprint(of: leaf)
             let clean = SelfSignedTLSIdentity.normalizeFingerprint(fp)
             let short = "\(clean.prefix(4))-\(clean.dropFirst(4).prefix(4))"
@@ -673,7 +675,7 @@ public enum LANWebSocketClientConnector {
         }
         let port = url.port ?? 443
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        var tlsCfg = TLSConfiguration.makeClientConfiguration()
+        var tlsCfg = TLSConfiguration.makeHybridClientConfiguration()
         tlsCfg.certificateVerification = .noHostnameVerification
         let sslContext = try NIOSSLContext(configuration: tlsCfg)
         let sniHost = isIPLiteral(host) ? nil : host
@@ -882,7 +884,7 @@ public enum LANWebSocketClientConnector {
 
 func makePinnedClientSSLContext(useTLS: Bool, expectedFingerprint: String?) throws -> NIOSSLContext? {
     guard useTLS else { return nil }
-    var tlsCfg = TLSConfiguration.makeClientConfiguration()
+    var tlsCfg = TLSConfiguration.makeHybridClientConfiguration()
     tlsCfg.applicationProtocols = ["http/1.1"]
     // Keep certificateVerification enabled (never `.none`!) so BoringSSL actually
     // invokes `customVerificationCallback` for strict SHA-256 certificate pinning.

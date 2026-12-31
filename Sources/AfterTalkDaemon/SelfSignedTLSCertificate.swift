@@ -1,16 +1,16 @@
 // SelfSignedTLSCertificate.swift
 // AfterTalkDaemon
 //
-// Pure-Swift RFC 5280 X.509 v3 self-signed ECDSA P-256 TLS certificate and
-// PKCS#8 private key generator for air-gapped LAN HTTPS/WSS fallback.
+// Pure-Swift RFC 5280 X.509 v3 self-signed ECDSA P-384 TLS certificate and
+// PKCS#8 private key generator for LAN HTTPS/WSS fallback.
 //
 // Specifications cited:
 // - ITU-T X.690 / ISO/IEC 8825-1: ASN.1 Distinguished Encoding Rules (DER)
 // - RFC 5280 Section 4.1: X.509 v3 Certificate & TBSCertificate layout
 // - RFC 5280 Section 4.2.1.6: Subject Alternative Name (dNSName [2], iPAddress [7])
 // - RFC 5280 Section 4.2.1.9: Basic Constraints (cA = FALSE)
-// - RFC 5480 Section 2.1.1: Uncompressed EC P-256 SubjectPublicKeyInfo
-// - RFC 5758 Section 3.2: ecdsa-with-SHA256 OID (1.2.840.10045.4.3.2)
+// - RFC 5480 Section 2.1.1: Uncompressed EC P-384 SubjectPublicKeyInfo
+// - RFC 5758 Section 3.2: ecdsa-with-SHA384 OID (1.2.840.10045.4.3.3)
 
 #if !os(WASI)
 
@@ -21,6 +21,7 @@ import Darwin
 import Glibc
 #endif
 import Crypto
+import HybridCrypto
 public import NIOSSL
 
 /// Parsed X.509 v3 leaf certificate metadata extracted from ASN.1 DER bytes
@@ -32,7 +33,7 @@ public struct TLSCertificateSummary: Sendable, Equatable {
     public let subjectCommonName: String?
     /// Issuer Common Name (`id-at-commonName`, OID `2.5.4.3`), if present.
     public let issuerCommonName: String?
-    /// Human-readable public key / signature algorithm (e.g. `"ECDSA P-256"`).
+    /// Human-readable public key / signature algorithm (e.g. `"ECDSA P-384"`).
     public let publicKeyAlgorithm: String?
     /// Validity start date formatted for display (`notBefore`, RFC 5280 Section 4.1.2.5).
     public let validFrom: String?
@@ -64,14 +65,14 @@ public struct TLSCertificateSummary: Sendable, Equatable {
     }
 }
 
-/// A persisted or ephemeral self-signed X.509 v3 ECDSA P-256 TLS identity
+/// A persisted or ephemeral self-signed X.509 v3 ECDSA P-384 TLS identity
 /// paired with its copyable SHA-256 certificate fingerprint for certificate pinning.
 public struct SelfSignedTLSIdentity: Sendable, Equatable {
     /// ASN.1 DER bytes of the X.509 v3 certificate.
     public let certificateDER: Data
     /// PEM-encoded X.509 certificate (`-----BEGIN CERTIFICATE-----`).
     public let certificatePEM: String
-    /// PEM-encoded ECDSA P-256 private key (`-----BEGIN PRIVATE KEY-----`).
+    /// PEM-encoded ECDSA P-384 private key (`-----BEGIN PRIVATE KEY-----`).
     public let privateKeyPEM: String
     /// Uppercase colon-separated SHA-256 digest of `certificateDER` (e.g. `AB:CD:...`).
     public let sha256Fingerprint: String
@@ -92,13 +93,15 @@ public struct SelfSignedTLSIdentity: Sendable, Equatable {
     public func makeServerTLSConfiguration() throws -> TLSConfiguration {
         let cert = try NIOSSLCertificate(bytes: [UInt8](certificateDER), format: .der)
         let key = try NIOSSLPrivateKey(bytes: [UInt8](privateKeyPEM.utf8), format: .pem)
-        return TLSConfiguration.makeServerConfiguration(
+        var configuration = TLSConfiguration.makeServerConfiguration(
             certificateChain: [.certificate(cert)],
             privateKey: .privateKey(key)
         )
+        configuration.preferHybridKeyExchange()
+        return configuration
     }
 
-    /// Generates a new RFC 5280 X.509 v3 self-signed ECDSA P-256 certificate valid
+    /// Generates a new RFC 5280 X.509 v3 self-signed ECDSA P-384 certificate valid
     /// for `validityDays` (default 5 years) with optional DNS and IP SAN entries.
     public static func generate(
         commonName: String = "AfterTalk Daemon",
@@ -106,7 +109,9 @@ public struct SelfSignedTLSIdentity: Sendable, Equatable {
         sanIPv4Addresses: [String] = ["127.0.0.1"],
         validityDays: Int = 1825
     ) throws -> SelfSignedTLSIdentity {
-        let privateKey = P256.Signing.PrivateKey()
+        // The largest margin that every browser accepts in a self-signed certificate. Post-quantum
+        // certificates have no such support yet, and the admin handshake inside is hybrid.
+        let privateKey = P384.Signing.PrivateKey()
         let certDER = try buildX509v3CertificateDER(
             privateKey: privateKey,
             commonName: commonName,
@@ -433,7 +438,7 @@ public struct SelfSignedTLSIdentity: Sendable, Equatable {
     /// }
     /// ```
     private static func buildX509v3CertificateDER(
-        privateKey: P256.Signing.PrivateKey,
+        privateKey: P384.Signing.PrivateKey,
         commonName: String,
         sanDNSNames: [String],
         sanIPv4Addresses: [String],
@@ -445,8 +450,8 @@ public struct SelfSignedTLSIdentity: Sendable, Equatable {
         serial[0] &= 0x7F
         if serial[0] == 0 { serial[0] = 0x01 }
 
-        // ecdsa-with-SHA256 OID: 1.2.840.10045.4.3.2 (RFC 5758 Section 3.2)
-        let ecdsaSHA256Alg = derSequence([derOID([1, 2, 840, 10045, 4, 3, 2])])
+        // ecdsa-with-SHA384 OID: 1.2.840.10045.4.3.3 (RFC 5758 Section 3.2)
+        let ecdsaSHA384Alg = derSequence([derOID([1, 2, 840, 10045, 4, 3, 3])])
 
         // Subject / Issuer DN: CN=<commonName>
         let cnAttr = derSequence([
@@ -464,10 +469,10 @@ public struct SelfSignedTLSIdentity: Sendable, Equatable {
             derUTCTime(notAfter),
         ])
 
-        // SubjectPublicKeyInfo for P-256 uncompressed point (0x04 || X || Y) per RFC 5480 Section 2.1.1
+        // SubjectPublicKeyInfo for P-384 uncompressed point (0x04 || X || Y) per RFC 5480 Section 2.1.1
         let spkiAlg = derSequence([
             derOID([1, 2, 840, 10045, 2, 1]),    // id-ecPublicKey
-            derOID([1, 2, 840, 10045, 3, 1, 7]), // secp256r1 (prime256v1)
+            derOID([1, 3, 132, 0, 34]),          // secp384r1
         ])
         var uncompressedPoint = Data([0x04])
         uncompressedPoint.append(privateKey.publicKey.rawRepresentation)
@@ -509,7 +514,7 @@ public struct SelfSignedTLSIdentity: Sendable, Equatable {
         let tbs = derSequence([
             versionV3,
             derInteger(serial),
-            ecdsaSHA256Alg,
+            ecdsaSHA384Alg,
             dn,
             validity,
             dn,
@@ -517,12 +522,12 @@ public struct SelfSignedTLSIdentity: Sendable, Equatable {
             extensionsWrapper,
         ])
 
-        // Sign TBSCertificate with ECDSA P-256 SHA-256 (DER-encoded signature)
+        // Sign TBSCertificate with ECDSA P-384 and SHA-384 (DER-encoded signature)
         let signature = try privateKey.signature(for: tbs).derRepresentation
 
         return derSequence([
             tbs,
-            ecdsaSHA256Alg,
+            ecdsaSHA384Alg,
             derBitString(signature),
         ])
     }

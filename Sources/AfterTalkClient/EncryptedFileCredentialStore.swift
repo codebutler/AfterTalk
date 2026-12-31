@@ -22,6 +22,7 @@
 
 public import Foundation
 public import Crypto
+import HybridCrypto
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -409,34 +410,11 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
 
     private func passphraseKeyLocked(_ passphrase: String, salt: Data) -> SymmetricKey {
         if let derivedKey, derivedKey.salt == salt { return derivedKey.key }
-        let key = Self.pbkdf2SHA256(
+        let key = PBKDF2.sha256Key(
             password: Data(passphrase.utf8), salt: salt, iterations: Self.pbkdf2Iterations
         )
         derivedKey = (salt, key)
         return key
-    }
-
-    /// PBKDF2-HMAC-SHA256 (RFC 8018 section 5.2) for one 32-byte output block.
-    static func pbkdf2SHA256(password: Data, salt: Data, iterations: Int) -> SymmetricKey {
-        // Copying this state saves hashing the password again in every iteration.
-        let keyed = HMAC<SHA256>(key: SymmetricKey(data: password))
-        // U1 = PRF(P, S || INT(1)), Ui = PRF(P, Ui-1), T1 = U1 xor U2 xor ... xor Uc.
-        var mac = keyed
-        mac.update(data: salt)
-        mac.update(data: Data([0, 0, 0, 1]))
-        var block = Array(mac.finalize())
-        var result = block
-        for _ in 1..<max(iterations, 2) where iterations > 1 {
-            mac = keyed
-            block.withUnsafeBytes { mac.update(data: $0) }
-            mac.finalize().withUnsafeBytes { bytes in
-                for i in 0..<32 {
-                    block[i] = bytes[i]
-                    result[i] ^= bytes[i]
-                }
-            }
-        }
-        return SymmetricKey(data: result)
     }
 
     private func loadOrCreateKeyFile(at keyURL: URL) throws -> SymmetricKey {

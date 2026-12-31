@@ -46,7 +46,7 @@ struct Phase4LANFallbackTests {
         #expect(summary.sha256Fingerprint == id1.sha256Fingerprint)
         #expect(summary.subjectCommonName == "Studio Pi")
         #expect(summary.issuerCommonName == "Studio Pi")
-        #expect(summary.publicKeyAlgorithm == "ECDSA P-256")
+        #expect(summary.publicKeyAlgorithm == "ECDSA P-384")
         #expect(summary.isSelfSigned == true)
         #expect(summary.validFrom != nil)
         #expect(summary.validUntil != nil)
@@ -115,7 +115,7 @@ struct Phase4LANFallbackTests {
         )
         #expect(probedInfo.sha256Fingerprint == pinnedFP)
         #expect(probedInfo.subjectCommonName == "Offline Pi")
-        #expect(probedInfo.publicKeyAlgorithm == "ECDSA P-256")
+        #expect(probedInfo.publicKeyAlgorithm == "ECDSA P-384")
         #expect(probedInfo.isSelfSigned == true)
         let probedFP = try await LANWebSocketClientConnector.probeServerCertificateFingerprint(
             webSocketURL: info.webSocketURL

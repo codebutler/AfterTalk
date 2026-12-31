@@ -667,12 +667,18 @@ final class P2PService {
                 self.addPeerCodeDraft = ""
                 self.addPeerNoteDraft = ""
                 self.showAddPeerModal = false
-                self.setTransientFeedback("Sent Trust Request to \(req.displayName) (\(req.fingerprint)).")
+                self.setTransientFeedback(Self.requestFeedback(req, peer: "\(req.displayName) (\(req.fingerprint))"))
                 self.snapshot = await mgr.snapshot()
             } catch {
                 self.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    private static func requestFeedback(_ request: PendingTrustRequest, peer: String) -> String {
+        request.isWaitingToBeSent
+            ? "The Trust Request to \(peer) is sent once its keys are found on the relays."
+            : "Sent Trust Request to \(peer)."
     }
 
     func requestDirectoryPeer(_ card: DirectoryPeerCard, customNote: String? = nil) {
@@ -691,13 +697,13 @@ final class P2PService {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                _ = try await mgr.sendTrustRequest(
+                let request = try await mgr.sendTrustRequest(
                     peerID: card.peerID,
                     displayName: card.displayName,
                     zoneName: card.zoneName,
                     note: noteToSend
                 )
-                self.setTransientFeedback("Sent Trust Request to \(card.displayName).")
+                self.setTransientFeedback(Self.requestFeedback(request, peer: card.displayName))
                 self.snapshot = await mgr.snapshot()
             } catch {
                 self.errorMessage = error.localizedDescription
@@ -754,7 +760,7 @@ final class P2PService {
         onConnectionFailure?("Could not connect to \u{201C}\(name)\u{201D}.", reason)
     }
 
-    /// Format a 64-char hex Ed25519 public key into 16 readable 4-char uppercase groups across 2 lines
+    /// Format a peer ID, the 64-digit hash of a peer's public keys, as 16 readable 4-char uppercase groups across 2 lines
     /// so users can verify the full cryptographic identity out-of-band.
     static func formattedFullPublicKey(_ hex: String) -> (line1: String, line2: String) {
         let upper = hex.uppercased()

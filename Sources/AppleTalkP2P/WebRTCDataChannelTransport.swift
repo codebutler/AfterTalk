@@ -418,8 +418,8 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     /// Creates a new WebRTC DataChannel transport bound to a remote peer and session nonce.
     ///
     /// - Parameters:
-    ///   - localPeerID: Canonical lowercase hex Ed25519 peer ID of the local node.
-    ///   - remotePeerID: Canonical lowercase hex Ed25519 peer ID of the remote peer.
+    ///   - localPeerID: Canonical lowercase hex peer ID of the local node.
+    ///   - remotePeerID: Canonical lowercase hex peer ID of the remote peer.
     ///   - sessionNonce: Unique signaling session nonce matching the pairwise offer/answer.
     ///   - turnConfig: Optional RFC 5766 TURN server configuration (and optional relay-only flag).
     ///   - enableSTUN: When `true` (default), includes public STUN servers for `srflx` gathering.

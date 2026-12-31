@@ -199,6 +199,10 @@ public struct PendingTrustRequest: Identifiable, Codable, Equatable, Sendable {
 
     public var fingerprint: String { NodeIdentity.fingerprint(forPeerID: peerID) }
 
+    /// Whether this outgoing request has not left yet, because the relays do not have the peer's keys
+    /// or none is connected. It is sent as soon as that changes.
+    public var isWaitingToBeSent: Bool { direction == .outgoing && sentAt == nil }
+
     public init(
         direction: TrustRequestDirection,
         peerID: String,

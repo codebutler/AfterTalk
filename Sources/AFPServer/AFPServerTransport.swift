@@ -66,7 +66,7 @@ public enum AFPSessionOrigin: Sendable, Equatable {
     }
 
     /// `true` when this session originates from a cryptographically verified P2P peer
-    /// (authenticated via Ed25519 identity + DTLS transport).
+    /// (authenticated by its identity keys).
     ///
     /// Verified P2P peers are always permitted password-free Guest (`"No User Authent"`)
     /// login in `FPGetSrvrInfo` / `FPLogin` even when local LAN `allowGuest == false`,

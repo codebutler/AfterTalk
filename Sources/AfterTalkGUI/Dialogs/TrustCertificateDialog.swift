@@ -134,7 +134,7 @@ struct TrustCertificateDialog: Screen {
         let issuerBase = prompt.issuerCommonName.map { "CN=\($0)" } ?? subjectText
         let issuerText = prompt.isSelfSigned ? "\(issuerBase) (Self-Signed)" : issuerBase
         let endpointText = "\(prompt.host):\(prompt.port)"
-        let algorithmText = prompt.publicKeyAlgorithm ?? "ECDSA P-256 (SHA-256)"
+        let algorithmText = prompt.publicKeyAlgorithm ?? "ECDSA P-384 (SHA-384)"
         let validityText: String = {
             switch (prompt.validFrom, prompt.validUntil) {
             case let (from?, until?): return "\(from) to \(until)"

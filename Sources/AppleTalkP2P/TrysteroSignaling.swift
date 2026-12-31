@@ -10,6 +10,7 @@
 
 public import Foundation
 import Crypto
+import HybridCrypto
 import Logging
 import NIOCore
 import NIOPosix
@@ -656,7 +657,7 @@ public actor NostrRelayPool: SignalingTransport {
         do {
             let sslContext: NIOSSLContext?
             if useTLS {
-                var tlsCfg = TLSConfiguration.makeClientConfiguration()
+                var tlsCfg = TLSConfiguration.makeHybridClientConfiguration()
                 tlsCfg.applicationProtocols = ["http/1.1"]
                 sslContext = try NIOSSLContext(configuration: tlsCfg)
             } else {

@@ -13,6 +13,7 @@
 #if !os(WASI)
 public import Foundation
 import Logging
+import HybridCrypto
 import NIOCore
 import NIOPosix
 import NIOSSL
@@ -273,7 +274,7 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
 
         let sslContext: NIOSSLContext
         do {
-            var tlsConfig = TLSConfiguration.makeClientConfiguration()
+            var tlsConfig = TLSConfiguration.makeHybridClientConfiguration()
             if rule.allowInsecureTLS {
                 tlsConfig.certificateVerification = .none
             }

@@ -10,9 +10,6 @@
 public import Foundation
 import Crypto
 public import HybridCrypto
-#if canImport(CommonCrypto)
-import CommonCrypto
-#endif
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -220,8 +217,8 @@ public struct NodeIdentity: Sendable, Equatable {
     public func exportEncryptedBackup(passphrase: String) throws -> Data {
         let salt = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
         let iterations = 100_000
-        let key = Self.pbkdf2HMACSHA256(password: Data(passphrase.utf8), salt: salt, iterations: iterations, keyByteCount: 32)
-        let sealed = try AES.GCM.seal(seed, using: SymmetricKey(data: key))
+        let key = PBKDF2.sha256Key(password: Data(passphrase.utf8), salt: salt, iterations: iterations)
+        let sealed = try AES.GCM.seal(seed, using: key)
         let backup = EncryptedIdentityBackup(
             version: 1,
             kdf: "pbkdf2-hmac-sha256",
@@ -242,15 +239,12 @@ public struct NodeIdentity: Sendable, Equatable {
               let combined = Data(p2pHexString: backup.ciphertextHex) else {
             throw P2PIdentityError.invalidBackupFormat
         }
-        let key = pbkdf2HMACSHA256(
-            password: Data(passphrase.utf8),
-            salt: salt,
-            iterations: max(1, min(backup.iterations, 1_000_000)),
-            keyByteCount: 32
+        let key = PBKDF2.sha256Key(
+            password: Data(passphrase.utf8), salt: salt, iterations: max(1, min(backup.iterations, 1_000_000))
         )
         do {
             let box = try AES.GCM.SealedBox(combined: combined)
-            let seed = try AES.GCM.open(box, using: SymmetricKey(data: key))
+            let seed = try AES.GCM.open(box, using: key)
             return try NodeIdentity(seed: seed)
         } catch {
             throw P2PIdentityError.wrongBackupPassphrase
@@ -296,82 +290,6 @@ public struct NodeIdentity: Sendable, Equatable {
         let stored = StoredIdentityFile(version: StoredIdentityFile.currentVersion, seedHex: seed.p2pHexString)
         let data = try JSONEncoder().encode(stored)
         try PrivateFile.write(data, to: url)
-    }
-
-    // MARK: - Helpers
-
-    /// RFC 2898 §5.2 / NIST SP 800-132 PBKDF2-HMAC-SHA256 key derivation.
-    ///
-    /// Uses Apple's hardware-accelerated `CCKeyDerivationPBKDF` on Darwin so 100,000-iteration
-    /// backup export/import completes in ~15 ms even in unoptimized Debug builds instead of
-    /// pinning a Swift cooperative thread for ~800 ms. Falls back to a zero-allocation
-    /// SwiftCrypto HMAC-SHA256 implementation on Linux.
-    public static func pbkdf2HMACSHA256(password: Data, salt: Data, iterations: Int, keyByteCount: Int) -> Data {
-        guard iterations > 0, keyByteCount > 0 else { return Data() }
-        #if canImport(CommonCrypto)
-        var derivedBytes = [UInt8](repeating: 0, count: keyByteCount)
-        let passwordBytes = [UInt8](password)
-        let saltBytes = [UInt8](salt)
-        let status: Int32 = passwordBytes.withUnsafeBytes { pwBuf in
-            saltBytes.withUnsafeBytes { saltBuf in
-                derivedBytes.withUnsafeMutableBytes { outBuf in
-                    let pwPtr = pwBuf.bindMemory(to: Int8.self).baseAddress
-                    let saltPtr = saltBuf.bindMemory(to: UInt8.self).baseAddress
-                    let outPtr = outBuf.bindMemory(to: UInt8.self).baseAddress
-                    return CCKeyDerivationPBKDF(
-                        CCPBKDFAlgorithm(kCCPBKDF2),
-                        pwPtr,
-                        passwordBytes.count,
-                        saltPtr,
-                        saltBytes.count,
-                        CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
-                        UInt32(iterations),
-                        outPtr,
-                        keyByteCount
-                    )
-                }
-            }
-        }
-        if status == kCCSuccess {
-            return Data(derivedBytes)
-        }
-        #endif
-
-        let hashLen = 32
-        let blocks = (keyByteCount + hashLen - 1) / hashLen
-        let hmacKey = SymmetricKey(data: password)
-        var derived = [UInt8]()
-        derived.reserveCapacity(blocks * hashLen)
-        var uBuf = [UInt8](repeating: 0, count: hashLen)
-        var tBuf = [UInt8](repeating: 0, count: hashLen)
-
-        for blockIndex in 1...blocks {
-            var blockSalt = [UInt8](salt)
-            let be = UInt32(blockIndex).bigEndian
-            withUnsafeBytes(of: be) { blockSalt.append(contentsOf: $0) }
-            let mac1 = HMAC<SHA256>.authenticationCode(for: blockSalt, using: hmacKey)
-            mac1.withUnsafeBytes { raw in
-                for i in 0..<hashLen {
-                    let b = raw[i]
-                    uBuf[i] = b
-                    tBuf[i] = b
-                }
-            }
-            if iterations > 1 {
-                for _ in 2...iterations {
-                    let mac = HMAC<SHA256>.authenticationCode(for: uBuf, using: hmacKey)
-                    mac.withUnsafeBytes { raw in
-                        for i in 0..<hashLen {
-                            let b = raw[i]
-                            uBuf[i] = b
-                            tBuf[i] ^= b
-                        }
-                    }
-                }
-            }
-            derived.append(contentsOf: tBuf)
-        }
-        return Data(derived.prefix(keyByteCount))
     }
 }
 

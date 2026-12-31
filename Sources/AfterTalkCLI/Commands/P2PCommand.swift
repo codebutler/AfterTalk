@@ -180,8 +180,17 @@ struct P2PCommand: AsyncParsableCommand {
             await manager.start()
             try? await Task.sleep(for: .seconds(1))
             let req = try await manager.sendTrustRequest(peerReference: reference, note: note)
-            printLine("Sent Trust Request to \(req.displayName) (\(req.fingerprint)).")
-            print("They will receive it even if currently offline.")
+            // The relays may take a moment to return the peer's keys, without which nothing can be sent.
+            for _ in 0..<50 where store.outgoingRequests.first(where: { $0.peerID == req.peerID })?.isWaitingToBeSent == true {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if store.outgoingRequests.first(where: { $0.peerID == req.peerID })?.isWaitingToBeSent == true {
+                printLine("The keys of \(req.displayName) (\(req.fingerprint)) are not on the relays yet.")
+                print("The Trust Request is saved, and sent once they are found while `aft p2p run` or AfterTalk runs.")
+            } else {
+                printLine("Sent Trust Request to \(req.displayName) (\(req.fingerprint)).")
+                print("They will receive it even if currently offline.")
+            }
             try? await Task.sleep(for: .seconds(1))
             let state = await manager.snapshot().connectionStates[req.peerID]
             await manager.stop()
@@ -496,7 +505,7 @@ struct P2PCommand: AsyncParsableCommand {
             }
             printLine("Outgoing Requests (\(store.outgoingRequests.count)):")
             for r in store.outgoingRequests {
-                printLine("  • \(r.displayName) [\(r.fingerprint)]")
+                printLine("  • \(r.displayName) [\(r.fingerprint)]\(r.isWaitingToBeSent ? "  not sent yet, looking for its keys" : "")")
             }
             printLine("Blocked Peers (\(store.blockedPeers.count)):")
             for b in store.blockedPeers {
@@ -732,7 +741,9 @@ struct P2PCommand: AsyncParsableCommand {
                     do {
                         let req = try await manager.sendTrustRequest(peerReference: ref, note: note)
                         if !statusJson {
-                            printLine("[TRUST] Sent Trust Request to \(req.displayName) [\(req.fingerprint)].")
+                            printLine(req.isWaitingToBeSent
+                                ? "[TRUST] Looking for the keys of \(req.displayName) [\(req.fingerprint)] to send the Trust Request."
+                                : "[TRUST] Sent Trust Request to \(req.displayName) [\(req.fingerprint)].")
                         }
                     } catch {
                         // Never the reference itself: an invite link in it is a one-time secret.

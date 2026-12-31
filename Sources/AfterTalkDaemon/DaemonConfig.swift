@@ -140,10 +140,10 @@ public enum AdminRole: String, CaseIterable, Codable, Hashable, Sendable {
     }
 }
 
-/// An authorized remote administrator client identified by its Ed25519 `aft1...` peer ID.
+/// An authorized remote administrator client identified by its `aft1...` peer code.
 public struct AuthorizedAdminKey: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String
-    /// Bech32 `aft1...` Ed25519 public key peer code of the authorized client.
+    /// Bech32 `aft1...` peer code of the authorized client.
     public var peerID: String
     /// Short human-readable fingerprint (e.g., `A7F2-91C4`).
     public var fingerprint: String

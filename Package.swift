@@ -53,6 +53,7 @@ var packageTargets: [Target] = [
         dependencies: [
             .target(name: "CPostQuantum", condition: .when(platforms: nonWASI)),
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
         ]
     ),
 
@@ -60,6 +61,7 @@ var packageTargets: [Target] = [
     .target(
         name: "OneShotHTTP",
         dependencies: [
+            .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -260,6 +262,7 @@ var packageTargets: [Target] = [
     .target(
         name: "RetroProxy",
         dependencies: [
+            .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "SwiftSoup", package: "SwiftSoup", condition: .when(platforms: nonWASI)),
@@ -329,6 +332,7 @@ var packageTargets: [Target] = [
     .target(
         name: "AfterTalkClient",
         dependencies: [
+            .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             "AFPProtocol",
             "AFPSession",
             "AppleTalkCore",
@@ -728,6 +732,7 @@ var packageTargets: [Target] = [
             .product(name: "NIOEmbedded", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOTLS", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
             .product(name: "Logging", package: "swift-log"),
         ]

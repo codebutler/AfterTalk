@@ -47,6 +47,7 @@ settings:
     SWIFT_INCLUDE_PATHS:
       - "$(inherited)"
       - "$(SRCROOT)/Packages/CLibDataChannel/Sources/CLibDataChannel/include"
+      - "$(SRCROOT)/Sources/CPostQuantum/include"
     SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
     MACOSX_DEPLOYMENT_TARGET: "26.0"
     CODE_SIGN_STYLE: Automatic
@@ -175,6 +176,8 @@ targetTemplates:
           - "-lAFPFuse"
           - "-lAfterTalkClient"
           - "-lOneShotHTTP"
+          - "-lHybridCrypto"
+          - "-lCPostQuantum"
           - "-lAfterTalkDaemon"
           - "-lAfterTalkMCP"
           - "-lAppleTalkCore"
@@ -208,6 +211,8 @@ targetTemplates:
       - target: AFPFuse
       - target: AfterTalkClient
       - target: OneShotHTTP
+      - target: HybridCrypto
+      - target: CPostQuantum
       - target: AfterTalkDaemon
       - target: AfterTalkMCP
       - target: AppleTalkCore
@@ -379,6 +384,42 @@ targets:
       - package: sentry-cocoa
         product: Sentry-WithoutUIKitOrAppKit
 
+  CPostQuantum:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/CPostQuantum
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: CPostQuantum
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Sources/CPostQuantum/include"
+    dependencies:
+      # Its BoringSSL copy (CNIOBoringSSL) has the algorithms.
+      - package: swift-nio-ssl
+        product: NIOSSL
+
+  HybridCrypto:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/HybridCrypto
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: HybridCrypto
+        DEFINES_MODULE: YES
+    dependencies:
+      - target: CPostQuantum
+      - package: swift-crypto
+        product: Crypto
+      - package: swift-nio-ssl
+        product: NIOSSL
+
   OneShotHTTP:
     type: library.static
     platform: macOS
@@ -391,6 +432,7 @@ targets:
         PRODUCT_NAME: OneShotHTTP
         DEFINES_MODULE: YES
     dependencies:
+      - target: HybridCrypto
       - package: swift-nio
         product: NIOCore
       - package: swift-nio
@@ -412,6 +454,7 @@ targets:
         PRODUCT_NAME: AfterTalkClient
         DEFINES_MODULE: YES
     dependencies:
+      - target: HybridCrypto
       - target: AFPProtocol
       - target: AFPSession
       - target: AppleTalkCore
@@ -476,6 +519,7 @@ targets:
         PRODUCT_NAME: AfterTalkDaemon
         DEFINES_MODULE: YES
     dependencies:
+      - target: HybridCrypto
       - target: AFPProtocol
       - target: AFPServer
       - target: AFPSession
@@ -720,6 +764,7 @@ targets:
         PRODUCT_NAME: AppleTalkP2P
         DEFINES_MODULE: YES
     dependencies:
+      - target: HybridCrypto
       - target: AppleTalkCore
       - target: AppleTalkRouter
       - target: AFPServer
@@ -952,6 +997,7 @@ targets:
           - "-enable-upcoming-feature"
           - "NonisolatedNonsendingByDefault"
     dependencies:
+      - target: HybridCrypto
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -1111,6 +1157,8 @@ schemes:
         TimbuktuProtocol: all
         AppleTalkRouter: all
         AppleTalkP2P: all
+        HybridCrypto: all
+        CPostQuantum: all
         ClassicMacArchives: all
         CrashReporting: all
         MacIPGateway: all
@@ -1150,6 +1198,8 @@ schemes:
         TimbuktuProtocol: all
         AppleTalkRouter: all
         AppleTalkP2P: all
+        HybridCrypto: all
+        CPostQuantum: all
         ClassicMacArchives: all
         CrashReporting: all
         MacIPGateway: all

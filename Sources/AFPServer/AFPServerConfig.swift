@@ -416,7 +416,7 @@ public struct AFPServerConfig: Sendable {
     /// - Filters each UAM against server capabilities (`allowGuest` for `"No User Authent"`,
     ///   registered users / `userStore` for password UAMs).
     /// - Preserves the verified P2P peer Guest (`"No User Authent"`) bypass so disabling Guest
-    ///   or tightening TCP UAMs never locks out cryptographically verified Ed25519 + DTLS P2P peers.
+    ///   or tightening TCP UAMs never locks out cryptographically verified P2P peers.
     public func advertisedUAMs(for origin: AFPSessionOrigin, transport: AFPTransportKind = .etherTalk) -> [String] {
         let hasUsers = !users.isEmpty || userStore != nil
         let candidates = transportUAMPolicy.candidateUAMs(for: transport, fallback: supportedUAMs)
@@ -630,7 +630,7 @@ public struct AFPVolumeAccess: Sendable, Equatable {
     public var hasConfigInfo: Bool
     /// Default P2P audience when no per-peer override is configured.
     public var p2pAudience: AFPP2PAudience
-    /// Per-peer overrides keyed by Ed25519 peerID (hex pubKey).
+    /// Per-peer overrides keyed by peer ID (hex).
     public var peerOverrides: [String: AFPShareAccessLevel]
     /// Per-user overrides keyed by lowercase AFP username.
     public var userOverrides: [String: AFPShareAccessLevel]

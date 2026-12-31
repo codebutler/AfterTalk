@@ -70,7 +70,7 @@ public struct NodeKeys: Sendable {
 }
 
 /// A node's public keys as it publishes them on the signaling relays (docs/P2P_PROTOCOL.md
-/// section 3.3). They are encrypted under the peer ID, so a relay cannot read whose they are
+/// section 3.2.1). They are encrypted under the peer ID, so a relay cannot read whose they are
 /// unless it knows the ID already.
 public enum KeyCard {
     private static func key(for id: Data) -> SymmetricKey {

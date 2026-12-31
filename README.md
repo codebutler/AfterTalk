@@ -93,9 +93,9 @@ invite code — no port forwarding, VPN, or central server required. Their Macs 
 right in your Chooser so you can share files, print across town, or play classic LAN
 games like Marathon and Bolo.
 
-Each connection is end-to-end encrypted and isolated: friends who connect to you can’t
-reach one another through your computer, and you control per-folder and per-service
-access at any time.
+Each connection is end-to-end encrypted, with post-quantum cryptography, and isolated:
+friends who connect to you can’t reach one another through your computer, and you
+control per-folder and per-service access at any time.
 
 [Invite a friend](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p)
 
