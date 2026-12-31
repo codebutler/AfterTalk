@@ -490,3 +490,44 @@ test('a serial line error does not close the port, a fatal one does', async () =
   assert.equal(bridge.getStatus().arapPortOpen, false);
   assert.match(reasons[0], /gone/);
 });
+
+test('a device that never accepts data gives an error, and its port can be closed', async () => {
+  const createStuckPort = () => {
+    const state = { closed: false };
+    state.port = {
+      getInfo: () => ({}),
+      async open() {
+        this.readable = new ReadableStream({});
+        // As in Chrome: a write ends when the device takes the bytes, or when the stream is aborted.
+        this.writable = new WritableStream({
+          write: (_, controller) => new Promise((_resolve, reject) => {
+            controller.signal.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+        });
+      },
+      async close() {
+        if (this.readable.locked || this.writable.locked) throw new Error('The port is in use.');
+        state.closed = true;
+      },
+    };
+    return state;
+  };
+
+  const bridge = new WebSerialBridge({ serialProvider: createMockSerialProvider([]) });
+  const adapter = createStuckPort();
+  const modem = createStuckPort();
+  await Promise.all([
+    (async () => {
+      await assert.rejects(bridge.openTashTalk({ port: adapter.port }), /does not accept data/);
+      assert.equal(adapter.closed, true);
+      assert.equal(bridge.getStatus().tashtalkPortOpen, false);
+    })(),
+    (async () => {
+      await bridge.openArap({ port: modem.port });
+      bridge.writeArap(new Uint8Array(20)).catch(() => {});
+      await new Promise((r) => setTimeout(r, 20));
+      await bridge.closeArap();
+      assert.equal(modem.closed, true);
+    })(),
+  ]);
+});

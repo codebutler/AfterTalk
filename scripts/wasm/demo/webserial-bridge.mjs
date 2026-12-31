@@ -631,6 +631,24 @@ function describeSerialPort(port, fallbackLabel) {
   return fallbackLabel;
 }
 
+/** How long a new adapter may take to accept the first bytes. */
+const FIRST_WRITE_LIMIT_MS = 3000;
+/** How long closing waits for bytes that are still being sent, and for the port itself. */
+const CLOSE_LIMIT_MS = 1000;
+
+/** Waits for `promise`, but at most `ms`. Resolves to whether it ended in time. */
+async function endsWithin(promise, ms) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise((resolve) => { timer = setTimeout(resolve, ms, false); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 class ManagedSerialPort {
   constructor({
     mode,
@@ -747,6 +765,17 @@ class ManagedSerialPort {
     return task;
   }
 
+  /**
+   * Sends the first bytes. With hardware flow control nothing leaves until the device raises CTS,
+   * which the wrong adapter, or one without power, never does.
+   */
+  async writeFirst(bytes) {
+    if (await endsWithin(this.write(bytes), FIRST_WRITE_LIMIT_MS)) return;
+    throw new Error(
+      `${this.label} does not accept data. Check that it is the right adapter and that it has power.`,
+    );
+  }
+
   async close(reason = 'Closed') {
     if (this.isClosing) return;
     this.isClosing = true;
@@ -766,11 +795,17 @@ class ManagedSerialPort {
     const writer = this.writer;
     this.writer = null;
     if (writer) {
-      try { await writer.close(); } catch {}
+      // Closing waits for what is still being sent, which may never end. Aborting drops it (Web
+      // Serial API, §4.5 "writable").
+      try {
+        if (!await endsWithin(writer.close(), CLOSE_LIMIT_MS)) {
+          await endsWithin(writer.abort(), CLOSE_LIMIT_MS);
+        }
+      } catch {}
       try { writer.releaseLock(); } catch {}
     }
 
-    try { await this.port?.close?.(); } catch {}
+    try { await endsWithin(Promise.resolve(this.port?.close?.()), CLOSE_LIMIT_MS); } catch {}
 
     if (wasOpen) {
       try { this.onDisconnect?.(reason); } catch {}
@@ -1000,8 +1035,8 @@ export class WebSerialBridge {
     try {
       await session.open();
       // 1. Send 1024x 0x00 NOP resync + empty 0x02 node-ID bitmap per TashTalk protocol.md.
-      await session.write(encodeTashTalkReset());
-      await session.write(encodeTashTalkSetNodeIDs([]));
+      await session.writeFirst(encodeTashTalkReset());
+      await session.writeFirst(encodeTashTalkSetNodeIDs([]));
       // 2. Attach bridge port directly onto `L2EthernetSwitch`.
       if (this.ethSwitch) {
         this._detachSwitch = this.ethSwitch.attach(this.tashTalkPortId, (ethFrame) => {
@@ -1048,7 +1083,7 @@ export class WebSerialBridge {
     const session = this.tashTalkSession;
     if (!session) return;
     // Best-effort clear 256-bit node-ID bitmap before releasing the port.
-    try { await session.write(encodeTashTalkSetNodeIDs([])); } catch {}
+    try { await endsWithin(session.write(encodeTashTalkSetNodeIDs([])), CLOSE_LIMIT_MS); } catch {}
     this._cleanupTashTalkState(session);
     await session.close(reason);
     this._emitState();

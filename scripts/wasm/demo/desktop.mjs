@@ -664,8 +664,23 @@ export async function bootDesktop(bootOptions = {}) {
   serialPopover.updateIndicator();
 
   // Persistence handoff & lifecycle shutdown
+  async function saveForHandoff() {
+    if (!await persistence.flush()) throw new Error('The browser could not store the changes.');
+  }
+
+  /** Saves and ends this session. When saving fails at first, the session goes on. */
   async function stopSessionForHandoff() {
-    if (shuttingDown) return;
+    if (!shuttingDown) {
+      await machineLauncher.persistAllPram();
+      await saveForHandoff();
+      await endSession();
+    }
+    // Ending it may have changed something.
+    await saveForHandoff();
+    await persistence.close();
+  }
+
+  async function endSession() {
     shuttingDown = true;
     clearInterval(networkIndicatorInterval);
     clearInterval(discoveryPollInterval);
@@ -676,15 +691,13 @@ export async function bootDesktop(bootOptions = {}) {
     await machineLauncher.persistAllPram();
     await machineLauncher.stopAllMachines();
 
+    await terminalState?.host?.shell.saveFiles();
     closeTerminalWindow();
     try { await yorefs?.unmountAll(); } catch {}
     try { aftertalkHost?.shutdownForHandoff(); } catch {}
     try { p2pBridge.stop(); } catch {}
     try { vnetRouter.disableWisp(); } catch {}
     try { await webSerial?.closeAll(); } catch {}
-
-    await persistence.flush();
-    await persistence.close();
   }
 
   async function resetDemoPersistence({ reload = false } = {}) {

@@ -795,7 +795,7 @@ export class BusyBoxShell {
   }
 
   /** Stores what programs wrote. One that is still running gets errors when it closes its file. */
-  async _storeWrites() {
+  async saveFiles() {
     await this._vfsAdapter.sync().catch(() => {});
   }
 
@@ -804,7 +804,7 @@ export class BusyBoxShell {
     if (!cmd) return 0;
 
     // These use YoreFS directly, so what programs wrote before must be stored.
-    if (HOST_COMMANDS.includes(cmd)) await this._storeWrites();
+    if (HOST_COMMANDS.includes(cmd)) await this.saveFiles();
 
     // 1. Live AfterTalk `aft` CLI
     if (cmd === 'aft') {
@@ -939,7 +939,7 @@ export class BusyBoxShell {
       };
       const onAbort = () => {
         finish(130);
-        void this._storeWrites(); // It had no chance to close its files.
+        void this.saveFiles(); // It had no chance to close its files.
       };
       ctx.signal?.addEventListener?.('abort', onAbort);
       ac.signal.addEventListener('abort', onAbort);
@@ -1080,7 +1080,7 @@ export class BusyBoxShell {
               stageStdinRead = eofRead;
             } else {
               try {
-                await this._storeWrites();
+                await this.saveFiles();
                 const buf = await this.yorefs.readFile(targetPath);
                 let off = 0;
                 stageStdinRead = () => {
@@ -1136,7 +1136,7 @@ export class BusyBoxShell {
           if (!col || col.path === '/dev/null') continue;
           const combined = concatBytes(col.chunks);
           try {
-            await this._storeWrites();
+            await this.saveFiles();
             if (col.append) await this.yorefs.appendFile(col.path, combined);
             else await this.yorefs.writeFile(col.path, combined);
           } catch (err) {
@@ -1200,7 +1200,7 @@ export class BusyBoxShell {
           };
           const onAbort = () => {
             done(130);
-            void this._storeWrites();
+            void this.saveFiles();
           };
           ac.signal.addEventListener('abort', onAbort);
 
@@ -1694,7 +1694,7 @@ export class BusyBoxShell {
     if (this._disposed) return;
     this._disposed = true;
     this._ashQueue.eof();
-    void this._storeWrites();
+    void this.saveFiles();
     for (const ac of Array.from(this._fgAborters)) {
       try { ac.abort(); } catch {}
     }

@@ -4,58 +4,11 @@
 // and file drag-and-drop. Zero HTML/CSS UI faking — 100% real ImDrawData rendering!
 
 import { createWasiShim } from './wasi-shim.js';
+import { createKeyboardForwarder } from './keyboard.js';
 import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-// Exact Dear ImGui v1.93.1 ImGuiKey enum values (`imgui.h`)
-const KEY_MAP = {
-  Tab: 512,
-  ArrowLeft: 513,
-  ArrowRight: 514,
-  ArrowUp: 515,
-  ArrowDown: 516,
-  PageUp: 517,
-  PageDown: 518,
-  Home: 519,
-  End: 520,
-  Insert: 521,
-  Delete: 522,
-  Backspace: 523,
-  Space: 524,
-  Enter: 525,
-  Escape: 526,
-  ControlLeft: 527,
-  ShiftLeft: 528,
-  AltLeft: 529,
-  MetaLeft: 530,
-  ControlRight: 531,
-  ShiftRight: 532,
-  AltRight: 533,
-  MetaRight: 534,
-  ContextMenu: 535,
-  Digit0: 536, Digit1: 537, Digit2: 538, Digit3: 539, Digit4: 540,
-  Digit5: 541, Digit6: 542, Digit7: 543, Digit8: 544, Digit9: 545,
-  KeyA: 546, KeyB: 547, KeyC: 548, KeyD: 549, KeyE: 550, KeyF: 551, KeyG: 552,
-  KeyH: 553, KeyI: 554, KeyJ: 555, KeyK: 556, KeyL: 557, KeyM: 558, KeyN: 559,
-  KeyO: 560, KeyP: 561, KeyQ: 562, KeyR: 563, KeyS: 564, KeyT: 565, KeyU: 566,
-  KeyV: 567, KeyW: 568, KeyX: 569, KeyY: 570, KeyZ: 571,
-  F1: 572, F2: 573, F3: 574, F4: 575, F5: 576, F6: 577,
-  F7: 578, F8: 579, F9: 580, F10: 581, F11: 582, F12: 583,
-  Quote: 596,
-  Comma: 597,
-  Minus: 598,
-  Period: 599,
-  Slash: 600,
-  Semicolon: 601,
-  Equal: 602,
-  BracketLeft: 603,
-  Backslash: 604,
-  BracketRight: 605,
-  Backquote: 606,
-  NumpadEnter: 627,
-};
 
 const CURSOR_CSS = [
   'default',      // ImGuiMouseCursor_Arrow = 0
@@ -723,38 +676,9 @@ async function boot() {
     exports.wasi_gui_mouse_wheel(-e.deltaX * scale, -e.deltaY * scale);
   }, { passive: false });
 
-  window.addEventListener('keydown', async (e) => {
-    updateModifiers(e);
-
-    // Sync browser clipboard before ImGui processes Cmd/Ctrl+V paste
-    if ((e.metaKey || e.ctrlKey) && e.code === 'KeyV' && navigator.clipboard?.readText) {
-      try {
-        const clip = await navigator.clipboard.readText();
-        const bytes = encoder.encode(clip);
-        withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_set_clipboard_cache(ptr, len));
-      } catch (_) {}
-    }
-
-    const imguiKey = KEY_MAP[e.code];
-    if (imguiKey) {
-      exports.wasi_gui_key(imguiKey, 1);
-    }
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key && e.key.length === 1) {
-      const bytes = encoder.encode(e.key);
-      withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_text(ptr, len));
-    }
-    if (['Tab', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
-      e.preventDefault();
-    }
-  });
-
-  window.addEventListener('keyup', (e) => {
-    updateModifiers(e);
-    const imguiKey = KEY_MAP[e.code];
-    if (imguiKey) {
-      exports.wasi_gui_key(imguiKey, 0);
-    }
-  });
+  const keyboard = createKeyboardForwarder(exports, withWasmBytes);
+  window.addEventListener('keydown', keyboard.keydown);
+  window.addEventListener('keyup', keyboard.keyup);
 
   window.addEventListener('focus', () => exports.wasi_gui_set_focused(1));
   window.addEventListener('blur', () => exports.wasi_gui_set_focused(0));
