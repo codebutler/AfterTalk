@@ -883,6 +883,9 @@ public enum LANWebSocketClientConnector {
         do {
             upgraded = try await upgradePromise.futureResult.get()
             timeoutTask.cancel()
+            // The user may have dismissed the dialog during the TLS upgrade.
+            // Stop before beginning the single-use invite handshake.
+            try Task.checkCancellation()
         } catch {
             timeoutTask.cancel()
             try? await rawChannel.close().get()

@@ -248,6 +248,7 @@ final class RemoteHostController {
                     return
                 }
                 try await verifyLANHost(url: trimmedURL, address: address, pin: observed, key: key, saved: saved)
+                try Task.checkCancellation()
                 if keyDraft.filter({ !$0.isWhitespace }) == cleanedKey { keyDraft = "" }
                 let result = key == nil ? "Verified" : "Paired with"
                 pairingStatus = "\(result) \(address). Controls still apply to this computer."
@@ -292,7 +293,9 @@ final class RemoteHostController {
             throw DaemonError.invalidArgument("This host needs an Admin Key.")
         }
         await client.close()
-        try Task.checkCancellation()
+        // An accepted invite is spent. Save that pairing even if the dialog
+        // closed during the handshake. A cancelled verification can be discarded.
+        if key == nil { try Task.checkCancellation() }
         guard case .accepted(let name, let hostID, let peer, let role, _) = ack,
               try NodeIdentity.parsePeerReference(peer).peerID == expectedID else {
             throw DaemonError.unauthorized("The host did not confirm the expected identity.")
