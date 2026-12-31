@@ -20,7 +20,7 @@ import Utilities
 struct PrintCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "print",
-        abstract: "AppleTalk, LPR & AirPrint Printing (PAP: LaserWriter, ImageWriter II/LQ, DeskWriter, StyleWriter; RFC 1179 LPR; AirPrint/IPP 2.0)",
+        abstract: "AppleTalk, LPR & AirPrint Printing (PAP: LaserWriter, ImageWriter II/LQ, DeskWriter; RFC 1179 LPR; AirPrint/IPP 2.0)",
         subcommands: [List.self, Discover.self, Status.self, Send.self, Utility.self, Serve.self, AirPrint.self, CUPS.self]
     )
 
@@ -135,14 +135,17 @@ struct PrintCommand: AsyncParsableCommand {
                 return
             }
 
-            let pap = PAPClient(io: client.io, localSocket: client.socket)
             for tuple in printers {
                 let sls = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
                 let statusText: String
-                if let status = try? await pap.getStatus(at: sls) {
-                    statusText = status.isEmpty ? "(ready)" : status.sanitizedForDisplay()
+                if let driver = PrinterDrivers.driver(forNBPType: tuple.type) {
+                    if let status = try? await driver.status(of: sls, over: PrinterLink(client)).text {
+                        statusText = status.isEmpty ? "(ready)" : status.sanitizedForDisplay()
+                    } else {
+                        statusText = "(status unavailable)"
+                    }
                 } else {
-                    statusText = "(status unavailable)"
+                    statusText = "(only for Macs with its driver)"
                 }
                 let zoneLabel = tuple.zone == "*" ? "" : "@\(tuple.zone.sanitizedForDisplay())"
                 print("\(tuple.object.sanitizedForDisplay()):\(tuple.type.sanitizedForDisplay())\(zoneLabel) (\(sls.network).\(sls.node).\(sls.socket)) — \(statusText)")
@@ -238,8 +241,7 @@ struct PrintCommand: AsyncParsableCommand {
                     client: client
                 )
 
-                let pap = PAPClient(io: client.io, localSocket: client.socket)
-                let status = try await pap.getStatus(at: sls)
+                let status = try await PrinterDrivers.driver(for: resolvedType).status(of: sls, over: PrinterLink(client)).text
                 print("\(name.sanitizedForDisplay()) [\(resolvedType.displayName)] (\(sls.network).\(sls.node).\(sls.socket)): \(status.sanitizedForDisplay())")
             }
         }
@@ -250,7 +252,7 @@ struct PrintCommand: AsyncParsableCommand {
     struct Send: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "send",
-            abstract: "Send a PostScript, PDF, image, plain-text, or raw file to a LaserWriter, ImageWriter II/LQ, DeskWriter, or StyleWriter over PAP"
+            abstract: "Send a PostScript, PDF, image, plain-text, or raw file to a LaserWriter, ImageWriter II/LQ, or DeskWriter over PAP"
         )
 
         @OptionGroup var parent: PrintCommand
@@ -261,7 +263,7 @@ struct PrintCommand: AsyncParsableCommand {
         @Option(name: [.short, .long], help: "Printer name (NBP object or object:Type) or AppleTalk address (net.node.socket)")
         var printer: String
 
-        @Option(name: .long, help: "Target printer type override: laserwriter, imagewriter, lq, deskwriter, stylewriter (auto-detected from NBP)")
+        @Option(name: .long, help: "Target printer type override: laserwriter, imagewriter, lq, deskwriter (auto-detected from NBP)")
         var type: String?
 
         @Flag(name: .long, help: "Enable 4-color CMYK ribbon/ink encoding when printing images to ImageWriter II/LQ or DeskWriter")
@@ -276,7 +278,7 @@ struct PrintCommand: AsyncParsableCommand {
             let explicitType: ClassicPrinterType?
             if let rawType = type {
                 guard let parsed = ClassicPrinterType.from(cliToken: rawType) else {
-                    throw ValidationError("Unknown printer type '\(rawType)'. Valid types: laserwriter, imagewriter, lq, deskwriter, stylewriter.")
+                    throw ValidationError("Unknown printer type '\(rawType)'. Valid types: laserwriter, imagewriter, lq, deskwriter.")
                 }
                 explicitType = parsed
             } else {
@@ -292,19 +294,16 @@ struct PrintCommand: AsyncParsableCommand {
                     client: client
                 )
 
-                let payload = try await PrintOutputBackend.prepareJobAsync(
-                    from: fileURL,
-                    for: resolvedType,
-                    colorMode: color
-                )
+                let driver = try PrinterDrivers.driver(for: resolvedType)
+                let payload = try await driver.makeJob(from: fileURL, for: resolvedType, color: color)
 
                 print("Sending \(fileURL.lastPathComponent) (\(payload.count) bytes, \(resolvedType.displayName)) to \(name.sanitizedForDisplay()) (\(sls.network).\(sls.node).\(sls.socket))...")
 
-                let pap = PAPClient(io: client.io, localSocket: client.socket)
-                try await pap.sendJob(
+                try await driver.send(
                     payload,
                     to: sls,
-                    statusHandler: { status in
+                    over: PrinterLink(client),
+                    status: { status in
                         if !status.isEmpty {
                             print("Printer status: \(status.sanitizedForDisplay())")
                         }

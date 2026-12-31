@@ -373,4 +373,19 @@ struct AirPrintLimitsTests {
             #expect(ImageWriterDecoder(options: ImageWriterDecoderOptions(model: model)).decode(job.wireData).pages.count == 1)
         }
     }
+
+    @Test("AirPrint does not offer a printer without a driver")
+    func styleWriterIsRefused() throws {
+        func build(enabled: Bool) throws -> AirPrintBridgeConfiguration {
+            try .build(
+                printers: [AirPrintBridgedPrinterConfig(
+                    displayName: "Inkjet", appleTalkTarget: "Inkjet:ColorStyleWriter2400",
+                    printerType: .styleWriter, enabled: enabled
+                )],
+                requireActivePrinters: false
+            )
+        }
+        #expect(throws: PrintBackendError.printerNotSupported(.styleWriter)) { try build(enabled: true) }
+        #expect(try build(enabled: false).activePrinters.isEmpty)
+    }
 }
