@@ -77,6 +77,9 @@ public struct ANAHostDisplay: Sendable, Equatable, Identifiable, Codable {
     public let y: Int
     /// Whether this is the primary host display.
     public let isPrimary: Bool
+    /// Pixels of `width` per unit of the coordinates that windows and `x`/`y` use: 2 for a doubled display whose size
+    /// is given in real pixels, 1 where the size is in the same units.
+    public let scale: Double
 
     public var id: Int { index }
 
@@ -89,8 +92,10 @@ public struct ANAHostDisplay: Sendable, Equatable, Identifiable, Codable {
         nativeID: String = "",
         x: Int = 0,
         y: Int = 0,
-        isPrimary: Bool? = nil
+        isPrimary: Bool? = nil,
+        scale: Double = 1
     ) {
+        self.scale = scale > 0 ? scale : 1
         self.index = index
         self.name = name
         self.width = width
@@ -791,6 +796,7 @@ public enum ANALinuxCaptureParser {
         let y: Int
         let focused: Bool?
         let disabled: Bool?
+        let scale: Double?
     }
 
     private struct HyprClient: Decodable {
@@ -833,7 +839,8 @@ public enum ANALinuxCaptureParser {
                 nativeID: mon.name,
                 x: mon.x,
                 y: mon.y,
-                isPrimary: (mon.focused ?? false) || offset == 0
+                isPrimary: (mon.focused ?? false) || offset == 0,
+                scale: mon.scale ?? 1
             )
         }
     }
@@ -883,6 +890,7 @@ public enum ANALinuxCaptureParser {
             var height: Int = 0
             var x: Int = 0
             var y: Int = 0
+            var scale: Double = 1
         }
 
         var entries: [PendingOutput] = []
@@ -909,6 +917,8 @@ public enum ANALinuxCaptureParser {
                 if trimmed.hasPrefix("Enabled:") {
                     let val = trimmed.dropFirst("Enabled:".count).trimmingCharacters(in: .whitespaces).lowercased()
                     cur.enabled = (val == "yes" || val == "true")
+                } else if trimmed.hasPrefix("Scale:") {
+                    cur.scale = Double(trimmed.dropFirst("Scale:".count).trimmingCharacters(in: .whitespaces)) ?? 1
                 } else if trimmed.hasPrefix("Position:") {
                     let val = trimmed.dropFirst("Position:".count).trimmingCharacters(in: .whitespaces)
                     let coords = val.split(separator: ",")
@@ -942,9 +952,46 @@ public enum ANALinuxCaptureParser {
                 nativeID: item.name,
                 x: item.x,
                 y: item.y,
-                isPrimary: offset == 0
+                isPrimary: offset == 0,
+                scale: item.scale
             )
         }
+    }
+
+    // MARK: Capture area
+
+    /// The scale for `grim -s`: how many pixels of the picture one unit of the compositor's coordinates gets.
+    ///
+    /// Without it `grim` uses the scale of the display, so the picture can be larger than the limits even if the
+    /// window is not.
+    static func grimScale(for target: ANAResolvedCaptureTarget, maxWidth: Int?, maxHeight: Int?) -> Double? {
+        guard target.width > 0, target.height > 0, maxWidth != nil || maxHeight != nil else { return nil }
+        let size = ANAPixelConverter.computeCaptureSize(
+            sourceWidth: target.width, sourceHeight: target.height, maxWidth: maxWidth, maxHeight: maxHeight
+        )
+        let reduction = min(Double(size.width) / Double(target.width), Double(size.height) / Double(target.height))
+        // Window sizes are in the compositor's units already.
+        return reduction * (target.window == nil ? target.display?.scale ?? 1 : 1)
+    }
+
+    /// The part of a window that is on the X11 desktop, or `nil` if none is. X11 can't capture outside it.
+    static func visiblePart(
+        of target: ANAResolvedCaptureTarget, displays: [ANAHostDisplay]
+    ) -> ANAResolvedCaptureTarget? {
+        let desktopWidth = displays.map { $0.x + $0.width }.max() ?? 0
+        let desktopHeight = displays.map { $0.y + $0.height }.max() ?? 0
+        guard let window = target.window, desktopWidth > 0, desktopHeight > 0 else { return target }
+        let left = max(0, window.x), top = max(0, window.y)
+        let width = min(desktopWidth, window.x + target.width) - left
+        let height = min(desktopHeight, window.y + target.height) - top
+        guard width > 0, height > 0 else { return nil }
+        let visible = ANAHostWindow(
+            id: window.id, windowID: window.windowID, title: window.title, appName: window.appName,
+            x: left, y: top, width: width, height: height, displayIndex: window.displayIndex
+        )
+        return ANAResolvedCaptureTarget(
+            display: target.display, window: visible, width: width, height: height, label: target.label
+        )
     }
 
     // MARK: X11 (`xrandr --query` & `wmctrl -lGx` / `wmctrl -lG`)

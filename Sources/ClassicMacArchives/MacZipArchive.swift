@@ -277,6 +277,29 @@ public struct MacZipArchive: Equatable, Sendable {
         maxEntries: Int = defaultMaxEntries,
         skippingUnsupported: Bool = false
     ) throws -> MacZipArchive {
+        var expandedBytes = 0
+        return try parse(
+            data,
+            maxEntryBytes: maxEntryBytes,
+            maxTotalBytes: maxTotalBytes,
+            maxEntries: maxEntries,
+            skippingUnsupported: skippingUnsupported,
+            expandedBytes: &expandedBytes
+        )
+    }
+
+    /// ``parse(_:maxEntryBytes:maxTotalBytes:maxEntries:skippingUnsupported:)`` that also reports how much it unpacked.
+    ///
+    /// - Parameter expandedBytes: Bytes unpacked so far. Set even when parsing fails, for example on a
+    ///   wrong checksum, so that a caller can count the work a damaged archive caused.
+    static func parse(
+        _ data: Data,
+        maxEntryBytes: Int,
+        maxTotalBytes: Int,
+        maxEntries: Int,
+        skippingUnsupported: Bool,
+        expandedBytes: inout Int
+    ) throws -> MacZipArchive {
         guard data.count >= 22 else {
             throw ClassicMacArchiveError.truncatedData("ZIP archive is shorter than 22-byte EOCD record")
         }
@@ -421,10 +444,20 @@ public struct MacZipArchive: Equatable, Sendable {
                     }
                     payload = compressedPayload
                 case methodDeflate:
-                    let inflated = try DeflateCodec.inflateRaw(
-                        compressedPayload,
-                        maxOutputBytes: min(maxEntryBytes, maxTotalBytes - totalUncompressed)
-                    )
+                    // Unpack one byte more than declared at most: that is enough to see that the size is wrong.
+                    expandedBytes += uncompressedSize
+                    let inflated: Data
+                    do {
+                        inflated = Data(try Inflate.raw(
+                            [UInt8](compressedPayload), maxOutputBytes: uncompressedSize + 1
+                        ).output)
+                    } catch Inflate.Failure.outputLimitExceeded {
+                        throw ClassicMacArchiveError.corruptedStructure(
+                            "ZIP deflated entry '\(rawName)' is larger than the \(uncompressedSize) bytes it declares"
+                        )
+                    } catch Inflate.Failure.corrupted(let reason) {
+                        throw ClassicMacArchiveError.corruptedStructure("DEFLATE data: \(reason)")
+                    }
                     guard inflated.count == uncompressedSize else {
                         throw ClassicMacArchiveError.corruptedStructure(
                             "ZIP deflated entry '\(rawName)' size mismatch (\(inflated.count) vs \(uncompressedSize))"
@@ -649,7 +682,8 @@ public struct MacZipArchive: Equatable, Sendable {
 
     /// Validate a raw ZIP entry path against directory traversal and split into safe components.
     ///
-    /// Rejects leading `/` or `\`, backslashes anywhere, NUL bytes, and `.` / `..` components.
+    /// Rejects leading `/` or `\`, backslashes anywhere, NUL bytes, `.` / `..` components, and paths deeper
+    /// than 64 folders, the limit StuffIt archives and HFS volumes have too.
     private static func validateAndSplitZipPath(_ rawPath: String) throws -> (components: [String], isTrailingSlash: Bool) {
         guard !rawPath.isEmpty else {
             throw ClassicMacArchiveError.invalidFormat("ZIP entry has an empty path")
@@ -666,6 +700,13 @@ public struct MacZipArchive: Equatable, Sendable {
 
         let isTrailingSlash = rawPath.hasSuffix("/")
         let trimmed = isTrailingSlash ? String(rawPath.dropLast()) : rawPath
+        // Code that walks the unpacked folders calls itself once per level, so a deep path would overflow the stack.
+        // Counted in bytes, because a separator followed by a combining mark is not a `Character` of its own.
+        guard trimmed.utf8.count(where: { $0 == UInt8(ascii: "/") }) <= StuffItArchive.maxFolderDepth else {
+            throw ClassicMacArchiveError.archiveLimitExceeded(
+                "ZIP folder nesting exceeds \(StuffItArchive.maxFolderDepth) levels"
+            )
+        }
         let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
 
         var components: [String] = []

@@ -1,0 +1,118 @@
+// What ends up on paper: complete jobs only, each with its own settings, and nothing past the edges.
+
+import Foundation
+import NIOCore
+import NIOPosix
+import Testing
+@testable import PAPProtocol
+
+@Suite("Contents of print jobs", .timeLimit(.minutes(1)))
+struct PrintJobContentTests {
+    private actor Jobs {
+        private(set) var all: [Data] = []
+        func add(_ data: Data) { all.append(data) }
+    }
+
+    private enum Ending: CaseIterable { case finished, reset, serverStops }
+
+    @Test("A job of unknown length prints only if the client finished it", arguments: Ending.allCases)
+    private func unknownLength(ending: Ending) async throws {
+        let jobs = Jobs()
+        let server = LPRServer(
+            configuration: LPRServerConfiguration(printerName: "S", bindHost: "127.0.0.1", port: 0),
+            onJobReceived: { await jobs.add($0.data) }
+        )
+        let port = try await server.start()
+        let client = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelOption(.allowRemoteHalfClosure, value: true)
+            .connect(host: "127.0.0.1", port: Int(port)).get()
+        for text in ["\u{02}lp\n", "\u{03}0 dfA001x\n", "%!PS-Adobe-2.0\n(half a docu"] {
+            try await client.writeAndFlush(ByteBuffer(string: text)).get()
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        switch ending {
+        case .finished:
+            try await client.close(mode: .output).get()
+        case .reset:
+            // Closing with a linger time of 0 resets the connection.
+            try await #require(client as? any SocketOptionProvider).setSoLinger(linger(l_onoff: 1, l_linger: 0)).get()
+            try await client.close().get()
+        case .serverStops:
+            break
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        await server.stop()
+        try? await client.close().get()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await jobs.all == (ending == .finished ? [Data("%!PS-Adobe-2.0\n(half a docu".utf8)] : []))
+    }
+
+    @Test("Several jobs on one connection keep their order, owner and copies")
+    func severalJobs() {
+        var session = LPRSessionStateMachine()
+        var actions = session.feed(Data("\u{02}lp\n".utf8))
+        for (number, user, copies) in [("001", "alice", 3), ("002", "bob", 1)] {
+            let control = "Hmac\nP\(user)\nJjob-\(user)\n" + String(repeating: "ldfA\(number)mac\n", count: copies)
+            actions += session.feed(Data("\u{02}\(control.utf8.count) cfA\(number)mac\n\(control)\0".utf8))
+            actions += session.feed(Data("\u{03}6 dfA\(number)mac\ndoc\(number)\0".utf8))
+        }
+        actions += session.finishEOF()
+        let jobs = actions.compactMap { action -> String? in
+            guard case .emitJob(let job) = action else { return nil }
+            return "\(job.controlFile?.user ?? "-") \(String(decoding: job.data, as: UTF8.self))"
+        }
+        #expect(jobs == ["alice doc001", "alice doc001", "alice doc001", "bob doc002"])
+    }
+
+    @Test("A status text is not sent for ImageWriters, whose status is two bytes")
+    func imageWriterStatus() {
+        let service = PrintServerServiceConfiguration(
+            printerTypes: [.imageWriterII, .imageWriterLQ, .laserWriter], idleStatus: "status: ready", busyStatus: "status: busy"
+        )
+        for printer in service.buildPAPConfigurations() {
+            if printer.printerType == .laserWriter {
+                #expect(printer.idleStatusBytes == Data("status: ready".utf8))
+            } else {
+                #expect(printer.idleStatusBytes == printer.printerType.defaultIdleStatusBytes)
+                #expect(printer.busyStatusBytes == printer.printerType.defaultBusyStatusBytes)
+            }
+        }
+    }
+
+    @Test("A wide picture is reduced to the width of the paper")
+    func widePicture() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("wide-\(UUID()).ppm")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try (Data("P6\n1200 80\n255\n".utf8) + Data(count: 1200 * 80 * 3)).write(to: file)
+        let job = try PrintOutputBackend.prepareJob(from: file, for: .imageWriterII, colorMode: false)
+        // ESC G and four digits: the number of columns that follow.
+        let columns = String(decoding: job, as: Unicode.ASCII.self).components(separatedBy: "\u{1B}G").dropFirst().map { $0.prefix(4) }
+        #expect(!columns.isEmpty)
+        #expect(columns.allSatisfy { $0 == "0576" })
+    }
+
+    // MARK: Text
+
+    private func pages(_ text: String) -> [[String]] {
+        let document = String(decoding: PrintOutputBackend.wrapPlainTextAsPostScript(text), as: UTF8.self)
+        return document.components(separatedBy: "%%Page: ").dropFirst().map { page in
+            page.components(separatedBy: "\n").filter { $0.hasSuffix(" show") }
+        }
+    }
+
+    @Test("Form feeds start new pages")
+    func formFeeds() {
+        let result = pages("\u{FEFF}one\n\u{0C}two\n\u{0C}")
+        #expect(result == [["lm 720 moveto (one) show"], ["lm 720 moveto (two) show"]])
+    }
+
+    @Test("A line printer page stays on one sheet, inside the margins")
+    func linePrinterPages() {
+        let page = (1...66).map { "line \($0)" }.joined(separator: "\n")
+        let result = pages(page + "\n\u{0C}" + page)
+        #expect(result.map(\.count) == [66, 66])
+        #expect(result[0].last == "lm 84 moveto (line 66) show")
+        // Without form feeds the pages hold 54 lines, as before.
+        #expect(pages(page).map(\.count) == [54, 12])
+    }
+}

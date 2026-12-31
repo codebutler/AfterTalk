@@ -1029,7 +1029,8 @@ public enum AppleTalkZoneDiscovery {
         type: String = "AFPServer",
         zone: String = "*",
         timeout: Duration = .seconds(3),
-        retryInterval: Duration = .seconds(1)
+        retryInterval: Duration = .seconds(1),
+        stopsAtFirstMatch: Bool = false
     ) async throws -> [NBPTuple] {
         let normalizedZone = zone.isEmpty ? "*" : zone
         // On a zoneless network (no router), concrete non-"*" zones cannot exist (Ch. 7 p. 7-9).
@@ -1118,6 +1119,7 @@ public enum AppleTalkZoneDiscovery {
                         ))
                     }
                 }
+                if stopsAtFirstMatch, !results.isEmpty { break }
             } else if ContinuousClock.now < stepDeadline {
                 try await Task.sleep(for: .milliseconds(15))
             }

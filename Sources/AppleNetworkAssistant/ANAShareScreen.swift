@@ -279,10 +279,13 @@ public actor ANAShareScreenSession {
     private var encoder: ANATileFrameEncoder
     private var arqWindow: ANASenderARQWindow
     private var isActive: Bool = true
+    private var isStopped: Bool = false
     private var receiverReady: Bool = false
     private var clientLeft: Bool = false
     private var fatalClientError: Bool = false
     private var needsResyncKeyFrame: Bool = false
+    /// Last packet of a classic batch that the workstation had not acknowledged when the next one was sent.
+    private var unacknowledgedBatchEnd: UInt32?
     private var throttleRequested: Bool = false
 
     private var framesSent: Int = 0
@@ -383,8 +386,11 @@ public actor ANAShareScreenSession {
             prepared = image
         }
 
-        let doKeyFrame = forceKeyFrame || needsResyncKeyFrame
+        // The encoder sends only what changed since the last frame. If part of that was lost, send everything.
+        let hasLostBatch = unacknowledgedBatchEnd.map { arqWindow.lastAckedSeq < $0 } ?? false
+        let doKeyFrame = forceKeyFrame || needsResyncKeyFrame || hasLostBatch
         needsResyncKeyFrame = false
+        unacknowledgedBatchEnd = nil
 
         let encoded = try encoder.encodeFrame(prepared, cursor: cursor, forceKeyFrame: doKeyFrame)
         if encoded.packets.isEmpty {
@@ -530,10 +536,18 @@ public actor ANAShareScreenSession {
 
     /// Stop Share Screen cleanly, sending `0x03 sub=0x10` (stream stop) and `0x23 sub=6`
     /// (`remoteStop`, `ARD Agent` `Handler_0x23 case 6`) followed by unregistering callbacks.
+    ///
+    /// Also needed after an error, such as a workstation that stopped answering: it may come back with the shared
+    /// screen still showing. A workstation that left by itself is not told again.
     public func stop() async {
-        guard isActive else { return }
+        guard !isStopped else { return }
+        isStopped = true
         isActive = false
         wakeARQWaiters()
+        guard !clientLeft else {
+            await session.clearActiveShareScreen(sessionID: sessionID)
+            return
+        }
 
         // 1. Send `0x03 sub=0x10` stream stop notification.
         let stopStream = ANAWireCodec.encodeScreenPacket(.stop(sessionID: sessionID))
@@ -550,7 +564,12 @@ public actor ANAShareScreenSession {
             peerAddress: session.localNetAddress
         )
         let stopPayload = ANAWireCodec.encodeScreenControl(stopCtrl)
-        _ = try? await session.sendStatusRPC(handlerID: ANAOpcodes.screenControl, payload: stopPayload)
+        if await session.isDisconnecting {
+            // The logout follows at once, so don't wait for the answer.
+            try? await session.sendRawDatagram(ANADatagram(handlerID: ANAOpcodes.screenControl, payload: stopPayload))
+        } else {
+            _ = try? await session.sendStatusRPC(handlerID: ANAOpcodes.screenControl, payload: stopPayload)
+        }
 
         await session.clearActiveShareScreen(sessionID: sessionID)
     }
@@ -716,6 +735,7 @@ public actor ANAShareScreenSession {
             }
             await waitForARQSignal(timeout: .milliseconds(attempt == 0 ? 150 : 120))
         }
+        if arqWindow.lastAckedSeq < targetSeq { unacknowledgedBatchEnd = targetSeq }
     }
 
     private func waitForARQSignal(timeout: Duration) async {

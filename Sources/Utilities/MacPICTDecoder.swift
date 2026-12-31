@@ -195,6 +195,34 @@ public enum MacPICTDecoder {
         var embeddedImageFormat: String?
         var extractedText: [String] = []
         var opcodeCount = 0
+        /// Corner size of rounded rectangles (`OvSize`).
+        var ovalSize = (w: 0, h: 0)
+        /// Shapes that the "same" opcodes repeat (`SamePoly`, `SameRgn`).
+        var lastPolygon: [(x: Int, y: Int)] = []
+        var lastRegion: Region?
+
+        /// The colours of one of the five verbs Frame, Paint, Erase, Invert and Fill, in opcode order.
+        func paint(verb: UInt16) -> Paint {
+            switch verb {
+            case 2: .solid(bgColor)
+            case 3: .invert
+            case 4: .pattern(fillPattern, fg: fgColor, bg: bgColor)
+            default: .pattern(penPattern, fg: fgColor, bg: bgColor)
+            }
+        }
+        func draw(_ kind: QuickDrawShape.Kind, in rect: QDRect, verb: UInt16) {
+            let shape = QuickDrawShape(kind, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom)
+            canvas.drawShape(shape, paint: paint(verb: verb), pen: verb == 0 ? penSize : nil)
+        }
+        func drawPolygon(_ points: [(x: Int, y: Int)], verb: UInt16) {
+            if verb != 0 {
+                canvas.drawShape(QuickDrawShape(polygon: points), paint: paint(verb: verb), pen: nil)
+            } else if points.count >= 2 {
+                for (from, to) in zip(points, points.dropFirst()) {
+                    canvas.drawLine(x0: from.x, y0: from.y, x1: to.x, y1: to.y, penW: penSize.w, penH: penSize.h, color: fgColor)
+                }
+            }
+        }
 
         let maxOpcodes = 200_000
         opcodeLoop: while reader.remaining > 0 && opcodeCount < maxOpcodes && !canvas.isWorkBudgetExhausted {
@@ -256,7 +284,9 @@ public enum MacPICTDecoder {
                 if let pat = reader.readBytes(8) { fillPattern = pat }
 
             case 0x000B: // OvSize (Point: oval corner diameter v, h)
-                reader.skip(4)
+                let v = Int(reader.readInt16())
+                let h = Int(reader.readInt16())
+                ovalSize = (w: h, h: v)
 
             case 0x000C: // Origin (dh: Int16, dv: Int16 — shifts coordinate origin)
                 let dh = Int(reader.readInt16())
@@ -396,7 +426,7 @@ public enum MacPICTDecoder {
             case 0x0030: // FrameRect (8-byte Rect)
                 if let r = reader.readRectChecked() {
                     lastRect = r
-                    canvas.frameRect(r, penW: penSize.w, penH: penSize.h, color: fgColor)
+                    canvas.frameRect(r, penW: penSize.w, penH: penSize.h, pattern: penPattern, fg: fgColor, bg: bgColor)
                 }
             case 0x0031: // PaintRect (8-byte Rect filled with PnPat)
                 if let r = reader.readRectChecked() {
@@ -420,7 +450,7 @@ public enum MacPICTDecoder {
                 }
 
             case 0x0038: // FrameSameRect (reuses lastRect)
-                canvas.frameRect(lastRect, penW: penSize.w, penH: penSize.h, color: fgColor)
+                canvas.frameRect(lastRect, penW: penSize.w, penH: penSize.h, pattern: penPattern, fg: fgColor, bg: bgColor)
             case 0x0039: // PaintSameRect
                 canvas.fillRect(lastRect, pattern: penPattern, fg: fgColor, bg: bgColor)
             case 0x003A: // EraseSameRect
@@ -433,23 +463,30 @@ public enum MacPICTDecoder {
             case 0x0040...0x0044: // RRect (Frame/Paint/Erase/Invert/Fill rounded rectangle)
                 if let r = reader.readRectChecked() {
                     lastRect = r
-                    applyRectOp(opcode - 0x0040, rect: r, canvas: &canvas, penSize: penSize, penPattern: penPattern, fillPattern: fillPattern, fg: fgColor, bg: bgColor)
+                    draw(.roundRect(ovalWidth: ovalSize.w, ovalHeight: ovalSize.h), in: r, verb: opcode - 0x0040)
                 }
             case 0x0048...0x004C: // SameRRect
-                applyRectOp(opcode - 0x0048, rect: lastRect, canvas: &canvas, penSize: penSize, penPattern: penPattern, fillPattern: fillPattern, fg: fgColor, bg: bgColor)
+                draw(.roundRect(ovalWidth: ovalSize.w, ovalHeight: ovalSize.h), in: lastRect, verb: opcode - 0x0048)
 
             case 0x0050...0x0054: // Oval (Frame/Paint/Erase/Invert/Fill ellipse)
                 if let r = reader.readRectChecked() {
                     lastRect = r
-                    applyOvalOp(opcode - 0x0050, rect: r, canvas: &canvas, penSize: penSize, fg: fgColor, bg: bgColor)
+                    draw(.oval, in: r, verb: opcode - 0x0050)
                 }
             case 0x0058...0x005C: // SameOval
-                applyOvalOp(opcode - 0x0058, rect: lastRect, canvas: &canvas, penSize: penSize, fg: fgColor, bg: bgColor)
+                draw(.oval, in: lastRect, verb: opcode - 0x0058)
 
             case 0x0060...0x0064: // Arc (8-byte Rect + startAngle Int16 + arcAngle Int16)
-                reader.skip(12)
+                if let r = reader.readRectChecked() {
+                    lastRect = r
+                    let startAngle = Int(reader.readInt16())
+                    let arcAngle = Int(reader.readInt16())
+                    draw(.arc(startAngle: startAngle, arcAngle: arcAngle), in: r, verb: opcode - 0x0060)
+                }
             case 0x0068...0x006C: // SameArc (startAngle + arcAngle)
-                reader.skip(4)
+                let startAngle = Int(reader.readInt16())
+                let arcAngle = Int(reader.readInt16())
+                draw(.arc(startAngle: startAngle, arcAngle: arcAngle), in: lastRect, verb: opcode - 0x0068)
 
             case 0x0070...0x0074: // Poly (polySize UInt16 + polyBBox Rect + N Points)
                 if let polySize = reader.readUInt16Checked(), polySize >= 10 {
@@ -464,25 +501,27 @@ public enum MacPICTDecoder {
                             let x = Int(reader.readInt16())
                             pts.append((x: x, y: y))
                         }
-                        if opcode == 0x0070 && pts.count >= 2 {
-                            for i in 0..<(pts.count - 1) {
-                                canvas.drawLine(x0: pts[i].x, y0: pts[i].y, x1: pts[i + 1].x, y1: pts[i + 1].y, penW: penSize.w, penH: penSize.h, color: fgColor)
-                            }
-                        } else if (opcode == 0x0071 || opcode == 0x0074) && pts.count >= 3 {
-                            canvas.fillPolygon(pts, color: fgColor)
-                        }
+                        lastPolygon = pts
+                        drawPolygon(pts, verb: opcode - 0x0070)
                     }
                     reader.cursor = min(data.count, startCur + bodyLen)
                 }
             case 0x0078...0x007C: // SamePoly (0 bytes)
-                break
+                drawPolygon(lastPolygon, verb: opcode - 0x0078)
 
             case 0x0080...0x0084: // Rgn (rgnSize UInt16 + body)
                 if let rgnSize = reader.readUInt16Checked(), rgnSize >= 2 {
-                    reader.skip(Int(rgnSize) - 2)
+                    let end = min(data.count, reader.cursor + Int(rgnSize) - 2)
+                    if let region = Region(&reader, end: end, canvas: &canvas) {
+                        lastRegion = region
+                        canvas.drawRegion(region, paint: paint(verb: opcode - 0x0080), pen: opcode == 0x0080 ? penSize : nil)
+                    }
+                    reader.cursor = end
                 }
             case 0x0088...0x008C: // SameRgn (0 bytes)
-                break
+                if let region = lastRegion {
+                    canvas.drawRegion(region, paint: paint(verb: opcode - 0x0088), pen: opcode == 0x0088 ? penSize : nil)
+                }
 
             case 0x0090, 0x0091: // BitsRect, BitsRgn (unpacked BitMap or indexed PixMap)
                 decodeIndexedBits(
@@ -1149,41 +1188,53 @@ public enum MacPICTDecoder {
         }
     }
 
-    /// Applies Frame/Paint/Erase/Invert/Fill rectangle operations (`0...4`).
-    private static func applyRectOp(
-        _ op: UInt16,
-        rect: QDRect,
-        canvas: inout CanvasBuffer,
-        penSize: (w: Int, h: Int),
-        penPattern: [UInt8],
-        fillPattern: [UInt8],
-        fg: RGB,
-        bg: RGB
-    ) {
-        switch op {
-        case 0: canvas.frameRect(rect, penW: penSize.w, penH: penSize.h, color: fg)
-        case 1: canvas.fillRect(rect, pattern: penPattern, fg: fg, bg: bg)
-        case 2: canvas.fillRectSolid(rect, color: bg)
-        case 3: canvas.invertRect(rect)
-        case 4: canvas.fillRect(rect, pattern: fillPattern, fg: fg, bg: bg)
-        default: break
-        }
+    /// How a shape changes the pixels it covers.
+    private enum Paint {
+        case solid(RGB)
+        /// 8x8 1-bit pattern (`PnPat` / `FillPat`).
+        case pattern([UInt8], fg: RGB, bg: RGB)
+        case invert
     }
 
-    /// Applies Frame/Paint/Erase/Fill oval operations (`0...4`).
-    private static func applyOvalOp(
-        _ op: UInt16,
-        rect: QDRect,
-        canvas: inout CanvasBuffer,
-        penSize: (w: Int, h: Int),
-        fg: RGB,
-        bg: RGB
-    ) {
-        switch op {
-        case 0: canvas.frameOval(rect, penW: penSize.w, penH: penSize.h, color: fg)
-        case 1, 4: canvas.fillOval(rect, color: fg)
-        case 2: canvas.fillOval(rect, color: bg)
-        default: break
+    /// A region that has been read from the picture (*Inside Macintosh: Imaging with QuickDraw*, Ch. 2, "Regions").
+    private struct Region {
+        var bounds: QDRect
+        /// The runs of all rows from `top` to the `top` of the next band. Empty for a rectangle.
+        var bands: [(top: Int, spans: [Range<Int>])] = []
+
+        /// Reads the bounds and the inversion points: for each row where the shape changes, the row, the
+        /// x coordinates where the inside starts or stops being inside, and 0x7FFF.
+        ///
+        /// Keeping every band takes as much memory as the bands have runs, so `canvas` is charged for it.
+        init?(_ reader: inout ByteReader, end: Int, canvas: inout CanvasBuffer) {
+            guard let bounds = reader.readRectChecked() else { return nil }
+            self.bounds = bounds
+            var active: Set<Int> = []
+            while reader.cursor + 2 <= end {
+                let top = Int(reader.readInt16())
+                if top == 0x7FFF { break }
+                while reader.cursor + 2 <= end {
+                    let x = Int(reader.readInt16())
+                    if x == 0x7FFF { break }
+                    if active.remove(x) == nil { active.insert(x) }
+                }
+                guard canvas.charge(16 * (active.count + 1)) else { return nil }
+                let edges = active.sorted()
+                bands.append((top, stride(from: 0, to: edges.count - 1, by: 2).map { edges[$0]..<edges[$0 + 1] }))
+            }
+        }
+
+        /// The runs on row `y`.
+        func spans(onRow y: Int) -> [Range<Int>] {
+            guard y >= bounds.top, y < bounds.bottom, bounds.left < bounds.right else { return [] }
+            guard !bands.isEmpty else { return [bounds.left..<bounds.right] }
+            // The last band that starts at or above the row
+            var low = 0, high = bands.count
+            while low < high {
+                let middle = (low + high) / 2
+                if bands[middle].top <= y { low = middle + 1 } else { high = middle }
+            }
+            return low == 0 ? [] : bands[low - 1].spans
         }
     }
 
@@ -1470,14 +1521,14 @@ public enum MacPICTDecoder {
             }
         }
 
-        mutating func frameRect(_ rect: QDRect, penW: Int, penH: Int, color: RGB) {
+        mutating func frameRect(_ rect: QDRect, penW: Int, penH: Int, pattern: [UInt8], fg: RGB, bg: RGB) {
             guard rect.width > 0, rect.height > 0 else { return }
             let pw = max(1, min(penW, rect.width))
             let ph = max(1, min(penH, rect.height))
-            fillRectSolid(QDRect(top: rect.top, left: rect.left, bottom: rect.top + ph, right: rect.right), color: color)
-            fillRectSolid(QDRect(top: rect.bottom - ph, left: rect.left, bottom: rect.bottom, right: rect.right), color: color)
-            fillRectSolid(QDRect(top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.left + pw), color: color)
-            fillRectSolid(QDRect(top: rect.top, left: rect.right - pw, bottom: rect.bottom, right: rect.right), color: color)
+            fillRect(QDRect(top: rect.top, left: rect.left, bottom: rect.top + ph, right: rect.right), pattern: pattern, fg: fg, bg: bg)
+            fillRect(QDRect(top: rect.bottom - ph, left: rect.left, bottom: rect.bottom, right: rect.right), pattern: pattern, fg: fg, bg: bg)
+            fillRect(QDRect(top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.left + pw), pattern: pattern, fg: fg, bg: bg)
+            fillRect(QDRect(top: rect.top, left: rect.right - pw, bottom: rect.bottom, right: rect.right), pattern: pattern, fg: fg, bg: bg)
         }
 
         /// Draws a Bresenham line stamped with the active QuickDraw rectangular pen (`penW x penH`).
@@ -1506,85 +1557,68 @@ public enum MacPICTDecoder {
             }
         }
 
-        mutating func fillOval(_ rect: QDRect, color: RGB) {
-            guard let visible = visiblePart(of: rect), charge(visible.width * visible.height) else { return }
-            let cx = Double(rect.left + rect.right) / 2.0
-            let cy = Double(rect.top + rect.bottom) / 2.0
-            let rx = Double(rect.width) / 2.0
-            let ry = Double(rect.height) / 2.0
+        /// Draws a shape, or only its outline when there is a `pen`.
+        mutating func drawShape(_ shape: QuickDrawShape, paint: Paint, pen: (w: Int, h: Int)?) {
+            let bounds = QDRect(top: shape.top, left: shape.left, bottom: shape.bottom, right: shape.right)
+            guard let visible = visiblePart(of: bounds) else { return }
+            var rowCost = visible.width
+            // Each row tests every edge. That is much cheaper than a pixel write, so eight count as one.
+            if case .polygon(let points) = shape.kind { rowCost += points.count / 8 }
+            guard charge(visible.height * rowCost) else { return }
+            let columns = visible.left..<visible.right
             for y in visible.top..<visible.bottom {
-                let ny = (Double(y) + 0.5 - cy) / ry
-                let ny2 = ny * ny
-                if ny2 > 1.0 { continue }
-                for x in visible.left..<visible.right {
-                    let nx = (Double(x) + 0.5 - cx) / rx
-                    if nx * nx + ny2 <= 1.0 {
-                        setPixel(qdX: x, qdY: y, color: color)
+                let spans = if let pen {
+                    shape.frameSpans(onRow: y, within: columns, penWidth: max(1, pen.w), penHeight: max(1, pen.h))
+                } else {
+                    shape.spans(onRow: y, within: columns)
+                }
+                for span in spans { drawSpan(span, y: y, paint: paint) }
+            }
+        }
+
+        /// Draws a region, or only its outline when there is a `pen`.
+        mutating func drawRegion(_ region: Region, paint: Paint, pen: (w: Int, h: Int)?) {
+            guard let visible = visiblePart(of: region.bounds), charge(visible.width * visible.height) else { return }
+            let columns = visible.left..<visible.right
+            for y in visible.top..<visible.bottom {
+                let spans = region.spans(onRow: y)
+                guard charge(spans.count) else { return }
+                guard let pen else {
+                    for span in spans { drawSpan(span.clamped(to: columns), y: y, paint: paint) }
+                    continue
+                }
+                // The outline is what is left of the region without the region moved inwards by the pen on each side.
+                let penW = max(1, pen.w), penH = max(1, pen.h)
+                let above = region.spans(onRow: y - penH), below = region.spans(onRow: y + penH)
+                guard charge(8 * (above.count + below.count)) else { return }
+                for span in spans {
+                    let inner = (span.lowerBound + penW)..<max(span.lowerBound + penW, span.upperBound - penW)
+                    var x = span.lowerBound
+                    for upper in above where upper.overlaps(inner) {
+                        for lower in below where lower.overlaps(upper) {
+                            let hole = inner.clamped(to: upper).clamped(to: lower)
+                            guard !hole.isEmpty, hole.lowerBound >= x else { continue }
+                            drawSpan((x..<hole.lowerBound).clamped(to: columns), y: y, paint: paint)
+                            x = hole.upperBound
+                        }
                     }
+                    drawSpan((x..<span.upperBound).clamped(to: columns), y: y, paint: paint)
                 }
             }
         }
 
-        mutating func frameOval(_ rect: QDRect, penW: Int, penH: Int, color: RGB) {
-            guard let visible = visiblePart(of: rect), charge(visible.width * visible.height) else { return }
-            let cx = Double(rect.left + rect.right) / 2.0
-            let cy = Double(rect.top + rect.bottom) / 2.0
-            let rx = Double(rect.width) / 2.0
-            let ry = Double(rect.height) / 2.0
-            let irx = max(0.0, rx - Double(max(1, penW)))
-            let iry = max(0.0, ry - Double(max(1, penH)))
-            for y in visible.top..<visible.bottom {
-                let dy = Double(y) + 0.5 - cy
-                for x in visible.left..<visible.right {
-                    let dx = Double(x) + 0.5 - cx
-                    let outer = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry)
-                    if outer <= 1.0 {
-                        if irx <= 0 || iry <= 0 {
-                            setPixel(qdX: x, qdY: y, color: color)
-                        } else {
-                            let inner = (dx * dx) / (irx * irx) + (dy * dy) / (iry * iry)
-                            if inner >= 1.0 {
-                                setPixel(qdX: x, qdY: y, color: color)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        /// Scanline even-odd polygon fill for QuickDraw `PaintPoly` / `FillPoly`.
-        mutating func fillPolygon(_ pts: [(x: Int, y: Int)], color: RGB) {
-            guard pts.count >= 3 else { return }
-            let minY = max(originY, pts.map(\.y).min() ?? originY)
-            let maxY = min(originY + height - 1, pts.map(\.y).max() ?? originY)
-            guard minY <= maxY else { return }
-            // Each scanline tests every edge and paints at most one canvas row. An edge test is much
-            // cheaper than a pixel write, so eight of them count as one unit of work.
-            guard charge((maxY - minY + 1) * (width + pts.count / 8)) else { return }
-
-            for y in minY...maxY {
-                var nodes: [Int] = []
-                var j = pts.count - 1
-                for i in 0..<pts.count {
-                    let yi = pts[i].y
-                    let yj = pts[j].y
-                    if (yi < y && yj >= y) || (yj < y && yi >= y) {
-                        let x = pts[i].x + MacPICTDecoder.scale(y - yi, by: pts[j].x - pts[i].x, over: yj - yi)
-                        nodes.append(x)
-                    }
-                    j = i
-                }
-                nodes.sort()
-                var k = 0
-                while k + 1 < nodes.count {
-                    let x0 = max(originX, nodes[k])
-                    let x1 = min(originX + width - 1, nodes[k + 1])
-                    if x0 <= x1 {
-                        for x in x0...x1 {
-                            setPixel(qdX: x, qdY: y, color: color)
-                        }
-                    }
-                    k += 2
+        /// Draws one run of pixels inside the canvas.
+        private mutating func drawSpan(_ span: Range<Int>, y: Int, paint: Paint) {
+            switch paint {
+            case .solid(let color):
+                for x in span { setPixel(qdX: x, qdY: y, color: color) }
+            case .pattern(let pattern, let fg, let bg):
+                let row = pattern[y & 7]
+                for x in span { setPixel(qdX: x, qdY: y, color: (row >> (7 - (x & 7))) & 1 == 1 ? fg : bg) }
+            case .invert:
+                for x in span {
+                    let index = ((y - originY) * width + x - originX) * 4
+                    for channel in index..<(index + 3) { rgba[channel] = 255 &- rgba[channel] }
                 }
             }
         }

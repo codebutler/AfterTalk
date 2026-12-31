@@ -134,7 +134,19 @@ public struct StuffItArchive: Sendable {
     public let version: StuffItFormatVersion
     /// Flattened depth-first list of all folders and files in the archive.
     public let entries: [StuffItEntry]
+    /// Set when the file ends before the archive does, for example after an interrupted download, or when
+    /// the list of entries leads to a place that holds none. ``entries`` then holds what was found.
+    public let truncation: ClassicMacArchiveError?
     private let rawData: Data
+
+    private init(
+        version: StuffItFormatVersion, entries: [StuffItEntry], truncation: ClassicMacArchiveError? = nil, rawData: Data
+    ) {
+        self.version = version
+        self.entries = entries
+        self.truncation = truncation
+        self.rawData = rawData
+    }
 
     /// Valid 4-byte primary magic signatures for StuffIt Classic 1.5–4.x archives.
     private static let classicSignatures: Set<UInt32> = [
@@ -781,6 +793,16 @@ public struct StuffItArchive: Sendable {
             }
         }
 
-        return StuffItArchive(version: .stuffIt5, entries: entries, rawData: data)
+        // Offset 84..87: total archive length (`docs/reverse-engineering/08-archives-media.md` §2.1).
+        let declaredLength = data.readLength(at: 84)
+        let truncation: ClassicMacArchiveError?
+        if declaredLength > data.count {
+            truncation = .truncatedData("StuffIt 5 archive has \(data.count) of \(declaredLength) bytes, so files are missing")
+        } else if cursor > 0 {
+            truncation = .truncatedData("StuffIt 5 archive has no entry at offset \(cursor), so files may be missing")
+        } else {
+            truncation = nil
+        }
+        return StuffItArchive(version: .stuffIt5, entries: entries, truncation: truncation, rawData: data)
     }
 }

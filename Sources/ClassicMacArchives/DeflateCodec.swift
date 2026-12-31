@@ -1,7 +1,7 @@
 // DeflateCodec.swift
 // ClassicMacArchives
 //
-// Pure-Swift, zero-dependency RFC 1951 DEFLATE Inflate and Deflate codec.
+// Pure-Swift, zero-dependency RFC 1951 DEFLATE compressor.
 // Runs identically on macOS, Linux, and WebAssembly (WASI) under Swift 6.2 strict memory safety.
 
 #if os(WASI)
@@ -11,47 +11,13 @@ public import Foundation
 #endif
 import Utilities
 
-/// Pure-Swift RFC 1951 DEFLATE compressor and decompressor for ZIP (method 8) payloads.
+/// Pure-Swift RFC 1951 DEFLATE compressor for ZIP (method 8) payloads.
 ///
-/// Implements the complete raw DEFLATE bitstream format specified in **RFC 1951**
-/// (*DEFLATE Compressed Data Format Specification version 1.3*, May 1996):
-/// - **Inflate (decompression)**: decodes all three valid block types defined in RFC 1951 §3.2.3:
-///   - `BTYPE = 00` (§3.2.4): non-compressed stored blocks (`LEN` / `NLEN` complement check).
-///   - `BTYPE = 01` (§3.2.6): fixed canonical Huffman tables.
-///   - `BTYPE = 10` (§3.2.7): dynamic RLE-encoded canonical Huffman tables.
-/// - **Deflate (compression)**: encodes raw streams using a 32 KiB sliding-window LZ77 3-byte
-///   hash-chain matcher paired with RFC 1951 §3.2.6 fixed Huffman codes, automatically verifying
-///   that compression improves size before callers choose Method 8 over Method 0 (Store).
-///
-/// Enforces a configurable `maxOutputBytes` decompression bomb guard on every literal and
-/// LZ77 back-reference copy so malformed archives cannot exhaust host or browser memory.
+/// Encodes raw streams (**RFC 1951**, *DEFLATE Compressed Data Format Specification version 1.3*, May 1996)
+/// using a 32 KiB sliding-window LZ77 3-byte hash-chain matcher paired with §3.2.6 fixed Huffman codes.
+/// Callers compare the result with the input before they choose Method 8 over Method 0 (Store).
+/// ``Utilities/Inflate`` is the other direction.
 public enum DeflateCodec {
-    /// Default safety ceiling (128 MiB) for a single inflated entry to guard against zip bombs.
-    public static let defaultMaxOutputBytes = 128 * 1024 * 1024
-
-    // MARK: - Public Inflate API (RFC 1951 §3.2)
-
-    /// Inflate a raw RFC 1951 DEFLATE byte buffer into uncompressed `Data`.
-    ///
-    /// - Parameters:
-    ///   - data: Raw DEFLATE bitstream (no zlib or gzip wrapper, as stored in ZIP Method 8).
-    ///   - maxOutputBytes: Hard safety cap on decompressed bytes (default 128 MiB).
-    /// - Returns: Decompressed uncompressed byte buffer.
-    /// - Throws: ``ClassicMacArchiveError/corruptedStructure(_:)`` on malformed headers,
-    ///   invalid Huffman codes, out-of-range back-references, or output-limit breaches.
-    public static func inflateRaw(
-        _ data: Data,
-        maxOutputBytes: Int = defaultMaxOutputBytes
-    ) throws -> Data {
-        do {
-            return Data(try Inflate.raw([UInt8](data), maxOutputBytes: maxOutputBytes).output)
-        } catch Inflate.Failure.corrupted(let reason) {
-            throw ClassicMacArchiveError.corruptedStructure("DEFLATE data: \(reason)")
-        } catch Inflate.Failure.outputLimitExceeded {
-            throw ClassicMacArchiveError.corruptedStructure("DEFLATE output exceeds \(maxOutputBytes)-byte safety limit")
-        }
-    }
-
     // MARK: - Public Deflate API (RFC 1951 §3.2.6 Fixed Huffman + LZ77 Hash Chains)
 
     /// Compress raw bytes into a standards-compliant raw RFC 1951 DEFLATE bitstream.

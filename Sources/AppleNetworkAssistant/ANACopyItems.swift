@@ -442,14 +442,17 @@ public struct ANACopyItem: Sendable, Equatable {
             | UInt32(padded[3])
     }
 
-    /// Convert a `Date` to Mac HFS epoch seconds (seconds since 1904-01-01 00:00:00 UTC).
-    public static func macTimestamp(from date: Date) -> UInt32 {
-        let secs = date.timeIntervalSince1970 + ANACopyConstants.macEpochOffset
+    /// Convert a `Date` to HFS seconds: since 1904-01-01 00:00:00 in local time (*Inside Macintosh: Files*, Ch. 2).
+    ///
+    /// - Parameter timeZone: The Mac's time zone, normally the same as this computer's. Dates read from a Mac archive
+    ///   already count local time as if it were UTC, so those need `.gmt`.
+    public static func macTimestamp(from date: Date, timeZone: TimeZone = .current) -> UInt32 {
+        let secs = date.timeIntervalSince1970 + Double(timeZone.secondsFromGMT(for: date)) + ANACopyConstants.macEpochOffset
         guard secs > 0 else { return 0 }
         return UInt32(min(secs, Double(UInt32.max)))
     }
 
-    /// Current UTC time as Mac HFS epoch seconds.
+    /// Current local time as Mac HFS epoch seconds.
     public static func currentMacTimestamp() -> UInt32 {
         macTimestamp(from: Date())
     }
@@ -866,13 +869,14 @@ public struct ANACopyMetadataPacket: Sendable, Equatable {
         packetIndex: UInt16 = 0,
         maxPacketIndex: UInt16 = 0,
         item: ANACopyItem,
+        macName: String,
         directoryDepth: UInt16
     ) {
         self.sessionID = sessionID
         self.windowID = windowID
         self.packetIndex = packetIndex
         self.maxPacketIndex = maxPacketIndex
-        self.name = item.name
+        self.name = macName
         self.isDirectory = item.isDirectory
         self.fInfo = item.fInfoBytes
         self.resourceForkLength = UInt32(clamping: item.resourceFork.count)
@@ -1419,7 +1423,7 @@ extension ANASession {
             copyAndOpen: copyAndOpen,
             replaceMode: false,
             adminAddress: transport.localNetAddress,
-            topLevelItemName: item.name
+            topLevelItemName: MacFileName.name(for: item.name)
         )
         let startPayload = ANACopyWireCodec.encodeSessionStart(startModel, extended: false)
         try await transport.send(ANADatagram(handlerID: ANAOpcodes.fileTransferStart, payload: startPayload))
@@ -1485,8 +1489,8 @@ extension ANASession {
         var retransmittedPackets = 0
 
         // Flatten item tree in preorder paired with each item's `directoryDepth` (`0` = top-level).
-        var flattened: [(item: ANACopyItem, depth: UInt16)] = []
-        Self.flattenCopyTree(item, depth: 0, into: &flattened)
+        var flattened: [(item: ANACopyItem, macName: String, depth: UInt16)] = []
+        Self.flattenCopyTree([item], depth: 0, into: &flattened)
 
         do {
             for entry in flattened {
@@ -1500,6 +1504,7 @@ extension ANASession {
                     packetIndex: 0,
                     maxPacketIndex: 0,
                     item: current,
+                    macName: entry.macName,
                     directoryDepth: entry.depth
                 )
                 let metaPayload = ANACopyWireCodec.encodeMetadataPacket(
@@ -1713,15 +1718,16 @@ extension ANASession {
         return id == 0 ? 1 : id
     }
 
+    /// Lists the items of one folder and everything inside them, with the name each one gets on the Mac.
     private static func flattenCopyTree(
-        _ item: ANACopyItem,
+        _ items: [ANACopyItem],
         depth: UInt16,
-        into out: inout [(item: ANACopyItem, depth: UInt16)]
+        into out: inout [(item: ANACopyItem, macName: String, depth: UInt16)]
     ) {
-        out.append((item, depth))
-        if item.isDirectory {
-            for child in item.children {
-                flattenCopyTree(child, depth: depth &+ 1, into: &out)
+        for (item, macName) in zip(items, MacFileName.names(for: items.map(\.name))) {
+            out.append((item, macName, depth))
+            if item.isDirectory {
+                flattenCopyTree(item.children, depth: depth &+ 1, into: &out)
             }
         }
     }

@@ -820,35 +820,55 @@ public enum PrintOutputBackend {
     /// (*Inside AppleTalk, 2nd Ed.*, Ch. 14 pp. 14-18–14-33).
     ///
     /// Renders Courier 10 pt with 12 pt leading, 1-inch (72 pt) margins on US Letter (612 × 792 pt),
-    /// 80-column hard line wrapping, and 54 lines per page (`y = 720` down to `84`).
+    /// 80-column hard line wrapping, and 54 lines per page (`y = 720` down to `84`). A form feed starts a new page.
+    /// Files with form feeds are often laid out for the 66 lines of a line printer, so a page of up to 66 lines
+    /// between two of them stays on one sheet, with the lines closer together.
     public static func wrapPlainTextAsPostScript(_ text: String, title: String = "Untitled") -> Data {
         let escapedTitle = escapePostScriptString(title)
-        let normalized = text
+        // A byte order mark is not part of the text.
+        let normalized = (text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
 
         // Wrap long lines at 80 columns for Courier 10pt (6pt/char = 480pt <= 468pt + tolerance) on US Letter.
-        var wrappedLines: [String] = []
-        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
-            let expanded = rawLine.replacingOccurrences(of: "\t", with: "    ")
-            if expanded.count <= 80 {
-                wrappedLines.append(expanded)
-            } else {
-                var idx = expanded.startIndex
-                while idx < expanded.endIndex {
-                    let end = expanded.index(idx, offsetBy: 80, limitedBy: expanded.endIndex) ?? expanded.endIndex
-                    wrappedLines.append(String(expanded[idx..<end]))
-                    idx = end
+        func wrapped(_ section: Substring) -> [String] {
+            var lines: [String] = []
+            for rawLine in section.split(separator: "\n", omittingEmptySubsequences: false) {
+                let expanded = rawLine.replacingOccurrences(of: "\t", with: "    ")
+                if expanded.count <= 80 {
+                    lines.append(expanded)
+                } else {
+                    var idx = expanded.startIndex
+                    while idx < expanded.endIndex {
+                        let end = expanded.index(idx, offsetBy: 80, limitedBy: expanded.endIndex) ?? expanded.endIndex
+                        lines.append(String(expanded[idx..<end]))
+                        idx = end
+                    }
                 }
             }
-        }
-        if wrappedLines.isEmpty {
-            wrappedLines.append("")
+            return lines
         }
 
         // US Letter height = 792pt; starting at y=720pt with 12pt leading fits 54 lines above 72pt bottom margin.
         let linesPerPage = 54
-        let pageCount = max(1, (wrappedLines.count + linesPerPage - 1) / linesPerPage)
+        var sections = normalized.split(separator: "\u{0C}", omittingEmptySubsequences: false)
+        // A form feed at the end only ejects the last page.
+        if sections.count > 1, sections.last?.allSatisfy(\.isWhitespace) == true { sections.removeLast() }
+        var pages: [[String]] = []
+        for section in sections {
+            var lines = wrapped(section)
+            if sections.count > 1 {
+                while lines.count > 1, lines.last?.allSatisfy(\.isWhitespace) == true { lines.removeLast() }
+                if lines.count <= 66 {
+                    pages.append(lines)
+                    continue
+                }
+            }
+            for start in stride(from: 0, to: max(1, lines.count), by: linesPerPage) {
+                pages.append(Array(lines[start..<min(lines.count, start + linesPerPage)]))
+            }
+        }
+        let pageCount = pages.count
 
         // Emit DSC 2.0 header comments (Inside AppleTalk 2nd Ed., Ch. 14 pp. 14-20–14-27).
         var ps = """
@@ -865,17 +885,15 @@ public enum PrintOutputBackend {
         """
 
         // Emit page-independent DSC 2.0 `%%Page:` sections (Ch. 14 p. 14-29).
-        for pageIndex in 0..<pageCount {
+        for (pageIndex, lines) in pages.enumerated() {
             let pageNumber = pageIndex + 1
-            let start = pageIndex * linesPerPage
-            let end = min(wrappedLines.count, start + linesPerPage)
             ps += "%%Page: \(pageNumber) \(pageNumber)\n"
             ps += "gsave\n"
-            var y = 720
-            for i in start..<end {
-                let escaped = escapePostScriptString(wrappedLines[i])
+            for (index, line) in lines.enumerated() {
+                // 636 points lie between the first and the last of 54 lines.
+                let y = 720 - (lines.count <= linesPerPage ? index * 12 : index * 636 / (lines.count - 1))
+                let escaped = escapePostScriptString(line)
                 ps += "lm \(y) moveto (\(escaped)) show\n"
-                y -= 12
             }
             ps += "grestore\nshowpage\n"
         }
@@ -1120,7 +1138,7 @@ public enum PrintOutputBackend {
         // Cross-platform PPM P6 ("P6\nW H\n255\n<RGB>") decoder (works on both macOS and Linux)
         if data.count > 10 && data[data.startIndex] == 0x50 && data[data.startIndex + 1] == 0x36 {
             if let ppm = decodeBinaryPPM(data) {
-                return ppm
+                return ppm.reduced(maxWidth: maxWidth, dpi: 72)
             }
         }
         #if canImport(ImageIO) && canImport(CoreGraphics)

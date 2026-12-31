@@ -81,7 +81,22 @@ public enum AppleScriptError: Error, Equatable, Sendable, LocalizedError {
         }
     }
 
-    /// Human-readable message exposed to `on error errMsg` and UI error panes.
+    /// The message alone, as `on error errMsg` receives it (*AppleScript Language Guide*, Ch. 7, "Try").
+    ///
+    /// A script can compare it with the text it raised itself, and raise it again unchanged.
+    public var message: String {
+        switch self {
+        case .syntaxError(let message, _), .parseError(let message, _), .runtimeError(let message, _, _),
+             .scriptError(let message, _), .transportError(let message):
+            return message
+        case .appleEventError(_, let message?, _) where !message.isEmpty:
+            return message
+        case .appleEventError, .cancelled:
+            return localizedDescription
+        }
+    }
+
+    /// Message with number and position, for error panes and logs.
     public var errorDescription: String? {
         switch self {
         case .syntaxError(let message, let loc):

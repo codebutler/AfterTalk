@@ -363,7 +363,10 @@ public final class ANAUDPSocket: @unchecked Sendable {
             remotePort: remotePort,
             explicitBindPort: explicitBindPort
         )
-        let isBroadcast = (remoteIPv4 & 0xFF) == 0xFF
+        // In a network such as 192.168.1.0/25 the broadcast address does not end in 255.
+        let isBroadcast = (remoteIPv4 & 0xFF) == 0xFF || SLPNetworkInterfaceHelper.localIPv4Subnets().contains {
+            $0.netmask < 0xFFFF_FFFE && remoteIPv4 == $0.addressValue | ~$0.netmask
+        }
         if preferredPort != 0,
            let staticSocket = try? ANAUDPSocket(
                bindHost: "0.0.0.0",

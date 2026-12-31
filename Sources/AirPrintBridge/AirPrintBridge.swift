@@ -328,10 +328,8 @@ public actor AirPrintBridge {
         io: any AppleTalkDatagramIO,
         localAddr: AppleTalkAddress
     ) async throws -> (forwardedBytes: Int, detail: String) {
-        // Prefer cached `net.node.socket` when valid, otherwise resolve via NBP lookup.
-        let targetSpec = !job.printer.address.isEmpty ? job.printer.address : job.printer.appleTalkTarget
         let resolved = try await PAPPrinterResolver.resolve(
-            target: targetSpec,
+            target: Self.resolverTarget(for: job.printer),
             zone: job.printer.zone,
             nbpTypes: job.printer.printerType.allNBPTypes,
             io: io,
@@ -351,6 +349,14 @@ public actor AirPrintBridge {
         let copySuffix = copyCount > 1 ? " ×\(copyCount)" : ""
         let detail = "\(rendered.summary) -> \(resolved.name)\(copySuffix)"
         return (rendered.wireData.count * copyCount, detail)
+    }
+
+    /// The printer's name, or its address if it has no name.
+    ///
+    /// Node numbers are assigned anew whenever a device starts (*Inside AppleTalk, 2nd Ed.*, Ch. 4), so the address
+    /// found when the printer was added may belong to another one by now. Its name is looked up each time (Ch. 7).
+    private static func resolverTarget(for printer: AirPrintBridgedPrinterConfig) -> String {
+        printer.appleTalkTarget.isEmpty ? printer.address : printer.appleTalkTarget
     }
 
     /// Query live PAP status of an AppleTalk printer and map it to RFC 8011 `printer-state` /
@@ -378,9 +384,8 @@ public actor AirPrintBridge {
         io: any AppleTalkDatagramIO,
         localAddr: AppleTalkAddress
     ) async -> AirPrintLivePrinterStatus {
-        let targetSpec = !printer.address.isEmpty ? printer.address : printer.appleTalkTarget
         guard let resolved = try? await PAPPrinterResolver.resolve(
-            target: targetSpec,
+            target: Self.resolverTarget(for: printer),
             zone: printer.zone,
             nbpTypes: printer.printerType.allNBPTypes,
             io: io,

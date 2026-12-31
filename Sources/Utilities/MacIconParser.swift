@@ -261,12 +261,17 @@ public enum MacIconParser {
         }()
         let applType = FourCharCode("APPL")
 
-        var primaryIDs: [Int16] = []
-        var applIDs: [Int16] = []
-        var secondaryIDs: [Int16] = []
+        var primaryIDs = OrderedIDs()
+        var applIDs = OrderedIDs()
+        var secondaryIDs = OrderedIDs()
 
+        // A resource map can list the same data under thousands of IDs. Real files have one or two bundles, so
+        // stop once more table entries were read than a whole resource fork can hold.
+        var remainingBytes = maxBundleBytes
         for bndl in bndlResources {
             let data = bndl.data
+            remainingBytes -= max(data.count, 64)
+            guard remainingBytes >= 0 else { break }
             // BNDL header: signature (4) + ownerID (2) + typeCountMinusOne (2) = 8 bytes
             guard data.count >= 8 else { continue }
             let rawTypeCount = data.readUInt16(at: 6)
@@ -336,14 +341,23 @@ public enum MacIconParser {
             }
         }
 
-        var ordered: [Int16] = []
-        var seen: Set<Int16> = []
-        for id in primaryIDs + applIDs + secondaryIDs {
-            if seen.insert(id).inserted {
-                ordered.append(id)
-            }
+        var ordered = primaryIDs
+        for id in applIDs.ids + secondaryIDs.ids { ordered.append(id) }
+        return ordered.ids
+    }
+
+    /// How many bytes of `BNDL` resources ``bundleIconResourceIDs(from:fileType:)`` reads, counting data that several
+    /// resources share every time.
+    private static let maxBundleBytes = 1 << 20
+
+    /// Resource IDs without repeats, in the order they were added.
+    private struct OrderedIDs {
+        private(set) var ids: [Int16] = []
+        private var seen: Set<Int16> = []
+
+        mutating func append(_ id: Int16) {
+            if seen.insert(id).inserted { ids.append(id) }
         }
-        return ordered
     }
 
     /// Computes ordered candidate icon family resource IDs for a resource fork:

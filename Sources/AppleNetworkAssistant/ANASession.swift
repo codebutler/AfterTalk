@@ -62,6 +62,8 @@ public actor ANASession {
     internal var screenFramebuffer: ANAFramebuffer?
     internal var screenARQ: ANAScreenARQReceiver?
     internal var screenStreamContinuation: AsyncStream<ANAScreenFrame>.Continuation?
+    /// Set while ``stopObserving()`` runs.
+    internal var screenStopTask: Task<Void, Never>?
     /// Active outbound Share Screen broadcast session (`0x23 sub=4` -> `0x03` -> `0x05` ARQ).
     internal var activeShareScreenSession: ANAShareScreenSession?
     /// Classic `0x03 sub=2/3` per-batch received packet bitmap (`PROC_501.bin` `FUN_10002448`:
@@ -189,10 +191,10 @@ public actor ANASession {
     /// `0x39` → `0x3A` Hard Disk report. Agents that do not send the reports still give a status.
     public func fetchInventory() async throws -> ANAInventoryReport {
         let status = try await pollStatus()
-        let system = try await collectReport(
+        let system = (try? await collectReport(
             request: ANAOpcodes.systemInfoReport, payload: ANAWireCodec.encodeSystemInfoRequest(),
             reply: ANAOpcodes.systemInfoReportReply
-        ).flatMap { try? ANAWireCodec.decodeSystemInformation($0) }
+        )).flatMap { try? ANAWireCodec.decodeSystemInformation($0) }
         // Apple's admin app offers the disk report only for Mac OS 9 and later, so it is optional.
         let volumes = (try? await collectReport(
             request: ANAOpcodes.hardDiskReport, payload: Data(repeating: 0xFF, count: 4),

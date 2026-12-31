@@ -453,6 +453,8 @@ public enum ShiftJISCodec {
                 let codePoint = 0xFF61 + UInt32(b0 - 0xA1)
                 guard let s = Unicode.Scalar(codePoint) else { return nil }
                 scalars.append(s)
+            } else if let s = macSingleBytes.first(where: { $0.byte == b0 })?.scalar {
+                scalars.append(s)
             } else if let li = MacJapaneseTable.leadIndex(b0) {
                 guard idx < end else { return nil }
                 let b1 = bytes[idx]
@@ -460,7 +462,7 @@ public enum ShiftJISCodec {
                 guard let ti = MacJapaneseTable.trailIndex(b1) else { return nil }
                 let mapped = MacJapaneseTable.shiftJISToUnicode[li * MacJapaneseTable.trailCount + ti]
                 guard mapped != 0, let s = Unicode.Scalar(UInt32(mapped)) else { return nil }
-                scalars.append(s)
+                scalars.append(s == cp932Dash ? emDash : s)
             } else {
                 return nil
             }
@@ -468,10 +470,27 @@ public enum ShiftJISCodec {
         return String(scalars)
     }
 
+    /// The table has CP932's reading of 0x815C, U+2015; Apple's is the em dash.
+    private static let cp932Dash: Unicode.Scalar = "\u{2015}", emDash: Unicode.Scalar = "\u{2014}"
+
+    /// Single bytes that Mac OS adds to Shift-JIS (Unicode Consortium, `VENDORS/APPLE/JAPANESE.TXT`).
+    ///
+    /// Byte 0x80 is a backslash, because 0x5C looks like a yen sign on a Japanese Mac. ``decode(_:)`` turns 0x5C into
+    /// a backslash too, as file servers expect, so 0x80 is only read and never written.
+    private static let macSingleBytes: [(byte: UInt8, scalar: Unicode.Scalar)] = [
+        (0x80, "\\"), (0xA0, "\u{A0}"), (0xFD, "\u{A9}"), (0xFE, "\u{2122}"), (0xFF, "\u{2026}"),
+    ]
+
     internal static func encodeScalar(_ scalar: Unicode.Scalar) -> [UInt8]? {
         let v = scalar.value
         if v < 0x80 {
             return [UInt8(v)]
+        }
+        if scalar == emDash {
+            return [0x81, 0x5C]
+        }
+        if let single = macSingleBytes.first(where: { $0.scalar == scalar }) {
+            return [single.byte]
         }
         if v == 0x00A5 {
             // MacJapanese single-byte Yen sign maps to 0x5C
