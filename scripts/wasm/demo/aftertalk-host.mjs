@@ -545,13 +545,20 @@ function createVNetImports({ vnetRouter, getMemory, getExports, readUTF8, withWa
       queueMicrotask(() => vnetRouter.injectRawIPv4(copy));
       return pktLen;
     },
-    aftertalk_vnet_http_fetch(reqId, methodPtr, methodLen, urlPtr, urlLen) {
+    aftertalk_vnet_http_fetch(reqId, methodPtr, methodLen, urlPtr, urlLen, typePtr, typeLen, bodyPtr, bodyLen) {
       const method = readUTF8(methodPtr, methodLen) || 'GET';
       const url = readUTF8(urlPtr, urlLen);
       if (!url) return -1;
+      const init = { method, mode: 'cors', credentials: 'omit' };
+      // fetch() refuses a body on GET and HEAD.
+      if (bodyLen > 0 && method !== 'GET' && method !== 'HEAD') {
+        init.body = new Uint8Array(getMemory().buffer, bodyPtr, bodyLen).slice();
+        const contentType = readUTF8(typePtr, typeLen);
+        if (contentType) init.headers = { 'Content-Type': contentType };
+      }
       (async () => {
         try {
-          const res = await fetch(url, { method, mode: 'cors', credentials: 'omit' });
+          const res = await fetch(url, init);
           const ct = res.headers.get('content-type') || 'text/html; charset=utf-8';
           const body = new Uint8Array(await res.arrayBuffer());
           const ctBytes = encoder.encode(ct);
@@ -1708,17 +1715,21 @@ export async function startAfterTalkHost({
     },
     getStatus() {
       if (typeof exports.aftertalk_demo_status_json !== 'function') return null;
-      const cap = 65536;
-      const ptr = exports.wasi_gui_alloc(cap);
-      try {
-        const n = exports.aftertalk_demo_status_json(ptr, cap);
-        if (n <= 0) return null;
-        return JSON.parse(readUTF8(ptr, n));
-      } catch {
-        return null;
-      } finally {
-        exports.wasi_gui_free(ptr);
+      // The status can grow between two calls, so ask again with some room when it did not fit.
+      for (let cap = 65536, attempt = 0; attempt < 3; attempt++) {
+        const ptr = exports.wasi_gui_alloc(cap);
+        try {
+          const n = exports.aftertalk_demo_status_json(ptr, cap);
+          if (n > 0) return JSON.parse(readUTF8(ptr, n));
+          if (n >= -1) return null;
+          cap = -n + 65536;
+        } catch {
+          return null;
+        } finally {
+          exports.wasi_gui_free(ptr);
+        }
       }
+      return null;
     },
     getAnaAudioStats() {
       return anaAudioBridge.getStats();

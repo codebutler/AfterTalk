@@ -33,6 +33,15 @@ extension WASIMCPBridge {
         return val
     }
 
+    /// Decodes an optional base64 argument.
+    static func optionalBase64(_ args: [String: WASIJSONValue], _ key: String) throws -> Data? {
+        guard let text = args[key]?.stringValue, !text.isEmpty else { return nil }
+        guard let data = Data(base64Encoded: text) else {
+            throw WASIMCPError.invalidArgument("Invalid base64 in '\(key)'.")
+        }
+        return data
+    }
+
     static func normalizeAFPPath(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || trimmed == "/" || trimmed == ":" {

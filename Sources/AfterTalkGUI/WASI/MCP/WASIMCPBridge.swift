@@ -67,6 +67,9 @@ final class WASIMCPBridge {
     var nextAFPSessionNum: Int = 1
     var afpSessions: [String: ManagedAFPSession] = [:]
 
+    /// AFP sessions that a tool call is using now, with the calls that wait for their turn.
+    private var busyAFPSessions: [String: [CheckedContinuation<Void, Never>]] = [:]
+
     var nextANASessionNum: Int = 1
     var anaSessions: [String: ManagedANASession] = [:]
 
@@ -174,7 +177,14 @@ final class WASIMCPBridge {
                 }
             }
 
-            let result = try await dispatch(name: name, args: parsedArgs)
+            let result: WASIMCPCallResult
+            if let sessionID = Self.exclusiveSessionID(tool: name, args: parsedArgs) {
+                await acquireAFPSession(sessionID)
+                defer { releaseAFPSession(sessionID) }
+                result = try await dispatch(name: name, args: parsedArgs)
+            } else {
+                result = try await dispatch(name: name, args: parsedArgs)
+            }
             boundAppState?.mcpService.recordActivity(
                 clientName: clientName,
                 operation: name,
@@ -192,6 +202,36 @@ final class WASIMCPBridge {
             )
             return .failure(msg)
         }
+    }
+
+    // MARK: - One Call at a Time per AFP Session
+
+    /// The AFP session that a call needs for itself. An `AFPSession` has one current volume and folder,
+    /// so a second call on it must not switch the volume while the first one is waiting for the server.
+    /// `afp_disconnect` does not wait, so that it can end a call that hangs.
+    private static func exclusiveSessionID(tool: String, args: [String: WASIJSONValue]) -> String? {
+        guard tool.hasPrefix("afp_"), tool != "afp_connect", tool != "afp_disconnect" else { return nil }
+        let id = args["target"]?.objectValue?["session_id"]?.stringValue ?? args["session_id"]?.stringValue
+        return id?.isEmpty == false ? id : nil
+    }
+
+    private func acquireAFPSession(_ id: String) async {
+        guard busyAFPSessions[id] != nil else {
+            busyAFPSessions[id] = []
+            return
+        }
+        await withCheckedContinuation { busyAFPSessions[id]?.append($0) }
+    }
+
+    /// Hands the session to the call that has waited longest.
+    private func releaseAFPSession(_ id: String) {
+        guard var waiting = busyAFPSessions[id], !waiting.isEmpty else {
+            busyAFPSessions[id] = nil
+            return
+        }
+        let next = waiting.removeFirst()
+        busyAFPSessions[id] = waiting
+        next.resume()
     }
 
     func dispatch(name: String, args: [String: WASIJSONValue]) async throws -> WASIMCPCallResult {

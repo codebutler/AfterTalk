@@ -179,7 +179,16 @@ actor WASIVNetDSISession: AFPServerSession {
                 try? connection.write(reply)
                 return
             }
-            guard let incoming = Self.makeIncomingCommand(from: pkt) else { return }
+            guard let incoming = Self.makeIncomingCommand(from: pkt) else {
+                let reply = DSIPacketBuilder.replyHeader(
+                    command: pkt.header.command,
+                    requestID: pkt.header.requestID,
+                    errorCode: UInt32(bitPattern: AFPResultCode.paramErr.rawValue),
+                    payloadLength: 0
+                )
+                try? connection.write(reply)
+                return
+            }
             if let waiter = commandWaiter {
                 commandWaiter = nil
                 currentRequestID = pkt.header.requestID
@@ -198,8 +207,9 @@ actor WASIVNetDSISession: AFPServerSession {
 
     private static func makeIncomingCommand(from pkt: DSIFramer.Packet) -> AFPIncomingCommand? {
         if pkt.header.command == .write {
-            let offset = Int(pkt.header.errorCode)
-            guard offset > 0 && offset <= pkt.payload.count else { return nil }
+            // The data offset is 32 bits from the network, more than `Int` holds in WebAssembly.
+            guard let offset = Int(exactly: pkt.header.errorCode),
+                  offset > 0 && offset <= pkt.payload.count else { return nil }
             let cmdBytes = pkt.payload.prefix(offset)
             let writeBytes = pkt.payload.dropFirst(offset)
             guard let code = cmdBytes.first else { return nil }
@@ -776,10 +786,9 @@ actor WASIMacIPGateway {
 ///
 /// - Serves built-in Classic Mac HTML 3.2/4.01 demo pages for `http://aftertalk.internal/`,
 ///   `http://10.0.2.1/`, and `http://gateway.internal/`
-/// - Proxies external HTTP URLs through browser `fetch()` (`WASIVNetHTTPFetcher`)
-/// - Simplifies HTML5 documents using a deterministic state-machine HTML tokenizer
-///   (stripping `<script>`, `<style>`, `<svg>`, rewriting `https://` -> `http://`)
-///   when configured in `.retro` or `.passthrough` mode.
+/// - Loads other addresses over the Wisp relay, or through the browser's `fetch()`
+///   (`WASIVNetHTTPFetcher`); see `fetchUpstream`
+/// - Simplifies pages for old browsers with `BrowserProxyExchange` and `RetroPageSimplifier`
 actor WASIRetroHTTPProxy {
     struct Stats: Sendable {
         let activeConnections: Int
@@ -845,79 +854,76 @@ actor WASIRetroHTTPProxy {
             emitStats()
         }
 
-        // Accumulate HTTP request head until CRLFCRLF (RFC 9112 §2.1)
-        var rawRequest = Data()
-        let delimiter = Data([0x0D, 0x0A, 0x0D, 0x0A])
-        while rawRequest.count < 65_536 {
-            guard let chunk = await conn.read() else { break }
-            rawRequest.append(chunk)
-            if rawRequest.range(of: delimiter) != nil { break }
-        }
-        guard !rawRequest.isEmpty, let parsed = Self.parseHTTPRequestHead(rawRequest) else {
+        var reader = HTTPRequestReader(maxBodyBytes: Self.maxRequestBodyBytes)
+        var received: HTTPRequest?
+        let clientAddress = conn.remoteHost.isEmpty ? "10.0.2.x" : conn.remoteHost
+        do {
+            while received == nil, let chunk = await conn.read() {
+                received = try reader.feed(chunk)
+            }
+        } catch {
+            let page = Self.noticePage(status: 400, title: "Bad Request", detail: error.localizedDescription)
+            respond(page, to: HTTPRequest(method: "GET", target: "-", version: "HTTP/1.0"), on: conn, clientAddress: clientAddress)
             return
         }
+        guard let request = received else { return }
+        let response = await response(to: request)
+        respond(response, to: request, on: conn, clientAddress: clientAddress)
+    }
 
-        let targetURL = Self.resolveTargetURL(target: parsed.target, hostHeader: parsed.hostHeader)
-        let clientAddr = conn.remoteHost.isEmpty ? "10.0.2.x" : conn.remoteHost
-
-        let (statusCode, reason, contentType, body): (Int, String, String, Data)
-        if Self.isBuiltInLocalURL(targetURL) {
-            let html = Self.renderBuiltInPage(url: targetURL, mode: config.transformMode, port: config.port)
-            (statusCode, reason, contentType, body) = (200, "OK", "text/html; charset=iso-8859-1", Data(html.utf8))
-        } else {
-            // Try direct virtual TCP / Wisp HTTP/1.0 first for plain HTTP targets (returns nil
-            // synchronously in <1ms with zero network requests when Wisp uplink is disabled,
-            // and routes cleanly over Wisp without browser CORS failures when Wisp is enabled).
-            let fetched: WASIVNetHTTPResponse
-            if let wispFetched = await Self.fetchViaVirtualTCP(method: parsed.method, urlString: targetURL) {
-                fetched = wispFetched
-            } else {
-                fetched = await WASIVNetHTTPFetcher.fetch(method: parsed.method, url: Self.prepareUpstreamURL(targetURL, config: config))
-            }
-            if let err = fetched.error, fetched.body.isEmpty {
-                let fallbackHTML = Self.renderFallbackPage(requestedURL: targetURL, error: err)
-                (statusCode, reason, contentType, body) = (502, "Bad Gateway", "text/html; charset=iso-8859-1", Data(fallbackHTML.utf8))
-            } else {
-                let processedBody: Data
-                let ctLower = fetched.contentType.lowercased()
-                if ctLower.contains("text/html") || ctLower.contains("application/xhtml") {
-                    let rawHTML = String(decoding: fetched.body, as: UTF8.self)
-                    let simplified = Self.transformHTML(rawHTML, mode: config.transformMode)
-                    processedBody = Data(simplified.utf8)
-                } else {
-                    processedBody = fetched.body
-                }
-                let code = fetched.status > 0 ? fetched.status : 200
-                (statusCode, reason, contentType, body) = (code, Self.reasonPhrase(for: code), fetched.contentType, processedBody)
-            }
-        }
-
-        let responseHeader =
-            "HTTP/1.0 \(statusCode) \(reason)\r\n"
-            + "Server: AfterTalk-RetroProxy/1.0 (WASI)\r\n"
-            + "Content-Type: \(contentType)\r\n"
-            + "Content-Length: \(body.count)\r\n"
-            + "Connection: close\r\n"
-            + "\r\n"
-
-        var wireResponse = Data(responseHeader.utf8)
-        if parsed.method != "HEAD" {
-            wireResponse.append(body)
-        }
+    private func respond(
+        _ response: HTTPResponse, to request: HTTPRequest, on conn: WASIVNetTCPConnection, clientAddress: String
+    ) {
+        let wireResponse = response.serializeForClassicClient(
+            clientHTTPVersion: request.version, omitBody: request.method == "HEAD"
+        )
         try? conn.write(wireResponse)
 
         totalRequests &+= 1
         totalBytes &+= UInt64(wireResponse.count)
-
         _ = logBuffer.append(
             kind: .httpProxy,
-            clientAddress: clientAddr,
-            summary: "\(parsed.method) \(targetURL)",
-            status: "\(statusCode) \(reason)",
+            clientAddress: clientAddress,
+            summary: "\(request.method) \(request.target)",
+            status: "\(response.statusCode) \(response.reasonPhrase)",
             bytesTransferred: UInt64(wireResponse.count),
-            isError: statusCode >= 400
+            isError: response.statusCode >= 400
         )
         emitStats()
+    }
+
+    private func response(to request: HTTPRequest) async -> HTTPResponse {
+        guard request.method != "CONNECT" else {
+            return Self.noticePage(
+                status: 501, title: "Not Implemented", detail: "The web demo cannot open encrypted tunnels."
+            )
+        }
+        // Without a Host header (HTTP/1.0) a request for a path is meant for this server itself.
+        guard let endpoint = try? request.resolvedEndpoint(), !Self.isBuiltInHost(endpoint.host) else {
+            let url = (try? request.resolvedEndpoint())?.absoluteURLString ?? "http://aftertalk.internal\(request.target)"
+            return Self.htmlPage(Self.renderBuiltInPage(url: url, mode: config.transformMode, port: config.port))
+        }
+        guard BrowserProxyExchange.isValid(endpoint) else {
+            return Self.noticePage(status: 400, title: "Bad Request", detail: "\(request.target) is not a valid address.")
+        }
+        if let message = WASINetworkAddressGuard.rejectionMessage(for: endpoint.host) {
+            return Self.noticePage(status: 403, title: "Forbidden", detail: message)
+        }
+        do {
+            let upstream = try await Self.fetchUpstream(request, endpoint: endpoint, config: config)
+            return try BrowserProxyExchange.clientResponse(
+                upstream, mode: config.transformMode, isHead: request.method == "HEAD"
+            )
+        } catch let error as UpstreamError {
+            return Self.htmlPage(
+                Self.renderFallbackPage(requestedURL: endpoint.absoluteURLString, error: error.message), status: 502
+            )
+        } catch {
+            return Self.htmlPage(
+                Self.renderFallbackPage(requestedURL: endpoint.absoluteURLString, error: error.localizedDescription),
+                status: 502
+            )
+        }
     }
 
     private func emitStats() {
@@ -928,189 +934,125 @@ actor WASIRetroHTTPProxy {
         ))
     }
 
-    // MARK: - RFC 9112 Request Line & Header Parser (No Regex)
-
-    private struct ParsedHTTPRequest {
-        let method: String
-        let target: String
-        let hostHeader: String
+    private static func isBuiltInHost(_ host: String) -> Bool {
+        [
+            "aftertalk.internal", "gateway.internal", "proxy.internal", "aftertalk.local",
+            "10.0.2.1", "127.0.0.1", "localhost",
+        ].contains(host.lowercased())
     }
 
-    private static func parseHTTPRequestHead(_ data: Data) -> ParsedHTTPRequest? {
-        let text = String(decoding: data, as: UTF8.self)
-        let lines = text.split(separator: "\r\n", omittingEmptySubsequences: false)
-        guard let first = lines.first, !first.isEmpty else { return nil }
-        let parts = first.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-        guard parts.count >= 2 else { return nil }
-        let method = String(parts[0]).uppercased()
-        let target = String(parts[1])
+    // MARK: - Upstream Requests
 
-        var host = ""
-        for line in lines.dropFirst() {
-            if line.isEmpty { break }
-            if let colon = line.firstIndex(of: ":") {
-                let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                if name == "host" {
-                    host = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                    break
+    /// Largest form or upload from an old browser.
+    private static let maxRequestBodyBytes = 4 * 1024 * 1024
+    /// Longest wait for more data from a web server.
+    private static let idleTimeout = Duration.seconds(20)
+
+    private struct UpstreamError: Error {
+        let message: String
+    }
+
+    /// Loads `endpoint`, over the Wisp relay where possible and else with the browser's `fetch()`.
+    ///
+    /// Most sites forbid other pages to read them with `fetch()` (CORS), so `http://` goes over the
+    /// relay first, also when "Upgrade HTTP to HTTPS" is on. Sites that want `https://` say so with a
+    /// redirect, which is followed here.
+    private static func fetchUpstream(
+        _ request: HTTPRequest, endpoint: HTTPTargetEndpoint, config: RetroHTTPProxyConfiguration
+    ) async throws -> HTTPResponse {
+        if config.transformMode == .wayback {
+            guard let archived = WaybackURLRewriter.archiveEndpoint(
+                for: endpoint, datePin: config.waybackDate, waybackBaseURL: config.waybackBaseURL
+            ) else { throw UpstreamError(message: "The Wayback Machine date is not valid.") }
+            // No cookies or forms for the archive, which is not the site they are meant for.
+            return try await fetchWithBrowser(HTTPRequest(method: request.method, target: request.target), url: archived)
+        }
+
+        let canRepeat = request.method == "GET" || request.method == "HEAD"
+        if endpoint.scheme == "http" {
+            do {
+                if let response = try await exchangeOverTCP(request, endpoint: endpoint) {
+                    guard canRepeat, let secure = BrowserProxyExchange.secureAddress(
+                        redirectedToBy: response, from: endpoint
+                    ) else { return response }
+                    return try await fetchWithBrowser(request, url: secure)
                 }
+            } catch let error as UpstreamError {
+                throw error
+            } catch {
+                // The server may already have acted on a form, so only a plain page is tried again.
+                guard canRepeat else { throw error }
             }
         }
-        return ParsedHTTPRequest(method: method, target: target, hostHeader: host)
+
+        // 10.0.2.x and *.internal are other machines in this page, which have no TLS.
+        let isPublic = !HTTPTargetEndpoint.isLocalOrPrivateHost(endpoint.host)
+            && !endpoint.host.lowercased().hasSuffix(".internal")
+        let upgrade = config.upgradeHTTPToHTTPS && isPublic && endpoint.scheme == "http" && endpoint.port == 80
+        return try await fetchWithBrowser(request, url: upgrade ? endpoint.withScheme("https") : endpoint)
     }
 
-    private static func resolveTargetURL(target: String, hostHeader: String) -> String {
-        let lower = target.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
-            return target
-        }
-        let host = hostHeader.isEmpty ? "aftertalk.internal" : hostHeader
-        let path = target.hasPrefix("/") ? target : "/\(target)"
-        return "http://\(host)\(path)"
+    private static func fetchWithBrowser(_ request: HTTPRequest, url: HTTPTargetEndpoint) async throws -> HTTPResponse {
+        let fetched = await WASIVNetHTTPFetcher.fetch(
+            method: request.method, url: url.absoluteURLString,
+            requestContentType: request.headerValue(named: "Content-Type") ?? "", requestBody: request.body
+        )
+        if let error = fetched.error, fetched.body.isEmpty { throw UpstreamError(message: error) }
+        return HTTPResponse(
+            statusCode: fetched.status > 0 ? fetched.status : 200,
+            headers: [("Content-Type", fetched.contentType)], body: fetched.body
+        )
     }
 
-    private static func isBuiltInLocalURL(_ urlString: String) -> Bool {
-        guard let url = URL(string: urlString), let host = url.host?.lowercased() else {
-            return true
-        }
-        return host == "aftertalk.internal"
-            || host == "gateway.internal"
-            || host == "proxy.internal"
-            || host == "aftertalk.local"
-            || host == "10.0.2.1"
-            || host == "127.0.0.1"
-            || host == "localhost"
-    }
-
-    /// Performs a raw HTTP/1.0 request over `WASIVNetTCPConnection` (routed through Wisp
-    /// v1/v2 uplink when configured via `?wisp=wss://...` or `afterTalkDemo.wisp.enable`).
-    private static func fetchViaVirtualTCP(method: String, urlString: String) async -> WASIVNetHTTPResponse? {
-        guard let url = URL(string: urlString),
-              let host = url.host,
-              !host.isEmpty else {
-            return nil
-        }
-        let port = UInt16(url.port ?? 80)
-        guard let upstream = try? await WASIVNetTCPConnection.connect(host: host, port: port, timeout: .seconds(4)) else {
-            return nil
-        }
+    /// One HTTP/1.1 exchange over `WASIVNetTCPConnection`, which goes through the Wisp relay, or to
+    /// another machine on the virtual LAN. `nil` when no connection could be made, for example
+    /// because the relay is off.
+    private static func exchangeOverTCP(
+        _ request: HTTPRequest, endpoint: HTTPTargetEndpoint
+    ) async throws -> HTTPResponse? {
+        guard let upstream = try? await WASIVNetTCPConnection.connect(
+            host: endpoint.host, port: endpoint.port, timeout: .seconds(4)
+        ) else { return nil }
         defer { upstream.close() }
 
-        let path = url.path.isEmpty ? "/" : url.path
-        let target = url.query.map { "\(path)?\($0)" } ?? path
-        let req = "\(method) \(target) HTTP/1.0\r\nHost: \(host)\r\nUser-Agent: AfterTalk-RetroProxy/1.0\r\nConnection: close\r\n\r\n"
-        guard (try? upstream.write(Data(req.utf8))) != nil else { return nil }
-
-        var raw = Data()
-        while raw.count < 2 * 1024 * 1024 {
-            guard let chunk = await upstream.read() else { break }
-            raw.append(chunk)
-        }
-        guard !raw.isEmpty else { return nil }
-
-        let sep = Data([0x0D, 0x0A, 0x0D, 0x0A])
-        guard let range = raw.range(of: sep) else {
-            return WASIVNetHTTPResponse(status: 200, contentType: "text/html; charset=utf-8", body: raw, error: nil)
-        }
-        let headerText = String(decoding: raw[..<range.lowerBound], as: UTF8.self)
-        let body = Data(raw[range.upperBound...])
-        let lines = headerText.split(separator: "\r\n", omittingEmptySubsequences: false)
-        var status = 200
-        if let first = lines.first {
-            let parts = first.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-            if parts.count >= 2, let code = Int(parts[1]) {
-                status = code
+        try upstream.write(request.serializeUpstreamRequest(endpoint: endpoint))
+        var parser = IncrementalHTTPResponseParser(
+            isHeadResponse: request.method == "HEAD", maxBodyBytes: BrowserProxyExchange.maxBodyBytes
+        )
+        while true {
+            // Closing the connection ends the read below.
+            let timeout = Task {
+                guard (try? await Task.sleep(for: idleTimeout)) != nil else { return false }
+                upstream.close()
+                return true
             }
-        }
-        var contentType = "text/html; charset=utf-8"
-        for line in lines.dropFirst() {
-            if let colon = line.firstIndex(of: ":") {
-                let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                if name == "content-type" {
-                    contentType = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                    break
-                }
+            let chunk = await upstream.read()
+            timeout.cancel()
+            guard let chunk else {
+                if await timeout.value { throw UpstreamError(message: "The server stopped answering.") }
+                guard let response = try parser.finishEOF() else { throw HTTPParseError.incomplete }
+                return response
             }
-        }
-        return WASIVNetHTTPResponse(status: status, contentType: contentType, body: body, error: nil)
-    }
-
-    private static func prepareUpstreamURL(_ urlString: String, config: RetroHTTPProxyConfiguration) -> String {
-        if config.transformMode == .wayback {
-            return "\(config.waybackBaseURL)/web/\(config.waybackDate)id_/\(urlString)"
-        }
-        if config.upgradeHTTPToHTTPS && urlString.lowercased().hasPrefix("http://") {
-            // Keep known plain-HTTP vintage sites over HTTP, upgrade modern domains to HTTPS
-            if !urlString.lowercased().contains("info.cern.ch") && !urlString.lowercased().contains("68k.news") {
-                return "https://" + urlString.dropFirst(7)
-            }
-        }
-        return urlString
-    }
-
-    private static func reasonPhrase(for code: Int) -> String {
-        switch code {
-        case 200: return "OK"
-        case 301: return "Moved Permanently"
-        case 302: return "Found"
-        case 400: return "Bad Request"
-        case 404: return "Not Found"
-        case 502: return "Bad Gateway"
-        case 504: return "Gateway Timeout"
-        default: return "OK"
+            if let response = try parser.feed(chunk) { return response }
         }
     }
 
-    // MARK: - Deterministic Tokenizer-Based Retro HTML Simplifier (No Regex)
+    // MARK: - Pages
 
-    /// State-machine HTML tokenizer that strips modern `<script>`, `<style>`, `<svg>`,
-    /// `<noscript>`, and `<iframe>` blocks in `.retro` mode and downgrades `https://`
-    /// URLs to `http://` for Classic Mac OS browsers (Netscape 1–4, IE 3–5, iCab).
-    private static func transformHTML(_ input: String, mode: RetroTransformMode) -> String {
-        let downgraded = input.replacingOccurrences(of: "https://", with: "http://")
-        guard mode == .retro else { return downgraded }
+    private static func htmlPage(_ html: String, status: Int = 200, title: String? = nil) -> HTTPResponse {
+        HTTPResponse(
+            statusCode: status, reasonPhrase: title,
+            headers: [("Content-Type", "text/html; charset=iso-8859-1")], body: Data(html.utf8)
+        )
+    }
 
-        let strippedTags: Set<String> = ["script", "style", "svg", "noscript", "iframe", "template"]
-        var output = ""
-        output.reserveCapacity(downgraded.count)
-
-        var idx = downgraded.startIndex
-        var skipDepth = 0
-        var skipTagName = ""
-
-        while idx < downgraded.endIndex {
-            let ch = downgraded[idx]
-            if ch == "<", let closeIdx = downgraded[idx...].firstIndex(of: ">") {
-                let rawTag = String(downgraded[downgraded.index(after: idx)..<closeIdx])
-                let trimmed = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
-                let isClosing = trimmed.hasPrefix("/")
-                let nameSlice = isClosing ? trimmed.dropFirst() : trimmed[...]
-                let tagName = String(nameSlice.prefix(while: { $0.isLetter || $0.isNumber || $0 == "!" || $0 == "-" })).lowercased()
-
-                if skipDepth > 0 {
-                    if isClosing && tagName == skipTagName {
-                        skipDepth -= 1
-                    } else if !isClosing && tagName == skipTagName && !trimmed.hasSuffix("/") {
-                        skipDepth += 1
-                    }
-                } else if strippedTags.contains(tagName) {
-                    if !isClosing && !trimmed.hasSuffix("/") {
-                        skipDepth = 1
-                        skipTagName = tagName
-                    }
-                } else {
-                    output.append(contentsOf: downgraded[idx...closeIdx])
-                }
-                idx = downgraded.index(after: closeIdx)
-            } else {
-                if skipDepth == 0 {
-                    output.append(ch)
-                }
-                idx = downgraded.index(after: idx)
-            }
-        }
-
-        return "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">\r\n" + output
+    private static func noticePage(status: Int, title: String, detail: String) -> HTTPResponse {
+        htmlPage("""
+        <!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">
+        <html><head><title>\(status) \(title)</title></head>
+        <body bgcolor="#FFFFFF" text="#000000"><h2>\(status) \(title)</h2>
+        <p>\(BrowserProxyExchange.escape(detail))</p></body></html>
+        """, status: status, title: title)
     }
 
     private static func renderBuiltInPage(url: String, mode: RetroTransformMode, port: UInt16) -> String {
@@ -1127,7 +1069,7 @@ actor WASIRetroHTTPProxy {
         <tr><td>
         <font face="Geneva, Helvetica, sans-serif" size="-1">
         <p>Welcome! Your Classic Macintosh reached <b>aftertalk.internal</b> (<code>10.0.2.1:\(port)</code>) live over AfterTalk's in-browser userspace TCP/IP stack and Retro HTTP Proxy (<b>\(mode.displayLabel)</b>).</p>
-        <p><b>Requested URL:</b> <code>\(url)</code></p>
+        <p><b>Requested URL:</b> <code>\(BrowserProxyExchange.escape(url))</code></p>
         <hr>
         <p><b>Active Virtual LAN Services on 10.0.2.1:</b></p>
         <ul>
@@ -1155,13 +1097,13 @@ actor WASIRetroHTTPProxy {
         """
         <!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">
         <html>
-        <head><title>AfterTalk Retro Proxy — Upstream Notice</title></head>
+        <head><title>AfterTalk Retro Proxy: Upstream Notice</title></head>
         <body bgcolor="#DDDDDD" text="#000000">
         <table width="540" border="1" cellpadding="10" cellspacing="0" bgcolor="#FFFFFF" align="center">
         <tr><td bgcolor="#EEEEEE"><b>AfterTalk Browser Retro HTTP Proxy</b></td></tr>
         <tr><td>
-        <p>The browser sandbox could not directly fetch <code>\(requestedURL)</code> (CORS or offline restriction).</p>
-        <p><b>Detail:</b> <code>\(error)</code></p>
+        <p>The browser sandbox could not directly fetch <code>\(BrowserProxyExchange.escape(requestedURL))</code> (CORS or offline restriction).</p>
+        <p><b>Detail:</b> <code>\(BrowserProxyExchange.escape(error))</code></p>
         <p><a href="http://aftertalk.internal/">Return to AfterTalk Virtual Gateway Home</a></p>
         </td></tr>
         </table>

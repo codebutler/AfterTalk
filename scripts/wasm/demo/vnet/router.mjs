@@ -237,6 +237,8 @@ export class VirtualTCPIPRouter {
     this.subnetMaskStr = options.subnetMask ?? DEFAULT_SUBNET_MASK;
     this.subnetMask = parseIpv4(this.subnetMaskStr);
     this.mtu = options.mtu ?? MTU_DEFAULT;
+    // How long a relay stream may be silent after the guest has closed its side.
+    this.halfCloseGraceMs = options.halfCloseGraceMs ?? 2000;
 
     const net = (ipToUint32(this.gatewayIp) & ipToUint32(this.subnetMask)) >>> 0;
     const invMask = (~ipToUint32(this.subnetMask)) >>> 0;
@@ -601,7 +603,7 @@ export class VirtualTCPIPRouter {
           wispConn.state = TCP_STATE_CLOSED;
           this.tcpConnsById.delete(id);
           wispRef.hostTcpConns.delete(wispConn);
-          stream.close();
+          stream.closeWhenSent();
           queueMicrotask(() => wispConn.onClose?.(false));
         },
         abort: () => wispConn.close(),
@@ -1211,9 +1213,30 @@ export class VirtualTCPIPRouter {
       });
 
       conn.onData = (bytes) => stream.send(bytes);
-      conn.onClose = () => stream.close();
-      stream.onData = (bytes) => conn.write(bytes);
-      stream.onClose = () => conn.close();
+      // Wisp can't close one direction only. A guest that ends its side may still expect a reply, and a
+      // server may wait for the end of the data before it answers. So everything is sent first, and the
+      // stream is closed once the server has been silent for a moment.
+      let halfCloseTimer = null;
+      const armHalfClose = () => {
+        clearTimeout(halfCloseTimer);
+        halfCloseTimer = setTimeout(() => {
+          stream.close();
+          conn.close();
+        }, this.halfCloseGraceMs);
+      };
+      conn.onEnd = () => stream.whenSent(armHalfClose);
+      conn.onClose = () => {
+        clearTimeout(halfCloseTimer);
+        stream.close();
+      };
+      stream.onData = (bytes) => {
+        if (halfCloseTimer !== null) armHalfClose();
+        conn.write(bytes);
+      };
+      stream.onClose = () => {
+        clearTimeout(halfCloseTimer);
+        conn.close();
+      };
 
       this.tcpConnsById.set(id, conn);
       this.tcpConnsByTuple.set(tuple, conn);

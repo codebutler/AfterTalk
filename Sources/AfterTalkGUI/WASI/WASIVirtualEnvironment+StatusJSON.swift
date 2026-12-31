@@ -44,7 +44,8 @@ struct WASIExplicitNull<Value: Encodable>: Encodable {
 
 /// Writes a UTF-8 JSON diagnostic snapshot of AfterTalk's live virtual EtherTalk Phase 2 node,
 /// frame counters, hosted AFP server, and NBP-discovered devices into `outPtr`.
-/// Returns the byte count written, or `-1` if uninitialized or `outCap` is insufficient.
+/// Returns the byte count written, `-1` if uninitialized, or minus the needed size when `outCap` is
+/// too small. The peer directory alone can hold several hundred cards from other people.
 @_expose(wasm, "aftertalk_demo_status_json")
 @_cdecl("aftertalk_demo_status_json")
 func aftertalk_demo_status_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: Int32) -> Int32 {
@@ -52,7 +53,7 @@ func aftertalk_demo_status_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: In
     let data: Data = MainActor.assumeIsolated {
         WASIVirtualEnvironment.shared.statusJSONData(appState: wasiAppState)
     }
-    guard data.count <= Int(outCap) else { return -1 }
+    guard data.count <= Int(outCap) else { return -Int32(clamping: data.count) }
     data.withUnsafeBytes { src in
         guard let base = src.baseAddress else { return }
         outPtr.copyMemory(from: base, byteCount: data.count)
