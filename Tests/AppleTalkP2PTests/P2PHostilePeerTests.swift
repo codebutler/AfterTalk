@@ -495,6 +495,7 @@ struct P2PLinkAndGuestTests {
         private var published: [(topic: String, content: String)] = []
         private var blocked = false
         private var relayCount: Int?
+        private var onSetRelays: (@Sendable () async -> Void)?
 
         init(_ client: InMemorySignalingClient) { self.client = client }
 
@@ -504,6 +505,9 @@ struct P2PLinkAndGuestTests {
         func contents(_ topic: String) -> [String] {
             lock.withLock { published.filter { $0.topic == topic }.map(\.content) }
         }
+
+        func whenRelaysChange(_ action: @escaping @Sendable () async -> Void) { lock.withLock { onSetRelays = action } }
+        func setRelays(_: [String]) async { await lock.withLock { onSetRelays }?() }
 
         func start() async { await client.start() }
         func stop() async { await client.stop() }
@@ -565,6 +569,27 @@ struct P2PLinkAndGuestTests {
             $0.visibility = .discoverable
         }
         #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 2)
+        await node.stop()
+    }
+
+    @Test("Leaving Public mode ends guest access before the new relays are connected")
+    func guestsWithNewRelays() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(try NodeIdentity(), signaling: signaling, visibility: .publicOpen)
+        await node.start()
+        await node.admitTestGuest(try NodeIdentity())
+        #expect(await node.publicGuests.count == 1)
+
+        await confirmation { relaysChanged in
+            signaling.whenRelaysChange {
+                #expect(await node.publicGuests.isEmpty)
+                relaysChanged()
+            }
+            await node.updateConfig {
+                $0.relays = ["ws://127.0.0.1:1/"]
+                $0.visibility = .unlisted
+            }
+        }
         await node.stop()
     }
 
@@ -986,5 +1011,9 @@ struct P2PLinkAndGuestTests {
 }
 
 private extension P2PManager {
+    func admitTestGuest(_ guest: NodeIdentity) {
+        publicGuests[guest.peerID] = PublicGuest(keys: guest.keys.publicKeys, displayName: "G", isInbound: true)
+    }
+
     func hasSession(with peerID: String) -> Bool { activeSessions[peerID] != nil }
 }

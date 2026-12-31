@@ -236,6 +236,8 @@ extension P2PManager {
     /// Moves to the relays in the settings if they are not those in `old`. Announces the settings
     /// if the relays or the visibility changed, or if `announce` is set.
     func configChanged(from old: P2PNodeConfig, announce: Bool) async {
+        // First, because connecting to new relays can take seconds.
+        if isRunning { await dropInboundGuestsUnlessPublic() }
         let relaysChanged = old.relays != config.relays
         if relaysChanged {
             // Peers that were seen only on relays this node has left cannot be reached any more.
@@ -248,7 +250,6 @@ extension P2PManager {
             if isRunning { await publishKeyCardIfNeeded() }
         }
         guard isRunning, announce || relaysChanged || config.visibility != old.visibility else { return }
-        await dropInboundGuestsUnlessPublic()
         await publishPresenceIfVisible()
     }
 
