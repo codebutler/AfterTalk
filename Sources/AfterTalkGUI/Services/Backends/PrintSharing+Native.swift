@@ -171,16 +171,17 @@ extension PrintSharingService {
         onJobReceived: @escaping @Sendable (PAPReceivedJob) async -> Void
     ) throws -> PAPMultiPrinterServer {
         let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interface)
-        #if os(macOS)
-        if case .etherTalk = transport, RuntimeMode(useXPC: useXPC) == .xpc {
+        if let makePerSocketIO = try AppleTalkDatagramOpener.makePerSocketServerIOFactory(
+            transport: transport,
+            mode: RuntimeMode(useXPC: useXPC)
+        ) {
             return PAPMultiPrinterServer(
                 interface: interface,
                 configurations: configurations,
-                makeIO: { socket in XPCDDPDatagramIO(socket: socket) },
+                makeIO: makePerSocketIO,
                 onJobReceived: onJobReceived
             )
         }
-        #endif
         let io = try AppleTalkDatagramOpener.make(transport: transport, isServerNode: true).io
         run.onStop { await io.close() }
         return PAPMultiPrinterServer(

@@ -864,8 +864,9 @@ public final class DaemonProtocolTunnelHandler: Sendable {
                 let spec = DaemonTransportSpec(type: txType, interface: iface)
                 let opened = try await AppleTalkDatagramOpener.open(
                     transport: spec.resolveNetworkTransport().transport,
-                    mode: .standalone,
+                    mode: supervisor.options.useXPC ? .xpc : .standalone,
                     replySocket: 0x20,
+                    receiveInterface: supervisor.options.defaultReceiveInterface,
                     promiscuous: promiscuous
                 )
                 io = opened.io

@@ -4,6 +4,8 @@
 #if !os(WASI)
 
 import AFPServer
+import AFPSession
+import AppleTalkCore
 import AppleTalkP2P
 import Foundation
 
@@ -42,7 +44,8 @@ final class AFPServerService: WarningService {
         }
         let audiences = LiveVolumeMetaRegistry()
         start.peers.link.addResolvers(to: &config, audiences: audiences)
-        let server = try await AFPServerCore(config: config, volumes: volumes)
+        let ioFactory = try Self.makeIOFactory(for: config, useXPC: start.options.useXPC)
+        let server = try await AFPServerCore(config: config, volumes: volumes, ioFactory: ioFactory)
         await Self.update(audiences, from: server)
         let startError = StartErrorBox()
         let task = Task<Void, Never> {
@@ -73,6 +76,24 @@ final class AFPServerService: WarningService {
         self.task = task
         startSettings = DaemonServiceSnapshots.encodeAFPServerConfig(
             parsed.config, boundTCPPort: await server.boundTCPPort, volumes: await server.activeVolumes()
+        )
+    }
+
+    /// Resolves the AppleTalk datagram I/O factory for `config` using the shared ``AppleTalkDatagramOpener``.
+    ///
+    /// Returns `nil` when AppleTalk is disabled or when standalone EtherTalk should use `ASPServer`'s
+    /// default NIO ``AppleTalkIOAdapter``. When `useXPC` is true on macOS EtherTalk, returns a factory
+    /// backed by `XPCDDPDatagramIO` (`AfterTalkHelper`).
+    static func makeIOFactory(
+        for config: AFPServerConfig,
+        useXPC: Bool
+    ) throws -> (@Sendable () throws -> any AppleTalkDatagramIO)? {
+        guard config.enableAppleTalk else { return nil }
+        let transport = try AppleTalkDatagramOpener.resolveTransport(interface: config.interface)
+        return try AppleTalkDatagramOpener.makeServerIOFactory(
+            transport: transport,
+            mode: useXPC ? .xpc : .standalone,
+            preferredNode: config.localNode == 0 ? nil : config.localNode
         )
     }
 

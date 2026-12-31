@@ -197,16 +197,11 @@ extension NetBootSharingService {
         isStarting = true
         statusMessage = "Starting NetBoot Server..."
 
-        let shouldUseXPC = useXPC
-        let a2BindSocket = config.apple2.socket ?? A2BootConstants.defaultSocket
-        let ioFactory: NetBootServerCoordinator.AppleTalkIOFactory = { interface in
-            let built = try PlatformBridge.makeAppleTalkIO(
-                interface: interface,
-                useXPC: shouldUseXPC,
-                replySocket: a2BindSocket
-            )
-            return (built.io, built.openSpec)
-        }
+        let ioFactory: NetBootServerCoordinator.AppleTalkIOFactory = AppleTalkDatagramOpener.makeInterfaceIOFactory(
+            mode: RuntimeMode(useXPC: useXPC),
+            replySocket: config.apple2.socket ?? A2BootConstants.defaultSocket,
+            isServerNode: true
+        )
 
         runner.start { [self] run in
             let coordinator = NetBootServerCoordinator(configuration: config, appleTalkIOFactory: ioFactory)

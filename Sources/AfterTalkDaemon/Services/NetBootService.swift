@@ -3,6 +3,7 @@
 
 #if !os(WASI)
 
+import AFPSession
 import Foundation
 import NetBootServer
 
@@ -14,13 +15,33 @@ final class NetBootService: ManagedService {
     private let coordinator: NetBootServerCoordinator
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
+        let config = try DaemonServiceConfigParser.parseNetBoot(start.config, secrets: start.secrets)
         let coordinator = NetBootServerCoordinator(
-            configuration: try DaemonServiceConfigParser.parseNetBoot(start.config, secrets: start.secrets)
+            configuration: config,
+            appleTalkIOFactory: Self.makeAppleTalkIOFactory(
+                for: config,
+                useXPC: start.options.useXPC,
+                receiveInterface: start.defaultReceiveInterface
+            )
         )
         parts.add { await coordinator.stop() }
         _ = try await coordinator.start()
         id = start.id
         self.coordinator = coordinator
+    }
+
+    /// Builds the AppleTalk I/O factory for Apple II `a2boot` + AFP, honoring daemon XPC helper mode.
+    static func makeAppleTalkIOFactory(
+        for config: NetBootServerConfiguration,
+        useXPC: Bool,
+        receiveInterface: String? = nil
+    ) -> NetBootServerCoordinator.AppleTalkIOFactory {
+        AppleTalkDatagramOpener.makeInterfaceIOFactory(
+            mode: useXPC ? .xpc : .standalone,
+            replySocket: config.apple2.socket ?? A2BootConstants.defaultSocket,
+            receiveInterface: receiveInterface,
+            isServerNode: true
+        )
     }
 
     func status() async -> DaemonValue {

@@ -184,7 +184,8 @@ public enum AppleTalkDatagramOpener {
         }
 
         var openSpec = interface
-        if case .etherTalk = transport, let receiveInterface, !receiveInterface.isEmpty {
+        // The macOS helper chooses its own receive interface; only standalone EtherTalk uses `send,recv`.
+        if case .etherTalk = transport, mode != .xpc, let receiveInterface, !receiveInterface.isEmpty {
             openSpec += ",\(receiveInterface)"
         }
         return ConstructedAppleTalkIO(
@@ -193,6 +194,107 @@ public enum AppleTalkDatagramOpener {
             openSpec: openSpec,
             localEtherTalk: io as? LocalAppleTalkService
         )
+    }
+
+    /// Returns the `ioFactory` closure for ``AFPServerCore`` / ``ASPServer`` for `transport` and `mode`,
+    /// or `nil` when standalone EtherTalk should use `ASPServer`'s default NIO ``AppleTalkIOAdapter``
+    /// (or when `transport` is `.tcp`).
+    ///
+    /// Centralizes AppleTalk server transport selection across CLI (`aft afp serve`), Daemon
+    /// (`AFPServerService`), MCP, and GUI (`FileSharingService`) so macOS `--mode xpc` consistently
+    /// routes EtherTalk through `XPCDDPDatagramIO` (`AfterTalkHelper`) instead of direct `/dev/bpf*`.
+    ///
+    /// - Parameters:
+    ///   - transport: Resolved network transport.
+    ///   - mode: `.standalone` (direct network I/O) or `.xpc` (macOS `AfterTalkHelper` daemon).
+    ///   - replySocket: DDP socket bound on the macOS XPC helper (defaults to `250`, the standard AFP SLS
+    ///     socket per *Inside AppleTalk, 2nd Ed.* Ch. 11 p. 11-5 & Ch. 4 p. 4-5).
+    ///   - preferredNode: Optional preferred AppleTalk node ID (`1...254`) for LocalTalk/LToUDP; `nil` or `0`
+    ///     auto-selects a server-range node (`128...254`, *Inside AppleTalk, 2nd Ed.* Ch. 2 p. 2-14).
+    /// - Throws: ``ServiceFactoryError/transportCreationFailed(_:)`` if `.xpc` is requested on a non-macOS platform.
+    public static func makeServerIOFactory(
+        transport: NetworkTransport,
+        mode: RuntimeMode = .standalone,
+        replySocket: UInt8 = 250,
+        preferredNode: UInt8? = nil
+    ) throws -> (@Sendable () throws -> any AppleTalkDatagramIO)? {
+        // Normalize 0 / broadcast 255 to nil so LocalTalk/LToUDP perform dynamic node acquisition.
+        let normalizedNode: UInt8? = preferredNode.flatMap { (1...254).contains($0) ? $0 : nil }
+        switch transport {
+        case .tcp:
+            return nil
+
+        case .etherTalk(let interface) where PeerAppleTalkNode.isPeerInterface(interface):
+            return { try PeerAppleTalkNode.openSocket(preferring: replySocket, interface: interface) }
+
+        case .etherTalk:
+            guard mode == .xpc else {
+                // Preserve ASPServer's default high-throughput NIO AppleTalkIOAdapter in standalone mode.
+                return nil
+            }
+            #if os(macOS)
+            return { XPCDDPDatagramIO(socket: replySocket) }
+            #else
+            throw ServiceFactoryError.transportCreationFailed("--mode xpc is only supported on macOS")
+            #endif
+
+        case .ltoUDP(let group, let port):
+            return { LToUDPService(group: group, port: port, isServerNode: true, preferredNode: normalizedNode) }
+
+        case .aurp(let peerHost, let peerPort, let localPort):
+            return { AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort) }
+
+        case .tashTalk(let device):
+            return { TashTalkService(devicePath: device, isServerNode: true, preferredNode: normalizedNode) }
+        }
+    }
+
+    /// Returns a per-socket ``AppleTalkDatagramIO`` factory when `transport` in `mode` binds one DDP
+    /// socket per handle (macOS `AfterTalkHelper` XPC on EtherTalk), or `nil` when a single shared
+    /// ``AppleTalkDatagramIO`` supports multiple sockets on one ``AppleTalkSocketHost``.
+    ///
+    /// Used by multi-socket servers such as ``PAPMultiPrinterServer`` across CLI (`aft print serve`),
+    /// Daemon (`PrintServerService`), and GUI (`PrintSharingService`).
+    ///
+    /// - Throws: ``ServiceFactoryError/transportCreationFailed(_:)`` if `.xpc` is requested on a non-macOS platform.
+    public static func makePerSocketServerIOFactory(
+        transport: NetworkTransport,
+        mode: RuntimeMode
+    ) throws -> (@Sendable (UInt8) -> any AppleTalkDatagramIO)? {
+        guard case .etherTalk(let interface) = transport,
+              !PeerAppleTalkNode.isPeerInterface(interface),
+              mode == .xpc else {
+            return nil
+        }
+        #if os(macOS)
+        return { socket in XPCDDPDatagramIO(socket: socket) }
+        #else
+        throw ServiceFactoryError.transportCreationFailed("--mode xpc is only supported on macOS")
+        #endif
+    }
+
+    /// Returns a closure that constructs an unopened ``AppleTalkDatagramIO`` and `interfaceSpec` from an
+    /// interface specification string, honoring `mode` (`.standalone` vs macOS `.xpc`) and optional
+    /// `receiveInterface`.
+    ///
+    /// Shared by `NetBootServerCoordinator` callers across CLI (`aft netboot serve`), Daemon
+    /// (`NetBootService`), and GUI (`NetBootSharingService`).
+    public static func makeInterfaceIOFactory(
+        mode: RuntimeMode = .standalone,
+        replySocket: UInt8 = 0x20,
+        receiveInterface: String? = nil,
+        isServerNode: Bool = true
+    ) -> @Sendable (String) throws -> (io: any AppleTalkDatagramIO, interfaceSpec: String) {
+        { interface in
+            let built = try AppleTalkDatagramOpener.make(
+                transport: try AppleTalkDatagramOpener.resolveTransport(interface: interface),
+                mode: mode,
+                replySocket: replySocket,
+                receiveInterface: receiveInterface,
+                isServerNode: isServerNode
+            )
+            return (built.io, built.openSpec)
+        }
     }
 
     /// Creates and opens an ``AppleTalkDatagramIO`` for `transport`.

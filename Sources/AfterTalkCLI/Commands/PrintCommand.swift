@@ -457,32 +457,49 @@ struct PrintCommand: AsyncParsableCommand {
 
                 if enablePAP {
                     let configs = serviceConfig.buildPAPConfigurations()
-
-                    let firstSocket = configs.first?.slsSocket ?? PAPConstants.defaultSLSSocket
-                    let (io, iface) = try await parent.openServerIO(replySocket: firstSocket)
-                    papIO = io
-
-                    let server = PAPMultiPrinterServer(
-                        io: io,
-                        interface: iface,
-                        ownsIO: false,
-                        configurations: configs,
-                        onJobReceived: { job in
-                            let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
-                            let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                            do {
-                                let result = try await PrintOutputBackend.processAsync(
-                                    job: job,
-                                    mode: outputMode,
-                                    options: processingOptions
-                                )
-                                print("Received \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes) from \(from) -> \(result.detail)")
-                            } catch {
-                                print("Failed to save \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' from \(from): \(error)")
-                            }
-                            fflush(nil)
+                    let resolvedTransport = try parent.link.resolve(transport: parent.transport)
+                    let onJobReceived: @Sendable (PAPReceivedJob) async -> Void = { job in
+                        let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
+                        let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                        do {
+                            let result = try await PrintOutputBackend.processAsync(
+                                job: job,
+                                mode: outputMode,
+                                options: processingOptions
+                            )
+                            print("Received \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes) from \(from) -> \(result.detail)")
+                        } catch {
+                            print("Failed to save \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' from \(from): \(error)")
                         }
-                    )
+                        fflush(nil)
+                    }
+
+                    let server: PAPMultiPrinterServer
+                    let iface: String
+                    if let makePerSocketIO = try AppleTalkDatagramOpener.makePerSocketServerIOFactory(
+                        transport: resolvedTransport,
+                        mode: parent.root.globalOptions.mode
+                    ), let xpcInterface = resolvedTransport.appleTalkInterface {
+                        iface = xpcInterface
+                        server = PAPMultiPrinterServer(
+                            interface: xpcInterface,
+                            configurations: configs,
+                            makeIO: makePerSocketIO,
+                            onJobReceived: onJobReceived
+                        )
+                    } else {
+                        let firstSocket = configs.first?.slsSocket ?? PAPConstants.defaultSLSSocket
+                        let (io, openedIface) = try await parent.openServerIO(replySocket: firstSocket)
+                        papIO = io
+                        iface = openedIface
+                        server = PAPMultiPrinterServer(
+                            io: io,
+                            interface: openedIface,
+                            ownsIO: false,
+                            configurations: configs,
+                            onJobReceived: onJobReceived
+                        )
+                    }
                     let boundList = try await server.start()
                     multiPAPServer = server
                     for bound in boundList {

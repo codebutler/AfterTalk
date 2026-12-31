@@ -838,15 +838,20 @@ struct AFPCommand: AsyncParsableCommand {
                 )
 
                 let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)?
-                if useTashTalk {
-                    let dev = tashTalkDevice
-                    let preferred = localNode
-                    ioFactory = { TashTalkService(devicePath: dev, isServerNode: true, preferredNode: preferred) }
-                } else if useLToUDP {
-                    let group = ltoudpGroup
-                    let port = ltoudpPort
-                    let preferred = localNode
-                    ioFactory = { LToUDPService(group: group, port: port, isServerNode: true, preferredNode: preferred) }
+                if enableAppleTalk {
+                    let appleTalkTransport: NetworkTransport
+                    if useTashTalk {
+                        appleTalkTransport = .tashTalk(device: tashTalkDevice)
+                    } else if useLToUDP {
+                        appleTalkTransport = .ltoUDP(group: ltoudpGroup, port: ltoudpPort)
+                    } else {
+                        appleTalkTransport = .etherTalk(interface: interfaceName)
+                    }
+                    ioFactory = try AppleTalkDatagramOpener.makeServerIOFactory(
+                        transport: appleTalkTransport,
+                        mode: parent.root.globalOptions.mode,
+                        preferredNode: localNode
+                    )
                 } else {
                     ioFactory = nil
                 }

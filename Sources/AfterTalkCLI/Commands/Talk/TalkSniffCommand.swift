@@ -59,78 +59,39 @@ extension TalkCommand {
             let timeFormatter = DateFormatter()
             timeFormatter.dateFormat = "HH:mm:ss.SSS"
 
-            let interfaceLabel: String
-            switch transport {
-            case .tcp:
-                throw ServiceFactoryError.discoveryNotSupported
-            case .etherTalk(let iface):
-                interfaceLabel = iface
-                let interfaceSpec = parent.root.globalOptions.receiveInterface != nil
-                    ? "\(iface),\(parent.root.globalOptions.receiveInterface!)"
-                    : iface
-
-                #if os(macOS)
-                if parent.root.globalOptions.mode == .xpc {
-                    let io = XPCDDPDatagramIO(socket: 0x20)
-                    try await io.open(interface: interfaceSpec, promiscuous: true)
-                    printHeader(interface: interfaceLabel, mode: "DDP via Helper", filter: allowedProtocols)
-                    do {
-                        try await runDatagramLoop(
-                            io: io,
-                            interface: interfaceLabel,
-                            allowedProtocols: allowedProtocols,
-                            timeFormatter: timeFormatter
-                        )
-                        await io.close()
-                    } catch {
-                        await io.close()
-                        throw error
-                    }
-                    return
-                }
-                #endif
-
-                let localIO = LocalAppleTalkService()
-                try await localIO.open(interface: interfaceSpec, promiscuous: true)
-                printHeader(interface: interfaceLabel, mode: "raw EtherTalk frames", filter: allowedProtocols)
-                do {
+            let opened = try await AppleTalkDatagramOpener.open(
+                transport: transport,
+                mode: parent.root.globalOptions.mode,
+                replySocket: 0x20,
+                receiveInterface: parent.root.globalOptions.receiveInterface,
+                promiscuous: true
+            )
+            try await withCleanup({ await opened.io.close() }) {
+                if let localIO = opened.localEtherTalk {
+                    printHeader(interface: opened.interface, mode: "raw EtherTalk frames", filter: allowedProtocols)
                     try await runFrameLoop(
                         io: localIO,
-                        interface: interfaceLabel,
+                        interface: opened.interface,
                         allowedProtocols: allowedProtocols,
                         timeFormatter: timeFormatter
                     )
-                    await localIO.close()
-                } catch {
-                    await localIO.close()
-                    throw error
-                }
-
-            case .ltoUDP, .aurp, .tashTalk:
-                let opened = try await AppleTalkDatagramOpener.open(
-                    transport: transport,
-                    mode: parent.root.globalOptions.mode,
-                    promiscuous: true
-                )
-                let modeDesc: String
-                switch transport {
-                case .ltoUDP: modeDesc = "LocalTalk over UDP DDP"
-                case .aurp: modeDesc = "AURP tunnel DDP"
-                case .tashTalk: modeDesc = "TashTalk LocalTalk DDP"
-                default: modeDesc = "AppleTalk DDP"
-                }
-                printHeader(interface: opened.interface, mode: modeDesc, filter: allowedProtocols)
-                do {
+                } else {
+                    let modeDesc: String
+                    switch transport {
+                    case .etherTalk:
+                        modeDesc = parent.root.globalOptions.mode == .xpc ? "DDP via Helper" : "AppleTalk DDP"
+                    case .ltoUDP: modeDesc = "LocalTalk over UDP DDP"
+                    case .aurp: modeDesc = "AURP tunnel DDP"
+                    case .tashTalk: modeDesc = "TashTalk LocalTalk DDP"
+                    case .tcp: modeDesc = "AppleTalk DDP"
+                    }
+                    printHeader(interface: opened.interface, mode: modeDesc, filter: allowedProtocols)
                     try await runDatagramLoop(
                         io: opened.io,
                         interface: opened.interface,
                         allowedProtocols: allowedProtocols,
                         timeFormatter: timeFormatter
                     )
-                    await opened.io.close()
-                } catch {
-                    await opened.io.close()
-                    throw error
                 }
             }
         }
