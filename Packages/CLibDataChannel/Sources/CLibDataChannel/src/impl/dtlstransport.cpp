@@ -41,6 +41,17 @@ void DtlsTransport::enqueueRecv() {
 	});
 }
 
+void DtlsTransport::scheduleRecv(std::chrono::steady_clock::time_point time) {
+	// The timer goes through enqueueRecv(), so the receive it triggers is counted like any other,
+	// and only the most recently scheduled timer fires: each one replaces the previous ones.
+	unsigned int generation = ++mRecvTimerGeneration;
+	ThreadPool::Instance().schedule(time, [weak_this = weak_from_this(), generation]() {
+		if (auto locked = weak_this.lock())
+			if (locked->mRecvTimerGeneration == generation)
+				locked->enqueueRecv();
+	});
+}
+
 #if USE_GNUTLS
 
 void DtlsTransport::Init() {
@@ -98,6 +109,7 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
 		gnutls_transport_set_push_function(mSession, WriteCallback);
 		gnutls_transport_set_pull_function(mSession, ReadCallback);
 		gnutls_transport_set_pull_timeout_function(mSession, TimeoutCallback);
+		gnutls::set_transport_errno_function(mSession);
 
 	} catch (...) {
 		gnutls_deinit(mSession);
@@ -208,12 +220,11 @@ void DtlsTransport::doRecv() {
 				ret = gnutls_handshake(mSession);
 
 				if (ret == GNUTLS_E_AGAIN) {
-					// Schedule next call on timeout and return
-					auto timeout = milliseconds(gnutls_dtls_get_timeout(mSession));
-					ThreadPool::Instance().schedule(timeout, [weak_this = weak_from_this()]() {
-						if (auto locked = weak_this.lock())
-							locked->doRecv();
-					});
+					// Schedule next call on timeout and return. GnuTLS reports 0 while no flight is
+					// awaiting retransmission, as when waiting for the peer's first one, so wait at
+					// least 10 ms instead of calling again immediately.
+					auto timeout = std::max(milliseconds(gnutls_dtls_get_timeout(mSession)), 10ms);
+					scheduleRecv(std::chrono::steady_clock::now() + timeout);
 					return;
 				}
 
@@ -325,12 +336,11 @@ ssize_t DtlsTransport::WriteCallback(gnutls_transport_ptr_t ptr, const void *dat
 			auto b = reinterpret_cast<const byte *>(data);
 			t->outgoing(make_message(b, b + len));
 		}
-		gnutls_transport_set_errno(t->mSession, 0);
 		return ssize_t(len);
 
 	} catch (const std::exception &e) {
 		PLOG_WARNING << e.what();
-		gnutls_transport_set_errno(t->mSession, ECONNRESET);
+		gnutls::set_transport_errno(ECONNRESET);
 		return -1;
 	}
 }
@@ -341,7 +351,7 @@ ssize_t DtlsTransport::ReadCallback(gnutls_transport_ptr_t ptr, void *data, size
 		while (t->mIncomingQueue.running()) {
 			auto next = t->mIncomingQueue.pop();
 			if (!next) {
-				gnutls_transport_set_errno(t->mSession, EAGAIN);
+				gnutls::set_transport_errno(EAGAIN);
 				return -1;
 			}
 
@@ -351,17 +361,15 @@ ssize_t DtlsTransport::ReadCallback(gnutls_transport_ptr_t ptr, void *data, size
 
 			ssize_t len = std::min(maxlen, message->size());
 			std::memcpy(data, message->data(), len);
-			gnutls_transport_set_errno(t->mSession, 0);
 			return len;
 		}
 
 		// Closed
-		gnutls_transport_set_errno(t->mSession, 0);
 		return 0;
 
 	} catch (const std::exception &e) {
 		PLOG_WARNING << e.what();
-		gnutls_transport_set_errno(t->mSession, ECONNRESET);
+		gnutls::set_transport_errno(ECONNRESET);
 		return -1;
 	}
 }
@@ -550,19 +558,21 @@ void DtlsTransport::doRecv() {
 				if (ret == MBEDTLS_ERR_SSL_WANT_READ) {
 					auto timeout = mFinMs != 0 ? mTimerSetAt + milliseconds(mFinMs)
 					                           : std::chrono::steady_clock::now() + milliseconds(MBEDTLS_SSL_DTLS_TIMEOUT_DFL_MIN);
-					ThreadPool::Instance().schedule(timeout,
-					                                [weak_this = weak_from_this()]() {
-						                                if (auto locked = weak_this.lock())
-							                                locked->doRecv();
-					                                });
+					scheduleRecv(timeout);
 					return;
 				}
 
 				if (mbedtls::check(ret, "Handshake failed")) {
-					// RFC 8261: DTLS MUST support sending messages larger than the current path MTU
-					// See https://www.rfc-editor.org/rfc/rfc8261.html#section-5
 					{
 						std::lock_guard lock(mSslMutex);
+
+						// The verify callback is not called if the client sends no certificate
+						if (mbedtls_ssl_get_verify_result(&mSsl) &
+						    (MBEDTLS_X509_BADCERT_MISSING | MBEDTLS_X509_BADCERT_SKIP_VERIFY))
+							throw std::runtime_error("Peer did not present a certificate");
+
+						// RFC 8261: DTLS MUST support sending messages larger than the current path MTU
+						// See https://www.rfc-editor.org/rfc/rfc8261.html#section-5
 						mbedtls_ssl_set_mtu(&mSsl, static_cast<unsigned int>(bufferSize + 1));
 					}
 
@@ -1053,10 +1063,7 @@ void DtlsTransport::handleTimeout() {
 			throw std::runtime_error("Handshake timeout");
 
 		LOG_VERBOSE << "DTLS retransmit timeout is " << timeout.count() << "ms";
-		ThreadPool::Instance().schedule(timeout, [weak_this = weak_from_this()]() {
-			if (auto locked = weak_this.lock())
-				locked->doRecv();
-		});
+		scheduleRecv(std::chrono::steady_clock::now() + timeout);
 	}
 }
 
