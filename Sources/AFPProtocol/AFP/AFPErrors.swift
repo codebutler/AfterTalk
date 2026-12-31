@@ -101,7 +101,8 @@ public enum AFPError: Error, LocalizedError {
     }
 }
 
-/// AFP result codes returned by the server
+/// AFP result codes, for the client and the server (*Inside AppleTalk, 2nd Ed.* Ch. 13, Appendix C;
+/// *AFP 2.1*; names and numbers above -5040 from Apple's `MacErrors.h`).
 public enum AFPResultCode: Int32, Sendable, CustomStringConvertible {
     // Success
     case noError = 0
@@ -167,6 +168,15 @@ public enum AFPResultCode: Int32, Sendable, CustomStringConvertible {
     case alreadyMounted = -5062
     /// `afpSameNodeErr`.
     case sameNodeErr = -5063
+
+    /// The code of a failed call, or `nil` when `rawValue` is no error that a server may send.
+    public init?(serverError rawValue: Int32) {
+        self.init(rawValue: rawValue)
+        switch self {
+        case .noError, .cantMountMoreServers, .alreadyMounted, .sameNodeErr: return nil
+        default: break
+        }
+    }
 
     public var description: String {
         switch self {

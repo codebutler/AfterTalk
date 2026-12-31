@@ -19,11 +19,11 @@ extension AFPSessionHandler {
 
     func handleOpenFork(_ payload: Data) async -> AFPServerResponse {
         guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
+            return .error(AFPResultCode.userNotAuth.rawValue)
         }
 
         guard payload.count >= 13 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         let flags = payload.byte(at: 1) ?? 0
@@ -48,7 +48,7 @@ extension AFPSessionHandler {
         logger.debug("OpenFork: vol=\(volumeID) dir=\(requestDirectoryID) rsrc=\(isResourceFork) mode=0x\(accessMode.hex(4)) bitmap=0x\(bitmap.hex(4))")
 
         guard let entry = openVolumeEntry(volumeID) else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
         // Inside AppleTalk Ch. 13 pp. 13-83, 13-117: validate File Bitmap (0 is allowed;
         // bit 13 ProDOSInfo requires AFP 2.0+).
@@ -64,7 +64,7 @@ extension AFPSessionHandler {
         var openedRef: UInt16?
         do {
             let (directoryID, path) = try await resolve(entry, requestDirectoryID, pathname)
-            guard !path.isEmpty else { return .error(AFPServerResultCode.objectTypeErr.rawValue) }
+            guard !path.isEmpty else { return .error(AFPResultCode.objectTypeErr.rawValue) }
             var fileInfo = try await entry.volume.getFileDirParams(directoryID: directoryID, path: path)
             // Inside AppleTalk p. 13-118: ObjectTypeErr, "Input parameters point to a directory."
             guard !fileInfo.isDirectory else { return r(.objectTypeErr) }
@@ -81,7 +81,7 @@ extension AFPSessionHandler {
                 reply.append(contentsOf: bitmap.bigEndianBytes)
                 reply.append(contentsOf: UInt16(0).bigEndianBytes)
                 reply.append(fileParameters(item: fileInfo, bitmap: bitmap, isReadOnlyVolume: isReadOnly(entry)))
-                return AFPServerResponse(errorCode: AFPServerResultCode.denyConflict.rawValue, payload: reply)
+                return AFPServerResponse(errorCode: AFPResultCode.denyConflict.rawValue, payload: reply)
             }
             openedRef = forkRef
             let handle = try await entry.volume.openFork(
@@ -139,7 +139,7 @@ extension AFPSessionHandler {
 
     func handleCloseFork(_ payload: Data) async -> AFPServerResponse {
         guard payload.count >= 4 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         let forkRef = payload.readUInt16(at: 2)
@@ -147,7 +147,7 @@ extension AFPSessionHandler {
         logger.debug("CloseFork: ref=\(forkRef)")
 
         guard let fork = openForks.removeValue(forKey: forkRef) else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
         // Inside AppleTalk 2nd Ed., Ch. 13, p. 13-56: FPCloseFork automatically releases
         // all byte-range locks held by this OForkRefNum.
@@ -166,11 +166,11 @@ extension AFPSessionHandler {
 
     func handleGetForkParms(_ payload: Data) async -> AFPServerResponse {
         guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
+            return .error(AFPResultCode.userNotAuth.rawValue)
         }
 
         guard payload.count >= 6 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         let forkRef = payload.readUInt16(at: 2)
@@ -180,7 +180,7 @@ extension AFPSessionHandler {
 
         guard let (fork, entry) = await openForkEntry(forkRef) else {
             logger.error("GetForkParms: unknown or invalidated fork ref \(forkRef)")
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         // Inside AppleTalk Ch. 13 p. 13-89:
@@ -193,10 +193,10 @@ extension AFPSessionHandler {
         // Null bitmap or requesting the other fork's length (32-bit or 64-bit) or unsupported bits -> kFPBitmapErr (-5004).
         let otherForkBits: UInt16 = fork.isResourceFork ? (0x0200 | 0x0800) : (0x0400 | 0x4000)
         if bitmap == 0 || (bitmap & otherForkBits) != 0 {
-            return .error(AFPServerResultCode.bitmapErr.rawValue)
+            return .error(AFPResultCode.bitmapErr.rawValue)
         }
         guard bitmap & ~protocolVersion.validFileBitmapMask == 0 else {
-            return .error(AFPServerResultCode.bitmapErr.rawValue)
+            return .error(AFPResultCode.bitmapErr.rawValue)
         }
         let item0: ServerFileInfo, forkLength: Int64
         do {
@@ -217,11 +217,11 @@ extension AFPSessionHandler {
 
     func handleSetForkParms(_ payload: Data) async -> AFPServerResponse {
         guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
+            return .error(AFPResultCode.userNotAuth.rawValue)
         }
 
         guard payload.count >= 10 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         let forkRef = payload.readUInt16(at: 2)
@@ -229,7 +229,7 @@ extension AFPSessionHandler {
 
         guard let (fork, entry) = await openForkEntry(forkRef) else {
             logger.error("SetForkParms: unknown or invalidated fork ref \(forkRef)")
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
         // Live read-only enforcement (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-141:
         // FPSetForkParms returns kFPAccessDenied -5000 on AFP 1.1, kFPVolLocked -5031 on AFP 2.0+).
@@ -237,7 +237,7 @@ extension AFPSessionHandler {
             return r(readOnlyVolumeError)
         }
         guard fork.canWrite else {
-            return .error(AFPServerResultCode.accessDenied.rawValue)
+            return .error(AFPResultCode.accessDenied.rawValue)
         }
 
         // Validate bitmap and parse 32-bit or 64-bit fork length (*Inside AppleTalk* p. 13-141;
@@ -248,26 +248,26 @@ extension AFPSessionHandler {
         let forkLength: Int64
         if bitmap == 0x0800 || bitmap == 0x4000 {
             guard isAFP3 else {
-                return .error(AFPServerResultCode.bitmapErr.rawValue)
+                return .error(AFPResultCode.bitmapErr.rawValue)
             }
             let expectedExtBit: UInt16 = fork.isResourceFork ? 0x4000 : 0x0800
             guard bitmap == expectedExtBit else {
-                return .error(AFPServerResultCode.bitmapErr.rawValue)
+                return .error(AFPResultCode.bitmapErr.rawValue)
             }
             var reader = AFPRequestReader(payload, at: 6)
             guard let extLength = try? reader.i64(), extLength >= 0 else {
-                return .error(AFPServerResultCode.paramErr.rawValue)
+                return .error(AFPResultCode.paramErr.rawValue)
             }
             forkLength = extLength
         } else {
             let expectedBit: UInt16 = fork.isResourceFork ? 0x0400 : 0x0200
             guard bitmap == expectedBit else {
                 logger.error("SetForkParms: invalid bitmap 0x\(bitmap.hex(4)) for \(fork.isResourceFork ? "resource" : "data") fork")
-                return .error(AFPServerResultCode.bitmapErr.rawValue)
+                return .error(AFPResultCode.bitmapErr.rawValue)
             }
             let signedLen = payload.readInt32(at: 6)
             guard signedLen >= 0 else {
-                return .error(AFPServerResultCode.paramErr.rawValue)
+                return .error(AFPResultCode.paramErr.rawValue)
             }
             forkLength = Int64(signedLen)
         }
@@ -301,11 +301,11 @@ extension AFPSessionHandler {
 
     func handleRead(_ payload: Data) async -> AFPServerResponse {
         guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
+            return .error(AFPResultCode.userNotAuth.rawValue)
         }
 
         guard payload.count >= 12 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         // FPRead wire layout (Inside AppleTalk, 2nd Ed., Ch. 13, pp. 13-123–13-124):
@@ -346,7 +346,7 @@ extension AFPSessionHandler {
         logger.debug("Read: ref=\(forkRef) offset=\(offset) count=\(reqCount) (limited to \(actualCount)) nlMask=0x\(newlineMask.hex(2))")
 
         guard let (fork, _) = await openForkEntry(forkRef) else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         // Inside AppleTalk p. 13-123: "Fork was not opened for read access." Without this, an
@@ -365,7 +365,7 @@ extension AFPSessionHandler {
 
             if data.isEmpty && reqCount > 0 {
                 // Read at/past EOF with nothing to return
-                return .error(AFPServerResultCode.eofErr.rawValue)
+                return .error(AFPResultCode.eofErr.rawValue)
             }
 
             // Inside AppleTalk Ch. 13 p. 13-123: when NewlineMask != 0, stop reading
@@ -385,10 +385,10 @@ extension AFPSessionHandler {
             let newOffset = offset + Int64(data.count)
             if data.count < Int(readCount) && newOffset >= forkLength {
                 logger.debug("Read hit EOF: returned \(data.count) bytes, fork length=\(forkLength)")
-                return AFPServerResponse(errorCode: AFPServerResultCode.eofErr.rawValue, payload: data)
+                return AFPServerResponse(errorCode: AFPResultCode.eofErr.rawValue, payload: data)
             }
             if lockedAt != nil {
-                return AFPServerResponse(errorCode: AFPServerResultCode.lockErr.rawValue, payload: data)
+                return AFPServerResponse(errorCode: AFPResultCode.lockErr.rawValue, payload: data)
             }
 
             return .success(data)
@@ -401,11 +401,11 @@ extension AFPSessionHandler {
 
     func handleWrite(_ payload: Data, writeData: Data?) async -> AFPServerResponse {
         guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
+            return .error(AFPResultCode.userNotAuth.rawValue)
         }
 
         guard payload.count >= 12 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         // FPWrite wire layout (Inside AppleTalk, 2nd Ed., Ch. 13, pp. 13-147–13-148):
@@ -417,13 +417,13 @@ extension AFPSessionHandler {
         let offset = Int64(payload.readInt32(at: 4))
         let reqCount = payload.readInt32(at: 8)
         guard reqCount >= 0 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         logger.debug("Write: ref=\(forkRef) offset=\(offset) reqCount=\(reqCount) dataLen=\(writeData?.count ?? 0)")
 
         guard let (fork, entry) = await openForkEntry(forkRef) else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         // Live read-only enforcement: if the volume was toggled to read-only while this fork
@@ -435,7 +435,7 @@ extension AFPSessionHandler {
         // A fork opened without write access (or on a read-only volume)
         // never reaches its volume's write path.
         guard fork.canWrite else {
-            return .error(AFPServerResultCode.accessDenied.rawValue)
+            return .error(AFPResultCode.accessDenied.rawValue)
         }
 
         do {
@@ -444,12 +444,12 @@ extension AFPSessionHandler {
                 let eof = try await fork.handle.getLength()
                 let (sum, overflow) = eof.addingReportingOverflow(offset)
                 guard !overflow, sum >= 0 else {
-                    return .error(AFPServerResultCode.paramErr.rawValue)
+                    return .error(AFPResultCode.paramErr.rawValue)
                 }
                 actualOffset = sum
             } else {
                 guard offset >= 0 else {
-                    return .error(AFPServerResultCode.paramErr.rawValue)
+                    return .error(AFPResultCode.paramErr.rawValue)
                 }
                 actualOffset = offset
             }
@@ -461,7 +461,7 @@ extension AFPSessionHandler {
             }
 
             guard let data = writeData, !data.isEmpty else {
-                return .error(AFPServerResultCode.paramErr.rawValue)
+                return .error(AFPResultCode.paramErr.rawValue)
             }
             let writeSlice = data.count > Int(reqCount) ? Data(data.prefix(Int(reqCount))) : data
             // Inside AppleTalk p. 13-145: if part of the range is locked by another open fork,
@@ -487,12 +487,12 @@ extension AFPSessionHandler {
     /// FPFlushFork (Inside AppleTalk 13-78): flush data buffered by FPWrite.
     func handleFlushFork(_ payload: Data) async -> AFPServerResponse {
         guard payload.count >= 4 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
         let forkRef = payload.readUInt16(at: 2)
         logger.debug("FlushFork: ref=\(forkRef)")
         guard let (fork, _) = await openForkEntry(forkRef) else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         do {
@@ -519,7 +519,7 @@ extension AFPSessionHandler {
     /// - Unlock success (`UnlockFlag == 1`): 0-byte payload (`FPError == 0`).
     func handleByteRangeLock(_ payload: Data) async -> AFPServerResponse {
         guard payload.count >= 12 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         let flags = payload.byte(at: 1) ?? 0
@@ -530,18 +530,18 @@ extension AFPSessionHandler {
         let rawLength = payload.readUInt32(at: 8)
 
         guard let (fork, _) = await openForkEntry(forkRef) else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         // Inside AppleTalk 2nd Ed., p. 13-56: Start/EndFlag must be 0 when unlocking.
         if isUnlock && startEndFromEOF {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         let baseOffset: Int64
         if startEndFromEOF {
             guard let eof = try? await fork.handle.getLength() else {
-                return .error(AFPServerResultCode.miscErr.rawValue)
+                return .error(AFPResultCode.miscErr.rawValue)
             }
             baseOffset = eof
         } else {
@@ -551,7 +551,7 @@ extension AFPSessionHandler {
         let resolvedStart = baseOffset + Int64(offset)
         let maxAFPOffset: Int64 = 0x7FFF_FFFF
         guard resolvedStart >= 0, resolvedStart <= maxAFPOffset else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         // Length 0xFFFFFFFF (-1) locks from resolvedStart through 0x7FFFFFFF (p. 13-55).
@@ -562,7 +562,7 @@ extension AFPSessionHandler {
         } else {
             let signedLen = Int32(bitPattern: rawLength)
             guard signedLen > 0 else {
-                return .error(AFPServerResultCode.paramErr.rawValue)
+                return .error(AFPResultCode.paramErr.rawValue)
             }
             resolvedLength = Int64(signedLen)
         }
@@ -647,10 +647,10 @@ extension AFPSessionHandler {
             let forkLength = try await fork.handle.getLength()
             let newOffset = offset + Int64(data.count)
             if data.count < Int(readCount) && newOffset >= forkLength {
-                return AFPServerResponse(errorCode: AFPServerResultCode.eofErr.rawValue, payload: data)
+                return AFPServerResponse(errorCode: AFPResultCode.eofErr.rawValue, payload: data)
             }
             if lockedAt != nil {
-                return AFPServerResponse(errorCode: AFPServerResultCode.lockErr.rawValue, payload: data)
+                return AFPServerResponse(errorCode: AFPResultCode.lockErr.rawValue, payload: data)
             }
             return .success(data)
         } catch {
@@ -851,7 +851,7 @@ extension AFPSessionHandler {
         do {
             let isHardCreate = ((payload.byte(at: 1) ?? 0) & 0x80) != 0
             let (entry, directory, name, _) = try await target(payload)
-            guard !name.isEmpty else { return .error(AFPServerResultCode.objectExists.rawValue) }
+            guard !name.isEmpty else { return .error(AFPResultCode.objectExists.rawValue) }
             guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             logger.debug("CreateFile: vol=\(entry.volumeID) dir=\(directory) hard=\(isHardCreate)")
 
@@ -879,7 +879,7 @@ extension AFPSessionHandler {
             } else {
                 do {
                     try await entry.volume.createFile(directoryID: directory, name: name)
-                } catch let err as AFPVolumeError where err.resultCode == AFPServerResultCode.objectExists.rawValue {
+                } catch let err as AFPVolumeError where err.resultCode == AFPResultCode.objectExists.rawValue {
                     if (try? await entry.volume.getFileDirParams(directoryID: directory, path: name))?.isDirectory == true {
                         return r(.objectTypeErr)
                     }
@@ -898,7 +898,7 @@ extension AFPSessionHandler {
     func handleCreateDir(_ payload: Data) async -> AFPServerResponse {
         do {
             let (entry, directory, name, _) = try await target(payload)
-            guard !name.isEmpty else { return .error(AFPServerResultCode.objectExists.rawValue) }
+            guard !name.isEmpty else { return .error(AFPResultCode.objectExists.rawValue) }
             guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             logger.debug("CreateDir: vol=\(entry.volumeID) dir=\(directory)")
             let newDirID = try await entry.volume.createDirectory(directoryID: directory, name: name)
@@ -914,7 +914,7 @@ extension AFPSessionHandler {
         do {
             let (entry, directory, name, _) = try await target(payload)
             // The volume root cannot be deleted.
-            guard !(name.isEmpty && directory == 2) else { return .error(AFPServerResultCode.accessDenied.rawValue) }
+            guard !(name.isEmpty && directory == 2) else { return .error(AFPResultCode.accessDenied.rawValue) }
             guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             logger.debug("Delete: vol=\(entry.volumeID) dir=\(directory)")
             // Inside AppleTalk p. 13-71: a file to be deleted "must not be currently open by any
@@ -939,10 +939,10 @@ extension AFPSessionHandler {
                 allowUTF8: isAFP3,
                 encoding: config.macEncoding,
                 normalization: config.unicodeNormalization
-            ) else { return .error(AFPServerResultCode.paramErr.rawValue) }
+            ) else { return .error(AFPResultCode.paramErr.rawValue) }
             if name.isEmpty {
                 // Renaming a directory named by its ID: its parent holds it.
-                guard directory != 2 else { return .error(AFPServerResultCode.cantRename.rawValue) }
+                guard directory != 2 else { return .error(AFPResultCode.cantRename.rawValue) }
                 let info = try await entry.volume.getFileDirParams(directoryID: directory, path: "")
                 directory = info.parentDirectoryID
                 name = info.name

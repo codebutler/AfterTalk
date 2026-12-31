@@ -151,7 +151,7 @@ struct AUXAFPInteropTests {
         let h20 = AFPSessionHandler(session: s20, id: 1, config: config, volumes: [volume], shared: AFPServerSharedState(users: config.users, volumes: [volume], volumeAccess: config.volumeAccess))
 
         let stage1 = await send(buildLogin(version: "AFPVersion 2.0", uam: "Randnum Exchange", user: "AUXUSER"), to: h20, session: s20)
-        #expect(stage1.errorCode == AFPServerResultCode.authContinue.rawValue)
+        #expect(stage1.errorCode == AFPResultCode.authContinue.rawValue)
         #expect(stage1.payload.count == 10)
         let contID = stage1.payload.readUInt16(at: 0)
         let challenge = Data(stage1.payload.subdata(in: 2..<10))
@@ -168,12 +168,12 @@ struct AUXAFPInteropTests {
         #expect(attrs20 == 0x0000)
 
         // AFP 2.0 rejects AFP 2.2 64-bit volume bits (0x0200 / 0x0400 / 0x0800) with kFPBitmapErr (-5004)
-        #expect(await send(buildGetVolParms(volID: 1, bitmap: 0x0600), to: h20, session: s20).errorCode == AFPServerResultCode.bitmapErr.rawValue)
-        #expect(await send(buildGetVolParms(volID: 1, bitmap: 0x0800), to: h20, session: s20).errorCode == AFPServerResultCode.bitmapErr.rawValue)
+        #expect(await send(buildGetVolParms(volID: 1, bitmap: 0x0600), to: h20, session: s20).errorCode == AFPResultCode.bitmapErr.rawValue)
+        #expect(await send(buildGetVolParms(volID: 1, bitmap: 0x0800), to: h20, session: s20).errorCode == AFPResultCode.bitmapErr.rawValue)
 
         // AFP 2.0 rejects FPGetSrvrMsg (0x26, added in AFP 2.1) with kFPCallNotSupported (-5024)
         let msgReq = Data([0x26, 0x00, 0x00, 0x00, 0x00, 0x01])
-        #expect(await send(msgReq, to: h20, session: s20).errorCode == AFPServerResultCode.callNotSupported.rawValue)
+        #expect(await send(msgReq, to: h20, session: s20).errorCode == AFPResultCode.callNotSupported.rawValue)
 
         // 2 GiB clamping verification (Inside AppleTalk Ch. 13 p. 13-103; System 7.0.1 / A/UX Finder safety)
         let clamped = AFPSessionHandler.volumeSizes(free: 100_000_000_000, total: 500_000_000_000)
@@ -192,7 +192,7 @@ struct AUXAFPInteropTests {
         #expect((attrs21 & AFPVolumeAttributes.supportsCatSearch) != 0)
         #expect((attrs21 & (AFPVolumeAttributes.supportsUnixPrivs | AFPVolumeAttributes.supportsUTF8Names)) == 0)
         // AFP 2.1 also rejects AFP 2.2 64-bit bits (0x0E00)
-        #expect(await send(buildGetVolParms(volID: 1, bitmap: 0x0200), to: h21, session: s21).errorCode == AFPServerResultCode.bitmapErr.rawValue)
+        #expect(await send(buildGetVolParms(volID: 1, bitmap: 0x0200), to: h21, session: s21).errorCode == AFPResultCode.bitmapErr.rawValue)
     }
 
     // MARK: - 2. FPEnumerate Bitmap Filtering & ObjectTypeErr (Inside AppleTalk p. 13-74)
@@ -220,7 +220,7 @@ struct AUXAFPInteropTests {
         #expect(dirsOnly.payload.readUInt16(at: 4) == 1)
         // StartIndex 2 must return kFPObjectNotFound (-5018) because only 1 directory exists
         let dirsPage2 = await send(buildEnumerate(volID: 1, dirID: 2, fileBitmap: 0x0000, dirBitmap: 0x0140, startIndex: 2), to: handler, session: session)
-        #expect(dirsPage2.errorCode == AFPServerResultCode.objectNotFound.rawValue)
+        #expect(dirsPage2.errorCode == AFPResultCode.objectNotFound.rawValue)
 
         // 2. fileBitmap != 0, dirBitmap == 0 -> ONLY files returned (count == 2)
         let filesOnly = await send(buildEnumerate(volID: 1, dirID: 2, fileBitmap: 0x0140, dirBitmap: 0x0000), to: handler, session: session)
@@ -229,7 +229,7 @@ struct AUXAFPInteropTests {
 
         // 3. FPEnumerate targeting a regular file returns kFPObjectTypeErr (-5025, Inside AppleTalk p. 13-74)
         let enumFile = await send(buildEnumerate(volID: 1, dirID: 2, fileBitmap: 0x0140, dirBitmap: 0x0140, path: "README.txt"), to: handler, session: session)
-        #expect(enumFile.errorCode == AFPServerResultCode.objectTypeErr.rawValue)
+        #expect(enumFile.errorCode == AFPResultCode.objectTypeErr.rawValue)
     }
 
     // MARK: - 3. FPCreateFile Soft vs. Hard Create (Inside AppleTalk pp. 13-69–13-70)
@@ -268,13 +268,13 @@ struct AUXAFPInteropTests {
         try await volume.setFileDirParams(directoryID: 2, path: "hosts", params: setParams)
 
         // 1. Soft create over existing file -> kFPObjectExists (-5017)
-        #expect(await send(softCreate, to: handler, session: session).errorCode == AFPServerResultCode.objectExists.rawValue)
+        #expect(await send(softCreate, to: handler, session: session).errorCode == AFPResultCode.objectExists.rawValue)
 
         // 2. Soft & Hard create over existing directory -> kFPObjectTypeErr (-5025)
         let softOverDir = AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "etc", softCreate: true)
         let hardOverDir = AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "etc", softCreate: false)
-        #expect(await send(softOverDir, to: handler, session: session).errorCode == AFPServerResultCode.objectTypeErr.rawValue)
-        #expect(await send(hardOverDir, to: handler, session: session).errorCode == AFPServerResultCode.objectTypeErr.rawValue)
+        #expect(await send(softOverDir, to: handler, session: session).errorCode == AFPResultCode.objectTypeErr.rawValue)
+        #expect(await send(hardOverDir, to: handler, session: session).errorCode == AFPResultCode.objectTypeErr.rawValue)
 
         // 3. Hard create while file fork is open -> kFPFileBusy (-5010, Inside AppleTalk p. 13-69)
         let openCmd = AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "hosts", resourceFork: false, accessMode: .readOnly)
@@ -283,7 +283,7 @@ struct AUXAFPInteropTests {
         let forkRef = openResp.payload.readUInt16(at: 2)
 
         let hardCreate = AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "hosts", softCreate: false)
-        #expect(await send(hardCreate, to: handler, session: session).errorCode == AFPServerResultCode.fileBusy.rawValue)
+        #expect(await send(hardCreate, to: handler, session: session).errorCode == AFPResultCode.fileBusy.rawValue)
 
         // Close fork, then hard create succeeds and resets both forks + FinderInfo to 0
         #expect(await send(AFPCommandBuilder.closeFork(forkRefNum: forkRef), to: handler, session: session).errorCode == 0)

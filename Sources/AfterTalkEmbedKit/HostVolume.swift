@@ -10,6 +10,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
+import AFPProtocol
 public import AFPServer
 
 /// Sends a volume call and suspends until the host answers it.
@@ -21,7 +22,7 @@ public protocol VolumeCalling: Sendable {
 /// A volume call the host declined: status -2 (unknown op) or -5024.
 func declined(_ error: any Error) -> Bool {
     guard let error = error as? AFPVolumeError else { return false }
-    return error.resultCode == EmbedStatus.unknownOp.rawValue || error.resultCode == AFPServerResultCode.callNotSupported.rawValue
+    return error.resultCode == EmbedStatus.unknownOp.rawValue || error.resultCode == AFPResultCode.callNotSupported.rawValue
 }
 
 /// Sends one volume call and turns every way it can fail into an AFP
@@ -43,7 +44,7 @@ func hostCall(_ host: any VolumeCalling, _ op: EmbedOp, _ payload: [UInt8]) asyn
 
 func hostError(_ error: AFPVolumeError) -> AFPVolumeError {
     if error.resultCode == EmbedStatus.unknownOp.rawValue { return AFPVolumeError(.callNotSupported, error.message) }
-    if let code = AFPServerResultCode(rawValue: error.resultCode), code != .noError { return error }
+    if AFPResultCode(serverError: error.resultCode) != nil { return error }
     return AFPVolumeError(.miscErr, "host status \(error.resultCode): \(error.message)")
 }
 
@@ -321,7 +322,7 @@ struct HostDesktopDatabase: AFPDesktopDatabase {
         fill(&writer)
         do {
             return try await hostCall(host, op, writer.buffer)
-        } catch let error as AFPVolumeError where noneIsAnswer && error.resultCode == AFPServerResultCode.itemNotFound.rawValue {
+        } catch let error as AFPVolumeError where noneIsAnswer && error.resultCode == AFPResultCode.itemNotFound.rawValue {
             return nil
         }
     }

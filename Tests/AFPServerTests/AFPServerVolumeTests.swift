@@ -3,24 +3,25 @@
 
 import Testing
 import Foundation
+import AFPProtocol
 @testable import AFPServer
 
 @Suite("AFP Volume Error Tests")
 struct AFPVolumeErrorTests {
     @Test("AFPVolumeError static errors")
     func testStaticErrors() {
-        #expect(AFPVolumeError.objectNotFound.resultCode == AFPServerResultCode.objectNotFound.rawValue)
-        #expect(AFPVolumeError.dirNotFound.resultCode == AFPServerResultCode.dirNotFound.rawValue)
-        #expect(AFPVolumeError.objectExists.resultCode == AFPServerResultCode.objectExists.rawValue)
-        #expect(AFPVolumeError.accessDenied.resultCode == AFPServerResultCode.accessDenied.rawValue)
-        #expect(AFPVolumeError.volLocked.resultCode == AFPServerResultCode.volLocked.rawValue)
-        #expect(AFPVolumeError.dirNotEmpty.resultCode == AFPServerResultCode.dirNotEmpty.rawValue)
+        #expect(AFPVolumeError.objectNotFound.resultCode == AFPResultCode.objectNotFound.rawValue)
+        #expect(AFPVolumeError.dirNotFound.resultCode == AFPResultCode.dirNotFound.rawValue)
+        #expect(AFPVolumeError.objectExists.resultCode == AFPResultCode.objectExists.rawValue)
+        #expect(AFPVolumeError.accessDenied.resultCode == AFPResultCode.accessDenied.rawValue)
+        #expect(AFPVolumeError.volLocked.resultCode == AFPResultCode.volLocked.rawValue)
+        #expect(AFPVolumeError.dirNotEmpty.resultCode == AFPResultCode.dirNotEmpty.rawValue)
     }
 
     @Test("AFPVolumeError custom error")
     func testCustomError() {
         let error = AFPVolumeError(.miscErr, "Test message")
-        #expect(error.resultCode == AFPServerResultCode.miscErr.rawValue)
+        #expect(error.resultCode == AFPResultCode.miscErr.rawValue)
         #expect(error.message == "Test message")
     }
 }
@@ -217,7 +218,7 @@ struct LocalFilesystemVolumeTests {
             try await volume.createFile(directoryID: 2, name: "test.txt")
             Issue.record("Expected volLocked error")
         } catch let error as AFPVolumeError {
-            #expect(error.resultCode == AFPServerResultCode.volLocked.rawValue)
+            #expect(error.resultCode == AFPResultCode.volLocked.rawValue)
         }
     }
 

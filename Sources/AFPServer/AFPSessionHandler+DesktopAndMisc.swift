@@ -29,7 +29,7 @@ extension AFPSessionHandler {
         if let own = volume.desktopDatabase {
             do {
                 return try await body(own)
-            } catch let error as AFPVolumeError where error.resultCode == AFPServerResultCode.callNotSupported.rawValue {
+            } catch let error as AFPVolumeError where error.resultCode == AFPResultCode.callNotSupported.rawValue {
                 logger.debug("Desktop database storage declined; using the in-memory one")
             }
         }

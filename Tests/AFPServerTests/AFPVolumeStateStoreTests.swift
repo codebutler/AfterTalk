@@ -148,6 +148,8 @@ struct AFPVolumeStateStoreTests {
         var saved: [String: UInt32] = [:]
         for name in ["a", "b", "gone", "stays"] { saved[name] = try await id(first, name) }
         await first.saveState()
+        // Copied now, because the volume saves by itself after two seconds, which a busy machine can take.
+        let afterCrash = try fixture.crashCopy()
 
         // None of this reaches the store.
         try await first.rename(directoryID: 2, oldPath: "a", newName: "t")
@@ -160,7 +162,7 @@ struct AFPVolumeStateStoreTests {
         issued.insert(try await id(first, "gone"))
         #expect(issued.count == 4 + 50 + 1)
 
-        let second = await fixture.volume(stores: try fixture.crashCopy())
+        let second = await fixture.volume(stores: afterCrash)
         #expect(try await id(second, "stays") == saved["stays"])
         // The two files swapped names and the third was replaced: an old ID for any of these
         // names would lead a client to the wrong file.

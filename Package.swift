@@ -485,7 +485,11 @@ var packageTargets: [Target] = [
     ),
     .testTarget(
         name: "AFPProtocolTests",
-        dependencies: ["AFPProtocol"]
+        dependencies: [
+            "AFPProtocol",
+            .product(name: "NIOCore", package: "swift-nio"),
+            .product(name: "NIOPosix", package: "swift-nio"),
+        ]
     ),
     .testTarget(
         name: "AfterTalkClientTests",
@@ -906,8 +910,6 @@ packageTargets.append(
             "Shared",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
-            .product(name: "NIOCore", package: "swift-nio"),
-            .product(name: "NIOPosix", package: "swift-nio"),
         ],
         exclude: [
             "Info.plist",

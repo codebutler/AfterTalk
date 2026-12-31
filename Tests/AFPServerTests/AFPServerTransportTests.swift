@@ -3,6 +3,7 @@
 
 import Testing
 import Foundation
+import AFPProtocol
 @testable import AFPServer
 
 @Suite("AFP Server Transport Tests")
@@ -54,7 +55,7 @@ struct AFPServerTransportTests {
 
     @Test("AFPServerResponse error")
     func testResponseError() {
-        let response = AFPServerResponse.error(AFPServerResultCode.accessDenied.rawValue)
+        let response = AFPServerResponse.error(AFPResultCode.accessDenied.rawValue)
 
         #expect(response.errorCode == -5000)
         #expect(response.payload.isEmpty)
@@ -70,16 +71,16 @@ struct AFPServerTransportTests {
 }
 
 @Suite("AFP Server Result Codes")
-struct AFPServerResultCodeTests {
+struct AFPResultCodeTests {
     @Test("Result code values match AFP spec")
     func testResultCodes() {
-        #expect(AFPServerResultCode.noError.rawValue == 0)
-        #expect(AFPServerResultCode.accessDenied.rawValue == -5000)
-        #expect(AFPServerResultCode.authContinue.rawValue == -5001)
-        #expect(AFPServerResultCode.badUAM.rawValue == -5002)
-        #expect(AFPServerResultCode.badVersNum.rawValue == -5003)
-        #expect(AFPServerResultCode.objectNotFound.rawValue == -5018)
-        #expect(AFPServerResultCode.userNotAuth.rawValue == -5023)
-        #expect(AFPServerResultCode.callNotSupported.rawValue == -5024)
+        #expect(AFPResultCode.noError.rawValue == 0)
+        #expect(AFPResultCode.accessDenied.rawValue == -5000)
+        #expect(AFPResultCode.authContinue.rawValue == -5001)
+        #expect(AFPResultCode.badUAM.rawValue == -5002)
+        #expect(AFPResultCode.badVersNum.rawValue == -5003)
+        #expect(AFPResultCode.objectNotFound.rawValue == -5018)
+        #expect(AFPResultCode.userNotAuth.rawValue == -5023)
+        #expect(AFPResultCode.callNotSupported.rawValue == -5024)
     }
 }

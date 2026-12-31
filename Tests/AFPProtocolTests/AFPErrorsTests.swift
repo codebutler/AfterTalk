@@ -298,6 +298,12 @@ struct AFPErrorTests {
         #expect(error.posixError == ENOTSUP)
     }
 
+    @Test("POSIX error mapping: sessClsd to ENOTCONN and diffVolErr to EXDEV")
+    func posixSessionClosedAndDifferentVolume() {
+        #expect(AFPError.afpError(code: AFPResultCode.sessClsd.rawValue).posixError == ENOTCONN)
+        #expect(AFPError.afpError(code: AFPResultCode.diffVolErr.rawValue).posixError == EXDEV)
+    }
+
     @Test("POSIX error mapping: objectTypeErr to platform-specific errno")
     func posixObjectTypeErr() {
         let error = AFPError.afpError(code: AFPResultCode.objectTypeErr.rawValue)
@@ -725,6 +731,16 @@ struct AFPResultCodeTests {
     func lateCodes(code: AFPResultCode, value: Int32, description: String) {
         #expect(code.rawValue == value)
         #expect(code.description == description)
+    }
+
+    @Test("A server sends only error codes that are meant for clients")
+    func serverErrors() {
+        #expect(AFPResultCode(serverError: -5000) == .accessDenied)
+        #expect(AFPResultCode(serverError: -5048) == .callNotAllowed)
+        // Success, codes of the AppleShare client itself, and numbers that are no AFP code.
+        for value in [0, -5061, -5062, -5063, -5049, -2, 7] as [Int32] {
+            #expect(AFPResultCode(serverError: value) == nil, "\(value)")
+        }
     }
 
     // MARK: - Raw Value Round Trip Tests

@@ -465,7 +465,7 @@ struct ASPProtocolAuditTests {
         negOffsetRead.append(contentsOf: be32(UInt32(bitPattern: Int32(-1))))
         negOffsetRead.append(contentsOf: be32(10))
         let r1 = try await sendCmd(negOffsetRead)
-        #expect(r1.errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(r1.errorCode == AFPResultCode.paramErr.rawValue)
 
         // 2. FPRead with negative reqCount (-1) -> must return kFPParamErr (-5019), NOT allocate NSUIntegerMax
         var negCountRead = Data([0x1B, 0x00])
@@ -473,7 +473,7 @@ struct ASPProtocolAuditTests {
         negCountRead.append(contentsOf: be32(0))
         negCountRead.append(contentsOf: be32(UInt32(bitPattern: Int32(-1))))
         let r2 = try await sendCmd(negCountRead)
-        #expect(r2.errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(r2.errorCode == AFPResultCode.paramErr.rawValue)
 
         // 3. FPWriteExt with offset = Int64.max - 5 and 6 bytes -> must return kFPParamErr (-5019), NOT overflow trap
         var overflowWrite = Data([0x3D, 0x00])
@@ -481,19 +481,19 @@ struct ASPProtocolAuditTests {
         overflowWrite.append(contentsOf: be64(UInt64(bitPattern: Int64.max - 5)))
         overflowWrite.append(contentsOf: be64(6))
         let r3 = try await sendCmd(overflowWrite, writeData: Data(repeating: 0x55, count: 6))
-        #expect(r3.errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(r3.errorCode == AFPResultCode.paramErr.rawValue)
 
         // 4. FPMapID with UID 0xFFFF_FFFE (-2 nobody) -> must return kFPItemNotFound, NOT WASI trap
         var mapID = Data([0x15, 0x01])
         mapID.append(contentsOf: be32(0xFFFF_FFFE))
         let r4 = try await sendCmd(mapID)
-        #expect(r4.errorCode == AFPServerResultCode.itemNotFound.rawValue)
+        #expect(r4.errorCode == AFPResultCode.itemNotFound.rawValue)
 
         // 5. FPGetSessionToken with idLen = 0xFFFF_FFFF -> must return kFPParamErr
         var badToken = Data([0x40, 0x00, 0x00, 0x01])
         badToken.append(contentsOf: be32(0xFFFF_FFFF))
         let r5 = try await sendCmd(badToken)
-        #expect(r5.errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(r5.errorCode == AFPResultCode.paramErr.rawValue)
 
         // 6. Sliced Data (startIndex != 0) on handleFlushFork / handleCloseFork must not trap
         let paddedFlushFork = Data([0xFF, 0xFF, 0x0B, 0x00] + be16(forkRef))
