@@ -13064,9 +13064,19 @@ void ImGui::CloseCurrentPopup()
 }
 
 // Attention! BeginPopup() adds default flags when calling BeginPopupEx()!
+// Padding for the next BeginPopupEx() in place of the Platinum menu padding. Negative: none was set.
+static ImVec2 GPlatinumNextPopupPadding(-1.0f, -1.0f);
+
+extern "C" void CImGui_SetNextPopupPadding(ImVec2 padding)
+{
+    GPlatinumNextPopupPadding = padding;
+}
+
 bool ImGui::BeginPopupEx(ImGuiID id, ImGuiWindowFlags extra_window_flags)
 {
     ImGuiContext& g = *GImGui;
+    const ImVec2 requested_padding = GPlatinumNextPopupPadding;
+    GPlatinumNextPopupPadding = ImVec2(-1.0f, -1.0f);
     if (!IsPopupOpen(id, ImGuiPopupFlags_None))
     {
         g.NextWindowData.ClearFlags(); // We behave like Begin() and need to consume those values
@@ -13077,16 +13087,18 @@ bool ImGui::BeginPopupEx(ImGuiID id, ImGuiWindowFlags extra_window_flags)
     IM_ASSERT((extra_window_flags & ImGuiWindowFlags_ChildMenu) == 0); // Use BeginPopupMenuEx()
     ImFormatString(name, IM_COUNTOF(name), "##Popup_%08x", id); // No recycling, so we can close/open during the same frame
 
+    const bool has_requested_padding = requested_padding.x >= 0.0f;
     const bool platinum_menu_popup = (g.Style.FrameBorderSize > 0.0f) && ((extra_window_flags & (ImGuiWindowFlags_Modal | ImGuiWindowFlags_Tooltip)) == 0);
     if (platinum_menu_popup)
-        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f, 3.0f));
+        PushStyleVar(ImGuiStyleVar_WindowPadding, has_requested_padding ? requested_padding : ImVec2(2.0f, 3.0f));
     bool is_open = Begin(name, NULL, extra_window_flags | ImGuiWindowFlags_Popup);
     if (platinum_menu_popup)
     {
         PopStyleVar();
         PushFont(GetDefaultFont());
         PushStyleColor(ImGuiCol_Text, g.Style.Colors[ImGuiCol_Text]);
-        PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 0.0f));
+        // Menu rows touch; a popup that asked for its own padding holds text and controls instead.
+        PushStyleVar(ImGuiStyleVar_ItemSpacing, has_requested_padding ? g.Style.ItemSpacing : ImVec2(8.0f, 0.0f));
     }
     if (!is_open) // NB: Begin can return false when the popup is completely clipped (e.g. zero size display)
         EndPopup();

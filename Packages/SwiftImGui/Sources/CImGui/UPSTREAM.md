@@ -18,7 +18,7 @@
 ## Patched Upstream Files
 Only these 5 upstream files carry local patches:
 1. `imgui/imgui.h` — `ImGuiIO::AppFocused` and `ImGuiIO::NativeWindowMode` fields (2 lines)
-2. `imgui/imgui.cpp` — `PLATINUM_HOOK` calls for `PlatinumRenderWindowOuterBorders`, `PlatinumRenderGrowBoxCorner`, WDEF 64 titlebar chrome (including `+1.0pt` vertical title centering), `RenderFrame` edit-text bezel, MDEF popup padding, and `AppFocused` / `NativeWindowMode` tracking
+2. `imgui/imgui.cpp` — `PLATINUM_HOOK` calls for `PlatinumRenderWindowOuterBorders`, `PlatinumRenderGrowBoxCorner`, WDEF 64 titlebar chrome (including `+1.0pt` vertical title centering), `RenderFrame` edit-text bezel, MDEF popup padding (and `CImGui_SetNextPopupPadding`), and `AppFocused` / `NativeWindowMode` tracking
 3. `imgui/imgui_widgets.cpp` — `PLATINUM_STYLE` CDEF hooks for buttons, close/collapse boxes, scrollbars, checkboxes, radios, progress bars, separators, combos, sliders, disclosure triangles, selectables, and menus
 4. `imgui/imgui_tables.cpp` — Platinum column header bevels and row/border dimming
 5. `backends/imgui_impl_osx.mm` — `SWIFTIMGUI_PATCH` for per-window multi-context event routing (`NSView` → owning `ImGuiContext*`), Finder file-drop callback (`NSDraggingDestination`), pre-handle chrome event hook, per-window scroll-wheel local mouse positioning, and mouse-leave hover clearing

@@ -227,6 +227,10 @@ void CImGui_ApplyCurrentPlatinumColorScheme(void);
 float CImGui_GetCurrentWindowTitleBarHeight(void);
 bool CImGui_IsCurrentWindowCollapsed(void);
 bool CImGui_RenderComboButton(const char* label, const char* previewValue, ImGuiComboFlags flags, bool popupOpen, ImVec2* outMin, ImVec2* outMax);
+/// Sets the space between border and content for the next `ImGui::BeginPopup`. Without it, a
+/// Platinum popup gets menu padding, which ignores `ImGuiStyleVar_WindowPadding`.
+void CImGui_SetNextPopupPadding(ImVec2 padding);
+
 bool CImGui_BeginNativeComboPopup(const char* name, float minWidth, float maxHeight);
 void CImGui_EndNativeComboPopup(void);
 void PlatinumDrawCloseBox(ImDrawList* dl, float minX, float minY, float size, bool depressed);

@@ -9,19 +9,25 @@ public struct Popup: UIComponent {
     private var flags: Int32
     private var anchor: ImVec2?
     private var pivot: ImVec2
+    private var padding: ImVec2?
     private let content: () -> Void
 
+    /// - Parameter padding: Space between the popup's border and its content. Popups with text and
+    ///   buttons need one; the default suits menus, whose rows reach the border. Set it here rather
+    ///   than with `.styleVar`, which popups ignore.
     public init(
         _ strId: String,
         flags: Int32 = 0,
         anchor: ImVec2? = nil,
         pivot: ImVec2 = ImVec2(0, 0),
+        padding: ImVec2? = nil,
         @UIBuilder content: @escaping () -> Void
     ) {
         self.strId = strId
         self.flags = flags
         self.anchor = anchor
         self.pivot = pivot
+        self.padding = padding
         self.content = content
     }
 
@@ -31,12 +37,15 @@ public struct Popup: UIComponent {
                 if let anchor {
                     NativeWindowManager.shared.updatePopupAnchorIfNeeded(id: strId, anchor: anchor)
                 }
-                NativeWindowManager.shared.enqueueMenuPopup(id: strId, anchor: anchor, content: content)
+                NativeWindowManager.shared.enqueueMenuPopup(id: strId, anchor: anchor, padding: padding, content: content)
             }
             return
         }
         if let anchor {
             ImGui.SetNextWindowPos(anchor, Int32(ImGuiCond_Always.rawValue), pivot)
+        }
+        if let padding {
+            CImGui_SetNextPopupPadding(padding)
         }
         if ImGui.BeginPopup(strId, flags) {
             content()

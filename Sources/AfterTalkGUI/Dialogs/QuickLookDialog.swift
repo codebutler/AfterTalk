@@ -107,7 +107,10 @@ struct QuickLookDialog: Screen {
                 leftExclude: leftExclude,
                 rightExclude: rightExclude
             )
-            let shouldAutoFit = (fitKey != controller.lastAppliedFitKey)
+            // While the next item loads, keep the size of the item before it. Otherwise each step
+            // through the files shrinks the window and grows it again.
+            let isLoadingNext = controller.isLoading && !controller.lastAppliedFitKey.isEmpty
+            let shouldAutoFit = !isLoadingNext && fitKey != controller.lastAppliedFitKey
             if shouldAutoFit {
                 let _ = { controller.lastAppliedFitKey = fitKey }()
             }
