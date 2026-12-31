@@ -206,7 +206,8 @@ enum AdminClientHandshake {
         }
         defer { watchdog.cancel() }
 
-        var frames = transport.incomingFrames.makeAsyncIterator()
+        let incoming = transport.incomingFrames
+        var frames = incoming.makeAsyncIterator()
         do {
             let oneTimeKey = try XWingPrivateKey()
             let hello = try CBORCodableEncoder().encode(AdminHandshakeHello(
@@ -225,10 +226,25 @@ enum AdminClientHandshake {
             let sender = AdminRecordSender(transport: transport, key: keys.send)
             var opener = RecordOpener(key: keys.receive, order: .strict)
 
+            try Task.checkCancellation()
             try await sender.send(CBORCodableEncoder().encode(proof(
                 of: credential, clientIdentity: clientIdentity, daemonID: daemonID, transcriptHash: transcriptHash
             )))
-            guard let ackRecord = await frames.next() else {
+            let response: Data?
+            if case .pairingKey = credential {
+                // P2P_PROTOCOL.md §10, frames 3–4. Once the proof is sent, the
+                // daemon can spend the invite. A cancelled AsyncStream.next()
+                // would discard the reply. Give this one read its own task,
+                // still bounded by the handshake watchdog. The main iterator
+                // resumes only after this reader finishes.
+                response = await Task {
+                    var reply = incoming.makeAsyncIterator()
+                    return await reply.next()
+                }.value
+            } else {
+                response = await frames.next()
+            }
+            guard let ackRecord = response else {
                 throw DaemonError.operationFailed("The daemon closed the connection before it accepted the handshake.")
             }
             let ack = try CBORCodableDecoder().decode(AdminHandshakeAck.self, from: opener.open(ackRecord))

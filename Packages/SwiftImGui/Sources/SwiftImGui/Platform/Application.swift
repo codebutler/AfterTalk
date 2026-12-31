@@ -122,10 +122,9 @@ public final class Application {
         onCheckForUpdates: (() -> Void)? = nil,
         onSettings: (() -> Void)? = nil,
         onWillTerminate: (() -> Void)? = nil,
-        @NativeMenuBuilder menus: () -> [NativeMenuElement]
+        menus: [any MenuBarElement]
     ) {
-        let menuElements = menus()
-        run(scene, menuElements: menuElements, onConfigure: onConfigure, onAbout: onAbout, onCheckForUpdates: onCheckForUpdates, onSettings: onSettings, onWillTerminate: onWillTerminate)
+        run(scene, menuElements: menus, onConfigure: onConfigure, onAbout: onAbout, onCheckForUpdates: onCheckForUpdates, onSettings: onSettings, onWillTerminate: onWillTerminate)
     }
 
     /// Runs the main application loop, rendering the given scene each frame.
@@ -141,7 +140,7 @@ public final class Application {
     @MainActor
     private func run<S: Scene>(
         _ scene: S,
-        menuElements: [NativeMenuElement]?,
+        menuElements: [any MenuBarElement]?,
         onConfigure: ((Float) -> Void)?,
         onAbout: (() -> Void)?,
         onCheckForUpdates: (() -> Void)?,
@@ -288,7 +287,7 @@ public final class Application {
         dpiScale: Float,
         isHeadless: Bool,
         scene: S,
-        menuElements: [NativeMenuElement]?,
+        menuElements: [any MenuBarElement]?,
         onConfigure: ((Float) -> Void)?,
         onAbout: (() -> Void)?,
         onCheckForUpdates: (() -> Void)?,
@@ -444,7 +443,7 @@ public final class Application {
         commandQueue: MTLCommandQueue,
         dpiScale: Float,
         scene: S,
-        menuElements: [NativeMenuElement]?,
+        menuElements: [any MenuBarElement]?,
         onConfigure: ((Float) -> Void)?,
         onAbout: (() -> Void)?,
         onCheckForUpdates: (() -> Void)?,

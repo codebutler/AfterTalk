@@ -158,9 +158,21 @@ struct AppStatePartsTests {
         #expect(controller.savedHosts.count == 1)
 
         let reloaded = RemoteHostController(management: RemoteManagementService(), savedHostsURL: url)
-        reloaded.loadSavedHosts()
         #expect(reloaded.savedHosts.map(\.hostName) == ["Studio Pi"])
         #expect(reloaded.savedHosts.first?.pinnedTLSFingerprint == "pin")
+    }
+
+    @Test("A failed write leaves the previously trusted host intact")
+    func failedSavedHostUpdate() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let controller = RemoteHostController(management: RemoteManagementService(), savedHostsURL: folder)
+        var host = SavedRemoteHost(hostName: "Studio", daemonPeerID: "ABC", pinnedTLSFingerprint: "original")
+        controller.savedHosts = [host]
+        host.pinnedTLSFingerprint = "replacement"
+        #expect(!controller.upsertSavedHost(host))
+        #expect(controller.savedHosts.first?.pinnedTLSFingerprint == "original")
     }
 
     // MARK: - Network links

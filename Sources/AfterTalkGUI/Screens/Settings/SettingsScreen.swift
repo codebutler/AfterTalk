@@ -40,15 +40,6 @@ enum SettingsPane: Int32 {
     case remoteManagement = 14
 }
 
-/// Status indicator shown as a right-aligned dot in the left nav list.
-enum SettingsServiceDotState {
-    case none
-    case stopped
-    case starting
-    case running
-    case error
-}
-
 /// Companion monitor / activity window button placed consistently in the pane header.
 typealias SettingsMonitorAction = ServiceHeaderAction
 
@@ -198,7 +189,6 @@ struct SettingsScreen: Screen {
         let availW = UI.contentRegionAvail.x
         let iconTex = navIcon16(for: pane)
         let title = navTitle(for: pane)
-        let dotState = serviceDotState(for: pane)
         let winActive = UI.isWindowActive
 
         // Vertically centered 16x16 Classic Mac icon
@@ -238,55 +228,19 @@ struct SettingsScreen: Screen {
             }
         }
 
-        // Right-aligned status dot (Services runtime state, plus Network error indicator)
-        if dotState != .none {
-            let dotCenterX = (origin.x + availW - 9).rounded()
-            let dotCenterY = (origin.y + navRowHeight * 0.5).rounded()
-            let radius: Float = 3.5
-            let (fillCol, ringCol) = statusDotColors(
-                state: dotState,
-                selected: isSelected,
-                winActive: winActive
-            )
+        if let dot = serviceDot(for: pane) {
             DrawList(.window) { dl in
-                dl.pointee.AddCircleFilled(ImVec2(dotCenterX, dotCenterY), radius, fillCol, 16)
-                dl.pointee.AddCircle(ImVec2(dotCenterX, dotCenterY), radius, ringCol, 16, 1.0)
+                StatusDot.draw(
+                    dl: dl,
+                    x: origin.x + availW - 9 - 3,
+                    y: origin.y + (navRowHeight - StatusDot.diameter) * 0.5,
+                    state: dot
+                )
             }
         }
 
         // Reserve row height
         Dummy(size: ImVec2(max(1, availW), navRowHeight))
-    }
-
-    private func statusDotColors(
-        state: SettingsServiceDotState,
-        selected: Bool,
-        winActive: Bool
-    ) -> (fill: ImU32, ring: ImU32) {
-        let dark = UI.isDarkMode
-        let selectedRing: ImU32 = IM_COL32(0xFF, 0xFF, 0xFF, 215)
-        switch state {
-        case .running:
-            let fill = IM_COL32(0x36, 0xB5, 0x3C, 255)
-            let ring = (selected && winActive) ? selectedRing : IM_COL32(0x1C, 0x6B, 0x20, 255)
-            return (fill, ring)
-        case .starting:
-            let fill = IM_COL32(0xE8, 0xA8, 0x24, 255)
-            let ring = (selected && winActive) ? selectedRing : IM_COL32(0x8E, 0x5E, 0x08, 255)
-            return (fill, ring)
-        case .error:
-            let fill = IM_COL32(0xCC, 0x2A, 0x2A, 255)
-            let ring = (selected && winActive) ? selectedRing : IM_COL32(0x7A, 0x12, 0x12, 255)
-            return (fill, ring)
-        case .stopped, .none:
-            if selected && winActive {
-                return (IM_COL32(0xFF, 0xFF, 0xFF, 55), IM_COL32(0xFF, 0xFF, 0xFF, 165))
-            }
-            if dark {
-                return (IM_COL32(0x46, 0x46, 0x52, 255), IM_COL32(0x78, 0x78, 0x8A, 255))
-            }
-            return (IM_COL32(0xCC, 0xCC, 0xCC, 255), IM_COL32(0x88, 0x88, 0x88, 255))
-        }
     }
 
     private func navTitle(for pane: SettingsPane) -> String {
@@ -343,74 +297,74 @@ struct SettingsScreen: Screen {
         }
     }
 
-    private func serviceDotState(for pane: SettingsPane) -> SettingsServiceDotState {
+    private func serviceDot(for pane: SettingsPane) -> StatusDot.State? {
         switch pane {
         case .appleTalk:
-            return hasNetworkPaneError() ? .error : .none
+            return hasNetworkPaneError() ? .error : nil
         case .finder, .appearance:
-            return .none
+            return nil
         case .appleShare:
-            if sharing.isRunning { return .running }
-            if sharing.isStarting { return .starting }
+            if sharing.isRunning { return .active }
+            if sharing.isStarting { return .caution }
             if !sharing.errorMessage.isEmpty { return .error }
-            return .stopped
+            return .inactive
         case .printing:
-            if printing.isAnyRunning { return .running }
-            if printing.isAnyStarting { return .starting }
+            if printing.isAnyRunning { return .active }
+            if printing.isAnyStarting { return .caution }
             if printing.hasAnyError { return .error }
-            return .stopped
+            return .inactive
         case .macIP:
-            if macip.isRunning { return .running }
-            if macip.isStarting { return .starting }
+            if macip.isRunning { return .active }
+            if macip.isStarting { return .caution }
             if !macip.errorMessage.isEmpty { return .error }
-            return .stopped
+            return .inactive
         case .time:
-            if timeServer.isRunning { return .running }
-            if timeServer.isStarting { return .starting }
+            if timeServer.isRunning { return .active }
+            if timeServer.isStarting { return .caution }
             if !timeServer.errorMessage.isEmpty { return .error }
-            return .stopped
+            return .inactive
         case .proxy:
-            if proxy.isAnyRunning { return .running }
-            if proxy.isAnyStarting { return .starting }
+            if proxy.isAnyRunning { return .active }
+            if proxy.isAnyStarting { return .caution }
             if proxy.hasAnyError { return .error }
-            return .stopped
+            return .inactive
         case .netBoot:
-            if netBoot.isRunning { return .running }
-            if netBoot.isStarting { return .starting }
+            if netBoot.isRunning { return .active }
+            if netBoot.isStarting { return .caution }
             if !netBoot.errorMessage.isEmpty { return .error }
-            return .stopped
+            return .inactive
         case .dialIn:
             let arap = appState.arapService
-            if arap.isRunning { return .running }
-            if arap.isStarting { return .starting }
+            if arap.isRunning { return .active }
+            if arap.isStarting { return .caution }
             if !arap.errorMessage.isEmpty { return .error }
-            return .stopped
+            return .inactive
         case .p2p:
-            if p2p.snapshot.isRunning { return .running }
-            if p2p.isStarting { return .starting }
+            if p2p.snapshot.isRunning { return .active }
+            if p2p.isStarting { return .caution }
             if !p2p.statusError.isEmpty { return .error }
-            return .stopped
+            return .inactive
         case .router:
-            if router.isRunning { return .running }
-            if router.isStarting { return .starting }
+            if router.isRunning { return .active }
+            if router.isStarting { return .caution }
             if !router.errorMessage.isEmpty { return .error }
-            return .stopped
+            return .inactive
         case .mcp:
             let mcp = appState.mcpService
-            if mcp.isListening { return .running }
+            if mcp.isListening { return .active }
             if !mcp.errorMessage.isEmpty { return .error }
-            return .stopped
+            return .inactive
         case .backups:
             let bk = appState.backupService
             if !bk.errorMessage.isEmpty { return .error }
-            if bk.hasAnyRunning { return .starting }
+            if bk.hasAnyRunning { return .caution }
             if bk.overdueCount > 0 { return .error }
-            if bk.isSchedulerRunning { return .running }
-            return .stopped
+            if bk.isSchedulerRunning { return .active }
+            return .inactive
         case .remoteManagement:
             let rm = appState.remoteManagementService
             if !rm.errorMessage.isEmpty { return .error }
-            return rm.isRunning ? .running : .stopped
+            return rm.isRunning ? .active : .inactive
         }
     }
 
