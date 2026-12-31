@@ -478,7 +478,7 @@ extension WASIVirtualEnvironment {
                 isRunning: ts.isRunning,
                 isStarting: ts.isStarting,
                 timeLordRunning: ts.timeLordRunning,
-                timeLordAddress: ts.timeLordAddress,
+                timeLordAddress: ts.timeLordNetworks.first?.addressText ?? "",
                 timeLordRequests: ts.timeLordRequests,
                 sntpRunning: ts.sntpRunning,
                 sntpBoundPort: WASIExplicitNull(ts.sntpBoundPort),

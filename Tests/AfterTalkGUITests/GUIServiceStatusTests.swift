@@ -2,6 +2,7 @@
 // AfterTalkGUITests
 
 import AFPServer
+import AFPSession
 import AfterTalkDaemon
 import AfterTalkMCP
 import AirPrintBridge
@@ -36,6 +37,9 @@ struct GUIServiceStatusTests {
         }
 
         var ethernet: String { "udp://127.0.0.1:\(hub.port)" }
+        func networks() throws -> AppleTalkNetworks {
+            try .only(AppleTalkDatagramOpener.resolveTransport(interface: ethernet))
+        }
         var transport: Value { .object(["type": .string("ethertalk"), "interface": .string(ethernet)]) }
 
         func remove() async {
@@ -104,7 +108,7 @@ struct GUIServiceStatusTests {
         case .macIP:
             let service = app.macIPGatewayService
             service.dnsServer = "10.0.0.53"
-            service.start(availableInterfaces: interfaces)
+            service.start(on: try setup.networks())
             try await wait(for: service.isRunning, or: service.errorMessage)
         case .timeServer:
             let service = app.timeServerService
@@ -112,7 +116,7 @@ struct GUIServiceStatusTests {
             service.enableSNTP = true
             service.sntpHost = "127.0.0.1"
             service.sntpPortText = "0"
-            service.start(availableInterfaces: interfaces, allowEphemeralPort: true)
+            service.start(on: try setup.networks(), allowEphemeralPort: true)
             try await wait(for: service.isRunning && service.timeLordRunning && service.sntpRunning, or: service.errorMessage)
         case .netBoot:
             let service = app.netBootService

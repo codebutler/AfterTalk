@@ -123,10 +123,24 @@ struct ServiceStart: Sendable {
     let defaultReceiveInterface: String?
     /// For what depends on other services. A service must not keep it: the supervisor keeps the service.
     let supervisor: DaemonSupervisor
+    let daemonNetworks: DaemonNetworks
     let packets: PacketBuffer
     let peers: DaemonPeers
     /// Tells clients that a service or resource changed.
     let changed: @Sendable (String) async -> Void
+
+    /// The AppleTalk network that `spec` names, or the daemon's default one. All networks of this computer
+    /// when neither names any.
+    func networks(_ spec: DaemonTransportSpec?) throws -> AppleTalkNetworks {
+        let isNamed = spec.map { $0 != DaemonTransportSpec() } ?? false
+        guard isNamed || defaultInterface != nil || defaultTransportType != nil else {
+            return try daemonNetworks.networks(nil, receiveInterface: nil)
+        }
+        let transport = try (spec ?? DaemonTransportSpec()).resolveNetworkTransport(
+            defaultInterface: defaultInterface, defaultTransportType: defaultTransportType
+        ).transport
+        return try daemonNetworks.networks(transport, receiveInterface: defaultReceiveInterface)
+    }
 
     /// Opens the AppleTalk network that `spec` names, or the daemon's default one, and adds it to
     /// `parts`.

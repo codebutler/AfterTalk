@@ -15,21 +15,7 @@ import AppleTalkP2P
 extension SettingsScreen {
     // MARK: - Pane 4: MacIP Gateway
 
-    private var effectiveMacIPInterface: String {
-        let macipInterfaces = appState.printSharingInterfaces
-        if !macip.selectedInterface.isEmpty && macipInterfaces.contains(macip.selectedInterface) {
-            return macip.selectedInterface
-        }
-        if !appState.links.defaultInterface.isEmpty && macipInterfaces.contains(appState.links.defaultInterface) {
-            return appState.links.defaultInterface
-        }
-        return macipInterfaces.first ?? ""
-    }
-
     @UIBuilder func renderMacIPHeader(width: Float) -> Void {
-        let macipInterfaces = appState.printSharingInterfaces
-        let iface = effectiveMacIPInterface
-
         let title: String
         let subtitle: String
         let control: SettingsServiceControl
@@ -40,7 +26,7 @@ extension SettingsScreen {
             let proxySegment = proxy.isHTTPRunning
                 ? ", Proxy \(macip.gatewayIPDisplay):\(proxy.effectiveHTTPPort)"
                 : ""
-            subtitle = "Gateway \(macip.gatewayIPDisplay)\(proxySegment), \(PlatinumForm.plural(macip.leases.count, "lease")), \(PlatinumForm.plural(macip.activeConnections, "connection")), \(Formatters.formatSize(totalBytes))"
+            subtitle = "\(NetworkInterfaceDisplay.status(of: macip.networks)), gateway \(macip.gatewayIPDisplay)\(proxySegment), \(PlatinumForm.plural(macip.leases.count, "lease")), \(PlatinumForm.plural(macip.activeConnections, "connection")), \(Formatters.formatSize(totalBytes))"
             control = .running { [self] in macip.stop() }
         } else if macip.isStarting {
             title = "Starting MacIP Gateway..."
@@ -53,12 +39,9 @@ extension SettingsScreen {
             } else {
                 subtitle = "Provides TCP/IP access to Classic Macs over AppleTalk."
             }
-            let canStart = !macipInterfaces.isEmpty && macip.parsedSubnet != nil && macip.parsedDNS != nil
+            let canStart = macip.parsedSubnet != nil && macip.parsedDNS != nil
             control = .stopped(canStart: canStart) { [self] in
-                macip.start(
-                    availableInterfaces: macipInterfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                macip.start(on: appState.serviceNetworks)
             }
         }
 
@@ -78,20 +61,11 @@ extension SettingsScreen {
     @UIBuilder func renderMacIPBody(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Gateway Name:", "Interface:", "Subnet:"],
+            labels: ["Gateway Name:", "Subnet:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(120, boxInnerWidth - labelColX)
-        let macipInterfaceItems = appState.printSharingInterfaceItems
-
-        let ifaceBinding = Binding<String>(
-            get: { effectiveMacIPInterface },
-            set: { newBSD in
-                macip.selectedInterface = newBSD
-                macip.persistConfig()
-            }
-        )
 
         PlatinumGroupBox("Gateway Configuration", width: width) { [self] in
             BeginDisabled(macip.isRunning || macip.isStarting) { [self] in
@@ -103,15 +77,6 @@ extension SettingsScreen {
                 SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(fieldWidth)
                 InputText("##macip_name", text: nameBinding)
-
-                Text("Interface:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                NetworkInterfacePicker(
-                    "##macip_iface",
-                    items: macipInterfaceItems,
-                    selectedBSDName: ifaceBinding,
-                    width: fieldWidth
-                )
 
                 let dnsLabelW = UI.calcTextSize("DNS:").x
                 let gap: Float = 12
@@ -150,7 +115,7 @@ extension SettingsScreen {
             Caption("Gateway \(gwIP) routes to this host (Retro Proxy \(gwIP):\(proxyPort), AFP :548, LPR :515).")
         }
 
-        renderPaneError(macip.errorMessage)
+        renderPaneError(macip.errorMessage.isEmpty ? macip.networkWarning : macip.errorMessage)
 
         renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",

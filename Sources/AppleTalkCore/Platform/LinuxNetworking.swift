@@ -82,19 +82,24 @@ public enum LinuxPlatformServices: PlatformServices {
         return nil
     }
 
-    /// List active Ethernet interfaces (eth*, ens*, enp*, eno*).
+    /// List active Ethernet and Wi-Fi interfaces (`eth*`, `en*`, `wl*`), and the one of the default route
+    /// under any name, such as a bridge, unless it is a tunnel without Ethernet frames.
     public static func activeEthernetInterfaces() -> [String] {
         let sysNetPath = "/sys/class/net"
         guard let contents = try? FileManager.default.contentsOfDirectory(atPath: sysNetPath) else {
             return []
         }
+        let defaultRoute = defaultRouteInterface()
         return contents.filter { name in
             // Skip loopback
             if name == "lo" { return false }
             // Include common Ethernet naming patterns
             if name.hasPrefix("eth") || name.hasPrefix("ens") ||
                name.hasPrefix("enp") || name.hasPrefix("eno") ||
-               name.hasPrefix("en") {
+               name.hasPrefix("en") || name.hasPrefix("wl") || name == defaultRoute {
+                // ARPHRD_ETHER in <linux/if_arp.h>. A VPN has another number.
+                let type = try? String(contentsOfFile: "\(sysNetPath)/\(name)/type", encoding: .utf8)
+                guard type?.trimmingCharacters(in: .whitespacesAndNewlines) == "1" else { return false }
                 // Verify it's actually up by checking operstate
                 let operstatePath = "\(sysNetPath)/\(name)/operstate"
                 if let operstate = try? String(contentsOfFile: operstatePath, encoding: .utf8) {

@@ -2,12 +2,15 @@
 // AfterTalkGUITests
 
 import AFPServer
+import AFPSession
 import AirPrintBridge
+import AppleTalkCore
 import ARAPServer
 import AppleTalkRouter
 import Foundation
 import PAPProtocol
 import RetroProxy
+import Shared
 import Testing
 @testable import AfterTalkGUI
 
@@ -121,11 +124,12 @@ struct ServiceTogglingTests {
         case .time:
             let time = TimeServerService()
             time.enableTimeLord = false
+            let networks = try AppleTalkNetworks.only(.ltoUDP())
             time.enableSNTP = true
             time.sntpHost = "127.0.0.1"
             time.sntpPortText = "\(try FreePort.udp())"
             return ToggledService(
-                start: { time.start(availableInterfaces: []) }, stop: { time.stop() },
+                start: { time.start(on: networks) }, stop: { time.stop() },
                 isStarting: { time.isStarting }, isRunning: { time.isRunning },
                 status: { time.statusMessage }, error: { time.errorMessage + time.sntpWarning }
             )
@@ -225,9 +229,9 @@ struct ServiceTogglingTests {
         #if os(Linux)
         case .macIP:
             let macIP = MacIPGatewayService()
-            let interface = "ltoudp://239.192.76.84:\(try FreePort.udp())"
+            let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
             return ToggledService(
-                start: { macIP.start(availableInterfaces: [interface]) }, stop: { macIP.stop() },
+                start: { macIP.start(on: networks) }, stop: { macIP.stop() },
                 isStarting: { macIP.isStarting }, isRunning: { macIP.isRunning },
                 status: { macIP.statusMessage }, error: { macIP.errorMessage }
             )

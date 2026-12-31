@@ -610,10 +610,9 @@ extension ScreenshotCapture {
 
             // 14b. Settings — MacIP Gateway tab (populated with active Classic Mac leases)
             let savedMacIPName = appState.macIPGatewayService.gatewayName
-            let savedMacIPIface = appState.macIPGatewayService.selectedInterface
             let savedMacIPSubnet = appState.macIPGatewayService.subnetCIDR
             let savedMacIPDNS = appState.macIPGatewayService.dnsServer
-            appState.macIPGatewayService.seedDemo(interface: LToUDPConstants.interfaceString())
+            appState.macIPGatewayService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
             appState.selectedSettingsTab = 4
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
@@ -621,15 +620,13 @@ extension ScreenshotCapture {
             await snap("14b-macip-settings.png", in: outputDir, focusedOnly: true)
             appState.macIPGatewayService.clearDemo()
             appState.macIPGatewayService.gatewayName = savedMacIPName
-            appState.macIPGatewayService.selectedInterface = savedMacIPIface
             appState.macIPGatewayService.subnetCIDR = savedMacIPSubnet
             appState.macIPGatewayService.dnsServer = savedMacIPDNS
 
             // 14c. Settings — Network Time Server tab (TimeLord ATP + SNTP/NTP)
             let savedTimeName = appState.timeServerService.serverName
-            let savedTimeIface = appState.timeServerService.selectedInterface
             let savedTimePort = appState.timeServerService.sntpPortText
-            appState.timeServerService.seedDemo(interface: LToUDPConstants.interfaceString())
+            appState.timeServerService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
             appState.selectedSettingsTab = 5
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
@@ -637,7 +634,6 @@ extension ScreenshotCapture {
             await snap("14c-time-settings.png", in: outputDir, focusedOnly: true)
             appState.timeServerService.clearDemo()
             appState.timeServerService.serverName = savedTimeName
-            appState.timeServerService.selectedInterface = savedTimeIface
             appState.timeServerService.sntpPortText = savedTimePort
 
             // 14d. Settings — Retro Proxy & TLS Bridge tab + dedicated Retro Proxy Log window

@@ -54,6 +54,8 @@ Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share
 | `--aurp-local-port <port>` | Local UDP port for AURP peering (default `387`). |
 | `--transport <kind>` | Explicitly pick a transport (`ethertalk`, `ltoudp`, `tashtalk`, `aurp`, or `tcp` / `udp` where supported). |
 
+Without any of these flags, `aft time serve` and `aft macip start` run on **every network at once**: each Ethernet network and LocalTalk over UDP. They follow networks that come and go while they run. TashTalk adapters and AURP tunnels are used only when you name them.
+
 ---
 
 ## `aft talk` — AppleTalk diagnostics & dial-in
@@ -363,7 +365,7 @@ Give LocalTalk or AppleTalk-only Macs IPv4 internet access using zero-root users
 - **`aft macip start`**: `-i/--interface <iface|ltoudp|tashtalk:///dev/...>`, `--subnet <192.168.199.0/24>`, `--gateway-ip <ip>`, `--pool-start <ip>`, `--pool-end <ip>`, `--dns <ip>`, `--secondary-dns <ip>`, `--name <AfterTalk MacIP>`, `--zone <*>`, `--socket <72>`, `--mtu <576>`, `--lease-duration <3600>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable, 1-65535; lets clients reach a service on a non-standard port of this computer).
 
 ```bash
-aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
+aft macip start --subnet 192.168.199.0/24 --dns 1.1.1.1
 ```
 
 ---
@@ -416,7 +418,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft time query` | Query an SNTP or TimeLord server | `--sntp <host>`, `--port <123>`, `--ntp-version <4>`, `-i/--interface <iface>`, `--server <name\|addr>`, `--zone <*>`, `--gmt`, `--timeout <3.0>` |
 
 ```bash
-aft time serve --interface en0 --sntp-port 123
+aft time serve --sntp-port 123
 aft time query --sntp 127.0.0.1 --port 123
 ```
 

@@ -77,13 +77,13 @@ extension GUIMCPBackend {
             guard let router = appState.routerService.activeRouter else { return nil }
             return DaemonServiceSnapshots.encodeRouterSnapshot(await router.snapshot(), serviceID: guiID)
         case "gui:macip":
-            guard let gateway = appState.macIPGatewayService.gateway else { return nil }
-            return DaemonServiceSnapshots.encodeMacIPSnapshot(await gateway.snapshot(), serviceID: guiID)
+            guard let snapshot = appState.macIPGatewayService.liveSnapshot else { return nil }
+            return DaemonServiceSnapshots.encodeMacIPSnapshot(await snapshot(), serviceID: guiID)
         case "gui:time_server":
             let service = appState.timeServerService
             guard service.isRunning else { return nil }
             return DaemonServiceSnapshots.encodeTimeServerSnapshot(
-                timeLord: await service.timeLordServer?.snapshot(),
+                timeLord: await service.timeLordSnapshot?(),
                 sntp: await service.sntpServer?.snapshot(),
                 serviceID: guiID
             )

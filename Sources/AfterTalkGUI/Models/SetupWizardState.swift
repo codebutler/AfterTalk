@@ -607,14 +607,7 @@ final class SetupWizardState {
         timeSrv.autoStart = draft.enableTimeServer
         timeSrv.persistConfig()
         if draft.enableTimeServer {
-            let ifaces = appState.printSharingInterfaces
-            let iface = (!timeSrv.selectedInterface.isEmpty && ifaces.contains(timeSrv.selectedInterface))
-                ? timeSrv.selectedInterface
-                : (appState.links.defaultInterface.isEmpty ? (ifaces.first ?? "") : appState.links.defaultInterface)
-            timeSrv.start(
-                availableInterfaces: ifaces,
-                useXPC: appState.shouldUseHelper(forInterface: iface)
-            )
+            timeSrv.start(on: appState.serviceNetworks)
         } else if timeSrv.isRunning || timeSrv.isStarting {
             timeSrv.stop(persistStop: true)
         }
@@ -623,14 +616,7 @@ final class SetupWizardState {
         macip.autoStart = draft.enableMacIPGateway
         macip.persistConfig()
         if draft.enableMacIPGateway {
-            let ifaces = appState.printSharingInterfaces
-            let iface = (!macip.selectedInterface.isEmpty && ifaces.contains(macip.selectedInterface))
-                ? macip.selectedInterface
-                : (appState.links.defaultInterface.isEmpty ? (ifaces.first ?? "") : appState.links.defaultInterface)
-            macip.start(
-                availableInterfaces: ifaces,
-                useXPC: appState.shouldUseHelper(forInterface: iface)
-            )
+            macip.start(on: appState.serviceNetworks)
         } else if macip.isRunning || macip.isStarting {
             macip.stop(persistStop: true)
         }

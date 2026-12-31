@@ -7,6 +7,7 @@
 #if !os(WASI)
 
 public import Foundation
+import AFPSession
 import Logging
 public import AppleTalkCore
 public import AppleTalkP2P
@@ -51,6 +52,7 @@ public actor DaemonSupervisor {
 
     public private(set) var config: DaemonConfig
     public let options: DaemonSupervisorOptions
+    private let daemonNetworks: DaemonNetworks
     public let credentialStore: EncryptedFileCredentialStore?
     public let startedAt: Date
 
@@ -121,6 +123,7 @@ public actor DaemonSupervisor {
     ) {
         self.config = config
         self.options = options
+        self.daemonNetworks = DaemonNetworks(mode: options.useXPC ? .xpc : .standalone)
         self.credentialStore = credentialStore
         self.peers = DaemonPeers(manager: p2pManager)
         self.startedAt = Date()
@@ -377,6 +380,7 @@ public actor DaemonSupervisor {
                 defaultTransportType: options.defaultTransportType ?? config.defaultTransport,
                 defaultReceiveInterface: options.defaultReceiveInterface ?? config.defaultReceiveInterface,
                 supervisor: self,
+                daemonNetworks: daemonNetworks,
                 packets: packets,
                 peers: peers,
                 changed: { [weak self] in await self?.onServiceChanged?($0) }

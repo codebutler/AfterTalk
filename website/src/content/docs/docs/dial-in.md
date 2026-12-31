@@ -53,8 +53,8 @@ See [`aft talk dialin`](/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--di
 ### Start the gateway
 
 1. Open **Settings → MacIP**.
-2. Set **Gateway Name**, choose the **Interface** connected to the Mac (Ethernet, TashTalk LocalTalk, or LocalTalk over UDP), keep **Subnet** at `192.168.199.0/24` (or another unused private range), and set a **DNS** server (such as `1.1.1.1`).
-3. Click **Start**. The gateway address is `192.168.199.1` by default — use that address for [Retro Proxy & TLS Bridge](/AfterTalk/docs/retro-proxy/) or TCP/IP AppleShare from the vintage Mac. Only AfterTalk’s own services are reachable there (their standard ports, and the ports set in Settings when the gateway starts), not other services on your computer. Under `aft daemon`, the ports of its own file sharing, printing, and Retro Proxy services count, and `"additional_host_ports": [8080]` in the `macip` or `arap` (dial-in) service adds others.
+2. Set **Gateway Name**, keep **Subnet** at `192.168.199.0/24` (or another unused private range), and set a **DNS** server (such as `1.1.1.1`).
+3. Click **Start**. The gateway runs on every network that AfterTalk uses: Ethernet, LocalTalk over UDP, and TashTalk. The gateway address is `192.168.199.1` by default — use that address for [Retro Proxy & TLS Bridge](/AfterTalk/docs/retro-proxy/) or TCP/IP AppleShare from the vintage Mac. Only AfterTalk’s own services are reachable there (their standard ports, and the ports set in Settings when the gateway starts), not other services on your computer. Under `aft daemon`, the ports of its own file sharing, printing, and Retro Proxy services count, and `"additional_host_ports": [8080]` in the `macip` or `arap` (dial-in) service adds others.
 
 ![MacIP settings in AfterTalk with the gateway running](/AfterTalk/gui/light/06-macip.png)
 ![MacIP settings in AfterTalk with the gateway running](/AfterTalk/gui/dark/06-macip.png)
@@ -73,7 +73,9 @@ Open any TCP/IP app to trigger lease assignment, and click **Leases…** in MacI
 *The TCP/IP control panel on Mac OS 9.2.2 with an address from AfterTalk*
 
 ```bash
-aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
+aft macip start --subnet 192.168.199.0/24 --dns 1.1.1.1
 ```
+
+Without `--interface`, it runs on every Ethernet network and on LocalTalk over UDP.
 
 See [`aft macip`](/AfterTalk/docs/cli/#aft-macip--macip-gateway) in the [CLI reference](/AfterTalk/docs/cli/) for all subnet, lease pool, DNS, and MTU flags.

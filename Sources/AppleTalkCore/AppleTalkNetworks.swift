@@ -68,6 +68,8 @@ public actor AppleTalkNetworks {
         let mark: NBPName
         var isWanted = true
         var state = Status.State.opening
+        /// Why the network could not be opened, while ``state`` is `failed`.
+        var openError: (any Error)?
         var network: AppleTalkNetwork?
         /// The interface whose servers the Macs here find too.
         var hiddenBehind: Int?
@@ -108,6 +110,8 @@ public actor AppleTalkNetworks {
     private let find: @Sendable () async -> [String]
     private let make: @Sendable (_ interface: String) async throws -> AppleTalkNetwork
     private let systemNumber: @Sendable (_ interface: String) -> UInt32
+    /// Whether the user chose one network. Then a server that can't start on it does not start at all.
+    fileprivate let isOneChosenNetwork: Bool
     private let sleep: @Sendable (Duration) async throws -> Void
     /// No other program has names of this type.
     private let markType = "AfterTalk \(String(UInt64.random(in: .min ... .max), radix: 36))"
@@ -139,15 +143,26 @@ public actor AppleTalkNetworks {
         self.init(find: find, make: make, systemNumber: Self.systemNumber, sleep: { try await Task.sleep(for: $0) })
     }
 
+    /// Only the network at `interface`, because the user chose it. Unlike with networks that were found,
+    /// ``AppleTalkNetworkService/start()`` fails when the server can't run on it.
+    public init(only interface: String, make: @escaping @Sendable (_ interface: String) async throws -> AppleTalkNetwork) {
+        self.init(
+            find: { [interface] }, make: make, isOneChosenNetwork: true, systemNumber: Self.systemNumber,
+            sleep: { try await Task.sleep(for: $0) }
+        )
+    }
+
     /// Lets tests control the time.
     init(
         find: @escaping @Sendable () async -> [String],
         make: @escaping @Sendable (_ interface: String) async throws -> AppleTalkNetwork,
+        isOneChosenNetwork: Bool = false,
         systemNumber: @escaping @Sendable (_ interface: String) -> UInt32 = { _ in 0 },
         sleep: @escaping @Sendable (Duration) async throws -> Void
     ) {
         self.find = find
         self.make = make
+        self.isOneChosenNetwork = isOneChosenNetwork
         self.systemNumber = systemNumber
         self.sleep = sleep
     }
@@ -217,12 +232,14 @@ public actor AppleTalkNetworks {
         settled()
     }
 
-    fileprivate func servers(of service: Int) -> [(interface: String, server: any Sendable)] {
-        members.compactMap { member in member.servers[service].map { (member.interface, $0.server) } }
-    }
-
-    fileprivate func problems(of service: Int) -> [(interface: String, error: any Error)] {
-        members.compactMap { member in member.problems[service].map { (member.interface, $0.error) } }
+    fileprivate func places(of service: Int) -> [AppleTalkNetworkPlace<any Sendable>] {
+        members.map { member in
+            AppleTalkNetworkPlace(
+                interface: member.interface, server: member.servers[service]?.server,
+                problem: member.openError ?? member.problems[service]?.error,
+                sameNetworkAs: members.first { $0.order == member.hiddenBehind }?.interface
+            )
+        }
     }
 
     private func wait(until isDone: @escaping (isolated AppleTalkNetworks) -> Bool) async {
@@ -307,7 +324,8 @@ public actor AppleTalkNetworks {
                 guard member.isWanted else { break }
                 if failures == 0 { logger.warning("\(member.interface) can't be used: \(error)") }
                 failures += 1
-                member.state = .failed(Self.describe(error))
+                member.state = .failed(appleTalkNetworkProblem(error))
+                member.openError = error
                 settled()
                 // Wait longer each time, up to a minute.
                 let retryAt = member.rounds + min(1 << min(failures - 1, 4), 12)
@@ -316,14 +334,6 @@ public actor AppleTalkNetworks {
         }
         leaving.removeAll { $0 === member }
         settled()
-    }
-
-    private static func describe(_ error: any Error) -> String {
-        #if os(WASI)
-        return "\(error)"
-        #else
-        return (error as? any LocalizedError)?.errorDescription ?? "\(error)"
-        #endif
     }
 
     private func open(_ member: Member) async throws -> AppleTalkNetwork {
@@ -343,6 +353,7 @@ public actor AppleTalkNetworks {
         // answers no lookups until it is known that the first is another network.
         network.isHidden = members.contains { $0 !== member && $0.network != nil }
         member.network = network
+        member.openError = nil
         if let address = network.address { member.state = .open(address) }
         logger.info("AppleTalk is on at \(member.interface)")
         startComparing()
@@ -470,6 +481,53 @@ public enum AppleTalkNetworkEvent<Server: Sendable>: Sendable {
     case failed(interface: String, error: any Error)
 }
 
+/// How a server does on one network.
+public struct AppleTalkNetworkPlace<Server: Sendable>: Sendable {
+    public let interface: String
+    /// `nil` while it is not running there.
+    public let server: Server?
+    /// Why it is not running, if that failed. It is tried again.
+    public let problem: (any Error)?
+    /// The interface through which Macs on this network find the server already.
+    public let sameNetworkAs: String?
+}
+
+/// A network that a server runs on, or should, as shown to people.
+public struct AppleTalkServedNetwork: Sendable, Equatable {
+    public var interface: String
+    /// Where the server is reached. `nil` while it is not running on this network.
+    public var address: AppleTalkAddress?
+    /// Why it is not running there.
+    public var problem: String?
+    /// The interface through which Macs on this network find the server already.
+    public var sameNetworkAs: String?
+
+    public init(interface: String, address: AppleTalkAddress?, problem: String? = nil, sameNetworkAs: String? = nil) {
+        self.interface = interface
+        self.address = address
+        self.problem = problem
+        self.sameNetworkAs = sameNetworkAs
+    }
+
+    public init<Server>(_ place: AppleTalkNetworkPlace<Server>, address: AppleTalkAddress?) {
+        self.init(
+            interface: place.interface, address: address, problem: place.problem.map(appleTalkNetworkProblem),
+            sameNetworkAs: place.sameNetworkAs
+        )
+    }
+
+    /// Such as `65280.12.204`.
+    public var addressText: String? { address.map { "\($0.network).\($0.node).\($0.socket)" } }
+}
+
+private func appleTalkNetworkProblem(_ error: any Error) -> String {
+    #if os(WASI)
+    return "\(error)"
+    #else
+    return (error as? any LocalizedError)?.errorDescription ?? "\(error)"
+    #endif
+}
+
 /// A server that runs on all ``AppleTalkNetworks``.
 ///
 /// `Server` is what runs on one network. It can be a server object for each network, or just the name of
@@ -510,10 +568,11 @@ public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendabl
     }
 
     /// Starts the server on all networks, and on those that come later. Returns when each network of now
-    /// has started it, or could not: see ``problems``.
+    /// has started it, or could not: see ``places``.
     ///
-    /// It is no error if there is no network yet.
-    /// - Throws: `CancellationError` if ``stop()`` was called.
+    /// It is no error if there is no network yet, or none that works.
+    /// - Throws: `CancellationError` if ``stop()`` was called. With ``AppleTalkNetworks/init(only:make:)``
+    ///   also the reason why the server can't run there. It is stopped then.
     public func start() async throws {
         let isNew = lock.withLock {
             guard case .new = phase else { return false }
@@ -533,6 +592,10 @@ public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendabl
         }
         await networks.waitUntilSettled(id)
         guard self.id != nil else { throw CancellationError() }
+        if networks.isOneChosenNetwork, let place = await places.first, place.server == nil {
+            await stop()
+            throw place.problem ?? CancellationError()
+        }
     }
 
     /// Stops the server on all networks. It can't be started again.
@@ -549,21 +612,21 @@ public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendabl
         if case .running(let id) = lock.withLock({ phase }) { id } else { nil }
     }
 
-    /// The servers that run now, that of the first network first.
-    public var servers: [(interface: String, server: Server)] {
+    /// Every network of now, the one that was found first comes first. Empty while the service is stopped.
+    public var places: [AppleTalkNetworkPlace<Server>] {
         get async {
             guard let id else { return [] }
-            return await networks.servers(of: id).compactMap { entry in
-                (entry.server as? Server).map { (entry.interface, $0) }
+            return await networks.places(of: id).map { place in
+                AppleTalkNetworkPlace(
+                    interface: place.interface, server: place.server as? Server, problem: place.problem,
+                    sameNetworkAs: place.sameNetworkAs
+                )
             }
         }
     }
 
-    /// The open networks on which the server could not start.
-    public var problems: [(interface: String, error: any Error)] {
-        get async {
-            guard let id else { return [] }
-            return await networks.problems(of: id)
-        }
+    /// The servers that run now.
+    public var servers: [Server] {
+        get async { await places.compactMap(\.server) }
     }
 }

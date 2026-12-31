@@ -540,7 +540,10 @@ aft timbuktu clipboard set --interface vmenet0 "Quadra 800" --file ./screenshot.
 Provide IPv4/Internet connectivity to Classic Macs running MacTCP or Open Transport over AppleTalk (`IPGATEWAY`, DDP type 22 + userspace NAT):
 
 ```bash
-# Start MacIP Gateway on EtherTalk or LocalTalk over UDP
+# Start the MacIP Gateway on every Ethernet network and LocalTalk over UDP
+aft macip start --subnet 192.168.199.0/24 --dns 1.1.1.1
+
+# Or on one network only
 aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 aft macip start --interface ltoudp --name "AfterTalk MacIP"
 
@@ -578,10 +581,10 @@ In AfterTalk, configure the Retro HTTP Proxy and TLS Bridge forwards in **Settin
 Synchronize Classic Mac clocks via AppleTalk **TimeLord** (`ATP` socket `204`, NBP `TimeLord`) for System 6–8.1 / Apple IIgs and/or local RFC 4330 **SNTP/NTP** (`UDP 123`) for Mac OS 8.5–9:
 
 ```bash
-# Start both TimeLord (AppleTalk ATP) and SNTP/NTP (UDP 123)
-aft time serve --interface en0
+# Start both TimeLord (AppleTalk ATP, on every network) and SNTP/NTP (UDP 123)
+aft time serve
 
-# Serve TimeLord only over LToUDP (local wall-clock time is default; pass --gmt for UTC)
+# Serve TimeLord only, and only over LToUDP (local wall-clock time is default; pass --gmt for UTC)
 aft time serve --interface ltoudp --no-sntp --name "Studio Time"
 
 # Serve SNTP only on an unprivileged UDP port

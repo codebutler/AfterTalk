@@ -146,6 +146,8 @@ final class AppState {
     // MARK: - Global AppleTalk & Network Settings (AppleTalk Control Panel)
 
     let links = NetworkLinks()
+    /// The networks that all services run on: those that are on in Settings > Network.
+    private(set) lazy var serviceNetworks = Self.makeServiceNetworks { [weak self] in self }
     /// Unified AURP peer specs backed by `routerService`'s AURP tunnel ports (single source of truth).
     var aurpPeers: [String] {
         routerService.aurpPeerSpecs
@@ -256,6 +258,7 @@ final class AppState {
                 self?.chooserServers.clearSelection()
             }
             self?.restartDiscoveryIfVisible()
+            self?.refreshServiceNetworks()
         }
         if defaults.object(forKey: Self.autoDecodeArchivesDefaultsKey) != nil {
             autoDecodeArchivesOnUpload = defaults.bool(forKey: Self.autoDecodeArchivesDefaultsKey)
@@ -305,6 +308,7 @@ final class AppState {
                     self.refreshInterfaces()
                     if self.links.interfaces != previous {
                         self.restartDiscoveryIfVisible()
+                        self.refreshServiceNetworks()
                     }
                 }
             }
@@ -598,6 +602,12 @@ final class AppState {
         startPersistedBackgroundServices()
     }
 
+    /// Starts and stops services on networks that were just turned on or off, or came or went.
+    private func refreshServiceNetworks() {
+        let networks = serviceNetworks
+        Task { await networks.refresh() }
+    }
+
     /// Start every background service whose persisted `autoStart` / `isEnabled` state is true.
     func startPersistedBackgroundServices() {
         if ProcessInfo.processInfo.environment["AFTERTALK_MOCK"] == "1"
@@ -650,24 +660,12 @@ final class AppState {
 
         // Network Time Server
         if timeServerService.autoStart && !timeServerService.isRunning && !timeServerService.isStarting {
-            let iface = (!timeServerService.selectedInterface.isEmpty && printIfaces.contains(timeServerService.selectedInterface))
-                ? timeServerService.selectedInterface
-                : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
-            timeServerService.start(
-                availableInterfaces: printIfaces,
-                useXPC: shouldUseHelper(forInterface: iface)
-            )
+            timeServerService.start(on: serviceNetworks)
         }
 
         // MacIP Gateway
         if macIPGatewayService.autoStart && !macIPGatewayService.isRunning && !macIPGatewayService.isStarting {
-            let iface = (!macIPGatewayService.selectedInterface.isEmpty && printIfaces.contains(macIPGatewayService.selectedInterface))
-                ? macIPGatewayService.selectedInterface
-                : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
-            macIPGatewayService.start(
-                availableInterfaces: printIfaces,
-                useXPC: shouldUseHelper(forInterface: iface)
-            )
+            macIPGatewayService.start(on: serviceNetworks)
         }
 
         // AppleTalk Router

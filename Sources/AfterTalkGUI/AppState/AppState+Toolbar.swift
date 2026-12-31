@@ -237,28 +237,14 @@ extension AppState {
             if macIPGatewayService.isRunning || macIPGatewayService.isStarting {
                 macIPGatewayService.stop()
             } else {
-                let ifaces = printSharingInterfaces
-                let iface = (!macIPGatewayService.selectedInterface.isEmpty && ifaces.contains(macIPGatewayService.selectedInterface))
-                    ? macIPGatewayService.selectedInterface
-                    : (links.defaultInterface.isEmpty ? (ifaces.first ?? "") : links.defaultInterface)
-                macIPGatewayService.start(
-                    availableInterfaces: ifaces,
-                    useXPC: shouldUseHelper(forInterface: iface)
-                )
+                macIPGatewayService.start(on: serviceNetworks)
             }
 
         case .time:
             if timeServerService.isRunning || timeServerService.isStarting {
                 timeServerService.stop()
             } else {
-                let ifaces = printSharingInterfaces
-                let iface = (!timeServerService.selectedInterface.isEmpty && ifaces.contains(timeServerService.selectedInterface))
-                    ? timeServerService.selectedInterface
-                    : (links.defaultInterface.isEmpty ? (ifaces.first ?? "") : links.defaultInterface)
-                timeServerService.start(
-                    availableInterfaces: ifaces,
-                    useXPC: shouldUseHelper(forInterface: iface)
-                )
+                timeServerService.start(on: serviceNetworks)
             }
 
         case .netBoot:

@@ -168,12 +168,7 @@ extension GUIMCPBackend {
                 )
 
             case "gui:time_server":
-                let svc = appState.timeServerService
-                let iface = svc.selectedInterface.isEmpty ? appState.links.defaultInterface : svc.selectedInterface
-                svc.start(
-                    availableInterfaces: appState.links.interfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                appState.timeServerService.start(on: appState.serviceNetworks)
 
             case "gui:arap":
                 let svc = appState.arapService
@@ -193,12 +188,7 @@ extension GUIMCPBackend {
                 svc.start()
 
             case "gui:macip":
-                let svc = appState.macIPGatewayService
-                let iface = svc.selectedInterface.isEmpty ? appState.links.defaultInterface : svc.selectedInterface
-                svc.start(
-                    availableInterfaces: appState.links.interfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                appState.macIPGatewayService.start(on: appState.serviceNetworks)
 
             case "gui:packet_monitor":
                 let iface = cfg["interface"]?.stringValue

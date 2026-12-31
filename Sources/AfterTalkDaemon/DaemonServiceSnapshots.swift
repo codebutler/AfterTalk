@@ -334,11 +334,24 @@ public enum DaemonServiceSnapshots {
         ])
     }
 
+    /// The networks that a service runs on. `address` is missing where it does not run, with the reason in
+    /// `problem` if there is one.
+    static func encodeNetworks(_ networks: [AppleTalkServedNetwork]) -> DaemonValue {
+        .array(networks.map { network in
+            var dict: [String: DaemonValue] = ["interface": .string(network.interface)]
+            dict["address"] = network.addressText.map { .string($0) }
+            dict["problem"] = network.problem.map { .string($0) }
+            dict["same_network_as"] = network.sameNetworkAs.map { .string($0) }
+            return .object(dict)
+        })
+    }
+
     public static func encodeMacIPSnapshot(_ snap: MacIPGatewaySnapshot, serviceID: String) -> DaemonValue {
         let leaseValues: [DaemonValue] = snap.leases.map { l in
             .object([
                 "ip": .string(l.ipAddress.description),
                 "appletalk": .string(l.appleTalkAddressString),
+                "interface": .string(l.interface),
                 "kind": .string(l.kind.rawValue),
             ])
         }
@@ -347,8 +360,7 @@ public enum DaemonServiceSnapshots {
         dict["kind"] = .string("macip")
         dict["is_running"] = .bool(snap.isRunning)
         dict["gateway_name"] = .string(snap.gatewayName)
-        dict["interface"] = .string(snap.interface)
-        dict["bound_address"] = snap.boundAddress.map { .string("\($0.network).\($0.node).\($0.socket)") } ?? .null
+        dict["networks"] = encodeNetworks(snap.networks)
         dict["subnet"] = .string(snap.subnet.description)
         dict["gateway_ip"] = .string(snap.gatewayIP.description)
         dict["dns_server"] = .string(snap.dnsServer.description)
@@ -373,8 +385,7 @@ public enum DaemonServiceSnapshots {
             var tlDict: [String: DaemonValue] = [:]
             tlDict["is_running"] = .bool(s.isRunning)
             tlDict["server_name"] = .string(s.serverName)
-            tlDict["interface"] = .string(s.interface)
-            tlDict["bound_address"] = s.boundAddress.map { .string("\($0.network).\($0.node).\($0.socket)") } ?? .null
+            tlDict["networks"] = encodeNetworks(s.networks)
             tlDict["time_zone_mode"] = .string(s.timeZoneMode.rawValue)
             tlDict["requests_served"] = .int(Int(s.requestsServed))
             tlDict["invalid_requests"] = .int(Int(s.invalidRequests))

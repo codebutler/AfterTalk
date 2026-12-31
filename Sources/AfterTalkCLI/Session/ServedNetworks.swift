@@ -1,0 +1,64 @@
+// ServedNetworks.swift
+// AfterTalkCLI
+//
+// The networks that a server command runs on: all of this computer's, unless the user names one.
+
+import AFPSession
+import AppleTalkCore
+import ArgumentParser
+import Foundation
+import Shared
+import Utilities
+
+extension GlobalOptions {
+    /// The one network that the options name, or all networks of this computer if they name none.
+    func networks(
+        interface: String? = nil, transport: String? = nil, ltoudp: Bool = false, ltoudpGroup: String? = nil,
+        aurp: String? = nil, serialDevice: String? = nil
+    ) throws -> AppleTalkNetworks {
+        let given = [interface, transport, ltoudpGroup, aurp, serialDevice, receiveInterface]
+        guard ltoudp || given.contains(where: { AppleTalkDatagramOpener.given($0) != nil }) else { return .all(mode: mode) }
+        do {
+            return try .only(
+                AppleTalkDatagramOpener.resolveTransport(
+                    interface: interface, ltoudp: ltoudp, ltoudpGroup: ltoudpGroup, aurp: aurp,
+                    serialDevice: serialDevice, transport: transport
+                ),
+                mode: mode, receiveInterface: receiveInterface
+            )
+        } catch {
+            throw ValidationError(error.localizedDescription)
+        }
+    }
+}
+
+/// Tells on which networks a server runs. They can change while it does.
+enum ServedNetworks {
+    static func printStarted(at address: AppleTalkAddress, interface: String) {
+        printLine("[network] On \(interface) at \(address.network).\(address.node).\(address.socket)")
+        fflush(nil)
+    }
+
+    static func printStopped(interface: String) {
+        printLine("[network] No longer on \(interface)")
+        fflush(nil)
+    }
+
+    /// Tells about networks on which the server could not start.
+    static func printProblems(_ networks: [AppleTalkServedNetwork]) {
+        for network in networks {
+            if let problem = network.problem {
+                warn("Not on \(network.interface): \(problem)")
+            } else if let first = network.sameNetworkAs {
+                warn("\(network.interface) leads to the same network as \(first).")
+            }
+        }
+        if !networks.contains(where: { $0.address != nil }) {
+            warn("No network can be used yet. The server starts on one as soon as it can.")
+        }
+    }
+
+    private static func warn(_ text: String) {
+        try? FileHandle.standardError.write(contentsOf: Data((text.sanitizedForDisplay() + "\n").utf8))
+    }
+}

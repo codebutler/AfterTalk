@@ -83,7 +83,7 @@ extension ScreenshotCapture {
             ),
         ])
 
-        appState.timeServerService.seedDemo(interface: LToUDPConstants.interfaceString())
+        appState.timeServerService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
         appState.arapService.errorMessage = "Serial port /dev/cu.usbserial-FT232R not connected."
 
         appState.showSettings = true

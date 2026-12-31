@@ -122,7 +122,7 @@ extension ScreenshotCapture {
         appState.resolverService.selectedInterface = iface
         appState.networkInspector.seedDemo(interface: iface)
         appState.routerService.seedDemo(primaryInterface: iface)
-        appState.macIPGatewayService.seedDemo(interface: iface)
+        appState.macIPGatewayService.seedDemo(interfaces: [iface])
 
         // 1. Zones & NBP tab (All Zones + live AEP Echo Test)
         appState.resolverService.selectedTabIndex = 0

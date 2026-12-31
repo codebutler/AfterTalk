@@ -46,7 +46,6 @@ struct StoredSettingsTests {
               "autoStart": true,
               "dnsServer": "10.9.0.53",
               "gatewayName": "Gate",
-              "selectedInterface": "eth1",
               "subnetCIDR": "10.9.0.0/24"
             }
             """
@@ -61,7 +60,6 @@ struct StoredSettingsTests {
               "autoStart": true,
               "enableSNTP": true,
               "enableTimeLord": false,
-              "selectedInterface": "",
               "serverName": "Clock",
               "sntpPortText": "1123",
               "timeZoneModeRaw": "gmt"
