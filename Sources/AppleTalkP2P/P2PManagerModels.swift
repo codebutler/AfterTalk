@@ -1,0 +1,265 @@
+// P2PManagerModels.swift
+// AppleTalkP2P
+//
+// Configuration, notifications and snapshot of `P2PManager`, and the table that attributes AFP
+// sessions to peers. Shared by the native and the browser build.
+
+public import AFPServer
+public import AppleTalkCore
+import AppleTalkRouter
+import Foundation
+
+// MARK: - Configuration & Notifications
+
+public struct P2PNodeConfig: Equatable, Sendable {
+    public var displayName: String
+    public var zoneName: String
+    public var note: String
+    public var visibility: PeerVisibility
+    public var privacyPolicy: RequestPrivacyPolicy
+    public var relays: [String]
+    public var turnServer: TURNServerConfig
+    public var advertisedServices: [String]
+    public var powDifficulty: Int
+    /// Configuration for automatic safe `.softSeed` local AppleTalk LAN bridging when one or
+    /// more Trusted Peers have `allowRouterBridge == true` (Issue #399).
+    public var autoLANBridge: P2PAutoLANBridgeConfig
+
+    /// Non-blocking local host name suitable for calling from any Swift cooperative context
+    /// without invoking deprecated `Host.current()` Mach/DNS lookups.
+    public static var defaultLocalHostName: String {
+        let raw = ProcessInfo.processInfo.hostName
+        if raw.lowercased().hasSuffix(".local") {
+            return String(raw.dropLast(6))
+        }
+        return raw
+    }
+
+    public init(
+        displayName: String = P2PNodeConfig.defaultLocalHostName,
+        zoneName: String = "AfterTalk",
+        note: String = "",
+        visibility: PeerVisibility = .unlisted,
+        privacyPolicy: RequestPrivacyPolicy = .directoryAndCodes,
+        relays: [String] = TrysteroTopics.defaultRelays,
+        turnServer: TURNServerConfig = TURNServerConfig(),
+        advertisedServices: [String] = ["AppleShare"],
+        powDifficulty: Int = 12,
+        autoLANBridge: P2PAutoLANBridgeConfig = P2PAutoLANBridgeConfig()
+    ) {
+        self.displayName = displayName
+        self.zoneName = zoneName
+        self.note = note
+        self.visibility = visibility
+        self.privacyPolicy = privacyPolicy
+        self.relays = relays.isEmpty ? TrysteroTopics.defaultRelays : relays
+        self.turnServer = turnServer
+        self.advertisedServices = advertisedServices
+        self.powDifficulty = powDifficulty
+        self.autoLANBridge = autoLANBridge
+    }
+}
+
+public enum P2PNotificationEvent: Equatable, Sendable {
+    case incomingTrustRequest(PendingTrustRequest)
+    case trustAutoApproved(TrustedPeerRecord)
+    case trustAccepted(TrustedPeerRecord)
+    case peerConnected(peerID: String, displayName: String, relayed: Bool)
+    case peerDisconnected(peerID: String, displayName: String)
+    case peerRevoked(peerID: String, displayName: String)
+    /// A peer this side wants to reach is on another protocol version.
+    case peerIncompatible(peerID: String, displayName: String, problem: P2PVersionProblem)
+    case snapshotChanged
+}
+
+public struct P2PSnapshot: Equatable, Sendable {
+    public let isRunning: Bool
+    public let peerID: String
+    public let peerCode: String
+    public let fingerprint: String
+    public let virtualNetwork: UInt16
+    public let visibility: PeerVisibility
+    public let connectedRelayCount: Int
+    public let relayStatuses: [SignalingRelayStatus]
+    public let trustedPeers: [TrustedPeerRecord]
+    public let incomingRequests: [PendingTrustRequest]
+    public let outgoingRequests: [PendingTrustRequest]
+    public let blockedPeers: [BlockedPeerRecord]
+    public let directoryPeers: [DirectoryPeerCard]
+    public let connectionStates: [String: PeerConnectionState]
+    public let activeAliases: [String: [NetworkRangeAlias]]
+    public let activeGuestPeerIDs: [String]
+    /// Per-peer monotonic RX+TX frame counters keyed by peer ID (populated from browser P2P
+    /// bridge `rxFrames + txFrames` on WASI and P2P port counters when available natively).
+    public let peerPacketCounts: [String: UInt64]
+    /// Cumulative always-on low-latency DDP priority queue telemetry across P2P links.
+    public let ddpPriorityStats: P2PGameModeQueueStats
+    /// Live status of the automatic safe `.softSeed` local AppleTalk LAN bridge.
+    public let autoLANBridgeStatus: P2PAutoLANBridgeStatus
+
+    public var pendingRequestCount: Int { incomingRequests.count }
+    public var directoryCount: Int { directoryPeers.count }
+    public var onlineTrustedCount: Int {
+        trustedPeers.filter { connectionStates[$0.peerID]?.isConnected == true }.count
+    }
+    /// Total currently connected peers, counting both trusted peers and active public/browser guest peers.
+    public var onlinePeerCount: Int {
+        var connectedIDs = Set(trustedPeers.compactMap { peer in
+            connectionStates[peer.peerID]?.isConnected == true ? peer.peerID : nil
+        })
+        for guestID in activeGuestPeerIDs {
+            if connectionStates[guestID]?.isConnected ?? true {
+                connectedIDs.insert(guestID)
+            }
+        }
+        return connectedIDs.count
+    }
+
+    public init(
+        isRunning: Bool = false,
+        peerID: String = "",
+        peerCode: String = "",
+        fingerprint: String = "",
+        virtualNetwork: UInt16 = 0,
+        visibility: PeerVisibility = .unlisted,
+        connectedRelayCount: Int = 0,
+        relayStatuses: [SignalingRelayStatus] = [],
+        trustedPeers: [TrustedPeerRecord] = [],
+        incomingRequests: [PendingTrustRequest] = [],
+        outgoingRequests: [PendingTrustRequest] = [],
+        blockedPeers: [BlockedPeerRecord] = [],
+        directoryPeers: [DirectoryPeerCard] = [],
+        connectionStates: [String: PeerConnectionState] = [:],
+        activeAliases: [String: [NetworkRangeAlias]] = [:],
+        activeGuestPeerIDs: [String] = [],
+        peerPacketCounts: [String: UInt64] = [:],
+        ddpPriorityStats: P2PGameModeQueueStats = P2PGameModeQueueStats(),
+        autoLANBridgeStatus: P2PAutoLANBridgeStatus = .standby
+    ) {
+        self.isRunning = isRunning
+        self.peerID = peerID
+        self.peerCode = peerCode
+        self.fingerprint = fingerprint
+        self.virtualNetwork = virtualNetwork
+        self.visibility = visibility
+        self.connectedRelayCount = connectedRelayCount
+        self.relayStatuses = relayStatuses
+        self.trustedPeers = trustedPeers
+        self.incomingRequests = incomingRequests
+        self.outgoingRequests = outgoingRequests
+        self.blockedPeers = blockedPeers
+        self.directoryPeers = directoryPeers
+        self.connectionStates = connectionStates
+        self.activeAliases = activeAliases
+        self.activeGuestPeerIDs = activeGuestPeerIDs
+        self.peerPacketCounts = peerPacketCounts
+        self.ddpPriorityStats = ddpPriorityStats
+        self.autoLANBridgeStatus = autoLANBridgeStatus
+    }
+}
+
+// MARK: - Shared Peer Origin Resolution Table
+
+/// Thread-safe synchronous map from the AppleTalk networks each peer owns on this host to its
+/// verified ``AFPSessionOrigin``, so `AFPServerConfig.sessionOriginResolver` can resolve origins
+/// synchronously inside `ASPGetStatus` and `FPLogin` on both native and WASI builds
+/// (`docs/P2P_PROTOCOL.md` §7.3 Invariant 4).
+///
+/// The ranges are the collision-free local ones reported by `P2PAppleTalkService` and
+/// `P2PRouterPort`. Both drop datagrams from any other source network, so an address outside
+/// the table did not come from a peer.
+final class PeerOriginTable: @unchecked Sendable {
+    private struct Entry {
+        var origin: AFPSessionOrigin?
+        var serviceRanges: [AppleTalkNetworkRange] = []
+        var portRanges: [AppleTalkNetworkRange] = []
+        /// Set once the peer's link has been torn down.
+        var departedAt: ContinuousClock.Instant?
+
+        func owns(_ network: UInt16) -> Bool {
+            serviceRanges.contains { $0.contains(network) } || portRanges.contains { $0.contains(network) }
+        }
+    }
+
+    /// How long a departed peer's networks stay attributed to it. An ASP session outlives the
+    /// link by up to its two-minute tickle timeout (*Inside AppleTalk, 2nd Ed.*, Ch. 11), and
+    /// must not turn into a local-LAN session in that time.
+    private static let departedRetention: Duration = .seconds(600)
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+
+    func setOrigin(_ origin: AFPSessionOrigin, for peerID: String) {
+        updateLive(peerID) { $0.origin = origin }
+    }
+
+    /// Ranges the standalone datagram service assigned to the peer.
+    func setServiceRanges(_ ranges: [AppleTalkNetworkRange], for peerID: String) {
+        updateLive(peerID, isRelease: ranges.isEmpty) { $0.serviceRanges = ranges }
+    }
+
+    /// Ranges the peer's router port assigned to it.
+    func setPortRanges(_ ranges: [AppleTalkNetworkRange], for peerID: String) {
+        updateLive(peerID, isRelease: ranges.isEmpty) { $0.portRanges = ranges }
+    }
+
+    /// `isRelease` marks the empty-range notice of a closing link, which must not erase what a
+    /// departed peer owned.
+    private func updateLive(_ peerID: String, isRelease: Bool = false, _ change: (inout Entry) -> Void) {
+        let key = peerID.lowercased()
+        lock.lock()
+        defer { lock.unlock() }
+        var entry = entries[key]
+        if entry == nil || entry?.departedAt != nil {
+            if isRelease { return }
+            entry = Entry()
+        }
+        guard var updated = entry else { return }
+        change(&updated)
+        entries[key] = updated
+    }
+
+    func remove(peerID: String) {
+        let now = ContinuousClock.now
+        lock.lock()
+        defer { lock.unlock() }
+        entries = entries.filter { _, entry in
+            entry.departedAt.map { now - $0 < Self.departedRetention } ?? true
+        }
+        entries[peerID.lowercased()]?.departedAt = now
+    }
+
+    func resolve(_ address: AppleTalkAddress?) -> AFPSessionOrigin {
+        guard let net = address?.network, net != 0 else { return .localLAN }
+        lock.lock()
+        let owners = entries.filter { $0.value.owns(net) }
+        lock.unlock()
+        let live = owners.filter { $0.value.departedAt == nil }
+        let candidates = live.isEmpty ? owners : live
+        guard let owner = candidates.first else { return .localLAN }
+        // A network that a peer owns while its session is still being set up, or that two peers
+        // own (which remapping prevents), gets the least access rather than a guess.
+        guard candidates.count == 1, let origin = owner.value.origin else {
+            return .p2pPublicGuest(peerID: owner.key, displayName: "Guest")
+        }
+        return origin
+    }
+}
+
+/// ASCII whitespace trimmer compatible with both full `Foundation` and `FoundationEssentials` on WASI.
+func p2pTrimASCII(_ raw: String) -> String {
+    var start = raw.startIndex
+    var end = raw.endIndex
+    while start < end && (raw[start] == " " || raw[start] == "\t" || raw[start] == "\n" || raw[start] == "\r") {
+        start = raw.index(after: start)
+    }
+    while end > start {
+        let prev = raw.index(before: end)
+        if raw[prev] == " " || raw[prev] == "\t" || raw[prev] == "\n" || raw[prev] == "\r" {
+            end = prev
+        } else {
+            break
+        }
+    }
+    return String(raw[start..<end])
+}

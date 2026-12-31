@@ -24,6 +24,16 @@ public enum TrysteroTopics {
     }
 }
 
+// MARK: - Trust Inbox
+
+/// Encrypted Trust Inbox message types sealed with X25519 to the recipient's encryption key.
+public enum TrustInboxKind: String, Codable, Sendable {
+    case trustRequest = "trust_request"
+    case trustAccepted = "trust_accepted"
+    case trustRevoked = "trust_revoked"
+    case publicHello = "public_hello"
+}
+
 // MARK: - Relay Lifecycle Snapshot
 
 /// Live connection state and counters for a single Nostr/Trystero signaling relay.

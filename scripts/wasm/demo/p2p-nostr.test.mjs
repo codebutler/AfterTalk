@@ -641,6 +641,28 @@ test('public guests are limited, never replace a trusted peer and leave with pub
   bridge.stop();
 });
 
+test('an offer that arrives after the peer\'s answer does not end the link', async () => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const [low, high] = [seededIdentity(1), seededIdentity(2)].sort((a, b) => (a.peerID < b.peerID ? -1 : 1));
+  const bridge = makeBridge(high, MockNostrWebSocket, { RTCPeerConnectionImpl: createMockRTCClass(), storage: null });
+  bridge.start();
+  await bridge.initiateWebRTCConnection(low.peerID, low.encryptionPublicKeyHex, 'P', false);
+  const session = () => bridge._webrtcSessions.get(low.peerID);
+  const { sessionNonce } = session();
+  const key = derivePairwiseKey(low, high.encryptionPublicKeyHex);
+  const now = Math.floor(Date.now() / 1000);
+  const deliver = async (kind, nonce, timestamp) => bridge._handlePairwiseEvent(
+    bridge._pairwisePeers.get(low.peerID),
+    await encryptPairwiseSignal({ version: P2P_PROTOCOL_VERSION, kind, fromPeerID: low.peerID, sessionNonce: nonce, sdp: 'v=0', timestamp }, key),
+  );
+  await deliver('answer', sessionNonce, now);
+  await deliver('offer', 'late', now);
+  assert.equal(session().sessionNonce, sessionNonce);
+  await deliver('offer', 'newer', now + 1);
+  assert.equal(session().sessionNonce, 'newer');
+  bridge.stop();
+});
+
 test('a failed trusted link is offered again with growing pauses', async (t) => {
   const { MockNostrWebSocket } = createMockNostrRelayFactory();
   const peer = seededIdentity(1);

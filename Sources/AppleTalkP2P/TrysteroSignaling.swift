@@ -151,14 +151,6 @@ public struct SignedDirectoryCard: Codable, Equatable, Sendable {
     }
 }
 
-/// Encrypted Trust Inbox message types sealed with X25519 to the recipient's encryption key.
-public enum TrustInboxKind: String, Codable, Sendable {
-    case trustRequest = "trust_request"
-    case trustAccepted = "trust_accepted"
-    case trustRevoked = "trust_revoked"
-    case publicHello = "public_hello"
-}
-
 /// A signed Trust Inbox message (`docs/P2P_PROTOCOL.md` §3.4).
 ///
 /// It names the recipient, so that whoever receives a message cannot seal it again to somebody
