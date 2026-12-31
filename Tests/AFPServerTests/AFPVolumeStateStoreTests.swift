@@ -195,6 +195,24 @@ struct AFPVolumeStateStoreTests {
         #expect(try await fixture.volume().createDirectory(directoryID: 2, name: "two") == one + 1)
     }
 
+    @Test("A finished store is free for the next server at once, and a late save leaves it alone")
+    func finishReleases() async throws {
+        let fixture = try Fixture()
+        let (first, contents) = try AFPVolumeStateStore.open(root: fixture.share, directory: fixture.stores)
+        try await first.finish(AFPVolumeState(), next: contents.nextID)
+
+        // `first` is still referenced below, as it is by its own queue just after it finished.
+        let (second, reopened) = try AFPVolumeStateStore.open(root: fixture.share, directory: fixture.stores)
+        #expect(reopened.stoppedCleanly && reopened.nextID == contents.nextID)
+        let file = try fixture.storeFile(".db"), bytes = try Data(contentsOf: file)
+        var late = AFPVolumeState()
+        late.desktop.comments = [2: Data("late".utf8)]
+        _ = try await first.write(late)
+        #expect(try Data(contentsOf: file) == bytes)
+        _ = try await second.write(late)
+        #expect(try Data(contentsOf: file) != bytes)
+    }
+
     // MARK: - Damage
 
     @Test("A damaged store is kept aside and the folder is served with new IDs", arguments: [
