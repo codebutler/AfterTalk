@@ -61,7 +61,7 @@
 <p>Any vintage Mac with built-in Ethernet, a NuBus or PDS Ethernet card, or a SCSI-to-Ethernet adapter works directly over AppleTalk Phase 2 (EtherTalk).</p>
 <ol>
 <li>Connect your vintage Mac and modern computer to the same unmanaged Ethernet switch, or directly to each other with an Ethernet cable.</li>
-<li>On <strong>macOS</strong>, <strong>Setup Assistant</strong> installs the <strong>AfterTalk Helper</strong> automatically so AfterTalk can use physical Ethernet without <code dir="auto">sudo</code>. On <strong>Linux</strong>, the <code dir="auto">.deb</code> and Arch packages configure Ethernet access automatically on install.</li>
+<li>On <strong>macOS</strong>, <strong>Setup Assistant</strong> installs the <strong>AfterTalk Helper</strong> automatically so AfterTalk can use physical Ethernet without <code dir="auto">sudo</code>. On <strong>Linux</strong>, the <code dir="auto">.deb</code> and Arch packages give Ethernet access to the members of the <code dir="auto">aftertalk</code> group. Run <code dir="auto">sudo usermod -aG aftertalk $USER</code> once, then log out and in again.</li>
 <li>Open <strong>Settings → Network → Interfaces</strong>. Leave <strong>Automatically use all active interfaces</strong> selected, or clear it to pick a specific wired Ethernet port.</li>
 </ol>
 <p><img src="/AfterTalk/gui/light/network-interfaces.png" alt="Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces">

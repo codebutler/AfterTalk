@@ -198,7 +198,7 @@ swift build -c release --product aft
 
 - **macOS 26+ app with Finder mounts:** Install [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), run `xcodegen generate`, and build the `AfterTalk` scheme in Xcode.
 - **macOS 15+ (CLI & desktop app without Finder mounts):** Run `swift build -c release`.
-- **Linux desktop app:** Install SDL3, OpenGL, `libpng`, and `fuse3` development packages, then run `swift build -c release`. For rootless Ethernet AppleTalk on source builds, run `sudo setcap cap_net_raw,cap_net_admin=eip .build/release/aft`.
+- **Linux desktop app:** Install SDL3, OpenGL, `libpng`, and `fuse3` development packages, then run `swift build -c release`. For rootless Ethernet AppleTalk on source builds, run `sudo setcap cap_net_raw,cap_net_bind_service=ep .build/release/aft`.
 
 ### Verify downloads (SHA-256)
 
@@ -231,7 +231,7 @@ AfterTalk supports every common way vintage Macs connect to a local network — 
 Any vintage Mac with built-in Ethernet, a NuBus or PDS Ethernet card, or a SCSI-to-Ethernet adapter works directly over AppleTalk Phase 2 (EtherTalk).
 
 1. Connect your vintage Mac and modern computer to the same unmanaged Ethernet switch, or directly to each other with an Ethernet cable.
-2. On **macOS**, **Setup Assistant** installs the **AfterTalk Helper** automatically so AfterTalk can use physical Ethernet without `sudo`. On **Linux**, the `.deb` and Arch packages configure Ethernet access automatically on install.
+2. On **macOS**, **Setup Assistant** installs the **AfterTalk Helper** automatically so AfterTalk can use physical Ethernet without `sudo`. On **Linux**, the `.deb` and Arch packages give Ethernet access to the members of the `aftertalk` group. Run `sudo usermod -aG aftertalk $USER` once, then log out and in again.
 3. Open **Settings → Network → Interfaces**. Leave **Automatically use all active interfaces** selected, or clear it to pick a specific wired Ethernet port.
 
 ![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](https://codebutler.github.io/AfterTalk/gui/light/network-interfaces.png)
@@ -2519,7 +2519,7 @@ Check GitHub Releases against your installed version and print channel-specific 
 
 ### Linux & Raspberry Pi (`systemd`)
 
-Install `aftertalk-cli` from the [APT repository](https://codebutler.github.io/AfterTalk/docs/install/#linux) (which grants `cap_net_raw` and `cap_net_admin` to `/usr/bin/aft`), then create a systemd service unit:
+Install `aftertalk-cli` from the [APT repository](https://codebutler.github.io/AfterTalk/docs/install/#linux) (which lets members of the `aftertalk` group use Ethernet AppleTalk and ports below 1024), then create a systemd service unit:
 
 ```ini title="/etc/systemd/system/aftertalk-afp.service"
 [Unit]
@@ -2534,7 +2534,7 @@ Environment="AFTERTALK_SERVER_PASSWORD=changeme"
 ExecStart=/usr/bin/aft afp serve --interface eth0 --tcp --name "Pi AppleShare" --auth-user pi --no-guest --volume /srv/mac-share:Shared
 Restart=on-failure
 RestartSec=5
-AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+SupplementaryGroups=aftertalk
 
 [Install]
 WantedBy=multi-user.target
@@ -2869,11 +2869,12 @@ When managing services and transports through MCP tools (`talk_list_interfaces`,
 - **TashTalk v2 Self-ID & hotplug:** Pass `probe_tashtalk: true` to `talk_list_interfaces` to probe USB serial bridges via Self-ID (`0x04`), omit `serial_device` (or pass `"auto"`) on `type: "tashtalk"` transports, and configure `tashtalk@auto:<net>:<zone>` plus optional `tashtalk_hotplug: false` on `router` services (whose `service_status` counters include `bogus_source_drops`).
 - **Passwords from the environment (`password_env` and the other `…_env` arguments):** The variable's name must begin with `AFTERTALK_`, so an assistant cannot send any other secret of this computer to a server. `credentials.mode: "env"` without `password_env` uses `AFTERTALK_PASSWORD`; nothing is taken from the environment unless a call asks for it. For AFP servers that accept passwords only unencrypted, pass `uam: "cleartext"` where the tool has it, or `allow_cleartext_password: true` in `credentials`.
 - **Saved servers:** With `saved_server`, the server signs in with the user name and password that the AfterTalk desktop app saved for that entry, on macOS and on Linux. If you give another `username`, it uses the password saved for that user. On macOS, the Keychain may ask you to allow access.
+- **Passwords in service configurations:** The `netboot` service takes `afp_password_env`, and a bridged volume takes `password_env` and `volume_password_env`, in place of the password itself.
 - **Read-only clients and captured passwords:** `talk_sniff` and `talk_packets` always hide passwords from read-only clients. `redact_credentials: false` has no effect for them.
 - **Read-only clients and stored passwords:** A read-only client chooses which server it signs in to, so it cannot use passwords that this computer holds: `password_env` and the other `…_env` arguments, `credentials.mode` `env`, `saved` or `keychain`, and saved servers with a password. The call fails with "Read-only clients cannot use passwords stored on this computer". Such a client can sign in as guest or with a `password` it was given. This also applies to every client of a server started with `--read-only`.
 - **Saved servers:** Pass either `saved_server` or `transport`. A saved password is only sent to the saved address.
 - **Ports that dial-in and MacIP clients may reach (`arap`, `macip`):** Clients reach the standard ports of AfterTalk's services on this computer. List others in `additional_host_ports` (for example `[8080]`).
-- **Classic AFP server quirk guards & bridged TCP proxy volumes (`afp_server` / `file_sharing`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` (boolean, server-wide or per-volume), `guest_write` (boolean, default `false`, server-wide or per-volume: lets guests change files), `uam_policy` (`"uniform"`, `"all"`, `"strict-tcp"`, `"modern-tcp"`; only `"all"` or an explicit list offers Cleartext on TCP/IP), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Bridge upstream AFP-over-TCP servers directly without host mounting by passing `proxy_volumes: [{ host, port?, volume, display_name?, username?, password?, password_env?, guest?, read_only?, guest_write?, allow_cleartext_password? }]` (or `afp://...` URLs) in `service_start` or live via `service_action(action: "add_volume", params: { kind: "remote_afp", ... })`; `service_status` and `list_volumes` report bridged volume metadata with passwords redacted. Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
+- **Classic AFP server quirk guards & bridged TCP proxy volumes (`afp_server` / `file_sharing`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` (boolean, server-wide or per-volume), `guest_write` (boolean, default `false`, server-wide or per-volume: lets guests change files), `uam_policy` (`"uniform"`, `"all"`, `"strict-tcp"`, `"modern-tcp"`; only `"all"` or an explicit list offers Cleartext on TCP/IP), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Bridge upstream AFP-over-TCP servers directly without host mounting by passing `proxy_volumes: [{ host, port?, volume, display_name?, username?, password?, password_env?, volume_password_env?, guest?, read_only?, guest_write?, allow_cleartext_password? }]` (or `afp://...` URLs) in `service_start` or live via `service_action(action: "add_volume", params: { kind: "remote_afp", ... })`; `service_status` and `list_volumes` report bridged volume metadata with passwords redacted. Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
 
 # WebAssembly
 
