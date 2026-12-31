@@ -495,6 +495,7 @@ struct P2PLinkAndGuestTests {
         private var published: [(topic: String, content: String)] = []
         private var blocked = false
         private var relayCount: Int?
+        private var onSetRelays: (@Sendable () async -> Void)?
 
         init(_ client: InMemorySignalingClient) { self.client = client }
 
@@ -504,6 +505,9 @@ struct P2PLinkAndGuestTests {
         func contents(_ topic: String) -> [String] {
             lock.withLock { published.filter { $0.topic == topic }.map(\.content) }
         }
+
+        func whenRelaysChange(_ action: @escaping @Sendable () async -> Void) { lock.withLock { onSetRelays = action } }
+        func setRelays(_: [String]) async { await lock.withLock { onSetRelays }?() }
 
         func start() async { await client.start() }
         func stop() async { await client.stop() }
@@ -545,6 +549,48 @@ struct P2PLinkAndGuestTests {
         )
         store.approveIncoming(peerID: peer.peerID)
         return store
+    }
+
+    @Test("Going Unlisted with new relays does not announce the node on them")
+    func unlistedWithNewRelays() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(try NodeIdentity(), signaling: signaling, visibility: .discoverable)
+        await node.start()
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 1)
+
+        await node.updateConfig(announce: true) {
+            $0.relays = ["ws://127.0.0.1:1/"]
+            $0.visibility = .unlisted
+        }
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 1)
+
+        await node.updateConfig {
+            $0.relays = ["ws://127.0.0.1:2/"]
+            $0.visibility = .discoverable
+        }
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 2)
+        await node.stop()
+    }
+
+    @Test("Leaving Public mode ends guest access before the new relays are connected")
+    func guestsWithNewRelays() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(try NodeIdentity(), signaling: signaling, visibility: .publicOpen)
+        await node.start()
+        await node.admitTestGuest(try NodeIdentity())
+        #expect(await node.publicGuests.count == 1)
+
+        await confirmation { relaysChanged in
+            signaling.whenRelaysChange {
+                #expect(await node.publicGuests.isEmpty)
+                relaysChanged()
+            }
+            await node.updateConfig {
+                $0.relays = ["ws://127.0.0.1:1/"]
+                $0.visibility = .unlisted
+            }
+        }
+        await node.stop()
     }
 
     private func isConnected(_ manager: P2PManager, to peer: NodeIdentity) async -> Bool {
@@ -837,15 +883,14 @@ struct P2PLinkAndGuestTests {
         let node = manager(alice, store: store(trusting: bob), signaling: signaling)
         await node.start()
         #expect(await poll { signaling.contents(pairTopic).count == 1 })
-        #expect(await poll { await node.snapshot().connectionStates[bob.peerID] == .connecting })
+        // The link shows as connecting shortly before its session is set up.
+        #expect(await poll { await node.hasSession(with: bob.peerID) })
+        #expect(await node.snapshot().connectionStates[bob.peerID] == .connecting)
         await node.recoverLinks()
         #expect(await node.snapshot().connectionStates[bob.peerID] == .connecting)
         signaling.setRelayCount(1)
-        // The node only looks at links that are fully set up, which may be a moment after the offer.
-        #expect(await poll {
-            await node.recoverLinks()
-            return signaling.contents(pairTopic).count == 2
-        })
+        await node.recoverLinks()
+        #expect(await poll { signaling.contents(pairTopic).count == 2 })
         await node.stop()
     }
 
@@ -963,4 +1008,12 @@ struct P2PLinkAndGuestTests {
         await alice.close()
         await bob.close()
     }
+}
+
+private extension P2PManager {
+    func admitTestGuest(_ guest: NodeIdentity) {
+        publicGuests[guest.peerID] = PublicGuest(keys: guest.keys.publicKeys, displayName: "G", isInbound: true)
+    }
+
+    func hasSession(with peerID: String) -> Bool { activeSessions[peerID] != nil }
 }

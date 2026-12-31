@@ -8,8 +8,6 @@
 import AppleTalkRouter
 import Foundation
 import HybridCrypto
-import NIOCore
-import NIOPosix
 import TestSupport
 import Testing
 @testable import AppleTalkCore
@@ -74,32 +72,6 @@ struct P2PRestartAndTrustTests {
         #expect(await eventually { !annasStore.incomingRequests.isEmpty })
         await annasNode.stop()
         await bensNode.stop()
-    }
-
-    @Test("A relay that never answers does not collect connections")
-    func silentRelay() async throws {
-        final class Connections: @unchecked Sendable {
-            private let lock = NSLock()
-            private var opened = 0, open = 0
-            func add(_ change: Int) { lock.withLock { open += change; if change > 0 { opened += 1 } } }
-            var count: (opened: Int, open: Int) { lock.withLock { (opened, open) } }
-        }
-        let connections = Connections()
-        let relay = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .childChannelInitializer { channel in
-                connections.add(1)
-                channel.closeFuture.whenComplete { _ in connections.add(-1) }
-                return channel.eventLoop.makeSucceededVoidFuture()
-            }
-            .bind(host: "127.0.0.1", port: 0).get()
-        let port = try #require(relay.localAddress?.port)
-        let pool = NostrRelayPool(relayURLs: ["ws://127.0.0.1:\(port)/"])
-        await pool.start()
-        #expect(await eventually { connections.count.opened >= 1 })
-        #expect(await eventually { connections.count.open == 0 }, "The attempt that timed out left its connection open.")
-        await pool.stop()
-        #expect(await eventually { connections.count.open == 0 })
-        try await relay.close().get()
     }
 
     @Test("Two people who ask each other are trusted once")

@@ -91,6 +91,44 @@ struct NostrRelayPoolTests {
         try await first.close().get()
         try await second.close().get()
     }
+
+    @Test("Changing all relays forgets the peers seen on the old ones, keeping one relay does not")
+    func directoryAfterRelayChange() async throws {
+        let manager = P2PManager(
+            identity: try NodeIdentity(), trustStore: TrustStore(storageURL: nil),
+            config: P2PNodeConfig(relays: ["ws://127.0.0.1:1/", "ws://127.0.0.1:2/"]), enableSTUN: false
+        )
+        await manager.addDirectoryCard(DirectoryPeerCard(peerID: "ab", displayName: "P", zoneName: "Z"))
+        await manager.updateConfig { $0.relays = ["ws://127.0.0.1:2/", "ws://127.0.0.1:3/"] }
+        #expect(await manager.directoryCards.count == 1)
+        await manager.updateConfig { $0.relays = ["ws://127.0.0.1:4/"] }
+        #expect(await manager.directoryCards.isEmpty)
+    }
+
+    /// A relay's port that accepts the connection and then says nothing.
+    @Test("The connection to a relay that never finishes the handshake is closed")
+    func stalledHandshake() async throws {
+        let accepted = MultiThreadedEventLoopGroup.singleton.next().makePromise(of: (any Channel).self)
+        let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                accepted.succeed(channel)
+                return channel.eventLoop.makeSucceededVoidFuture()
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let port = try #require(server.localAddress?.port)
+        let pool = NostrRelayPool(relayURLs: ["ws://127.0.0.1:\(port)/"])
+        await pool.start()
+        let connection = try await accepted.futureResult.get()
+        // Ends only if the pool closes its side.
+        try await connection.closeFuture.get()
+        #expect(await pool.connectedRelayCount() == 0)
+        await pool.stop()
+        try await server.close().get()
+    }
+}
+
+private extension P2PManager {
+    func addDirectoryCard(_ card: DirectoryPeerCard) { directoryCards[card.peerID] = card }
 }
 
 #endif // !os(WASI)
