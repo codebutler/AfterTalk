@@ -557,6 +557,8 @@ final class FileSharingService {
         p2pAudience: AFPP2PAudience = .localLANOnly,
         isTimeMachineTarget: Bool = false,
         quotaMegabytes: UInt64? = nil,
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
+        autoRestoreTypeCreator: Bool = false,
         guestReadOnly: Bool = true
     ) async -> (volume: SharedVolumeConfig, volumeID: UInt16?)? {
         guard !volumes.contains(where: { $0.path == path }) else { return nil }
@@ -588,6 +590,8 @@ final class FileSharingService {
             isReadOnly: effectiveRO,
             isTimeMachineTarget: (kind == .diskImage) ? false : (isTimeMachineTarget && !effectiveRO),
             quotaMegabytes: (kind == .diskImage) ? nil : quotaMegabytes,
+            legacyVolumeSizeCap: legacyVolumeSizeCap,
+            autoRestoreTypeCreator: autoRestoreTypeCreator,
             guestReadOnly: guestReadOnly
         )
         errorMessage = ""
@@ -796,6 +800,8 @@ final class FileSharingService {
         p2pAudience: AFPP2PAudience? = nil,
         isTimeMachineTarget: Bool? = nil,
         quotaMegabytes: UInt64?? = nil,
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap? = nil,
+        autoRestoreTypeCreator: Bool? = nil,
         guestReadOnly: Bool? = nil
     ) async -> Bool {
         let matchIndex: Int? = {
@@ -816,6 +822,10 @@ final class FileSharingService {
         if let isTimeMachineTarget { volumes[idx].isTimeMachineTarget = isImage ? false : isTimeMachineTarget }
         if let quotaMegabytes {
             volumes[idx].quotaMegabytes = isImage ? nil : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
+        }
+        if let legacyVolumeSizeCap { volumes[idx].legacyVolumeSizeCap = legacyVolumeSizeCap }
+        if let autoRestoreTypeCreator {
+            volumes[idx].autoRestoreTypeCreator = volumes[idx].kind == .folder && autoRestoreTypeCreator
         }
         let updated = volumes[idx]
         persistConfig()
@@ -841,7 +851,9 @@ final class FileSharingService {
             isReadOnly: effectiveRO,
             access: access,
             isTimeMachineTarget: effectiveTM,
-            quotaMegabytes: quotaUpdate
+            quotaMegabytes: quotaUpdate,
+            legacyVolumeSizeCap: legacyVolumeSizeCap,
+            autoRestoreTypeCreator: autoRestoreTypeCreator
         )
     }
 
@@ -861,7 +873,9 @@ final class FileSharingService {
                 quotaMegabytes: (vol.isDiskImage || vol.isRemoteAFP) ? nil : vol.quotaMegabytes,
                 isDiskImage: vol.isDiskImage,
                 isRemoteAFP: vol.isRemoteAFP,
-                remoteAFPConfig: vol.remoteAFPConfig?.withoutSecrets()
+                remoteAFPConfig: vol.remoteAFPConfig?.withoutSecrets(),
+                legacyVolumeSizeCap: vol.legacyVolumeSizeCap,
+                autoRestoreTypeCreator: vol.autoRestoreTypeCreator
             )
         }
     }

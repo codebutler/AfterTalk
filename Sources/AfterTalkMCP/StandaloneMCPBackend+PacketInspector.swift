@@ -8,7 +8,7 @@
 #if !os(WASI)
 public import Foundation
 public import MCP
-public import AppleTalkCore
+import AppleTalkCore
 public import AfterTalkDaemon
 
 extension StandaloneMCPBackend {
@@ -23,7 +23,7 @@ extension StandaloneMCPBackend {
         includeHex: Bool,
         redactCredentials: Bool
     ) async throws -> Value {
-        let allowed = parseProtocolFilter(protocols)
+        let allowed = Self.parseProtocolFilter(protocols)
         let tx = try resolveAppleTalkTransport(transport)
         let opened = try await openDatagramIO(transport: tx, replySocket: 0x20)
         var captured: [DecodedAppleTalkPacket] = []
@@ -93,7 +93,35 @@ extension StandaloneMCPBackend {
         includeHex: Bool,
         redactCredentials: Bool
     ) async throws -> Value {
-        let snap = await daemonSupervisor.packetBufferSnapshot()
+        try Self.queryPackets(
+            in: await daemonSupervisor.packetBufferSnapshot(),
+            packetID: packetID,
+            protocols: protocols,
+            search: search,
+            source: source,
+            destination: destination,
+            sinceID: sinceID,
+            limit: limit,
+            includeDetails: includeDetails,
+            includeHex: includeHex,
+            redactCredentials: redactCredentials
+        )
+    }
+
+    /// Finds packets in `snap`, the buffer of the daemon's packet monitor or of the app's.
+    public nonisolated static func queryPackets(
+        in snap: DaemonSupervisor.PacketBufferSnapshot,
+        packetID: String?,
+        protocols: [String]?,
+        search: String?,
+        source: String?,
+        destination: String?,
+        sinceID: UInt64?,
+        limit: Int,
+        includeDetails: Bool,
+        includeHex: Bool,
+        redactCredentials: Bool
+    ) throws -> Value {
         if let pidStr = packetID {
             let targetID: UInt64?
             if pidStr.lowercased() == "selected" {
@@ -168,40 +196,20 @@ extension StandaloneMCPBackend {
 
     // MARK: - Formatting Helpers
 
-    func parseProtocolFilter(_ list: [String]?) -> Set<AppleTalkPacketProtocol> {
+    private nonisolated static func parseProtocolFilter(_ list: [String]?) -> Set<AppleTalkPacketProtocol> {
         guard let list, !list.isEmpty else { return [] }
         return AppleTalkPacketProtocol.parseFilterList(list.joined(separator: ",")).protocols
     }
 
-    public nonisolated static func encodePacket(
+    private nonisolated static func encodePacket(
         _ pkt: DecodedAppleTalkPacket,
         includeDetails: Bool,
         includeHex: Bool,
         redactCredentials: Bool
     ) -> Value {
-        var obj: [String: Value] = [
-            "id": .int(Int(pkt.id)),
-            "timestamp": .string(ISO8601DateFormatter().string(from: pkt.timestamp)),
-            "interface": .string(pkt.interface),
-            "protocol": .string(pkt.protocolKind.displayLabel),
-            "source": .string(pkt.sourceAddress),
-            "destination": .string(pkt.destinationAddress),
-            "length": .int(pkt.length),
-            "summary": .string(pkt.summary),
-            "has_redacted_credentials": .bool(!pkt.redactedByteRanges.isEmpty),
-        ]
-        if let sMac = pkt.sourceMAC { obj["source_mac"] = .string(sMac) }
-        if let dMac = pkt.destinationMAC { obj["destination_mac"] = .string(dMac) }
-        if includeDetails {
-            obj["details"] = .array(pkt.details.map { .object(["field": .string($0.field), "value": .string($0.value)]) })
-        }
-        if includeHex {
-            let dump = redactCredentials
-                ? pkt.formattedHexDump()
-                : DecodedAppleTalkPacket.formatHexDump(pkt.rawPayload, redactedRanges: [])
-            obj["hex_dump"] = .string(dump)
-        }
-        return .object(obj)
+        DaemonServiceSnapshots.encodePacket(
+            pkt, includeDetails: includeDetails, includeHex: includeHex, redactCredentials: redactCredentials
+        ).toMCPValue()
     }
 
     public nonisolated static func parseHexOrBase64(_ input: String) throws -> Data {

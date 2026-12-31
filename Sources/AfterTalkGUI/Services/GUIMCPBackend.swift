@@ -1,13 +1,8 @@
 // GUIMCPBackend.swift
 // AfterTalkGUI
 //
-// Live `AfterTalkMCPBackend` hosted inside `AfterTalkGUI`:
-// - Wraps `StandaloneMCPBackend` for all stateless protocol execution (zero duplication)
-// - Exposes live GUI Finder sessions, live FSKit/FUSE mounts, and live `P2PService`
-//   manager state & peer actions
-// - Extensions split out Packet Monitor (`GUIMCPBackend+PacketMonitor.swift`),
-//   Managed Services (`GUIMCPBackend+Services.swift`), and GUI Bridge
-//   (`GUIMCPBackend+GUIBridge.swift`).
+// The MCP calls whose answer depends on the running app: its Finder windows, mounts and peers here,
+// its packet monitor, services and windows in the extensions.
 
 import AfterTalkDaemon
 import Foundation
@@ -17,24 +12,19 @@ import Shared
 import AppleTalkP2P
 import AfterTalkClient
 
-/// Live `AfterTalkMCPBackend` hosted inside `AfterTalkGUI`.
+/// Answers the MCP calls that depend on the running app. All others go to ``standalone``.
 final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
     typealias Value = MCP.Value
-    public let configuration: MCPConfiguration
-    public let eventBus: MCPEventBus
-    public var coordinator: MachineCoordinator { standalone.coordinator }
+    let standalone: StandaloneMCPBackend
+    var eventBus: MCPEventBus { standalone.eventBus }
 
     weak var appState: AppState?
-    let standalone: StandaloneMCPBackend
     private let aliasLock = NSLock()
     private var guiServiceAliases: [String: String] = [:]
 
     init(appState: AppState, configuration: MCPConfiguration) {
         self.appState = appState
-        self.configuration = configuration
-        let bus = MCPEventBus()
-        self.eventBus = bus
-        self.standalone = StandaloneMCPBackend(configuration: configuration, eventBus: bus)
+        self.standalone = StandaloneMCPBackend(configuration: configuration)
     }
 
     func resolveGUIServiceID(_ serviceID: String) -> String? {
@@ -60,7 +50,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         await standalone.shutdown()
     }
 
-    // MARK: - Capabilities & Discovery
+    // MARK: - Capabilities
 
     func capabilitiesSnapshot() async -> Value {
         let base = await standalone.capabilitiesSnapshot()
@@ -70,67 +60,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         return .object(dict)
     }
 
-    func listInterfaces() async -> Value {
-        await standalone.listInterfaces()
-    }
-
-    func savedServersSnapshot() async -> Value {
-        await standalone.savedServersSnapshot()
-    }
-
-    func listZones(transport: TransportSpec?, localOnly: Bool, timeoutSeconds: Double) async throws -> Value {
-        try await standalone.listZones(transport: transport, localOnly: localOnly, timeoutSeconds: timeoutSeconds)
-    }
-
-    func discoverNetwork(
-        transport: TransportSpec?,
-        nbpObject: String?,
-        nbpType: String?,
-        zone: String?,
-        probeAFP: Bool,
-        groupByMachine: Bool,
-        timeoutSeconds: Double,
-        gamesOnly: Bool = false
-    ) async throws -> Value {
-        try await standalone.discoverNetwork(
-            transport: transport,
-            nbpObject: nbpObject,
-            nbpType: nbpType,
-            zone: zone,
-            probeAFP: probeAFP,
-            groupByMachine: groupByMachine,
-            timeoutSeconds: timeoutSeconds,
-            gamesOnly: gamesOnly
-        )
-    }
-
-    func probeTarget(
-        target: String,
-        transport: TransportSpec?,
-        checks: [String]?,
-        pingCount: Int,
-        payloadSize: Int,
-        deep: Bool,
-        username: String?,
-        password: String?
-    ) async throws -> Value {
-        try await standalone.probeTarget(
-            target: target,
-            transport: transport,
-            checks: checks,
-            pingCount: pingCount,
-            payloadSize: payloadSize,
-            deep: deep,
-            username: username,
-            password: password
-        )
-    }
-
-    func networkTopologySnapshot() async -> Value {
-        await standalone.networkTopologySnapshot()
-    }
-
-    // MARK: - AFP Sessions & File Operations (delegated + GUI Finder window visibility)
+    // MARK: - AFP Sessions
 
     func sessionsSnapshot() async -> Value {
         let base = await standalone.sessionsSnapshot()
@@ -151,10 +81,6 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         guard case .object(var dict) = base else { return base }
         dict["gui_finder_windows"] = .array(guiWindows)
         return .object(dict)
-    }
-
-    func sessionMessagesSnapshot(sessionID: String) async throws -> Value {
-        try await standalone.sessionMessagesSnapshot(sessionID: sessionID)
     }
 
     func connectAFP(
@@ -192,232 +118,6 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         guard case .object(var dict) = base else { return base }
         dict["opened_in_gui"] = .bool(openedGUI)
         return .object(dict)
-    }
-
-    func changeAFPPassword(
-        savedServer: String?,
-        transport: TransportSpec?,
-        username: String,
-        oldPasswordEnv: String?,
-        newPasswordEnv: String?,
-        uam: String?
-    ) async throws -> Value {
-        try await standalone.changeAFPPassword(
-            savedServer: savedServer,
-            transport: transport,
-            username: username,
-            oldPasswordEnv: oldPasswordEnv,
-            newPasswordEnv: newPasswordEnv,
-            uam: uam
-        )
-    }
-
-    func disconnectAFP(sessionID: String) async throws -> Value {
-        try await standalone.disconnectAFP(sessionID: sessionID)
-    }
-
-    func manageVolumes(sessionID: String, action: String, volume: String?, volumePasswordEnv: String?) async throws -> Value {
-        try await standalone.manageVolumes(sessionID: sessionID, action: action, volume: volume, volumePasswordEnv: volumePasswordEnv)
-    }
-
-    func listFiles(target: FileTarget, includeHidden: Bool) async throws -> Value {
-        try await standalone.listFiles(target: target, includeHidden: includeHidden)
-    }
-
-    func statFile(target: FileTarget, includeRecursiveSize: Bool) async throws -> Value {
-        try await standalone.statFile(target: target, includeRecursiveSize: includeRecursiveSize)
-    }
-
-    func readFile(target: FileTarget, fork: String, encoding: String, offset: Int?, length: Int?) async throws -> Value {
-        try await standalone.readFile(target: target, fork: fork, encoding: encoding, offset: offset, length: length)
-    }
-
-    func writeFile(
-        sessionID: String,
-        volume: String?,
-        path: String,
-        content: String,
-        encoding: String,
-        fileType: String?,
-        creator: String?,
-        overwrite: Bool,
-        createParents: Bool
-    ) async throws -> Value {
-        try await standalone.writeFile(
-            sessionID: sessionID,
-            volume: volume,
-            path: path,
-            content: content,
-            encoding: encoding,
-            fileType: fileType,
-            creator: creator,
-            overwrite: overwrite,
-            createParents: createParents
-        )
-    }
-
-    func transferFile(
-        source: FileTarget,
-        destination: FileTarget,
-        preserveMetadata: Bool,
-        overwrite: Bool,
-        createParents: Bool,
-        clearHasBeenInited: Bool,
-        progress: MCPProgressReporter?
-    ) async throws -> Value {
-        try await standalone.transferFile(
-            source: source,
-            destination: destination,
-            preserveMetadata: preserveMetadata,
-            overwrite: overwrite,
-            createParents: createParents,
-            clearHasBeenInited: clearHasBeenInited,
-            progress: progress
-        )
-    }
-
-    func transfersSnapshot() async -> Value {
-        await standalone.transfersSnapshot()
-    }
-
-    func manageEntry(sessionID: String, action: String, path: String, destination: String?, volume: String?, recursive: Bool) async throws -> Value {
-        try await standalone.manageEntry(sessionID: sessionID, action: action, path: path, destination: destination, volume: volume, recursive: recursive)
-    }
-
-    // MARK: - Classic Mac Metadata, Resources, Icons & Archives
-
-    func macMetadata(action: String, target: FileTarget, fileType: String?, creator: String?) async throws -> Value {
-        try await standalone.macMetadata(action: action, target: target, fileType: fileType, creator: creator)
-    }
-
-    func listResources(target: FileTarget, resourceType: String?) async throws -> Value {
-        try await standalone.listResources(target: target, resourceType: resourceType)
-    }
-
-    func readResource(target: FileTarget, resourceType: String, resourceID: Int16, format: String) async throws -> (payload: Value, mediaContent: [Tool.Content]) {
-        try await standalone.readResource(target: target, resourceType: resourceType, resourceID: resourceID, format: format)
-    }
-
-    func getIcon(target: FileTarget?, sessionID: String?, creator: String?, fileType: String?, size: Int) async throws -> (payload: Value, pngData: Data) {
-        try await standalone.getIcon(target: target, sessionID: sessionID, creator: creator, fileType: fileType, size: size)
-    }
-
-    func encodeArchive(source: FileTarget, outputLocalPath: String, format: String, macBinaryVersion: Int?, overwrite: Bool) async throws -> Value {
-        try await standalone.encodeArchive(source: source, outputLocalPath: outputLocalPath, format: format, macBinaryVersion: macBinaryVersion, overwrite: overwrite)
-    }
-
-    func unpackArchive(
-        source: FileTarget,
-        destination: FileTarget?,
-        maxDepth: Int,
-        maxTotalBytes: Int64,
-        maxFileCount: Int,
-        unpackDiskImages: Bool,
-        unpackZip: Bool,
-        strictDepth: Bool,
-        dryRun: Bool,
-        wrapMultipleRoots: Bool,
-        clearHasBeenInited: Bool,
-        createParents: Bool
-    ) async throws -> Value {
-        try await standalone.unpackArchive(
-            source: source,
-            destination: destination,
-            maxDepth: maxDepth,
-            maxTotalBytes: maxTotalBytes,
-            maxFileCount: maxFileCount,
-            unpackDiskImages: unpackDiskImages,
-            unpackZip: unpackZip,
-            strictDepth: strictDepth,
-            dryRun: dryRun,
-            wrapMultipleRoots: wrapMultipleRoots,
-            clearHasBeenInited: clearHasBeenInited,
-            createParents: createParents
-        )
-    }
-
-    func decodeMedia(
-        target: FileTarget,
-        format: String,
-        cardIndex: Int,
-        includeScripts: Bool,
-        includeImage: Bool,
-        includePartOverlays: Bool
-    ) async throws -> (payload: Value, mediaContent: [Tool.Content]) {
-        try await standalone.decodeMedia(
-            target: target,
-            format: format,
-            cardIndex: cardIndex,
-            includeScripts: includeScripts,
-            includeImage: includeImage,
-            includePartOverlays: includePartOverlays
-        )
-    }
-
-    // MARK: - Network Time & Printing Clients
-
-    func queryTime(
-        protocolMode: String,
-        target: String?,
-        transport: TransportSpec?,
-        zone: String?,
-        port: UInt16?,
-        ntpVersion: UInt8?,
-        localTime: Bool,
-        timeoutSeconds: Double
-    ) async throws -> Value {
-        try await standalone.queryTime(
-            protocolMode: protocolMode,
-            target: target,
-            transport: transport,
-            zone: zone,
-            port: port,
-            ntpVersion: ntpVersion,
-            localTime: localTime,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
-
-    func queryPrinters(printer: String?, transport: TransportSpec?, zone: String?, printerTypes: [String]?, queryStatus: Bool) async throws -> Value {
-        try await standalone.queryPrinters(printer: printer, transport: transport, zone: zone, printerTypes: printerTypes, queryStatus: queryStatus)
-    }
-
-    func sendPrintJob(
-        printer: String,
-        localPath: String?,
-        textContent: String?,
-        postscriptContent: String?,
-        printerType: String?,
-        transport: TransportSpec?,
-        zone: String?,
-        color: Bool
-    ) async throws -> Value {
-        try await standalone.sendPrintJob(
-            printer: printer,
-            localPath: localPath,
-            textContent: textContent,
-            postscriptContent: postscriptContent,
-            printerType: printerType,
-            transport: transport,
-            zone: zone,
-            color: color
-        )
-    }
-
-    func laserWriterUtility(
-        printer: String,
-        action: String,
-        params: [String: Value]?,
-        transport: TransportSpec?,
-        zone: String?
-    ) async throws -> Value {
-        try await standalone.laserWriterUtility(
-            printer: printer,
-            action: action,
-            params: params,
-            transport: transport,
-            zone: zone
-        )
     }
 
     // MARK: - Live P2P Trusted Peers Wiring (`appState.p2pService` + Standalone Fallback)
@@ -551,7 +251,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         return result
     }
 
-    // MARK: - Mounts, Program Linking & Apple Network Assistant
+    // MARK: - Mounts
 
     func listMounts() async -> Value {
         let guiMounts = await MainActor.run { [weak appState] () -> Value? in
@@ -576,190 +276,4 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         return await standalone.listMounts()
     }
 
-    func mountVolume(mountPoint: String, savedServer: String?, transport: TransportSpec?, credentials: CredentialRef?, volume: String?, readOnly: Bool) async throws -> Value {
-        try await standalone.mountVolume(mountPoint: mountPoint, savedServer: savedServer, transport: transport, credentials: credentials, volume: volume, readOnly: readOnly)
-    }
-
-    func unmountVolume(mountPoint: String) async throws -> Value {
-        try await standalone.unmountVolume(mountPoint: mountPoint)
-    }
-
-    func ppcListPorts(target: String, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value {
-        try await standalone.ppcListPorts(target: target, transport: transport, credentials: credentials)
-    }
-
-    func ppcGetDictionary(target: String, portName: String, transport: TransportSpec?, credentials: CredentialRef?, language: Int16) async throws -> Value {
-        try await standalone.ppcGetDictionary(target: target, portName: portName, transport: transport, credentials: credentials, language: language)
-    }
-
-    func ppcSendEvent(target: String, portName: String, eventClass: String, eventID: String, parameters: [String: Value]?, waitReply: Bool, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value {
-        try await standalone.ppcSendEvent(target: target, portName: portName, eventClass: eventClass, eventID: eventID, parameters: parameters, waitReply: waitReply, transport: transport, credentials: credentials)
-    }
-
-    func applescriptRun(script: String, defaultTarget: String?, zone: String?, checkOnly: Bool, timeoutSeconds: Double, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value {
-        try await standalone.applescriptRun(script: script, defaultTarget: defaultTarget, zone: zone, checkOnly: checkOnly, timeoutSeconds: timeoutSeconds, transport: transport, credentials: credentials)
-    }
-
-    func anaDiscover(transport: TransportSpec?, host: String?, port: UInt16?, zone: String?, timeoutSeconds: Double) async throws -> Value {
-        try await standalone.anaDiscover(transport: transport, host: host, port: port, zone: zone, timeoutSeconds: timeoutSeconds)
-    }
-
-    func anaCommand(target: String?, action: String, anaSessionID: String?, params: [String: Value]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value {
-        try await standalone.anaCommand(target: target, action: action, anaSessionID: anaSessionID, params: params, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
-    }
-
-    func anaScreenshot(_ request: ANAScreenshotRequest) async throws -> (payload: Value, pngData: Data) {
-        try await standalone.anaScreenshot(request)
-    }
-
-    func anaInput(_ request: ANAInputRequest) async throws -> (payload: Value, pngData: Data?) {
-        try await standalone.anaInput(request)
-    }
-
-    func anaShareScreen(_ request: ANAShareScreenRequest) async throws -> Value {
-        try await standalone.anaShareScreen(request)
-    }
-
-    func anaCopyItems(_ request: ANACopyItemsRequest) async throws -> Value {
-        try await standalone.anaCopyItems(request)
-    }
-
-    func anaQuitApps(
-        target: String?,
-        anaSessionID: String?,
-        appName: String?,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> Value {
-        try await standalone.anaQuitApps(
-            target: target,
-            anaSessionID: anaSessionID,
-            appName: appName,
-            transport: transport,
-            credentials: credentials,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
-
-    func anaAnnounceAudio(
-        target: String?,
-        anaSessionID: String?,
-        filePath: String?,
-        chime: Bool,
-        toneHz: Double?,
-        durationSeconds: Double?,
-        codec: String?,
-        sampleRateHz: Double?,
-        gain: Double?,
-        paceRealTime: Bool,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> Value {
-        try await standalone.anaAnnounceAudio(
-            target: target,
-            anaSessionID: anaSessionID,
-            filePath: filePath,
-            chime: chime,
-            toneHz: toneHz,
-            durationSeconds: durationSeconds,
-            codec: codec,
-            sampleRateHz: sampleRateHz,
-            gain: gain,
-            paceRealTime: paceRealTime,
-            transport: transport,
-            credentials: credentials,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
-
-    func anaChat(
-        action: String,
-        target: String?,
-        anaSessionID: String?,
-        message: String?,
-        adminName: String?,
-        sinceSequence: UInt64?,
-        waitSeconds: Double?,
-        disconnectSession: Bool,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> Value {
-        try await standalone.anaChat(
-            action: action,
-            target: target,
-            anaSessionID: anaSessionID,
-            message: message,
-            adminName: adminName,
-            sinceSequence: sinceSequence,
-            waitSeconds: waitSeconds,
-            disconnectSession: disconnectSession,
-            transport: transport,
-            credentials: credentials,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
-    func timbuktuDiscover(transport: TransportSpec?, zone: String?, timeoutSeconds: Double) async throws -> Value {
-        try await standalone.timbuktuDiscover(transport: transport, zone: zone, timeoutSeconds: timeoutSeconds)
-    }
-
-    func timbuktuInfo(target: String, service: String?, transport: TransportSpec?, timeoutSeconds: Double) async throws -> Value {
-        try await standalone.timbuktuInfo(target: target, service: service, transport: transport, timeoutSeconds: timeoutSeconds)
-    }
-
-    func timbuktuScreenshot(target: String, transport: TransportSpec?, credentials: CredentialRef?, settleMilliseconds: Int?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data) {
-        try await standalone.timbuktuScreenshot(target: target, transport: transport, credentials: credentials, settleMilliseconds: settleMilliseconds, timeoutSeconds: timeoutSeconds)
-    }
-
-    func timbuktuInput(
-        target: String,
-        action: String,
-        x: Int?,
-        y: Int?,
-        key: String?,
-        text: String?,
-        modifiers: [String]?,
-        captureScreenshot: Bool,
-        settleMilliseconds: Int?,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> (payload: Value, pngData: Data?) {
-        try await standalone.timbuktuInput(
-            target: target,
-            action: action,
-            x: x,
-            y: y,
-            key: key,
-            text: text,
-            modifiers: modifiers,
-            captureScreenshot: captureScreenshot,
-            settleMilliseconds: settleMilliseconds,
-            transport: transport,
-            credentials: credentials,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
-
-    func timbuktuFlashNote(target: String, message: String, attachments: [String]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value {
-        try await standalone.timbuktuFlashNote(target: target, message: message, attachments: attachments, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
-    }
-
-    func ppcClipboardGet(target: String, portName: String?, requestedType: String?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) {
-        try await standalone.ppcClipboardGet(target: target, portName: portName, requestedType: requestedType, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
-    }
-
-    func ppcClipboardSet(target: String, portName: String?, text: String?, imagePath: String?, imageBase64: String?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value {
-        try await standalone.ppcClipboardSet(target: target, portName: portName, text: text, imagePath: imagePath, imageBase64: imageBase64, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
-    }
-
-    func timbuktuClipboardGet(target: String, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) {
-        try await standalone.timbuktuClipboardGet(target: target, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
-    }
-
-    func timbuktuClipboardSet(target: String, text: String?, imagePath: String?, imageBase64: String?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value {
-        try await standalone.timbuktuClipboardSet(target: target, text: text, imagePath: imagePath, imageBase64: imageBase64, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
-    }
 }

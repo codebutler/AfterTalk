@@ -509,17 +509,17 @@ extension StandaloneMCPBackend {
 
     public func unpackArchive(
         source: FileTarget,
-        destination: FileTarget?,
-        maxDepth: Int,
-        maxTotalBytes: Int64,
-        maxFileCount: Int,
-        unpackDiskImages: Bool,
-        unpackZip: Bool,
-        strictDepth: Bool,
-        dryRun: Bool,
-        wrapMultipleRoots: Bool,
-        clearHasBeenInited: Bool,
-        createParents: Bool
+        destination: FileTarget? = nil,
+        maxDepth: Int = 4,
+        maxTotalBytes: Int64 = 256 * 1024 * 1024,
+        maxFileCount: Int = 4096,
+        unpackDiskImages: Bool = true,
+        unpackZip: Bool = true,
+        strictDepth: Bool = false,
+        dryRun: Bool = false,
+        wrapMultipleRoots: Bool = true,
+        clearHasBeenInited: Bool = false,
+        createParents: Bool = true
     ) async throws -> Value {
         let classicSource = try await extractClassicMacFile(target: source)
         let options = ClassicMacUnpackOptions(

@@ -11,7 +11,7 @@ import MCP
 
 extension MCPToolRegistrar {
     static func registerRemote(_ ctx: Context) async {
-        let backend = ctx.backend
+        let standalone = ctx.standalone
 
         await ctx.add(Tool(
             name: "ppc_list_ports",
@@ -26,7 +26,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            MCPValueCodec.result(try await backend.ppcListPorts(
+            MCPValueCodec.result(try await standalone.ppcListPorts(
                 target: try reqString(args, "target"),
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: try decodeOpt(CredentialRef.self, args["credentials"])
@@ -49,7 +49,7 @@ extension MCPToolRegistrar {
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
             let lang = Int16(clamping: args["language"]?.intValue ?? 0)
-            return MCPValueCodec.result(try await backend.ppcGetDictionary(
+            return MCPValueCodec.result(try await standalone.ppcGetDictionary(
                 target: try reqString(args, "target"),
                 portName: try reqString(args, "port_name"),
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
@@ -76,7 +76,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.ppcSendEvent(
+            MCPValueCodec.result(try await standalone.ppcSendEvent(
                 target: try reqString(args, "target"),
                 portName: try reqString(args, "port_name"),
                 eventClass: try reqString(args, "event_class"),
@@ -104,7 +104,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            let (payload, png) = try await backend.ppcClipboardGet(
+            let (payload, png) = try await standalone.ppcClipboardGet(
                 target: try reqString(args, "target"),
                 portName: args["port_name"]?.stringValue,
                 requestedType: args["requested_type"]?.stringValue,
@@ -112,8 +112,7 @@ extension MCPToolRegistrar {
                 credentials: try decodeOpt(CredentialRef.self, args["credentials"]),
                 timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 15.0)
             )
-            let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
-            return MCPValueCodec.result(payload, extraContent: extra)
+            return MCPValueCodec.result(payload, png: png)
         }
 
         await ctx.add(Tool(
@@ -134,7 +133,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.ppcClipboardSet(
+            MCPValueCodec.result(try await standalone.ppcClipboardSet(
                 target: try reqString(args, "target"),
                 portName: args["port_name"]?.stringValue,
                 text: args["text"]?.stringValue,
@@ -165,7 +164,7 @@ extension MCPToolRegistrar {
         ), isMutating: { args in
             !(args["check_only"]?.boolValue ?? false)
         }) { args, _ in
-            MCPValueCodec.result(try await backend.applescriptRun(
+            MCPValueCodec.result(try await standalone.applescriptRun(
                 script: try reqString(args, "script"),
                 defaultTarget: args["default_target"]?.stringValue,
                 zone: args["zone"]?.stringValue,
@@ -188,7 +187,7 @@ extension MCPToolRegistrar {
             ]),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            MCPValueCodec.result(try await backend.anaDiscover(
+            MCPValueCodec.result(try await standalone.anaDiscover(
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 host: args["host"]?.stringValue,
                 port: args["port"]?.intValue.flatMap { UInt16(exactly: $0) },
@@ -220,7 +219,7 @@ extension MCPToolRegistrar {
             let action = args["action"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             return !StandaloneMCPBackend.readOnlyANACommands.contains(action)
         }) { args, _ in
-            MCPValueCodec.result(try await backend.anaCommand(
+            MCPValueCodec.result(try await standalone.anaCommand(
                 target: args["target"]?.stringValue,
                 action: try reqString(args, "action"),
                 anaSessionID: args["ana_session_id"]?.stringValue,
@@ -249,8 +248,8 @@ extension MCPToolRegistrar {
             ]),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            let (payload, png) = try await backend.anaScreenshot(try ANAScreenshotRequest(args))
-            return MCPValueCodec.result(payload, extraContent: [.image(png, mimeType: "image/png")])
+            let (payload, png) = try await standalone.anaScreenshot(try ANAScreenshotRequest(args))
+            return MCPValueCodec.result(payload, png: png)
         }
 
         await ctx.add(Tool(
@@ -282,9 +281,8 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            let (payload, png) = try await backend.anaInput(try ANAInputRequest(args))
-            let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
-            return MCPValueCodec.result(payload, extraContent: extra)
+            let (payload, png) = try await standalone.anaInput(try ANAInputRequest(args))
+            return MCPValueCodec.result(payload, png: png)
         }
 
         await ctx.add(Tool(
@@ -314,7 +312,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.anaShareScreen(try ANAShareScreenRequest(args)))
+            MCPValueCodec.result(try await standalone.anaShareScreen(try ANAShareScreenRequest(args)))
         }
 
         await ctx.add(Tool(
@@ -339,7 +337,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.anaCopyItems(try ANACopyItemsRequest(args)))
+            MCPValueCodec.result(try await standalone.anaCopyItems(try ANACopyItemsRequest(args)))
         }
 
         await ctx.add(Tool(
@@ -357,7 +355,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.anaQuitApps(
+            MCPValueCodec.result(try await standalone.anaQuitApps(
                 target: args["target"]?.stringValue,
                 anaSessionID: args["ana_session_id"]?.stringValue,
                 appName: args["app"]?.stringValue,
@@ -386,7 +384,7 @@ extension MCPToolRegistrar {
             ]),
             annotations: [.openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.anaAnnounceAudio(
+            MCPValueCodec.result(try await standalone.anaAnnounceAudio(
                 target: args["target"]?.stringValue,
                 anaSessionID: args["ana_session_id"]?.stringValue,
                 filePath: args["file_path"]?.stringValue,
@@ -431,7 +429,7 @@ extension MCPToolRegistrar {
             let action = args["action"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             return action != "read"
         }) { args, _ in
-            MCPValueCodec.result(try await backend.anaChat(
+            MCPValueCodec.result(try await standalone.anaChat(
                 action: try reqString(args, "action"),
                 target: args["target"]?.stringValue,
                 anaSessionID: args["ana_session_id"]?.stringValue,
@@ -457,7 +455,7 @@ extension MCPToolRegistrar {
             ]),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            MCPValueCodec.result(try await backend.timbuktuDiscover(
+            MCPValueCodec.result(try await standalone.timbuktuDiscover(
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 zone: args["zone"]?.stringValue,
                 timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 2.5)
@@ -478,7 +476,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            MCPValueCodec.result(try await backend.timbuktuInfo(
+            MCPValueCodec.result(try await standalone.timbuktuInfo(
                 target: try reqString(args, "target"),
                 service: args["service"]?.stringValue,
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
@@ -501,14 +499,14 @@ extension MCPToolRegistrar {
             ),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            let (payload, png) = try await backend.timbuktuScreenshot(
+            let (payload, png) = try await standalone.timbuktuScreenshot(
                 target: try reqString(args, "target"),
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: try decodeOpt(CredentialRef.self, args["credentials"]),
                 settleMilliseconds: args["settle_ms"]?.intValue,
                 timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 8.0)
             )
-            return MCPValueCodec.result(payload, extraContent: [.image(png, mimeType: "image/png")])
+            return MCPValueCodec.result(payload, png: png)
         }
 
         await ctx.add(Tool(
@@ -534,7 +532,7 @@ extension MCPToolRegistrar {
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
             let mods = args["modifiers"]?.arrayValue?.compactMap(\.stringValue)
-            let (payload, png) = try await backend.timbuktuInput(
+            let (payload, png) = try await standalone.timbuktuInput(
                 target: try reqString(args, "target"),
                 action: try reqString(args, "action"),
                 x: args["x"]?.intValue,
@@ -548,8 +546,7 @@ extension MCPToolRegistrar {
                 credentials: try decodeOpt(CredentialRef.self, args["credentials"]),
                 timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 8.0)
             )
-            let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
-            return MCPValueCodec.result(payload, extraContent: extra)
+            return MCPValueCodec.result(payload, png: png)
         }
 
         await ctx.add(Tool(
@@ -568,7 +565,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.timbuktuFlashNote(
+            MCPValueCodec.result(try await standalone.timbuktuFlashNote(
                 target: try reqString(args, "target"),
                 message: try reqString(args, "message"),
                 attachments: args["attachments"]?.arrayValue?.compactMap(\.stringValue),
@@ -592,14 +589,13 @@ extension MCPToolRegistrar {
             ),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            let (payload, png) = try await backend.timbuktuClipboardGet(
+            let (payload, png) = try await standalone.timbuktuClipboardGet(
                 target: try reqString(args, "target"),
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: try decodeOpt(CredentialRef.self, args["credentials"]),
                 timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 15.0)
             )
-            let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
-            return MCPValueCodec.result(payload, extraContent: extra)
+            return MCPValueCodec.result(payload, png: png)
         }
 
         await ctx.add(Tool(
@@ -619,7 +615,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.timbuktuClipboardSet(
+            MCPValueCodec.result(try await standalone.timbuktuClipboardSet(
                 target: try reqString(args, "target"),
                 text: args["text"]?.stringValue,
                 imagePath: args["image_path"]?.stringValue,
@@ -672,7 +668,7 @@ extension MCPToolRegistrar {
             annotations: [.readOnly, .idempotent, .closedWorld]
         )) { args, _ in
             let (payload, png) = try await backend.guiScreenshot(windowID: args["window_id"]?.stringValue)
-            return MCPValueCodec.result(payload, extraContent: [.image(png, mimeType: "image/png")])
+            return MCPValueCodec.result(payload, png: png)
         }
     }
 }

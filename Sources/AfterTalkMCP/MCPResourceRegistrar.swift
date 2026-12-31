@@ -12,7 +12,8 @@ public import MCP
 /// Registers all `aftertalk://` resources and URI templates on `MCP.Server`.
 public enum MCPResourceRegistrar {
     public static func registerAll(on server: Server, backend: any AfterTalkMCPBackend) async {
-        let profiles = backend.configuration.enabledProfiles
+        let standalone = backend.standalone
+        let profiles = standalone.configuration.enabledProfiles
 
         // MARK: - Static Resources
 
@@ -34,7 +35,7 @@ public enum MCPResourceRegistrar {
             description: "Local Ethernet interfaces, BPF/AF_PACKET/XPC status, and USB serial devices (TashTalk & ARAP).",
             mimeType: "application/json"
         )) { _ in
-            let json = MCPValueCodec.encodePrettyJSON(await backend.listInterfaces())
+            let json = MCPValueCodec.encodePrettyJSON(await standalone.listInterfaces())
             return ReadResource.Result(contents: [.text(json, uri: "aftertalk://interfaces", mimeType: "application/json")])
         }
 
@@ -45,7 +46,7 @@ public enum MCPResourceRegistrar {
             description: "Sanitized SavedServerStore entries (never includes passwords).",
             mimeType: "application/json"
         )) { _ in
-            let json = MCPValueCodec.encodePrettyJSON(await backend.savedServersSnapshot())
+            let json = MCPValueCodec.encodePrettyJSON(await standalone.savedServersSnapshot())
             return ReadResource.Result(contents: [.text(json, uri: "aftertalk://saved-servers", mimeType: "application/json")])
         }
 
@@ -67,7 +68,7 @@ public enum MCPResourceRegistrar {
             description: "Live byte progress, throughput, and completion history for afp_transfer uploads and downloads.",
             mimeType: "application/json"
         )) { _ in
-            let json = MCPValueCodec.encodePrettyJSON(await backend.transfersSnapshot())
+            let json = MCPValueCodec.encodePrettyJSON(await standalone.transfersSnapshot())
             return ReadResource.Result(contents: [.text(json, uri: "aftertalk://transfers", mimeType: "application/json")])
         }
 
@@ -100,7 +101,7 @@ public enum MCPResourceRegistrar {
             description: "Unified InterPoll-style snapshot of zones, discovered entities, router tables, MacIP leases, and P2P peers.",
             mimeType: "application/json"
         )) { _ in
-            let json = MCPValueCodec.encodePrettyJSON(await backend.networkTopologySnapshot())
+            let json = MCPValueCodec.encodePrettyJSON(await standalone.networkTopologySnapshot())
             return ReadResource.Result(contents: [.text(json, uri: "aftertalk://network/topology", mimeType: "application/json")])
         }
 
@@ -142,7 +143,7 @@ public enum MCPResourceRegistrar {
             mimeType: "application/json"
         )) { uri, vars, _ in
             let sid = vars["session_id"] ?? ""
-            let val = try await backend.sessionMessagesSnapshot(sessionID: sid)
+            let val = try await standalone.sessionMessagesSnapshot(sessionID: sid)
             return ReadResource.Result(contents: [.text(MCPValueCodec.encodePrettyJSON(val), uri: uri, mimeType: "application/json")])
         }
 
@@ -205,7 +206,7 @@ public enum MCPResourceRegistrar {
             let sid = vars["session_id"] ?? ""
             let vol = vars["volume"]?.removingPercentEncoding ?? vars["volume"]
             let path = vars["path"]?.removingPercentEncoding ?? "/"
-            let val = try await backend.readFile(
+            let val = try await standalone.readFile(
                 target: .afp(sessionID: sid, volume: vol, path: path),
                 fork: "data",
                 encoding: "auto",
@@ -230,7 +231,7 @@ public enum MCPResourceRegistrar {
         )) { uri, vars, _ in
             let imagePath = vars["encoded_path"]?.removingPercentEncoding ?? ""
             let innerPath = vars["inner_path"]?.removingPercentEncoding ?? "/"
-            let val = try await backend.readFile(
+            let val = try await standalone.readFile(
                 target: .diskImage(source: .local(path: imagePath), path: innerPath),
                 fork: "data",
                 encoding: "auto",
