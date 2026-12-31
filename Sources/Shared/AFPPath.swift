@@ -61,10 +61,17 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     /// Spaces and "." are kept, because both can be part of a Mac name.
     public static func names(inSlashOrColonPath path: String, volumeName: String? = nil) -> [String] {
         let colonParts = path.splitScalars(separator: ":", omittingEmptySubsequences: false)
-        guard colonParts.count > 1 else { return names(inTyped: path) }
+        guard isHFSPath(path, volumeName: volumeName) else { return names(inTyped: path) }
         let startsWithVolume = volumeName.map { isSameName(colonParts[0], $0) } ?? false
-        guard startsWithVolume || !path.containsASCII(anyOf: "/") else { return names(inTyped: path) }
         return colonParts.dropFirst(startsWithVolume ? 1 : 0).filter { !$0.isEmpty }
+    }
+
+    /// Whether ``names(inSlashOrColonPath:volumeName:)`` reads `path` as an HFS path. The volume's name
+    /// may itself start with "/", so a "/" at the start does not tell.
+    public static func isHFSPath(_ path: String, volumeName: String?) -> Bool {
+        let colonParts = path.splitScalars(separator: ":", omittingEmptySubsequences: false)
+        guard colonParts.count > 1 else { return false }
+        return volumeName.map { isSameName(colonParts[0], $0) } ?? false || !path.containsASCII(anyOf: "/")
     }
 
     /// Mac file and volume names ignore case (*Inside Macintosh: Files*, Ch. 1). Written without

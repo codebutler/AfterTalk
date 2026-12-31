@@ -788,6 +788,8 @@ struct AfterTalkMCPTests {
             #expect(MCPPathNormalizer.normalizeComponents(hfs, volumeName: "Macintosh HD") == names)
         }
         #expect(MCPPathNormalizer.normalizeComponents("Reports/May 1:2") == ["Reports", "May 1/2"])
+        // A volume and a folder in it, both named "/V": the folder must not be taken for the volume's name.
+        #expect(MCPPathNormalizer.normalizeComponents("/V:/V:Report", volumeName: "/V") == ["/V", "Report"])
         #expect(MCPPathNormalizer.normalizeComponents("System Folder:Finder") == ["System Folder", "Finder"])
 
         // LocalMCPHTTPServer refuses non-loopback without bearer token
