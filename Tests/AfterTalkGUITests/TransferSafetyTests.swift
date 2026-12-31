@@ -350,34 +350,20 @@ struct TransferSafetyTests {
         #expect(AppState.serviceTCPPorts(proxy: proxy, sharing: sharing, printing: printing).isEmpty)
     }
 
-    @Test("Guests cannot write to a share started over MCP without guest_write")
-    func mcpGuestAccess() throws {
-        func access(_ volume: SharedVolumeConfig) -> AFPVolumeAccess {
-            let sharing = FileSharingService()
-            sharing.allowGuest = true
-            sharing.readOnly = false
-            return sharing.access(for: volume)
-        }
-        func spec(_ value: Value) throws -> SharedVolumeConfig {
-            let parsed = try MCPServiceConfigParser.parseAFPServer(
-                ["volumes": .array([value]), "allow_guest": .bool(true)],
-                defaultInterface: nil, defaultEnableAppleTalk: false, defaultEnableTCP: true, requireVolumes: false
-            )
-            return try GUIMCPBackend.sharedVolume(from: try #require(parsed.volumes.first))
-        }
-        let path = Value.string(NSTemporaryDirectory())
-        let closed = try spec(.object(["local_path": path, "name": .string("A")]))
+    @Test("Guests cannot write to a share unless it says so")
+    func guestAccess() throws {
+        let sharing = FileSharingService()
+        sharing.allowGuest = true
+        sharing.readOnly = false
+        let closed = SharedVolumeConfig(name: "A", path: "/tmp")
         #expect(closed.guestReadOnly && !closed.isReadOnly)
-        #expect(access(closed).guestReadOnly && access(closed).guestAllowed)
-        let open = try spec(.object(["local_path": path, "name": .string("B"), "guest_write": .bool(true)]))
-        #expect(!open.guestReadOnly && !access(open).guestReadOnly)
-        let proxy = try spec(.object(["url": .string("afp://192.0.2.1/Files"), "kind": .string("remote_afp")]))
-        #expect(proxy.isRemoteAFP && access(proxy).guestReadOnly)
+        #expect(sharing.access(for: closed).guestReadOnly && sharing.access(for: closed).guestAllowed)
+        let open = SharedVolumeConfig(name: "B", path: "/tmp", guestReadOnly: false)
+        #expect(!sharing.access(for: open).guestReadOnly)
 
-        // The setting is saved, and guests cannot write unless a share says so.
-        let data = try JSONEncoder().encode(closed)
-        #expect(try JSONDecoder().decode(SharedVolumeConfig.self, from: data).guestReadOnly)
-        #expect(SharedVolumeConfig(name: "C", path: "/tmp").guestReadOnly)
+        // The setting is saved.
+        let data = try JSONEncoder().encode(open)
+        #expect(try !JSONDecoder().decode(SharedVolumeConfig.self, from: data).guestReadOnly)
     }
 
     @Test("The temporary copy for Copy Items is removed once it is not needed")

@@ -103,8 +103,8 @@ struct ConnectionInfoDialog: Screen {
                     labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
 
             if let volInfo = session.volumeInfo, volInfo.totalBytes > 0 {
-                let totalStr = Formatters.formatSize(Int64(volInfo.totalBytes))
-                let freeStr = Formatters.formatSize(Int64(volInfo.freeBytes))
+                let totalStr = Formatters.formatSize(Int64(clamping: volInfo.totalBytes))
+                let freeStr = Formatters.formatSize(Int64(clamping: volInfo.freeBytes))
                 infoRow("Capacity:", "\(totalStr) total, \(freeStr) available",
                         labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
             }

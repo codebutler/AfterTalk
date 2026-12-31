@@ -86,8 +86,9 @@ final class P2PService {
     @State var autoBridgeRouterSnapshot: RouterSnapshot? = nil
     @State var selectedPeersTab: Int32 = 0 // 0 = Identity, 1 = Trusted, 2 = Requests (N), 3 = Directory (N)
     @State var selectedActivityTab: Int32 = 0 // 0 = Peers, 1 = Relays, 2 = Log
-    @State var selectedTrustedIndex: Int32 = -1
-    @State var selectedRequestIndex: Int32 = -1
+    /// Peer and request selected in the lists, by ID: a new entry shifts the rows.
+    @State var selectedPeerID: String?
+    @State var selectedRequestID: PendingTrustRequest.ID?
     @State var selectedDirectoryIndex: Int32 = -1
     @State var directorySearch: String = ""
     @State var activityLog: [P2PActivityLogEntry] = []
@@ -299,7 +300,7 @@ final class P2PService {
     // MARK: - Lifecycle
 
     func startIfEnabled() {
-        guard isEnabled, !demoMode else { return }
+        guard isEnabled, !demoMode, !isStarting, !snapshot.isRunning else { return }
         start()
     }
 
@@ -313,9 +314,6 @@ final class P2PService {
                 }
                 let updated = await mgr.snapshot()
                 self.applySnapshot(updated)
-                if self.selectedTrustedIndex < 0 && !self.snapshot.trustedPeers.isEmpty {
-                    self.selectedTrustedIndex = 0
-                }
             }
         }
     }
@@ -938,6 +936,15 @@ final class P2PService {
         }
     }
 
+    /// Shows what is now in the trust store after a change made outside this service.
+    func refreshSnapshot() {
+        guard let mgr = manager, !demoMode else { return }
+        Task { @MainActor [weak self] in
+            let updated = await mgr.snapshot()
+            self?.snapshot = updated
+        }
+    }
+
     func setShareOverride(peerID: String, shareName: String, level: AFPShareAccessLevel?) {
         if demoMode {
             var peers = snapshot.trustedPeers
@@ -1263,7 +1270,7 @@ final class P2PService {
             P2PActivityLogEntry(timestamp: now.addingTimeInterval(-1838), category: "Relay", target: "wss://nos.lol", message: "Connected to signaling relay."),
             P2PActivityLogEntry(timestamp: now.addingTimeInterval(-1840), category: "Service", target: fp, message: "Peer Sharing started (Discoverable), 3 relays connected."),
         ]
-        selectedTrustedIndex = 0
+        selectedPeerID = snapshot.trustedPeers.first?.peerID
         selectedDirectoryIndex = 0
     }
 }

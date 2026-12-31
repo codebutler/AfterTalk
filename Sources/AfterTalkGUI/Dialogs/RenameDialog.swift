@@ -12,7 +12,8 @@ struct RenameDialog: Screen {
 
     @UIBuilder var body: Void {
         OpenPopupTrigger("Rename", trigger: session.$showRenameDialog) { [self] in
-            session.renameName = session.selectedItem?.name ?? ""
+            session.dialogItems = session.selectedItem.map { [$0] } ?? []
+            session.renameName = session.dialogItems.first?.name ?? ""
             session.operationError = ""
             session.shouldCloseActiveModal = false
         }
@@ -43,7 +44,7 @@ struct RenameDialog: Screen {
             SetNextItemWidth(-1)
             InputText("##rename_input", text: session.$renameName)
                 .onSubmit { [self] in
-                    if canSubmit, let item = session.selectedItem {
+                    if canSubmit, let item = session.dialogItems.first {
                         session.renameItem(item, to: session.renameName)
                     }
                 }
@@ -65,7 +66,7 @@ struct RenameDialog: Screen {
                     enabled: canSubmit,
                     isDefault: true
                 ) { [self] in
-                    if let item = session.selectedItem {
+                    if let item = session.dialogItems.first {
                         session.renameItem(item, to: session.renameName)
                     }
                 },

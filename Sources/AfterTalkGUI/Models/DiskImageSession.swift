@@ -428,10 +428,21 @@ final class DiskImageSession: Identifiable {
         }
     }
 
+    /// The items without those that sit in a folder that is selected too and brings them along.
+    func topLevelItems(_ targetItems: [AFPFileInfo]) -> [AFPFileInfo] {
+        SelectionScope.topLevel(
+            targetItems,
+            parents: Dictionary(
+                listRows.map { ($0.item.nodeID, $0.parentDirectoryID) },
+                uniquingKeysWith: { first, _ in first }
+            )
+        )
+    }
+
     /// Extract one or more files/folders (recursively) into a local directory with ResourceFork + FinderInfo preserved.
     func extractItems(_ targetItems: [AFPFileInfo], to destinationDirectory: URL) {
         let volume = self.volume
-        let hfsItems = targetItems.compactMap { volume.item(nodeID: $0.nodeID) }
+        let hfsItems = topLevelItems(targetItems).compactMap { volume.item(nodeID: $0.nodeID) }
         guard !hfsItems.isEmpty else { return }
         runExport {
             try Self.extract(hfsItems, of: volume, into: destinationDirectory)
@@ -482,7 +493,7 @@ final class DiskImageSession: Identifiable {
 
     /// Copy selected HFS items directly into an open writable AFP Finder window with resource forks + FinderInfo intact.
     func copyItems(_ targetItems: [AFPFileInfo], to targetSession: BrowserSession) {
-        let hfsItems = targetItems.compactMap { volume.item(nodeID: $0.nodeID) }
+        let hfsItems = topLevelItems(targetItems).compactMap { volume.item(nodeID: $0.nodeID) }
         guard !hfsItems.isEmpty else { return }
         targetSession.uploadHFSItems(hfsItems, from: volume)
     }

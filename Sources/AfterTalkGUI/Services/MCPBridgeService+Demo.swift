@@ -80,14 +80,14 @@ extension MCPBridgeService {
                     succeeded: true
                 ),
             ]
-            selectedPendingIndex = 0
-            selectedApprovedIndex = -1
+            selectedPendingID = pendingApprovals.first?.id
+            selectedApprovedID = nil
         } else {
             pendingApprovals = []
             approvedClients = []
             recentActivity = []
-            selectedPendingIndex = -1
-            selectedApprovedIndex = -1
+            selectedPendingID = nil
+            selectedApprovedID = nil
         }
     }
 
@@ -96,8 +96,8 @@ extension MCPBridgeService {
         pendingApprovals = []
         approvedClients = []
         recentActivity = []
-        selectedPendingIndex = -1
-        selectedApprovedIndex = -1
+        selectedPendingID = nil
+        selectedApprovedID = nil
         isListening = false
         isHTTPListening = false
         boundHTTPPort = 0

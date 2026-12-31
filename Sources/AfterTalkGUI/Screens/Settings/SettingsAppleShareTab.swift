@@ -343,6 +343,7 @@ extension SettingsScreen {
                                 if v.isRemoteAFP {
                                     sharing.openEditProxyVolumeModal(at: i, compatibleServers: compatibleTCPSavedServers)
                                 } else {
+                                    sharing.volumeNameDraft = nil
                                     appState.p2pService.showFolderEditModal = true
                                 }
                             }
@@ -439,6 +440,7 @@ extension SettingsScreen {
                         if idx >= 0, idx < sharing.volumes.count, sharing.volumes[idx].isRemoteAFP {
                             sharing.openEditProxyVolumeModal(at: idx, compatibleServers: compatibleTCPSavedServers)
                         } else {
+                            sharing.volumeNameDraft = nil
                             appState.p2pService.showFolderEditModal = true
                         }
                     }
@@ -484,11 +486,11 @@ extension SettingsScreen {
                 let fldW = max(180, startX + modalW - lblX)
 
                 let volNameBinding = Binding<String>(
-                    get: { sharing.volumes[idx].name },
-                    set: { val in
-                        guard val != sharing.volumes[idx].name else { return }
-                        sharing.updateVolume(at: idx, name: val)
-                    }
+                    get: {
+                        if let draft = sharing.volumeNameDraft, draft.volumeID == vol.id { return draft.name }
+                        return vol.name
+                    },
+                    set: { sharing.volumeNameDraft = (vol.id, $0) }
                 )
                 let folderROBinding = Binding<Bool>(
                     get: { isDiskImg || sharing.volumes[idx].isReadOnly },
@@ -538,6 +540,7 @@ extension SettingsScreen {
                     SameLine(offsetFromStartX: lblX)
                     SetNextItemWidth(fldW)
                     InputText("##fs_modal_vol_name", text: volNameBinding)
+                        .onDeactivated { sharing.commitVolumeNameDraft() }
                 }
 
                 Text("Path:").alignTextToFramePadding()
@@ -664,10 +667,7 @@ extension SettingsScreen {
                 DialogButtonBar(
                     trailing: [
                         DialogButton("Done", minWidth: 84, isDefault: true) {
-                            if sharing.volumes[idx].name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                let fallback = URL(fileURLWithPath: sharing.volumes[idx].path).lastPathComponent
-                                sharing.updateVolume(at: idx, name: fallback.isEmpty ? "Shared" : fallback)
-                            }
+                            sharing.commitVolumeNameDraft()
                             p2p.showFolderEditModal = false
                             CloseCurrentPopup.now()
                         },

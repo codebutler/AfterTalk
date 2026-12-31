@@ -14,14 +14,18 @@ struct Df: AsyncParsableCommand {
         let state = REPLCommands.state
         let info = try await state.getVolumeStats()
 
+        // The sizes are whatever the server sent (AFP 2.2 extended bytes, FPGetVolParms bits 9 and 10):
+        // they can be too large for Int64, and the free space can be larger than the total.
+        let usedBytes = info.totalBytes > info.freeBytes ? info.totalBytes - info.freeBytes : 0
+
         print("Volume Statistics:")
         print("  Name:          \(await state.volumeName)")
-        print("  Total:         \(REPLHelpers.formatSize(Int64(info.totalBytes)))")
-        print("  Free:          \(REPLHelpers.formatSize(Int64(info.freeBytes)))")
-        print("  Used:          \(REPLHelpers.formatSize(Int64(info.totalBytes - info.freeBytes)))")
+        print("  Total:         \(REPLHelpers.formatSize(Int64(clamping: info.totalBytes)))")
+        print("  Free:          \(REPLHelpers.formatSize(Int64(clamping: info.freeBytes)))")
+        print("  Used:          \(REPLHelpers.formatSize(Int64(clamping: usedBytes)))")
 
         if info.totalBytes > 0 {
-            let usedPercent = Double(info.totalBytes - info.freeBytes) / Double(info.totalBytes) * 100
+            let usedPercent = Double(usedBytes) / Double(info.totalBytes) * 100
             print("  Usage:         \(String(format: "%.1f", usedPercent))%")
         }
 

@@ -397,9 +397,9 @@ final class PrintSharingService {
         if receivedJobs.count > 50 {
             receivedJobs.removeLast(receivedJobs.count - 50)
         }
-        if selectedJobIndex < 0 {
-            selectedJobIndex = 0
-        }
+        // The selected job is now one row further down.
+        selectedJobIndex += 1
+        if Int(selectedJobIndex) >= receivedJobs.count { selectedJobIndex = -1 }
     }
 
     /// Inserts or updates an AirPrint bridge job row in-place as it progresses from

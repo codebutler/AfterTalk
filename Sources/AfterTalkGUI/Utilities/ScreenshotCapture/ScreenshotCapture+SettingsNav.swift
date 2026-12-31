@@ -232,7 +232,7 @@ extension ScreenshotCapture {
             } else if tab == 11 {
                 // Peers Trusted, Requests, Directory + all 5 modals
                 appState.p2pService.selectedPeersTab = 1
-                appState.p2pService.selectedTrustedIndex = 0
+                appState.p2pService.selectedPeerID = appState.p2pService.snapshot.trustedPeers.first?.peerID
                 await waitFrames(250)
                 await snap("09b-peers-trusted.png", in: outputDir, focusedOnly: true)
                 if let firstTrusted = appState.p2pService.snapshot.trustedPeers.first {
@@ -246,7 +246,7 @@ extension ScreenshotCapture {
                 }
 
                 appState.p2pService.selectedPeersTab = 2
-                appState.p2pService.selectedRequestIndex = 0
+                appState.p2pService.selectedRequestID = appState.p2pService.snapshot.incomingRequests.first?.id
                 await waitFrames(250)
                 await snap("09c2-peers-requests.png", in: outputDir, focusedOnly: true)
                 if let firstReq = appState.p2pService.snapshot.incomingRequests.first {
