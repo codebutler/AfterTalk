@@ -51,19 +51,22 @@ public enum TunnelMessageFraming {
     /// the next message, so the channel's flow control reaches the sender.
     public static func makeMessageStream(from channel: BinaryTunnelChannel) -> AsyncStream<Data> {
         let reader = MessageReader(channel: channel)
-        return AsyncStream(unfolding: { await reader.next() })
+        return AsyncStream(unfolding: { try? await reader.next() })
     }
 
     /// Reassembles length-prefixed messages for one consumer.
-    private actor MessageReader {
-        private let queue: TunnelInboundQueue
+    actor MessageReader {
+        private let channel: BinaryTunnelChannel
         private var buffer = Data()
 
         init(channel: BinaryTunnelChannel) {
-            self.queue = TunnelInboundQueue(stream: channel.incoming)
+            self.channel = channel
         }
 
-        func next() async -> Data? {
+        /// The next message, or `nil` at the end of the stream.
+        /// - Throws: `CancellationError` if the task is cancelled while it waits. The next call goes on
+        ///   where this one stopped.
+        func next() async throws -> Data? {
             while true {
                 if buffer.count >= 4 {
                     let length = buffer.prefix(4).reduce(0) { $0 << 8 | Int($1) }
@@ -74,7 +77,7 @@ public enum TunnelMessageFraming {
                         return message
                     }
                 }
-                guard let chunk = await queue.next() else { return nil }
+                guard let chunk = try await channel.nextChunk() else { return nil }
                 buffer.append(chunk)
             }
         }
@@ -270,8 +273,9 @@ public actor TunneledAppleTalkDatagramIO: AppleTalkDatagramIO {
     private let mux: BinaryTunnelMultiplexer
     private let transportType: String
     private var channel: BinaryTunnelChannel?
-    private var inboundQueue: [AppleTalkDatagram] = []
-    private var readWaiters: [CheckedContinuation<AppleTalkDatagram?, any Error>] = []
+    /// Received datagrams that nobody has read yet. DDP is best effort, so the oldest are dropped when
+    /// there are too many.
+    private let received = DatagramQueue(capacity: DatagramQueue.serviceCapacity)
     private var readerTask: Task<Void, Never>?
     private var isClosed = false
     private var localNet: UInt16 = 0
@@ -362,25 +366,17 @@ public actor TunneledAppleTalkDatagramIO: AppleTalkDatagramIO {
     }
 
     public func readDDP() async throws -> AppleTalkDatagram? {
-        if !inboundQueue.isEmpty {
-            return inboundQueue.removeFirst()
-        }
-        if isClosed { return nil }
-        return try await withCheckedThrowingContinuation { cont in
-            if !inboundQueue.isEmpty {
-                cont.resume(returning: inboundQueue.removeFirst())
-            } else if isClosed {
-                cont.resume(returning: nil)
-            } else {
-                readWaiters.append(cont)
-            }
+        do {
+            return try await received.pop()
+        } catch AppleTalkIOError.deviceClosed {
+            return nil
         }
     }
 
     private func handleIncoming(_ raw: Data) {
         guard let msg = try? CBORCodableDecoder().decode(TunneledDDPMessage.self, from: raw) else { return }
         if case .datagram(let sn, let snode, let ss, let dn, let dnode, let ds, let proto, let payload) = msg {
-            let dg = AppleTalkDatagram(
+            received.push(AppleTalkDatagram(
                 sourceNet: sn,
                 sourceNode: snode,
                 sourceSocket: ss,
@@ -389,101 +385,14 @@ public actor TunneledAppleTalkDatagramIO: AppleTalkDatagramIO {
                 destinationSocket: ds,
                 protocolType: proto,
                 payload: payload
-            )
-            if !readWaiters.isEmpty {
-                let waiter = readWaiters.removeFirst()
-                waiter.resume(returning: dg)
-            } else {
-                inboundQueue.append(dg)
-            }
+            ))
         }
     }
 
     private func finishReaders() {
         isClosed = true
-        let waiters = readWaiters
-        readWaiters.removeAll()
-        for w in waiters { w.resume(returning: nil) }
-    }
-}
-
-/// Actor-isolated FIFO queue fed by a background `for await` pump task, cleanly
-/// avoiding Swift 6 `AsyncStream.AsyncIterator` actor-isolation / region-sending issues.
-///
-/// The pump pauses while ``highWaterMark`` items are unread. The channel then stops granting
-/// credit, so a slow reader holds the sender back instead of filling memory.
-private actor TunnelInboundQueue {
-    private static let highWaterMark = 16
-    private var pumpWaiter: CheckedContinuation<Void, Never>?
-    private var pendingStream: AsyncStream<Data>?
-    private var items: [Data] = []
-    private var waiters: [CheckedContinuation<Data?, Never>] = []
-    private var finished = false
-    private var pumpTask: Task<Void, Never>?
-
-    init(stream: AsyncStream<Data>) {
-        self.pendingStream = stream
-    }
-
-    private func ensureStarted() {
-        guard pumpTask == nil, !finished, let stream = pendingStream else { return }
-        pendingStream = nil
-        pumpTask = Task { [weak self] in
-            for await item in stream {
-                guard let self else { break }
-                await self.push(item)
-            }
-            await self?.finish()
-        }
-    }
-
-    private func push(_ data: Data) async {
-        if !waiters.isEmpty {
-            waiters.removeFirst().resume(returning: data)
-        } else if !finished {
-            items.append(data)
-            if items.count >= Self.highWaterMark {
-                await withCheckedContinuation { pumpWaiter = $0 }
-            }
-        }
-    }
-
-    private func takeFirst() -> Data {
-        let item = items.removeFirst()
-        if items.count < Self.highWaterMark {
-            pumpWaiter?.resume()
-            pumpWaiter = nil
-        }
-        return item
-    }
-
-    func finish() {
-        finished = true
-        pumpWaiter?.resume()
-        pumpWaiter = nil
-        pendingStream = nil
-        pumpTask?.cancel()
-        pumpTask = nil
-        let pending = waiters
-        waiters.removeAll()
-        for w in pending { w.resume(returning: nil) }
-    }
-
-    func next() async -> Data? {
-        ensureStarted()
-        if !items.isEmpty {
-            return takeFirst()
-        }
-        if finished { return nil }
-        return await withCheckedContinuation { cont in
-            if !items.isEmpty {
-                cont.resume(returning: takeFirst())
-            } else if finished {
-                cont.resume(returning: nil)
-            } else {
-                waiters.append(cont)
-            }
-        }
+        // What arrived before the end can still be read.
+        received.close(keepingQueued: true)
     }
 }
 
@@ -494,12 +403,10 @@ private actor TunnelInboundQueue {
 public actor TunneledTimbuktuStreamTransport: TimbuktuStreamTransport {
     private let channel: BinaryTunnelChannel
     private var buffer = Data()
-    private let queue: TunnelInboundQueue
     private var ended = false
 
     init(channel: BinaryTunnelChannel) {
         self.channel = channel
-        self.queue = TunnelInboundQueue(stream: channel.incoming)
     }
 
     public func send(_ data: Data) async throws {
@@ -514,7 +421,7 @@ public actor TunneledTimbuktuStreamTransport: TimbuktuStreamTransport {
             return out
         }
         if ended { return nil }
-        guard let chunk = await queue.next() else {
+        guard let chunk = try await channel.nextChunk() else {
             ended = true
             return nil
         }
@@ -528,7 +435,6 @@ public actor TunneledTimbuktuStreamTransport: TimbuktuStreamTransport {
 
     public func close() async {
         ended = true
-        await queue.finish()
         await channel.close()
     }
 }
@@ -597,12 +503,10 @@ public final class TunneledTimbuktuTransportProvider: TimbuktuTransportProvider,
 /// (TCP 3031) over a remote daemon's Plane 2 `.eppc` channel.
 public actor TunneledEPPCByteStream: EPPCByteStream {
     private let channel: BinaryTunnelChannel
-    private let queue: TunnelInboundQueue
     private var ended = false
 
     public init(channel: BinaryTunnelChannel) {
         self.channel = channel
-        self.queue = TunnelInboundQueue(stream: channel.incoming)
     }
 
     public static func connect(
@@ -626,7 +530,7 @@ public actor TunneledEPPCByteStream: EPPCByteStream {
 
     public func read() async throws -> Data? {
         if ended { return nil }
-        guard let chunk = await queue.next() else {
+        guard let chunk = try await channel.nextChunk() else {
             ended = true
             return nil
         }
@@ -635,7 +539,6 @@ public actor TunneledEPPCByteStream: EPPCByteStream {
 
     public func close() async {
         ended = true
-        await queue.finish()
         await channel.close()
     }
 }
@@ -650,13 +553,13 @@ public actor TunneledANADatagramTransport: ANADatagramTransport {
     public nonisolated let localNetAddress: ANANetAddress
 
     private let channel: BinaryTunnelChannel
-    private let queue: TunnelInboundQueue
+    private let messages: TunnelMessageFraming.MessageReader
     private var closed = false
 
     public init(channel: BinaryTunnelChannel, localNetAddress: ANANetAddress) {
         self.channel = channel
         self.localNetAddress = localNetAddress
-        self.queue = TunnelInboundQueue(stream: TunnelMessageFraming.makeMessageStream(from: channel))
+        self.messages = TunnelMessageFraming.MessageReader(channel: channel)
     }
 
     public static func connect(
@@ -698,7 +601,7 @@ public actor TunneledANADatagramTransport: ANADatagramTransport {
 
     public func receive() async throws -> ANADatagram? {
         if closed { return nil }
-        guard let msg = await queue.next() else {
+        guard let msg = try await messages.next() else {
             closed = true
             return nil
         }
@@ -711,7 +614,6 @@ public actor TunneledANADatagramTransport: ANADatagramTransport {
 
     public func close() async {
         closed = true
-        await queue.finish()
         await channel.close()
     }
 }
@@ -763,11 +665,11 @@ public struct TunneledPacketBatchItem: Codable, Equatable, Sendable {
 /// Client consumer for batched live AppleTalk Packet Monitor frames streamed over `.packetMonitor`.
 public actor TunneledPacketMonitorStream {
     private let channel: BinaryTunnelChannel
-    private let queue: TunnelInboundQueue
+    private let messages: TunnelMessageFraming.MessageReader
 
     init(channel: BinaryTunnelChannel) {
         self.channel = channel
-        self.queue = TunnelInboundQueue(stream: TunnelMessageFraming.makeMessageStream(from: channel))
+        self.messages = TunnelMessageFraming.MessageReader(channel: channel)
     }
 
     public static func subscribe(
@@ -787,7 +689,7 @@ public actor TunneledPacketMonitorStream {
 
     /// Reads the next CBOR batch of captured AppleTalk packets, or `nil` when closed.
     public func nextBatch() async -> [TunneledPacketBatchItem]? {
-        while let raw = await queue.next() {
+        while let raw = try? await messages.next() {
             if let batch = try? CBORCodableDecoder().decode([TunneledPacketBatchItem].self, from: raw) {
                 return batch
             }
@@ -796,7 +698,6 @@ public actor TunneledPacketMonitorStream {
     }
 
     public func close() async {
-        await queue.finish()
         await channel.close()
     }
 }

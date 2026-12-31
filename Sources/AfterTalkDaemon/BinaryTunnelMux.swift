@@ -317,6 +317,16 @@ public actor BinaryTunnelChannel {
         self.incoming = AsyncStream(unfolding: { await inbox.next() })
     }
 
+    /// The next received chunk, or `nil` at the end of the stream.
+    ///
+    /// Unlike ``incoming``, this can be used again after a read that was cancelled. One reader at a time.
+    /// - Throws: `CancellationError` if the task is cancelled while it waits. Nothing is lost then.
+    nonisolated func nextChunk() async throws -> Data? {
+        if let chunk = await inbox.next() { return chunk }
+        try Task.checkCancellation()
+        return nil
+    }
+
     /// Sends a frame, or keeps it while the `.openAck` is still to be sent.
     ///
     /// The peer creates the channel when the `.openAck` arrives and drops frames for a channel
