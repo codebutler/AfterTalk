@@ -189,14 +189,16 @@ struct MCPToolCorrectnessTests {
 
     @Test("Text read piece by piece is complete", arguments: [1, 4, 5, 7])
     func pagedText(length: Int) async throws {
-        let text = "aéz x😀y ünï"
+        let text = "aéz x😀y ünï√"
         let folder = try makeTempDir("paged-text")
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("text.txt")
-        try Data(text.utf8).write(to: file)
+        // The last character is MacRoman. It looks like the start of a UTF-8 one.
+        let bytes = Data(text.dropLast().utf8) + [0xC3]
+        try bytes.write(to: file)
         let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone, allowedLocalRoots: [folder.path]))
         var read = "", offset = 0
-        while offset < text.utf8.count {
+        while offset < bytes.count {
             let piece = try await backend.readFile(
                 target: .local(path: file.path), fork: "data", encoding: "utf8", offset: offset, length: length
             )

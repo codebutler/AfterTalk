@@ -273,7 +273,10 @@ extension StandaloneMCPBackend {
         if shouldDecodeText {
             let decoded: String
             var isUTF8 = false
-            if lowerEnc == "utf8", let u = MCPArgument.utf8Text(inWindow: rawData) {
+            // Only an unfinished character can be left only at the end of the file. Nothing will finish
+            // it, so it is MacRoman.
+            if lowerEnc == "utf8", let u = MCPArgument.utf8Text(inWindow: rawData),
+               !(u.text.isEmpty && u.unfinishedBytes > 0) {
                 decoded = u.text
                 isUTF8 = true
                 // A character cut off at the end is left for the next read.
