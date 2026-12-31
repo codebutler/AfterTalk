@@ -76,9 +76,12 @@ struct HelperConnectionTests {
         let helper = DSIHandler(onDisconnected: { losses.withLock { $0 += 1 } })
         try await withServer { server, port in
             try await helper.connect(to: port)
-            async let answer = helper.receive()
+            try await helper.send(DSIPacketBuilder.openSessionPacket(requestID: 1))
+            _ = try await helper.receive()
+            // The server says goodbye before it hangs up, so read until there is nothing more.
+            let reading = Task { while true { _ = try await helper.receive() } }
             await server.stop()
-            await #expect(throws: (any Error).self) { try await answer }
+            await #expect(throws: (any Error).self) { try await reading.value }
         }
         #expect(losses.withLock { $0 } == 1)
         await #expect(throws: (any Error).self) {

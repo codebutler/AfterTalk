@@ -30,6 +30,8 @@ public struct BroadcastLogHandler: Logging.LogHandler {
         set { metadata[key] = newValue }
     }
 
+    // Package.resolved pins swift-log 1.8, which has no `LogEvent`. The Xcode project uses a newer one.
+    #if !SWIFT_LOG_WITHOUT_EVENTS
     public func log(event: Logging.LogEvent) {
         self.log(
             level: event.level,
@@ -41,6 +43,7 @@ public struct BroadcastLogHandler: Logging.LogHandler {
             line: event.line
         )
     }
+    #endif
 
     public func log(
         level: Logging.Logger.Level,

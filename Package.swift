@@ -894,7 +894,8 @@ packageTargets.append(
             "Info.plist",
             "AfterTalkHelper.entitlements",
             "com.codebutler.aftertalk.helper.plist",
-        ]
+        ],
+        swiftSettings: [.define("SWIFT_LOG_WITHOUT_EVENTS")]
     )
 )
 packageTargets.append(
