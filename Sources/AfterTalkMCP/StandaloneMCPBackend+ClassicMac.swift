@@ -611,15 +611,15 @@ extension StandaloneMCPBackend {
         case .afp(let sid, let volume, let rawPath):
             let (normPath, summary) = try await withAFPVolume(sid, volume: volume) { session, volName -> (String, ClassicMacUnpackWriteSummary) in
                 let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
-                let comps = normPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+                let comps = Self.components(of: normPath)
                 try await session.changeDirectory("/")
                 for comp in comps {
                     do {
-                        try await session.changeDirectory(comp)
+                        try await session.changeDirectory(named: comp)
                     } catch {
                         if createParents {
                             try await session.createDirectory(comp)
-                            try await session.changeDirectory(comp)
+                            try await session.changeDirectory(named: comp)
                         } else {
                             try? await session.changeDirectory("/")
                             throw error

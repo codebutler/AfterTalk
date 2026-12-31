@@ -730,6 +730,16 @@ struct AfterTalkMCPTests {
         #expect(MCPPathNormalizer.slashPath("/", volumeName: "Macintosh HD") == "/")
         #expect(MCPPathNormalizer.hfsPath(volumeName: "Macintosh HD", components: ["Applications", "SimpleText"], isDirectory: false) == "Macintosh HD:Applications:SimpleText")
 
+        // Names with "/": both forms that a listing gives lead back to the same names.
+        for names in [["Reports", "May 1/2"], ["A/B"], ["Macintosh HD/2", "x"], ["Reports/2026", "a", "b/c/d"]] {
+            let slash = MCPPathNormalizer.slashPath(components: names)
+            let hfs = MCPPathNormalizer.hfsPath(volumeName: "Macintosh HD", components: names, isDirectory: true)
+            #expect(MCPPathNormalizer.normalizeComponents(slash, volumeName: "Macintosh HD") == names)
+            #expect(MCPPathNormalizer.normalizeComponents(hfs, volumeName: "Macintosh HD") == names)
+        }
+        #expect(MCPPathNormalizer.normalizeComponents("Reports/May 1:2") == ["Reports", "May 1/2"])
+        #expect(MCPPathNormalizer.normalizeComponents("System Folder:Finder") == ["System Folder", "Finder"])
+
         // LocalMCPHTTPServer refuses non-loopback without bearer token
         let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
         let badHTTP = LocalMCPHTTPServer(bindHost: "127.0.0.1", port: 0, bearerToken: "") { _ in

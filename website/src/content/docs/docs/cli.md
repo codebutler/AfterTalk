@@ -144,6 +144,8 @@ Inside `aft afp connect` (or passed to `--command`), the following commands are 
 | `passwd` | `passwd [-u user] [--uam ...]` | Change AFP account password via `FPChangePassword` |
 | `help` / `quit` / `exit` | `help [cmd]` | Show command help or disconnect |
 
+In a path, `/` separates folders. For a `/` that is part of a Mac name, type `:`, which no Mac name contains: `get "Reports/May 1:2"` downloads the file `May 1/2` in the folder `Reports`. Files are saved under the same spelling on your computer.
+
 ### `aft afp serve`
 
 Run a headless AppleShare / AFP 1.1–3.2 server over EtherTalk, LToUDP, TashTalk, and/or TCP/IP (with Bonjour, SLP, server-side `FPCatSearch`, live read-only disk image volumes, and optional Time Machine `_adisk._tcp` advertisement).

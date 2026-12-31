@@ -356,38 +356,48 @@ public indirect enum FileTarget: Codable, Equatable, Sendable {
 
 // MARK: - Classic Mac Path Normalization Helper
 
-/// Normalizes both Unix `/` paths and Classic Mac HFS `:` paths into clean
-/// slash-separated components relative to a volume root.
+/// Turns both Unix `/` paths and Classic Mac HFS `:` paths into the exact names of the items on the
+/// way from the volume root.
+///
+/// A Mac name may contain "/". It is written as ":" in a slash path (``AFPPath/names(inTyped:)``) and
+/// as it is in an HFS path.
 public enum MCPPathNormalizer {
     /// Normalizes a user/LLM-supplied AFP or HFS path (accepting both `/System Folder/Finder`
     /// and `Macintosh HD:System Folder:Finder`).
+    ///
+    /// A path is an HFS path when it starts with the volume's name and ":", or has a ":" but no "/".
     public static func normalizeComponents(_ rawPath: String, volumeName: String? = nil) -> [String] {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || trimmed == "/" || trimmed == ":" || trimmed == "." {
             return []
         }
 
-        // If path uses HFS colon separators without leading '/', parse as colon path.
-        if !trimmed.contains("/") && trimmed.contains(":") {
-            var parts = trimmed.split(separator: ":", omittingEmptySubsequences: true).map(String.init)
-            if let vol = volumeName, let first = parts.first, first.caseInsensitiveCompare(vol) == .orderedSame {
-                parts.removeFirst()
+        let colonParts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        let startsWithVolume = colonParts.count > 1
+            && volumeName.map { colonParts[0].caseInsensitiveCompare($0) == .orderedSame } ?? false
+        var names: [String]
+        if startsWithVolume || (!trimmed.contains("/") && colonParts.count > 1) {
+            names = colonParts.dropFirst(startsWithVolume ? 1 : 0).filter { !$0.isEmpty }
+        } else {
+            names = AFPPath.names(inTyped: trimmed)
+            if trimmed.hasPrefix("/"), let vol = volumeName, let first = names.first,
+               first.caseInsensitiveCompare(vol) == .orderedSame {
+                names.removeFirst()
             }
-            return parts.filter { $0 != "." }
         }
-
-        var parts = trimmed.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        if trimmed.hasPrefix("/"), let vol = volumeName, let first = parts.first,
-           first.caseInsensitiveCompare(vol) == .orderedSame {
-            parts.removeFirst()
-        }
-        return parts.filter { $0 != "." }
+        return names.filter { $0 != "." }
     }
 
-    /// Formats normalized components as an AFP relative path (or `"/"` for volume root).
+    /// Formats a path as ``slashPath(components:)`` does.
     public static func slashPath(_ rawPath: String, volumeName: String? = nil) -> String {
-        let comps = normalizeComponents(rawPath, volumeName: volumeName)
-        return comps.isEmpty ? "/" : comps.joined(separator: "/")
+        slashPath(components: normalizeComponents(rawPath, volumeName: volumeName))
+    }
+
+    /// Formats exact names as an AFP relative path (or `"/"` for volume root) that means the same when
+    /// it comes back. With a ":" in it, it starts with "/", so it is not taken for an HFS path.
+    public static func slashPath(components: [String]) -> String {
+        let path = components.map(AFPPath.typed).joined(separator: "/")
+        return path.isEmpty || path.contains(":") ? "/" + path : path
     }
 
     /// Formats Classic Mac HFS colon path (e.g. `"Macintosh HD:System Folder:Finder"`).

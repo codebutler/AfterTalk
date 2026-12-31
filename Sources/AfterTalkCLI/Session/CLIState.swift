@@ -141,17 +141,39 @@ final class CLIState: @unchecked Sendable {
     // MARK: - Navigation (delegate to session, convert AFPPath)
 
     func changeDirectory(_ path: AFPPath) async throws {
-        if path.isEmpty || path.string == "." {
+        // "." is where we are already; "/" is the root of the volume.
+        if path.isEmpty && !path.isAbsolute {
             return
         }
         try await session.changeDirectory(path.string)
     }
 
+    /// Runs `body` in the folder holding the item at `path`, passing its name there, then returns
+    /// to the current directory.
+    func inParent(of path: AFPPath, _ body: (AFPPath) async throws -> Void) async throws {
+        let parent = path.parent
+        if parent.isEmpty && !parent.isAbsolute { return try await body(path) }
+        let here = await session.directoryPath
+        try await session.changeDirectory(parent.string)
+        do {
+            try await body(AFPPath(components: [path.filename]))
+        } catch {
+            try? await session.changeDirectory(here.string)
+            throw error
+        }
+        try await session.changeDirectory(here.string)
+    }
+
     // MARK: - Directory Listing
 
     func listDirectory(path: AFPPath? = nil) async throws -> ListDirectoryResult {
-        let pathStr = path?.string
-        let result = try await session.listDirectory(pathStr)
+        let result: ListDirectoryResult
+        if let path {
+            let item = try await session.locate(path)
+            result = try await session.listDirectory(item.name, in: item.directoryID)
+        } else {
+            result = try await session.listDirectory()
+        }
 
         // Update cache for tab completion
         if path == nil {
@@ -167,7 +189,8 @@ final class CLIState: @unchecked Sendable {
     // MARK: - File Info
 
     func getFileInfo(_ path: AFPPath) async throws -> AFPFileInfo {
-        try await session.getFileInfo(path.string)
+        let item = try await session.locate(path)
+        return try await session.getFileInfo(item.name, in: item.directoryID)
     }
 
     // MARK: - File Transfer
@@ -176,7 +199,8 @@ final class CLIState: @unchecked Sendable {
     typealias DownloadProgressCallback = (Int64, Int64, Bool) -> Void
 
     func downloadFile(_ path: AFPPath) async throws -> (data: Data, resourceFork: Data, finderInfo: FinderInfo?) {
-        let result = try await session.download(path.string)
+        let item = try await session.locate(path)
+        let result = try await session.download(item.name, in: item.directoryID)
         return (data: result.dataFork, resourceFork: result.resourceFork, finderInfo: result.finderInfo)
     }
 
@@ -185,16 +209,19 @@ final class CLIState: @unchecked Sendable {
         progress: @escaping DownloadProgressCallback
     ) async throws -> (data: Data, resourceFork: Data, finderInfo: FinderInfo?) {
         let handler = CLIProgressHandler(callback: progress)
-        let result = try await session.download(path.string, progress: handler)
+        let item = try await session.locate(path)
+        let result = try await session.download(item.name, in: item.directoryID, progress: handler)
         return (data: result.dataFork, resourceFork: result.resourceFork, finderInfo: result.finderInfo)
     }
 
     func getFileSizes(_ path: AFPPath) async throws -> (dataFork: Int64, resourceFork: Int64) {
-        try await session.getFileSizes(path.string)
+        let item = try await session.locate(path)
+        return try await session.getFileSizes(item.name, in: item.directoryID)
     }
 
     func downloadResourceFork(_ path: AFPPath) async throws -> Data {
-        try await session.downloadResourceFork(path.string)
+        let item = try await session.locate(path)
+        return try await session.downloadResourceFork(item.name, in: item.directoryID)
     }
 
     func readResourceForkRange(_ remotePath: String, offset: Int32, length: Int32) async throws -> Data {
@@ -209,7 +236,8 @@ final class CLIState: @unchecked Sendable {
     }
 
     func readFileHead(_ path: AFPPath, length: Int) async throws -> Data {
-        try await session.readFileHead(path.string, length: length)
+        let item = try await session.locate(path)
+        return try await session.readFileHead(item.name, in: item.directoryID, length: length)
     }
 
     /// Upload progress callback: (currentBytes, totalBytes, isResourceFork)
@@ -245,19 +273,27 @@ final class CLIState: @unchecked Sendable {
     // MARK: - File Operations
 
     func deleteFile(_ path: AFPPath) async throws {
-        try await session.delete(path.string)
+        let item = try await session.locate(path)
+        try await session.delete(item.name, in: item.directoryID)
     }
 
-    func createDirectory(_ name: AFPPath) async throws {
-        try await session.createDirectory(name.string)
+    func createDirectory(_ path: AFPPath) async throws {
+        let item = try await session.locate(path)
+        try await session.createDirectory(item.name, in: item.directoryID)
     }
 
-    func renameFile(_ oldName: AFPPath, to newName: AFPPath) async throws {
-        try await session.rename(from: oldName.string, to: newName.string)
+    /// Renames an item in its folder. `newName` is one name, or the full path of the new name.
+    func renameFile(_ path: AFPPath, to newName: AFPPath) async throws {
+        guard newName.isSingleComponent && !newName.isAbsolute || newName.parent == path.parent, !newName.isEmpty else {
+            throw CLIError.commandFailed("mv cannot move an item to another folder. For a \"/\" inside a name, type \":\".")
+        }
+        let item = try await session.locate(path)
+        try await session.rename(from: item.name, to: newName.filename, in: item.directoryID)
     }
 
     func setFileType(_ path: AFPPath, type: String, creator: String) async throws {
-        try await session.setTypeCreator(path.string, type: type, creator: creator)
+        let item = try await session.locate(path)
+        try await session.setTypeCreator(item.name, in: item.directoryID, type: type, creator: creator)
     }
 
     // MARK: - Tab Completion
@@ -272,6 +308,7 @@ final class CLIState: @unchecked Sendable {
         }
 
         // Split into directory path and name prefix
+        // A name in a path is typed with ":" for each "/" in it (AFPPath.names(inTyped:)).
         let components = cleanPartial.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
 
         if components.count <= 1 {
@@ -292,7 +329,7 @@ final class CLIState: @unchecked Sendable {
         let pathPrefix = dirComponents.joined(separator: "/") + "/"
 
         // Resolve the subdirectory path
-        guard let targetDirID = resolveDirectorySync(dirComponents) else {
+        guard let targetDirID = resolveDirectorySync(AFPPath(pathPrefix)) else {
             return []
         }
 
@@ -321,7 +358,7 @@ final class CLIState: @unchecked Sendable {
                 (item.finderInfo?.finderFlags.contains(.isInvisible) ?? false)
             if isInvisible { return false }
 
-            let nameMatches = item.name.lowercased().hasPrefix(prefix.lowercased())
+            let nameMatches = AFPPath.typed(item.name).lowercased().hasPrefix(prefix.lowercased())
             if directoriesOnly {
                 return nameMatches && item.isDirectory
             }
@@ -329,7 +366,8 @@ final class CLIState: @unchecked Sendable {
         }
 
         return items.map { item in
-            let name = item.isDirectory ? item.name + "/" : item.name
+            let typedName = AFPPath.typed(item.name)
+            let name = item.isDirectory ? typedName + "/" : typedName
             let fullPath = pathPrefix + name
 
             // Quote if path contains space or was already quoted
@@ -340,15 +378,15 @@ final class CLIState: @unchecked Sendable {
         }
     }
 
-    /// Resolve a path of directory components to a directory ID
-    private func resolveDirectorySync(_ components: [String]) -> UInt32? {
+    /// Resolve the path of a directory to its ID
+    private func resolveDirectorySync(_ path: AFPPath) -> UInt32? {
         let volID = getValueSync { await self.session.currentVolumeID }
         guard let volID else { return nil }
         let startDirID = getValueSync { await self.session.directoryID }
 
-        var dirID = startDirID
+        var dirID = path.isAbsolute ? 2 : startDirID
 
-        for component in components {
+        for component in path.components {
             guard let info = getFileDirParamsSync(volumeID: volID, dirID: dirID, name: component) else {
                 return nil
             }

@@ -18,7 +18,8 @@ private actor DirectTransport: AFPTransport {
     private let handler: AFPSessionHandler
 
     init(volume: any AFPServerVolume) {
-        handler = AFPSessionHandler(session: session, serverName: "Scan", volumes: [volume])
+        handler = AFPSessionHandler(session: session, serverName: "Scan", volumes: [volume],
+            volumeAccess: [volume.volumeID: AFPVolumeAccess(guestReadOnly: false)])
     }
 
     func connect() async throws {}
@@ -46,10 +47,18 @@ private actor DirectTransport: AFPTransport {
         try await run(commandData, writeData)
     }
 
+    /// One command at a time, so that the last reply is this command's.
+    private var running: Task<AFPServerResponse?, Never>?
+
     private func run(_ command: Data, _ writeData: Data?) async throws -> Data {
-        await session.add(command, writeData: writeData)
-        await handler.runPending()
-        guard let reply = await session.responses.last else { throw AFPError.protocolError("No reply") }
+        let task = Task { [previous = running, session, handler] in
+            _ = await previous?.value
+            await session.add(command, writeData: writeData)
+            await handler.runPending()
+            return await session.responses.last
+        }
+        running = task
+        guard let reply = await task.value else { throw AFPError.protocolError("No reply") }
         guard reply.errorCode == 0 else { throw AFPError.afpError(code: reply.errorCode, payload: reply.payload) }
         return reply.payload
     }
@@ -57,15 +66,44 @@ private actor DirectTransport: AFPTransport {
 
 @Suite("Directory scanner", .timeLimit(.minutes(1)))
 struct DirectoryScannerTests {
-    private func openSession(_ volume: any AFPServerVolume) async throws -> AFPSession {
+    private func openSession(_ volume: any AFPServerVolume, readOnly: Bool = true) async throws -> AFPSession {
         let session = AFPSession(
-            config: AFPSessionConfig(transport: .etherTalk(interface: "test"), readOnly: true),
+            config: AFPSessionConfig(transport: .etherTalk(interface: "test"), readOnly: readOnly),
             transport: DirectTransport(volume: volume)
         )
         try await session.connect()
         try await session.loginGuest()
         try await session.openVolume(volume.name)
         return session
+    }
+
+    @Test("A typed path names items with '/' in the name, in any folder")
+    func typedPaths() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aft-typed-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inner = root.appendingPathComponent("In:Out/2026")
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        try Data("found".utf8).write(to: inner.appendingPathComponent("May 1:2"))
+        let session = try await openSession(
+            LocalFilesystemVolume(name: "Disk", volumeID: 1, rootPath: root, readOnly: false),
+            readOnly: false
+        )
+
+        let item = try await session.locate(AFPPath("In:Out/2026/May 1:2"))
+        #expect(item.name == "May 1/2")
+        #expect(try await session.download(item.name, in: item.directoryID).dataFork == Data("found".utf8))
+        try await session.rename(from: item.name, to: "June 1/2", in: item.directoryID)
+        #expect(FileManager.default.fileExists(atPath: inner.appendingPathComponent("June 1:2").path))
+
+        try await session.changeDirectory("In:Out/2026")
+        #expect(await session.getCurrentPath() == "/Disk/In:Out/2026")
+        #expect(try await session.locate("June 1:2").directoryID == session.directoryID)
+        #expect(try await session.locate("/In:Out/2026").name == "2026")
+        let parent = try await session.locate("..")
+        #expect(try await session.listDirectory(parent.name, in: parent.directoryID).items.map(\.name) == ["2026"])
+        try await session.changeDirectory("/")
+        try await session.changeDirectory(named: "In/Out")
+        #expect(await session.directoryPath.string == "/In:Out")
     }
 
     @Test("Folders with '/' in the name are entered, and the current folder does not change")
