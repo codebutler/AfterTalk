@@ -702,7 +702,7 @@ extension BrowserSession {
                 canonicalRootPath: canonicalParent,
                 parentURL: localParent,
                 componentName: LocalNaming.uniqueName(
-                    for: DiskImageSession.safeLocalName(multiRootWrapperFolderName), in: localParent
+                    for: DiskImageSession.safeLocalName(multiRootWrapperFolderName), in: localParent, withMetadata: true
                 ),
                 isDirectory: true
             )
@@ -714,7 +714,7 @@ extension BrowserSession {
         // that name may exist. The free name is chosen once, before anything is written, so that
         // everything inside a top-level folder lands in the same one.
         let singleRootName = wrapInFolder ? nil : rootComponents.first.map {
-            LocalNaming.uniqueName(for: DiskImageSession.safeLocalName($0), in: localParent)
+            LocalNaming.uniqueName(for: DiskImageSession.safeLocalName($0), in: localParent, withMetadata: true)
         }
         let canonicalRoot = extractionRoot.standardizedFileURL.resolvingSymlinksInPath().path
         var doneExtract: Int64 = 0
