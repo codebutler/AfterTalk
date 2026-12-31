@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -66,6 +66,7 @@ class Desktop:
     machine: str
     ready_pixel: Point  # Yellow once Stickies, the last startup item, has drawn its note
     chooser_item: Point  # Chooser in the Apple menu
+    control_panels_item: Optional[Point]  # Control Panels in the Apple menu, on Macs that can open one by name
     chooser_open_pixel: Point  # White once the Chooser has drawn its window
     chooser_moved: Tuple[Point, Point]  # Title bar drag that brings the whole window on screen
     chooser_moved_pixel: Point  # Also white in the Chooser, once moved
@@ -82,7 +83,6 @@ class Desktop:
     upload: Point  # "Upload Me" on the desktop
     info_window: Tuple[int, int, int, int]  # Inside of the first Get Info window
     info_locked: Point
-    first_file: Point  # First icon in the shared volume's window
     trash: Point
     server_ip_button: Optional[Point]  # Server IP Address in the Chooser, on Macs that have it
     shared_volume: Point  # The mounted volume, with "Upload Me" also on the desktop
@@ -92,6 +92,7 @@ SYSTEM_755 = Desktop(
     machine="system-7.5.5",
     ready_pixel=(200, 190),
     chooser_item=(48, 106),
+    control_panels_item=None,
     chooser_open_pixel=(400, 250),
     chooser_moved=((0, 0), (0, 0)),
     chooser_moved_pixel=(400, 250),
@@ -108,7 +109,6 @@ SYSTEM_755 = Desktop(
     upload=(597, 100),
     info_window=(10, 45, 248, 305),
     info_locked=(22, 293),
-    first_file=(42, 92),
     trash=(603, 150),
     server_ip_button=None,
     shared_volume=(598, 196),
@@ -118,6 +118,7 @@ MAC_OS_81 = Desktop(
     machine="mac-os-8.1",
     ready_pixel=(200, 210),
     chooser_item=(48, 122),
+    control_panels_item=(48, 158),
     chooser_open_pixel=(420, 400),
     chooser_moved=((574, 162), (274, 112)),
     chooser_moved_pixel=(150, 350),
@@ -134,17 +135,39 @@ MAC_OS_81 = Desktop(
     upload=(587, 108),
     info_window=(12, 45, 300, 365),
     info_locked=(27, 351),
-    first_file=(45, 92),
     trash=(603, 452),
     server_ip_button=(345, 352),
     shared_volume=(592, 232),
 )
 
+MAC_OS_904 = replace(
+    MAC_OS_81,
+    machine="mac-os-9.0.4",
+    ready_pixel=(130, 45),
+    control_panels_item=(48, 104),
+    chooser_item=(48, 86),
+    chooser_open_pixel=(514, 225),
+    chooser_moved=((398, 96), (398, 96)),
+    chooser_moved_pixel=(514, 225),
+    chooser_close=(172, 96),
+    appleshare=(229, 144),
+    first_choice=(418, 138, 600, 150),
+    first_zone=(201, 268),
+    hard_disk=(592, 55),
+    upload=(588, 110),
+    shared_volume=(592, 170),
+    shut_down_item=(181, 119),
+)
+
 APPLE_MENU = (18, 10)
-CONTROL_PANELS_ITEM = (48, 158)
 # Places in the TCP/IP and PPP control panels of Mac OS 8.1
 TCP_CONNECT_VIA, TCP_VIA_PPP, TCP_VIA_MACIP = (255, 62), (255, 86), (255, 38)
 PPP_GUEST, PPP_CONNECT = (348, 117), (415, 361)
+# Places in Remote Access 3.1.3 on Mac OS 9.0.4, and in its installer on Mac OS 8.1
+ARAP_OPTIONS, ARAP_PROTOCOL_TAB = (315, 345), (301, 80)
+ARAP_PROTOCOL, ARAP_PROTOCOL_ARAP = (230, 114), (230, 135)
+ARAP_GUEST, ARAP_CONNECT = (342, 95), (406, 345)
+INSTALLER_AGREE = (507, 389)
 EMPTY_DESKTOP = (400, 400)
 ZONE_ROW_HEIGHT = 16
 STICKY_YELLOW = (255, 255, 153)
@@ -160,6 +183,7 @@ class Lab:
     """Everything one test uses: a network, the servers and a Mac."""
 
     def __init__(self, name: str, desktop: Desktop, index: int, aft: Path, root: Path, cache: Path, shots: Path):
+        self.name, self.root, self.cache = name, root, cache
         self.aft = aft
         self.index = index
         self.at = desktop
@@ -261,7 +285,7 @@ class Lab:
         server.wait_for("Press Ctrl+C", 30)
         return server
 
-    def start_dial_in(self) -> Server:
+    def start_dial_in(self, *options: str) -> Server:
         """Join the Mac's modem port to the dial-in server with a pair of terminal devices."""
         near, far = self.dir / "modem-mac", self.dir / "modem-server"
         self.mac.modem = near
@@ -270,7 +294,7 @@ class Lab:
         wait_until("the serial cable", lambda: near.exists() and far.exists(), 10)
         server = Server("dial-in server", [
             str(self.aft), "--log-level", "debug", "talk", "dialin", "--serial", str(far), "--guest",
-            "--ppp-dns", "127.0.0.1", "--host-port", str(5480 + self.index),
+            "--ppp-dns", "127.0.0.1", "--host-port", str(5480 + self.index), *options,
         ], self.dir / "dial-in.log")
         self.servers.append(server)
         server.wait_for("Auth Policy", 30)
@@ -288,8 +312,8 @@ class Lab:
     # What a person does on the Mac
 
     def open_control_panel(self, name: str) -> None:
-        """Open a control panel on Mac OS 8.1 by typing the start of its name."""
-        self.mac.choose_menu(APPLE_MENU, CONTROL_PANELS_ITEM, "control-panels")
+        """Open a control panel by typing the start of its name."""
+        self.mac.choose_menu(APPLE_MENU, self.at.control_panels_item, "control-panels")
         self.mac.wait_stable(3)
         self.mac.type(name)
         time.sleep(2)
@@ -612,9 +636,9 @@ def copy_both_ways(lab: Lab) -> None:
 
 
 def info_window(lab: Lab, shot: str) -> bytes:
-    """Open Get Info for the file in the open shared volume and return its pixels."""
+    """Open Get Info for "Upload Me" in the open shared volume and return its pixels."""
     mac = lab.mac
-    mac.click(*lab.at.first_file)
+    mac.type("upload")  # Selects it by name, because the order of the icons varies
     time.sleep(2)
     mac.key("alt+i")
     mac.move(*EMPTY_DESKTOP)
@@ -886,6 +910,105 @@ def test_assistant_4(lab: Lab) -> None:
     run_assistant(lab)
 
 
+# Apple Remote Access 3.1.3. Its installer accepts Mac OS 8.1, where the client then cannot start because it
+# needs a PowerPC, and refuses Mac OS 9, where the client runs.
+REMOTE_ACCESS = "arap/ARA_Client_Only_3.1.3.smi_.bin"
+REMOTE_ACCESS_FILES = {
+    ":System Folder:Extensions:": ("OpenTpt Modem", "OpenTpt Remote Access", "OpenTpt Serial Arbitrator", "Remote Only"),
+    ":System Folder:Control Panels:": ("DialAssist", "Modem", "Remote Access"),
+}
+
+
+def test_arap(lab: Lab) -> None:
+    """Dial in with Apple Remote Access (ARAP 2.0) and copy files to and from a server behind the dial-in server."""
+    add_files(lab)
+    with Lab(f"{lab.name}-installer", MAC_OS_81, lab.index + 100, lab.aft, lab.root, lab.cache, lab.shots) as helper:
+        install_remote_access(helper, lab.mac.disk)
+    # The Mac's own network has no server and no zones, so whatever it finds came over the phone line.
+    with Network(f"{lab.network.prefix}r") as remote:
+        modem = lab.start_dial_in("--bridge-port", f"{remote.add_host_port('ar')}:200-205:There")
+        server = lab.start_file_server(remote)
+        try:
+            lab.boot()
+            dial_arap(lab, modem)
+            lab.mount(server, zone_row=1)
+            copy_both_ways(lab)
+        finally:
+            server.stop()  # Both hold a port of the remote network
+            modem.stop()
+
+
+def install_remote_access(lab: Lab, target: Path) -> None:
+    """Run Apple's installer and copy the files that it installs to another Mac's disk."""
+    mac = lab.mac
+    with HFSDisk(mac.disk) as disk:
+        disk.add_macbinary(":Desktop Folder:", mac.fetch(REMOTE_ACCESS))
+    lab.boot()
+    mac.click(*EMPTY_DESKTOP)
+    mac.type("ara")
+    time.sleep(2)
+    mac.key("alt+o")  # A disk image that mounts itself
+    time.sleep(10)
+    mac.key("alt+o")
+    time.sleep(4)
+    mac.type("install")
+    time.sleep(2)
+    mac.key("alt+o")
+    time.sleep(9)
+    mac.screenshot("welcome")
+    mac.key("Return")
+    time.sleep(6)
+    mac.screenshot("licence")
+    mac.click(*INSTALLER_AGREE)
+    for step in ("install", "quit-other-applications"):
+        time.sleep(8)
+        mac.screenshot(step)
+        mac.key("Return")
+    time.sleep(24)
+    mac.screenshot("installed")
+    mac.stop()
+    with HFSDisk(mac.disk) as source:
+        files = []
+        for folder, names in REMOTE_ACCESS_FILES.items():
+            for name in names:
+                files.append((folder, lab.dir / f"{name}.bin"))
+                source.save_macbinary(folder + name, files[-1][1])
+    with HFSDisk(target) as disk:
+        for folder, file in files:
+            disk.add_macbinary(folder, file)
+
+
+def dial_arap(lab: Lab, modem: Server) -> None:
+    """Dial in as a guest with the first modem in the list. The server answers AT commands itself."""
+    mac = lab.mac
+    lab.open_control_panel("Modem")
+    mac.key("Return")  # "The previous selection for port could not be found"
+    time.sleep(2)
+    close_panel(lab, "modem")
+
+    lab.open_control_panel("Remote")
+    mac.click(*ARAP_OPTIONS)
+    time.sleep(4)
+    mac.click(*ARAP_PROTOCOL_TAB)
+    time.sleep(2)
+    mac.choose_menu(ARAP_PROTOCOL, ARAP_PROTOCOL_ARAP, "protocol-popup")  # "Automatic" starts with PPP
+    time.sleep(2)
+    mac.screenshot("protocol")
+    mac.key("Return")
+    time.sleep(3)
+    mac.click(*ARAP_GUEST)
+    time.sleep(1)
+    mac.type("5551234")
+    mac.screenshot("arap-number")
+    mac.click(*ARAP_CONNECT)
+    modem.wait_for("[Connected] Guest (ARAP 2.0)", 60)
+    time.sleep(5)
+    mac.screenshot("arap-connected")
+    close_panel(lab, "arap")  # The connection stays, but the panel's clock would never let the screen settle
+    mac.key("alt+w")
+    mac.wait_stable()
+
+
 TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "copy-7.5.5": (test_mount_and_copy, SYSTEM_755),
     "print-7.5.5": (test_print, SYSTEM_755),
@@ -903,6 +1026,7 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "dial-8.1": (test_dial, MAC_OS_81),
     "assistant-8.1": (test_assistant, MAC_OS_81),
     "assistant4-8.1": (test_assistant_4, MAC_OS_81),
+    "arap-9.0.4": (test_arap, MAC_OS_904),
 }
 
 

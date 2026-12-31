@@ -186,12 +186,18 @@ class HFSDisk:
     def add_file(self, folder: str, name: str, data: bytes, resource: bytes) -> None:
         local = self.image.parent / "transfer.bin"
         local.write_bytes(macbinary(name, data, resource))
+        self.add_macbinary(folder, local)
+
+    def add_macbinary(self, folder: str, local: Path) -> None:
         self._run("hcopy", "-m", str(local), folder)
+
+    def save_macbinary(self, path: str, local: Path) -> None:
+        self._run("hcopy", "-m", path, str(local))
 
     def read_file(self, path: str) -> Tuple[bytes, bytes]:
         local = self.image.parent / "transfer.bin"
         local.unlink(missing_ok=True)
-        self._run("hcopy", "-m", path, str(local))
+        self.save_macbinary(path, local)
         return macbinary_forks(local.read_bytes())
 
     def find(self, folder: str, name: str) -> Optional[str]:
@@ -292,7 +298,7 @@ class Server:
 
 
 class Mac:
-    """One Basilisk II guest: its own disk copy, X display and bridge port."""
+    """One Basilisk II or SheepShaver guest: its own disk copy, X display and bridge port."""
 
     def __init__(self, machine_id: str, network: Network, work_dir: Path, cache_dir: Path, shots_dir: Path, display: int):
         self.modem: Optional[Path] = None  # A terminal device to plug into the modem port
@@ -302,6 +308,7 @@ class Mac:
         self.dir = work_dir / machine_id
         self.shots_dir = shots_dir
         self.display = f":{display}"
+        self.emulator = "SheepShaver" if self.machine["emulator"] == "sheepshaver" else "BasiliskII"
         self.width = self.machine["screenWidth"]
         self.height = self.machine["screenHeight"]
         self.disk = self.dir / "disk.dsk"
@@ -318,11 +325,11 @@ class Mac:
         shutil.rmtree(self.dir, ignore_errors=True)
         self.dir.mkdir(parents=True)
         self.shots_dir.mkdir(parents=True, exist_ok=True)
-        base, assets = self.machine["assetBaseUrl"], self.machine["assets"]
-        rom = fetch_asset(base, assets["rom"], self._cache)
-        shutil.copyfile(fetch_asset(base, assets["disk"], self._cache), self.disk)
+        assets = self.machine["assets"]
+        rom = self.fetch(assets["rom"])
+        shutil.copyfile(self.fetch(assets["disk"]), self.disk)
 
-        # Basilisk II names its own tap device, so this hook plugs it into the bridge.
+        # The emulator names its own tap device, so this hook plugs it into the bridge.
         hook = self.dir / "plug-in"
         hook.write_text(
             "#!/bin/sh\n"
@@ -337,9 +344,6 @@ class Mac:
             f"disk {self.disk}",
             f"screen win/{self.width}/{self.height}",
             f"ramsize {self.machine['ramBytes']}",
-            f"modelid {self.machine.get('modelid', 14)}",
-            f"cpu {self.machine.get('cpu', 4)}",
-            "fpu true",
             "ether tun",
             f"etherconfig {hook}",
             "frameskip 1",
@@ -350,7 +354,15 @@ class Mac:
             "swap_opt_cmd true",
             "idlewait true",
         ]
+        if self.emulator == "SheepShaver":
+            # As in the browser demo: without a path, it would mount this computer's whole disk.
+            prefs += ["extfs /nonexistent", "ignoresegv true", "jit false"]
+        else:
+            prefs += [f"modelid {self.machine.get('modelid', 14)}", f"cpu {self.machine.get('cpu', 4)}", "fpu true"]
         self.dir.joinpath("prefs").write_text("\n".join(prefs) + "\n")
+
+    def fetch(self, asset: str) -> Path:
+        return fetch_asset(self.machine["assetBaseUrl"], asset, self._cache)
 
     def boot(self) -> None:
         log(f"{self.id}: booting")
@@ -364,7 +376,7 @@ class Mac:
         self._spawn(["Xvfb", self.display, "-screen", "0", f"{self.width}x{self.height}x24", "-noreset",
                      "-auth", str(authority)], "xvfb")
         wait_until("Xvfb", lambda: self._x(["xdotool", "getdisplaygeometry"], check=False).returncode == 0, 15)
-        self._spawn(["BasiliskII", "--config", str(self.dir / "prefs")], "emulator")
+        self._spawn([self.emulator, "--config", str(self.dir / "prefs")], "emulator")
         # With no window manager, SDL takes the keyboard focus itself once its window is up.
         move = ["xdotool", "getwindowfocus", "windowmove", "0", "0"]
         wait_until("the emulator window", lambda: self._x(move, check=False).returncode == 0, 30)

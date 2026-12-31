@@ -222,7 +222,7 @@ python3 -m http.server -d docs/test-matrix 8080
 
 ## 7. Automated Live Tests (Linux, No Local Media)
 
-`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve`, `aft p2p run`, `aft router start`, `aft macip start`, `aft talk dialin` and `aft ana` processes. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`.
+`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and SheepShaver and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve`, `aft p2p run`, `aft router start`, `aft macip start`, `aft talk dialin` and `aft ana` processes. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`.
 
 | Test | What it proves | System 7.5.5 | Mac OS 8.1 |
 | :--- | :--- | :--- | :--- |
@@ -235,6 +235,7 @@ python3 -m http.server -d docs/test-matrix 8080
 | `macip` | Get an IP address from the MacIP gateway, connect to a TCP-only server by address and copy both ways | | `macip-8.1` |
 | `dial` | Dial `aft talk dialin` with Open Transport/PPP over a serial cable, connect by address and copy both ways | | `dial-8.1` |
 | `assistant` | Manage a Mac that has Network Assistant client 3.6.1 (`assistant-8.1`) or 4.0.3 (`assistant4-8.1`) with `aft ana`: list, info, observe, message, lock, mouse and keyboard, open an app, copy a file, share a screen and shut down | | `assistant-8.1`, `assistant4-8.1` |
+| `arap` | Dial `aft talk dialin` with Apple Remote Access 3.1.3 (ARAP 2.0) over a serial cable, find a server behind it in the Chooser and copy both ways | | `arap-9.0.4` (Mac OS 9.0.4) |
 
 To run it on Linux (x86_64, root needed for network interfaces):
 
@@ -249,11 +250,13 @@ The ROM and disk images are the browser demo's, listed in `scripts/wasm/demo/mac
 
 Screenshots of each step go to `/var/cache/aft-live/shots`, and the workflow uploads them as the `classic-mac-screenshots` artifact. `--print-screenshots` also writes them to the log as base64, for places that can read job logs but not artifacts.
 
-Two more scripts test what Basilisk II cannot:
+Two more scripts test what these emulators cannot:
 
 - `live_fuse_test.py` mounts a server on Linux with `aft afp mount`, checks reading, writing, names and Mac attributes, kills the server at awkward moments, and unmounts from outside. It needs `fuse3`.
 - `live_netboot_test.py` starts a diskless Power Mac in QEMU from `aft netboot serve`. The script asks for the server over BOOTP and downloads `Mac OS ROM` over TFTP in place of Open Firmware, because QEMU's firmware has no network driver. Then Apple's own network disk driver logs in to the server and starts Mac OS 9. It needs `qemu-system-ppc openbios-ppc seabios genisoimage`.
 
-Not covered: ARAP dial-in, because none of the disk images has Apple's Remote Access client, and Apple II NetBoot, which needs a IIgs emulator with its ROM and Apple's boot files.
+Not covered: Apple II NetBoot, which needs a IIgs emulator with its ROM and Apple's boot files.
 
-To add a Mac that Basilisk II can run, add it to `machines.json`, describe where things are on its screen in a `Desktop` in `live_tests.py`, and list its tests in `TESTS`.
+`arap-9.0.4` also needs [SheepShaver](https://github.com/kanjitalk755/macemu), which Ubuntu does not package. `classic-mac.yml` shows how to build it. Apple's installer for the client accepts Mac OS 8.1, where the client then cannot start because it needs a PowerPC, and refuses Mac OS 9. So the test installs it on an emulated Mac OS 8.1 and copies the files to the Mac OS 9.0.4 disk.
+
+To add a Mac that Basilisk II or SheepShaver can run, add it to `machines.json`, describe where things are on its screen in a `Desktop` in `live_tests.py`, and list its tests in `TESTS`.
