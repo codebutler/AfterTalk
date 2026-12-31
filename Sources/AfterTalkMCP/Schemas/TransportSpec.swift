@@ -251,8 +251,16 @@ public indirect enum FileTarget: Codable, Equatable, Sendable {
 /// as it is in an HFS path.
 public enum MCPPathNormalizer {
     /// The names in a user/LLM-supplied AFP or HFS path (``AFPPath/names(inSlashOrColonPath:volumeName:)``).
+    ///
+    /// Also accepts surrounding spaces, "." for the current folder, and the volume's name at the start of
+    /// an absolute slash path (`/Macintosh HD/System Folder`).
     public static func normalizeComponents(_ rawPath: String, volumeName: String? = nil) -> [String] {
-        AFPPath.names(inSlashOrColonPath: rawPath, volumeName: volumeName)
+        let path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        var names = AFPPath.names(inSlashOrColonPath: path, volumeName: volumeName)
+        if path.hasPrefix("/"), let volumeName, names.first?.caseInsensitiveCompare(volumeName) == .orderedSame {
+            names.removeFirst()
+        }
+        return names.filter { $0 != "." }
     }
 
     /// Formats a path as ``slashPath(components:)`` does.

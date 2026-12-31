@@ -58,30 +58,17 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
         path.split(separator: "/", omittingEmptySubsequences: true).map { swapSeparators(String($0)) }
     }
 
-    /// The names in a path that is written either way: with "/" as in ``names(inTyped:)``, or as an HFS
-    /// path with ":" (`Macintosh HD:System Folder:Finder`). The volume's name may come first.
+    /// The exact names in a path that is written either way: with "/" as in ``names(inTyped:)``, or as an
+    /// HFS path with ":", which may start with the volume's name (`Macintosh HD:System Folder:Finder`).
     ///
     /// A path is an HFS path when it starts with the volume's name and ":", or has a ":" but no "/".
-    public static func names(inSlashOrColonPath rawPath: String, volumeName: String? = nil) -> [String] {
-        let trimmed = String(rawPath.drop(while: \.isWhitespace).reversed().drop(while: \.isWhitespace).reversed())
-        if trimmed.isEmpty || trimmed == "/" || trimmed == ":" || trimmed == "." {
-            return []
-        }
-
-        let colonParts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-        let startsWithVolume = colonParts.count > 1
-            && volumeName.map { isSameName(colonParts[0], $0) } ?? false
-        var names: [String]
-        if startsWithVolume || (!trimmed.contains("/") && colonParts.count > 1) {
-            names = colonParts.dropFirst(startsWithVolume ? 1 : 0).filter { !$0.isEmpty }
-        } else {
-            names = Self.names(inTyped: trimmed)
-            if trimmed.hasPrefix("/"), let volumeName, let first = names.first,
-               isSameName(first, volumeName) {
-                names.removeFirst()
-            }
-        }
-        return names.filter { $0 != "." }
+    /// Spaces and "." are kept, because both can be part of a Mac name.
+    public static func names(inSlashOrColonPath path: String, volumeName: String? = nil) -> [String] {
+        let colonParts = path.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard colonParts.count > 1 else { return names(inTyped: path) }
+        let startsWithVolume = volumeName.map { isSameName(colonParts[0], $0) } ?? false
+        guard startsWithVolume || !path.contains("/") else { return names(inTyped: path) }
+        return colonParts.dropFirst(startsWithVolume ? 1 : 0).filter { !$0.isEmpty }
     }
 
     /// Mac file and volume names ignore case (*Inside Macintosh: Files*, Ch. 1). Written without
