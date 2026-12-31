@@ -75,19 +75,8 @@ extension TalkCommand {
             }
         }
 
-        /// Parses either a 3-part `net.node.socket` or 2-part `net.node` AppleTalk address.
-        private static func parseDirectAddress(_ raw: String) -> AppleTalkAddress? {
-            if let full = try? AddressParser.parseAddress(raw) {
-                return full
-            }
-            if let pair = try? AddressParser.parseAddressWithoutSocket(raw) {
-                return AppleTalkAddress(network: pair.network, node: pair.node, socket: 0)
-            }
-            return nil
-        }
-
         private func runResolveNBPOnly(io: any AppleTalkDatagramIO, spec: String, label: String) async throws {
-            if let address = Self.parseDirectAddress(target) {
+            if let address = AddressParser.parseNodeOrSocketAddress(target) {
                 print("\(address.network).\(address.node).\(address.socket) (\(label); no AARP MAC)")
                 return
             }
@@ -129,7 +118,7 @@ extension TalkCommand {
             let displayAddress: String
 
             // Try to parse as AppleTalk address first (net.node or net.node.socket)
-            if let address = Self.parseDirectAddress(target) {
+            if let address = AddressParser.parseNodeOrSocketAddress(target) {
                 parsedAddress = address
                 displayAddress = target
                 if let explicitNode = localNode {

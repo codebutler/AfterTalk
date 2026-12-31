@@ -152,6 +152,11 @@ struct AddressParserTests {
 
     @Test("Parse address without socket")
     func testParseAddressWithoutSocket() throws {
+        #expect(AddressParser.parseNodeOrSocketAddress("65280.42") == AppleTalkAddress(network: 65280, node: 42, socket: 0))
+        #expect(AddressParser.parseNodeOrSocketAddress("65280.42.6") == AppleTalkAddress(network: 65280, node: 42, socket: 6))
+        // A bad socket must not turn into socket 0.
+        #expect(AddressParser.parseNodeOrSocketAddress("65280.42.300") == nil)
+        #expect(AddressParser.parseNodeOrSocketAddress("My.Server") == nil)
         let (network, node) = try AddressParser.parseAddressWithoutSocket("65280.42")
 
         #expect(network == 65280)

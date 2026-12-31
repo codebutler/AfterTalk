@@ -7,6 +7,7 @@
 
 import Foundation
 import AppleNetworkAssistant
+import Utilities
 import Logging
 
 // MARK: - ANAAudioController Native Backend

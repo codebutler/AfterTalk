@@ -216,7 +216,7 @@ final class LaserWriterUtilityService {
         // and self-test workflows even before NBP discovery completes).
         let printing = appState.printSharingService
         if printing.isRunning && printing.enableLaserWriter,
-           let parsedAddr = try? AppleTalkAddressParser.parse(printing.boundAddress) {
+           let parsedAddr = try? AddressParser.parseAddress(printing.boundAddress) {
             let iface = printing.boundInterface.isEmpty ? appState.selectedInterfaceName : printing.boundInterface
             let addrKey = "\(parsedAddr.network).\(parsedAddr.node).\(parsedAddr.socket)|\(iface)"
             if seenAddresses.insert(addrKey).inserted {

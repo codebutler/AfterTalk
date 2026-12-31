@@ -52,6 +52,14 @@ public enum AddressParser {
         return (network: net, node: UInt8(nodeValue))
     }
 
+    /// Parse "net.node.socket", or "net.node" with socket 0. Nil for anything else, such as a name.
+    public static func parseNodeOrSocketAddress(_ text: String) -> AppleTalkAddress? {
+        if let full = try? parseAddress(text) { return full }
+        guard text.split(whereSeparator: { $0 == "." || $0 == ":" }).count == 2,
+              let pair = try? parseAddressWithoutSocket(text) else { return nil }
+        return AppleTalkAddress(network: pair.network, node: pair.node, socket: 0)
+    }
+
     /// Parse an NBP tuple from string format
     /// Accepts: "name:type@zone" or partial forms
     /// Wildcards: "=" matches any name, "*" matches any zone
