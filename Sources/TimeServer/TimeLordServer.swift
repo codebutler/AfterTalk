@@ -462,7 +462,14 @@ public actor TimeLordServer {
             // Answer NBP lookups on SAS socket 2 (NIS, Inside AppleTalk Ch. 7 p. 7-10 & App. C Fig. C-4).
             if datagram.protocolType == DDPConstants.protocolNBP
                 && datagram.destinationSocket == NBPConstants.nisSocket {
-                await handleStandaloneNBPRequest(datagram, serverAddress: srvAddr)
+                await serverIO?.answerNBPLookup(datagram, at: srvAddr, localZone: learnedLocalZone, names: [
+                    NBPRegisteredName(
+                        object: NBPNameMatcher.fitted(configuration.serverName),
+                        type: TimeLordConstants.nbpType,
+                        zone: configuration.zone,
+                        socket: srvAddr.socket
+                    ),
+                ])
                 return
             }
 
@@ -472,85 +479,6 @@ public actor TimeLordServer {
         // Dispatch DDP protocol type 3 (ATP, Inside AppleTalk Ch. 9 & App. C Fig. C-3) to TimeLord.
         if datagram.protocolType == DDPConstants.protocolATP {
             await handleATPDatagram(datagram)
-        }
-    }
-
-    // MARK: - Standalone NBP Responder
-
-    /// Answer NBP `LkUp` (`0x02`) and router-forwarded `FwdReq` (`0x04`) queries matching
-    /// `<serverName>:TimeLord@<zone>` per *Inside AppleTalk, 2nd Ed.*, Ch. 7 (pp. 7-10–7-17)
-    /// and Ch. 8 (p. 8-20).
-    private func handleStandaloneNBPRequest(_ datagram: AppleTalkDatagram, serverAddress: AppleTalkAddress) async {
-        var payload = datagram.payload
-        guard let firstByte = payload.first else { return }
-        // NBP byte 0 high nibble = function (1=BrRq, 2=LkUp, 3=LkUp-Reply, 4=FwdReq; Ch. 7 p. 7-15).
-        let nbpFunc = (firstByte >> 4) & 0x0F
-        guard nbpFunc == NBPConstants.lookup || nbpFunc == NBPConstants.fwdReq else { return }
-
-        let isForwarded = (nbpFunc == NBPConstants.fwdReq)
-        if isForwarded {
-            // Normalize FwdReq nibble -> LkUp so NBPParser parses the identical tuple wire layout.
-            var normalized = Data(payload)
-            normalized[0] = (NBPConstants.lookup << 4) | (normalized[0] & 0x0F)
-            payload = normalized
-        }
-        guard let (id, req) = NBPParser.parseLookupRequest(payload) else { return }
-
-        let zoneMatches: Bool
-        if (serverIO?.isNonExtendedLocalTalk ?? false) || (isForwarded && (configuration.zone.isEmpty || configuration.zone == "*")) {
-            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-7 & Ch. 7 p. 7-11: non-extended LocalTalk
-            // transports (LToUDP / TashTalk) and router-forwarded FwdReq packets accept any zone
-            // in incoming NBP LkUp (also required for System 6 tardis sending Chooser's STR -4096).
-            zoneMatches = true
-        } else {
-            zoneMatches = AppleTalkNameCodec.matchesNBPZone(
-                pattern: req.zone,
-                entityZone: configuration.zone,
-                localZone: learnedLocalZone
-            )
-        }
-        guard zoneMatches else { return }
-
-        let primaryName = NBPNameMatcher.fitted(configuration.serverName)
-        guard AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: TimeLordConstants.nbpType),
-              AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: primaryName) else {
-            return
-        }
-
-        // Ch. 7 p. 7-17: LkUp-Reply tuples always carry "*" in the zone field.
-        let tuple = NBPTuple(
-            network: serverAddress.network,
-            node: serverAddress.node,
-            socket: serverAddress.socket,
-            object: primaryName,
-            type: TimeLordConstants.nbpType,
-            zone: "*"
-        )
-        let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: [tuple])
-
-        // Ch. 8 p. 8-20: reply directly to the internet address embedded in the NBP request tuple
-        // (essential when a router forwarded the request via FwdReq from another network).
-        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
-
-        let isDirectLocal = (requester.network == datagram.sourceNet || requester.network == 0)
-            && requester.node == datagram.sourceNode
-        if let local = serverIO as? LocalAppleTalkService,
-           isDirectLocal,
-           let mac = datagram.linkSource {
-            try? await local.sendDDP(
-                destination: requester,
-                sourceSocket: NBPConstants.nisSocket,
-                protocolType: DDPConstants.protocolNBP,
-                payload: reply,
-                replyingTo: mac
-            )
-        } else {
-            try? await serverIO?.sendDDP(
-                destination: requester,
-                sourceSocket: NBPConstants.nisSocket,
-                protocolType: DDPConstants.protocolNBP,
-                payload: reply
-            )
         }
     }
 

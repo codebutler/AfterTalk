@@ -93,19 +93,10 @@ public enum A2BootTransportFactory {
 ///   enumerators pp. 7-6, 7-9, `LkUp`/`FwdReq`/`LkUp-Reply` Figs. 7-1 & 7-2 pp. 7-14–7-17)
 /// - *Inside AppleTalk, 2nd Ed.* Ch. 8 (`GetNetInfo` local zone p. 8-14, `FwdReq` reply routing p. 8-20)
 public actor AppleTalkDatagramMultiplexer {
-    /// Registered NBP entity entry bound to a specific child DDP socket.
-    fileprivate struct RegisteredEntity: Equatable {
-        let socket: UInt8
-        let enumerator: UInt8
-        let object: String
-        let type: String
-        let zone: String
-    }
-
     /// Thread-safe synchronous NBP registry accessible from child socket `registerNBPName`.
     fileprivate final class NameRegistry: @unchecked Sendable {
         private let lock = NSLock()
-        private var entries: [RegisteredEntity] = []
+        private var entries: [NBPRegisteredName] = []
 
         func register(socket: UInt8, object: String, type: String, zone: String) {
             lock.lock()
@@ -124,12 +115,8 @@ public actor AppleTalkDatagramMultiplexer {
             while usedEnums.contains(nextEnum) && nextEnum < UInt8.max {
                 nextEnum += 1
             }
-            entries.append(RegisteredEntity(
-                socket: socket,
-                enumerator: nextEnum,
-                object: object,
-                type: type,
-                zone: zone
+            entries.append(NBPRegisteredName(
+                object: object, type: type, zone: zone, socket: socket, enumerator: nextEnum
             ))
         }
 
@@ -138,12 +125,9 @@ public actor AppleTalkDatagramMultiplexer {
             defer { lock.unlock() }
             entries.removeAll { $0.socket == socket }
             for (idx, item) in names.enumerated() {
-                entries.append(RegisteredEntity(
-                    socket: socket,
-                    enumerator: UInt8(idx & 0xFF),
-                    object: item.object,
-                    type: item.type,
-                    zone: item.zone
+                entries.append(NBPRegisteredName(
+                    object: item.object, type: item.type, zone: item.zone,
+                    socket: socket, enumerator: UInt8(idx & 0xFF)
                 ))
             }
         }
@@ -154,7 +138,7 @@ public actor AppleTalkDatagramMultiplexer {
             entries.removeAll { $0.socket == socket }
         }
 
-        func snapshot() -> [RegisteredEntity] {
+        func snapshot() -> [NBPRegisteredName] {
             lock.lock()
             defer { lock.unlock() }
             return entries
@@ -544,93 +528,13 @@ public actor AppleTalkDatagramMultiplexer {
         // Answer NBP lookups centrally on NIS socket 2 for all attached sockets.
         if datagram.protocolType == DDPConstants.protocolNBP
             && datagram.destinationSocket == NBPConstants.nisSocket {
-            await handleNBPRequest(datagram, nodeAddress: addr)
+            await io.answerNBPLookup(datagram, at: addr, localZone: learnedLocalZone, names: registry.snapshot())
             return
         }
 
         // Route all other datagrams to the bound child socket.
         if let child = sockets[datagram.destinationSocket] {
             await child.enqueue(datagram)
-        }
-    }
-
-    /// Answer NBP `LkUp` (`0x02`) and router-forwarded `FwdReq` (`0x04`) queries matching any
-    /// entity registered on any attached socket (*Inside AppleTalk, 2nd Ed.* Ch. 7 pp. 7-9–7-17).
-    private func handleNBPRequest(_ datagram: AppleTalkDatagram, nodeAddress: AppleTalkAddress) async {
-        var payload = datagram.payload
-        guard let firstByte = payload.first else { return }
-        let nbpFunc = (firstByte >> 4) & 0x0F
-        guard nbpFunc == NBPConstants.lookup || nbpFunc == NBPConstants.fwdReq else { return }
-
-        let isForwarded = (nbpFunc == NBPConstants.fwdReq)
-        if isForwarded {
-            var normalized = Data(payload)
-            normalized[0] = (NBPConstants.lookup << 4) | (normalized[0] & 0x0F)
-            payload = normalized
-        }
-        guard let (id, req) = NBPParser.parseLookupRequest(payload) else { return }
-
-        let registered = registry.snapshot()
-        var matchedTuples: [NBPTuple] = []
-
-        for entry in registered {
-            let zoneMatches: Bool
-            if io.isNonExtendedLocalTalk || (isForwarded && (entry.zone.isEmpty || entry.zone == "*")) {
-                zoneMatches = true
-            } else {
-                zoneMatches = AppleTalkNameCodec.matchesNBPZone(
-                    pattern: req.zone,
-                    entityZone: entry.zone,
-                    localZone: learnedLocalZone
-                )
-            }
-            guard zoneMatches else { continue }
-            guard AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: entry.type),
-                  AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: entry.object) else {
-                continue
-            }
-            // Inside AppleTalk Ch. 7 p. 7-17: LkUp-Reply tuples carry "*" in the zone field
-            // and unique per-socket enumerators (p. 7-9).
-            matchedTuples.append(NBPTuple(
-                network: nodeAddress.network,
-                node: nodeAddress.node,
-                socket: entry.socket,
-                enumerator: entry.enumerator,
-                object: entry.object,
-                type: entry.type,
-                zone: "*"
-            ))
-            if matchedTuples.count == 15 {
-                // Inside AppleTalk Ch. 7 p. 7-15: max 15 tuples per LkUp-Reply packet (4-bit count).
-                break
-            }
-        }
-
-        guard !matchedTuples.isEmpty else { return }
-        let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: matchedTuples)
-
-        // Reply to the internet address embedded in the NBP request tuple (Ch. 8 p. 8-20).
-        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
-
-        let isDirectLocal = (requester.network == datagram.sourceNet || requester.network == 0)
-            && requester.node == datagram.sourceNode
-        if let local = io as? LocalAppleTalkService,
-           isDirectLocal,
-           let mac = datagram.linkSource {
-            try? await local.sendDDP(
-                destination: requester,
-                sourceSocket: NBPConstants.nisSocket,
-                protocolType: DDPConstants.protocolNBP,
-                payload: reply,
-                replyingTo: mac
-            )
-        } else {
-            try? await io.sendDDP(
-                destination: requester,
-                sourceSocket: NBPConstants.nisSocket,
-                protocolType: DDPConstants.protocolNBP,
-                payload: reply
-            )
         }
     }
 }
@@ -986,7 +890,9 @@ public actor A2BootServer {
 
             if datagram.protocolType == DDPConstants.protocolNBP
                 && datagram.destinationSocket == NBPConstants.nisSocket {
-                await handleStandaloneNBPRequest(datagram, serverAddress: srvAddr)
+                await serverIO?.answerNBPLookup(
+                    datagram, at: srvAddr, localZone: learnedLocalZone, names: registeredNames(socket: srvAddr.socket)
+                )
                 return
             }
 
@@ -998,79 +904,14 @@ public actor A2BootServer {
         }
     }
 
-    // MARK: - Standalone NBP NIS Responder
-
-    /// Answer NBP `LkUp` (`0x02`) and router-forwarded `FwdReq` (`0x04`) queries matching
-    /// any loaded Apple II boot service (`"Apple //gs"`, `"Apple //e Boot"`, `"ProDOS16 Image"`).
-    private func handleStandaloneNBPRequest(_ datagram: AppleTalkDatagram, serverAddress: AppleTalkAddress) async {
-        var payload = datagram.payload
-        guard let firstByte = payload.first else { return }
-        let nbpFunc = (firstByte >> 4) & 0x0F
-        guard nbpFunc == NBPConstants.lookup || nbpFunc == NBPConstants.fwdReq else { return }
-
-        let isForwarded = (nbpFunc == NBPConstants.fwdReq)
-        if isForwarded {
-            var normalized = Data(payload)
-            normalized[0] = (NBPConstants.lookup << 4) | (normalized[0] & 0x0F)
-            payload = normalized
-        }
-        guard let (id, req) = NBPParser.parseLookupRequest(payload) else { return }
-
-        let zoneMatches: Bool
-        if (serverIO?.isNonExtendedLocalTalk ?? false) || (isForwarded && (configuration.zone.isEmpty || configuration.zone == "*")) {
-            zoneMatches = true
-        } else {
-            zoneMatches = AppleTalkNameCodec.matchesNBPZone(
-                pattern: req.zone,
-                entityZone: configuration.zone,
-                localZone: learnedLocalZone
-            )
-        }
-        guard zoneMatches else { return }
-
-        let primaryName = NBPNameMatcher.fitted(configuration.serverName)
-        guard AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: primaryName) else {
-            return
-        }
-
-        var matchedTuples: [NBPTuple] = []
-        for (idx, nbpType) in store.registeredNBPTypes.enumerated() {
-            guard AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: nbpType) else {
-                continue
-            }
-            matchedTuples.append(NBPTuple(
-                network: serverAddress.network,
-                node: serverAddress.node,
-                socket: serverAddress.socket,
-                enumerator: UInt8(idx & 0xFF),
-                object: primaryName,
-                type: nbpType,
-                zone: "*"
-            ))
-        }
-        guard !matchedTuples.isEmpty else { return }
-
-        let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: matchedTuples)
-        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
-
-        let isDirectLocal = (requester.network == datagram.sourceNet || requester.network == 0)
-            && requester.node == datagram.sourceNode
-        if let local = serverIO as? LocalAppleTalkService,
-           isDirectLocal,
-           let mac = datagram.linkSource {
-            try? await local.sendDDP(
-                destination: requester,
-                sourceSocket: NBPConstants.nisSocket,
-                protocolType: DDPConstants.protocolNBP,
-                payload: reply,
-                replyingTo: mac
-            )
-        } else {
-            try? await serverIO?.sendDDP(
-                destination: requester,
-                sourceSocket: NBPConstants.nisSocket,
-                protocolType: DDPConstants.protocolNBP,
-                payload: reply
+    /// The names to answer lookups with on a transport of our own: one per loaded Apple II boot
+    /// file (`"Apple //gs"`, `"Apple //e Boot"`, `"ProDOS16 Image"`).
+    private func registeredNames(socket: UInt8) -> [NBPRegisteredName] {
+        let object = NBPNameMatcher.fitted(configuration.serverName)
+        return store.registeredNBPTypes.enumerated().map { index, type in
+            NBPRegisteredName(
+                object: object, type: type, zone: configuration.zone,
+                socket: socket, enumerator: UInt8(truncatingIfNeeded: index)
             )
         }
     }

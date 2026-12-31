@@ -1072,106 +1072,14 @@ public actor ASPServer: AFPServerTransport {
 
     // MARK: - NBP Support
 
+    /// Answer a lookup for the server's registered names, sent directly or passed on by a router.
     private func handleNBPPacket(_ datagram: AppleTalkDatagram) async {
-        // Parse as lookup request, sent directly or passed on by a router
-        guard let (nbpID, requestTuple, isForwarded) = NBPParser.parseAnswerableLookup(datagram.payload) else {
-            return
-        }
-
-        logger.debug("NBP lookup: object='\(requestTuple.object)' type='\(requestTuple.type)' zone='\(requestTuple.zone)' from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
-
-        let localZone: String?
-        let isNonExtendedTransport = io.isNonExtendedLocalTalk
-        if let learnedLocalZone, !learnedLocalZone.isEmpty {
-            localZone = learnedLocalZone
-        } else if let selfAddrIO = io as? any AppleTalkSelfAddressingIO,
-                  let transportZone = await selfAddrIO.localZoneName(),
-                  !transportZone.isEmpty {
-            localZone = transportZone
-        } else if let localService = io as? LocalAppleTalkService {
-            localZone = await localService.activeRouter?.defaultZone
-        } else {
-            localZone = nil
-        }
-
-        // Refresh network number if a self-addressing LocalTalk transport learned its seeded
-        // network number from router RTMP broadcasts after ASPServer initialization.
-        let replyAddress: AppleTalkAddress
-        if let selfAddrIO = io as? any AppleTalkSelfAddressingIO,
-           let live = await selfAddrIO.acquiredLocalAddress(),
-           live.network != 0 {
-            replyAddress = AppleTalkAddress(network: live.network, node: live.node, socket: slsSocket)
-        } else {
-            replyAddress = localAddress
-        }
-
-        // Check if any of our registered names match
-        var matchingTuples: [NBPTuple] = []
-
-        for (regObject, regType, regZone) in registeredNames {
-            // A router has already picked the zone of a forwarded request, and an entity in "this
-            // zone" may not know that zone's name yet.
-            let zoneMatched = isNonExtendedTransport
-                || (isForwarded && (regZone.isEmpty || regZone == "*"))
-                || AppleTalkNameCodec.matchesNBPZone(pattern: requestTuple.zone, entityZone: regZone, localZone: localZone)
-            if AppleTalkNameCodec.matchesNBPField(pattern: requestTuple.object, value: regObject) &&
-               AppleTalkNameCodec.matchesNBPField(pattern: requestTuple.type, value: regType) &&
-               zoneMatched {
-                let tuple = NBPTuple(
-                    network: replyAddress.network,
-                    node: replyAddress.node,
-                    socket: slsSocket,  // AFP server socket
-                    object: regObject,
-                    type: regType,
-                    zone: "*"  // Inside AppleTalk Ch. 7 p. 7-17
-                )
-                matchingTuples.append(tuple)
-                logger.debug("NBP match found: \(regObject):\(regType)@\(regZone)")
+        await io.answerNBPLookup(
+            datagram, at: localAddress, localZone: learnedLocalZone,
+            names: registeredNames.map {
+                NBPRegisteredName(object: $0.object, type: $0.type, zone: $0.zone, socket: slsSocket)
             }
-        }
-
-        if !matchingTuples.isEmpty {
-            // Inside AppleTalk Ch. 8 p. 8-20: reply to the NBP tuple's requester address
-            // (not the incoming DDP source, which is the router on a routed network).
-            guard let replyTarget = NBPParser.replyAddress(for: requestTuple, in: datagram) else { return }
-            let isDirectLocalRequester = (replyTarget.network == datagram.sourceNet || replyTarget.network == 0)
-                && replyTarget.node == datagram.sourceNode
-            await sendNBPReply(
-                to: replyTarget, id: nbpID, tuples: matchingTuples,
-                linkSource: isDirectLocalRequester ? datagram.linkSource : nil
-            )
-        }
-    }
-
-    private func sendNBPReply(
-        to destination: AppleTalkAddress, id: UInt8, tuples: [NBPTuple], linkSource: [UInt8]?
-    ) async {
-        logger.debug("Sending NBP reply to \(destination.network).\(destination.node):\(destination.socket) with \(tuples.count) tuple(s)")
-
-        // Each packet holds at most 15 tuples and 586 bytes (Ch. 7 p. 7-15 & Ch. 4 p. 4-13).
-        for packet in NBPBuilder.lookupReplyPackets(id: id, tuples: tuples) {
-            do {
-                // Reply from the NIS socket (2).
-                if let local = io as? LocalAppleTalkService, let linkSource {
-                    try await local.sendDDP(
-                        destination: destination,
-                        sourceSocket: NBPConstants.nisSocket,
-                        protocolType: DDPConstants.protocolNBP,
-                        payload: packet,
-                        replyingTo: linkSource
-                    )
-                } else {
-                    try await io.sendDDP(
-                        destination: destination,
-                        sourceSocket: NBPConstants.nisSocket,
-                        protocolType: DDPConstants.protocolNBP,
-                        payload: packet
-                    )
-                }
-            } catch {
-                logger.error("Failed to send NBP reply: \(error)")
-            }
-        }
+        )
     }
 
     // MARK: - Session Support Methods (called by ASPServerSessionImpl)

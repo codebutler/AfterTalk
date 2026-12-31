@@ -637,43 +637,28 @@ public actor MacIPGateway {
     // MARK: - NBP Advertisement, Proxy ARP & Lookup Replies
 
     private func handleStandaloneNBPRequest(_ datagram: AppleTalkDatagram, gatewayAddress: AppleTalkAddress) async {
-        var payload = datagram.payload
-        guard !payload.isEmpty else { return }
-        let nbpFunc = payload[payload.startIndex] >> 4
-
-        // Also handle LkUp-Reply if it arrived on socket 2.
-        if nbpFunc == NBPConstants.lookupReply {
+        // A LkUp-Reply can arrive on socket 2 as well.
+        if let first = datagram.payload.first, first >> 4 == NBPConstants.lookupReply {
             await handleNBPLookupReply(datagram)
             return
         }
-
-        let isForwarded = (nbpFunc == NBPConstants.fwdReq)
-        if isForwarded {
-            var normalized = Data(payload)
-            normalized[0] = (NBPConstants.lookup << 4) | (normalized[0] & 0x0F)
-            payload = normalized
+        await gatewayIO?.answerNBPLookup(datagram, at: gatewayAddress, localZone: learnedLocalZone) { [configuration] request in
+            Self.names(answering: request, configuration: configuration, socket: gatewayAddress.socket)
         }
-        guard let (id, req) = NBPParser.parseLookupRequest(payload) else { return }
+    }
 
-        let zoneMatches: Bool
-        if (gatewayIO?.isNonExtendedLocalTalk ?? false)
-            || (isForwarded && (configuration.zone.isEmpty || configuration.zone == "*")) {
-            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-7 & Ch. 7 p. 7-11: a non-extended LocalTalk
-            // link has at most one zone, and a router has already picked the zone of a FwdReq.
-            zoneMatches = true
-        } else {
-            zoneMatches = AppleTalkNameCodec.matchesNBPZone(
-                pattern: req.zone,
-                entityZone: configuration.zone,
-                localZone: learnedLocalZone
-            )
+    /// The names that answer a lookup. They are not a fixed table, because one entity goes by several
+    /// names here and which one is returned matters to the client.
+    static func names(
+        answering request: NBPTuple,
+        configuration: MacIPGatewayConfiguration,
+        socket: UInt8
+    ) -> [NBPRegisteredName] {
+        func name(_ object: String, _ type: String) -> NBPRegisteredName {
+            NBPRegisteredName(object: object, type: type, zone: configuration.zone, socket: socket)
         }
-        guard zoneMatches else { return }
-
-        var tuples: [NBPTuple] = []
-        let primaryName = NBPNameMatcher.fitted(configuration.gatewayName)
-        let gwIPStr = configuration.gatewayIP.description
-        let subnetStr = configuration.subnet.description
+        var names: [NBPRegisteredName] = []
+        let gatewayIP = configuration.gatewayIP.description
 
         // 1. IPGATEWAY advertisement (`Apple IP Gateway 1.0` `DRVR 69` `FUN_00001eb8`;
         //    `MacTCP 2.0.6` `iplp 128` `findKIP @ 0x09c8` -> `FUN_00000bc4`):
@@ -682,35 +667,10 @@ public actor MacIPGateway {
         //    MacTCP 2.0.6 unconditionally parses `tuple.object` as 4 decimal octets separated by
         //    '.' without length or character validation. Exact lookups for `<gatewayIP>`,
         //    `<subnet>`, or `<gatewayName>` continue to match in that priority order.
-        if AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: MacIPConstants.nbpGatewayType) {
-            if req.object == "=" || AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: gwIPStr) {
-                tuples.append(NBPTuple(
-                    network: gatewayAddress.network,
-                    node: gatewayAddress.node,
-                    socket: gatewayAddress.socket,
-                    object: gwIPStr,
-                    type: MacIPConstants.nbpGatewayType,
-                    zone: "*"
-                ))
-            } else if AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: subnetStr) {
-                tuples.append(NBPTuple(
-                    network: gatewayAddress.network,
-                    node: gatewayAddress.node,
-                    socket: gatewayAddress.socket,
-                    object: subnetStr,
-                    type: MacIPConstants.nbpGatewayType,
-                    zone: "*"
-                ))
-            } else if AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: primaryName) {
-                tuples.append(NBPTuple(
-                    network: gatewayAddress.network,
-                    node: gatewayAddress.node,
-                    socket: gatewayAddress.socket,
-                    object: primaryName,
-                    type: MacIPConstants.nbpGatewayType,
-                    zone: "*"
-                ))
-            }
+        let aliases = [gatewayIP, configuration.subnet.description, NBPNameMatcher.fitted(configuration.gatewayName)]
+        if let match = aliases.lazy.map({ name($0, MacIPConstants.nbpGatewayType) })
+            .first(where: { $0.matches(object: request.object, type: request.type) }) {
+            names.append(match)
         }
 
         // 2. IPADDRESS registration + scoped Gateway NBP Proxy ARP (IETF MacIP-1 §3.2.4.3 & §3.7;
@@ -721,56 +681,17 @@ public actor MacIPGateway {
         //    NEVER answer for other on-subnet host IPs (whether leased or unassigned): MacTCP 2.0.6
         //    `Atlk_probe` (`0x0834`) probes `<myIP>:IPADDRESS@*` before registering a manual/static
         //    or dynamic IP and aborts with a duplicate-IP conflict if `numGotten != 0` (`0x08c0`).
-        if AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: MacIPConstants.nbpAddressType) {
-            if req.object == "=" || req.object.contains("≈") {
-                if AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: gwIPStr) {
-                    tuples.append(NBPTuple(
-                        network: gatewayAddress.network,
-                        node: gatewayAddress.node,
-                        socket: gatewayAddress.socket,
-                        object: gwIPStr,
-                        type: MacIPConstants.nbpAddressType,
-                        zone: "*"
-                    ))
-                }
-            } else if let requestedIP = IPv4Address(req.object) {
-                if requestedIP == configuration.gatewayIP || !configuration.subnet.contains(requestedIP) {
-                    tuples.append(NBPTuple(
-                        network: gatewayAddress.network,
-                        node: gatewayAddress.node,
-                        socket: gatewayAddress.socket,
-                        object: requestedIP.description,
-                        type: MacIPConstants.nbpAddressType,
-                        zone: "*"
-                    ))
-                }
+        let ownAddress = name(gatewayIP, MacIPConstants.nbpAddressType)
+        if ownAddress.matches(object: request.object, type: request.type) {
+            names.append(ownAddress)
+        } else if let requestedIP = IPv4Address(request.object),
+                  requestedIP == configuration.gatewayIP || !configuration.subnet.contains(requestedIP) {
+            let proxied = name(requestedIP.description, MacIPConstants.nbpAddressType)
+            if AppleTalkNameCodec.matchesNBPField(pattern: request.type, value: proxied.type) {
+                names.append(proxied)
             }
         }
-
-        guard !tuples.isEmpty else { return }
-
-        let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: tuples)
-        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
-        let isDirectLocal = (requester.network == datagram.sourceNet || requester.network == 0)
-            && requester.node == datagram.sourceNode
-        if let local = gatewayIO as? LocalAppleTalkService,
-           isDirectLocal,
-           let mac = datagram.linkSource {
-            try? await local.sendDDP(
-                destination: requester,
-                sourceSocket: NBPConstants.nisSocket,
-                protocolType: DDPConstants.protocolNBP,
-                payload: reply,
-                replyingTo: mac
-            )
-        } else {
-            try? await gatewayIO?.sendDDP(
-                destination: requester,
-                sourceSocket: NBPConstants.nisSocket,
-                protocolType: DDPConstants.protocolNBP,
-                payload: reply
-            )
-        }
+        return names
     }
 
     private func handleNBPLookupReply(_ datagram: AppleTalkDatagram) async {
