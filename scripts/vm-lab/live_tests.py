@@ -378,7 +378,21 @@ class Lab:
 
     def pick_first_choice(self) -> None:
         left, top, right, bottom = self.at.first_choice
-        self.mac.click((left + right) // 2, (top + bottom) // 2)
+        x, y = (left + right) // 2, (top + bottom) // 2
+
+        def brightness() -> int:
+            return sum(self.mac.region(left, top, right, bottom))
+
+        self.mac.move(x, y)
+        time.sleep(0.5)
+        before = brightness()
+        for _ in range(3):
+            self.mac.click(x, y)
+            time.sleep(2)
+            if brightness() < before * 0.95:
+                return
+        # The Chooser misses a click while it still adds servers to the list.
+        raise LiveMacError("The Chooser did not select the first item in its list")
 
     def mount(self, server: Server, volume: str = VOLUME_NAME, zone_row: Optional[int] = None) -> None:
         mac, start = self.mac, server.size()
