@@ -90,6 +90,7 @@ extension StandaloneMCPBackend {
             "trusted_peers": .array(snap.trustedPeers.map { p in
                 let connState = snap.connectionStates[p.peerID].map { "\($0)" } ?? "offline"
                 return .object([
+                    "version_problem": versionProblemValue(snap.connectionStates[p.peerID]),
                     "peer_id": .string(p.peerID),
                     "fingerprint": .string(p.fingerprint),
                     "display_name": .string(p.displayName),
@@ -113,6 +114,7 @@ extension StandaloneMCPBackend {
                 .object([
                     "peer_id": .string(r.peerID),
                     "display_name": .string(r.displayName),
+                    "version_problem": versionProblemValue(snap.connectionStates[r.peerID]),
                 ])
             }),
             "blocked_peers": .array(snap.blockedPeers.map { b in
@@ -139,6 +141,7 @@ extension StandaloneMCPBackend {
                     "zone_name": .string(c.zoneName),
                     "note": .string(c.note),
                     "is_public": .bool(c.isPublicOpen),
+                    "version_problem": versionProblemValue(c.versionProblem.map { .incompatible($0) } ?? snap.connectionStates[c.peerID]),
                 ])
             })
         }
@@ -354,6 +357,12 @@ extension StandaloneMCPBackend {
         default:
             throw AfterTalkMCPError.invalidArgument("Unknown p2p_peer action '\(action)'.")
         }
+    }
+
+    /// Why a peer cannot be reached if it is on another P2P protocol version, else null.
+    private static func versionProblemValue(_ state: PeerConnectionState?) -> Value {
+        guard case .incompatible(let problem) = state else { return .null }
+        return .string(problem.message)
     }
 }
 #endif

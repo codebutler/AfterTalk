@@ -163,8 +163,10 @@ final class P2PService {
     static let guestConnectTimeout: Duration = .seconds(65)
 
     /// Text for the Directory list's Status column.
-    static func directoryStatus(peerID: String, snapshot: P2PSnapshot, connecting: Set<String>) -> String {
+    static func directoryStatus(for card: DirectoryPeerCard, snapshot: P2PSnapshot, connecting: Set<String>) -> String {
+        let peerID = card.peerID
         if snapshot.connectionStates[peerID]?.isConnected == true { return "Connected" }
+        if versionProblem(for: card, snapshot: snapshot) != nil { return "Incompatible" }
         if connecting.contains(peerID) { return "Connecting..." }
         if snapshot.trustedPeers.contains(where: { $0.peerID == peerID }) { return "Trusted" }
         if snapshot.outgoingRequests.contains(where: { $0.peerID == peerID }) { return "Requested" }
@@ -172,7 +174,16 @@ final class P2PService {
     }
 
     func directoryStatus(for card: DirectoryPeerCard) -> String {
-        Self.directoryStatus(peerID: card.peerID, snapshot: snapshot, connecting: connectingGuestPeerIDs)
+        Self.directoryStatus(for: card, snapshot: snapshot, connecting: connectingGuestPeerIDs)
+    }
+
+    /// Why a Directory peer that is not connected cannot be reached, if it is on another version.
+    static func versionProblem(for card: DirectoryPeerCard, snapshot: P2PSnapshot) -> P2PVersionProblem? {
+        switch snapshot.connectionStates[card.peerID] {
+        case .connectedDirect, .connectedRelayed: return nil
+        case .incompatible(let problem): return problem
+        default: return card.versionProblem
+        }
     }
 
     var visibility: PeerVisibility {
@@ -727,8 +738,7 @@ final class P2PService {
 
     /// Connects to a Public Directory peer and follows the attempt to its end. The manager returns
     /// as soon as the hello is sent, long before the WebRTC link is up, and drops a link that
-    /// never comes up without an event. A peer from before inbox version 2 (§3.4) is listed like
-    /// any other, because the Directory card did not change, but ignores the hello.
+    /// never comes up without an event.
     private func connectPublicGuest(_ card: DirectoryPeerCard, manager mgr: P2PManager) {
         let peerID = card.peerID
         guard !connectingGuestPeerIDs.contains(peerID),
@@ -742,7 +752,7 @@ final class P2PService {
             do {
                 try await mgr.connectPublicGuest(peerID: peerID)
             } catch {
-                self?.reportGuestConnectionFailure(card, reason: error.localizedDescription)
+                self?.reportConnectionFailure(to: card.displayName, reason: error.localizedDescription)
                 return
             }
             let deadline = ContinuousClock.now + Self.guestConnectTimeout
@@ -755,19 +765,24 @@ final class P2PService {
                     self.setTransientFeedback("Connected to \(card.displayName).")
                     return
                 }
+                if case .incompatible(let problem) = latest.connectionStates[peerID] {
+                    self.applySnapshot(latest)
+                    self.reportConnectionFailure(to: card.displayName, reason: problem.message)
+                    return
+                }
                 try? await Task.sleep(for: .milliseconds(500))
             }
             guard let self, self.lifecycleGeneration == generation else { return }
-            self.reportGuestConnectionFailure(
-                card,
-                reason: "The peer did not answer. It may be offline, behind a firewall, or using an older version of AfterTalk."
+            self.reportConnectionFailure(
+                to: card.displayName,
+                reason: "The peer did not answer. It may be offline or behind a firewall."
             )
         }
     }
 
-    private func reportGuestConnectionFailure(_ card: DirectoryPeerCard, reason: String) {
-        appendLog(category: "Peer", target: card.displayName, message: "Could not connect. \(reason)")
-        onConnectionFailure?("Could not connect to \u{201C}\(card.displayName)\u{201D}.", reason)
+    private func reportConnectionFailure(to name: String, reason: String) {
+        appendLog(category: "Peer", target: name, message: "Could not connect. \(reason)")
+        onConnectionFailure?("Could not connect to \u{201C}\(name)\u{201D}.", reason)
     }
 
     /// Format a 64-char hex Ed25519 public key into 16 readable 4-char uppercase groups across 2 lines
@@ -1073,6 +1088,14 @@ final class P2PService {
         case .peerRevoked(let peerID, let displayName):
             let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
             appendLog(category: "Trust", target: label, message: "Peer trust revoked.")
+        case .peerIncompatible(let peerID, let displayName, let problem):
+            // `connectPublicGuest` reports the end of a visit itself.
+            guard !connectingGuestPeerIDs.contains(peerID) else { break }
+            if snapshot.trustedPeers.contains(where: { $0.peerID == peerID }) {
+                appendLog(category: "Peer", target: displayName, message: problem.message)
+            } else {
+                reportConnectionFailure(to: displayName, reason: problem.message)
+            }
         case .snapshotChanged:
             break
         }
@@ -1154,7 +1177,7 @@ final class P2PService {
         )
 
         let dirCards: [DirectoryPeerCard] = [
-            DirectoryPeerCard(peerID: dir1ID, encryptionPublicKeyHex: dir1ID, displayName: "Classic Software Mirror", zoneName: "Public Archive", note: "Read-only System 7 & Mac OS 9 freeware", accessMode: "public", services: ["AppleShare"]),
+            DirectoryPeerCard(peerID: dir1ID, encryptionPublicKeyHex: dir1ID, displayName: "Classic Software Mirror", zoneName: "Public Archive", note: "Read-only System 7 & Mac OS 9 freeware", accessMode: "public", services: ["AppleShare"], protocolVersion: P2PProtocol.version - 1),
             DirectoryPeerCard(peerID: dir2ID, encryptionPublicKeyHex: dir2ID, displayName: "Kira's IIci", zoneName: "Tokyo 68k", note: "Macintosh IIci + ImageWriter II", accessMode: "approval", services: ["AppleShare", "LaserWriter"]),
             DirectoryPeerCard(peerID: daveID, encryptionPublicKeyHex: daveID, displayName: "Dave's SE/30", zoneName: "Dave's Study", note: "68kMLA font & HyperCard stacks", accessMode: "approval", services: ["AppleShare"]),
             DirectoryPeerCard(peerID: retroID, encryptionPublicKeyHex: retroID, displayName: "RetroClub Archive", zoneName: "PDX Retro", note: "Open community AppleTalk zone", accessMode: "public", services: ["AppleShare", "LaserWriter"]),

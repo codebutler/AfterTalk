@@ -399,7 +399,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft p2p permissions <peer>` | Update per-peer sharing flags | `--apple-share` / `--no-apple-share`, `--printing` / `--no-printing`, `--bridge` / `--no-bridge` |
 | `aft p2p share-acl <peer> <share> <level>` | Override folder access for one peer | `<level>`: `default`, `hidden`, `read_only`, `read_write` |
 | `aft p2p revoke <peer>` / `block <peer>` / `unblock <peer>` | Revoke trust or manage blocked peers | `<peer>` |
-| `aft p2p directory` | Browse peers advertising on the public directory | `--wait <4>` |
+| `aft p2p directory` | Browse peers advertising on the public directory, including which ones run an incompatible version of AfterTalk | `--wait <4>` |
 | `aft p2p status` | Show local identity, trusted peers, pending requests, and blocks | — |
 | `aft p2p export` / `import <file>` | Back up or restore your encrypted peer identity | `export`: `--out <file>`; both: `--passphrase-stdin` (or `AFTERTALK_P2P_PASSPHRASE`, or the prompt) |
 | `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve`, `--trust <aft1...>` (repeatable), `--status-json` |

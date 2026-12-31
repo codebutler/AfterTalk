@@ -133,7 +133,11 @@ struct P2PCommand: AsyncParsableCommand {
             print("Sent Trust Request to \(req.displayName) (\(req.fingerprint)).")
             print("They will receive it even if currently offline.")
             try? await Task.sleep(for: .seconds(1))
+            let state = await manager.snapshot().connectionStates[req.peerID]
             await manager.stop()
+            if case .incompatible(let problem) = state {
+                throw P2PIdentityError.incompatibleVersion(problem)
+            }
         }
     }
 
@@ -428,6 +432,9 @@ struct P2PCommand: AsyncParsableCommand {
                     print("  • \(card.displayName) [\(card.fingerprint)]  Zone: \(zone)  Mode: \(mode)")
                     if !card.note.isEmpty {
                         print("    \"\(card.note)\"")
+                    }
+                    if let problem = card.versionProblem {
+                        print("    Incompatible: \(problem.message)")
                     }
                 }
             }
@@ -776,6 +783,7 @@ struct P2PCommand: AsyncParsableCommand {
                                 "zoneName": card.zoneName,
                                 "accessMode": card.accessMode,
                                 "fingerprint": card.fingerprint,
+                                "protocolVersion": card.protocolVersion,
                             ])
                         }
                         lastDirIDs = curDirIDs
@@ -836,6 +844,16 @@ struct P2PCommand: AsyncParsableCommand {
                         emitJSON(["event": "peer_revoked", "peerID": pid, "displayName": displayName])
                         if !statusJson {
                             print("[REVOKED] \(displayName)")
+                        }
+                    case .peerIncompatible(let pid, let displayName, let problem):
+                        emitJSON([
+                            "event": "peer_incompatible",
+                            "peerID": pid,
+                            "displayName": displayName,
+                            "message": problem.message,
+                        ])
+                        if !statusJson {
+                            print("[INCOMPATIBLE] \(displayName): \(problem.message)")
                         }
                     case .snapshotChanged:
                         break

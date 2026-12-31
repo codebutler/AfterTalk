@@ -201,11 +201,13 @@ struct TransferSafetyTests {
 
     @Test("The Directory shows whether a connection is under way, up, or absent")
     func directoryStatus() {
-        func status(_ state: PeerConnectionState?, connecting: Bool = false) -> String {
+        func status(_ state: PeerConnectionState?, connecting: Bool = false, version: Int = P2PProtocol.version) -> String {
             var states: [String: PeerConnectionState] = [:]
             states["aa"] = state
             return P2PService.directoryStatus(
-                peerID: "aa",
+                for: DirectoryPeerCard(
+                    peerID: "aa", encryptionPublicKeyHex: "aa", displayName: "A", zoneName: "Z", protocolVersion: version
+                ),
                 snapshot: P2PSnapshot(connectionStates: states),
                 connecting: connecting ? ["aa"] : []
             )
@@ -217,6 +219,10 @@ struct TransferSafetyTests {
         #expect(status(.connectedDirect(latencyMs: nil), connecting: true) == "Connected")
         #expect(status(.connectedRelayed(latencyMs: 40)) == "Connected")
         #expect(status(.offline) == "Online")
+        // Either the listing or the peer's reply shows that it is on another version.
+        #expect(status(nil, version: P2PProtocol.version - 1) == "Incompatible")
+        #expect(status(nil, version: P2PProtocol.version + 1) == "Incompatible")
+        #expect(status(.incompatible(.peerIsOutdated), connecting: true) == "Incompatible")
     }
 
     @Test("MacIP and PPP callers get the ports the enabled services are set to")

@@ -39,6 +39,8 @@ public enum P2PIdentityError: Error, LocalizedError, Sendable {
     /// An identity file exists but cannot be read or decoded; it is left untouched.
     case unreadableIdentityFile(String)
     case unavailableOnWASI(String)
+    /// The peer is on another protocol version (`docs/P2P_PROTOCOL.md` §3.0).
+    case incompatibleVersion(P2PVersionProblem)
 
     public var errorDescription: String? {
         switch self {
@@ -51,6 +53,7 @@ public enum P2PIdentityError: Error, LocalizedError, Sendable {
         case .unreadableIdentityFile(let path):
             return "The P2P identity file '\(path)' cannot be read or is damaged. Restore it from a backup, or move it away to start with a new peer code."
         case .unavailableOnWASI(let msg): return msg
+        case .incompatibleVersion(let problem): return problem.message
         }
     }
 }

@@ -19,7 +19,9 @@ Connections are end-to-end encrypted and isolated per peer. Friends who connect 
 
 **Settings → Peers → Directory** lists people who are online now. Double-click one whose **Access** is **Public** and click **Connect** to visit as a guest, with no approval needed. The **Status** column changes to **Connecting…** and then **Connected**; double-click the peer again and click **Open in Chooser** to browse the folders it shares with everyone.
 
-If the peer doesn’t answer within about a minute, AfterTalk tells you. The peer may have just gone offline, be behind a firewall, or be running an older version of AfterTalk. In the Web Demo, reloading the page gets the latest version.
+Both sides need matching versions of AfterTalk. A peer whose **Status** is **Incompatible** cannot be reached until one side updates; double-click it to see which one. If yours is the outdated side, update AfterTalk, or reload the page if you use it in a browser.
+
+If the peer doesn’t answer within about a minute, AfterTalk tells you. The peer may have just gone offline or be behind a firewall.
 
 ### Automatic Safe Local LAN Bridging
 

@@ -328,7 +328,7 @@ aft p2p cancel A7F2-91C4
 aft p2p permissions A7F2-91C4 --apple-share --printing --no-bridge
 aft p2p share-acl A7F2-91C4 "Public" read_only
 
-# Browse live online peers advertising on the public Directory
+# Browse live online peers advertising on the public Directory (marks peers on an incompatible P2P protocol version)
 aft p2p directory
 
 # Run the P2P Trusted Peers daemon (optionally sharing local folders; real-time game DDP prioritization

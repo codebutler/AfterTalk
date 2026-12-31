@@ -573,7 +573,7 @@ extension SettingsScreen {
                         let statusStr = p2p.directoryStatus(for: card)
                         if isSel {
                             Text(statusStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        } else if statusStr == "Trusted" || statusStr == "Requested" {
+                        } else if ["Trusted", "Requested", "Incompatible"].contains(statusStr) {
                             TextDisabled(statusStr)
                         } else {
                             Text(statusStr)
@@ -609,6 +609,11 @@ extension SettingsScreen {
                 Group {
                     Text(peer.displayName)
                     Caption("\(connState.displayLabel), Zone: \(peer.zoneName.isEmpty ? "—" : peer.zoneName)")
+                }
+
+                if case .incompatible(let problem) = connState {
+                    Spacing()
+                    TextWrapped(problem.message)
                 }
 
                 if let firstRemapped = aliases.first(where: { !$0.isIdentity }) {
@@ -850,6 +855,8 @@ extension SettingsScreen {
                 let isPending = snap.outgoingRequests.contains { $0.peerID == card.peerID }
                 let isConnected = snap.connectionStates[card.peerID]?.isConnected == true
                 let isConnecting = p2p.connectingGuestPeerIDs.contains(card.peerID)
+                let versionProblem = P2PService.versionProblem(for: card, snapshot: snap)
+                let status = p2p.directoryStatus(for: card)
                 let modalW: Float = 444
                 let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
                 let valueFont = AppFonts.genevaList ?? AppFonts.geneva
@@ -871,7 +878,7 @@ extension SettingsScreen {
                 var metaRows: [(String, String)] = [
                     ("Access:", modeStr),
                     ("Zone:", zoneStr),
-                    ("Status:", p2p.directoryStatus(for: card)),
+                    ("Status:", versionProblem.map { "\(status). \($0.message)" } ?? status),
                 ]
                 if !card.note.isEmpty {
                     metaRows.append(("About:", card.note))
@@ -979,7 +986,7 @@ extension SettingsScreen {
                     .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(8, 6))
                 }
 
-                if !card.isPublicOpen && !isTrusted && !isPending {
+                if !card.isPublicOpen && !isTrusted && !isPending && versionProblem == nil {
                     Spacing()
                     Text("Greeting Note:")
                     SetNextItemWidth(modalW)
@@ -1011,7 +1018,7 @@ extension SettingsScreen {
                                 p2p.showDirectoryDetailModal = false
                                 CloseCurrentPopup.now()
                             },
-                            DialogButton(confirmLabel, minWidth: 112, isDefault: true) {
+                            DialogButton(confirmLabel, minWidth: 112, enabled: versionProblem == nil, isDefault: true) {
                                 p2p.requestDirectoryPeer(card, customNote: p2p.directoryRequestNoteDraft)
                                 p2p.showDirectoryDetailModal = false
                                 CloseCurrentPopup.now()
@@ -1282,7 +1289,7 @@ extension SettingsScreen {
         case .connectedDirect: return 0xFF3CB844
         case .connectedRelayed: return 0xFF289EE0
         case .connecting: return 0xFF33B8E8
-        case .natBlockedTurnNeeded: return 0xFF2A2ACC
+        case .natBlockedTurnNeeded, .incompatible: return 0xFF2A2ACC
         case .offline: return 0xFF999999
         }
     }

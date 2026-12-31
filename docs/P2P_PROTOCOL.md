@@ -168,6 +168,30 @@ Verified P2P peers (`AFPSessionOrigin.isVerifiedP2PPeer == true`) are authentica
 
 ## 3. Signaling Layer (Trystero / Nostr Relays)
 
+### 3.0 Protocol Version (`P2PProtocol.version`, `P2P_PROTOCOL_VERSION`)
+
+The P2P protocol has **one version number, currently `3`**. Directory cards, inbox messages and pairwise signals all carry it. Two peers work together only if their numbers are **equal**: there is no negotiation, and no side speaks an older format. A peer on another version is reported to the user instead of being ignored:
+
+| What this side sees | What it does |
+| --- | --- |
+| A Directory card with another version (§3.3) | Lists the peer as *Incompatible* and refuses to connect or send a Trust Request. |
+| An inbox message with another version (§3.4) | Drops it and answers with a version notice (§3.4.1). |
+| A pairwise signal with another version (§3.5) | Drops it, shows the trusted peer as *Incompatible*, and answers with a version notice. |
+| A version notice for something it sent (§3.4.1) | Tells the user, shows the peer as *Incompatible*, and ends a guest visit. |
+
+The lower number is the outdated side, so the user is told either that the peer needs to update or that their own AfterTalk does.
+
+**Raise the number** with every change that a peer on the previous version could misread: signaling payloads, topic names, key derivation, control messages (§5) or DataChannel framing. The test `P2PProtocolVersionTests.formats` fails when a signaling or control format changes and the number does not.
+
+**Frozen formats.** These are how versions recognise each other, so they must stay readable in every version:
+
+1. the Directory topic and the whole Directory card, including its signed bytes (§3.3);
+2. the inbox topic, the sealed box, and these fields of the JSON inside it: `version`, `kind`, `fromPeerID`, `fromEncryptionPublicKeyHex` (§3.4);
+3. the version notice (§3.4.1);
+4. the pairwise topic, `K_AB`, and the fields `version`, `fromPeerID` and `timestamp` of a pairwise signal (§3.5).
+
+**Older peers.** Before version 3 the Directory card said `1` and the inbox message `1` or `2`, and pairwise signals had no version (read as `1`). Those peers are recognised as outdated from their card or signal. They ignore everything a newer peer sends, including its card, so they do not list it, and they do not know the version notice, so they are not sent one. A request to such a peer by Peer Code gets no answer.
+
 ### 3.1 Relay Pool & Outer NIP-01 Event Envelope
 
 - **Default Relays (`TrysteroTopics.defaultRelays`):**
@@ -221,7 +245,7 @@ Published as raw UTF-8 JSON inside NIP-01 **kind `20000`** on `directoryTopicHas
 
 ```json
 {
-  "version": 1,
+  "version": 3,
   "peerID": "<64-hex Ed25519 pubkey>",
   "encryptionPublicKeyHex": "<64-hex X25519 pubkey>",
   "displayName": "Alice's Quadra",
@@ -235,17 +259,18 @@ Published as raw UTF-8 JSON inside NIP-01 **kind `20000`** on `directoryTopicHas
 }
 ```
 
+- **`version`:** the sender's protocol version (§3.0). The format of the card is frozen and does not depend on it.
 - **Field bounds:** `displayName` truncated to `48` chars, `zoneName` to `32` chars, `note` to `96` chars; `accessMode` is `"approval"` (`discoverable`) or `"public"` (`publicOpen`).
 - **Canonical signing preimage:**
   ```text
-  canonical = UTF8("dir|1|" + peerID.lower + "|" + encryptionPublicKeyHex.lower + "|"
+  canonical = UTF8("dir|" + version + "|" + peerID.lower + "|" + encryptionPublicKeyHex.lower + "|"
                    + displayName + "|" + zoneName + "|" + note + "|"
                    + accessMode + "|" + services.sorted().joined(",") + "|" + timestamp)
   signedData = canonical || UTF8(":" + powNonce)
   signatureHex = hex(Ed25519.sign(signedData, seed))
   ```
 - **Receiver validation:**
-  1. `version == 1`, valid 32B `peerID`, 32B `encryptionPublicKeyHex`, 64B `signatureHex`, not self, not blocked.
+  1. `version >= 1`, valid 32B `peerID`, 32B `encryptionPublicKeyHex`, 64B `signatureHex`, not self, not blocked.
   2. Replay/freshness window: `|now - timestamp| <= 300` seconds.
   3. PoW valid for `min(config.powDifficulty, 8)` bits.
   4. Valid Ed25519 signature over `signedData` under `peerID`.
@@ -262,7 +287,7 @@ Published on `inboxTag(recipientPeerID)` as a Base64-encoded X25519 ephemeral se
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "kind": "trust_request",
   "fromPeerID": "<64-hex sender Ed25519 pubkey>",
   "toPeerID": "<64-hex recipient Ed25519 pubkey>",
@@ -288,7 +313,7 @@ Published on `inboxTag(recipientPeerID)` as a Base64-encoded X25519 ephemeral se
 - **Canonical signing preimage:** each field is written as its UTF-8 length in decimal, a colon, and its bytes, so no field can run into the next.
   ```text
   field(s)  = UTF8(decimal(len(UTF8(s))) + ":") || UTF8(s)
-  canonical = field("aftertalk.inbox") || field("2") || field(kind)
+  canonical = field("aftertalk.inbox") || field(decimal(version)) || field(kind)
               || field(fromPeerID.lower) || field(toPeerID.lower) || field(fromEncryptionPublicKeyHex.lower)
               || field(displayName) || field(zoneName) || field(note)
               || field(inviteToken ?? "") || field(viaDirectory ? "directory" : "") || field(decimal(timestamp))
@@ -296,7 +321,7 @@ Published on `inboxTag(recipientPeerID)` as a Base64-encoded X25519 ephemeral se
   signatureHex = hex(Ed25519.sign(signedData, seed))
   ```
 
-- **Receiver validation:** `version == 2`; `toPeerID` is the receiver's own `peerID`, so a recipient cannot pass a message on to somebody else as if it were addressed to them; the timestamp is at most **7 days** old (the inbox retention) and at most **300 seconds** in the future; PoW and signature are valid.
+- **Receiver validation:** `version` is the receiver's own (§3.0); `toPeerID` is the receiver's own `peerID`, so a recipient cannot pass a message on to somebody else as if it were addressed to them; the timestamp is at most **7 days** old (the inbox retention) and at most **300 seconds** in the future; PoW and signature are valid.
 - **Once only:** Relays keep inbox messages and deliver them again on every subscription. A receiver remembers what it has handled, across restarts, and ignores a message that it has seen or that is older than the newest one handled from the same peer. Otherwise an old `trust_accepted` could undo a later revocation.
 
 #### Outer X25519 Ephemeral Sealed Box (`NodeIdentity.seal` / `sealInboxBox`)
@@ -320,6 +345,30 @@ Because the sender generates a fresh ephemeral X25519 keypair per message, relay
 
 Decryption reverses steps 2–5 using `(myEncPriv, ephPub)` and `salt = ephPub || myEncPub`, parses JSON, rejects `fromPeerID == myPeerID`, and applies the receiver validation above.
 
+#### 3.4.1 Version Notice (`P2PVersionNotice`)
+
+The answer to an inbox message or pairwise signal in another protocol version, so that its sender learns why nothing happens. It is sealed like an inbox message and published on the sender's inbox topic as NIP-01 **kind `20000`** (ephemeral). Its format is frozen (§3.0).
+
+```json
+{
+  "kind": "unsupported_version",
+  "version": 3,
+  "fromPeerID": "<64-hex pubkey of the peer that sends the notice>",
+  "toPeerID": "<64-hex pubkey of the peer it answers>",
+  "timestamp": 1735387200,
+  "signatureHex": "<128-hex Ed25519 signature>"
+}
+```
+
+```text
+signedData = field("aftertalk.version") || field(decimal(version)) || field(fromPeerID)
+             || field(toPeerID) || field(decimal(timestamp))        (field() as above)
+```
+
+- **Sending:** the message that triggers a notice is unauthenticated, because the format of its signature may have changed. The sender of the notice believes nothing it says, and sends at most one notice per peer in **10 seconds** and **20 per minute** in total. It sends none to blocked peers, to peers below version 3, or in answer to a notice.
+- **Receiving:** `version` differs from the receiver's own, `toPeerID` is the receiver's `peerID`, `|now - timestamp| <= 300` seconds, and the signature is valid. It has an effect only if the receiver has a Trust Request waiting for that peer, is visiting it as a guest, or trusts it. Requests and trust are kept, since either side may update.
+- **Privacy:** a notice tells whoever knows a node's Peer Code that the node is online.
+
 ### 3.5 Pairwise WebRTC Matchmaking Signaling (`PairwiseSignalMessage`)
 
 Published on `pairwiseTopicHash(peerA, peerB)` as NIP-01 **kind `20000`** (ephemeral), encrypted under the symmetric pairwise ECDH key `K_AB`:
@@ -341,6 +390,7 @@ Published on `pairwiseTopicHash(peerA, peerB)` as NIP-01 **kind `20000`** (ephem
 
 ```json
 {
+  "version": 3,
   "kind": "offer",
   "fromPeerID": "<64-hex sender Ed25519 pubkey>",
   "sessionNonce": "<16-hex random per-attempt nonce>",
@@ -353,6 +403,7 @@ Published on `pairwiseTopicHash(peerA, peerB)` as NIP-01 **kind `20000`** (ephem
 
 | Field | Type | Description |
 | --- | --- | --- |
+| `version` | `Int` | Sender's protocol version (§3.0). Read as `1` if absent. A signal with another version is not processed further. |
 | `kind` | `String` | `"offer"`, `"answer"`, `"candidate"`, `"ice_restart"`, or `"bye"` |
 | `fromPeerID` | `String` | Sender's canonical lowercase 64-char hex `peerID` (verified equal to expected peer after decryption) |
 | `sessionNonce` | `String` | 16-char lowercase hex identifier binding offers, answers, and trickle candidates to one negotiation attempt |

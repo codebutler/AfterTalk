@@ -636,6 +636,7 @@ enum WASIP2PBridge {
             let note: String?
             let accessMode: String?
             let services: [String]?
+            let protocolVersion: Int?
             let seenAtMs: Double?
         }
         struct RelayStatus: Decodable {
@@ -662,6 +663,8 @@ enum WASIP2PBridge {
         let note: String?
         let inviteToken: String?
         let viaDirectory: Bool?
+        let protocolVersion: Int?
+        let isAuthenticated: Bool?
     }
 
     private static func encodeConfigJSON(
@@ -854,6 +857,7 @@ enum WASIP2PBridge {
                 note: d.note ?? "",
                 accessMode: d.accessMode ?? "approval",
                 services: d.services ?? [],
+                protocolVersion: d.protocolVersion ?? P2PProtocol.version,
                 seenAt: d.seenAtMs.map { Date(timeIntervalSince1970: $0 / 1000.0) } ?? Date()
             )
         }
@@ -896,7 +900,9 @@ enum WASIP2PBridge {
             zoneName: decoded.zoneName ?? "",
             note: decoded.note ?? "",
             inviteToken: decoded.inviteToken,
-            viaDirectory: decoded.viaDirectory == true
+            viaDirectory: decoded.viaDirectory == true,
+            protocolVersion: decoded.protocolVersion ?? P2PProtocol.version,
+            isAuthenticated: decoded.isAuthenticated == true
         )
         Task {
             await mgr.applyBrowserInboxMessage(msg)
