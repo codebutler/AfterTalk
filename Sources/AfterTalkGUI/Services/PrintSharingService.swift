@@ -428,7 +428,7 @@ final class PrintSharingService {
         } ended: { [self] error in
             showStopped()
             if let error {
-                errorMessage = (error as? LPRServerError)?.localizedDescription ?? PlatinumForm.friendlyError(error)
+                errorMessage = PlatinumForm.friendlyError(error)
             }
             statusMessage = errorMessage.isEmpty ? "Virtual printers are off." : "Virtual printers stopped."
         }
