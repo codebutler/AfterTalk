@@ -234,7 +234,7 @@ python3 -m http.server -d docs/test-matrix 8080
 | `ltoudp` | `aft router` between the Mac's Ethernet and LocalTalk over UDP, with the file server on the LocalTalk side; copy both ways | `ltoudp-7.5.5` | |
 | `tashtalk` | The same over two TashTalk adapters, simulated on terminal devices by `tashtalk_cable.py`; both are unplugged and plugged in again before the copy | | `tashtalk-8.1` |
 | `killed` | Kill the server with `SIGKILL` and start it again; the file's Get Info comment and lock look the same | `killed-7.5.5` | `killed-8.1` |
-| `macip` | Get an IP address from the MacIP gateway, connect to a TCP-only server by address and copy both ways | | `macip-8.1` |
+| `macip` | Get an IP address from the MacIP gateway, connect to a TCP-only server on a nearly full disk by address and copy both ways | | `macip-8.1` |
 | `dial` | Dial `aft talk dialin` with Open Transport/PPP over a serial cable, connect by address and copy both ways | | `dial-8.1` |
 | `assistant` | Manage a Mac that has Network Assistant client 3.6.1 (`assistant-8.1`) or 4.0.3 (`assistant4-8.1`) with `aft ana`: list, info, observe, message, lock, mouse and keyboard, open an app, copy a file, share a screen and shut down | | `assistant-8.1`, `assistant4-8.1` |
 | `arap` | Dial `aft talk dialin` with Apple Remote Access 3.1.3 (ARAP 2.0) over a serial cable, find a server behind it in the Chooser and copy both ways | | `arap-9.0.4` (Mac OS 9.0.4) |

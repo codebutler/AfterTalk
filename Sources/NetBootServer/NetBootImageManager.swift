@@ -766,21 +766,7 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     }
 
     /// Canonical single-source-of-truth defaults shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
-    public enum Defaults {
-        public static let bindHost = "0.0.0.0"
-        public static let tftpPort: UInt16 = TFTPConstants.defaultPort
-        public static let bsdpPort: UInt16 = BOOTPConstants.serverPort
-        public static let startAFPServer = true
-        public static let afpPort: UInt16 = 548
-        public static let serverName = "AfterTalk NetBoot"
-        public static let sharedVolumeName = "NetBootImages"
-        public static let shadowVolumeName = "NetBootClients"
-        public static let afpUsername = BOOTPConstants.defaultNetBootAFPUsername
-        public static let afpPassword = BOOTPConstants.defaultNetBootAFPPassword
-        public static let defaultShadowSizeBytes: UInt64 = 64 * 1024 * 1024
-        public static let netBoot1SubnetMask = NetBootIPv4(255, 255, 255, 0)
-        public static let netBoot1LeaseSeconds: UInt32 = BOOTPConstants.defaultNetBoot1LeaseSeconds
-    }
+    public typealias Defaults = NetBootServerDefaults
 
     /// Build a validated ``NetBootServerConfiguration`` from normalized frontend options
     /// (including optional Classic NetBoot 1.0 BOOTP and Apple IIgs / IIe `a2boot` options).
