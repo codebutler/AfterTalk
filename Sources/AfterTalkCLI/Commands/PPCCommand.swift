@@ -116,13 +116,7 @@ struct PPCTransportOptions: ParsableArguments {
         localAddress: AppleTalkAddress,
         replySocket: UInt8
     ) async throws -> AppleTalkAddress {
-        let parts = host.split(separator: ".")
-        if parts.count == 3,
-           let net = UInt16(parts[0]),
-           let node = UInt8(parts[1]),
-           let sock = UInt8(parts[2]) {
-            return AppleTalkAddress(network: net, node: node, socket: sock)
-        }
+        if let address = try? AddressParser.parseAddress(host) { return address }
 
         let hosts = try await PPCClient.discoverHosts(
             io: io,

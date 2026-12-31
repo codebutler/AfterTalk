@@ -7,6 +7,7 @@
 public import Foundation
 import Logging
 import AFPProtocol
+import Utilities
 
 #if os(Linux)
 import Dispatch
@@ -315,19 +316,12 @@ public final class FuseMountSession: @unchecked Sendable {
         guard let binary = findFusermountBinary() else {
             throw FuseMountError.fusermountNotFound
         }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: binary)
-        proc.arguments = [lazy ? "-uz" : "-u", "--", mountPoint]
-        let errPipe = Pipe()
-        proc.standardError = errPipe
-        try proc.run()
-        // Drain stderr before waiting so a chatty subprocess cannot deadlock on a full pipe buffer.
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        if proc.terminationStatus != 0 {
-            let errText = String(data: errData, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "exit status \(proc.terminationStatus)"
-            throw FuseMountError.unmountFailed(errText)
+        let result = SubprocessRunner.run(
+            executablePath: binary, arguments: [lazy ? "-uz" : "-u", "--", mountPoint]
+        )
+        guard result.succeeded else {
+            let text = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw FuseMountError.unmountFailed(text.isEmpty ? "exit status \(result.status)" : text)
         }
         #else
         throw FuseMountError.unsupportedPlatform

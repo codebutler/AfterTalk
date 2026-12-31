@@ -8,10 +8,7 @@ public import Foundation
 import Logging
 #if !os(WASI)
 import Crypto
-import NIOCore
-import NIOHTTP1
-import NIOPosix
-import NIOSSL
+import OneShotHTTP
 #endif
 #if canImport(Darwin)
 import Darwin
@@ -852,197 +849,17 @@ public struct NIOTelemetryHTTPTransport: TelemetryHTTPTransport, Sendable {
     public init() {}
 
     public func postJSON(_ body: Data, to url: URL, timeoutSeconds: Int) async throws -> Int {
-        guard let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
-              let host = url.host, !host.isEmpty else {
-            throw TelemetryError.invalidConfiguration("Invalid TelemetryDeck endpoint URL: \(url.absoluteString)")
-        }
-
-        let isHTTPS = (scheme == "https")
-        let port = url.port ?? (isHTTPS ? 443 : 80)
-
-        // Build origin-form request target (RFC 9112 §3.2.1).
-        let requestURI: String = {
-            var uri = url.path.isEmpty ? "/" : url.path
-            if url.absoluteString.hasSuffix("/"), !uri.hasSuffix("/") {
-                uri += "/"
-            }
-            if let query = url.query, !query.isEmpty {
-                uri += "?\(query)"
-            }
-            return uri
-        }()
-
-        let hostHeader: String
-        if let explicitPort = url.port, explicitPort != (isHTTPS ? 443 : 80) {
-            hostHeader = "\(host):\(explicitPort)"
-        } else {
-            hostHeader = host
-        }
-
-        let sslContext: NIOSSLContext?
-        if isHTTPS {
-            let tlsConfig = TLSConfiguration.makeClientConfiguration()
-            sslContext = try NIOSSLContext(configuration: tlsConfig)
-        } else {
-            sslContext = nil
-        }
-
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let responsePromise = group.next().makePromise(of: Int.self)
-
-        // RFC 6066 §3 forbids IP literals in TLS SNI hostnames.
-        let sniHost: String? = Self.isIPLiteral(host) ? nil : host
-
-        let bootstrap = ClientBootstrap(group: group)
-            .connectTimeout(.seconds(Int64(max(1, timeoutSeconds))))
-            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .channelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
-                    if let sslContext {
-                        let sslHandler = try NIOSSLClientHandler(
-                            context: sslContext,
-                            serverHostname: sniHost
-                        )
-                        try channel.pipeline.syncOperations.addHandler(sslHandler)
-                    }
-                    try channel.pipeline.syncOperations.addHTTPClientHandlers()
-                    try channel.pipeline.syncOperations.addHandler(
-                        NIOTelemetryHTTPHandler(
-                            uri: requestURI,
-                            hostHeader: hostHeader,
-                            body: body,
-                            promise: responsePromise
-                        )
-                    )
-                }
-            }
-
         do {
-            let channel = try await bootstrap.connect(host: host, port: port).get()
-            let timeoutTask = channel.eventLoop.scheduleTask(in: .seconds(Int64(max(1, timeoutSeconds)))) {
-                responsePromise.fail(TelemetryError.transportError("TelemetryDeck request timed out."))
-                channel.close(promise: nil)
-            }
-            let statusCode: Int
-            do {
-                statusCode = try await responsePromise.futureResult.get()
-            } catch {
-                timeoutTask.cancel()
-                try? await channel.close().get()
-                throw error
-            }
-            timeoutTask.cancel()
-            try? await channel.close().get()
-            try? await group.shutdownGracefully()
-            return statusCode
+            return try await OneShotHTTPClient.send(
+                .post, to: url,
+                headers: [("Content-Type", "application/json; charset=utf-8")],
+                body: body, timeoutSeconds: timeoutSeconds, responseBody: .discard
+            ).status
+        } catch .invalidURL(let url) {
+            throw TelemetryError.invalidConfiguration("Invalid TelemetryDeck endpoint URL: \(url)")
         } catch {
-            responsePromise.fail(error)
-            try? await group.shutdownGracefully()
-            if let telemetryError = error as? TelemetryError {
-                throw telemetryError
-            }
             throw TelemetryError.transportError(error.localizedDescription)
         }
-    }
-
-    /// Returns `true` when `host` is an IPv4 or IPv6 literal (must not be sent in TLS SNI per RFC 6066 §3).
-    private static func isIPLiteral(_ host: String) -> Bool {
-        var addr4 = in_addr()
-        if host.withCString({ inet_pton(AF_INET, $0, &addr4) }) == 1 {
-            return true
-        }
-        var addr6 = in6_addr()
-        let stripped = host.hasPrefix("[") && host.hasSuffix("]")
-            ? String(host.dropFirst().dropLast())
-            : host
-        if stripped.withCString({ inet_pton(AF_INET6, $0, &addr6) }) == 1 {
-            return true
-        }
-        return false
-    }
-}
-
-/// SwiftNIO client handler that transmits one HTTP/1.1 `POST` request with JSON body
-/// and fulfills `promise` with the received HTTP response status code.
-private final class NIOTelemetryHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
-    typealias InboundIn = HTTPClientResponsePart
-    typealias OutboundOut = HTTPClientRequestPart
-
-    private let uri: String
-    private let hostHeader: String
-    private let body: Data
-    private let promise: EventLoopPromise<Int>
-    private var statusCode: Int?
-    private var completed = false
-
-    init(
-        uri: String,
-        hostHeader: String,
-        body: Data,
-        promise: EventLoopPromise<Int>
-    ) {
-        self.uri = uri
-        self.hostHeader = hostHeader
-        self.body = body
-        self.promise = promise
-    }
-
-    func channelActive(context: ChannelHandlerContext) {
-        var headers = HTTPHeaders()
-        headers.add(name: "Host", value: hostHeader)
-        headers.add(name: "Content-Type", value: "application/json; charset=utf-8")
-        headers.add(name: "Content-Length", value: "\(body.count)")
-        headers.add(name: "User-Agent", value: "AfterTalk")
-        headers.add(name: "Connection", value: "close")
-
-        let head = HTTPRequestHead(
-            version: .http1_1,
-            method: .POST,
-            uri: uri,
-            headers: headers
-        )
-        context.write(wrapOutboundOut(.head(head)), promise: nil)
-
-        var buffer = context.channel.allocator.buffer(capacity: body.count)
-        buffer.writeBytes(body)
-        context.write(wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
-        context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
-    }
-
-    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        switch unwrapInboundIn(data) {
-        case .head(let responseHead):
-            statusCode = Int(responseHead.status.code)
-        case .body:
-            break
-        case .end:
-            finish(with: statusCode.map(Result.success) ?? .failure(
-                TelemetryError.invalidResponse("TelemetryDeck response ended without HTTP status head.")
-            ))
-            context.close(promise: nil)
-        }
-    }
-
-    func errorCaught(context: ChannelHandlerContext, error: any Error) {
-        finish(with: .failure(TelemetryError.transportError(error.localizedDescription)))
-        context.close(promise: nil)
-    }
-
-    func channelInactive(context: ChannelHandlerContext) {
-        if !completed {
-            if let statusCode {
-                finish(with: .success(statusCode))
-            } else {
-                finish(with: .failure(TelemetryError.transportError("Connection closed before HTTP response.")))
-            }
-        }
-    }
-
-    private func finish(with result: Result<Int, any Error>) {
-        guard !completed else { return }
-        completed = true
-        promise.completeWith(result)
     }
 }
 

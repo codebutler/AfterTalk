@@ -237,7 +237,7 @@ public enum ANACrypto {
             for i in 0..<copyCount {
                 buf[i] = minimal[i]
             }
-            return md5(Data(buf))
+            return MD5Hash.hash(Data(buf))
         }
     }
 
@@ -633,190 +633,6 @@ public enum ANACrypto {
     }
     #endif
 
-    // MARK: - Pure-Swift MD5 (RFC 1321)
-
-    /// Compute the 16-byte MD5 message digest per RFC 1321.
-    ///
-    /// Used by ARD 1.2 `"DHEX"` (`FUN_00016f6c @ 0x00016f6c` / `FUN_0001137c`) to derive the
-    /// 16-byte AES-128-ECB key from the 64-byte Diffie-Hellman shared-secret buffer.
-    public static func md5(_ data: Data) -> Data {
-        let s: [UInt32] = [
-            7, 12, 17, 22,  7, 12, 17, 22,  7, 12, 17, 22,  7, 12, 17, 22,
-            5,  9, 14, 20,  5,  9, 14, 20,  5,  9, 14, 20,  5,  9, 14, 20,
-            4, 11, 16, 23,  4, 11, 16, 23,  4, 11, 16, 23,  4, 11, 16, 23,
-            6, 10, 15, 21,  6, 10, 15, 21,  6, 10, 15, 21,  6, 10, 15, 21,
-        ]
-        // RFC 1321 §3.4 sine table T[i] = floor(2^32 * abs(sin(i + 1))).
-        let k: [UInt32] = [
-            0xD76AA478, 0xE8C7B756, 0x242070DB, 0xC1BDCEEE,
-            0xF57C0FAF, 0x4787C62A, 0xA8304613, 0xFD469501,
-            0x698098D8, 0x8B44F7AF, 0xFFFF5BB1, 0x895CD7BE,
-            0x6B901122, 0xFD987193, 0xA679438E, 0x49B40821,
-            0xF61E2562, 0xC040B340, 0x265E5A51, 0xE9B6C7AA,
-            0xD62F105D, 0x02441453, 0xD8A1E681, 0xE7D3FBC8,
-            0x21E1CDE6, 0xC33707D6, 0xF4D50D87, 0x455A14ED,
-            0xA9E3E905, 0xFCEFA3F8, 0x676F02D9, 0x8D2A4C8A,
-            0xFFFA3942, 0x8771F681, 0x6D9D6122, 0xFDE5380C,
-            0xA4BEEA44, 0x4BDECFA9, 0xF6BB4B60, 0xBEBFBC70,
-            0x289B7EC6, 0xEAA127FA, 0xD4EF3085, 0x04881D05,
-            0xD9D4D039, 0xE6DB99E5, 0x1FA27CF8, 0xC4AC5665,
-            0xF4292244, 0x432AFF97, 0xAB9423A7, 0xFC93A039,
-            0x655B59C3, 0x8F0CCC92, 0xFFEFF47D, 0x85845DD1,
-            0x6FA87E4F, 0xFE2CE6E0, 0xA3014314, 0x4E0811A1,
-            0xF7537E82, 0xBD3AF235, 0x2AD7D2BB, 0xEB86D391,
-        ]
-
-        // RFC 1321 §3.1–§3.2 padding: append 0x80, zero pad to 56 mod 64, then 64-bit LE bit length.
-        var msg = [UInt8](data)
-        let bitLen = UInt64(msg.count) &* 8
-        msg.append(0x80)
-        while (msg.count % 64) != 56 {
-            msg.append(0x00)
-        }
-        for shift in stride(from: 0, through: 56, by: 8) {
-            msg.append(UInt8((bitLen >> shift) & 0xFF))
-        }
-
-        // RFC 1321 §3.3 initial chaining values.
-        var a0: UInt32 = 0x6745_2301
-        var b0: UInt32 = 0xEFCD_AB89
-        var c0: UInt32 = 0x98BA_DCFE
-        var d0: UInt32 = 0x1032_5476
-
-        var m = [UInt32](repeating: 0, count: 16)
-        var offset = 0
-        while offset < msg.count {
-            for j in 0..<16 {
-                let p = offset + j * 4
-                m[j] = UInt32(msg[p])
-                    | (UInt32(msg[p + 1]) << 8)
-                    | (UInt32(msg[p + 2]) << 16)
-                    | (UInt32(msg[p + 3]) << 24)
-            }
-
-            var a = a0, b = b0, c = c0, d = d0
-            for i in 0..<64 {
-                let f: UInt32
-                let g: Int
-                if i < 16 {
-                    f = (b & c) | ((~b) & d)
-                    g = i
-                } else if i < 32 {
-                    f = (d & b) | ((~d) & c)
-                    g = (5 * i + 1) % 16
-                } else if i < 48 {
-                    f = b ^ c ^ d
-                    g = (3 * i + 5) % 16
-                } else {
-                    f = c ^ (b | (~d))
-                    g = (7 * i) % 16
-                }
-                let temp = d
-                d = c
-                c = b
-                let sum = a &+ f &+ k[i] &+ m[g]
-                let rot = (sum << s[i]) | (sum >> (32 - s[i]))
-                b = b &+ rot
-                a = temp
-            }
-
-            a0 = a0 &+ a
-            b0 = b0 &+ b
-            c0 = c0 &+ c
-            d0 = d0 &+ d
-            offset += 64
-        }
-
-        var digest = Data(capacity: 16)
-        for word in [a0, b0, c0, d0] {
-            digest.append(UInt8(word & 0xFF))
-            digest.append(UInt8((word >> 8) & 0xFF))
-            digest.append(UInt8((word >> 16) & 0xFF))
-            digest.append(UInt8((word >> 24) & 0xFF))
-        }
-        return digest
-    }
-
-    // MARK: - Pure-Swift SHA-1 (FIPS PUB 180-4)
-
-    /// Compute the 20-byte SHA-1 digest per FIPS PUB 180-4 §6.1.
-    ///
-    /// Used by ARD 1.0 OS X legacy authentication (`0x006E`, `Remote Desktop` `FUN_0007e698`).
-    public static func sha1(_ data: Data) -> Data {
-        var msg = [UInt8](data)
-        let bitLen = UInt64(msg.count) &* 8
-        msg.append(0x80)
-        while (msg.count % 64) != 56 {
-            msg.append(0x00)
-        }
-        for shift in stride(from: 56, through: 0, by: -8) {
-            msg.append(UInt8((bitLen >> shift) & 0xFF))
-        }
-
-        var h0: UInt32 = 0x6745_2301
-        var h1: UInt32 = 0xEFCD_AB89
-        var h2: UInt32 = 0x98BA_DCFE
-        var h3: UInt32 = 0x1032_5476
-        var h4: UInt32 = 0xC3D2_E1F0
-
-        var w = [UInt32](repeating: 0, count: 80)
-        var offset = 0
-        while offset < msg.count {
-            for i in 0..<16 {
-                let p = offset + i * 4
-                w[i] = (UInt32(msg[p]) << 24)
-                    | (UInt32(msg[p + 1]) << 16)
-                    | (UInt32(msg[p + 2]) << 8)
-                    | UInt32(msg[p + 3])
-            }
-            for i in 16..<80 {
-                let x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]
-                w[i] = (x << 1) | (x >> 31)
-            }
-
-            var a = h0, b = h1, c = h2, d = h3, e = h4
-            for i in 0..<80 {
-                let f: UInt32
-                let k: UInt32
-                if i < 20 {
-                    f = (b & c) | ((~b) & d)
-                    k = 0x5A82_7999
-                } else if i < 40 {
-                    f = b ^ c ^ d
-                    k = 0x6ED9_EBA1
-                } else if i < 60 {
-                    f = (b & c) | (b & d) | (c & d)
-                    k = 0x8F1B_BCDC
-                } else {
-                    f = b ^ c ^ d
-                    k = 0xCA62_C1D6
-                }
-                let temp = ((a << 5) | (a >> 27)) &+ f &+ e &+ k &+ w[i]
-                e = d
-                d = c
-                c = (b << 30) | (b >> 2)
-                b = a
-                a = temp
-            }
-
-            h0 = h0 &+ a
-            h1 = h1 &+ b
-            h2 = h2 &+ c
-            h3 = h3 &+ d
-            h4 = h4 &+ e
-            offset += 64
-        }
-
-        var digest = Data(capacity: 20)
-        for word in [h0, h1, h2, h3, h4] {
-            digest.append(UInt8((word >> 24) & 0xFF))
-            digest.append(UInt8((word >> 16) & 0xFF))
-            digest.append(UInt8((word >> 8) & 0xFF))
-            digest.append(UInt8(word & 0xFF))
-        }
-        return digest
-    }
-
     // MARK: - ARD 1.0 OS X Legacy Auth (`0x006E`: UNIX `crypt()` + Nonce + SHA-1)
 
     /// Compute the traditional 2-character-salt UNIX `crypt(password, salt)` string on
@@ -868,7 +684,7 @@ public enum ANACrypto {
         if input.count < 18 {
             input.append(Data(repeating: 0, count: 18 - input.count))
         }
-        return sha1(input)
+        return SHA1Hash.hash(input)
     }
 
     // MARK: - Pure-Swift AES-128-ECB (FIPS PUB 197 / Rijndael Reference)

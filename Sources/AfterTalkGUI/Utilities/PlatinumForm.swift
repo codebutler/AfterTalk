@@ -432,18 +432,15 @@ enum PlatinumForm {
 
     /// Parses a dotted `network.node.socket` AppleTalk address string.
     static func parseAppleTalkAddress(_ input: String) throws -> AppleTalkAddress {
-        let parts = input.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".")
-        guard parts.count == 3,
-              let net = UInt16(parts[0]),
-              let node = UInt8(parts[1]),
-              let sock = UInt8(parts[2]) else {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let address = try? AddressParser.parseAddress(trimmed) else {
             throw NSError(
                 domain: "AfterTalk",
                 code: 2,
                 userInfo: [NSLocalizedDescriptionKey: "Enter a valid AppleTalk address (for example, 65280.128.250)."]
             )
         }
-        return AppleTalkAddress(network: net, node: node, socket: sock)
+        return address
     }
 
     /// Map raw AFP, XPC, POSIX, and mount error strings into calm, plain-English user messages.

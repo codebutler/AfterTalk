@@ -18,6 +18,7 @@ import Foundation
 import Testing
 @testable import AppleNetworkAssistant
 import AppleTalkCore
+import Utilities
 
 @Suite("Authentic NetCommander Crypto, Wire Codecs & Tile/ARQ Engine")
 struct ANAWireAndFramebufferTests {
@@ -45,15 +46,15 @@ struct ANAWireAndFramebufferTests {
 
     @Test func md5Sha1AndAES128ECBKnownTestVectors() throws {
         // RFC 1321 MD5 test vectors
-        let md5Empty = ANACrypto.md5(Data()).map { String(format: "%02x", $0) }.joined()
+        let md5Empty = MD5Hash.hash(Data()).map { String(format: "%02x", $0) }.joined()
         #expect(md5Empty == "d41d8cd98f00b204e9800998ecf8427e")
-        let md5ABC = ANACrypto.md5(Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
+        let md5ABC = MD5Hash.hash(Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
         #expect(md5ABC == "900150983cd24fb0d6963f7d28e17f72")
-        let md5Msg = ANACrypto.md5(Data("message digest".utf8)).map { String(format: "%02x", $0) }.joined()
+        let md5Msg = MD5Hash.hash(Data("message digest".utf8)).map { String(format: "%02x", $0) }.joined()
         #expect(md5Msg == "f96b697d7cb7938d525a2f31aaf161d0")
 
         // FIPS 180-4 SHA-1("abc")
-        let shaABC = ANACrypto.sha1(Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
+        let shaABC = SHA1Hash.hash(Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
         #expect(shaABC == "a9993e364706816aba3e25717850c26c9cd0d89d")
 
         // FIPS 197 Appendix B AES-128 Cipher Example

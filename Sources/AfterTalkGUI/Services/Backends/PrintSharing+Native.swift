@@ -653,7 +653,7 @@ extension PrintSharingService {
                     timeout: .seconds(2)
                 )
                 let servers: [DiscoveredServer] = discovered.compactMap { item in
-                    guard let addr = try? AppleTalkAddressParser.parse(item.address) else { return nil }
+                    guard let addr = try? AddressParser.parseAddress(item.address) else { return nil }
                     return DiscoveredServer(
                         object: item.displayName,
                         type: item.printerType.nbpType,

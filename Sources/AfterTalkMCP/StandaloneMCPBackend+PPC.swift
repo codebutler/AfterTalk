@@ -27,7 +27,7 @@ extension StandaloneMCPBackend {
         opened: OpenedAppleTalkIO,
         replySocket: UInt8
     ) async throws -> AppleTalkAddress {
-        if let addr = try? AppleTalkAddressParser.parse(target) {
+        if let addr = try? AddressParser.parseAddress(target) {
             return addr
         }
         let (localAddr, _) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(

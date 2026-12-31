@@ -23,6 +23,7 @@
 //   - Microsoft & IBM *Multimedia Programming Interface and Data Specifications 1.0* (1991) — RIFF WAVE PCM format.
 
 public import Foundation
+public import Utilities
 
 // MARK: - Audio Protocol Constants
 
@@ -380,143 +381,13 @@ public struct ANAAudioControlPacket: Sendable, Equatable {
 /// Maintains continuous predictor state across consecutive `0x0033` packets just like Classic
 /// Mac OS `PROc 1001` (`Comp3to1`/`Comp6to1` state buffer at `pbVar2 + 0x1540` and `SndChannel`
 /// `initMACE3`/`initMACE6` state).
-public struct ANAAudioCodecState: Sendable, Equatable {
-    /// Adaptive quantization table index (`0...0x7FF`; `(index & 0x7F0) >> 4` selects row `0...127`).
-    public var index: Int = 0
-    /// Adaptive pole-filter scaling factor (used by MACE 6:1).
-    public var factor: Int = 0
-    /// Two-samples-ago predictor history (used by MACE 6:1 interpolation).
-    public var prev2: Int = 0
-    /// One-sample-ago predictor history (used by MACE 6:1 interpolation & sign correlation).
-    public var previous: Int = 0
-    /// Integrated leaky feedback level.
-    public var level: Int = 0
-
-    public init() {}
-
-    /// Reset all predictor state variables to silence (initial state).
-    public mutating func reset() {
-        index = 0
-        factor = 0
-        prev2 = 0
-        previous = 0
-        level = 0
-    }
-}
+public typealias ANAAudioCodecState = MACEPredictor
 
 /// Pure-Swift, WASI-safe encoder and decoder for ANA 4.0 wire audio streams (`NONE`, `MAC3`, `MAC6`).
 public enum ANAAudioCodec {
 
-    // MARK: Authentic Apple MACE Lookup Tables (*Inside Macintosh: Sound* Ch. 2)
-
-    /// MACE 3-bit code index adaptation delta table (`MACEtab1`).
-    private static let maceTab1: [Int] = [-13, 8, 76, 222, 222, 76, 8, -13]
-    /// MACE 2-bit code index adaptation delta table (`MACEtab3`).
-    private static let maceTab3: [Int] = [-18, 140, 140, -18]
-
-    /// 128-row MACE 3-bit dequantization magnitude table (`MACEtab2`, 4 positive magnitudes per row;
-    /// each 16-row octave doubles the previous octave, saturated at `32767`).
-    private static let maceTab2: [[Int]] = {
-        let base: [[Int]] = [
-            [37, 116, 206, 330], [39, 121, 216, 346], [41, 127, 225, 361], [42, 132, 235, 377],
-            [44, 137, 245, 392], [46, 144, 255, 409], [48, 150, 265, 425], [50, 156, 276, 442],
-            [52, 163, 287, 460], [54, 169, 298, 478], [56, 176, 310, 497], [59, 183, 323, 517],
-            [61, 190, 336, 538], [64, 198, 350, 560], [67, 206, 364, 583], [70, 215, 379, 607],
-        ]
-        var rows = base
-        rows.reserveCapacity(128)
-        for r in 16..<128 {
-            let prev = rows[r - 16]
-            rows.append(prev.map { min(32767, $0 * 2) })
-        }
-        return rows
-    }()
-
-    /// 128-row MACE 2-bit dequantization magnitude table (`MACEtab4`, 2 positive magnitudes per row).
-    private static let maceTab4: [[Int]] = {
-        let base: [[Int]] = [
-            [64, 216], [67, 226], [70, 237], [73, 248],
-            [77, 260], [80, 273], [84, 286], [88, 300],
-            [93, 315], [97, 331], [102, 347], [107, 365],
-            [113, 384], [118, 403], [124, 424], [131, 446],
-        ]
-        var rows = base
-        rows.reserveCapacity(128)
-        for r in 16..<128 {
-            let prev = rows[r - 16]
-            rows.append(prev.map { min(32767, $0 * 2) })
-        }
-        return rows
-    }()
-
-    /// Clips an accumulated MACE sample matching Apple's original binary decoder quirk (`< -32768 -> -32767`).
-    private static func brokenClipInt16(_ n: Int) -> Int {
-        if n > 32767 { return 32767 }
-        if n < -32768 { return -32767 }
-        return n
-    }
-
-    /// Replicates the high byte into the low byte (`QT_8S_2_16S`) matching Sound Manager 8-to-16 expansion.
-    private static func qt8To16(_ x: Int) -> Int16 {
-        let clamped = max(-32768, min(32767, x))
-        let u = UInt16(bitPattern: Int16(clamped))
-        let replicated = (u & 0xFF00) | ((u >> 8) & 0x00FF)
-        return Int16(bitPattern: replicated)
-    }
-
-    /// Looks up the signed quantization delta for `val` and updates `state.index`.
-    private static func readTable(_ state: inout ANAAudioCodecState, val: Int, is2Bit: Bool) -> Int {
-        let row = (state.index & 0x7F0) >> 4
-        let stride = is2Bit ? 2 : 4
-        let table = is2Bit ? maceTab4 : maceTab2
-        let stepTable = is2Bit ? maceTab3 : maceTab1
-
-        let current: Int
-        if val < stride {
-            current = table[row][val]
-        } else {
-            current = -1 - table[row][2 * stride - val - 1]
-        }
-
-        state.index += stepTable[val] - (state.index >> 5)
-        if state.index < 0 { state.index = 0 }
-        if state.index > 0x7FF { state.index = 0x7FF }
-        return current
-    }
-
-    /// Decodes one MACE 3:1 code into one 16-bit signed PCM sample (`Exp3to1`).
-    private static func chomp3(_ state: inout ANAAudioCodecState, val: Int, is2Bit: Bool) -> Int16 {
-        var current = readTable(&state, val: val, is2Bit: is2Bit)
-        current = brokenClipInt16(current + state.level)
-        state.level = current - (current >> 3)
-        return qt8To16(current)
-    }
-
-    /// Decodes one MACE 6:1 code into two interpolated 16-bit signed PCM samples (`Exp6to1`).
-    private static func chomp6(_ state: inout ANAAudioCodecState, val: Int, is2Bit: Bool) -> (Int16, Int16) {
-        var current = readTable(&state, val: val, is2Bit: is2Bit)
-        if (state.previous ^ current) >= 0 {
-            state.factor = min(state.factor + 506, 32767)
-        } else {
-            if state.factor - 314 < -32768 {
-                state.factor = -32767
-            } else {
-                state.factor -= 314
-            }
-        }
-        current = brokenClipInt16(current + state.level)
-        state.level = (current * state.factor) >> 15
-        current >>= 1
-
-        let out0 = qt8To16(state.previous + state.prev2 - ((state.prev2 - current) >> 2))
-        let out1 = qt8To16(state.previous + current + ((state.prev2 - current) >> 2))
-        state.prev2 = state.previous
-        state.previous = current
-        return (out0, out1)
-    }
-
     /// Closed-loop MACE 3:1 code search (`Comp3to1`): picks the 3-bit (`0..7`) or 2-bit (`0..3`)
-    /// code whose reconstructed `chomp3` output minimizes absolute error vs `target16`.
+    /// code whose reconstructed `decode3` output minimizes absolute error vs `target16`.
     private static func quantizeMACE3(_ state: inout ANAAudioCodecState, target16: Int, is2Bit: Bool) -> Int {
         let codeCount = is2Bit ? 4 : 8
         var bestCode = 0
@@ -525,7 +396,7 @@ public enum ANAAudioCodec {
 
         for code in 0..<codeCount {
             var candidate = state
-            let decoded = Int(chomp3(&candidate, val: code, is2Bit: is2Bit))
+            let decoded = Int(candidate.decode3(code, is2Bit: is2Bit))
             let err = abs(decoded - target16)
             if err < bestErr {
                 bestErr = err
@@ -546,14 +417,14 @@ public enum ANAAudioCodec {
         var bestErr = Int64.max
         var bestState = state
 
-        // In chomp6, `current` is shifted right by 1 before storage, and `out0`/`out1` are
+        // In `decode6`, `current` is shifted right by 1 before storage, and `out0`/`out1` are
         // synthesized around `previous + prev2` and `previous + current`; targeting the
         // average of (target0, target1) for `2 * current` keeps the predictor locked on the
         // waveform envelope across consecutive frames without oscillating!
         let targetMid = (target0 + target1) / 2
         for code in 0..<codeCount {
             var candidate = state
-            let (s0, s1) = chomp6(&candidate, val: code, is2Bit: is2Bit)
+            let (s0, s1) = candidate.decode6(code, is2Bit: is2Bit)
             let d0 = Int64(Int(s0) - target0)
             let d1 = Int64(Int(s1) - target1)
             let dp = Int64((candidate.previous << 1) - targetMid)
@@ -659,12 +530,12 @@ public enum ANAAudioCodec {
                 let b0 = Int(payload[s + f * 2])
                 let b1 = Int(payload[s + f * 2 + 1])
                 let base = f * 6
-                out[base + 0] = Float(chomp3(&state, val: (b0 >> 5) & 7, is2Bit: false)) / 32768.0
-                out[base + 1] = Float(chomp3(&state, val: (b0 >> 3) & 3, is2Bit: true)) / 32768.0
-                out[base + 2] = Float(chomp3(&state, val: b0 & 7, is2Bit: false)) / 32768.0
-                out[base + 3] = Float(chomp3(&state, val: (b1 >> 5) & 7, is2Bit: false)) / 32768.0
-                out[base + 4] = Float(chomp3(&state, val: (b1 >> 3) & 3, is2Bit: true)) / 32768.0
-                out[base + 5] = Float(chomp3(&state, val: b1 & 7, is2Bit: false)) / 32768.0
+                out[base + 0] = Float(state.decode3((b0 >> 5) & 7, is2Bit: false)) / 32768.0
+                out[base + 1] = Float(state.decode3((b0 >> 3) & 3, is2Bit: true)) / 32768.0
+                out[base + 2] = Float(state.decode3(b0 & 7, is2Bit: false)) / 32768.0
+                out[base + 3] = Float(state.decode3((b1 >> 5) & 7, is2Bit: false)) / 32768.0
+                out[base + 4] = Float(state.decode3((b1 >> 3) & 3, is2Bit: true)) / 32768.0
+                out[base + 5] = Float(state.decode3(b1 & 7, is2Bit: false)) / 32768.0
             }
             return out
 
@@ -674,9 +545,9 @@ public enum ANAAudioCodec {
             for f in 0..<frames {
                 let b = Int(payload[s + f])
                 let base = f * 6
-                let (s0, s1) = chomp6(&state, val: (b >> 5) & 7, is2Bit: false)
-                let (s2, s3) = chomp6(&state, val: (b >> 3) & 3, is2Bit: true)
-                let (s4, s5) = chomp6(&state, val: b & 7, is2Bit: false)
+                let (s0, s1) = state.decode6((b >> 5) & 7, is2Bit: false)
+                let (s2, s3) = state.decode6((b >> 3) & 3, is2Bit: true)
+                let (s4, s5) = state.decode6(b & 7, is2Bit: false)
                 out[base + 0] = Float(s0) / 32768.0
                 out[base + 1] = Float(s1) / 32768.0
                 out[base + 2] = Float(s2) / 32768.0

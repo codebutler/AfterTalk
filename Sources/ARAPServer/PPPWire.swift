@@ -23,8 +23,8 @@
 //   - Option 131 (`0x83`): Secondary DNS Server Address.
 
 public import Foundation
-import AFPProtocol
 public import MacIPGateway
+import Utilities
 
 // MARK: - PPP Authentication Mode Policy
 
@@ -499,7 +499,7 @@ public enum CHAPPacket: Equatable, Sendable {
     }
 }
 
-/// Pure-Swift RFC 1994 §4.1 CHAP-MD5 digest calculation backed by `AFPProtocol.MD5Hash`.
+/// Pure-Swift RFC 1994 §4.1 CHAP-MD5 digest calculation backed by `MD5Hash`.
 public enum CHAPMD5 {
     /// Compute the 16-byte CHAP-MD5 response value per RFC 1994 §4.1:
     /// `MD5(Identifier (1B) || Secret || Challenge-Value)`.

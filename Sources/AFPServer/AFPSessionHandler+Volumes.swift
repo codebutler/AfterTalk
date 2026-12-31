@@ -97,7 +97,7 @@ extension AFPSessionHandler {
                 // Guessed passwords are counted per client, like logins, but apart from them.
                 let throttleKey = "vol\(entry.volumeID):\(session.clientThrottleKey)"
                 guard !loginThrottle.isLockedOut(throttleKey) else { return r(.accessDenied) }
-                guard let password, Self.constantTimeEqual(Self.paddedPassword(required), password) else {
+                guard let password, constantTimeEqual(Self.paddedPassword(required), password) else {
                     if password != nil { loginThrottle.failed(throttleKey) }
                     return .error(AFPResultCode.accessDenied.rawValue)
                 }

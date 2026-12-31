@@ -118,25 +118,11 @@ public enum MacIconParser {
             data.append(UInt8(value & 0xFF))
         }
 
-        // IEEE 802.3 CRC-32 over chunk type + payload (ISO/IEC 15948 §5.5 / Annex D)
-        func pngCRC32(_ type: [UInt8], _ payload: Data) -> UInt32 {
-            var crc: UInt32 = 0xFFFF_FFFF
-            @inline(__always) func feed(_ byte: UInt8) {
-                crc ^= UInt32(byte)
-                for _ in 0..<8 {
-                    crc = (crc & 1) != 0 ? (0xEDB8_8320 ^ (crc >> 1)) : (crc >> 1)
-                }
-            }
-            for b in type { feed(b) }
-            for b in payload { feed(b) }
-            return crc ^ 0xFFFF_FFFF
-        }
-
         func appendChunk(_ type: [UInt8], _ payload: Data) {
             appendBE32(&out, UInt32(payload.count))
             out.append(contentsOf: type)
             out.append(payload)
-            appendBE32(&out, pngCRC32(type, payload))
+            appendBE32(&out, CRC32.pngChunk(type: type, data: payload))
         }
 
         // IHDR: 13-byte image header (ISO/IEC 15948 §11.2.2)

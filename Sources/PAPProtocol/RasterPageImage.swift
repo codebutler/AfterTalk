@@ -33,6 +33,7 @@ import Glibc
 import zlib
 #endif
 #endif
+import Utilities
 
 // MARK: - RGBA Color & Subtractive Blending
 
@@ -998,61 +999,11 @@ public enum RasterPageEncoder {
 
     // MARK: - Checksums & Framing Helpers
 
-    /// Compute Adler-32 checksum per RFC 1950 §9 (modulo 65521).
-    public static func adler32(_ bytes: [UInt8]) -> UInt32 {
-        let mod: UInt32 = 65521
-        var s1: UInt32 = 1
-        var s2: UInt32 = 0
-        // Process in chunks of 5552 bytes to avoid overflow before taking modulo.
-        var idx = 0
-        let count = bytes.count
-        while idx < count {
-            let chunkEnd = min(count, idx + 5552)
-            while idx < chunkEnd {
-                s1 &+= UInt32(bytes[idx])
-                s2 &+= s1
-                idx += 1
-            }
-            s1 %= mod
-            s2 %= mod
-        }
-        return (s2 << 16) | s1
-    }
-
-    /// Standard ISO 3309 / PNG CRC-32 lookup table (polynomial `0xEDB88320`, ISO/IEC 15948 Annex D).
-    private static let crc32Table: [UInt32] = {
-        var table = [UInt32](repeating: 0, count: 256)
-        for n in 0..<256 {
-            var c = UInt32(n)
-            for _ in 0..<8 {
-                if (c & 1) != 0 {
-                    c = 0xEDB8_8320 ^ (c >> 1)
-                } else {
-                    c >>= 1
-                }
-            }
-            table[n] = c
-        }
-        return table
-    }()
-
-    /// Compute PNG CRC-32 over chunk type + chunk data (ISO/IEC 15948 §5.3, Annex D).
-    public static func pngCRC32(type: [UInt8], data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        for b in type {
-            crc = crc32Table[Int((crc ^ UInt32(b)) & 0xFF)] ^ (crc >> 8)
-        }
-        for b in data {
-            crc = crc32Table[Int((crc ^ UInt32(b)) & 0xFF)] ^ (crc >> 8)
-        }
-        return crc ^ 0xFFFF_FFFF
-    }
-
     private static func appendPNGChunk(_ out: inout Data, type: [UInt8], data: Data) {
         appendBE32(&out, UInt32(data.count))
         out.append(contentsOf: type)
         out.append(data)
-        appendBE32(&out, pngCRC32(type: type, data: data))
+        appendBE32(&out, CRC32.pngChunk(type: type, data: data))
     }
 
     private static func appendBE32(_ out: inout Data, _ value: UInt32) {
