@@ -221,15 +221,12 @@ struct ServiceContract: Sendable, CustomTestStringConvertible {
 }
 
 /// A supervisor whose peers use an identity of their own and no relays.
-private func makeSupervisor() async throws -> DaemonSupervisor {
-    let supervisor = DaemonSupervisor(config: DaemonConfig(hostName: "Contract"))
-    let peers = P2PManager(
+private func makeSupervisor() throws -> DaemonSupervisor {
+    DaemonSupervisor(config: DaemonConfig(hostName: "Contract"), p2pManager: P2PManager(
         identity: try NodeIdentity(), trustStore: TrustStore(storageURL: nil),
         signaling: InMemorySignalingClient(hub: InMemorySignalingHub()),
         inMemoryPeerNetwork: InMemoryPeerNetwork(), enableSTUN: false
-    )
-    await supervisor.setP2PManager(peers, started: false)
-    return supervisor
+    ))
 }
 
 /// `value` as one line for each field, with `*` for what differs from run to run.
@@ -298,7 +295,7 @@ struct ServiceContractTests {
     func answers(contract: ServiceContract) async throws {
         let setup = try Setup()
         defer { setup.remove() }
-        let supervisor = try await makeSupervisor()
+        let supervisor = try makeSupervisor()
         let config = contract.config(setup.here)
         var found = ["# start"]
         found += await answer(setup.here) {
@@ -322,7 +319,7 @@ struct ServiceContractTests {
     func actionsWithoutService() async throws {
         let setup = try Setup()
         defer { setup.remove() }
-        let supervisor = try await makeSupervisor()
+        let supervisor = try makeSupervisor()
         var found: [String] = []
         for request in ServiceContract.withoutService {
             found.append("# \(request.serviceID) \(request.action)")
@@ -341,7 +338,7 @@ struct ServiceContractTests {
     func startAgain(contract: ServiceContract) async throws {
         let setup = try Setup()
         defer { setup.remove() }
-        let supervisor = try await makeSupervisor()
+        let supervisor = try makeSupervisor()
         let config = contract.config(setup.here).merging(contract.on(port: try await freePort())) { $1 }
         for _ in 1...2 {
             _ = try await supervisor.startService(kind: contract.kind, config: config, serviceID: "it")
@@ -379,7 +376,7 @@ struct ServiceContractTests {
         default:
             break
         }
-        let supervisor = try await makeSupervisor()
+        let supervisor = try makeSupervisor()
         await #expect(throws: (any Error).self) { try await supervisor.startService(kind: kind, config: config) }
         #expect(await supervisor.listServiceSummaries().isEmpty)
         #expect(await setup.hub.waitForPeerCount(0))
