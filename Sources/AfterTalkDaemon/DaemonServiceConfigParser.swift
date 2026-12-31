@@ -12,6 +12,7 @@ public import Foundation
 public import AfterTalkClient
 public import AfterTalkChat
 import Shared
+import AFPSession
 import AppleTalkCore
 public import AFPServer
 public import AppleTalkRouter
@@ -319,9 +320,6 @@ public enum DaemonServiceConfigParser {
 
     public static func parseAFPServer(
         _ cfg: [String: DaemonValue],
-        defaultInterface: String? = nil,
-        defaultEnableAppleTalk: Bool = false,
-        defaultEnableTCP: Bool = true,
         requireVolumes: Bool = true,
         secrets: ServiceSecretSource
     ) throws -> ParsedAFPServerConfig {
@@ -427,21 +425,17 @@ public enum DaemonServiceConfigParser {
             throw DaemonError.invalidArgument("afp_server requires config.volumes, config.images, or config.proxy_volumes.")
         }
 
-        let transportSpec = try DaemonTransportSpec.decodeChecked(from: cfg["transport"])
-        let hasAppleTalkFlag = cfg["enable_appletalk"]?.boolValue != nil
-        let hasTCPFlag = cfg["enable_tcp"]?.boolValue != nil
-        let enableAppleTalk: Bool
-        let enableTCP: Bool
-        if hasAppleTalkFlag {
-            enableAppleTalk = cfg["enable_appletalk"]?.boolValue ?? defaultEnableAppleTalk
-            enableTCP = cfg["enable_tcp"]?.boolValue ?? (hasTCPFlag ? defaultEnableTCP : !enableAppleTalk)
-        } else if transportSpec != nil {
-            enableAppleTalk = true
-            enableTCP = cfg["enable_tcp"]?.boolValue ?? defaultEnableTCP
-        } else {
-            enableAppleTalk = defaultEnableAppleTalk
-            enableTCP = cfg["enable_tcp"]?.boolValue ?? defaultEnableTCP
+        // One AppleTalk network, or all of them if none is named.
+        var transportSpec = try DaemonTransportSpec.decodeChecked(from: cfg["transport"])
+        if let interface = AppleTalkDatagramOpener.given(cfg["interface"]?.stringValue) {
+            var spec = transportSpec ?? DaemonTransportSpec()
+            spec.interface = spec.interface ?? interface
+            transportSpec = spec
         }
+        let isTCPOnly = transportSpec?.type?.lowercased() == "tcp"
+        let enableAppleTalk = cfg["enable_appletalk"]?.boolValue ?? !isTCPOnly
+        let enableTCP = cfg["enable_tcp"]?.boolValue ?? true
+        if isTCPOnly { transportSpec = nil }
 
         let tcpHost = cfg["tcp_host"]?.stringValue ?? AFPServerConfig.Defaults.tcpHost
         let tcpPort = try integer(cfg["tcp_port"], "tcp_port", default: AFPServerConfig.Defaults.tcpPort)
@@ -453,8 +447,6 @@ public enum DaemonServiceConfigParser {
         let minPasswordLength = try integer(cfg["minimum_password_length"], "minimum_password_length", default: AFPServerConfig.Defaults.minimumPasswordLength)
         let disallowSamePassword = cfg["disallow_same_password"]?.boolValue ?? AFPServerConfig.Defaults.disallowSamePassword
         let loginMessage = cfg["login_message"]?.stringValue ?? AFPServerConfig.Defaults.loginMessage
-        let localNode = try integer(cfg["local_node"], "local_node", default: AFPServerConfig.Defaults.localNode)
-        let network = try integer(cfg["network"], "network", default: AFPServerConfig.Defaults.network)
         let machineType = cfg["machine_type"]?.stringValue ?? AFPServerConfig.Defaults.machineType
 
         let authUserRaw = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -485,17 +477,8 @@ public enum DaemonServiceConfigParser {
             throw DaemonError.invalidArgument("afp_server requires 'auth_user' or 'users' when 'allow_guest' is false.")
         }
 
-        let rawInterface = try resolveAppleTalkInterfaceString(
-            explicitInterface: cfg["interface"]?.stringValue,
-            transport: transportSpec,
-            defaultInterface: defaultInterface
-        )
-
         let config = AFPServerConfig.build(
             serverName: serverName,
-            interface: rawInterface,
-            localNode: localNode,
-            network: network,
             enableAppleTalk: enableAppleTalk,
             enableTCP: enableTCP,
             tcpHost: tcpHost,

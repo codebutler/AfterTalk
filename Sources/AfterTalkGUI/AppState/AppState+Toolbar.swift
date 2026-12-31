@@ -62,10 +62,7 @@ extension AppState {
 
         case .printing:
             let p = printSharingService
-            let printIfaces = printSharingInterfaces
-            let hasAnyPrinter = !p.enabledPrinterTypes.isEmpty || p.enableLPR
-            let canToggle = p.isRunning || p.isStarting
-                || (hasAnyPrinter && (!printIfaces.isEmpty || p.enableLPR) && p.currentOutputMode != nil)
+            let canToggle = p.isRunning || p.isStarting || p.canStartVirtualPrinters
             return ToolbarServiceRuntimeState(
                 isRunning: p.isRunning,
                 isStarting: p.isStarting,
@@ -109,9 +106,7 @@ extension AppState {
 
         case .macIP:
             let m = macIPGatewayService
-            let ifaces = printSharingInterfaces
-            let canToggle = m.isRunning || m.isStarting
-                || (!ifaces.isEmpty && m.parsedSubnet != nil && m.parsedDNS != nil)
+            let canToggle = m.isRunning || m.isStarting || (m.parsedSubnet != nil && m.parsedDNS != nil)
             return ToolbarServiceRuntimeState(
                 isRunning: m.isRunning,
                 isStarting: m.isStarting,
@@ -122,12 +117,10 @@ extension AppState {
 
         case .time:
             let t = timeServerService
-            let ifaces = printSharingInterfaces
-            let validTimeLord = !t.enableTimeLord || !ifaces.isEmpty
             let effectiveSNTP = PlatformBridge.supportsSNTP && t.enableSNTP
             let validSNTP = !effectiveSNTP || t.parsedSNTPPort != nil
             let canToggle = t.isRunning || t.isStarting
-                || ((t.enableTimeLord || effectiveSNTP) && validTimeLord && validSNTP)
+                || ((t.enableTimeLord || effectiveSNTP) && validSNTP)
             return ToolbarServiceRuntimeState(
                 isRunning: t.isRunning,
                 isStarting: t.isStarting,
@@ -188,27 +181,14 @@ extension AppState {
             if fileSharingService.isRunning || fileSharingService.isStarting {
                 fileSharingService.stop()
             } else {
-                let iface = fileSharingService.selectedInterface.isEmpty
-                    ? links.defaultInterface
-                    : fileSharingService.selectedInterface
-                fileSharingService.start(
-                    availableInterfaces: links.interfaces,
-                    useXPC: shouldUseHelper(forInterface: iface)
-                )
+                fileSharingService.start(on: serviceNetworks)
             }
 
         case .printing:
             if printSharingService.isRunning || printSharingService.isStarting {
                 printSharingService.stop()
             } else {
-                let printIfaces = printSharingInterfaces
-                let iface = (!printSharingService.selectedInterface.isEmpty && printIfaces.contains(printSharingService.selectedInterface))
-                    ? printSharingService.selectedInterface
-                    : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
-                printSharingService.start(
-                    availableInterfaces: printIfaces,
-                    useXPC: shouldUseHelper(forInterface: iface)
-                )
+                printSharingService.start(on: serviceNetworks)
             }
 
         case .peers:

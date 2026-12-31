@@ -99,7 +99,7 @@ struct ServiceTogglingTests {
     func blankPrinterName() {
         let printing = PrintSharingService()
         printing.printerName = " "
-        #expect(printing.serverConfiguration(lprPort: 515, appleTalk: true).printerName == "AfterTalk")
+        #expect(printing.serverConfiguration(lprPort: 515).printerName == "AfterTalk")
     }
 
     // MARK: - The services
@@ -145,7 +145,7 @@ struct ServiceTogglingTests {
             printing.lprPort = "\(try FreePort.tcp())"
             printing.outputDirectory = folder.path
             return ToggledService(
-                start: { printing.start(availableInterfaces: []) }, stop: { printing.stop() },
+                start: { printing.start(on: AppleTalkNetworks(find: { [] }, make: { _ in throw CancellationError() })) }, stop: { printing.stop() },
                 isStarting: { printing.isStarting }, isRunning: { printing.isRunning },
                 status: { printing.statusMessage }, error: { printing.errorMessage }
             )
@@ -177,8 +177,9 @@ struct ServiceTogglingTests {
             sharing.enableBonjour = false
             sharing.enableSLP = false
             sharing.allowGuest = true
+            let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
             return ToggledService(
-                start: { sharing.start(availableInterfaces: [], enableAppleTalk: false) },
+                start: { sharing.start(on: networks) },
                 stop: { sharing.stop() },
                 isStarting: { sharing.isStarting }, isRunning: { sharing.isRunning },
                 status: { sharing.statusMessage }, error: { sharing.errorMessage },
@@ -265,7 +266,7 @@ struct ServiceTogglingTests {
 }
 
 /// Ports of 127.0.0.1 that nothing uses.
-private enum FreePort {
+enum FreePort {
     static func tcp() throws -> UInt16 { try unused(stream: true) }
     static func udp() throws -> UInt16 { try unused(stream: false) }
 

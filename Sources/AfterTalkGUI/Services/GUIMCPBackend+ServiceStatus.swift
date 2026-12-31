@@ -48,6 +48,7 @@ extension GUIMCPBackend {
                 config: DaemonServiceSnapshots.encodeAFPServerConfig(
                     config, boundTCPPort: await server.boundTCPPort, volumes: volumes
                 ),
+                networks: await server.servedNetworks(),
                 volumes: volumes,
                 sessions: await server.sessions(),
                 serviceID: guiID
@@ -65,7 +66,7 @@ extension GUIMCPBackend {
                     lprBindHost: service.lprBindHost
                 ),
                 outputMode: service.outputModeName,
-                boundPrinters: await service.multiServer?.listeningPrinters,
+                appleTalk: await service.livePrinters?(),
                 lprPort: service.boundLPRPort > 0 ? service.boundLPRPort : nil,
                 jobs: service.classicPrintJobs,
                 serviceID: guiID

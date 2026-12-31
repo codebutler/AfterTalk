@@ -56,13 +56,9 @@ extension FileSharingService {
     }
 
     func startServer(
-        interfaceName: String,
-        useAppleTalk: Bool,
-        useXPC: Bool,
+        on networks: AppleTalkNetworks,
         parsedTCPPort: UInt16,
         users: [AFPServerUser],
-        net: UInt16,
-        node: UInt8,
         name: String,
         allowEphemeralPort: Bool
     ) {
@@ -101,10 +97,7 @@ extension FileSharingService {
 
         var config = AFPServerConfig.build(
             serverName: name,
-            interface: interfaceName,
-            localNode: node,
-            network: net,
-            enableAppleTalk: useAppleTalk,
+            enableAppleTalk: true,
             enableTCP: enableTCP,
             tcpHost: tcpHost,
             tcpPort: parsedTCPPort,
@@ -128,20 +121,11 @@ extension FileSharingService {
         }
 
         isStarting = true
-        let ifaceLabel = useAppleTalk ? NetworkInterfaceDisplay.shortLabel(for: interfaceName) : "TCP/IP"
-        statusMessage = "Starting \"\(name)\" on \(ifaceLabel)..."
-
-        #if os(macOS)
-        let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = (useAppleTalk && useXPC)
-            ? { @Sendable () throws -> any AppleTalkDatagramIO in XPCDDPDatagramIO() }
-            : nil
-        #else
-        let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = nil
-        #endif
+        statusMessage = "Starting \"\(name)\"..."
 
         let tcpEnabled = enableTCP
         runner.start { [self] run in
-            let core = try await AFPServerCore(config: config, volumes: serverVolumes, ioFactory: ioFactory)
+            let core = try await AFPServerCore(config: config, volumes: serverVolumes, networks: networks)
             run.onStop { await core.stop() }
             await core.setSessionObserver { [weak self, weak core] _ in
                 Task { @MainActor [weak self, weak core] in
@@ -154,8 +138,6 @@ extension FileSharingService {
             serverCore = core
             onServerStateChanged?(core)
             startedAt = Date()
-            boundInterface = interfaceName
-            boundAddress = useAppleTalk ? "\(net).\(node).250" : "—"
 
             // `start` returns when the server has ended.
             let serving = Task { try await core.start() }
@@ -172,33 +154,17 @@ extension FileSharingService {
                 let host = DSINetworkAddressHelper.localIPv4Addresses().first ?? "127.0.0.1"
                 boundTCPAddress = actualPort == 548 ? host : "\(host):\(actualPort)"
             }
-            if tcpEnabled && useAppleTalk {
-                statusMessage = "Sharing \"\(name)\" on \(ifaceLabel) & TCP/IP (\(boundTCPAddress))"
-            } else if tcpEnabled {
-                statusMessage = "Sharing \"\(name)\" on TCP/IP (\(boundTCPAddress))"
-            } else {
-                statusMessage = "Sharing \"\(name)\" on \(ifaceLabel)"
+            showNetworks(await core.servedNetworks())
+            try run.checkWanted()
+            let watching = Task {
+                await run.poll { await core.servedNetworks() } show: { self.showNetworks($0) }
             }
+            run.onStop { watching.cancel() }
+            defer { watching.cancel() }
             try await serving.value
         } ended: { [self] error in
-            showEnded(error.map { StartProblem(Self.startupError($0)) })
+            showEnded(error)
         }
-    }
-
-    private static func startupError(_ error: any Error) -> String {
-        #if os(macOS)
-        if let bpf = error as? BPFDevice.BPFError {
-            switch bpf {
-            case .openFailed(EACCES), .openFailed(EPERM), .ioctlFailed(_, EACCES), .ioctlFailed(_, EPERM):
-                return "EtherTalk needs BPF access. Install the helper or choose TCP/IP Only under Share on."
-            case .noAvailableDevice:
-                return "No BPF device available. Close other packet capture apps or choose TCP/IP Only."
-            default:
-                return "EtherTalk BPF failed (\(bpf)). Check the interface or choose TCP/IP Only."
-            }
-        }
-        #endif
-        return PlatinumForm.friendlyError(error)
     }
 }
 

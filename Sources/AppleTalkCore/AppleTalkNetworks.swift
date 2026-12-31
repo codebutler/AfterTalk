@@ -516,8 +516,10 @@ public struct AppleTalkServedNetwork: Sendable, Equatable {
         )
     }
 
-    /// Such as `65280.12.204`.
-    public var addressText: String? { address.map { "\($0.network).\($0.node).\($0.socket)" } }
+    /// Such as `65280.12.204`, or `65280.12` for a server with several sockets.
+    public var addressText: String? {
+        address.map { "\($0.network).\($0.node)" + ($0.socket == 0 ? "" : ".\($0.socket)") }
+    }
 }
 
 private func appleTalkNetworkProblem(_ error: any Error) -> String {

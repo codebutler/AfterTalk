@@ -168,8 +168,8 @@ struct NetworkMapCollector {
         if let address = app.macIPGatewayService.networks.lazy.compactMap(\.addressText).first {
             return address
         }
-        if !app.printSharingService.boundAddress.isEmpty {
-            return app.printSharingService.boundAddress
+        if let address = app.printSharingService.networks.lazy.compactMap(\.addressText).first {
+            return address
         }
         return nil
     }
@@ -291,7 +291,7 @@ struct NetworkMapCollector {
     private mutating func nbpEntities(hubAddress: String?) -> [NetworkMapNBPEntityInput] {
         let afpIDs = Set(app.discovery.nbpServers.map(\.id))
         // AfterTalk's own services must not appear as another computer.
-        let ownNodes = Set(([hubAddress, app.printSharingService.boundAddress] + app.macIPGatewayService.networks.compactMap(\.addressText))
+        let ownNodes = Set(([hubAddress] + (app.printSharingService.networks + app.macIPGatewayService.networks).map(\.addressText))
             .compactMap { $0.flatMap(Self.nodeKey) })
         let papProduct = app.laserWriterUtility.diagnostics?.product
         var entities: [NetworkMapNBPEntityInput] = []

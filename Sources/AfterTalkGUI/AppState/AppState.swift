@@ -624,25 +624,13 @@ final class AppState {
 
         // File Sharing (AppleShare)
         if fileSharingService.autoStart && !fileSharingService.isRunning && !fileSharingService.isStarting {
-            let iface = fileSharingService.selectedInterface.isEmpty
-                ? links.defaultInterface
-                : fileSharingService.selectedInterface
-            fileSharingService.start(
-                availableInterfaces: links.interfaces,
-                useXPC: shouldUseHelper(forInterface: iface)
-            )
+            fileSharingService.start(on: serviceNetworks)
         }
 
         // Virtual Classic AppleTalk Printers & AirPrint Bridge
         let printIfaces = printSharingInterfaces
         if printSharingService.autoStart && !printSharingService.isRunning && !printSharingService.isStarting {
-            let iface = (!printSharingService.selectedInterface.isEmpty && printIfaces.contains(printSharingService.selectedInterface))
-                ? printSharingService.selectedInterface
-                : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
-            printSharingService.start(
-                availableInterfaces: printIfaces,
-                useXPC: shouldUseHelper(forInterface: iface)
-            )
+            printSharingService.start(on: serviceNetworks)
         }
         if printSharingService.autoStartAirPrint && printSharingService.enableAirPrintBridge
             && !printSharingService.isAirPrintRunning && !printSharingService.isAirPrintStarting {

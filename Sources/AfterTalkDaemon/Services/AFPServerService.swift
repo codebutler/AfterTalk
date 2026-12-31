@@ -23,7 +23,7 @@ final class AFPServerService: WarningService {
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let parsed = try DaemonServiceConfigParser.parseAFPServer(
-            start.config, defaultInterface: start.defaultInterface, secrets: start.secrets
+            start.config, secrets: start.secrets
         )
         var config = parsed.config
         config.volumeStateDirectory = start.options.volumeStateDirectory
@@ -42,7 +42,9 @@ final class AFPServerService: WarningService {
         }
         let audiences = LiveVolumeMetaRegistry()
         start.peers.link.addResolvers(to: &config, audiences: audiences)
-        let server = try await AFPServerCore(config: config, volumes: volumes)
+        let server = try await AFPServerCore(
+            config: config, volumes: volumes, networks: try start.networks(parsed.transportSpec)
+        )
         await Self.update(audiences, from: server)
         let startError = StartErrorBox()
         let task = Task<Void, Never> {
@@ -94,6 +96,7 @@ final class AFPServerService: WarningService {
     func status() async -> DaemonValue {
         DaemonServiceSnapshots.encodeAFPServerSnapshot(
             config: startSettings,
+            networks: await server.servedNetworks(),
             volumes: await server.activeVolumes(),
             sessions: await server.sessions(),
             serviceID: id

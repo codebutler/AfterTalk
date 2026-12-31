@@ -31,20 +31,6 @@ struct PrintCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Transport: ethertalk, ltoudp, tashtalk, aurp, or lpr (serve only)")
     var transport: String?
 
-    /// Opens the chosen network for a print server, which closes it itself.
-    func openServerIO(replySocket: UInt8) async throws -> (io: any AppleTalkDatagramIO, interfaceName: String) {
-        let resolved = try link.resolve(transport: transport)
-        let opened = try await AppleTalkDatagramOpener.open(
-            transport: resolved,
-            mode: root.globalOptions.mode,
-            replySocket: replySocket,
-            receiveInterface: root.globalOptions.receiveInterface,
-            isServerNode: true,
-            promiscuous: true
-        )
-        return (opened.io, opened.interface)
-    }
-
     /// Opens the chosen network for as long as `body` runs.
     func withClient<T>(replySocket: UInt8 = 0x22, _ body: (AppleTalkClient) async throws -> T) async throws -> T {
         try await withAppleTalkClient(
@@ -427,8 +413,7 @@ struct PrintCommand: AsyncParsableCommand {
             let enablePAP = !serviceConfig.lprOnly
 
             let shutdown = ShutdownSignal()
-            var papIO: (any AppleTalkDatagramIO)?
-            var multiPAPServer: PAPMultiPrinterServer?
+            var printers: PrinterServers?
             var lprServer: LPRServer?
 
             do {
@@ -458,14 +443,12 @@ struct PrintCommand: AsyncParsableCommand {
                 if enablePAP {
                     let configs = serviceConfig.buildPAPConfigurations()
 
-                    let firstSocket = configs.first?.slsSocket ?? PAPConstants.defaultSLSSocket
-                    let (io, iface) = try await parent.openServerIO(replySocket: firstSocket)
-                    papIO = io
+                    for config in configs {
+                        print("Virtual \(config.printerType.displayName) '\(config.printerName.sanitizedForDisplay()):\(config.nbpType)@\(serviceConfig.zone.sanitizedForDisplay())'")
+                    }
 
-                    let server = PAPMultiPrinterServer(
-                        io: io,
-                        interface: iface,
-                        ownsIO: false,
+                    let servers = PrinterServers(
+                        on: try parent.root.globalOptions.networks(parent.link, transport: parent.transport),
                         configurations: configs,
                         onJobReceived: { job in
                             let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
@@ -481,13 +464,22 @@ struct PrintCommand: AsyncParsableCommand {
                                 print("Failed to save \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' from \(from): \(error)")
                             }
                             fflush(nil)
+                        },
+                        onEvent: { event in
+                            switch event {
+                            case .started(let interface, let server):
+                                guard let address = await server.listeningPrinters.first?.address else { return }
+                                ServedNetworks.printStarted(
+                                    at: AppleTalkAddress(network: address.network, node: address.node, socket: 0), interface: interface
+                                )
+                            case .stopped(let interface): ServedNetworks.printStopped(interface: interface)
+                            case .failed: break
+                            }
                         }
                     )
-                    let boundList = try await server.start()
-                    multiPAPServer = server
-                    for bound in boundList {
-                        print("Virtual \(bound.printerType.displayName) '\(bound.printerName.sanitizedForDisplay()):\(bound.nbpType)@\(serviceConfig.zone.sanitizedForDisplay())' listening on \(bound.address.network).\(bound.address.node).\(bound.address.socket) (\(iface))")
-                    }
+                    printers = servers
+                    try await servers.start()
+                    ServedNetworks.printProblems(await servers.snapshot().networks)
                     if serviceConfig.greenBarPaper && (serviceConfig.printerTypes.contains(.imageWriterII) || serviceConfig.printerTypes.contains(.imageWriterLQ)) {
                         print("ImageWriter tractor-feed green-bar paper styling enabled.")
                     }
@@ -502,12 +494,10 @@ struct PrintCommand: AsyncParsableCommand {
                 }
 
                 await lprServer?.stop()
-                await multiPAPServer?.stop()
-                await papIO?.close()
+                await printers?.stop()
             } catch {
                 await lprServer?.stop()
-                await multiPAPServer?.stop()
-                await papIO?.close()
+                await printers?.stop()
                 throw error
             }
         }

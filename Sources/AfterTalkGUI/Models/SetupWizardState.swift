@@ -460,9 +460,6 @@ final class SetupWizardState {
         let earlierVolumes = sharing.volumes
         let cleanServerName = draft.fileSharingServerName.trimmingCharacters(in: .whitespacesAndNewlines)
         sharing.serverName = cleanServerName.isEmpty ? "AfterTalk" : cleanServerName
-        if !selectedInterface.isEmpty && (!isRerun || sharing.selectedInterface.isEmpty) {
-            sharing.selectedInterface = selectedInterface
-        }
         sharing.allowGuest = draft.fileSharingAllowGuest
         sharing.readOnly = draft.fileSharingReadOnly
         sharing.enableTCP = draft.fileSharingEnableTCP
@@ -491,14 +488,12 @@ final class SetupWizardState {
         sharing.autoStart = draft.enableFileSharing
         sharing.persistConfig()
         if draft.enableFileSharing {
-            let iface = sharing.selectedInterface.isEmpty ? appState.links.defaultInterface : sharing.selectedInterface
-            let useXPC = appState.shouldUseHelper(forInterface: iface)
             if sharing.isRunning || sharing.isStarting {
                 if sharing.volumes != earlierVolumes {
-                    sharing.restart(availableInterfaces: appState.links.interfaces, useXPC: useXPC)
+                    sharing.restart(on: appState.serviceNetworks)
                 }
             } else {
-                sharing.start(availableInterfaces: appState.links.interfaces, useXPC: useXPC)
+                sharing.start(on: appState.serviceNetworks)
             }
         } else if sharing.isRunning || sharing.isStarting {
             sharing.stop(persistStop: true)
@@ -509,9 +504,6 @@ final class SetupWizardState {
         let earlierPrintDirectory = printing.outputDirectory
         let cleanPrinterName = draft.printerBaseName.trimmingCharacters(in: .whitespacesAndNewlines)
         printing.printerName = cleanPrinterName.isEmpty ? "AfterTalk" : cleanPrinterName
-        if !selectedInterface.isEmpty && (!isRerun || printing.selectedInterface.isEmpty) {
-            printing.selectedInterface = selectedInterface
-        }
         printing.enableLaserWriter = draft.enableLaserWriter
         printing.enableImageWriterII = draft.enableImageWriterII
         printing.enableImageWriterLQ = draft.enableImageWriterLQ
@@ -534,17 +526,10 @@ final class SetupWizardState {
         printing.autoStart = draft.enablePrinting
         printing.persistConfig()
         if draft.enablePrinting {
-            let printIfaces = appState.printSharingInterfaces
-            let iface = (!printing.selectedInterface.isEmpty && printIfaces.contains(printing.selectedInterface))
-                ? printing.selectedInterface
-                : (appState.links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : appState.links.defaultInterface)
             if printing.outputDirectory != earlierPrintDirectory && (printing.isRunning || printing.isStarting) {
                 printing.stop(persistStop: false)
             }
-            printing.start(
-                availableInterfaces: printIfaces,
-                useXPC: appState.shouldUseHelper(forInterface: iface)
-            )
+            printing.start(on: appState.serviceNetworks)
         } else if printing.isRunning || printing.isStarting {
             printing.stop(persistStop: true)
         }

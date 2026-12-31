@@ -20,8 +20,10 @@ final class PrintServerService: ManagedService {
     private let config: PrintServerServiceConfiguration
     private let outputMode: String
     private let jobs: DaemonPrintJobRecorder
-    /// The printers on the local AppleTalk network. Nil without PAP.
-    private let boundPrinters: [PAPBoundPrinter]?
+    /// Whether there are printers over AppleTalk.
+    private let hasPAP: Bool
+    /// The printers on local AppleTalk networks.
+    private let localPrinters: PrinterServers?
     /// Whether the printers are for trusted peers only, without a local AppleTalk network.
     private let isPeersOnly: Bool
     private let lprPort: UInt16?
@@ -42,8 +44,10 @@ final class PrintServerService: ManagedService {
         let printers = parsed.enablePAP ? config.buildPAPConfigurations() : []
         isPeersOnly = parsed.transportSpec?.isPeersOnly ?? false
         if printers.isEmpty {
-            boundPrinters = nil
+            hasPAP = false
+            localPrinters = nil
         } else {
+            hasPAP = true
             let options = config.processingOptions
             let receive: @Sendable (PAPReceivedJob) async -> Void = { job in
                 let title = job.metadata.title ?? "Untitled"
@@ -63,17 +67,14 @@ final class PrintServerService: ManagedService {
                 guard AppleTalkNameCodec.fitsNameField(config.zone) else {
                     throw DaemonError.invalidArgument("The zone '\(config.zone)' is too long for an AppleTalk name.")
                 }
-                boundPrinters = []
+                localPrinters = nil
             } else {
-                let network = try await start.openAppleTalk(
-                    parsed.transportSpec, socket: printers[0].slsSocket, isServerNode: true, parts: &parts
+                let servers = PrinterServers(
+                    on: try start.networks(parsed.transportSpec), configurations: printers, onJobReceived: receive
                 )
-                let server = PAPMultiPrinterServer(
-                    io: network.io, interface: network.interface, ownsIO: false,
-                    configurations: printers, onJobReceived: receive
-                )
-                parts.add { await server.stop() }
-                boundPrinters = try await server.start()
+                parts.add { await servers.stop() }
+                try await servers.start()
+                localPrinters = servers
             }
             let node = start.peers.node
             let peers = Task {
@@ -118,7 +119,7 @@ final class PrintServerService: ManagedService {
         DaemonServiceSnapshots.encodePrintServerSnapshot(
             config: config,
             outputMode: outputMode,
-            boundPrinters: boundPrinters,
+            appleTalk: hasPAP ? await localPrinters?.snapshot() ?? PrinterServers.Snapshot() : nil,
             isPeersOnly: isPeersOnly,
             lprPort: lprPort,
             jobs: jobs.list(),

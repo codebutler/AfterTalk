@@ -138,12 +138,7 @@ extension GUIMCPBackend {
         await MainActor.run {
             switch guiID {
             case "gui:file_sharing":
-                let svc = appState.fileSharingService
-                let iface = svc.selectedInterface.isEmpty ? appState.links.defaultInterface : svc.selectedInterface
-                svc.start(
-                    availableInterfaces: appState.links.interfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                appState.fileSharingService.start(on: appState.serviceNetworks)
 
             case "gui:retro_proxy":
                 let svc = appState.retroProxyService
@@ -152,12 +147,7 @@ extension GUIMCPBackend {
                 }
 
             case "gui:print_sharing":
-                let svc = appState.printSharingService
-                let iface = svc.selectedInterface.isEmpty ? appState.links.defaultInterface : svc.selectedInterface
-                svc.start(
-                    availableInterfaces: appState.links.interfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                appState.printSharingService.start(on: appState.serviceNetworks)
 
             case "gui:airprint_bridge":
                 let svc = appState.printSharingService

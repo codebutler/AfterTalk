@@ -12,6 +12,7 @@ import AFPServer
 import AfterTalkClient
 import AppleTalkCore
 import AppleTalkP2P
+import Shared
 import AppleTalkRouter
 import ClassicMacArchives
 import PAPProtocol
@@ -843,16 +844,12 @@ final class WASIVirtualEnvironment {
                 // volume, active sessions, and supports adding real local folders via the
                 // File System Access API (`window.showDirectoryPicker()`) live without restart.
                 sharing.serverName = serverName
-                sharing.selectedInterface = "wasm0"
-                sharing.networkNumber = "\(nodeAddr.network)"
-                sharing.localNode = "\(nodeAddr.node)"
                 sharing.enableTCP = Self.isVirtualLANMode
                 sharing.tcpPort = "548"
                 sharing.enableBonjour = false
                 sharing.enableSLP = Self.isVirtualLANMode
                 sharing.serverCore = core
-                sharing.boundInterface = "wasm0"
-                sharing.boundAddress = "\(nodeAddr.network).\(nodeAddr.node).\(sock.number)"
+                sharing.networks = [AppleTalkServedNetwork(interface: "wasm0", address: sock.boundAddress)]
                 sharing.boundTCPAddress = Self.isVirtualLANMode ? "10.0.2.1" : ""
                 sharing.boundTCPPort = Self.isVirtualLANMode ? 548 : 0
                 sharing.slpActive = Self.isVirtualLANMode
@@ -930,7 +927,6 @@ final class WASIVirtualEnvironment {
                 if Self.isVirtualLANMode {
                     let printing = appState.printSharingService
                     printing.printerName = PrintServerServiceConfiguration.Defaults.printerName
-                    printing.selectedInterface = "wasm0"
                     printing.enableLaserWriter = true
                     printing.enableImageWriterII = false
                     printing.enableImageWriterLQ = false
@@ -941,7 +937,7 @@ final class WASIVirtualEnvironment {
                     if printing.outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         printing.outputDirectory = "/Downloads/AfterTalk Prints"
                     }
-                    printing.start(availableInterfaces: ["wasm0"], useXPC: false)
+                    printing.start(on: appState.serviceNetworks)
                 }
 
                 // 5. Start live NBP + SLP discovery across the virtual EtherTalk & TCP/IP LAN.

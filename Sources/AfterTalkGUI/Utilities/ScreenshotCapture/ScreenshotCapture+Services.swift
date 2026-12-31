@@ -23,6 +23,20 @@ import AirPrintBridge
 import Utilities
 
 extension ScreenshotCapture {
+    /// Two networks that the virtual printers seem to be on.
+    static let sharingNetworks = printingNetworks.map { network in
+        AppleTalkServedNetwork(interface: network.interface, address: network.address.map {
+            AppleTalkAddress(network: $0.network, node: $0.node, socket: 250)
+        })
+    }
+
+    static let printingNetworks = [
+        AppleTalkServedNetwork(interface: "eth0", address: AppleTalkAddress(network: 65280, node: 12, socket: 0)),
+        AppleTalkServedNetwork(
+            interface: LToUDPConstants.interfaceString(), address: AppleTalkAddress(network: 0, node: 1, socket: 0)
+        ),
+    ]
+
     static func runAirPrintCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
         appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
@@ -32,7 +46,6 @@ extension ScreenshotCapture {
         let outDir = "/Users/Shared/AfterTalk Prints"
 
         printing.printerName = "AfterTalk"
-        printing.selectedInterface = LToUDPConstants.interfaceString()
         printing.destinationKind = PrintDestinationKind.savePDF.rawValue
         printing.outputDirectory = outDir
         printing.enableLaserWriter = true
@@ -44,8 +57,7 @@ extension ScreenshotCapture {
         printing.enableLPR = true
         printing.lprPort = "1515"
         printing.isRunning = true
-        printing.boundInterface = LToUDPConstants.interfaceString()
-        printing.boundAddress = "65280.1"
+        printing.networks = Self.printingNetworks
         printing.boundLPRAddress = "192.168.1.42:1515"
         printing.activePrinterSummary = "LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter"
 
@@ -218,7 +230,6 @@ extension ScreenshotCapture {
 
         let printing = appState.printSharingService
         let savedName = printing.printerName
-        let savedIface = printing.selectedInterface
         let savedDest = printing.destinationKind
         let savedOutDir = printing.outputDirectory
         let savedLW = printing.enableLaserWriter
@@ -230,8 +241,7 @@ extension ScreenshotCapture {
         let savedEnableLPR = printing.enableLPR
         let savedLPRPort = printing.lprPort
         let savedRunning = printing.isRunning
-        let savedBoundIface = printing.boundInterface
-        let savedBoundAddr = printing.boundAddress
+        let savedNetworks = printing.networks
         let savedBoundLPR = printing.boundLPRAddress
         let savedSummary = printing.activePrinterSummary
         let savedJobs = printing.receivedJobs
@@ -247,7 +257,6 @@ extension ScreenshotCapture {
             .path
 
         printing.printerName = "AfterTalk"
-        printing.selectedInterface = LToUDPConstants.interfaceString()
         printing.destinationKind = PrintDestinationKind.savePDF.rawValue
         printing.outputDirectory = outDir
         printing.enableLaserWriter = true
@@ -259,8 +268,7 @@ extension ScreenshotCapture {
         printing.enableLPR = true
         printing.lprPort = "1515"
         printing.isRunning = true
-        printing.boundInterface = LToUDPConstants.interfaceString()
-        printing.boundAddress = "65280.1"
+        printing.networks = Self.printingNetworks
         printing.boundLPRAddress = "192.168.1.42:1515"
         printing.activePrinterSummary = "LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter"
         printing.receivedJobs = [
@@ -366,7 +374,6 @@ extension ScreenshotCapture {
         appState.macIPGatewayService.dnsServer = savedMacIPDNS
 
         printing.printerName = savedName
-        printing.selectedInterface = savedIface
         printing.destinationKind = savedDest
         printing.outputDirectory = savedOutDir
         printing.enableLaserWriter = savedLW
@@ -378,8 +385,7 @@ extension ScreenshotCapture {
         printing.enableLPR = savedEnableLPR
         printing.lprPort = savedLPRPort
         printing.isRunning = savedRunning
-        printing.boundInterface = savedBoundIface
-        printing.boundAddress = savedBoundAddr
+        printing.networks = savedNetworks
         printing.boundLPRAddress = savedBoundLPR
         printing.activePrinterSummary = savedSummary
         printing.receivedJobs = savedJobs
@@ -395,7 +401,6 @@ extension ScreenshotCapture {
 
         let printing = appState.printSharingService
         let savedName = printing.printerName
-        let savedIface = printing.selectedInterface
         let savedDest = printing.destinationKind
         let savedOutDir = printing.outputDirectory
         let savedLW = printing.enableLaserWriter
@@ -414,7 +419,6 @@ extension ScreenshotCapture {
 
         // 1. Settings -> Printing (Off, multi-printer selection + green-bar toggle visible)
         printing.printerName = "AfterTalk"
-        printing.selectedInterface = LToUDPConstants.interfaceString()
         printing.destinationKind = PrintDestinationKind.savePDF.rawValue
         printing.outputDirectory = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Downloads")
@@ -498,7 +502,6 @@ extension ScreenshotCapture {
         await snap("classic-printers-settings-active.png", in: outputDir, focusedOnly: true)
 
         printing.printerName = savedName
-        printing.selectedInterface = savedIface
         printing.destinationKind = savedDest
         printing.outputDirectory = savedOutDir
         printing.enableLaserWriter = savedLW
@@ -526,7 +529,6 @@ extension ScreenshotCapture {
 
         let printing = appState.printSharingService
         let savedName = printing.printerName
-        let savedIface = printing.selectedInterface
         let savedDest = printing.destinationKind
         let savedOutDir = printing.outputDirectory
         let savedEnableLPR = printing.enableLPR
@@ -538,7 +540,6 @@ extension ScreenshotCapture {
 
         // 1. Settings -> Printing (Off, LPR enabled on port 515 with privilege hint)
         printing.printerName = "AfterTalk LaserWriter"
-        printing.selectedInterface = LToUDPConstants.interfaceString()
         printing.destinationKind = PrintDestinationKind.savePDF.rawValue
         printing.outputDirectory = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Downloads")
@@ -591,7 +592,6 @@ extension ScreenshotCapture {
         await snap("printing-lpr-settings-active.png", in: outputDir, focusedOnly: true)
 
         printing.printerName = savedName
-        printing.selectedInterface = savedIface
         printing.destinationKind = savedDest
         printing.outputDirectory = savedOutDir
         printing.enableLPR = savedEnableLPR

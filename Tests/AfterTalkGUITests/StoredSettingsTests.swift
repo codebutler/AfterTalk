@@ -80,11 +80,8 @@ struct StoredSettingsTests {
               "enableBonjour": true,
               "enableSLP": true,
               "enableTCP": false,
-              "localNode": "12",
               "loginMessage": "Hello",
-              "networkNumber": "7",
               "readOnly": true,
-              "selectedInterface": "",
               "serverName": "Files",
               "tcpPort": "5480",
               "volumes": [
@@ -142,8 +139,7 @@ struct StoredSettingsTests {
               "imageWriterGreenBar": true,
               "lprPort": "5150",
               "outputDirectory": "/srv/print",
-              "printerName": "Laser",
-              "selectedInterface": ""
+              "printerName": "Laser"
             }
             """
         )

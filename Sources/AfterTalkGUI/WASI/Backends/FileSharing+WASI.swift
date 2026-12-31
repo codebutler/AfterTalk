@@ -13,6 +13,7 @@ import AFPProtocol
 import AFPServer
 import AppleTalkCore
 import AppleTalkP2P
+import Shared
 import ClassicMacArchives
 
 // MARK: - FileSharingService WASI Backend
@@ -96,17 +97,13 @@ extension FileSharingService {
     }
 
     func startServer(
-        interfaceName: String,
-        useAppleTalk: Bool,
-        useXPC: Bool,
+        on networks: AppleTalkNetworks,
         parsedTCPPort: UInt16,
         users: [AFPServerUser],
-        net: UInt16,
-        node: UInt8,
         name: String,
         allowEphemeralPort: Bool
     ) {
-        _ = (interfaceName, useAppleTalk, useXPC, net, node, allowEphemeralPort)
+        _ = (networks, allowEphemeralPort)
 
         var serverVolumes: [any AFPServerVolume] = []
         var volumeAccess: [UInt16: AFPVolumeAccess] = [:]
@@ -230,8 +227,7 @@ extension FileSharingService {
             onServerStateChanged?(core)
             environment.syncActiveServerCore(core, serverName: name)
             startedAt = Date()
-            boundInterface = "wasm0"
-            boundAddress = "\(nodeAddr.network).\(nodeAddr.node).\(sock.number)"
+            networks = [AppleTalkServedNetwork(interface: "wasm0", address: sock.boundAddress)]
             try? sock.registerNBPName(object: name, type: "AFPServer", zone: "*")
 
             // `start` returns when the server has ended.

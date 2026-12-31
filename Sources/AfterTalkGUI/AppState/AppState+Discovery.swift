@@ -36,13 +36,7 @@ extension AppState {
         func update(_ interface: inout String, valid: [String], fallback: String) {
             if interface.isEmpty || !valid.contains(interface) { interface = fallback }
         }
-        if !fileSharingService.isTCPOnly {
-            update(&fileSharingService.selectedInterface, valid: found, fallback: defaultInterface)
-        }
         update(&resolverService.selectedInterface, valid: found, fallback: defaultInterface)
-        let shareable = printSharingInterfaces
-        let shareableDefault = defaultInterface.isEmpty ? (shareable.first ?? "") : defaultInterface
-        update(&printSharingService.selectedInterface, valid: shareable, fallback: shareableDefault)
     }
 
     /// The configured AURP peers as interface names.

@@ -42,7 +42,6 @@ public enum DaemonServiceSnapshots {
         .object([
             "server_name": .string(config.serverName),
             "enable_appletalk": .bool(config.enableAppleTalk),
-            "interface": .string(config.interface),
             "enable_tcp": .bool(config.enableTCP),
             "tcp_host": .string(config.tcpHost),
             "tcp_port": .int(Int(boundTCPPort ?? config.tcpPort)),
@@ -65,6 +64,7 @@ public enum DaemonServiceSnapshots {
     /// - Parameter config: The answer of ``encodeAFPServerConfig(_:boundTCPPort:volumes:)`` when the server started.
     public static func encodeAFPServerSnapshot(
         config: DaemonValue,
+        networks: [AppleTalkServedNetwork],
         volumes: [AFPServerVolumeSnapshot],
         sessions: [AFPServerSessionInfo],
         serviceID: String
@@ -73,6 +73,7 @@ public enum DaemonServiceSnapshots {
             "service_id": .string(serviceID),
             "kind": .string("afp_server"),
             "config": config,
+            "networks": encodeNetworks(networks),
             "volumes": .array(volumes.map { .string($0.name) }),
             "proxy_volumes": .array(volumes.compactMap(encodeProxyVolume)),
             "active_sessions": .array(sessions.map { s in
@@ -193,7 +194,7 @@ public enum DaemonServiceSnapshots {
     public static func encodePrintServerSnapshot(
         config: PrintServerServiceConfiguration,
         outputMode: String,
-        boundPrinters: [PAPBoundPrinter]?,
+        appleTalk: PrinterServers.Snapshot?,
         isPeersOnly: Bool = false,
         lprPort: UInt16?,
         jobs: [DaemonPrintJobRecorder.Entry],
@@ -208,16 +209,18 @@ public enum DaemonServiceSnapshots {
                 "zone": .string(config.zone),
                 "green_bar": .bool(config.greenBarPaper),
                 "output_mode": .string(outputMode),
-                "pap_enabled": .bool(boundPrinters != nil),
-                "peers_only": .bool(isPeersOnly && boundPrinters != nil),
-                "bound_printers": .array((boundPrinters ?? []).map { b in
+                "pap_enabled": .bool(appleTalk != nil),
+                "peers_only": .bool(isPeersOnly && appleTalk != nil),
+                "bound_printers": .array((appleTalk?.printers ?? []).map { b in
                     .object([
                         "name": .string(b.printerName),
                         "type": .string(b.printerType.rawValue),
                         "nbp_type": .string(b.nbpType),
                         "address": .string("\(b.address.network).\(b.address.node).\(b.address.socket)"),
+                        "interface": .string(b.interface),
                     ])
                 }),
+                "networks": encodeNetworks(appleTalk?.networks ?? []),
                 "lpr_enabled": .bool(lprPort != nil),
                 "lpr_bind_host": .string(config.lprBindHost),
                 "lpr_port": lprPort.map { .int(Int($0)) } ?? .null,

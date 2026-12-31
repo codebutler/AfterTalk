@@ -80,7 +80,7 @@ struct GUIServiceStatusTests {
             service.tcpPort = "0"
             service.enableBonjour = false
             service.enableSLP = false
-            service.start(availableInterfaces: [], enableAppleTalk: false, allowEphemeralPort: true)
+            service.start(on: try setup.networks(), allowEphemeralPort: true)
             try await wait(for: service.isRunning, or: service.errorMessage)
         case .printSharing:
             let service = app.printSharingService
@@ -88,7 +88,7 @@ struct GUIServiceStatusTests {
             service.enableLPR = true
             service.lprBindHost = "127.0.0.1"
             service.lprPort = "0"
-            service.start(availableInterfaces: interfaces, allowEphemeralPort: true)
+            service.start(on: try setup.networks(), allowEphemeralPort: true)
             try await wait(for: service.isRunning, or: service.errorMessage)
         case .airPrint:
             let service = app.printSharingService

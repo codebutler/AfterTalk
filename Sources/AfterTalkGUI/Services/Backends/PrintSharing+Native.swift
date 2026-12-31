@@ -24,10 +24,6 @@ extension PrintSharingService {
     var lprServer: LPRServer? { platformRuntime as? LPRServer }
     var airPrintBridge: AirPrintBridge? { airPrintRuntime as? AirPrintBridge }
 
-    static func usableInterfaces(_ available: [String]) -> [String] {
-        available.filter { !$0.isEmpty && $0 != "(none)" }
-    }
-
     /// Checks that jobs have somewhere to go.
     func prepareOutput() throws {
         guard currentOutputMode == nil else { return }
@@ -42,8 +38,7 @@ extension PrintSharingService {
     func serve(
         _ run: ServiceRunner.Run,
         configuration: PrintServerServiceConfiguration,
-        interface: String,
-        useXPC: Bool
+        networks: AppleTalkNetworks
     ) async throws {
         guard let outputMode = currentOutputMode else { return }
 
@@ -96,7 +91,8 @@ extension PrintSharingService {
         }
 
         let printers = configuration.buildPAPConfigurations()
-        if !interface.isEmpty && !printers.isEmpty {
+        var servers: PrinterServers?
+        if !printers.isEmpty {
             let resolver = peerNameResolver
             let processingOptions = configuration.processingOptions
             let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
@@ -141,13 +137,12 @@ extension PrintSharingService {
                 }
             }
 
-            let server = try makePrinterServer(
-                run, configurations: printers, interface: interface, useXPC: useXPC, onJobReceived: jobCallback
-            )
-            run.onStop { await server.stop() }
-            let bound = try await server.start()
+            let appleTalk = PrinterServers(on: networks, configurations: printers, onJobReceived: jobCallback)
+            run.onStop { await appleTalk.stop() }
+            try await appleTalk.start()
             try run.checkWanted()
-            showPrinters(server, bound: bound, interface: interface)
+            servers = appleTalk
+            showPrinters(printers) { await appleTalk.snapshot() }
 
             let peerPrinting = Task {
                 await PAPMultiPrinterServer.servePeers(configurations: printers, onJobReceived: jobCallback)
@@ -159,42 +154,13 @@ extension PrintSharingService {
         }
 
         showStarted()
-        await run.untilStopped()
+        guard let servers else { return await run.untilStopped() }
+        await run.poll { await servers.snapshot() } show: { showNetworks($0) }
     }
 
-    /// The printers on one AppleTalk connection, or on one per printer when the macOS helper opens them.
-    private func makePrinterServer(
-        _ run: ServiceRunner.Run,
-        configurations: [PAPServerConfiguration],
-        interface: String,
-        useXPC: Bool,
-        onJobReceived: @escaping @Sendable (PAPReceivedJob) async -> Void
-    ) throws -> PAPMultiPrinterServer {
-        let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interface)
-        #if os(macOS)
-        if case .etherTalk = transport, RuntimeMode(useXPC: useXPC) == .xpc {
-            return PAPMultiPrinterServer(
-                interface: interface,
-                configurations: configurations,
-                makeIO: { socket in XPCDDPDatagramIO(socket: socket) },
-                onJobReceived: onJobReceived
-            )
-        }
-        #endif
-        let io = try AppleTalkDatagramOpener.make(transport: transport, isServerNode: true).io
-        run.onStop { await io.close() }
-        return PAPMultiPrinterServer(
-            io: io,
-            interface: interface,
-            ownsIO: true,
-            configurations: configurations,
-            onJobReceived: onJobReceived
-        )
-    }
-
-    func startEnabledPrintServices(availableInterfaces: [String], useXPC: Bool = false) {
-        if canStartVirtualPrinters(availableInterfaces: availableInterfaces) && !isRunning && !isStarting {
-            start(availableInterfaces: availableInterfaces, useXPC: useXPC)
+    func startEnabledPrintServices(on networks: AppleTalkNetworks, availableInterfaces: [String], useXPC: Bool = false) {
+        if canStartVirtualPrinters && !isRunning && !isStarting {
+            start(on: networks)
         }
         if canStartAirPrintBridge(availableInterfaces: availableInterfaces) && !isAirPrintRunning && !isAirPrintStarting {
             startAirPrintBridge(availableInterfaces: availableInterfaces, useXPC: useXPC)
@@ -229,9 +195,6 @@ extension PrintSharingService {
         let interfaceName: String
         if !airPrintInterface.isEmpty && validInterfaces.contains(airPrintInterface) {
             interfaceName = airPrintInterface
-        } else if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
-            interfaceName = selectedInterface
-            airPrintInterface = selectedInterface
         } else if let first = validInterfaces.first {
             interfaceName = first
             airPrintInterface = first
@@ -309,8 +272,6 @@ extension PrintSharingService {
         let interfaceName: String
         if !airPrintInterface.isEmpty && validInterfaces.contains(airPrintInterface) {
             interfaceName = airPrintInterface
-        } else if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
-            interfaceName = selectedInterface
         } else if let first = validInterfaces.first {
             interfaceName = first
         } else {

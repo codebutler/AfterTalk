@@ -22,28 +22,17 @@ import PAPProtocol
 extension SettingsScreen {
     // MARK: - Pane 3: Printing (Virtual Classic AppleTalk Printers & AirPrint Bridge)
 
-    private var effectivePrintInterface: String {
-        let printInterfaces = appState.printSharingInterfaces
-        if !printing.selectedInterface.isEmpty && printInterfaces.contains(printing.selectedInterface) {
-            return printing.selectedInterface
-        }
-        if !appState.links.defaultInterface.isEmpty && printInterfaces.contains(appState.links.defaultInterface) {
-            return appState.links.defaultInterface
-        }
-        return printInterfaces.first ?? ""
-    }
-
     private var effectiveAirPrintInterface: String {
         let printInterfaces = appState.printSharingInterfaces
         if !printing.airPrintInterface.isEmpty && printInterfaces.contains(printing.airPrintInterface) {
             return printing.airPrintInterface
         }
-        return effectivePrintInterface
+        return printInterfaces.first ?? ""
     }
 
     @UIBuilder func renderPrintingHeader(width: Float) -> Void {
         let printInterfaces = appState.printSharingInterfaces
-        let iface = effectivePrintInterface
+        let iface = effectiveAirPrintInterface
 
         let title: String
         let subtitle: String
@@ -92,10 +81,11 @@ extension SettingsScreen {
             } else {
                 subtitle = "Accepts Classic Mac print jobs over PAP/LPR or shares AppleTalk printers via AirPrint."
             }
-            let canStart = printing.canStartVirtualPrinters(availableInterfaces: printInterfaces)
+            let canStart = printing.canStartVirtualPrinters
                 || printing.canStartAirPrintBridge(availableInterfaces: printInterfaces)
             control = .stopped(canStart: canStart) { [self] in
                 printing.startEnabledPrintServices(
+                    on: appState.serviceNetworks,
                     availableInterfaces: printInterfaces,
                     useXPC: appState.shouldUseHelper(forInterface: iface)
                 )
@@ -139,20 +129,11 @@ extension SettingsScreen {
     @UIBuilder private func renderVirtualPrintersTab(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Base Name:", "Share on:", "Destination:", "Output Folder:", "CUPS Printer:"],
+            labels: ["Base Name:", "Destination:", "Output Folder:", "CUPS Printer:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(120, boxInnerWidth - labelColX)
-        let printInterfaceItems = appState.printSharingInterfaceItems
-
-        let ifaceBinding = Binding<String>(
-            get: { effectivePrintInterface },
-            set: { newBSD in
-                printing.selectedInterface = newBSD
-                printing.persistConfig()
-            }
-        )
 
         PlatinumGroupBox("Virtual Printers", width: width) { [self] in
             BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
@@ -164,15 +145,6 @@ extension SettingsScreen {
                 SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(fieldWidth)
                 InputText("##pap_printer_name", text: nameBinding)
-
-                Text("Share on:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                NetworkInterfacePicker(
-                    "##pap_iface",
-                    items: printInterfaceItems,
-                    selectedBSDName: ifaceBinding,
-                    width: fieldWidth
-                )
 
                 Spacing()
 
@@ -331,7 +303,7 @@ extension SettingsScreen {
             }
         }
 
-        renderPaneError(printing.errorMessage)
+        renderPaneError(printing.errorMessage.isEmpty ? printing.networkWarning : printing.errorMessage)
 
         renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",

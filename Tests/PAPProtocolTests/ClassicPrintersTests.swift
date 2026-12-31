@@ -860,7 +860,7 @@ struct ClassicPrintersTests {
 
         let collector = MultiJobCollector()
         let multiServer = PAPMultiPrinterServer(
-            node: serverNode,
+            source: serverNode,
             configurations: configs,
             onJobReceived: { job in
                 collector.append(job)

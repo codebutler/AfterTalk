@@ -194,16 +194,6 @@ extension ScreenshotCapture {
             await waitFrames(250)
             await snap(filename, in: outputDir, focusedOnly: true)
             if tab == 2 {
-                let sharing = appState.fileSharingService
-                let previousInterface = sharing.selectedInterface
-                let previousAddress = sharing.boundTCPAddress
-                sharing.boundTCPAddress = "studio.example:548"
-                sharing.selectedInterface = FileSharingService.tcpOnlyInterface
-                await waitFrames(250)
-                await snap("04-appleshare-tcp-only.png", in: outputDir, focusedOnly: true)
-                sharing.selectedInterface = previousInterface
-                sharing.boundTCPAddress = previousAddress
-
                 // AppleShare Shared Folder Edit modal (Time Machine + Max Size quota)
                 appState.p2pService.showFolderEditModal = true
                 await waitFrames(300)
@@ -397,16 +387,14 @@ extension ScreenshotCapture {
         appState.showP2PActivity = false
 
         appState.printSharingService.isRunning = true
-        appState.printSharingService.boundInterface = LToUDPConstants.interfaceString()
-        appState.printSharingService.boundAddress = "65280.1"
+        appState.printSharingService.networks = Self.printingNetworks
         appState.showPrinters = true
         SetWindowFocus.now(AfterTalkWindowID.printers)
         await waitFrames(300)
         await snap("21-activity-printing.png", in: outputDir, focusedOnly: true)
         appState.showPrinters = false
         appState.printSharingService.isRunning = false
-        appState.printSharingService.boundInterface = ""
-        appState.printSharingService.boundAddress = ""
+        appState.printSharingService.networks = []
 
         appState.showRetroProxyLog = true
         SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
