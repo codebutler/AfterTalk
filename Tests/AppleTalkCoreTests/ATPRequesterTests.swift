@@ -116,7 +116,16 @@ struct ATPRequesterTests {
         #expect(answer.userBytes == 1)
         #expect(await io.sendCount > 1)
 
-        // Also when the deadline has passed before the read returns.
+        // No more requests go out after the deadline, however long the read lasts.
+        let silent = StubbornIO(answer: Self.response(1, id: 78), after: .milliseconds(300))
+        await #expect(throws: ATPRequesterError.timeout) {
+            try await silent.atpRequest(
+                Self.request(), to: Self.server, from: 130, retryInterval: .milliseconds(20), timeout: .milliseconds(50)
+            )
+        }
+        #expect(await silent.sendCount <= 3)
+
+        // A datagram is delivered also when the deadline has passed before the read returns.
         let late = StubbornIO(answer: Self.response(1), after: .milliseconds(100))
         #expect(try await late.nextDatagram(before: .now + .milliseconds(10)) != nil)
     }

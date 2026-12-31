@@ -57,6 +57,8 @@ extension AppleTalkDatagramIO {
             group.addTask {
                 while true {
                     try await Task.sleep(for: retryInterval)
+                    // The read may last beyond the deadline.
+                    guard ContinuousClock.now < deadline else { return }
                     // A retry that can't be sent is like one that got lost.
                     try? await send(request)
                 }
