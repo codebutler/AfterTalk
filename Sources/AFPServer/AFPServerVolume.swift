@@ -1839,9 +1839,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             return direct
             #else
             // The usual case, which must not read the whole folder for each of its files: the entry is
-            // stored under exactly this name. For a symbolic link this is its target's name.
-            let stored = try? directURL.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
-            if let stored, Self.leaf(stored).utf8.elementsEqual(hostLeaf.utf8) { return direct }
+            // stored under exactly this name. For a symbolic link the path would be its target's.
+            let values = try? directURL.resourceValues(forKeys: [.canonicalPathKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == false, let stored = values?.canonicalPath,
+               Self.leaf(stored).utf8.elementsEqual(hostLeaf.utf8) { return direct }
             if let matched = try findMatchingChild(in: basePath, macName: path) {
                 return join(basePath, matched)
             }
