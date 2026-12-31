@@ -95,7 +95,7 @@ extension FileSharingService {
         return vid
     }
 
-    func startNativeFileSharing(
+    func startServer(
         interfaceName: String,
         useAppleTalk: Bool,
         useXPC: Bool,
@@ -177,110 +177,89 @@ extension FileSharingService {
         let tcpEnabled = enableTCP && WASIVirtualEnvironment.isVirtualLANMode
         let tcpPortValue: UInt16 = parsedTCPPort > 0 ? parsedTCPPort : 548
 
-        runToken &+= 1
-        let myToken = runToken
-        let earlierStop = pendingStop
-        serverTask = Task { @MainActor [weak self] in
-            await earlierStop?.value
-            guard let self, self.runToken == myToken else { return }
-            var boundSock: AppleTalkSocket?
-            do {
-                let nodeAddr = try await WASIVirtualEnvironment.node.start()
-                let sock = try await WASIVirtualEnvironment.shared.openServerSocket()
-                boundSock = sock
+        runner.start { [self] run in
+            let environment = WASIVirtualEnvironment.shared
+            let nodeAddr = try await WASIVirtualEnvironment.node.start()
+            let sock = try await environment.openServerSocket()
+            run.onStop {
+                sock.closeNow()
+                await environment.serverEnded(on: sock)
+            }
 
-                var afpConfig = AFPServerConfig(
+            var afpConfig = AFPServerConfig(
+                serverName: name,
+                interface: "wasm0",
+                localNode: nodeAddr.node,
+                network: nodeAddr.network,
+                supportedUAMs: AFPServerUAM.allNames,
+                allowGuest: allowGuest,
+                users: users
+            )
+            afpConfig.machineType = "Macintosh"
+            afpConfig.enableAppleTalk = true
+            afpConfig.enableTCP = tcpEnabled
+            afpConfig.tcpPort = tcpPortValue
+            if tcpEnabled {
+                afpConfig.advertisedTCPAddresses = ["10.0.2.1"]
+            }
+            afpConfig.loginMessage = loginMessage
+            afpConfig.volumeAccess = volumeAccess
+            if let mgr = p2pManagerProvider?() {
+                let metaRegistry = liveVolumeMeta
+                afpConfig.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in
+                    metaRegistry.lookup(volumeID: vid)
+                }
+                afpConfig.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
+            }
+
+            let core = try await AFPServerCore(
+                config: afpConfig,
+                volumes: serverVolumes,
+                ioFactory: { sock }
+            )
+            run.onStop { await core.stop() }
+            await core.setSessionObserver { [weak self, weak core] _ in
+                Task { @MainActor [weak self, weak core] in
+                    guard let sessions = await core?.sessions(), let self, run.isWanted else { return }
+                    self.connectedSessions = sessions
+                    self.connectedClients = sessions.count
+                }
+            }
+            try run.checkWanted()
+            serverCore = core
+            onServerStateChanged?(core)
+            environment.syncActiveServerCore(core, serverName: name)
+            startedAt = Date()
+            boundInterface = "wasm0"
+            boundAddress = "\(nodeAddr.network).\(nodeAddr.node).\(sock.number)"
+            try? sock.registerNBPName(object: name, type: "AFPServer", zone: "*")
+
+            // `start` returns when the server has ended.
+            let serving = Task { try await core.start() }
+            run.onStop { serving.cancel() }
+            guard await core.waitUntilListening() else { return try await serving.value }
+            try run.checkWanted()
+            isStarting = false
+            isRunning = true
+            statusMessage = "Sharing \"\(name)\" on wasm0"
+            environment.markServerRunning(true)
+            if tcpEnabled {
+                let (dsiOk, slpOk) = await environment.startVirtualTCPServices(
+                    core: core,
                     serverName: name,
-                    interface: "wasm0",
-                    localNode: nodeAddr.node,
-                    network: nodeAddr.network,
-                    supportedUAMs: AFPServerUAM.allNames,
-                    allowGuest: self.allowGuest,
-                    users: users
+                    tcpPort: tcpPortValue
                 )
-                afpConfig.machineType = "Macintosh"
-                afpConfig.enableAppleTalk = true
-                afpConfig.enableTCP = tcpEnabled
-                afpConfig.tcpPort = tcpPortValue
-                if tcpEnabled {
-                    afpConfig.advertisedTCPAddresses = ["10.0.2.1"]
+                try run.checkWanted()
+                if dsiOk {
+                    boundTCPAddress = tcpPortValue == 548 ? "10.0.2.1" : "10.0.2.1:\(tcpPortValue)"
+                    boundTCPPort = tcpPortValue
+                    statusMessage += " & TCP/IP (\(boundTCPAddress))"
                 }
-                afpConfig.loginMessage = self.loginMessage
-                afpConfig.volumeAccess = volumeAccess
-                if let mgr = self.p2pManagerProvider?() {
-                    let metaRegistry = self.liveVolumeMeta
-                    afpConfig.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in
-                        metaRegistry.lookup(volumeID: vid)
-                    }
-                    afpConfig.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
-                }
-
-                let core = try await AFPServerCore(
-                    config: afpConfig,
-                    volumes: serverVolumes,
-                    ioFactory: { sock }
-                )
-                try Task.checkCancellation()
-                self.onServerStateChanged?(core)
-                await core.setSessionObserver { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        guard let self, let activeCore = self.serverCore else { return }
-                        let sessions = await activeCore.sessions()
-                        self.connectedSessions = sessions
-                        self.connectedClients = sessions.count
-                    }
-                }
-                self.serverCore = core
-                WASIVirtualEnvironment.shared.syncActiveServerCore(core, serverName: name)
-                self.startedAt = Date()
-                self.boundInterface = "wasm0"
-                self.boundAddress = "\(nodeAddr.network).\(nodeAddr.node).\(sock.number)"
-                self.connectedSessions = []
-                self.connectedClients = 0
-
-                try? sock.registerNBPName(object: name, type: "AFPServer", zone: "*")
-
-                let watcher = Task { @MainActor [weak self] in
-                    guard await core.waitUntilListening(), let self, self.serverCore === core else { return }
-                    self.isStarting = false
-                    self.isRunning = true
-                    if tcpEnabled {
-                        let (dsiOk, slpOk) = await WASIVirtualEnvironment.shared.startVirtualTCPServices(
-                            core: core,
-                            serverName: name,
-                            tcpPort: tcpPortValue
-                        )
-                        self.boundTCPAddress = dsiOk ? (tcpPortValue == 548 ? "10.0.2.1" : "10.0.2.1:\(tcpPortValue)") : ""
-                        self.boundTCPPort = dsiOk ? tcpPortValue : 0
-                        self.slpActive = slpOk
-                        self.statusMessage = dsiOk
-                            ? "Sharing \"\(name)\" on wasm0 & TCP/IP (\(self.boundTCPAddress))"
-                            : "Sharing \"\(name)\" on wasm0"
-                    } else {
-                        self.boundTCPAddress = ""
-                        self.boundTCPPort = 0
-                        self.slpActive = false
-                        self.statusMessage = "Sharing \"\(name)\" on wasm0"
-                    }
-                    WASIVirtualEnvironment.shared.markServerRunning(true)
-                }
-
-                try await core.start()
-                watcher.cancel()
-            } catch is CancellationError {
-                // Normal stop
-            } catch {
-                self.errorMessage = error.localizedDescription
+                slpActive = slpOk
             }
-
-            if let boundSock {
-                WASIVirtualEnvironment.shared.clearServerSocketIfCurrent(boundSock)
-            }
-            await WASIVirtualEnvironment.shared.stopVirtualTCPServices()
-            WASIVirtualEnvironment.shared.markServerRunning(false)
-            guard self.runToken == myToken else { return }
-            self.resetRunState()
-            self.statusMessage = "AppleShare is off."
+            try await serving.value
+        } ended: { [self] error in
+            showEnded(error)
         }
     }
 }

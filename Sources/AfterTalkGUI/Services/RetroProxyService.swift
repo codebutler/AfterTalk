@@ -81,13 +81,11 @@ final class RetroProxyService {
     @State var logFilterIndex: Int32 = 0
 
     let logBuffer = RetroProxyLogBuffer(capacity: RetroProxyDefaults.logBufferCapacity)
-    var platformRuntime: AnyObject?
-    var httpTask: Task<Void, Never>?
-    var httpStoppingTask: Task<Void, Never>?
-    var httpRunToken: UInt64 = 0
-    var tlsTask: Task<Void, Never>?
-    var tlsStoppingTask: Task<Void, Never>?
-    var tlsRunToken: UInt64 = 0
+    /// The servers of this platform, while they run.
+    var httpRuntime: AnyObject?
+    var tlsRuntime: AnyObject?
+    private let httpRunner = ServiceRunner()
+    private let tlsRunner = ServiceRunner()
 
     init() {
         loadPersistedConfig()
@@ -222,7 +220,134 @@ final class RetroProxyService {
         await updateLiveHTTPServerConfigurationAsync(built)
     }
 
-    // Platform lifecycle methods live in `Backends/RetroProxy+Native.swift` and `WASI/Backends/RetroProxy+WASI.swift`.
+    // MARK: - Starting and Stopping
+
+    // The servers themselves are started by `serveHTTP` and `serveTLS`, which each platform has its
+    // own version of in `Backends/RetroProxy+Native.swift` and `WASI/Backends/RetroProxy+WASI.swift`.
+
+    func startHTTPProxy(allowEphemeralPort: Bool = false) {
+        guard !isHTTPRunning, !isHTTPStarting else { return }
+        httpErrorMessage = ""
+
+        let port: UInt16
+        if let parsed = parsedHTTPPort {
+            port = parsed
+        } else if allowEphemeralPort && httpPort.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+            port = Self.ephemeralHTTPPort
+        } else {
+            httpErrorMessage = "Enter a valid TCP port (1–65535)."
+            return
+        }
+        if currentTransformMode == .wayback && !isWaybackDateValid {
+            httpErrorMessage = "Enter a valid Wayback date (YYYYMMDD, e.g. 19991231)."
+            return
+        }
+        let configuration: RetroHTTPProxyConfiguration
+        do {
+            configuration = try makeHTTPConfiguration(port: port)
+        } catch {
+            httpErrorMessage = error.localizedDescription
+            return
+        }
+
+        if Self.startsAgainAtLaunch && !allowEphemeralPort {
+            autoStartHTTP = true
+        }
+        persistConfig()
+        isHTTPStarting = true
+        httpStatusMessage = "Starting HTTP proxy on :\(port)..."
+        httpRunner.start { [self] run in
+            try await serveHTTP(run, configuration: configuration)
+        } ended: { [self] error in
+            showHTTPStopped()
+            if let error {
+                httpErrorMessage = PlatinumForm.friendlyError(error)
+            }
+            httpStatusMessage = httpErrorMessage.isEmpty ? "HTTP Proxy is off." : "HTTP Proxy stopped."
+        }
+    }
+
+    func stopHTTPProxy(persistStop: Bool = true) {
+        if persistStop {
+            autoStartHTTP = false
+            persistConfig()
+        }
+        httpStatusMessage = httpRunner.isActive ? "Stopping HTTP Proxy..." : "HTTP Proxy is off."
+        showHTTPStopped()
+        httpRunner.stop { [self] in httpStatusMessage = "HTTP Proxy is off." }
+    }
+
+    func startTLSBridge() {
+        guard !isTLSRunning, !isTLSStarting else { return }
+        tlsErrorMessage = ""
+        let rules = tlsRules.filter(\.enabled)
+        guard !rules.isEmpty else {
+            tlsErrorMessage = "Enable at least one TLS bridge forward rule first."
+            return
+        }
+
+        if Self.startsAgainAtLaunch {
+            autoStartTLS = true
+        }
+        persistConfig()
+        isTLSStarting = true
+        tlsStatusMessage = "Starting \(PlatinumForm.plural(rules.count, "listener"))..."
+        tlsRunner.start { [self] run in
+            try await serveTLS(run, rules: rules)
+        } ended: { [self] error in
+            showTLSStopped()
+            if let error {
+                tlsErrorMessage = PlatinumForm.friendlyError(error)
+            }
+            tlsStatusMessage = tlsErrorMessage.isEmpty ? "TLS Bridge is off." : "TLS Bridge stopped."
+        }
+    }
+
+    func stopTLSBridge(persistStop: Bool = true) {
+        if persistStop {
+            autoStartTLS = false
+            persistConfig()
+        }
+        tlsStatusMessage = tlsRunner.isActive ? "Stopping TLS Bridge..." : "TLS Bridge is off."
+        showTLSStopped()
+        tlsRunner.stop { [self] in tlsStatusMessage = "TLS Bridge is off." }
+    }
+
+    /// Called by `serveHTTP` when the proxy is up.
+    func showHTTPStarted(_ server: AnyObject, port: UInt16, status: String) {
+        httpRuntime = server
+        isHTTPStarting = false
+        isHTTPRunning = true
+        httpBoundPort = port
+        httpStatusMessage = status
+    }
+
+    /// Called by `serveTLS` when the bridge is up.
+    func showTLSStarted(_ server: AnyObject, listeners: Int, status: String) {
+        tlsRuntime = server
+        isTLSStarting = false
+        isTLSRunning = true
+        tlsActiveListeners = listeners
+        tlsStatusMessage = status
+    }
+
+    private func showHTTPStopped() {
+        httpRuntime = nil
+        isHTTPStarting = false
+        isHTTPRunning = false
+        httpBoundPort = 0
+        httpActiveConnections = 0
+        refreshLogSnapshot()
+    }
+
+    private func showTLSStopped() {
+        tlsRuntime = nil
+        isTLSStarting = false
+        isTLSRunning = false
+        tlsActiveListeners = 0
+        tlsActiveSessions = 0
+        refreshLogSnapshot()
+    }
 
     func stopAll(persistStop: Bool = true) {
         stopHTTPProxy(persistStop: persistStop)
@@ -240,8 +365,8 @@ final class RetroProxyService {
 
     func stopAllAndWait() async {
         stopAll()
-        await httpStoppingTask?.value
-        await tlsStoppingTask?.value
+        await httpRunner.waitUntilStopped()
+        await tlsRunner.waitUntilStopped()
     }
 
     // MARK: - TLS Bridge Rule Management

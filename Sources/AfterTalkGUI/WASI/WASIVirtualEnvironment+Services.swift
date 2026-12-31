@@ -334,6 +334,13 @@ extension WASIVirtualEnvironment {
         }
     }
 
+    /// Forgets the AFP server on `sock`, which has ended, and its TCP/IP frontends.
+    func serverEnded(on sock: AppleTalkSocket) async {
+        clearServerSocketIfCurrent(sock)
+        markServerRunning(false)
+        await stopVirtualTCPServices()
+    }
+
     /// Triggers an immediate NBP `=:=@*` broadcast pass in `NBPBrowseService`.
     func triggerNBPRefresh() {
         nbpRefreshToken &+= 1

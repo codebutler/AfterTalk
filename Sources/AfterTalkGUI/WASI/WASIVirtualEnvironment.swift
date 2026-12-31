@@ -896,32 +896,13 @@ final class WASIVirtualEnvironment {
                     try? sock.registerNBPName(object: "LaserWriter 8500", type: "LaserWriter", zone: "*")
                 }
 
-                let runTask = Task<Void, Never> { [weak self, weak sharing] in
-                    _ = try? await core.start()
-                    await MainActor.run {
-                        guard let self else { return }
-                        self.clearServerSocketIfCurrent(sock)
-                        if self.serverCore === core {
-                            self.serverRunning = false
-                            Task { await self.stopVirtualTCPServices() }
-                        }
-                        if let sharing, sharing.serverCore === core {
-                            sharing.serverCore = nil
-                            sharing.isRunning = false
-                            sharing.isStarting = false
-                            sharing.boundTCPAddress = ""
-                            sharing.boundTCPPort = 0
-                            sharing.slpActive = false
-                            sharing.connectedSessions = []
-                            sharing.connectedClients = 0
-                            sharing.liveVolumeIDs.removeAll()
-                            sharing.liveVolumeMeta.reset([:])
-                            sharing.statusMessage = "AppleShare is off."
-                        }
-                    }
+                sharing.runner.start { [self] run in
+                    run.onStop { await self.serverEnded(on: sock) }
+                    run.onStop { await core.stop() }
+                    try await core.start()
+                } ended: { error in
+                    sharing.showEnded(error)
                 }
-                sharing.serverTask = runTask
-                self.serverTasks.append(runTask)
                 await core.waitUntilListening()
                 self.serverRunning = true
 

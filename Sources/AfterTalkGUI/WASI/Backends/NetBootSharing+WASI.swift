@@ -19,12 +19,6 @@ extension NetBootSharingService {
     func start(availableInterfaces: [String] = [], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
         errorMessage = "NetBoot Server requires the native desktop app."
     }
-
-    func stop(persistStop: Bool = true) {
-        isRunning = false
-        isStarting = false
-        statusMessage = "NetBoot Server is off."
-    }
 }
 
 #endif
