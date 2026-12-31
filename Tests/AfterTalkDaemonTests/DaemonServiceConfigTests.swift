@@ -37,7 +37,7 @@ struct DaemonServiceConfigTests {
     }
 
     private func parse(_ extra: [String: DaemonValue], volume: [String: DaemonValue] = [:]) throws -> DaemonServiceConfigParser.ParsedAFPServerConfig {
-        try DaemonServiceConfigParser.parseAFPServer(afpConfig(extra, volume: volume), defaultInterface: nil, credentialStore: nil)
+        try DaemonServiceConfigParser.parseAFPServer(afpConfig(extra, volume: volume), defaultInterface: nil, secrets: .owner(credentialStore: nil))
     }
 
     @Test("Numbers outside their range are errors")
@@ -87,12 +87,49 @@ struct DaemonServiceConfigTests {
             "guest_write": .bool(true),
         ])
         let fields = DaemonValue.object(["host": .string("10.0.0.2"), "volume": .string("Share")])
-        let parsedURL = try DaemonServiceConfigParser.parseProxyVolumeValue(url)
+        let parsedURL = try DaemonServiceConfigParser.parseProxyVolumeValue(url, secrets: .owner(credentialStore: nil))
         #expect(parsedURL.remoteAFPConfig?.allowCleartextPassword == true)
         #expect(!parsedURL.guestReadOnly)
-        let parsedFields = try DaemonServiceConfigParser.parseProxyVolumeValue(fields)
+        let parsedFields = try DaemonServiceConfigParser.parseProxyVolumeValue(fields, secrets: .owner(credentialStore: nil))
         #expect(parsedFields.remoteAFPConfig?.allowCleartextPassword != true)
         #expect(parsedFields.guestReadOnly)
+    }
+
+    @Test("The caller decides which environment variables a configuration may name")
+    func secretSource() throws {
+        // PATH is set in every test environment.
+        let config: [String: DaemonValue] = ["pw_env": .string("PATH")]
+        #expect(try ServiceSecretSource.owner(credentialStore: nil).value(of: "pw", in: config)?.isEmpty == false)
+        let limited = ServiceSecretSource(credentialStore: nil) { name, field in
+            #expect(field == "pw_env")
+            guard name.hasPrefix("AFTERTALK_") else { throw DaemonError.unauthorized(name) }
+            return nil
+        }
+        #expect(throws: DaemonError.unauthorized("PATH")) { try limited.value(of: "pw", in: config) }
+        #expect(try limited.value(of: "pw", in: ["pw": .string("given"), "pw_env": .string("PATH")]) == "given")
+        #expect(try limited.value(of: "pw", in: [:]) == nil)
+        // Naming a password that cannot be found is an error, never "no password".
+        for missing: [String: DaemonValue] in [["pw_env": .string("AFTERTALK_UNSET")], ["pw_secret": .string("key")]] {
+            #expect(throws: DaemonError.self) { try limited.value(of: "pw", in: missing) }
+        }
+    }
+
+    @Test("A volume's own settings win over the server's")
+    func volumeDefaults() throws {
+        let server: [String: DaemonValue] = ["quota_mb": .int(100), "read_only": .bool(true), "legacy_volume_cap": .string("2gb")]
+        let inherited = try #require(try parse(server).volumes.first)
+        #expect(inherited.quotaMegabytes == 100 && inherited.readOnly && inherited.legacyVolumeSizeCap == .cap2GB)
+        let own = try #require(try parse(server, volume: [
+            "quota_mb": .int(0), "read_only": .bool(false), "legacy_volume_cap": .string("none"),
+        ]).volumes.first)
+        #expect(own.quotaMegabytes == nil && !own.readOnly && own.legacyVolumeSizeCap == AFPLegacyVolumeSizeCap.none)
+    }
+
+    @Test("A proxy volume given as a URL can have a volume password")
+    func proxyURLVolumePassword() throws {
+        let value = DaemonValue.object(["url": .string("afp://10.0.0.2/Share"), "volume_password": .string("sesame")])
+        let parsed = try DaemonServiceConfigParser.parseProxyVolumeValue(value, secrets: .owner(credentialStore: nil))
+        #expect(parsed.remoteAFPConfig?.volumePassword == "sesame")
     }
 
     @Test("A running server applies guest_write at start and in update_volume")
@@ -175,7 +212,7 @@ struct DaemonServiceConfigTests {
         let account: [String: DaemonValue] = ["auth_user": .string("alice"), "auth_pass": .string("secret")]
         // Mirror, because this target does not depend on ARAPServer.
         func value<T>(_ type: T.Type, _ path: String..., in extra: [String: DaemonValue]) throws -> T {
-            let parsed = try DaemonServiceConfigParser.parseARAP(["enable_tcp": .bool(true)].merging(extra) { $1 })
+            let parsed = try DaemonServiceConfigParser.parseARAP(["enable_tcp": .bool(true)].merging(extra) { $1 }, secrets: .owner(credentialStore: nil))
             var current: Any = parsed.config
             for name in path {
                 current = try #require(Mirror(reflecting: current).children.first { $0.label == name }).value
@@ -217,7 +254,9 @@ struct DaemonServiceConfigTests {
     @Test("PPP dial-in adds the listed ports and those of the daemon's own services")
     func dialInPorts() throws {
         func ports(_ cfg: [String: DaemonValue], services: [UInt16] = []) throws -> [UInt16] {
-            let config = try DaemonServiceConfigParser.parseARAP(cfg, serviceHostPorts: services).config
+            let config = try DaemonServiceConfigParser.parseARAP(
+                cfg, secrets: .owner(credentialStore: nil), serviceHostPorts: services
+            ).config
             let value = try #require(Mirror(reflecting: config).children.first { $0.label == "pppAdditionalHostPorts" }).value
             return try #require(value as? [UInt16])
         }
@@ -250,11 +289,11 @@ struct DaemonServiceConfigTests {
         let config: [String: DaemonValue] = [
             "host": .string("10.0.0.7"), "volume": .string("Macintosh HD"), "destination": .string("/tmp/b"),
         ]
-        let first = try DaemonServiceConfigParser.parseBackupJob(config, credentialStore: nil).0
-        let second = try DaemonServiceConfigParser.parseBackupJob(config, credentialStore: nil).0
+        let first = try DaemonServiceConfigParser.parseBackupJob(config, secrets: .owner(credentialStore: nil)).0
+        let second = try DaemonServiceConfigParser.parseBackupJob(config, secrets: .owner(credentialStore: nil)).0
         #expect(first.id == second.id)
         let other = try DaemonServiceConfigParser.parseBackupJob(
-            config.merging(["volume": .string("Data")]) { $1 }, credentialStore: nil
+            config.merging(["volume": .string("Data")]) { $1 }, secrets: .owner(credentialStore: nil)
         ).0
         #expect(first.id != other.id)
     }

@@ -79,10 +79,15 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
     }
 
     #if !os(WASI)
-    /// Decodes like ``decode(from:)`` but fails on a port or node number that does not fit,
-    /// where `decode(from:)` ignores it and the service would run on the default instead.
+    /// Decodes like ``decode(from:)`` but fails on a field of the wrong type and on a port or node
+    /// number that does not fit, where `decode(from:)` ignores it and the service would run on the
+    /// default instead.
     public static func decodeChecked(from value: DaemonValue?) throws -> DaemonTransportSpec? {
         guard let obj = value?.objectValue else { return nil }
+        for key in ["type", "host", "interface", "ltoudp_group", "aurp_peer", "peer_id", "serial_device"] {
+            guard let field = obj[key], !field.isNull, field.stringValue == nil else { continue }
+            throw DaemonError.invalidArgument("Invalid transport \(key); expected text.")
+        }
         _ = try DaemonServiceConfigParser.optionalInteger(obj["port"], "transport port") as UInt16?
         _ = try DaemonServiceConfigParser.optionalInteger(obj["aurp_local_port"], "transport aurp_local_port") as UInt16?
         _ = try DaemonServiceConfigParser.optionalInteger(obj["local_node"], "transport local_node") as UInt8?

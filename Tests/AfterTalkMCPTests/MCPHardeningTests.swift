@@ -789,4 +789,75 @@ struct ServiceConfigValueTests {
             _ = try MCPServiceConfigParser.parseNetBoot(["images_dir": .string(folder.path), "afp_password_env": .string("HOME")])
         }
     }
+
+    /// The headless server reads settings with the daemon's parser, where the owner's own
+    /// `daemon.json` may name any variable. A client may not, whatever the service or action.
+    @Test("A client cannot name just any environment variable, on the headless server either")
+    func environmentRuleOnHeadlessServer() async throws {
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        func refused(_ label: String, _ call: () async throws -> Value) async {
+            do {
+                _ = try await call()
+                Issue.record("\(label) was accepted")
+            } catch {
+                #expect(error is AfterTalkMCPError, "\(label)")
+                #expect(error.localizedDescription.contains("begins with AFTERTALK_"), "\(label): \(error.localizedDescription)")
+            }
+        }
+        let loopback: [String: Value] = ["enable_appletalk": .bool(false), "tcp_host": .string("127.0.0.1"), "tcp_port": .int(0)]
+        let share = Value.object(["local_path": .string(NSTemporaryDirectory()), "name": .string("A")])
+        // PATH is set in every test environment, so only the name rule can refuse it.
+        let proxy: [String: Value] = [
+            "host": .string("127.0.0.1"), "volume": .string("V"), "username": .string("u"), "password_env": .string("PATH"),
+        ]
+        let job: [String: Value] = [
+            "host": .string("127.0.0.1"), "username": .string("u"), "volume": .string("V"),
+            "destination": .string("/tmp/aftertalk-unused"), "password_env": .string("PATH"),
+        ]
+        let configurations: [(String, [String: Value])] = [
+            ("afp_server", loopback.merging(["proxy_volumes": .array([.object(proxy)])]) { $1 }),
+            ("afp_server", loopback.merging([
+                "volumes": .array([share]), "auth_user": .string("u"), "auth_pass_env": .string("PATH"),
+            ]) { $1 }),
+            ("arap", ["auth_user": .string("u"), "auth_pass_env": .string("PATH"), "tcp_port": .int(0)]),
+            ("netboot", ["afp_password_env": .string("PATH")]),
+            ("backup", ["jobs": .array([.object(job)])]),
+        ]
+        for (kind, config) in configurations {
+            await refused(kind) { try await backend.startService(kind: kind, config: config, serviceID: nil) }
+        }
+
+        _ = try await backend.startService(
+            kind: "afp_server", config: loopback.merging(["volumes": .array([share])]) { $1 }, serviceID: "files"
+        )
+        await refused("add_volume") {
+            try await backend.serviceAction(serviceID: "files", action: "add_volume", params: proxy)
+        }
+        _ = try await backend.startService(kind: "backup", config: [:], serviceID: "backups")
+        await refused("add_job") {
+            try await backend.serviceAction(serviceID: "backups", action: "add_job", params: job)
+        }
+        await refused("run_now") {
+            try await backend.serviceAction(
+                serviceID: "backups", action: "run_now", params: ["job_id": .string("x"), "password_env": .string("PATH")]
+            )
+        }
+        await backend.shutdown()
+    }
+
+    @Test("add_volume tells folders, disk images and bridged volumes apart")
+    func volumeParameters() throws {
+        let folder = try MCPServiceConfigParser.parseVolume([
+            "local_path": .string(" /tmp "), "time_machine": .bool(true), "quota_mb": .int(500),
+        ])
+        #expect(folder.kind == .folder && folder.localPath == "/tmp" && folder.name.isEmpty)
+        #expect(folder.isTimeMachineTarget && folder.quotaMegabytes == 500 && folder.guestReadOnly)
+        let image = try MCPServiceConfigParser.parseVolume(["image_path": .string("/tmp/Disk.img"), "quota_mb": .int(500)])
+        #expect(image.kind == .diskImage && image.readOnly && image.quotaMegabytes == nil)
+        #expect(try MCPServiceConfigParser.parseVolume(["url": .string("afp://h/V")]).kind == .remoteAFP)
+        #expect(throws: AfterTalkMCPError.self) { try MCPServiceConfigParser.parseVolume(["name": .string("A")]) }
+        #expect(throws: AfterTalkMCPError.self) {
+            try MCPServiceConfigParser.parseVolume(["local_path": .string("/tmp"), "quota_mb": .int(.max)])
+        }
+    }
 }

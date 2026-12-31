@@ -8,6 +8,7 @@
 import Foundation
 import Testing
 import MCP
+import AfterTalkDaemon
 @testable import AfterTalkMCP
 import AFPServer
 import AppleTalkCore
