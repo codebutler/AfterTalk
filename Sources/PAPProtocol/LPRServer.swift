@@ -571,7 +571,10 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
             case .emitJob(let rawJob):
                 let srv = self.server
                 let peer = self.peerAddress
+                // The jobs of one connection print in the order in which they were sent.
+                let previous = pendingDeliveries.last
                 pendingDeliveries.append(srv.deliveries.start {
+                    await previous?.value
                     await srv.deliverJob(rawJob, peerAddress: peer)
                 })
 

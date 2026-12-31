@@ -822,7 +822,7 @@ public enum PrintOutputBackend {
     /// Renders Courier 10 pt with 12 pt leading, 1-inch (72 pt) margins on US Letter (612 × 792 pt),
     /// 80-column hard line wrapping, and 54 lines per page (`y = 720` down to `84`). A form feed starts a new page.
     /// Files with form feeds are often laid out for the 66 lines of a line printer, so a page of up to 66 lines
-    /// between two of them stays on one sheet, with the lines closer together.
+    /// that ends with one stays on one sheet, with the lines closer together.
     public static func wrapPlainTextAsPostScript(_ text: String, title: String = "Untitled") -> Data {
         let escapedTitle = escapePostScriptString(title)
         // A byte order mark is not part of the text.
@@ -852,12 +852,13 @@ public enum PrintOutputBackend {
         // US Letter height = 792pt; starting at y=720pt with 12pt leading fits 54 lines above 72pt bottom margin.
         let linesPerPage = 54
         var sections = normalized.split(separator: "\u{0C}", omittingEmptySubsequences: false)
+        let usesFormFeeds = sections.count > 1
         // A form feed at the end only ejects the last page.
-        if sections.count > 1, sections.last?.allSatisfy(\.isWhitespace) == true { sections.removeLast() }
+        if usesFormFeeds, sections.last?.allSatisfy(\.isWhitespace) == true { sections.removeLast() }
         var pages: [[String]] = []
         for section in sections {
             var lines = wrapped(section)
-            if sections.count > 1 {
+            if usesFormFeeds {
                 while lines.count > 1, lines.last?.allSatisfy(\.isWhitespace) == true { lines.removeLast() }
                 if lines.count <= 66 {
                     pages.append(lines)

@@ -39,6 +39,10 @@ struct AppleScriptSemanticsTests {
         ("10 & 5 as string", #""105""#),
         (#""3" as integer + 1"#, "4"),
         (#""3" as integer = 3"#, "true"),
+        (#""2" as integer ^ 3 ^ 1 * 2"#, "16.0"),
+        // Paragraphs end with a return, a linefeed or both.
+        ("count paragraphs of (\"a\" & return & linefeed & \"b\" & return & \"c\" & linefeed & \"d\")", "4"),
+        ("paragraph 2 of (\"a\" & return & linefeed & \"b\")", #""b""#),
         // Numbers
         ("3.7 as number", "3.7"),
         (#""3.7" as number"#, "3.7"),
@@ -76,7 +80,7 @@ struct AppleScriptSemanticsTests {
     @Test("A handler called inside a reference runs once")
     func handlerInReferenceRunsOnce() async throws {
         let handler = "global n\nset n to 0\non f()\nglobal n\nset n to n + 1\nreturn {7, 8}\nend f\n"
-        for (expression, expected) in [("item 1 of f()", "{7, 1}"), ("last item of f()", "{8, 1}"), ("count items of f()", "{2, 1}")] {
+        for (expression, expected) in [("item 1 of f()", "{7, 1}"), ("last item of f()", "{8, 1}"), ("(get item 1 of f())", "{7, 1}"), ("count items of f()", "{2, 1}")] {
             let result = try await AppleScriptInterpreter.run(handler + "set x to \(expression)\nreturn {x, n}")
             #expect(result.value.appleScriptDescription == expected)
         }

@@ -690,15 +690,12 @@ private final class ExecutionContext {
         case .objectRef(let refNode, let loc):
             return try await evalObjectRef(refNode, resolveRemoteObjects: resolveRemoteObjects, at: loc)
 
-        case .getExpr(let inner, let loc):
+        case .getExpr(let inner, _):
             let val = try await evalExpression(inner, resolveRemoteObjects: false)
             if case .objectSpecifier(let spec) = val, let target = targetStack.last {
                 return try await sendGetData(spec, to: target)
             }
-            if case .objectRef = inner {
-                return try await evalExpression(inner, resolveRemoteObjects: true)
-            }
-            _ = loc
+            // Anything else was found locally. It must not be evaluated again: `f()` in `get item 1 of f()` runs once.
             return val
 
         case .countExpr(let elementClass, let targetExpr, let loc):
@@ -1164,7 +1161,7 @@ private final class ExecutionContext {
                     return .string(words[z])
                 }
                 if c == "paragraph" || c == "paragraphs" || c == "line" || c == "lines" {
-                    let paras = s.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).map(String.init)
+                    let paras = Self.paragraphs(of: s).map(String.init)
                     let z = try resolveAppleScriptIndex(rawIdx, count: paras.count, at: loc)
                     return .string(paras[z])
                 }
@@ -1184,7 +1181,7 @@ private final class ExecutionContext {
                 if c == "word" || c == "words" {
                     elements = s.split(whereSeparator: \.isWhitespace).map { .string(String($0)) }
                 } else if c == "paragraph" || c == "paragraphs" || c == "line" || c == "lines" {
-                    elements = s.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).map { .string(String($0)) }
+                    elements = Self.paragraphs(of: s).map { .string(String($0)) }
                 } else {
                     elements = s.map { .string(String($0)) }
                 }
@@ -1607,6 +1604,11 @@ private final class ExecutionContext {
         return try await dispatchAppleEvent(ev, to: target, expectReply: true)
     }
 
+    /// The lines of `text`, which end with a return, a linefeed, or both (Swift reads the pair as one character).
+    private static func paragraphs(of text: String) -> [Substring] {
+        text.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
+    }
+
     /// How many elements of a class a local value has, or `nil` if values of its kind have no such elements.
     private static func countElements(_ elementClass: String, of value: AppleScriptValue) -> Int? {
         switch (value, elementClass) {
@@ -1621,7 +1623,7 @@ private final class ExecutionContext {
             return text.split(whereSeparator: \.isWhitespace).count
         case (.string(let text), "paragraph"), (.string(let text), "paragraphs"),
              (.string(let text), "line"), (.string(let text), "lines"):
-            return text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).count
+            return paragraphs(of: text).count
         default:
             return nil
         }

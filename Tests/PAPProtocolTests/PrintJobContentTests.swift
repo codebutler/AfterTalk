@@ -64,6 +64,31 @@ struct PrintJobContentTests {
         #expect(jobs == ["alice doc001", "alice doc001", "alice doc001", "bob doc002"])
     }
 
+    @Test("The server delivers the jobs of one connection in order, however long each takes")
+    func jobsAreDeliveredInOrder() async throws {
+        let jobs = Jobs()
+        let server = LPRServer(
+            configuration: LPRServerConfiguration(printerName: "S", bindHost: "127.0.0.1", port: 0),
+            onJobReceived: { job in
+                if job.data == Data("doc001".utf8) { try? await Task.sleep(for: .milliseconds(300)) }
+                await jobs.add(job.data)
+            }
+        )
+        let client = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .connect(host: "127.0.0.1", port: Int(try await server.start())).get()
+        var session = "\u{02}lp\n"
+        for number in ["001", "002"] {
+            let control = "Hmac\nPbob\nldfA\(number)mac\n"
+            session += "\u{02}\(control.utf8.count) cfA\(number)mac\n\(control)\0\u{03}6 dfA\(number)mac\ndoc\(number)\0"
+        }
+        try await client.writeAndFlush(ByteBuffer(string: session)).get()
+        try await Task.sleep(for: .milliseconds(200))
+        try await client.close().get()
+        try await Task.sleep(for: .milliseconds(200))
+        await server.stop()
+        #expect(await jobs.all == [Data("doc001".utf8), Data("doc002".utf8)])
+    }
+
     @Test("A status text is not sent for ImageWriters, whose status is two bytes")
     func imageWriterStatus() {
         let service = PrintServerServiceConfiguration(
@@ -112,6 +137,7 @@ struct PrintJobContentTests {
         let result = pages(page + "\n\u{0C}" + page)
         #expect(result.map(\.count) == [66, 66])
         #expect(result[0].last == "lm 84 moveto (line 66) show")
+        #expect(pages(page + "\n\u{0C}").map(\.count) == [66])
         // Without form feeds the pages hold 54 lines, as before.
         #expect(pages(page).map(\.count) == [54, 12])
     }

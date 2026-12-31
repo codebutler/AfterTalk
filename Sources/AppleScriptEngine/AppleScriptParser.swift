@@ -909,7 +909,7 @@ public struct AppleScriptParser: Sendable {
     private mutating func parseMultiplicative(
         startingWith first: AppleScriptExpr? = nil, stopAtTo: Bool, stopAtPrepositions: Bool
     ) throws -> AppleScriptExpr {
-        var left = try first ?? parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        var left = try parsePower(startingWith: first, stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
         while true {
             let loc = current.location
             if current.kind == .star {
@@ -937,8 +937,10 @@ public struct AppleScriptParser: Sendable {
         return left
     }
 
-    private mutating func parsePower(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
-        let base = try parseUnary(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+    private mutating func parsePower(
+        startingWith first: AppleScriptExpr? = nil, stopAtTo: Bool, stopAtPrepositions: Bool
+    ) throws -> AppleScriptExpr {
+        let base = try first ?? parseUnary(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
         if current.kind == .caret {
             let loc = current.location
             advance()

@@ -1591,20 +1591,37 @@ public enum MacPICTDecoder {
                 let penW = max(1, pen.w), penH = max(1, pen.h)
                 let above = region.spans(onRow: y - penH), below = region.spans(onRow: y + penH)
                 guard charge(8 * (above.count + below.count)) else { return }
+                let holes = Self.overlaps(of: above, and: below)
+                // All runs are in order from left to right, so holes left of one run are left of the next ones too.
+                var next = 0
                 for span in spans {
                     let inner = (span.lowerBound + penW)..<max(span.lowerBound + penW, span.upperBound - penW)
                     var x = span.lowerBound
-                    for upper in above where upper.overlaps(inner) {
-                        for lower in below where lower.overlaps(upper) {
-                            let hole = inner.clamped(to: upper).clamped(to: lower)
-                            guard !hole.isEmpty, hole.lowerBound >= x else { continue }
-                            drawSpan((x..<hole.lowerBound).clamped(to: columns), y: y, paint: paint)
-                            x = hole.upperBound
-                        }
+                    while next < holes.count, holes[next].upperBound <= inner.lowerBound { next += 1 }
+                    var index = next
+                    while index < holes.count, holes[index].lowerBound < inner.upperBound {
+                        let hole = holes[index].clamped(to: inner)
+                        index += 1
+                        guard !hole.isEmpty else { continue }
+                        drawSpan((x..<hole.lowerBound).clamped(to: columns), y: y, paint: paint)
+                        x = hole.upperBound
                     }
+                    next = max(next, index - 1)
                     drawSpan((x..<span.upperBound).clamped(to: columns), y: y, paint: paint)
                 }
             }
+        }
+
+        /// The parts that are in both lists of runs. Each list is in order and its runs do not overlap.
+        private static func overlaps(of first: [Range<Int>], and second: [Range<Int>]) -> [Range<Int>] {
+            var result: [Range<Int>] = []
+            var i = 0, j = 0
+            while i < first.count, j < second.count {
+                let part = first[i].clamped(to: second[j])
+                if !part.isEmpty { result.append(part) }
+                if first[i].upperBound < second[j].upperBound { i += 1 } else { j += 1 }
+            }
+            return result
         }
 
         /// Draws one run of pixels inside the canvas.

@@ -104,6 +104,35 @@ struct MediaFormatTests {
         #expect(rows[16].dropFirst(12).prefix(8) != rows[17].dropFirst(12).prefix(8))
     }
 
+    /// A region whose rows from `top` to `bottom` have the runs between the given pairs of x coordinates.
+    private static func region(top: Int, bottom: Int, right: Int, _ changes: [(row: Int, edges: [Int])]) -> [UInt8] {
+        let body = [top, 0, bottom, right].flatMap(be16)
+            + changes.flatMap { ([$0.row] + $0.edges + [0x7FFF]).flatMap(be16) } + be16(0x7FFF)
+        return be16(body.count + 2) + body
+    }
+
+    @Test("The outline of a region also follows its holes")
+    func regionOutline() throws {
+        // A square of 32 with a hole of 16 in the middle, and FrameRgn with a pen of one pixel
+        let ring = Self.region(top: 0, bottom: 32, right: 32, [(0, [0, 32]), (8, [8, 24]), (24, [8, 24]), (32, [0, 32])])
+        let rows = try picture([0x80] + ring)
+        #expect(rows[0] == String(repeating: "#", count: 32))
+        #expect(rows[4] == "#" + String(repeating: ".", count: 30) + "#")
+        #expect(rows[7] == "#......" + String(repeating: ".", count: 1) + String(repeating: "#", count: 16) + ".......#")
+        #expect(rows[16] == "#......#" + String(repeating: ".", count: 16) + "#......#")
+    }
+
+    @Test("The outline of a region with thousands of runs per row is drawn quickly")
+    func manyRuns() throws {
+        // Runs of 3 pixels, 4 apart: 8,000 on each row
+        let edges = (0..<8000).flatMap { [$0 * 4, $0 * 4 + 3] }
+        let start = ContinuousClock.now
+        let rows = try picture([0x80] + Self.region(top: 0, bottom: 32, right: 32000, [(0, edges), (32, edges)]))
+        #expect(rows[16] == String(repeating: "#.#.", count: 8))
+        // Comparing every run with every other takes minutes.
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
     @Test("An arc is a wedge, clockwise from the top")
     func arc() throws {
         let frame = Self.be16(0) + Self.be16(0) + Self.be16(32) + Self.be16(32)
