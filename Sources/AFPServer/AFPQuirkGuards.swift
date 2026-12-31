@@ -387,7 +387,8 @@ public enum AFPLongNameMangler {
         }
         let candidateExt = String(name[dot...])
         let extBytes = encoding.encodeWithReplacement(candidateExt)
-        guard extBytes.count <= maxExtensionBytes, !candidateExt.contains(" ") else {
+        // A "#" in it would hide the ID from ``parseMangledCNID(from:)``, which looks for the last one.
+        guard extBytes.count <= maxExtensionBytes, !candidateExt.contains(" "), !candidateExt.contains("#") else {
             return (name, "")
         }
         return (String(name[..<dot]), candidateExt)

@@ -138,6 +138,8 @@ public actor AFPFuseFileSystem {
     private var openFileDescriptors: [UInt64: OpenFileDescriptor] = [:]
     private var openForks: [UInt64: OpenForkBinding] = [:]
     private var openDirs: [UInt64: OpenDirHandle] = [:]
+    /// Dates set on files while they were open for writing, by FUSE node (``restoreDate(of:)``).
+    private var datesToRestore: [UInt64: Date] = [:]
 
     /// Creates a FUSE dispatcher bound to an already-connected `AFPClient` and open AFP volume.
     ///
@@ -337,6 +339,7 @@ public actor AFPFuseFileSystem {
         let currentGen = reconnectGeneration
         openForks.removeAll()
         openFileDescriptors.removeAll()
+        datesToRestore.removeAll()
         openDirs.removeAll()
         for b in bindings where b.generation == currentGen {
             try? await client.closeFork(b.forkRefNum)
@@ -608,6 +611,7 @@ public actor AFPFuseFileSystem {
         do {
             // Truncate / resize data fork
             if (req.valid & FuseProtocolConstants.fattrSize) != 0 {
+                datesToRestore[header.nodeid] = nil
                 guard !item.isDirectory else {
                     return FuseOutHeader.encodeError(unique: header.unique, errno: .eisdir)
                 }
@@ -653,15 +657,11 @@ public actor AFPFuseFileSystem {
                 let newMtime = (req.valid & FuseProtocolConstants.fattrMtimeNow) != 0
                     ? Date()
                     : Date(timeIntervalSince1970: TimeInterval(req.mtime))
-                let afpDirID = item.afpNodeID == 2 ? UInt32(2) : item.parentDirectoryID
-                let afpPath = item.afpNodeID == 2 ? "" : item.name
-                try await performWithReconnect(.mustNotRepeat) {
-                    try await client.setFileDirParams(
-                        volumeID: currentVolumeID,
-                        directoryID: afpDirID,
-                        path: afpPath,
-                        modificationDate: newMtime
-                    )
+                try await sendModificationDate(newMtime, of: item)
+                // Also when the file is being closed at this moment, or the older date would win.
+                if datesToRestore[header.nodeid] != nil
+                    || openFileDescriptors.values.contains(where: { $0.writable && $0.fuseNodeID == header.nodeid }) {
+                    datesToRestore[header.nodeid] = newMtime
                 }
                 if var fresh = cache.get(fuseNodeID: header.nodeid) {
                     fresh.modificationDate = newMtime
@@ -710,6 +710,32 @@ public actor AFPFuseFileSystem {
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: out.encode())
         } catch {
             return encodeAFPError(error, unique: header.unique)
+        }
+    }
+
+    /// Sets a modification date with FPSetFileDirParms.
+    private func sendModificationDate(_ date: Date, of item: AFPFuseItem) async throws {
+        try await performWithReconnect(.mustNotRepeat) {
+            try await client.setFileDirParams(
+                volumeID: currentVolumeID,
+                directoryID: item.afpNodeID == 2 ? 2 : item.parentDirectoryID,
+                path: item.afpNodeID == 2 ? "" : item.name,
+                modificationDate: date
+            )
+        }
+    }
+
+    /// Sets a date again that was set while the file was open for writing.
+    ///
+    /// `cp -p`, `tar x` and file managers set the date before they close the file. *Inside AppleTalk,
+    /// 2nd Ed.*, Ch. 13, FPCloseFork: "If the fork had been written to, the file's modification date will
+    /// be set to the server's clock at this time"; the same holds for FPFlushFork.
+    private func restoreDate(of fuseNodeID: UInt64) async {
+        guard let date = datesToRestore[fuseNodeID], let item = cache.get(fuseNodeID: fuseNodeID) else { return }
+        do {
+            try await sendModificationDate(date, of: item)
+        } catch {
+            logger.warning("The date of '\(item.name)' was not kept: \(error)")
         }
     }
 
@@ -1002,6 +1028,8 @@ public actor AFPFuseFileSystem {
                 }
                 return req.data.count
             }
+            // A write after a date was set makes the file new again.
+            datesToRestore[descriptor.fuseNodeID] = nil
 
             // Keep cached data fork length fresh for immediate getattr
             if var item = cache.get(fuseNodeID: descriptor.fuseNodeID) {
@@ -1047,6 +1075,7 @@ public actor AFPFuseFileSystem {
         } catch {
             return encodeAFPError(error, unique: header.unique)
         }
+        await restoreDate(of: descriptor.fuseNodeID)
         return FuseOutHeader.encodeSuccess(unique: header.unique)
     }
 
@@ -1054,10 +1083,14 @@ public actor AFPFuseFileSystem {
         guard let req = FuseReleaseIn.decode(from: payload) else {
             return FuseOutHeader.encodeSuccess(unique: header.unique)
         }
-        openFileDescriptors.removeValue(forKey: req.fh)
+        let descriptor = openFileDescriptors.removeValue(forKey: req.fh)
         if let binding = openForks.removeValue(forKey: req.fh),
            binding.generation == reconnectGeneration {
             try? await client.closeFork(binding.forkRefNum)
+            if let descriptor, descriptor.writable { await restoreDate(of: descriptor.fuseNodeID) }
+        }
+        if let nodeID = descriptor?.fuseNodeID, !openFileDescriptors.values.contains(where: { $0.writable && $0.fuseNodeID == nodeID }) {
+            datesToRestore[nodeID] = nil
         }
         return FuseOutHeader.encodeSuccess(unique: header.unique)
     }

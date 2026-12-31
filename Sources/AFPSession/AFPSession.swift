@@ -665,19 +665,41 @@ public actor AFPSession {
 
         // The same folder throughout, also if someone changes the current one meanwhile.
         let directoryID = directoryID ?? currentDirectoryID
-        let totalSize = Int64(localData.count + resourceFork.count)
 
-        // Create file
-        try await client.createFile(
-            volumeID: volume.volumeID,
-            directoryID: directoryID,
-            name: remotePath
-        )
+        // Create file. In a task of its own: once the request is out, only the reply tells whether there
+        // is a file to clean up.
+        try await Task { [client] in
+            try await client.createFile(
+                volumeID: volume.volumeID,
+                directoryID: directoryID,
+                name: remotePath
+            )
+        }.value
+        do {
+            try Task.checkCancellation()
+            try await uploadContents(
+                localData, resourceFork: resourceFork, finderInfo: finderInfo, to: remotePath,
+                in: directoryID, volumeID: volume.volumeID, progress: progress
+            )
+        } catch {
+            // Half a file must not pass for the whole one.
+            await Task { [self] in try? await delete(remotePath, in: directoryID) }.value
+            throw error
+        }
+        progress?.complete()
+    }
+
+    /// Writes the forks and Finder information of a file that ``upload(_:resourceFork:finderInfo:to:in:progress:)`` created.
+    private func uploadContents(
+        _ localData: Data, resourceFork: Data, finderInfo: FinderInfo?, to remotePath: String,
+        in directoryID: UInt32, volumeID: UInt16, progress: (any ProgressHandler)?
+    ) async throws {
+        let totalSize = Int64(localData.count + resourceFork.count)
 
         // Upload data fork
         if !localData.isEmpty {
             try await uploadFork(
-                volumeID: volume.volumeID,
+                volumeID: volumeID,
                 directoryID: directoryID,
                 path: remotePath,
                 resourceFork: false,
@@ -691,7 +713,7 @@ public actor AFPSession {
         // Upload resource fork
         if !resourceFork.isEmpty {
             try await uploadFork(
-                volumeID: volume.volumeID,
+                volumeID: volumeID,
                 directoryID: directoryID,
                 path: remotePath,
                 resourceFork: true,
@@ -705,14 +727,12 @@ public actor AFPSession {
         // Set FinderInfo
         if let info = finderInfo {
             try await client.setFileDirParams(
-                volumeID: volume.volumeID,
+                volumeID: volumeID,
                 directoryID: directoryID,
                 path: remotePath,
                 finderInfo: info
             )
         }
-
-        progress?.complete()
     }
 
     // MARK: - Fork Access
@@ -808,25 +828,35 @@ public actor AFPSession {
         let token = UUID().uuidString.prefix(8)
         let temporaryName = "AfterTalk new \(token)"
         let backupName = "AfterTalk old \(token)"
+        // What follows the upload runs in tasks of its own. This one may be cancelled, and then sends
+        // nothing more: the temporary file would stay, or the original under its other name.
         do {
             try await upload(temporaryName)
-            try await rename(from: name, to: backupName, in: directoryID)
+            try Task.checkCancellation()
         } catch {
-            try? await delete(temporaryName, in: directoryID)
+            await Task { [self] in try? await delete(temporaryName, in: directoryID) }.value
             throw error
         }
-        do {
-            try await rename(from: temporaryName, to: name, in: directoryID)
-        } catch {
-            try? await rename(from: backupName, to: name, in: directoryID)
-            try? await delete(temporaryName, in: directoryID)
-            throw error
-        }
-        do {
-            try await delete(backupName, in: directoryID)
-        } catch {
-            logger.warning("Replaced '\(name)' but could not delete the previous copy '\(backupName)': \(error)")
-        }
+        try await Task { [self] in
+            do {
+                try await rename(from: name, to: backupName, in: directoryID)
+            } catch {
+                try? await delete(temporaryName, in: directoryID)
+                throw error
+            }
+            do {
+                try await rename(from: temporaryName, to: name, in: directoryID)
+            } catch {
+                try? await rename(from: backupName, to: name, in: directoryID)
+                try? await delete(temporaryName, in: directoryID)
+                throw error
+            }
+            do {
+                try await delete(backupName, in: directoryID)
+            } catch {
+                logger.warning("Replaced '\(name)' but could not delete the previous copy '\(backupName)': \(error)")
+            }
+        }.value
     }
 
     /// Moves an item to another folder of the open volume, on the server (FPMoveAndRename;

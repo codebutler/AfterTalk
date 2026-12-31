@@ -160,6 +160,19 @@ final class VintageHardwareIconCatalogTests: XCTestCase {
         XCTAssertNil(VintageHardwareIconCatalog.hardwareIcon(forModelOrHostName: "Netatalk3.1.18"))
     }
 
+    func testNamesThatOnlyContainAModelName() {
+        for name in ["Mac Server", "Macintosh Server", "Levi Mac", "Naomi Mac", "Levi Book", "Theo's Machine", "Mac Ministry", "Kangaroo"] {
+            XCTAssertNil(VintageHardwareIconCatalog.hardwareIcon(forModelOrHostName: name), name)
+        }
+        for (name, icon): (String, VintageHardwareIcon) in [
+            ("PowerMac7500", .macDesktop), ("PowerMac3,6", .macTowerG4), ("PowerMacG4", .macTowerG4), ("PowerMac10,1", .macMiniG4),
+            ("EricsiMac", .macIMacG3), ("imac-lab", .macIMacG3), ("iMacG5", .macIMacG3), ("iBookG4", .macIBook), ("Mac SE", .macCompact),
+            ("Macintosh IIx", .macDesktop), ("eMac", .macAllInOne), ("MacBookPro", .macPowerBook), ("macmini", .macMiniG4),
+        ] {
+            XCTAssertEqual(VintageHardwareIconCatalog.hardwareIcon(forModelOrHostName: name), icon, name)
+        }
+    }
+
     // MARK: - Printer NBP & PAP `product` Classification
 
     func testPrinterNBPAndPAPProductClassification() {

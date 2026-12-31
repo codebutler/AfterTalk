@@ -180,17 +180,17 @@ struct AFPStoreGuard: Sendable {
 /// Handed over whole: dictionaries are copy-on-write, so the volume keeps serving while the store
 /// encodes and writes its copy on another queue.
 struct AFPVolumeState: Sendable {
-    /// Folded path key → node ID (``LocalFilesystemVolume``).
+    /// Path key → node ID (``LocalFilesystemVolume``).
     var nodeIDs: [[UInt8]: UInt32] = [:]
     var paths: [UInt32: String] = [:]
     var identities: [UInt32: AFPHostIdentity] = [:]
-    /// AFP attributes (*Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-17, 13-20), by folded path key.
+    /// AFP attributes (*Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-17, 13-20), by path key.
     var attributes: [[UInt8]: UInt16] = [:]
-    /// Backup dates (p. 13-22), by folded path key.
+    /// Backup dates (p. 13-22), by path key.
     var backupDates: [[UInt8]: UInt32] = [:]
-    /// Creation dates the host cannot store (p. 13-22), by folded path key.
+    /// Creation dates the host cannot store (p. 13-22), by path key.
     var creationDates: [[UInt8]: UInt32] = [:]
-    /// ProDOS info (p. 13-18), by folded path key.
+    /// ProDOS info (p. 13-18), by path key.
     var proDOSInfo: [[UInt8]: AFPProDOSInfo] = [:]
     var desktop = AFPDesktopContents()
 }

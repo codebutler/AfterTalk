@@ -16,13 +16,8 @@ import Shared
 @Suite("AFPSession Server Messages Integration Tests")
 struct AFPServerMessageSessionTests {
 
-    @Test("Replacing a file keeps a slash in its name, and works in a folder that is not the current one", .timeLimit(.minutes(1)))
-    func replaceFile() async throws {
-        let root = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let folder = root.appendingPathComponent("Folder")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        try Data("old".utf8).write(to: folder.appendingPathComponent("May:June"))
+    /// Runs `body` with a guest session on the folder `root`, shared by a server on this computer.
+    private func withShare(of root: URL, _ body: (AFPSession) async throws -> Void) async throws {
         let server = try await AFPServerCore(
             config: AFPServerConfig(
                 serverName: "Replace", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
@@ -41,16 +36,75 @@ struct AFPServerMessageSessionTests {
         try await session.connect()
         try await session.loginGuest()
         try await session.openVolume("Share")
-        let (directoryID, name) = try await session.locate(AFPPath("/Folder/May:June"))
-        #expect(name == "May/June")
-        try await session.replaceFile(name, in: directoryID) {
-            try await session.upload(Data("new".utf8), to: $0, in: directoryID)
-        }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix(".") } == ["May:June"])
-        #expect(try Data(contentsOf: folder.appendingPathComponent("May:June")) == Data("new".utf8))
+        var failure: (any Error)?
+        do { try await body(session) } catch { failure = error }
         await session.disconnect()
         await server.stop()
         await running.value
+        if let failure { throw failure }
+    }
+
+    @Test("Replacing a file keeps a slash in its name, and works in a folder that is not the current one", .timeLimit(.minutes(1)))
+    func replaceFile() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data("old".utf8).write(to: folder.appendingPathComponent("May:June"))
+        try await withShare(of: root) { session in
+            let (directoryID, name) = try await session.locate(AFPPath("/Folder/May:June"))
+            #expect(name == "May/June")
+            try await session.replaceFile(name, in: directoryID) {
+                try await session.upload(Data("new".utf8), to: $0, in: directoryID)
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix(".") } == ["May:June"])
+            #expect(try Data(contentsOf: folder.appendingPathComponent("May:June")) == Data("new".utf8))
+        }
+    }
+
+    /// Cancels the task that reports progress.
+    private struct CancelAtFirstProgress: ProgressHandler {
+        func update(bytesTransferred: Int64, totalBytes: Int64?) { withUnsafeCurrentTask { unsafe $0?.cancel() } }
+        func complete() {}
+        func failed(_ error: any Error) {}
+    }
+
+    @Test("A cancelled upload leaves nothing behind, and keeps the file it was to replace", .timeLimit(.minutes(1)))
+    func cancelledUpload() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("old".utf8).write(to: root.appendingPathComponent("Report"))
+        try await withShare(of: root) { session in
+            let data = Data(repeating: 65, count: 3_000_000)
+            let replacing = Task {
+                try await session.replaceFile("Report") { try await session.upload(data, to: $0, progress: CancelAtFirstProgress()) }
+            }
+            await #expect(throws: CancellationError.self) { try await replacing.value }
+            let creating = Task { try await session.upload(data, to: "New", progress: CancelAtFirstProgress()) }
+            await #expect(throws: CancellationError.self) { try await creating.value }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).filter { !$0.hasPrefix(".") } == ["Report"])
+        #expect(try Data(contentsOf: root.appendingPathComponent("Report")) == Data("old".utf8))
+    }
+
+    @Test("A replacement cancelled at any of its steps leaves the old or the new file under the name, and no other", .timeLimit(.minutes(1)))
+    func cancelledReplacement() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await withShare(of: root) { session in
+            for step in 0..<40 {
+                try Data("old".utf8).write(to: root.appendingPathComponent("Report"))
+                let replacing = Task {
+                    try await session.replaceFile("Report") { try await session.upload(Data("new".utf8), to: $0) }
+                }
+                try await Task.sleep(for: .microseconds(step * 250))
+                replacing.cancel()
+                let isDone = (try? await replacing.value) != nil
+                #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).filter { !$0.hasPrefix(".") } == ["Report"], "step \(step)")
+                let text = try String(contentsOf: root.appendingPathComponent("Report"), encoding: .utf8)
+                #expect(isDone ? text == "new" : text == "old", "step \(step)")
+            }
+        }
     }
 
     @Test("TCP/DSI: AFPSession fetches login greeting, live server message, and shutdown warning", .timeLimit(.minutes(1)))

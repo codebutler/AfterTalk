@@ -868,6 +868,41 @@ struct AFPBackupTests {
         }
         #expect(try await run(uam: "cleartext").status == .completed)
     }
+
+    @Test("A chosen login method takes a name and password with accents on an AFP 3 server", arguments: ["dhx2", "dhcast128"])
+    func accentsInChosenLogin(uam: String) async throws {
+        let sourceRoot = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-accents-\(UUID().uuidString)")
+        let destRoot = sourceRoot.appendingPathExtension("backup")
+        try FileManager.default.createDirectory(at: sourceRoot, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: sourceRoot)
+            try? FileManager.default.removeItem(at: destRoot)
+        }
+        let name = uam == "dhx2" ? "DHX2" : "DHCAST128"
+        let server = try await AFPServerCore(
+            config: AFPServerConfig(
+                serverName: "New Mac", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
+                enableBonjour: false, supportedVersions: ["AFP3.2"], supportedUAMs: [name],
+                transportUAMPolicy: AFPTransportUAMPolicy(tcpUAMs: [name]),
+                allowGuest: false, users: AFPServerConfig.makeUsers(username: "Zoë", password: "café")
+            ),
+            volumes: [LocalFilesystemVolume(name: "Macintosh HD", volumeID: 1, rootPath: sourceRoot, readOnly: true)]
+        )
+        let running = Task { _ = try? await server.start() }
+        await server.waitUntilListening()
+        let port = try #require(await server.boundTCPPort)
+        let manifest = try? await AFPBackupManager().runAdHocBackup(
+            config: AFPBackupJobConfig(
+                id: "accents", name: "Accents",
+                transport: AFPBackupTransportConfig(transportType: "tcp", host: "127.0.0.1", port: port, uam: uam),
+                isGuest: false, username: "Zoë", volumeName: "Macintosh HD", destinationPath: destRoot.path
+            ),
+            credentials: AFPBackupCredentials(password: "café")
+        )
+        #expect(manifest?.status == .completed)
+        await server.stop()
+        await running.value
+    }
 }
 
 private actor AttemptCounter {
