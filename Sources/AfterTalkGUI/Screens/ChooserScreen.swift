@@ -386,6 +386,12 @@ struct ChooserBodyView: Screen {
                                 state.chooserServers.selectedIndex = Int32(i)
                                 state.openGetInfoForChooserServerRow(.discovered(srv))
                             }
+                            if let saved = state.chooserServers.savedServer(listedAs: srv) {
+                                Separator()
+                                MenuItem("Forget Server") {
+                                    forgetSavedServer(saved)
+                                }
+                            }
                         case .bonjour(let srv) where srv.hasCompatibleUAM:
                             MenuItem("Connect...") {
                                 state.connectBonjourServer(srv)

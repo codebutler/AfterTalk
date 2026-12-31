@@ -425,9 +425,9 @@ extension P2PManager {
         }
     }
 
-    /// The peer that `address` belongs to, or `nil` for one of this network.
+    /// The connected peer that `address` belongs to, or `nil`.
     public nonisolated func peerID(at address: AppleTalkAddress) -> String? {
-        peerOriginTable.resolve(address).peerID
+        peerOriginTable.connectedPeer(at: address)
     }
 
     /// Resolve an ASP workstation address back to `.p2pTrusted` or `.p2pPublicGuest` for `AFPServerConfig.sessionOriginResolver`.

@@ -120,6 +120,17 @@ struct PeerDiscoveryTests {
         #expect(!matches(eve, saved(on: bob)))
         #expect(!matches(eve, saved(on: nil)))
 
+        // While Bob's server is listed, its own row replaces the saved one, and can be used to forget it.
+        func listed(on interface: String) -> DiscoveredServer {
+            DiscoveredServer(
+                object: "Bob's Mac", type: "AFPServer", zone: "*", network: 19606, node: 235, socket: 250,
+                interface: interface
+            )
+        }
+        app.savedServerStore.seedDemo([saved(on: bob)])
+        #expect(app.chooserServers.savedServer(listedAs: listed(on: bob))?.username == "bob")
+        #expect(app.chooserServers.savedServer(listedAs: listed(on: eve)) == nil)
+
         app.connectSavedServer(saved(on: bob))
         guard case .etherTalk(let interface, let found)? = app.login.server?.transport else {
             Issue.record("No login window for the server")

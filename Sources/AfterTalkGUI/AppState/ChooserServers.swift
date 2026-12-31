@@ -151,13 +151,7 @@ final class ChooserServers {
         let savedOnly = saved.servers.filter { saved in
             switch saved.transportType {
             case "ethertalk":
-                return !discovered.contains { disc in
-                    let discAddr = "\(disc.network).\(disc.node).\(disc.socket)"
-                    let nameMatches = disc.displayName.caseInsensitiveCompare(saved.name) == .orderedSame
-                    let addrMatches = discAddr == saved.host
-                    let ifaceMatches = saved.interface == nil || disc.interface.isEmpty || saved.interface == disc.interface
-                    return (nameMatches || addrMatches) && ifaceMatches
-                }
+                return !discovered.contains { discoveredServer($0, matchesSaved: saved) }
             case "tcp":
                 return !bonjour.contains { bonjourServer($0, matchesSaved: saved) }
                     && !survivingSLP.contains { slpServer($0, matchesSaved: saved) }
@@ -179,6 +173,21 @@ final class ChooserServers {
             }
         }
         return rows
+    }
+
+    /// The saved server that has no row of its own because `server` is listed.
+    func savedServer(listedAs server: DiscoveredServer) -> SavedServer? {
+        saved.servers.first { discoveredServer(server, matchesSaved: $0) }
+    }
+
+    private func discoveredServer(_ server: DiscoveredServer, matchesSaved saved: SavedServer) -> Bool {
+        guard saved.transportType == "ethertalk" else { return false }
+        let isSameInterface = saved.interface == server.interface
+            || !PeerAppleTalkNode.isPeerInterface(server.interface)
+            && (saved.interface == nil || server.interface.isEmpty)
+        return isSameInterface
+            && (server.displayName.caseInsensitiveCompare(saved.name) == .orderedSame
+                || saved.host == "\(server.network).\(server.node).\(server.socket)")
     }
 
     private func slpServer(_ slp: SLPAFPServer, matchesSaved saved: SavedServer) -> Bool {
