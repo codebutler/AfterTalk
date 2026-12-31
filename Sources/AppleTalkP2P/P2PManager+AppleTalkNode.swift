@@ -32,6 +32,9 @@ extension P2PManager {
             io: datagramService, interface: PeerAppleTalkNode.interface, options: .init(ownsTransport: false)
         )
         appleTalkNode = node
+        await datagramService.setPrinterSocketCheck { [weak node] socket in
+            node?.hasName(on: socket, withType: P2PPacketPolicyFilter.isClassicPrinterNBPEntityType) ?? false
+        }
         try await node.start()
         // The file server may still be starting, and the node does not wait for it.
         Task { await updatePeerAFPListener() }

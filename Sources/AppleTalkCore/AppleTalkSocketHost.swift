@@ -122,6 +122,12 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     /// Socket numbers bound now.
     public var boundSockets: [UInt8] { lock.withLock { sockets.keys.sorted() } }
 
+    /// Whether a name registered on `socket` has an NBP type (*Inside AppleTalk, 2nd Ed.*, Ch. 7 p. 7-4)
+    /// that `matches`.
+    public func hasName(on socket: UInt8, withType matches: (String) -> Bool) -> Bool {
+        lock.withLock { names.hasName(on: socket, withType: matches) }
+    }
+
     public var statistics: AppleTalkNode.Statistics {
         lock.withLock {
             var result = stats

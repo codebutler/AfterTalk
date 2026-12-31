@@ -3,35 +3,88 @@
 
 #if !os(WASI)
 
+import AFPServer
+import AppleTalkCore
 import AppleTalkP2P
 import Foundation
 
+/// The manager of ``DaemonPeers``, once there is one, for code that cannot wait.
+final class DaemonPeerLink: Sendable {
+    private let lock = NSLock()
+    private nonisolated(unsafe) var current: P2PManager?
+
+    init(_ manager: P2PManager?) { unsafe current = manager }
+
+    var manager: P2PManager? {
+        get { lock.withLock { unsafe current } }
+        set { lock.withLock { unsafe current = newValue } }
+    }
+
+    /// Makes a file server tell peers from local clients, also when the peers' service starts after it.
+    func addResolvers(to config: inout AFPServerConfig, audiences: LiveVolumeMetaRegistry) {
+        config.sessionOriginResolver = { [self] address in
+            manager?.makeAFPSessionOriginResolver()(address) ?? .localLAN
+        }
+        config.dynamicAccessResolver = { [self] volumeID, origin, user, isGuest in
+            guard origin != .localLAN else { return nil }
+            // No manager, no peers: not reached. Hidden is the safe answer.
+            guard let manager else { return .hidden }
+            return manager.makeAFPAccessResolver { audiences.lookup(volumeID: $0) }(volumeID, origin, user, isGuest)
+        }
+    }
+}
+
 /// The connection to trusted peers. There is one for the whole daemon.
 actor DaemonPeers {
-    private(set) var manager: P2PManager?
+    nonisolated let link: DaemonPeerLink
+    /// This daemon's node on the links to peers, while the peers' service runs.
+    nonisolated let node = AppleTalkHostSlot()
     private var isStarted = false
+    /// The running file servers. Peers have one address and one socket for files, so they see the last.
+    private var servers: [AFPServerCore] = []
 
     init(manager: P2PManager?) {
-        self.manager = manager
+        link = DaemonPeerLink(manager)
+    }
+
+    var manager: P2PManager? { link.manager }
+
+    /// Lets peers open the volumes of `server` that are meant for them, while the peers' service runs.
+    func offer(_ server: AFPServerCore) async {
+        servers.append(server)
+        await attachServer()
+    }
+
+    func withdraw(_ server: AFPServerCore) async {
+        servers.removeAll { $0 === server }
+        await attachServer()
+    }
+
+    private func attachServer() async {
+        await manager?.attachAFPServer(servers.last, offersToPeers: true)
     }
 
     /// The manager. The first call loads the identity of this computer.
     func loadManager() throws -> P2PManager {
         if let manager { return manager }
         let loaded = P2PManager(identity: try NodeIdentity.loadOrCreate(), trustStore: TrustStore())
-        manager = loaded
+        link.manager = loaded
         return loaded
     }
 
     func start() async throws {
         let manager = try loadManager()
         guard !isStarted else { return }
+        await attachServer()
         await manager.start()
         isStarted = true
+        // Printers follow the host. The file server is attached above.
+        node.host = try await manager.startAppleTalkNode()
     }
 
     func stop() async {
         guard let manager, isStarted else { return }
+        node.host = nil
         await manager.stop()
         isStarted = false
     }

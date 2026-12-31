@@ -173,6 +173,7 @@ extension PrintSharingService {
 
             var activePAP: PAPMultiPrinterServer?
             var activeLPR: LPRServer?
+            var peerPrinting: Task<Void, Never>?
 
             do {
                 if lprEnabled {
@@ -307,6 +308,9 @@ extension PrintSharingService {
                         self.boundAddress = "\(first.address.network).\(first.address.node)"
                     }
                     self.activePrinterSummary = boundList.map(\.printerType.displayName).joined(separator: ", ")
+                    peerPrinting = Task {
+                        await PAPMultiPrinterServer.servePeers(configurations: papConfigs, onJobReceived: jobCallback)
+                    }
                 }
 
                 guard self.printRunToken == myToken, !Task.isCancelled else {
@@ -337,6 +341,8 @@ extension PrintSharingService {
                 }
             }
 
+            peerPrinting?.cancel()
+            await peerPrinting?.value
             await activeLPR?.stop()
             await activePAP?.stop()
             guard self.printRunToken == myToken else { return }
@@ -370,7 +376,8 @@ extension PrintSharingService {
         statusMessage = "Stopping virtual printers..."
         isRunning = false
         isStarting = false
-        serverTask?.cancel()
+        let stopping = serverTask
+        stopping?.cancel()
         serverTask = nil
         let activePAP = multiServer
         let activeLPR = lprServer
@@ -385,6 +392,7 @@ extension PrintSharingService {
             pendingStopTask = Task {
                 await activeLPR?.stop()
                 await activePAP?.stop()
+                await stopping?.value
             }
         }
     }

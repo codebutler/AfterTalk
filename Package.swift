@@ -721,6 +721,7 @@ var packageTargets: [Target] = [
             "AppleTalkCore",
             "AppleTalkP2P",
             "AppleNetworkAssistant",
+            "PAPProtocol",
             "PPCToolbox",
             "TimbuktuProtocol",
             "RetroProxy",

@@ -8,7 +8,7 @@ import AppleTalkCore
 import Foundation
 import Testing
 @testable import AfterTalkGUI
-import AppleTalkP2P
+@testable import AppleTalkP2P
 
 @MainActor
 @Suite("Peers in the Chooser", .serialized, .timeLimit(.minutes(1)))
@@ -30,7 +30,7 @@ struct PeerDiscoveryTests {
         Issue.record("Timed out: \(what)")
     }
 
-    @Test("A connected peer's server is listed, whatever zone is selected, and goes away with the peer")
+    @Test("A connected peer's server and printer are listed, whatever zone is selected, and go away with the peer")
     func listsServerOfPeer() async throws {
         let hub = InMemorySignalingHub()
         let net = InMemoryPeerNetwork()
@@ -47,6 +47,9 @@ struct PeerDiscoveryTests {
         }
         let server = try await bob.startAppleTalkNode().openSocket(P2PManager.afpSocket)
         try server.registerNBPName(object: "Bob's Mac", type: "AFPServer", zone: "*")
+        let printer = try await bob.startAppleTalkNode().openSocket()
+        try printer.registerNBPName(object: "Bob's Printer", type: "LaserWriter", zone: "*")
+        try printer.registerNBPName(object: "Bob's Mac", type: "Workstation", zone: "*")
 
         let browser = NBPBrowseService()
         browser.selectedZone = "Far Away"
@@ -57,12 +60,14 @@ struct PeerDiscoveryTests {
         _ = try await alice.sendTrustRequest(peerReference: bobID.peerCode, note: "")
         try await poll("Bob gets the request") { await bob.snapshot().pendingRequestCount == 1 }
         _ = try await bob.approveRequest(
-            peerID: aliceID.peerID, permissions: PeerPermissions(allowAppleShare: true), shareOverrides: [:]
+            peerID: aliceID.peerID, permissions: PeerPermissions(allowAppleShare: true, allowPrinting: true), shareOverrides: [:]
         )
         try await poll("the link is up") { await alice.snapshot().connectionStates[bobID.peerID]?.isConnected == true }
         browser.lookUpPeersAgain()
-        try await poll("the server is listed") { !browser.afpServers.isEmpty }
+        try await poll("the server and the printer are listed") { !browser.afpServers.isEmpty && !browser.laserWriters.isEmpty }
         #expect(browser.afpServers.map(\.object) == ["Bob's Mac"])
+        #expect(browser.laserWriters.map(\.object) == ["Bob's Printer"])
+        #expect(browser.allEntries.count == 2, "The Chooser has no use for the rest")
         #expect(browser.afpServers.first?.interface == PeerAppleTalkNode.interface(ofPeer: bobID.peerID))
         #expect(browser.afpServers.first?.network == bobID.defaultVirtualNetwork)
 
@@ -88,6 +93,7 @@ struct PeerDiscoveryTests {
         browser.lookUpPeersAgain()
         try await Task.sleep(for: .milliseconds(400))
         #expect(browser.afpServers.isEmpty)
+        #expect(browser.laserWriters.isEmpty)
         browser.stop()
         await alice.stop()
     }

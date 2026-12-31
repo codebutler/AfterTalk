@@ -45,26 +45,32 @@ final class PrintServerService: ManagedService {
                 parsed.transportSpec, socket: printers[0].slsSocket, isServerNode: true, parts: &parts
             )
             let options = config.processingOptions
-            let server = PAPMultiPrinterServer(
-                io: network.io,
-                interface: network.interface,
-                ownsIO: false,
-                configurations: printers,
-                onJobReceived: { job in
-                    let title = job.metadata.title ?? "Untitled"
-                    let source = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                    let detail: String
-                    do {
-                        detail = try await PrintOutputBackend.processAsync(job: job, mode: mode, options: options).detail
-                    } catch {
-                        detail = "Failed: \(error)"
-                        Self.logger.error("Print job \(title.debugDescription) from \(source) failed: \(error)")
-                    }
-                    jobs.record(title: title, source: source, byteCount: job.data.count, outputDetail: detail)
+            let receive: @Sendable (PAPReceivedJob) async -> Void = { job in
+                let title = job.metadata.title ?? "Untitled"
+                let source = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                let detail: String
+                do {
+                    detail = try await PrintOutputBackend.processAsync(job: job, mode: mode, options: options).detail
+                } catch {
+                    detail = "Failed: \(error)"
+                    Self.logger.error("Print job \(title.debugDescription) from \(source) failed: \(error)")
                 }
+                jobs.record(title: title, source: source, byteCount: job.data.count, outputDetail: detail)
+            }
+            let server = PAPMultiPrinterServer(
+                io: network.io, interface: network.interface, ownsIO: false,
+                configurations: printers, onJobReceived: receive
             )
             parts.add { await server.stop() }
             boundPrinters = try await server.start()
+            let node = start.peers.node
+            let peers = Task {
+                await PAPMultiPrinterServer.servePeers(through: node, configurations: printers, onJobReceived: receive)
+            }
+            parts.add {
+                peers.cancel()
+                await peers.value
+            }
         }
 
         if config.enableLPR {

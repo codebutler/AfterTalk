@@ -99,10 +99,11 @@ public enum P2PPacketPolicyFilter {
         }
     }
 
-    /// The NBP packet to send to a peer that may not print: without the printers in a `LkUp-Reply`
-    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 7 Figs. 7-1 and 7-2), or `nil` when no tuple is left. A lookup
+    /// The NBP packet to send to a peer: without the printers in a `LkUp-Reply` if it may not print, and
+    /// without the file servers if it may not use AppleShare (*Inside AppleTalk, 2nd Ed.*, Ch. 7 Figs. 7-1 and 7-2), or `nil` when no tuple is left. A lookup
     /// for all types is allowed, so the answers have to be filtered. Other packets pass unchanged.
-    static func hidingPrinters(inNBP payload: Data) -> Data? {
+    static func hidingServices(inNBP payload: Data, policy: PortForwardingPolicy) -> Data? {
+        guard !policy.allowPrinting || !policy.allowAppleShare else { return payload }
         let bytes = [UInt8](payload)
         guard bytes.count >= 2, bytes[0] >> 4 == NBPConstants.lookupReply else { return payload }
         var kept: [UInt8] = [], count: UInt8 = 0
@@ -117,7 +118,9 @@ public enum P2PPacketPolicyFilter {
                 fields.append(bytes[(offset + 1)..<(offset + 1 + Int(bytes[offset]))])
                 offset += 1 + Int(bytes[offset])
             }
-            if isClassicPrinterNBPEntityType(AppleTalkNameCodec.decode(Data(fields[1]))) { continue }
+            let type = AppleTalkNameCodec.decode(Data(fields[1]))
+            if !policy.allowPrinting, isClassicPrinterNBPEntityType(type) { continue }
+            if !policy.allowAppleShare, type.lowercased().contains("afpserver") { continue }
             kept += bytes[start..<offset]
             count += 1
         }
@@ -377,8 +380,8 @@ public actor P2PRouterPort: RouterPort {
     public func sendDDP(_ datagram: DDPDatagram, target: RouterPortDeliveryTarget) async throws {
         guard isOpen else { throw PeerTransportError.closed }
         var datagram = datagram
-        if datagram.protocolType == DDPConstants.protocolNBP, !policy.allowPrinting {
-            guard let payload = P2PPacketPolicyFilter.hidingPrinters(inNBP: datagram.payload) else { return }
+        if datagram.protocolType == DDPConstants.protocolNBP {
+            guard let payload = P2PPacketPolicyFilter.hidingServices(inNBP: datagram.payload, policy: policy) else { return }
             if payload != datagram.payload {
                 datagram = DDPDatagram(
                     source: datagram.source, destination: datagram.destination,
@@ -619,6 +622,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var isDrainingEgress = false
     private var onPeerRangesChanged: (@Sendable (String, [AppleTalkNetworkRange], AppleTalkNetworkRange?) -> Void)?
     private var externallyOccupiedRanges: (@Sendable (String) async -> [AppleTalkNetworkRange])?
+    private var isPrinterSocket: (@Sendable (UInt8) -> Bool)?
 
     public init(virtualNetwork: UInt16, localNode: UInt8 = 1, localZone: String = "AfterTalk") {
         self.localAddress = AppleTalkAddress(network: virtualNetwork, node: localNode, socket: 0)
@@ -668,6 +672,17 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     /// peers' router ports), given the peer whose own ranges to leave out.
     public func setOccupiedRangesProvider(_ provider: (@Sendable (String) async -> [AppleTalkNetworkRange])?) {
         self.externallyOccupiedRanges = provider
+    }
+
+    /// Installs the check for sockets of this node that a printer listens on. Only peers with
+    /// `allowPrinting` reach those, whatever protocol the printer uses: PAP, or ADSP for a StyleWriter.
+    func setPrinterSocketCheck(_ check: (@Sendable (UInt8) -> Bool)?) {
+        isPrinterSocket = check
+    }
+
+    /// Whether a printer listens on `socket` of this node and the peer may not print.
+    func isClosedToPeer(_ peerID: String, socket: UInt8) -> Bool {
+        peers[peerID]?.policy.allowPrinting != true && isPrinterSocket?(socket) == true
     }
 
     public func acquiredLocalAddress() async -> AppleTalkAddress? {
@@ -867,6 +882,15 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             if sourceSocket != P2PManager.afpSocket, Self.isClientContact(datagram) {
                 peers[target.peerID]?.clientSockets.insert(sourceSocket)
             }
+            var datagram = datagram
+            if protocolType == DDPConstants.protocolNBP {
+                guard let visible = P2PPacketPolicyFilter.hidingServices(
+                    inNBP: datagram.payload, policy: target.policy
+                ) else { return }
+                datagram = DDPDatagram(
+                    source: src, destination: destination, protocolType: protocolType, payload: visible
+                )
+            }
             let rewritten = target.remapper.rewriteEgress(datagram)
             let wire = DDPHelper.buildLongHeader(
                 destination: rewritten.destination,
@@ -990,6 +1014,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
               let parsed = DDPHelper.parse(raw, lapType: 2) else { return }
         // Ingress filter: only sources on networks this peer advertised (§7.3 Invariant 4).
         guard P2PNetworkOwnership.ownsSource(of: parsed, remapper: peer.remapper) else { return }
+        guard !isClosedToPeer(peerID, socket: parsed.destination.socket) else { return }
         guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: peer.policy)
                 || isAnswer(parsed, from: peer) else { return }
         let rewritten = peer.remapper.rewriteIngress(parsed)

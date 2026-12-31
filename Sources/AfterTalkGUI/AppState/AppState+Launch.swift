@@ -3,6 +3,7 @@
 //
 // What the macOS and Linux apps both do once the window system is up, and when they quit.
 
+import AFPServer
 import Foundation
 import AppleTalkP2P
 
@@ -49,6 +50,9 @@ extension AppState {
             }
             p2pService.onReachablePeersChanged = { [weak self] in self?.reachablePeersDidChange() }
             fileSharingService.onPeerOverridesMoved = { [weak self] in self?.p2pService.refreshSnapshot() }
+            printSharingService.peerNameResolver = { [weak self] address in
+                await self?.p2pService.manager?.resolveAFPSessionOrigin(for: address).peerDisplayName
+            }
             fileSharingService.p2pManagerProvider = { [weak self] in
                 self?.p2pService.manager
             }

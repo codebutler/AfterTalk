@@ -78,22 +78,26 @@ struct P2PResourceLimitTests {
         }
     }
 
-    @Test("Printers are left out of the answers to a lookup for all types")
+    @Test("Services that a peer may not use are left out of the answers to a lookup for all types")
     func printersHiddenInReplies() throws {
         func tuple(_ type: String, _ node: UInt8) -> NBPTuple {
             NBPTuple(network: 300, node: node, socket: 0x90, enumerator: 1, object: "Büro", type: type, zone: "*")
         }
         let mixed = NBPBuilder.lookupReplyPacket(id: 9, tuples: [tuple("LaserWriter", 1), tuple("AFPServer", 2), tuple("LQ", 3)])
         let expected = NBPBuilder.lookupReplyPacket(id: 9, tuples: [tuple("AFPServer", 2)])
-        #expect(P2PPacketPolicyFilter.hidingPrinters(inNBP: mixed) == expected)
-        #expect(P2PPacketPolicyFilter.hidingPrinters(inNBP: expected) == expected)
+        #expect(P2PPacketPolicyFilter.hidingServices(inNBP: mixed, policy: noPrinting) == expected)
+        #expect(P2PPacketPolicyFilter.hidingServices(inNBP: expected, policy: noPrinting) == expected)
+        #expect(P2PPacketPolicyFilter.hidingServices(inNBP: mixed, policy: printing) == mixed)
+        let printersOnly = NBPBuilder.lookupReplyPacket(id: 9, tuples: [tuple("LaserWriter", 1), tuple("LQ", 3)])
+        let noFiles = PortForwardingPolicy.trustedPeer(allowAppleShare: false, allowPrinting: true)
+        #expect(P2PPacketPolicyFilter.hidingServices(inNBP: mixed, policy: noFiles) == printersOnly)
         let printerOnly = NBPBuilder.lookupReplyPacket(id: 9, tuples: [tuple("DeskWriter", 1)])
-        #expect(P2PPacketPolicyFilter.hidingPrinters(inNBP: printerOnly) == nil)
-        #expect(P2PPacketPolicyFilter.hidingPrinters(inNBP: mixed.dropLast(3)) == nil)
+        #expect(P2PPacketPolicyFilter.hidingServices(inNBP: printerOnly, policy: noPrinting) == nil)
+        #expect(P2PPacketPolicyFilter.hidingServices(inNBP: mixed.dropLast(3), policy: noPrinting) == nil)
         let lookup = NBPBuilder.lookupPacket(
             object: "=", type: "LaserWriter", zone: "*", id: 1, address: AppleTalkAddress(network: 1, node: 2, socket: 3)
         )
-        #expect(P2PPacketPolicyFilter.hidingPrinters(inNBP: lookup) == lookup)
+        #expect(P2PPacketPolicyFilter.hidingServices(inNBP: lookup, policy: noPrinting) == lookup)
     }
 
     @Test("A peer that cannot be reached does not hold up datagrams for others")
