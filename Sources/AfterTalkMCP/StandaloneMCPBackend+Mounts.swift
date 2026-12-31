@@ -8,6 +8,7 @@
 import AFPFuse
 import AFPProtocol
 import AFPSession
+import Utilities
 import Dispatch
 import Foundation
 public import MCP
@@ -141,35 +142,13 @@ extension StandaloneMCPBackend {
         try await FuseMountSession.unmountAsync(mountPoint: resolvedMP)
         return .object(["mount_point": .string(resolvedMP), "unmounted": .bool(true)])
         #else
-        let procRes = await Self.runSubprocessWithStatus("/sbin/umount", args: [resolvedMP])
-        if procRes.exitCode != 0 {
-            throw AfterTalkMCPError.operationFailed("Unmount failed (exit \(procRes.exitCode)): \(procRes.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        let result = await SubprocessRunner.runAsync(executablePath: "/sbin/umount", arguments: [resolvedMP])
+        if !result.succeeded {
+            let text = String(decoding: result.stdout + result.stderr, as: UTF8.self)
+            throw AfterTalkMCPError.operationFailed("Unmount failed (exit \(result.status)): \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
         return .object(["mount_point": .string(resolvedMP), "unmounted": .bool(true)])
         #endif
-    }
-
-    /// Executes a host command off Swift's cooperative thread pool so blocking `Process.waitUntilExit()`
-    /// and pipe reads never starve the cooperative executor or freeze the backend actor.
-    private static func runSubprocessWithStatus(_ path: String, args: [String]) async -> (exitCode: Int32, output: String) {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: path)
-                proc.arguments = args
-                let pipe = Pipe()
-                proc.standardOutput = pipe
-                proc.standardError = pipe
-                do {
-                    try proc.run()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    proc.waitUntilExit()
-                    continuation.resume(returning: (proc.terminationStatus, String(data: data, encoding: .utf8) ?? ""))
-                } catch {
-                    continuation.resume(returning: (-1, error.localizedDescription))
-                }
-            }
-        }
     }
 }
 #endif

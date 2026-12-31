@@ -25,6 +25,7 @@
 
 #if os(Linux)
 import Foundation
+import Utilities
 
 extension ANAHostScreenCapture {
     /// Dedicated non-cooperative queue for Linux source enumeration and single-frame subprocesses.
@@ -64,7 +65,7 @@ extension ANAHostScreenCapture {
 
         if isWayland {
             // 1. Sway (`swaymsg -t get_outputs` + `swaymsg -t get_tree`)
-            if let swaymsg = findExecutable("swaymsg"),
+            if let swaymsg = SubprocessRunner.findExecutable("swaymsg"),
                let outputsData = runCommandStdout(swaymsg, args: ["-t", "get_outputs"]) {
                 let displays = ANALinuxCaptureParser.parseSwayOutputs(outputsData)
                 if !displays.isEmpty {
@@ -74,7 +75,7 @@ extension ANAHostScreenCapture {
                     } else {
                         windows = []
                     }
-                    let backend = findExecutable("grim") != nil ? "Wayland (grim/sway)" : "Wayland (sway)"
+                    let backend = SubprocessRunner.findExecutable("grim") != nil ? "Wayland (grim/sway)" : "Wayland (sway)"
                     return ANAHostCaptureSources(
                         displays: displays,
                         windows: windows,
@@ -85,7 +86,7 @@ extension ANAHostScreenCapture {
             }
 
             // 2. Hyprland (`hyprctl monitors -j` + `hyprctl clients -j`)
-            if let hyprctl = findExecutable("hyprctl"),
+            if let hyprctl = SubprocessRunner.findExecutable("hyprctl"),
                let monData = runCommandStdout(hyprctl, args: ["monitors", "-j"]) {
                 let displays = ANALinuxCaptureParser.parseHyprlandMonitors(monData)
                 if !displays.isEmpty {
@@ -95,7 +96,7 @@ extension ANAHostScreenCapture {
                     } else {
                         windows = []
                     }
-                    let backend = findExecutable("grim") != nil ? "Wayland (grim/hyprland)" : "Wayland (hyprland)"
+                    let backend = SubprocessRunner.findExecutable("grim") != nil ? "Wayland (grim/hyprland)" : "Wayland (hyprland)"
                     return ANAHostCaptureSources(
                         displays: displays,
                         windows: windows,
@@ -106,12 +107,12 @@ extension ANAHostScreenCapture {
             }
 
             // 3. Generic wlroots (`wlr-randr`)
-            if let wlrRandr = findExecutable("wlr-randr"),
+            if let wlrRandr = SubprocessRunner.findExecutable("wlr-randr"),
                let outData = runCommandStdout(wlrRandr, args: []),
                let outText = String(data: outData, encoding: .utf8) {
                 let displays = ANALinuxCaptureParser.parseWlrRandr(outText)
                 if !displays.isEmpty {
-                    let backend = findExecutable("grim") != nil ? "Wayland (grim/wlr-randr)" : "Wayland (wlr-randr)"
+                    let backend = SubprocessRunner.findExecutable("grim") != nil ? "Wayland (grim/wlr-randr)" : "Wayland (wlr-randr)"
                     return ANAHostCaptureSources(
                         displays: displays,
                         windows: [],
@@ -121,7 +122,7 @@ extension ANAHostScreenCapture {
                 }
             }
 
-            let backend = findExecutable("grim") != nil ? "Wayland (grim)" : "Wayland"
+            let backend = SubprocessRunner.findExecutable("grim") != nil ? "Wayland (grim)" : "Wayland"
             return ANAHostCaptureSources(
                 displays: [ANAHostDisplay(index: 1, name: "Wayland Display", width: 0, height: 0, isPrimary: true)],
                 windows: [],
@@ -132,7 +133,7 @@ extension ANAHostScreenCapture {
 
         if isX11 {
             var displays: [ANAHostDisplay] = []
-            if let xrandr = findExecutable("xrandr"),
+            if let xrandr = SubprocessRunner.findExecutable("xrandr"),
                let outData = runCommandStdout(xrandr, args: ["--query"]),
                let outText = String(data: outData, encoding: .utf8) {
                 displays = ANALinuxCaptureParser.parseXrandr(outText)
@@ -142,7 +143,7 @@ extension ANAHostScreenCapture {
             }
 
             var windows: [ANAHostWindow] = []
-            if let wmctrl = findExecutable("wmctrl") {
+            if let wmctrl = SubprocessRunner.findExecutable("wmctrl") {
                 if let outData = runCommandStdout(wmctrl, args: ["-lGx"]),
                    let outText = String(data: outData, encoding: .utf8) {
                     windows = ANALinuxCaptureParser.parseWmctrl(outText, includesWMClass: true, displays: displays)
@@ -153,9 +154,9 @@ extension ANAHostScreenCapture {
             }
 
             let backend: String
-            if findExecutable("ffmpeg") != nil {
+            if SubprocessRunner.findExecutable("ffmpeg") != nil {
                 backend = "X11 (ffmpeg x11grab)"
-            } else if findExecutable("import") != nil {
+            } else if SubprocessRunner.findExecutable("import") != nil {
                 backend = "X11 (import PPM)"
             } else {
                 backend = "X11"
@@ -196,7 +197,7 @@ extension ANAHostScreenCapture {
             : nil
 
         // Prefer persistent `ffmpeg -f x11grab` raw RGBA stream on X11 when geometry is known!
-        if !isWayland, !x11Display.isEmpty, let ffmpegPath = findExecutable("ffmpeg") {
+        if !isWayland, !x11Display.isEmpty, let ffmpegPath = SubprocessRunner.findExecutable("ffmpeg") {
             let srcX = resolved.window?.x ?? resolved.display?.x ?? 0
             let srcY = resolved.window?.y ?? resolved.display?.y ?? 0
             let srcW = resolved.width
@@ -415,7 +416,7 @@ extension ANAHostScreenCapture {
     ) throws -> ANARGBAImage {
         if isWayland {
             // 1. Preferred fast path: `grim -t ppm -` (uncompressed binary P6 PPM directly over stdout, zero disk I/O).
-            if let grim = findExecutable("grim") {
+            if let grim = SubprocessRunner.findExecutable("grim") {
                 var args: [String] = ["-t", "ppm"]
                 if let win = resolved.window, win.width > 0 && win.height > 0 {
                     args.append(contentsOf: ["-g", "\(win.x),\(win.y) \(win.width)x\(win.height)"])
@@ -456,7 +457,7 @@ extension ANAHostScreenCapture {
         }
 
         // X11 fast path 1: ImageMagick `import -window <id|root> ppm:-` (raw P6 PPM over stdout, zero disk I/O).
-        if let importBin = findExecutable("import") {
+        if let importBin = SubprocessRunner.findExecutable("import") {
             let winArg: String
             var cropArgs: [String] = []
             if let win = resolved.window, !win.id.isEmpty {
@@ -476,7 +477,7 @@ extension ANAHostScreenCapture {
         }
 
         // X11 fast path 2: single-frame `ffmpeg -f x11grab -frames:v 1 -f rawvideo -pix_fmt rgba pipe:1`.
-        if let ffmpegBin = findExecutable("ffmpeg"),
+        if let ffmpegBin = SubprocessRunner.findExecutable("ffmpeg"),
            let x11Display = ProcessInfo.processInfo.environment["DISPLAY"], !x11Display.isEmpty,
            resolved.width > 0 && resolved.height > 0 {
             let x = resolved.window?.x ?? resolved.display?.x ?? 0
@@ -520,22 +521,12 @@ extension ANAHostScreenCapture {
             ("gnome-screenshot", ["-f", tmpURL.path]),
         ]
         for cand in candidates {
-            guard let path = findExecutable(cand.bin) else { continue }
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: path)
-            proc.arguments = cand.args
-            // Nobody reads this output, and a full pipe would block the tool for good.
-            proc.standardOutput = FileHandle.nullDevice
-            proc.standardError = FileHandle.nullDevice
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                if proc.terminationStatus == 0,
-                   let data = try? Data(contentsOf: tmpURL), !data.isEmpty {
-                    return try ANAPNGDecoder.decode(data)
-                }
-            } catch {
-                continue
+            guard let path = SubprocessRunner.findExecutable(cand.bin) else { continue }
+            let result = SubprocessRunner.run(
+                executablePath: path, arguments: cand.args, limits: .init(timeout: captureToolTimeout)
+            )
+            if result.succeeded, let data = try? Data(contentsOf: tmpURL), !data.isEmpty {
+                return try ANAPNGDecoder.decode(data)
             }
         }
         return nil
@@ -543,35 +534,14 @@ extension ANAHostScreenCapture {
 
     // MARK: - Subprocess Utilities
 
-    private static func findExecutable(_ name: String) -> String? {
-        let searchPaths = (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/local/bin:/usr/bin:/bin")
-            .split(separator: ":")
-            .map(String.init)
-        for dir in searchPaths where !dir.isEmpty {
-            let full = dir.hasSuffix("/") ? "\(dir)\(name)" : "\(dir)/\(name)"
-            if FileManager.default.isExecutableFile(atPath: full) {
-                return full
-            }
-        }
-        return nil
-    }
+    /// Seconds a tool may take for one screenshot. Some ask the user for permission first.
+    private static let captureToolTimeout: TimeInterval = 30
 
     private static func runCommandStdout(_ executablePath: String, args: [String]) -> Data? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: executablePath)
-        proc.arguments = args
-        let outPipe = Pipe()
-        proc.standardOutput = outPipe
-        // An unread pipe would fill up and block the tool.
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            return proc.terminationStatus == 0 ? data : nil
-        } catch {
-            return nil
-        }
+        let result = SubprocessRunner.run(
+            executablePath: executablePath, arguments: args, limits: .init(timeout: captureToolTimeout)
+        )
+        return result.succeeded ? result.stdout : nil
     }
 }
 
