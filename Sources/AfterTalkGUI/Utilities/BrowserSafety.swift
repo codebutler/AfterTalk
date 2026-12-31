@@ -145,11 +145,59 @@ enum LocalNaming {
     }
 
     /// `uniqueName(for:exists:)` against the contents of `directory`, broken links included.
-    static func uniqueName(for name: String, in directory: URL) -> String {
-        uniqueName(for: name) { candidate in
-            let path = directory.appendingPathComponent(candidate).path
-            return (try? FileManager.default.attributesOfItem(atPath: path)) != nil
-                || FileManager.default.fileExists(atPath: path)
+    ///
+    /// Pass `withMetadata` when the caller then stores Mac metadata with the file. Off macOS that
+    /// writes an AppleDouble companion (`._<name>`, RFC 1740 Appendix B), so a name whose companion
+    /// exists is taken too. A plain copy must not ask for this: a companion copied just before its
+    /// main file would push that file to another name.
+    static func uniqueName(for name: String, in directory: URL, withMetadata: Bool = false) -> String {
+        func exists(_ url: URL) -> Bool {
+            (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
+                || FileManager.default.fileExists(atPath: url.path)
+        }
+        return uniqueName(for: name) { candidate in
+            let url = directory.appendingPathComponent(candidate)
+            #if os(macOS)
+            return exists(url)
+            #else
+            return exists(url) || (withMetadata && exists(DiskImageSession.appleDoubleURL(for: url)))
+            #endif
+        }
+    }
+
+    /// Copies `files` into `directory`, each under a free name.
+    ///
+    /// A file and its AppleDouble companion (`._<name>`, RFC 1740 Appendix B) are copied as a pair
+    /// with one new name. A name whose companion exists is taken as well, or the leftover companion
+    /// would give the new file the icon and resource fork of another one.
+    static func copyFiles(_ files: [URL], into directory: URL) throws {
+        let dropped = Set(files.map(\.standardizedFileURL.path))
+        func isPresent(_ url: URL) -> Bool {
+            (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
+        }
+        for file in files {
+            let name = file.lastPathComponent
+            let folder = file.deletingLastPathComponent()
+            if name.hasPrefix("._"), name.count > 2 {
+                let main = folder.appendingPathComponent(String(name.dropFirst(2)))
+                // Copied together with its main file.
+                if dropped.contains(main.standardizedFileURL.path) { continue }
+            }
+            let newName = uniqueName(for: name) { candidate in
+                isPresent(directory.appendingPathComponent(candidate))
+                    || isPresent(directory.appendingPathComponent("._" + candidate))
+            }
+            try FileManager.default.copyItem(at: file, to: directory.appendingPathComponent(newName))
+            let companion = folder.appendingPathComponent("._" + name)
+            #if os(macOS)
+            // macOS copies the metadata itself; only a companion that was dropped too is a file.
+            let hasCompanion = dropped.contains(companion.standardizedFileURL.path) && isPresent(companion)
+            #else
+            let hasCompanion = isPresent(companion)
+            #endif
+            if hasCompanion {
+                try FileManager.default.copyItem(at: companion, to: directory.appendingPathComponent("._" + newName))
+            }
         }
     }
 }

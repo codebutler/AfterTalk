@@ -183,6 +183,17 @@ struct MCPHardeningTests {
         #expect(CredentialRef(username: "u", passwordEnv: name).resolve().password == "s3cret")
     }
 
+    @Test("Only clients that may change things can turn off the masking of captured passwords")
+    func credentialMasking() {
+        for (allowed, argument, masked) in [(true, nil, true), (true, false, false), (false, nil, true), (false, false, true)]
+            as [(Bool, Bool?, Bool)] {
+            MCPStoredSecrets.$areAllowed.withValue(allowed) {
+                let args: [String: Value] = argument.map { ["redact_credentials": .bool($0)] } ?? [:]
+                #expect(MCPToolRegistrar.redactsCredentials(args) == masked)
+            }
+        }
+    }
+
     @Test("Read-only clients cannot use passwords stored on this computer")
     func readOnlyClientsCannotUseStoredPasswords() async throws {
         let name = "AFTERTALK_TEST_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"

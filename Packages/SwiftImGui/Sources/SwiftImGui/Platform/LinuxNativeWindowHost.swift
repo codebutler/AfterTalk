@@ -93,6 +93,8 @@ final class LinuxNativeWindowHost: NativeWindowHost {
     private var pendingDropPosition: ImVec2?
     private(set) var focusedWindowKey: String?
     private(set) var hoveredWindowID: SDL_WindowID = 0
+    /// The window each held mouse button was pressed in.
+    private var pressedWindowIDs: [UInt8: SDL_WindowID] = [:]
     private(set) var hasAnyFocusedWindow: Bool = true
 
     func windowOriginTopLeft(forKey key: String) -> ImVec2? {
@@ -112,31 +114,53 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         return ImVec2(gx, gy)
     }
 
-    func pointerLocation(inWindowKey key: String) -> ImVec2? {
-        guard let handle = handlesByKey[key], handle.isVisible else { return nil }
-        // On Wayland/X11, hoveredWindowID tracks the window directly under the pointer.
-        if hoveredWindowID == handle.windowID {
+    /// Top-level window keys, most recently focused first. Neither X11 nor Wayland tells a client
+    /// how its windows are stacked; window managers raise a window when it gets the focus.
+    private var focusOrder: [String] = []
+
+    private func moveToFrontOfFocusOrder(_ key: String) {
+        focusOrder.removeAll { $0 == key }
+        focusOrder.insert(key, at: 0)
+    }
+
+    private static let isWayland = unsafe SDL_GetCurrentVideoDriver().map { unsafe String(cString: $0) } == "wayland"
+
+    /// The one window under the pointer, and where in it.
+    private func windowUnderPointer() -> (key: String, location: ImVec2)? {
+        func location(_ x: Float, _ y: Float, in handle: LinuxNativeWindowHandle) -> ImVec2? {
+            guard handle.isVisible, x >= 0, y >= 0, x <= handle.currentSize.x, y <= handle.currentSize.y else { return nil }
+            return ImVec2(x, y)
+        }
+        let entered = SDL_GetMouseFocus().flatMap { handlesByWindowID[SDL_GetWindowID($0)] }
+
+        if Self.isWayland {
+            // While a button is held, the window it was pressed in keeps receiving the pointer, also
+            // outside its edges. Wayland never tells a client where its windows are, so which window
+            // is there stays unknown until the button is released.
             var lx: Float = 0
             var ly: Float = 0
             _ = SDL_GetMouseState(&lx, &ly)
-            if lx >= 0, ly >= 0, lx <= handle.currentSize.x, ly <= handle.currentSize.y {
-                return ImVec2(lx, ly)
-            }
+            return entered.flatMap { handle in location(lx, ly, in: handle).map { (handle.key, $0) } }
         }
-        // X11 fallback using global screen coordinates when dragging across windows.
+
+        // X11 has screen coordinates. SDL's idea of the entered window settles which of several
+        // overlapping windows is in front, but right after a drag it can still be the window where
+        // the drag began. The coordinates show that, and the most recently focused window is taken.
         var gx: Float = 0
         var gy: Float = 0
         _ = SDL_GetGlobalMouseState(&gx, &gy)
-        var wx: Int32 = 0
-        var wy: Int32 = 0
-        if SDL_GetWindowPosition(handle.sdlWindow, &wx, &wy) {
-            let lx = gx - Float(wx)
-            let ly = gy - Float(wy)
-            if lx >= 0, ly >= 0, lx <= handle.currentSize.x, ly <= handle.currentSize.y {
-                return ImVec2(lx, ly)
-            }
+        for handle in [entered].compactMap(\.self) + focusOrder.compactMap({ handlesByKey[$0] }) {
+            var wx: Int32 = 0
+            var wy: Int32 = 0
+            guard SDL_GetWindowPosition(handle.sdlWindow, &wx, &wy) else { continue }
+            if let point = location(gx - Float(wx), gy - Float(wy), in: handle) { return (handle.key, point) }
         }
         return nil
+    }
+
+    func pointerLocation(inWindowKey key: String) -> ImVec2? {
+        guard let under = windowUnderPointer(), under.key == key else { return nil }
+        return under.location
     }
 
     var isAppActive: Bool {
@@ -173,6 +197,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
             let wid = event.window.windowID
             if let handle = handlesByWindowID[wid] {
                 focusedWindowKey = handle.key
+                if !handle.isPopup { moveToFrontOfFocusOrder(handle.key) }
                 hasAnyFocusedWindow = true
                 // Dismiss menu/combo popups if focus moved to a different non-popup window.
                 if NativeWindowManager.shared.hasOpenMenuOrComboPopup,
@@ -223,8 +248,16 @@ final class LinuxNativeWindowHost: NativeWindowHost {
                 handle.isHovered = false
             }
 
+        case SDL_EVENT_MOUSE_BUTTON_UP.rawValue:
+            // X11 reports the release to the window under the pointer. The window where the drag
+            // began has to see it: otherwise its drag goes on and is dropped at some later click.
+            if let pressed = pressedWindowIDs.removeValue(forKey: event.button.button), handlesByWindowID[pressed] != nil {
+                event.button.windowID = pressed
+            }
+
         case SDL_EVENT_MOUSE_BUTTON_DOWN.rawValue:
             let wid = event.button.windowID
+            pressedWindowIDs[event.button.button] = wid
             if let handle = handlesByWindowID[wid] {
                 if NativeWindowManager.shared.hasOpenMenuOrComboPopup,
                    !NativeWindowManager.shared.isMenuOrComboPopup(windowKey: handle.key) {
@@ -438,6 +471,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
 
         handlesByKey[key] = handle
         handlesByWindowID[handle.windowID] = handle
+        moveToFrontOfFocusOrder(key)
         return handle
     }
 
@@ -515,6 +549,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         guard let linux = handle as? LinuxNativeWindowHandle else { return }
 
         handlesByKey.removeValue(forKey: linux.key)
+        focusOrder.removeAll { $0 == linux.key }
         handlesByWindowID.removeValue(forKey: linux.windowID)
         if focusedWindowKey == linux.key {
             focusedWindowKey = nil

@@ -479,11 +479,13 @@ struct P2PLinkAndGuestTests {
         private let lock = NSLock()
         private var published: [(topic: String, content: String)] = []
         private var blocked = false
+        private var relayCount: Int?
 
         init(_ client: InMemorySignalingClient) { self.client = client }
 
         var events: AsyncStream<SignalingEvent> { client.events }
-        func block() { lock.withLock { blocked = true } }
+        func block(_ on: Bool = true) { lock.withLock { blocked = on } }
+        func setRelayCount(_ count: Int) { lock.withLock { relayCount = count } }
         func contents(_ topic: String) -> [String] {
             lock.withLock { published.filter { $0.topic == topic }.map(\.content) }
         }
@@ -492,7 +494,10 @@ struct P2PLinkAndGuestTests {
         func stop() async { await client.stop() }
         func subscribe(topicTag: String, since: Int64?) async { await client.subscribe(topicTag: topicTag, since: since) }
         func unsubscribe(topicTag: String) async { await client.unsubscribe(topicTag: topicTag) }
-        func connectedRelayCount() async -> Int { await client.connectedRelayCount() }
+        func connectedRelayCount() async -> Int {
+            if let relayCount = lock.withLock({ relayCount }) { return relayCount }
+            return await client.connectedRelayCount()
+        }
         func publish(topicTag: String, content: String, ephemeral: Bool) async throws {
             let pass = lock.withLock {
                 published.append((topicTag, content))
@@ -665,6 +670,59 @@ struct P2PLinkAndGuestTests {
         })
         await aliceNode.stop()
         await bobAgain.stop()
+    }
+
+    @Test("An offer nobody answered is replaced, so two online peers find each other")
+    func lostOffer() async throws {
+        let hub = InMemorySignalingHub()
+        let alice = try identity(105), bob = try identity(106)
+        let pairTopic = TrysteroTopics.pairwiseTopicHash(alice.peerID, bob.peerID)
+        let aliceSignaling = RecordingSignaling(await hub.makeClient())
+        let bobSignaling = RecordingSignaling(await hub.makeClient())
+        let aliceNode = manager(alice, store: store(trusting: bob), signaling: aliceSignaling)
+        let bobNode = manager(bob, store: store(trusting: alice), signaling: bobSignaling)
+        // Both offers are lost on the way.
+        aliceSignaling.block()
+        bobSignaling.block()
+        await aliceNode.start()
+        await bobNode.start()
+        #expect(await poll {
+            let a = await aliceNode.snapshot().connectionStates[bob.peerID], b = await bobNode.snapshot().connectionStates[alice.peerID]
+            return a == .connecting && b == .connecting
+                && !aliceSignaling.contents(pairTopic).isEmpty && !bobSignaling.contents(pairTopic).isEmpty
+        })
+        aliceSignaling.block(false)
+        bobSignaling.block(false)
+
+        // A recent offer may still be answered.
+        let sent = aliceSignaling.contents(pairTopic).count
+        await aliceNode.recoverLinks()
+        #expect(aliceSignaling.contents(pairTopic).count == sent)
+        await aliceNode.recoverLinks(offerLifetime: .zero)
+        #expect(await poll {
+            let a = await isConnected(aliceNode, to: bob), b = await isConnected(bobNode, to: alice)
+            return a && b
+        })
+        await aliceNode.stop()
+        await bobNode.stop()
+    }
+
+    @Test("An offer made while no relay was connected is sent again once one is")
+    func offerWithoutRelay() async throws {
+        let alice = try identity(107), bob = try identity(108)
+        let pairTopic = TrysteroTopics.pairwiseTopicHash(alice.peerID, bob.peerID)
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        signaling.setRelayCount(0)
+        let node = manager(alice, store: store(trusting: bob), signaling: signaling)
+        await node.start()
+        #expect(await poll { signaling.contents(pairTopic).count == 1 })
+        #expect(await poll { await node.snapshot().connectionStates[bob.peerID] == .connecting })
+        await node.recoverLinks()
+        #expect(await node.snapshot().connectionStates[bob.peerID] == .connecting)
+        signaling.setRelayCount(1)
+        await node.recoverLinks()
+        #expect(await poll { signaling.contents(pairTopic).count == 2 })
+        await node.stop()
     }
 
     private func transportPair() throws -> (WebRTCDataChannelTransport, WebRTCDataChannelTransport) {

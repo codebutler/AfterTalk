@@ -361,6 +361,8 @@ public actor P2PManager {
         let isOfferer: Bool
         var localOfferSDP: String?
         var answered: Bool
+        /// False for an own offer published while no relay was connected: nobody can have seen it.
+        var reachedRelay = true
         let createdAt = ContinuousClock.now
     }
 
@@ -1429,11 +1431,13 @@ public actor P2PManager {
         await recoverLinks(grace: .zero)
     }
 
-    /// Looks after links that are not up: replaces failed trusted ones, with growing pauses, and
-    /// drops guests that failed or never connected. In-memory links have no failure state.
+    /// Looks after links that are not up: replaces failed trusted ones and those whose offer
+    /// nobody answered, with growing pauses, and drops guests that failed or never connected.
+    /// In-memory links have no failure state.
     func recoverLinks(
         grace: Duration = P2PManager.linkFailureGrace,
-        guestTimeout: Duration = P2PManager.guestConnectTimeout
+        guestTimeout: Duration = P2PManager.guestConnectTimeout,
+        offerLifetime: Duration = P2PManager.offerLifetime
     ) async {
         guard inMemoryPeerNetwork == nil else { return }
         for key in Array(activeSessions.keys) {
@@ -1446,33 +1450,55 @@ public actor P2PManager {
                 linkFailures.removeValue(forKey: key)
                 await announceLinkIfUp(peerID: key)
             case .connecting:
-                // A trusted peer may simply be offline; the offer stays open for it.
-                if session.isPublicGuest, now - session.startedAt > guestTimeout {
-                    await disconnectPeerImmediately(peerID: key)
+                if session.isPublicGuest {
+                    if now - session.startedAt > guestTimeout { await disconnectPeerImmediately(peerID: key) }
+                    continue
                 }
-            case .offline, .natBlockedTurnNeeded:
-                var failure = linkFailures[key] ?? LinkFailure(nextAttempt: now + grace)
-                if now >= failure.nextAttempt {
-                    guard !session.isPublicGuest, let peer = trustStore.trustedPeer(for: key) else {
-                        await disconnectPeerImmediately(peerID: key)
-                        continue
-                    }
-                    failure.attempts += 1
-                    // 10 s, 20 s, 40 s ... up to 5 minutes.
-                    failure.nextAttempt = now + .seconds(min(300, 5 << min(failure.attempts, 6)))
-                    linkFailures[key] = failure
-                    p2pLogger.info("Link to \(key.prefix(12)) is down; offering again (attempt \(failure.attempts))")
-                    await replaceLink(
-                        peerID: key,
-                        encryptionPublicKeyHex: peer.encryptionPublicKeyHex,
-                        displayName: peer.displayName,
-                        isPublicGuest: false
-                    )
+                // Relays do not store offers (kind 20000 is ephemeral, NIP-01), and ICE starts its
+                // failure timer only once an answer arrives. An offer that got lost, or that a peer
+                // missed because it was offline, would leave this link connecting forever.
+                guard let offer = pendingWebRTCTransports[key], offer.nonce == session.sessionNonce,
+                      offer.isOfferer, !offer.answered else { continue }
+                if offer.reachedRelay {
+                    guard now - offer.createdAt > offerLifetime,
+                          now >= linkFailures[key]?.nextAttempt ?? now else { continue }
                 } else {
+                    guard await signaling.connectedRelayCount() > 0,
+                          activeSessions[key]?.sessionNonce == session.sessionNonce,
+                          pendingWebRTCTransports[key]?.answered == false else { continue }
+                }
+                await offerAgain(to: key, after: linkFailures[key] ?? LinkFailure(nextAttempt: now))
+            case .offline, .natBlockedTurnNeeded:
+                let failure = linkFailures[key] ?? LinkFailure(nextAttempt: now + grace)
+                if now < failure.nextAttempt {
                     linkFailures[key] = failure
+                } else if session.isPublicGuest {
+                    await disconnectPeerImmediately(peerID: key)
+                } else {
+                    await offerAgain(to: key, after: failure)
                 }
             }
         }
+    }
+
+    /// Replaces the link to a trusted peer that is down or was never answered, and sets the time
+    /// before which that is not done again: 10 s, 20 s, 40 s ... up to 5 minutes.
+    private func offerAgain(to key: String, after previous: LinkFailure) async {
+        guard let peer = trustStore.trustedPeer(for: key) else {
+            await disconnectPeerImmediately(peerID: key)
+            return
+        }
+        var failure = previous
+        failure.attempts += 1
+        failure.nextAttempt = .now + .seconds(min(300, 5 << min(failure.attempts, 6)))
+        linkFailures[key] = failure
+        p2pLogger.info("Link to \(key.prefix(12)) is not up; offering again (attempt \(failure.attempts))")
+        await replaceLink(
+            peerID: key,
+            encryptionPublicKeyHex: peer.encryptionPublicKeyHex,
+            displayName: peer.displayName,
+            isPublicGuest: false
+        )
     }
 
     /// Discards a peer's link and sends a fresh offer.
@@ -2158,6 +2184,11 @@ public actor P2PManager {
             }
             cur.localOfferSDP = offerSDP
             pendingWebRTCTransports[key] = cur
+            // Publishing without a relay succeeds silently; `recoverLinks` sends a new offer once
+            // one is connected.
+            if await signaling.connectedRelayCount() == 0, pendingWebRTCTransports[key]?.nonce == sessionNonce {
+                pendingWebRTCTransports[key]?.reachedRelay = false
+            }
 
             if let theirEnc = Data(p2pHexString: encryptionPublicKeyHex),
                let pairKey = try? identity.derivePairwiseKey(peerEncryptionPublicKey: theirEnc) {

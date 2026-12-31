@@ -329,9 +329,7 @@ public actor DSIServer: AFPServerTransport {
         acceptingSessions = false
         let active = Array(sessions.values)
         sessions.removeAll()
-        for session in active {
-            await session.terminate(reason: reason, sendCloseSession: true)
-        }
+        await Self.terminate(active, reason: reason)
     }
 
     public func stopListening() async {
@@ -458,6 +456,7 @@ public actor DSIServer: AFPServerTransport {
     func maintainSessions() async {
         let now = ContinuousClock.now
         let snapshot = Array(sessions.values)
+        var expired: [DSIServerSessionImpl] = []
         for session in snapshot {
             if await session.isSleeping(now: now) {
                 continue
@@ -466,13 +465,24 @@ public actor DSIServer: AFPServerTransport {
             if await session.isOverdue(now: now, limit: Self.loginDeadline) {
                 logger.info("DSI session \(session.sessionID) never logged in; closing it")
                 removeSession(session.sessionID)
-                await session.terminate(reason: .timedOut, sendCloseSession: true)
+                expired.append(session)
             } else if idle >= timing.maintenanceTimeout {
                 logger.info("DSI session \(session.sessionID) timed out after \(idle)")
                 removeSession(session.sessionID)
-                await session.terminate(reason: .timedOut, sendCloseSession: true)
+                expired.append(session)
             } else {
                 await session.sendTickle()
+            }
+        }
+        // Last, so that no session waits for its tickle behind one that is slow to close.
+        await Self.terminate(expired, reason: .timedOut)
+    }
+
+    /// End `sessions` at the same time: one client that stopped reading holds up only itself.
+    private static func terminate(_ sessions: [DSIServerSessionImpl], reason: AFPServerSessionEndReason) async {
+        await withTaskGroup(of: Void.self) { group in
+            for session in sessions {
+                group.addTask { await session.terminate(reason: reason, sendCloseSession: true) }
             }
         }
     }
@@ -1019,6 +1029,14 @@ actor DSIServerSessionImpl: AFPServerSession {
         pending.removeAll()
     }
 
+    /// Longest wait for the client to take the closing DSICloseSession.
+    private static let closeSessionDeadline: TimeAmount = .seconds(2)
+
+    /// End the session and close its connection.
+    ///
+    /// DSICloseSession expects no reply. It queues behind every reply not yet sent, so a client that stopped reading (asleep,
+    /// unplugged) would hold it until TCP gives up, minutes later or never. After
+    /// ``closeSessionDeadline`` the connection closes anyway, which fails the queued writes.
     func terminate(reason: AFPServerSessionEndReason, sendCloseSession: Bool) async {
         let wasClosed = isClosed
         isClosed = true
@@ -1032,6 +1050,10 @@ actor DSIServerSessionImpl: AFPServerSession {
 
         if !wasClosed && sendCloseSession && channel.isActive {
             let pkt = DSIPacketBuilder.closeSessionPacket(requestID: nextServerReqID())
+            let deadline = channel.eventLoop.scheduleTask(in: Self.closeSessionDeadline) { [channel] in
+                channel.close(promise: nil)
+            }
+            defer { deadline.cancel() }
             try? await channel.eventLoop.flatSubmit { [channel] in
                 guard channel.isActive else { return channel.eventLoop.makeSucceededVoidFuture() }
                 var buf = channel.allocator.buffer(capacity: pkt.count)
