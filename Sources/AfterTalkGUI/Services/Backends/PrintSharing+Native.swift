@@ -12,6 +12,7 @@ import AppleTalkCore
 import AirPrintBridge
 import Logging
 import PAPProtocol
+import Shared
 
 // MARK: - PrintSharingService Native Backend
 
