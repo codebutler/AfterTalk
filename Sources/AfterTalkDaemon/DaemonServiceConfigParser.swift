@@ -1187,7 +1187,7 @@ public enum DaemonServiceConfigParser {
                 } else if let obj = entry.objectValue {
                     // `name` is what people see. The printer may be registered under another name, so an address
                     // comes first when there is no target.
-                    let address = obj["address"]?.stringValue ?? ""
+                    let address = (obj["address"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     let target = obj["target"]?.stringValue ?? obj["appletalk_target"]?.stringValue
                         ?? (address.isEmpty ? obj["name"]?.stringValue : address) ?? ""
                     guard !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
