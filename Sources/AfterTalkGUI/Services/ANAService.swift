@@ -247,7 +247,6 @@ final class ANAChatWindow: Identifiable {
 final class ANAService {
     @State var machines: [ANALabMachine] = []
     @State var selectedMachineID: String?
-    @State var selectedViewTab: Int32 = 0 // 0 = Computers List, 1 = Observe Grid
     @State var isDiscovering: Bool = false
     @State var statusFeedback: String = ""
     @State var errorMessage: String = ""
@@ -308,7 +307,6 @@ final class ANAService {
     private var pendingTyping: (machineID: String, text: String)?
     /// The Mac of each copy that is running or waiting for its turn.
     @State var copyingMachineIDs: [String] = []
-    var copyItemsInProgress: Bool { !copyingMachineIDs.isEmpty }
     @State var copyItemsProgressFraction: Float = 0
     @State var copyItemsProgressLabel: String = ""
     @State var copyItemsErrorText: String = ""

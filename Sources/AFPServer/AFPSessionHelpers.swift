@@ -15,7 +15,7 @@ import Utilities
 
 /// Claimed once, from any task.
 final class OnceGate: @unchecked Sendable {
-    private let lock = ServerLock()
+    private let lock = PlatformLock()
     private var claimed = false
     func claim() -> Bool { lock.withLock { defer { claimed = true }; return !claimed } }
 }
@@ -241,7 +241,7 @@ struct AFPPathname: Equatable {
 final class AFPLoginThrottle: @unchecked Sendable {
     static let maxFailuresPerClient = 10
     static let window: Duration = .seconds(300)
-    private let lock = ServerLock()
+    private let lock = PlatformLock()
     private var failures: [String: (count: Int, since: ContinuousClock.Instant)] = [:]
 
     static func key(for address: AppleTalkAddress?) -> String {

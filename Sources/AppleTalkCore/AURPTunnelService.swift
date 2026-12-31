@@ -89,7 +89,7 @@ public enum AURPWireLinkRegistry {
     public typealias Factory = @Sendable (_ peerHost: String, _ peerPort: UInt16, _ localPort: UInt16) -> any AURPWireLink
 
     private final class Storage: @unchecked Sendable {
-        let lock = FrameDeviceLock()
+        let lock = PlatformLock()
         var customFactory: Factory?
     }
 
@@ -121,7 +121,7 @@ public enum AURPWireLinkRegistry {
 
 /// Deterministic in-memory bidirectional link pair for two-peer RFC 1504 testing.
 public final class AURPLoopbackWireLink: AURPWireLink, @unchecked Sendable {
-    private let lock = FrameDeviceLock()
+    private let lock = PlatformLock()
     private let localDI: AURPDomainIdentifier
     private let peerDI: AURPDomainIdentifier
     private weak var peer: AURPLoopbackWireLink?

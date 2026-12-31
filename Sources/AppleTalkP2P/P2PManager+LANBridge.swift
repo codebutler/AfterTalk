@@ -71,11 +71,6 @@ extension P2PManager {
         }
     }
 
-    /// Returns the currently active bridge router (user-managed if attached, else auto-started).
-    public func activeBridgeRouter() -> AppleTalkRouter? {
-        effectiveRouter
-    }
-
     /// Returns `true` when `P2PManager` is currently running an auto-started `.softSeed` bridge.
     public func isAutoManagedBridgeActive() -> Bool {
         autoManagedRouter != nil
@@ -86,12 +81,6 @@ extension P2PManager {
     public func activeBridgeRouterSnapshot() async -> RouterSnapshot? {
         guard let autoRouter = autoManagedRouter else { return nil }
         return await autoRouter.snapshot()
-    }
-
-    /// Updates the local interface discovery closure at runtime (for example, when GUI active
-    /// AppleTalk browsing interfaces change) and reconciles the auto-LAN bridge if active.
-    public func reconcileAutoLANBridgeNow() async {
-        await reconcileAutoLANBridge()
     }
 
     /// Reconciles the automatic safe `.softSeed` local AppleTalk LAN bridge against current

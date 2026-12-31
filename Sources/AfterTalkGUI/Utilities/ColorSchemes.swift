@@ -191,10 +191,6 @@ struct FinderLabelInfo {
     let name: String
     let rgb: (UInt8, UInt8, UInt8)
 
-    var colorVec4: ImVec4 {
-        ImVec4(Float(rgb.0) / 255.0, Float(rgb.1) / 255.0, Float(rgb.2) / 255.0, 1.0)
-    }
-
     var colorU32: ImU32 {
         IM_COL32(rgb.0, rgb.1, rgb.2)
     }

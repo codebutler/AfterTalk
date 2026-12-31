@@ -1,29 +1,16 @@
 // AfterTalkMCPBackend.swift
 // AfterTalkMCP
 //
-// What the MCP tools need from the program that hosts them, plus the generic
-// MCPInspectable GUI state protocol and JSON / CallTool.Result encoding helpers.
+// What the MCP tools need from the program that hosts them, plus JSON and
+// CallTool.Result encoding helpers.
 
 #if !os(WASI)
 public import Foundation
 public import MCP
 
-// MARK: - Generic Platinum GUI Inspection Protocol
-
-/// Protocol adopted by `AfterTalkGUI` subsystems (`AppState`, `BrowserSession`,
-/// Chooser, Settings, Packet Monitor, Services, etc.) so new screens appear
-/// automatically under `aftertalk://gui/state/{namespace}` with zero new `gui_*` tools.
-@MainActor
-public protocol MCPInspectable: AnyObject {
-    /// Top-level key inside the generic `aftertalk://gui/state` JSON tree.
-    var mcpNamespace: String { get }
-    /// Returns a JSON-encodable snapshot of this subsystem's live state.
-    func mcpSnapshotValue() -> Value
-}
-
 // MARK: - JSON / MCP.Value Conversion Helpers
 
-/// Helper utilities for converting between `Encodable`/`Decodable` Swift models,
+/// Helper utilities for converting between `Encodable` Swift models,
 /// `MCP.Value`, and dual `CallTool.Result` responses (`structuredContent` + `TextContent`).
 public enum MCPValueCodec {
     private static let iso8601Encoder: JSONEncoder = {
@@ -38,12 +25,6 @@ public enum MCPValueCodec {
         enc.dateEncodingStrategy = .iso8601
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         return enc
-    }()
-
-    private static let iso8601Decoder: JSONDecoder = {
-        let dec = JSONDecoder()
-        dec.dateDecodingStrategy = .iso8601
-        return dec
     }()
 
     /// Encodes any `Encodable` value into an `MCP.Value`.
@@ -62,12 +43,6 @@ public enum MCPValueCodec {
             return "{}"
         }
         return str
-    }
-
-    /// Decodes an arguments dictionary (`[String: Value]`) into a strongly typed `Decodable` struct.
-    public static func decodeArguments<T: Decodable>(_ type: T.Type, from arguments: [String: Value]) throws -> T {
-        let data = try JSONEncoder().encode(Value.object(arguments))
-        return try iso8601Decoder.decode(T.self, from: data)
     }
 
     /// Builds a standard dual-format `CallTool.Result` with both `structuredContent`

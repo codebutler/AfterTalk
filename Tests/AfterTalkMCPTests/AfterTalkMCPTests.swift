@@ -10,7 +10,7 @@
 // - Classic Mac FileTarget archives (.bin/.hqx), resource forks (vers/STR/STR#/snd WAV), & icons (PNG)
 // - Packet dissector (talk_decode_packet) + AFP Cleartxt Passwrd credential redaction
 // - Managed service lifecycle (retro_proxy, time_server SNTP)
-// - Generic MCPInspectable GUI state slicing, gui_dispatch, gui_screenshot PNG, & MCPEventBus
+// - Generic GUI state slicing, gui_dispatch, gui_screenshot PNG, & MCPEventBus
 // - Shared library helpers (NBPNameParser, MCPPathNormalizer, LocalMCPHTTPServer guards)
 
 import AfterTalkDaemon
@@ -665,7 +665,7 @@ struct AfterTalkMCPTests {
         await backend.shutdown()
     }
 
-    // MARK: - 7. Generic MCPInspectable GUI State, Dispatch, Screenshot & EventBus
+    // MARK: - 7. Generic GUI State, Dispatch, Screenshot & EventBus
 
     @Test("GUI-attached backend exposes gui_get_state slicing, gui_dispatch, gui_screenshot, and aftertalk://gui/state")
     func testGUIBackendAndStateSlicing() async throws {

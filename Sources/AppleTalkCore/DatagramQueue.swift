@@ -9,6 +9,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
+import Utilities
 
 /// How a pop ended when it tried to park. File scope, not local to the
 /// closure: Swift 6.2.1 on macOS crashes generating IR for a closure-local
@@ -42,7 +43,7 @@ public final class DatagramQueue: @unchecked Sendable {
         var timer: Task<Void, Never>?
     }
 
-    private let lock = FrameDeviceLock()
+    private let lock = PlatformLock()
     private let capacity: Int
     private let whenFull: OverflowPolicy
     private let sleep: @Sendable (Duration) async throws -> Void

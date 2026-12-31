@@ -1445,17 +1445,6 @@ public actor GrayShareClient {
         guard hdr.errorCode == 0 else { throw GrayShareClientError.serverError(hdr.errorCode) }
     }
 
-    /// Opcode `0x06` -> `0x07`: Query printer capability selector.
-    public func queryCapability(jobToken: UInt32, selector: UInt32) async throws -> UInt32 {
-        var payload = Data(capacity: 8)
-        appendBE32(jobToken, to: &payload)
-        appendBE32(selector, to: &payload)
-        let (hdr, body) = try await rpc(opcode: .queryCapabilityRequest, payload: payload)
-        guard hdr.errorCode == 0 else { throw GrayShareClientError.serverError(hdr.errorCode) }
-        guard body.count >= 4 else { throw GrayShareClientError.malformedReply }
-        return readBE32(body, at: body.startIndex)
-    }
-
     /// Opcode `0x0A` -> `0x0B`: Get printer status word.
     public func getStatus(jobToken: UInt32) async throws -> UInt32 {
         var payload = Data(capacity: 4)

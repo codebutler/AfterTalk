@@ -4,6 +4,8 @@
 // The receiving side of a client that asks several questions over one transport, such as a zone
 // inspection or a ping session.
 
+import Utilities
+
 /// Reads a transport in one loop and hands the datagrams to a caller that waits with deadlines.
 ///
 /// The transport then never has two reads pending, and a deadline does not depend on whether its
@@ -11,7 +13,7 @@
 final class AppleTalkDatagramInbox: @unchecked Sendable {
     private let io: any AppleTalkDatagramIO
     private let queue: DatagramQueue
-    private let lock = FrameDeviceLock()
+    private let lock = PlatformLock()
     private var reader: Task<Void, Never>?
 
     /// - Parameter capacity: Datagrams kept while the caller does something else. When there are more,

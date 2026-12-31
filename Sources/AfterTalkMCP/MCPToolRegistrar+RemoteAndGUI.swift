@@ -632,7 +632,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "gui_get_state",
-            description: "Read any slice (or the full MCPInspectable tree) of the LOCAL host AfterTalk desktop app's state: focused window, open Finder/DiskImage windows & selected items, Chooser, active alerts/notices, helper diagnostics, settings, and live services. Requires AfterTalk running with MCP Bridge enabled in Settings -> MCP; inspects the host GUI, not a remote Mac.",
+            description: "Read any slice (or the full tree) of the LOCAL host AfterTalk desktop app's state: focused window, open Finder/DiskImage windows & selected items, Chooser, active alerts/notices, helper diagnostics, settings, and live services. Requires AfterTalk running with MCP Bridge enabled in Settings -> MCP; inspects the host GUI, not a remote Mac.",
             inputSchema: objSchema(properties: [
                 "path": ["type": "string", "description": "Optional JSON-pointer/dotted path (e.g. 'focused', 'windows', 'windows/0/selection', 'chooser', 'settings', 'diagnostics', 'packet_monitor')."],
             ]),
