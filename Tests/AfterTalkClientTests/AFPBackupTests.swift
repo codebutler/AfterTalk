@@ -1200,6 +1200,32 @@ extension AFPBackupTests {
         task.cancel()
     }
 
+    @Test("A cancelled run leaves no folder behind", .timeLimit(.minutes(1)))
+    func cancelledRunIsRemoved() async throws {
+        let root = try makeTempDir("cancel-src"), destination = try makeTempDir("cancel-dst")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        for name in ["A", "B", "C"] { try Data("text".utf8).write(to: root.appendingPathComponent(name)) }
+        let (server, task, port) = try await startLoopbackAFPServer(volumeRoot: root)
+        let config = job(port: port, destination: destination)
+        let session = try await openGuestSession(port: port)
+        let run = try await Task {
+            try await AFPBackupEngine.runBackup(session: session, config: config) { update in
+                // The callback runs in the backup's own task.
+                if update.filesProcessed == 1, update.phase == .backingUp { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }.value
+        #expect(run.status == .cancelled)
+        #expect(run.entries.count < 3 && run.errors.isEmpty)
+        #expect(run.filesCopied == run.entries.count)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+        await session.disconnect()
+        await server.stop()
+        task.cancel()
+    }
+
     /// The actions in the order of the file names.
     private func actions(_ manifest: AFPBackupSnapshotManifest) -> [AFPBackupEntryAction] {
         manifest.entries.sorted { $0.relativePath < $1.relativePath }.map(\.action)

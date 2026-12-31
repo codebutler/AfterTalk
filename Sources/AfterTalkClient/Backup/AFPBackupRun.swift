@@ -212,7 +212,11 @@ struct AFPBackupRun {
                 Self.logger.warning("Hard-link fallback for \(item.relativePath): \(error.localizedDescription)")
             }
         }
-        return dryRun ? .wouldCopy : await copy(item, index: index)
+        if dryRun { return .wouldCopy }
+        let outcome = await copy(item, index: index)
+        // A cancelled request can end with any error, for example that the connection is gone.
+        if case .failed = outcome, Task.isCancelled { return .cancelled }
+        return outcome
     }
 
     /// The one place that turns an outcome into counts and a record.
