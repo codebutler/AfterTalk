@@ -528,7 +528,13 @@ final class FSKitMountService {
     @State var linuxFuseStatus: LinuxFuseStatusInfo = .unavailable
     @State var linuxMountBaseDirectory: String = "/Volumes"
     @State var isMounting: Bool = false
-    @State var statusMessage: String = "Volumes mount into YoreFS (/Volumes/) and open in AfterTalk Finder."
+    /// Idle status line; empty where `extensionStatus` reports that this page cannot mount.
+    private static var idleStatusMessage: String {
+        WASIVirtualEnvironment.isVirtualLANMode
+            ? "Volumes mount into YoreFS (/Volumes/) and open in AfterTalk Finder."
+            : ""
+    }
+    @State var statusMessage: String = FSKitMountService.idleStatusMessage
     @State var errorMessage: String = ""
 
     private var nextReqID: UInt32 = 1
@@ -713,7 +719,7 @@ final class FSKitMountService {
         }
         if !isMounting {
             statusMessage = mountedVolumes.isEmpty
-                ? "Volumes mount into YoreFS (/Volumes/) and open in AfterTalk Finder."
+                ? Self.idleStatusMessage
                 : "\(mountedVolumes.count) volume\(mountedVolumes.count == 1 ? "" : "s") mounted in YoreFS."
         }
     }

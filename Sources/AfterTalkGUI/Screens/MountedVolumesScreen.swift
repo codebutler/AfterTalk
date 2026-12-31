@@ -33,6 +33,8 @@ struct MountedVolumesScreen: Screen {
             OnWindowFocused { [self] in appState._focusedWindow = .mountedVolumes }
 
             let labels = appState.mountLabels
+            // Browser pages without a desktop have nowhere to mount (same rule as Select Volume).
+            let canOfferMount = appState.mountUIPlatform != .web || fskit.extensionStatus.isWorking
             ContentRegion { avail in
                 let originX = UI.cursorPos.x
                 let countStr = "\(PlatinumForm.plural(fskit.mountedVolumes.count, "Volume"))."
@@ -53,7 +55,7 @@ struct MountedVolumesScreen: Screen {
                 Child("##mounted_volumes_empty", size: ImVec2(-1, -bottomReserve),
                       childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
                     TextDisabled("No AfterTalk volumes are currently mounted.")
-                    TextDisabled(labels.mountedVolumesEmptyHint)
+                    TextDisabled(canOfferMount ? labels.mountedVolumesEmptyHint : labels.mountUnavailableAlertMessage)
                 }
                 .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
@@ -144,7 +146,7 @@ struct MountedVolumesScreen: Screen {
             let selected = fskit.selectedMountEntry
             DialogButtonBar(
                 leading: [
-                    DialogButton("Mount...", minWidth: 88) { [self] in
+                    DialogButton("Mount...", minWidth: 88, enabled: canOfferMount) { [self] in
                         appState.openChooserWindow(preferFinderDestination: true)
                     }
                 ],
