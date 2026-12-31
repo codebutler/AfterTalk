@@ -935,6 +935,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
             parentKey: parentKey
         )
         createdKeys.append(key)
+        handlesByKey[key] = handle
         popupParentsByKey[key] = parentKey
         return handle
     }
@@ -954,6 +955,9 @@ private final class MockNativeWindowHost: NativeWindowHost {
         let io = ImGui.GetIO()
         io.pointee.DisplaySize = handle.currentSize
         io.pointee.DeltaTime = 1.0 / 60.0
+        if let mouse = mousePositionByKey[handle.key] {
+            io.pointee.AddMousePosEvent(mouse.x, mouse.y)
+        }
         return true
     }
 
@@ -1000,6 +1004,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
     func bringAllToFront() {}
 
     var snapshotURLs: [URL] = []
+    var mousePositionByKey: [String: ImVec2] = [:]
 
     func captureSnapshot(handles: [NativeWindowHandle], focusedKey: String?, focusedOnly: Bool, to url: URL) {
         snapshotURLs.append(url)
@@ -1183,6 +1188,67 @@ struct NativeWindowManagerLifecycleTests {
         #expect(mgr.activeWindowCount == 1)
         #expect(mgr.activeOverlayCount == 0)
         #expect(host.destroyedKeys.contains("###browser_1"))
+    }
+
+    @Test("A tooltip shows with padding over a focused window and not over one without focus")
+    func tooltipNeedsWindowFocus() {
+        guard let sharedAtlas = CImGui_CreateSharedFontAtlas(),
+              let rootCtx = ImGuiBootstrap.configureContext(
+                dpiScale: 1.0,
+                showsMainWindow: false,
+                sharedFontAtlas: sharedAtlas,
+                nativeWindowMode: true
+              ) else {
+            Issue.record("Failed to create shared atlas or root ImGuiContext")
+            return
+        }
+        ImGui.GetIO().pointee.BackendFlags |= Int32(ImGuiBackendFlags_RendererHasTextures.rawValue)
+        CImGui_LoadDefaultVectorFont(13.0)
+
+        let host = MockNativeWindowHost()
+        let mgr = NativeWindowManager.shared
+        mgr.start(host: host, rootContext: rootCtx, sharedFontAtlas: sharedAtlas)
+        defer {
+            mgr.stop()
+            ImGui.DestroyContext(rootCtx)
+            CImGui_DestroySharedFontAtlas(sharedAtlas)
+        }
+
+        @MainActor func stepFrames() {
+            for _ in 0..<4 {
+                ImGuiBootstrap.prepareFrame()
+                mgr.beginFrame()
+                UIBuilder.render {
+                    Window("Main###main", size: ImVec2(300, 200)) {
+                        Button("Connect", size: ImVec2(200, 100)) {}
+                            .tooltip("Connect to Server")
+                    }
+                    Window("Other###other", size: ImVec2(300, 200)) {
+                        Text("Other")
+                    }
+                }
+                WindowFocusTracker.shared.endFrame()
+                mgr.endFrame()
+            }
+        }
+
+        host.mousePositionByKey["###main"] = ImVec2(100, 80)
+        stepFrames()
+        host.focusedWindowKey = "###main"
+        stepFrames()
+        #expect(mgr.activeOverlayCount == 1)
+        let tooltip = host.handlesByKey.first { $0.key.hasPrefix("__tooltip::") }?.value
+        // One line of 13-point text plus 5 points above and below.
+        #expect((tooltip?.currentSize.y ?? 0) >= 13 + 10)
+
+        host.focusedWindowKey = "###other"
+        stepFrames()
+        #expect(mgr.activeOverlayCount == 0)
+
+        host.focusedWindowKey = "###main"
+        host.isAppActive = false
+        stepFrames()
+        #expect(mgr.activeOverlayCount == 0)
     }
 
     @Test("Native combo popup opens, renders, and dismisses without crashing")

@@ -232,6 +232,13 @@ chore: prune stale screenshot fixtures
    - Keep Direct LAN WebSocket (`wss://`) **completely hidden from Browser `/admin/`** (browsers block `ws://` via Mixed Content on HTTPS origins and reject self-signed `wss://` with no JS certificate-pinning API; Browser `/admin/` is P2P WebRTC only). On native macOS/Linux, use automatic **TOFU** (`TrustCertificateDialog` with `View Certificate...`), never manual TLS fingerprint entry.
    - Simplify admin pairing copy to `"Admin Key:"` (accepting pasted `aftertalk://admin/...` deep links silently).
 
+### One way to make each UI element
+**IMPORTANT**: Each element below has one shared implementation, which owns its look and behavior. Use it, and change it there when it needs to look or act differently. **NEVER** draw a second version. `Tests/AfterTalkGUITests/OneWayTests.swift` fails the build for other ways to make them.
+
+| Element | Use | Owns |
+|---------|-----|------|
+| Tooltip | `.tooltip("...")` on a widget, `Tooltip.show(_:at:)` for something drawn on a `Canvas` | Pale yellow style, padding, maximum width and wrapping, placement, and no tooltips in a window without focus |
+
 ### Linux GUI & Headless Wayland Testing (Sway)
 To build `AfterTalkGUI` on Linux and verify native Wayland multi-window (`SDL_VIDEODRIVER=wayland`, `xdg_shell`, zero-config Sway auto-floating for fixed-size windows, overflowing `xdg_popup` menus, and a live `grim` compositor screenshot):
 
@@ -713,6 +720,7 @@ func Icon(...) { IconRenderer.drawIcon(...) }
 | `ImGui.SetWindowFocus` | `SetWindowFocus(name)` |
 | `ImGui.PushStyleColor/Pop` | `.styleColor(idx, color)` modifier |
 | `ImGui.PushStyleVar/Pop` | `.styleVar(idx, val)` modifier |
+| `ImGui.BeginTooltip` / `SetTooltip` | `.tooltip(string)` modifier (or `Tooltip.show` on a `Canvas`) |
 | Custom hit testing | `TapArea(id, size:) { }.onTap { }.onDoubleTap { }` |
 | `ImGui.Combo` | `Combo(id, currentItem: $binding, items:)` |
 

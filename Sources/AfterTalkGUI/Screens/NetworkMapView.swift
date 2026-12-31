@@ -864,6 +864,7 @@ struct NetworkMapView: Screen {
         var width: Float { maxX - minX }
         var height: Float { maxY - minY }
         var size: ImVec2 { ImVec2(width, height) }
+        var tooltipPlacement: Tooltip.Placement { .above(min: ImVec2(minX, minY), max: ImVec2(maxX, maxY)) }
 
         func contains(_ pt: ImVec2) -> Bool {
             pt.x >= minX && pt.x <= maxX && pt.y >= minY && pt.y <= maxY
@@ -1786,24 +1787,14 @@ struct NetworkMapView: Screen {
         //    or instant Platinum tooltip for service icons, orientation, and zoom buttons
         if let dropAction = activeDropAction,
            let targetEntry = screenNodes.first(where: { $0.layout.id == dropAction.targetNodeID }) {
-            drawPlatinumTooltip(
-                dl: dl,
-                anchor: targetEntry.rect,
-                bounds: rect,
-                icon: ImTextureID_Invalid,
-                title: dropAction.placardTitle,
-                subtitle: "",
-                isDark: isDark
-            )
+            Tooltip.showDropHint(dropAction.placardTitle, at: targetEntry.rect.tooltipPlacement)
         } else {
-            drawHoverTooltipIfNeeded(
-                dl: dl,
+            showHoverTooltipIfNeeded(
                 canvasRect: rect,
                 snapshot: snapshot,
                 screenNodes: screenNodes,
                 orientButtons: orientButtons,
-                zoomButtons: zoomButtons,
-                isDark: isDark
+                zoomButtons: zoomButtons
             )
         }
 
@@ -2463,14 +2454,12 @@ struct NetworkMapView: Screen {
 
     // MARK: - Instant Classic Mac Platinum Tooltip (Service Icons, Orientation & Zoom Controls)
 
-    private func drawHoverTooltipIfNeeded(
-        dl: UnsafeMutablePointer<ImDrawList>,
+    private func showHoverTooltipIfNeeded(
         canvasRect: ScreenRect,
         snapshot: NetworkMapSnapshot,
         screenNodes: [RenderedNodeInfo],
         orientButtons: OrientationButtonRects,
-        zoomButtons: ZoomButtonRects,
-        isDark: Bool
+        zoomButtons: ZoomButtonRects
     ) {
         // When keyboard-tabbing onto a mini service icon, show its 1-line Platinum tooltip even without mouse hover!
         if mapState.isKeyboardFocusVisible,
@@ -2479,15 +2468,7 @@ struct NetworkMapView: Screen {
            let entry = screenNodes.first(where: { $0.layout.id == selID }),
            let (_, iconRect) = entry.serviceIconRects.first(where: { $0.capability == focusedCap }) {
             let detail = Self.serviceTooltipDetail(for: entry.layout.node, capability: focusedCap, snapshot: snapshot)
-            drawPlatinumTooltip(
-                dl: dl,
-                anchor: iconRect,
-                bounds: canvasRect,
-                icon: ImTextureID_Invalid,
-                title: detail.title,
-                subtitle: "",
-                isDark: isDark
-            )
+            Tooltip.show(detail.title, at: iconRect.tooltipPlacement)
             return
         }
 
@@ -2496,65 +2477,25 @@ struct NetworkMapView: Screen {
 
         // Orientation button tooltips (concise 1-line text)
         if orientButtons.topDown.contains(mouse) {
-            drawPlatinumTooltip(
-                dl: dl,
-                anchor: orientButtons.topDown,
-                bounds: canvasRect,
-                icon: ImTextureID_Invalid,
-                title: "Top-Down Layout",
-                subtitle: "",
-                isDark: isDark
-            )
+            Tooltip.show("Top-Down Layout", at: orientButtons.topDown.tooltipPlacement)
             return
         }
         if orientButtons.leftToRight.contains(mouse) {
-            drawPlatinumTooltip(
-                dl: dl,
-                anchor: orientButtons.leftToRight,
-                bounds: canvasRect,
-                icon: ImTextureID_Invalid,
-                title: "Left-to-Right Layout",
-                subtitle: "",
-                isDark: isDark
-            )
+            Tooltip.show("Left-to-Right Layout", at: orientButtons.leftToRight.tooltipPlacement)
             return
         }
 
         // Zoom control tooltips (concise 1-line text)
         if zoomButtons.zoomOut.contains(mouse) {
-            drawPlatinumTooltip(
-                dl: dl,
-                anchor: zoomButtons.zoomOut,
-                bounds: canvasRect,
-                icon: ImTextureID_Invalid,
-                title: "Zoom Out (-)",
-                subtitle: "",
-                isDark: isDark
-            )
+            Tooltip.show("Zoom Out (-)", at: zoomButtons.zoomOut.tooltipPlacement)
             return
         }
         if zoomButtons.fit.contains(mouse) {
-            drawPlatinumTooltip(
-                dl: dl,
-                anchor: zoomButtons.fit,
-                bounds: canvasRect,
-                icon: ImTextureID_Invalid,
-                title: "Fit to Window (0)",
-                subtitle: "",
-                isDark: isDark
-            )
+            Tooltip.show("Fit to Window (0)", at: zoomButtons.fit.tooltipPlacement)
             return
         }
         if zoomButtons.zoomIn.contains(mouse) {
-            drawPlatinumTooltip(
-                dl: dl,
-                anchor: zoomButtons.zoomIn,
-                bounds: canvasRect,
-                icon: ImTextureID_Invalid,
-                title: "Zoom In (+)",
-                subtitle: "",
-                isDark: isDark
-            )
+            Tooltip.show("Zoom In (+)", at: zoomButtons.zoomIn.tooltipPlacement)
             return
         }
 
@@ -2565,15 +2506,7 @@ struct NetworkMapView: Screen {
                 if iconRect.contains(mouse) {
                     ImGui.SetMouseCursor(ImGuiMouseCursor(ImGuiMouseCursor_Hand.rawValue))
                     let detail = Self.serviceTooltipDetail(for: entry.layout.node, capability: cap, snapshot: snapshot)
-                    drawPlatinumTooltip(
-                        dl: dl,
-                        anchor: iconRect,
-                        bounds: canvasRect,
-                        icon: ImTextureID_Invalid,
-                        title: detail.title,
-                        subtitle: "",
-                        isDark: isDark
-                    )
+                    Tooltip.show(detail.title, at: iconRect.tooltipPlacement)
                     return
                 }
             }
@@ -2661,66 +2594,6 @@ struct NetworkMapView: Screen {
 
         case .workstation, .other:
             return (capability.displayName, node.fabric.displayName)
-        }
-    }
-
-    private func drawPlatinumTooltip(
-        dl: UnsafeMutablePointer<ImDrawList>,
-        anchor: ScreenRect,
-        bounds: ScreenRect,
-        icon: ImTextureID,
-        title: String,
-        subtitle: String,
-        isDark: Bool
-    ) {
-        let titleFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
-        let subFont = AppFonts.geneva ?? AppFonts.charcoalSmall
-        let titleSize: Float = 12.0
-        let subSize: Float = 11.0
-
-        let hasIcon = (icon != ImTextureID_Invalid)
-        let iconDim: Float = hasIcon ? 13.0 : 0.0
-        let iconGap: Float = hasIcon ? 5.0 : 0.0
-        let titleW = UI.calcTextSize(title, font: titleFont).x * (titleSize / 13.0) + iconDim + iconGap
-        let subW = subtitle.isEmpty ? 0 : UI.calcTextSize(subtitle, font: subFont).x * (subSize / 12.0)
-
-        let padX: Float = 8.0
-        let padY: Float = 5.0
-        let w = min(340.0, (max(titleW, subW) + padX * 2).rounded(.up))
-        let h = (padY * 2 + titleSize + (subtitle.isEmpty ? 0 : (3.0 + subSize))).rounded(.up)
-
-        var left = (anchor.minX + anchor.width * 0.5 - w * 0.5).rounded()
-        var top = (anchor.minY - h - 6.0).rounded()
-        if left < bounds.minX + 6 { left = bounds.minX + 6 }
-        if left + w > bounds.maxX - 6 { left = bounds.maxX - 6 - w }
-        if top < bounds.minY + 6 { top = (anchor.maxY + 6.0).rounded() }
-
-        let ttRect = ScreenRect(minX: left, minY: top, maxX: left + w, maxY: top + h)
-        let bgCol: ImU32 = isDark ? IM_COL32(0x38, 0x3B, 0x4A, 0xFA) : IM_COL32(0xFF, 0xFF, 0xD8, 0xFA)
-        let borderCol: ImU32 = isDark ? IM_COL32(0x7B, 0x81, 0x99, 0xFF) : IM_COL32(0x22, 0x22, 0x22, 0xFF)
-        let shadowCol: ImU32 = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x88) : IM_COL32(0x00, 0x00, 0x00, 0x48)
-        let titleCol: ImU32 = isDark ? IM_COL32(0xF0, 0xF2, 0xF8, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF)
-        let subCol: ImU32 = isDark ? IM_COL32(0xC8, 0xCC, 0xDC, 0xFF) : IM_COL32(0x38, 0x38, 0x38, 0xFF)
-
-        CImGui_DrawListAddRectFilled(dl, left + 2, top + 2, left + w + 2, top + h + 2, shadowCol)
-        CImGui_DrawListAddRectFilled(dl, left, top, left + w, top + h, bgCol)
-        drawBorderRect(dl: dl, rect: ttRect, color: borderCol)
-
-        var tx = left + padX
-        let ty = top + padY
-        if hasIcon {
-            CImGui_DrawListAddImage(dl, icon, tx, ty, tx + iconDim, ty + iconDim, IM_COL32(0xFF, 0xFF, 0xFF, 0xFF))
-            tx += iconDim + iconGap
-        }
-        title.withCString { cstr in
-            CImGui_DrawListAddText(dl, titleFont, titleSize, tx, ty, titleCol, cstr)
-        }
-        if !subtitle.isEmpty {
-            let sy = ty + titleSize + 3.0
-            let clippedSub = truncateText(subtitle, maxWidth: (w - padX * 2) / (subSize / 12.0), font: subFont)
-            clippedSub.withCString { cstr in
-                CImGui_DrawListAddText(dl, subFont, subSize, left + padX, sy, subCol, cstr)
-            }
         }
     }
 

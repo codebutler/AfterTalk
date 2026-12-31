@@ -1,38 +1,13 @@
 import CImGui
 
 extension UIComponent {
-    /// Shows a text tooltip when the previous item is hovered.
+    /// Shows a text tooltip while the previous item is hovered and its window has focus.
     public func tooltip(_ text: String, allowWhenDisabled: Bool = false) -> ModifiedComponent {
         let flags: ImGuiHoveredFlags = allowWhenDisabled ? ImGuiHoveredFlags(ImGuiHoveredFlags_AllowWhenDisabled.rawValue) : 0
         return modifier(
             after: {
                 if ImGui.IsItemHovered(flags) {
-                    if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
-                        let mouse = ImGui.GetMousePos()
-                        NativeWindowManager.shared.enqueueTooltip(anchor: ImVec2(mouse.x + 12, mouse.y + 18)) {
-                            ImGui.TextUnformatted(text, nil)
-                        }
-                    } else if ImGui.BeginTooltip() {
-                        ImGui.TextUnformatted(text, nil)
-                        ImGui.EndTooltip()
-                    }
-                }
-            }
-        )
-    }
-
-    /// Shows a rich tooltip built from content when the previous item is hovered.
-    public func tooltip(@UIBuilder content: @escaping () -> Void) -> ModifiedComponent {
-        modifier(
-            after: {
-                if ImGui.IsItemHovered(0) {
-                    if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
-                        let mouse = ImGui.GetMousePos()
-                        NativeWindowManager.shared.enqueueTooltip(anchor: ImVec2(mouse.x + 12, mouse.y + 18), content: content)
-                    } else if ImGui.BeginTooltip() {
-                        content()
-                        ImGui.EndTooltip()
-                    }
+                    Tooltip.show(text)
                 }
             }
         )
