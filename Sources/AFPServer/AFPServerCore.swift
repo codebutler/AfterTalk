@@ -535,8 +535,54 @@ final class AFPServerSharedState: @unchecked Sendable {
 
     /// Look up an active volume by name using authentic ASIP 6.2.0 MacRoman `FastRelString`
     /// (`s1[0x2904c]`; *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-121).
-    func volume(named name: String) -> LiveVolumeEntry? {
-        lock.withLock { liveVolumes.first { MacRomanFastRelString.equal($0.name, name) } }
+    ///
+    /// Clients before AFP 3.0 open a volume by the name that FPGetSrvrParms gave them. Pass their
+    /// `classicEncoding` to find volumes by ``classicName(of:encoding:)`` too.
+    func volume(named name: String, classicEncoding: MacScriptEncoding? = nil) -> LiveVolumeEntry? {
+        let volumes = allVolumes()
+        if let entry = volumes.first(where: { MacRomanFastRelString.equal($0.name, name) }) {
+            return entry
+        }
+        guard let classicEncoding else { return nil }
+        let wanted = classicEncoding.encodeWithReplacement(name)
+        let names = Self.classicNames(of: volumes, encoding: classicEncoding)
+        return zip(volumes, names).first { classicEncoding.foldBytes([UInt8]($1)) == classicEncoding.foldBytes([UInt8](wanted)) }?.0
+    }
+
+    /// The name of a volume as clients before AFP 3.0 see it, in the bytes of their script.
+    ///
+    /// A volume name has at most 27 characters there (*Inside AppleTalk, 2nd Ed.*, Ch. 13,
+    /// "Volume names"), and only characters of the Mac's script. FPGetSrvrParms, FPOpenVol and
+    /// FPGetVolParms must agree on it, or a volume that is listed cannot be mounted.
+    func classicName(of entry: LiveVolumeEntry, encoding: MacScriptEncoding) -> Data {
+        let volumes = allVolumes()
+        guard let index = volumes.firstIndex(where: { $0.volumeID == entry.volumeID }) else {
+            return encoding.encodeTruncated(entry.name, maxBytes: Self.maxClassicNameBytes)
+        }
+        return Self.classicNames(of: volumes, encoding: encoding)[index]
+    }
+
+    private static let maxClassicNameBytes = 27
+
+    /// One distinct name per volume. Names that fit keep their spelling, whatever the order of the
+    /// volumes; a shortened name that is already taken ends in "#2", "#3" and so on.
+    private static func classicNames(of volumes: [LiveVolumeEntry], encoding: MacScriptEncoding) -> [Data] {
+        let shortened = volumes.map { encoding.encodeTruncated($0.name, maxBytes: maxClassicNameBytes) }
+        let fits = zip(volumes, shortened).map { encoding.encode($0.name) == $1 }
+        var taken = Set(zip(shortened, fits).filter(\.1).map { encoding.foldBytes([UInt8]($0.0)) })
+        return volumes.indices.map { index in
+            if fits[index] { return shortened[index] }
+            var candidate = shortened[index]
+            var number = 2
+            while !taken.insert(encoding.foldBytes([UInt8](candidate))).inserted {
+                let suffix = Data("#\(number)".utf8)
+                candidate = encoding.encodeTruncated(
+                    volumes[index].name, maxBytes: maxClassicNameBytes - suffix.count
+                ) + suffix
+                number += 1
+            }
+            return candidate
+        }
     }
 
     /// Add (or replace by `volumeID`) a live volume in the shared registry.

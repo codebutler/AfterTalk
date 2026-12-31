@@ -1061,7 +1061,7 @@ extension AFPSessionHandler {
                 response.append(UInt8(utf8Bytes.count))
                 response.append(contentsOf: utf8Bytes)
             } else {
-                let nameBytes = config.macEncoding.encodeTruncated(entry.name, maxBytes: 27)
+                let nameBytes = shared.classicName(of: entry, encoding: config.macEncoding)
                 response.append(UInt8(nameBytes.count))
                 response.append(nameBytes)
             }

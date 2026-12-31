@@ -164,7 +164,7 @@ struct AFPErrorMapperTests {
         #expect(AFPErrorMapper.isRetryable(-5010))   // File busy
         #expect(AFPErrorMapper.isRetryable(-5014))   // Misc error
         #expect(!AFPErrorMapper.isRetryable(-5000))  // Access denied
-        #expect(!AFPErrorMapper.isRetryable(-5047))  // Already mounted
+        #expect(!AFPErrorMapper.isRetryable(-5047))  // Already logged in
         #expect(!AFPErrorMapper.isRetryable(0))
     }
 
@@ -200,3 +200,22 @@ struct AFPErrorMapperTests {
         }
     }
 }
+
+#if !os(WASI)
+@Suite("DSI receive backlog")
+struct FrameBacklogTests {
+    @Test("Reading pauses at the frame or byte limit and goes on once most is taken")
+    func limits() {
+        let frames = FrameBacklog()
+        for _ in 1..<FrameBacklog.maxFrames { #expect(!frames.add(bytes: 16)) }
+        #expect(frames.add(bytes: 16))
+        #expect(!frames.add(bytes: 16), "reading is paused only once")
+        for _ in 0..<(FrameBacklog.maxFrames - FrameBacklog.resumeFrames) { #expect(!frames.remove(bytes: 16)) }
+        #expect(frames.remove(bytes: 16))
+
+        let bytes = FrameBacklog()
+        #expect(bytes.add(bytes: FrameBacklog.maxBytes))
+        #expect(bytes.remove(bytes: FrameBacklog.maxBytes))
+    }
+}
+#endif

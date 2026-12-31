@@ -246,11 +246,13 @@ struct AFPUnpackCommand: AsyncParsableCommand {
             serverAddress = try AddressParser.parseAddress(host)
             node = localNode
         case "tashtalk":
-            let rawDev = serialDevice ?? interface ?? SerialPortDiscovery.availableDevices().first?.path ?? ""
-            let devPath = TashTalkConstants.parseSpec(rawDev) ?? rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !devPath.isEmpty else {
-                throw ValidationError("--serial-device <path> is required for --transport tashtalk.")
-            }
+            // "auto" finds the adapter by asking each serial port, as `aft afp connect` does. The
+            // first serial port of a computer is often something else.
+            let rawDev = serialDevice ?? interface ?? TashTalkConstants.autoDeviceToken
+            let trimmed = rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
+            let devPath = TashTalkConstants.isAutoSpec(trimmed)
+                ? TashTalkConstants.autoDeviceToken
+                : (TashTalkConstants.parseSpec(trimmed) ?? trimmed)
             networkTransport = .tashTalk(device: devPath)
             serverAddress = try AddressParser.parseAddress(host)
             node = localNode

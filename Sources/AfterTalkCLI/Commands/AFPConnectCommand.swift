@@ -890,6 +890,11 @@ struct AFPCommand: AsyncParsableCommand {
             if transportMode != "ethertalk" && transportMode != "ltoudp" && transportMode != "tashtalk" && transportMode != "tcp" {
                 throw ValidationError("Invalid transport. Use 'ethertalk', 'ltoudp', 'tashtalk', or 'tcp'.")
             }
+            if transportMode == "ltoudp", !LToUDPConstants.isMulticastGroup(ltoudpGroup) {
+                throw ValidationError(
+                    "--ltoudp-group '\(ltoudpGroup)' is not a multicast address (224.0.0.0 to 239.255.255.255). The standard group is \(LToUDPConstants.defaultMulticastGroup)."
+                )
+            }
             if let authUser, !authUser.isEmpty, authPassword.isEmpty {
                 throw ValidationError("--auth-user '\(authUser)' needs a non-empty password in AFTERTALK_SERVER_PASSWORD.")
             }
@@ -927,9 +932,7 @@ struct AFPCommand: AsyncParsableCommand {
             for spec in volume {
                 let parts = spec.split(separator: ":", maxSplits: 1)
                 guard parts.count == 2 else {
-                    logger.error("Invalid volume spec: \(spec)")
-                    logger.error("Expected format: local_path:VolumeName")
-                    Self.exit(withError: ExitCode(1))
+                    throw ValidationError("Invalid --volume '\(spec)'. Expected local_path:VolumeName.")
                 }
 
                 let localPath = String(parts[0])
@@ -943,8 +946,7 @@ struct AFPCommand: AsyncParsableCommand {
                 var isDir: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
                       isDir.boolValue else {
-                    logger.error("Volume path does not exist or is not a directory: \(localPath)")
-                    Self.exit(withError: ExitCode(1))
+                    throw ValidationError("The --volume folder does not exist or is not a folder: \(localPath)")
                 }
 
                 let vol = LocalFilesystemVolume(
@@ -981,8 +983,7 @@ struct AFPCommand: AsyncParsableCommand {
                     volumeID += 1
                     logger.info("Disk Image Volume (Read-Only): \(diskVol.name) -> \(imagePath) [\(diskVol.containerFormat.rawValue)]")
                 } catch {
-                    logger.error("Failed to open disk image '\(rawImageSpec)': \(error)")
-                    Self.exit(withError: ExitCode(1))
+                    throw ValidationError("Could not open the disk image '\(rawImageSpec)': \(error.localizedDescription)")
                 }
             }
 
@@ -1145,8 +1146,8 @@ struct AFPCommand: AsyncParsableCommand {
                 signal(SIGINT, SIG_DFL)
                 signal(SIGTERM, SIG_DFL)
             } catch {
-                logger.error("Server error: \(error)")
-                Self.exit(withError: ExitCode(1))
+                // Printed to standard error: log messages only appear with --log-level.
+                Self.exit(withError: error)
             }
         }
     }

@@ -14,6 +14,7 @@
 
 import Testing
 import Foundation
+import Utilities
 @testable import AFPServer
 @testable import AFPProtocol
 @testable import AppleTalkCore
@@ -512,3 +513,31 @@ struct LiveSharedFoldersAndP2PAuthTests {
     }
 }
 #endif
+
+@Suite("Volume names for older Macs")
+struct ClassicVolumeNameTests {
+    @Test("A volume with a long name is listed with a name that opens it")
+    func longNames() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aft-names-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let names = ["Accounting Department 2025 A", "Accounting Department 2025 B", "Short"]
+        let shared = AFPServerSharedState(
+            users: [],
+            volumes: names.enumerated().map {
+                LocalFilesystemVolume(name: $1, volumeID: UInt16($0 + 1), rootPath: root, readOnly: true)
+            },
+            volumeAccess: [:]
+        )
+        let encoding = MacScriptEncoding.macRoman
+        let entries = shared.allVolumes()
+        let listed = entries.map { encoding.decodeLossy(shared.classicName(of: $0, encoding: encoding)) }
+        #expect(Set(listed).count == 3)
+        #expect(listed.allSatisfy { $0.count <= 27 })
+        #expect(listed[2] == "Short")
+        for (entry, name) in zip(entries, listed) {
+            #expect(shared.volume(named: name, classicEncoding: encoding)?.volumeID == entry.volumeID, "\(name)")
+            #expect(shared.volume(named: entry.name)?.volumeID == entry.volumeID)
+        }
+    }
+}

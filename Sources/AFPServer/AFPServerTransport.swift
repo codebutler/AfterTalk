@@ -238,5 +238,4 @@ public enum AFPServerResultCode: Int32, Sendable {
     case insideTrashErr = -5044
     case pwdNeedsChangeErr = -5045
     case pwdPolicyErr = -5046
-    case diskQuotaExceeded = -5047
 }

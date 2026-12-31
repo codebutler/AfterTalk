@@ -6,6 +6,7 @@
 import ArgumentParser
 import Foundation
 import Shared
+import Utilities
 
 struct Cat: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "cat", abstract: "Display file contents")
@@ -24,7 +25,7 @@ struct Cat: AsyncParsableCommand {
         let rawText: String
         if let text = String(data: result.data, encoding: .utf8) {
             rawText = text
-        } else if let text = String(data: result.data, encoding: .macOSRoman) {
+        } else if let text = MacRomanCodec.decode(result.data) {
             rawText = text
         } else {
             print("(binary file, \(result.data.count) bytes)")

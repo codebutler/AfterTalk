@@ -102,7 +102,7 @@ public enum AFPError: Error, LocalizedError {
 }
 
 /// AFP result codes returned by the server
-public enum AFPResultCode: Int32, CustomStringConvertible {
+public enum AFPResultCode: Int32, Sendable, CustomStringConvertible {
     // Success
     case noError = 0
 
@@ -154,12 +154,19 @@ public enum AFPResultCode: Int32, CustomStringConvertible {
     case insideTrashErr = -5044
     case pwdNeedsChangeErr = -5045
     case pwdPolicyErr = -5046
-    case alreadyMounted = -5047
-    case syncErr = -5048
-    case cantSetUnixInfo = -5049
+    /// `afpAlreadyLoggedInErr` in Apple's `MacErrors.h`, `AFPERR_USRLOGIN` in Netatalk's `afp.h`: the
+    /// password was right, but the server allows one login at a time.
+    case alreadyLoggedInErr = -5047
+    /// `afpCallNotAllowed` in `MacErrors.h`: the server refuses the call for now.
+    case callNotAllowed = -5048
 
-    // Additional result codes
-    case cantMountVolume = -5063
+    // Codes of the AppleShare client itself (`MacErrors.h`), never sent by a server.
+    /// `afpCantMountMoreSrvre`.
+    case cantMountMoreServers = -5061
+    /// `afpAlreadyMounted`.
+    case alreadyMounted = -5062
+    /// `afpSameNodeErr`.
+    case sameNodeErr = -5063
 
     public var description: String {
         switch self {
@@ -212,9 +219,10 @@ public enum AFPResultCode: Int32, CustomStringConvertible {
         case .pwdNeedsChangeErr: return "Password needs change"
         case .pwdPolicyErr: return "Password policy violation"
         case .alreadyMounted: return "Volume already mounted"
-        case .syncErr: return "Sync error"
-        case .cantSetUnixInfo: return "Cannot set Unix info"
-        case .cantMountVolume: return "Cannot mount volume"
+        case .alreadyLoggedInErr: return "Already logged in from another computer"
+        case .callNotAllowed: return "Not allowed at the moment"
+        case .cantMountMoreServers: return "Too many server connections"
+        case .sameNodeErr: return "The server runs on this computer"
         }
     }
 }
@@ -248,7 +256,7 @@ extension AFPResultCode {
     public static func toPOSIXErrno(_ code: Int32) -> Int32 {
         switch AFPResultCode(rawValue: code) {
         case .noError: return 0
-        case .accessDenied, .authContinue: return EACCES
+        case .accessDenied, .authContinue, .alreadyLoggedInErr: return EACCES
         case .badUAM, .badVersNum, .bitmapErr, .paramErr, .badIDErr: return EINVAL
         case .objectNotFound, .itemNotFound, .dirNotFound, .idNotFound, .noServer: return ENOENT
         case .objectExists, .idExists, .alreadyMounted: return EEXIST
@@ -263,7 +271,7 @@ extension AFPResultCode {
         case .cantMove, .cantRename, .diffVolErr: return EXDEV
         case .tooManyFilesOpen: return EMFILE
         case .sessClsd: return ENOTCONN
-        case .userNotAuth: return EPERM
+        case .userNotAuth, .callNotAllowed: return EPERM
         case .callNotSupported: return ENOTSUP
         #if os(WASI)
         case .objectTypeErr: return EIO

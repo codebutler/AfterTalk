@@ -108,6 +108,14 @@ private struct OpenForkEntry {
     var generation: UInt64
 }
 
+/// A write that the server acknowledged but has not been asked to put on disk yet.
+private struct UnflushedWrite {
+    /// The reconnect generation in which it was sent.
+    let generation: UInt64
+    /// Whether a sync of the volume has already reported that it may be lost.
+    var reported = false
+}
+
 /// FSKit volume implementation for an AFP volume
 final class AFPVolume: FSVolume, @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.fs.volume")
@@ -122,6 +130,8 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     private var _rootItem: AFPItem?
     private var _openForks: [UInt32: OpenForkEntry] = [:]
     private var _directoryVerifiers: [UInt32: UInt64] = [:]
+    /// By node ID, the oldest write that no flush has confirmed.
+    private var _unflushedWrites: [UInt32: UnflushedWrite] = [:]
     private var _totalBytes: UInt64
     private var _freeBytes: UInt64
 
@@ -226,69 +236,44 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     /// `kFPNoServer` -5016; *Inside AppleTalk*, Ch. 13), POSIX socket disconnects,
     /// and XPC helper interruptions.
     private func isConnectionError(_ error: any Error) -> Bool {
-        if let dsiError = error as? DSIError {
-            switch dsiError {
-            case .connectionClosed, .sessionClosed, .notConnected,
-                 .connectionCancelled, .incompleteRead, .timeout:
-                return true
-            default:
-                break
-            }
-        }
-        // AppleTalk ATP retry exhaustion or AARP binding failure indicates a dropped ASP peer.
-        if error is ATPResponseTimeout || error is AppleTalkBindingError {
-            return true
-        }
-        if let afpError = error as? AFPError {
-            switch afpError {
-            case .notConnected, .connectionFailed:
-                return true
-            case .afpError(let code, _):
-                switch AFPResultCode(rawValue: code) {
-                case .sessClsd, .serverGoingDown, .noServer:
-                    return true
-                default:
-                    // Normal AFP file/dir errors (e.g. kFPEOFErr -5009, kFPObjectNotFound -5018)
-                    // must never be misclassified as transport disconnects.
-                    return false
-                }
-            case .protocolError(let message):
-                let lower = message.lowercased()
-                return lower.contains("asp session not open")
-                    || lower.contains("asp client not configured")
-                    || lower.contains("session closed")
-                    || lower.contains("connection closed")
-                    || lower.contains("not connected")
-                    || lower.contains("broken pipe")
-                    || lower.contains("connection reset")
-            case .authenticationFailed, .cleartextPasswordRequired, .unsupportedVersion, .unsupportedUAM, .readOnlyMode:
-                return false
-            }
-        }
-        if let posixError = error as? POSIXError {
-            switch posixError.code {
-            case .ECONNRESET, .ECONNABORTED, .ENOTCONN, .EPIPE, .ENETDOWN, .ENETRESET:
-                return true
-            default:
-                break
-            }
-        }
-
         let nsError = error as NSError
-        // NSXPCConnectionInterrupted (4097) / NSXPCConnectionInvalid (4099)
+        // NSXPCConnectionInterrupted (4097) / NSXPCConnectionInvalid (4099): the helper went away.
         if nsError.domain == NSCocoaErrorDomain && (nsError.code == 4097 || nsError.code == 4099) {
             return true
         }
-
-        let desc = String(describing: error)
-        if desc.contains("ChannelError") ||
-           desc.contains("ioOnClosedChannel") ||
-           desc.contains("NIOConnectionError") ||
-           desc.contains("Not connected") ||
-           desc.contains("XPC connection") {
+        if String(describing: error).contains("XPC connection") {
             return true
         }
-        return false
+        // Everything else is the same for the Linux mount.
+        return AFPConnectionLoss.isLoss(error)
+    }
+
+    // FPWrite only promises that the server has the bytes, FPFlushFork that they are on disk
+    // (*Inside AppleTalk, 2nd Ed.*, Ch. 13). If the session ended in between, perhaps because the
+    // server went down, nobody knows whether they were kept.
+
+    /// Whether writes went to a session that ended before they were flushed. Each loss is reported
+    /// once here, and once more when the file is closed, because macOS also syncs volumes by
+    /// itself and then nobody sees the answer.
+    private func reportLostWrites() -> Bool {
+        withStateLock {
+            var found = false
+            for (nodeID, write) in _unflushedWrites where !write.reported {
+                guard write.generation != _reconnectGeneration || _needsReconnect else { continue }
+                _unflushedWrites[nodeID]?.reported = true
+                found = true
+            }
+            return found
+        }
+    }
+
+    /// Forgets the unconfirmed writes to a file that is being closed, and returns whether they may
+    /// be lost.
+    private func takeLostWrites(nodeID: UInt32) -> Bool {
+        withStateLock {
+            guard let write = _unflushedWrites.removeValue(forKey: nodeID) else { return false }
+            return write.generation != _reconnectGeneration || _needsReconnect
+        }
     }
 
     private func reconnect(seenGeneration: UInt64) async throws {
@@ -594,15 +579,26 @@ extension AFPVolume: FSVolume.Operations {
                 sendableReply(POSIXError(.EIO))
                 return
             }
+            guard !self.reportLostWrites() else {
+                sendableReply(POSIXError(.EIO))
+                return
+            }
             do {
                 try await self.withReconnect(.mustNotRepeat) {
                     let forks = self.withStateLock {
-                        self._openForks.values
-                            .filter { $0.writable && $0.generation == self._reconnectGeneration }
-                            .map(\.forkRef)
+                        self._openForks.filter {
+                            $0.value.writable && $0.value.generation == self._reconnectGeneration
+                        }
                     }
-                    for fork in forks {
-                        try await self.client.flushFork(fork)
+                    for (nodeID, fork) in forks {
+                        // Taken out first: a write that arrives during the flush needs its own.
+                        let write = self.withStateLock { self._unflushedWrites.removeValue(forKey: nodeID) }
+                        do {
+                            try await self.client.flushFork(fork.forkRef)
+                        } catch {
+                            self.withStateLock { self._unflushedWrites[nodeID] = write }
+                            throw error
+                        }
                     }
                     try await self.client.flushVolume(self.currentVolumeID)
                 }
@@ -861,7 +857,10 @@ extension AFPVolume: FSVolume.Operations {
             return
         }
 
-        let forkToClose = withStateLock { _openForks.removeValue(forKey: afpItem.nodeID)?.forkRef }
+        let forkToClose = withStateLock {
+            _ = _unflushedWrites.removeValue(forKey: afpItem.nodeID)
+            return _openForks.removeValue(forKey: afpItem.nodeID)?.forkRef
+        }
         itemCache.remove(nodeID: afpItem.nodeID)
 
         if let forkRef = forkToClose {
@@ -1314,6 +1313,7 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
         if keepingModes.isEmpty {
             // `keepingModes` is what stays open after this call. When it is empty, no opener is
             // left, however often `openItem` was called.
+            let lostWrites = takeLostWrites(nodeID: afpItem.nodeID)
             let forkToClose = withStateLock {
                 _openForks.removeValue(forKey: afpItem.nodeID)?.forkRef
             }
@@ -1324,7 +1324,7 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
                     do {
                         try await self?.client.closeFork(forkRef)
                         afpItem.openModes = []
-                        sendableReply(nil)
+                        sendableReply(lostWrites ? POSIXError(.EIO) : nil)
                     } catch {
                         afpItem.openModes = []
                         sendableReply(self?.mapErrorToPOSIX(error) ?? POSIXError(.EIO))
@@ -1332,7 +1332,7 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
                 }
             } else {
                 afpItem.openModes = []
-                reply(nil)
+                reply(lostWrites ? POSIXError(.EIO) : nil)
             }
         } else {
             afpItem.openModes = keepingModes
@@ -1360,7 +1360,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
             return
         }
 
-        guard offset >= 0, length >= 0, offset <= Int64(Int32.max), length <= Int(Int32.max) else {
+        guard offset >= 0, length >= 0, length <= Int(Int32.max) else {
             reply(0, POSIXError(.EOVERFLOW))
             return
         }
@@ -1380,9 +1380,10 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
             do {
                 let data = try await self.withReconnect(.safeToRepeat) {
                     let forkRef = try await self.ensureValidFork(for: afpItem, requireWrite: false)
-                    return try await self.client.read(
+                    // Past 2 GB this is FPReadExt, which needs AFP 3.0. Older servers have no such files.
+                    return try await self.client.readExt(
                         forkRefNum: forkRef,
-                        offset: Int32(offset),
+                        offset: offset,
                         length: Int32(length)
                     )
                 }
@@ -1552,6 +1553,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
             }
             do {
                 try await self.withReconnect(.mustNotRepeat) {
+                    let generation = self.currentGeneration
                     let forkRef = try await self.ensureValidFork(for: afpItem, requireWrite: true)
                     // Clamp each FPWrite to the transport's maximum single-request write quantum
                     // (8 × 578 = 4,624 B on AppleTalk/ASP per Inside AppleTalk, 2nd Ed., Ch. 11;
@@ -1576,6 +1578,11 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
                             throw AFPError.protocolError("AFP write made no forward progress at offset \(writeOffset)")
                         }
                         written += min(advanced, chunk.count)
+                        self.withStateLock {
+                            if self._unflushedWrites[afpItem.nodeID] == nil {
+                                self._unflushedWrites[afpItem.nodeID] = UnflushedWrite(generation: generation)
+                            }
+                        }
                     }
                 }
 
