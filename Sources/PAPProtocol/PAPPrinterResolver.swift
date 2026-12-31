@@ -85,7 +85,9 @@ public enum PAPPrinterResolver {
                 type: nbpType,
                 zone: effectiveZone,
                 timeout: .seconds(3),
-                retryInterval: .seconds(1)
+                retryInterval: .seconds(1),
+                // A full name belongs to one printer (Ch. 7, p. 7-6), so there is nothing more to wait for.
+                stopsAtFirstMatch: !parsed.object.contains { $0 == "=" || $0 == "\u{2248}" }
             )
             if let match = tuples.first {
                 return ResolvedPAPPrinter(

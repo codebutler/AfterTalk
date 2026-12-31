@@ -339,20 +339,8 @@ public actor PPCSession {
     /// the underlying ADSP stream if a Classic Mac target stalls (for example, while a modal dialog
     /// blocks `WaitNextEvent` -> `AEProcessAppleEvent`).
     private func readBlockWithTimeout(_ timeout: Duration) async throws -> PPCMessageBlock {
-        try await withThrowingTaskGroup(of: PPCMessageBlock.self) { group in
-            group.addTask {
-                try await self.readBlock()
-            }
-            group.addTask {
-                try await Task.sleep(for: timeout)
-                await self.end()
-                throw PPCError.timedOut
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else {
-                throw PPCError.timedOut
-            }
-            return first
+        try await withPPCDeadline(timeout, onTimeout: { await self.end() }) {
+            try await self.readBlock()
         }
     }
 
@@ -1509,20 +1497,8 @@ public actor EPPCClient {
     /// Read the next `eppc://` reply block bounded by `timeout`, closing the TCP connection and
     /// throwing ``PPCError/timedOut`` if the remote Classic Mac does not reply in time.
     private func readBlockWithTimeout(_ timeout: Duration) async throws -> PPCMessageBlock {
-        try await withThrowingTaskGroup(of: PPCMessageBlock.self) { group in
-            group.addTask {
-                try await self.readBlock()
-            }
-            group.addTask {
-                try await Task.sleep(for: timeout)
-                await self.close()
-                throw PPCError.timedOut
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else {
-                throw PPCError.timedOut
-            }
-            return first
+        try await withPPCDeadline(timeout, onTimeout: { await self.close() }) {
+            try await self.readBlock()
         }
     }
 

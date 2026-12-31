@@ -271,6 +271,9 @@ public indirect enum AppleScriptExpr: Equatable, Sendable {
         parameters: [CommandParameter],
         location: AppleScriptSourceLocation
     )
+    /// A value that already exists. The interpreter puts it in the place of an expression that must not run
+    /// twice; the parser never makes one.
+    case evaluated(AppleScriptValue)
 
     public static func == (lhs: AppleScriptExpr, rhs: AppleScriptExpr) -> Bool {
         switch (lhs, rhs) {
@@ -300,6 +303,7 @@ public indirect enum AppleScriptExpr: Equatable, Sendable {
         case (.existsExpr(let ea, let la), .existsExpr(let eb, let lb)): return ea == eb && la == lb
         case (.command(let va, let da, let pa, let la), .command(let vb, let db, let pb, let lb)):
             return va == vb && da == db && pa == pb && la == lb
+        case (.evaluated(let a), .evaluated(let b)): return a == b
         default:
             return false
         }

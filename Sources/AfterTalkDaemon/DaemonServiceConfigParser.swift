@@ -1185,9 +1185,13 @@ public enum DaemonServiceConfigParser {
                         enabled: true
                     ))
                 } else if let obj = entry.objectValue {
-                    let target = obj["target"]?.stringValue ?? obj["appletalk_target"]?.stringValue ?? obj["name"]?.stringValue ?? ""
+                    // `name` is what people see. The printer may be registered under another name, so an address
+                    // comes first when there is no target.
+                    let address = (obj["address"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let target = obj["target"]?.stringValue ?? obj["appletalk_target"]?.stringValue
+                        ?? (address.isEmpty ? obj["name"]?.stringValue : address) ?? ""
                     guard !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        throw DaemonError.invalidArgument("Each airprint_bridge printer entry requires 'target' or 'name'.")
+                        throw DaemonError.invalidArgument("Each airprint_bridge printer entry requires 'target', 'address' or 'name'.")
                     }
                     let displayName = obj["name"]?.stringValue ?? obj["display_name"]?.stringValue ?? target
                     let pType: ClassicPrinterType
@@ -1205,7 +1209,7 @@ public enum DaemonServiceConfigParser {
                         appleTalkTarget: target,
                         printerType: pType,
                         zone: obj["zone"]?.stringValue ?? zone,
-                        address: obj["address"]?.stringValue ?? "",
+                        address: address,
                         colorSupported: obj["color"]?.boolValue ?? obj["color_supported"]?.boolValue,
                         enabled: obj["enabled"]?.boolValue ?? true
                     ))

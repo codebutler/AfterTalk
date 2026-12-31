@@ -126,7 +126,7 @@ public enum AEDescCodec {
         }
         _ = try cursor.readBE32(context: "dle2 flags")
         let descType = try cursor.readFourCC(context: "dle2 descriptorType")
-        let dataSize = Int(try cursor.readBE32(context: "dle2 dataSize"))
+        let dataSize = try cursor.readLength(context: "dle2 dataSize")
         guard cursor.remaining >= dataSize else {
             throw AEDescCodecError.lengthMismatch(
                 declared: dataSize,
@@ -350,8 +350,8 @@ public enum AEDescCodec {
     ) throws -> (header: HighLevelEventMsg, event: AppleEvent) {
         let header = try HighLevelEventMsg.decode(data)
         let bodyStart = HighLevelEventMsg.wireSize
-        let declaredLen = Int(header.messageLength)
-        guard data.count >= bodyStart + declaredLen else {
+        let declaredLen = Int(clamping: header.messageLength)
+        guard declaredLen <= data.count - bodyStart else {
             throw AEDescCodecError.lengthMismatch(
                 declared: declaredLen,
                 available: max(0, data.count - bodyStart),
@@ -730,7 +730,7 @@ public enum AEDescCodec {
         if isTopLevel {
             // Top-level 'list' carries 16 extra header bytes (8B zero + BE32(24) + 'list').
             try cursor.skip(8, context: "top-level 'list' reserved")
-            let firstItemOffset = Int(try cursor.readBE32(context: "top-level 'list' offset"))
+            let firstItemOffset = try cursor.readLength(context: "top-level 'list' offset")
             _ = try cursor.readFourCC(context: "top-level 'list' tag")
             guard firstItemOffset >= 24 && firstItemOffset <= payload.remaining else {
                 throw AEDescCodecError.lengthMismatch(
@@ -751,7 +751,7 @@ public enum AEDescCodec {
         items.reserveCapacity(Int(itemCount))
         for _ in 0..<itemCount {
             let itemType = try cursor.readFourCC(context: "'list' entry type")
-            let itemLen = Int(try cursor.readBE32(context: "'list' entry length"))
+            let itemLen = try cursor.readLength(context: "'list' entry length")
             let item = try cursor.readCursor(count: itemLen, context: "'list' entry payload")
             // Consume 1 alignment pad byte if the payload length is odd.
             if (itemLen & 1) != 0, cursor.remaining > 0 {
@@ -771,7 +771,7 @@ public enum AEDescCodec {
         var cursor = payload
         if isTopLevel && allowTopLevelHeader {
             try cursor.skip(8, context: "top-level 'reco' reserved")
-            let firstItemOffset = Int(try cursor.readBE32(context: "top-level 'reco' offset"))
+            let firstItemOffset = try cursor.readLength(context: "top-level 'reco' offset")
             _ = try cursor.readFourCC(context: "top-level 'reco' tag")
             guard firstItemOffset >= 24 && firstItemOffset <= payload.remaining else {
                 throw AEDescCodecError.lengthMismatch(
@@ -827,7 +827,7 @@ public enum AEDescCodec {
     private static func decodeKeyedEntry(_ cursor: inout BinaryCursor, depth: Int) throws -> AERecordField {
         let keyword = try cursor.readFourCC(context: "entry keyword")
         let itemType = try cursor.readFourCC(context: "entry descType")
-        let itemLen = Int(try cursor.readBE32(context: "entry dataLen"))
+        let itemLen = try cursor.readLength(context: "entry dataLen")
         let item = try cursor.readCursor(count: itemLen, context: "entry payload \(keyword.quotedDescription)")
         if (itemLen & 1) != 0, cursor.remaining > 0 {
             try cursor.skip(1, context: "entry pad \(keyword.quotedDescription)")
@@ -850,7 +850,7 @@ public enum AEDescCodec {
         // 0x00..0x07: reserved
         try cursor.skip(8, context: "'aevt' reserved0")
         // 0x08..0x0B: paramOffset (points immediately after ';;;;')
-        let paramOffset = Int(try cursor.readBE32(context: "'aevt' paramOffset"))
+        let paramOffset = try cursor.readLength(context: "'aevt' paramOffset")
         // 0x0C..0x0F: header kind (0x00000004)
         _ = try cursor.readBE32(context: "'aevt' kind")
         // 0x10..0x13: paramCount
@@ -1046,6 +1046,12 @@ internal struct BinaryCursor {
             | UInt32(bytes[position + 3])
         position += 4
         return v
+    }
+
+    /// Reads a 32-bit length or offset. On a 32-bit platform (wasm32), one that does not fit becomes `Int.max`:
+    /// larger than any buffer, so the caller's bounds check refuses it.
+    mutating func readLength(context: String) throws -> Int {
+        Int(clamping: try readBE32(context: context))
     }
 
     mutating func readBE64(context: String) throws -> UInt64 {

@@ -363,7 +363,8 @@ final class QuickLookController {
 
     /// Decoding a large archive or sound takes long enough to hold up drawing, so it runs off the main actor.
     private nonisolated static func inBackground<Result: Sendable>(_ work: @escaping @Sendable () -> Result) async -> Result {
-        await Task.detached(priority: .userInitiated, operation: work).value
+        let task = Task.detached(priority: .userInitiated, operation: work)
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
     private nonisolated static func inspectArchive(
@@ -376,14 +377,10 @@ final class QuickLookController {
 
     /// The playable `snd ` resources of a resource fork, by ID.
     private nonisolated static func soundEntries(inResourceFork fork: Data) -> [QuickLookSoundEntry] {
-        (ResourceFork.parse(fork) ?? [])
-            .filter { $0.type.stringValue == "snd " }
-            .sorted { $0.id < $1.id }
-            .compactMap { resource in
-                guard let decoded = MacSoundDecoder.decode(resource.data) else { return nil }
-                let name = resource.name.flatMap { $0.isEmpty ? nil : $0 } ?? "Sound #\(resource.id)"
-                return soundEntry(id: resource.id, name: name, decoded: decoded)
-            }
+        MacSoundDecoder.decodeAll(inResourceFork: fork).map { sound in
+            let name = sound.name.flatMap { $0.isEmpty ? nil : $0 } ?? "Sound #\(sound.id)"
+            return soundEntry(id: sound.id, name: name, decoded: sound.decoded)
+        }
     }
 
     private nonisolated static func soundEntry(id: Int16, name: String, decoded: DecodedMacSound) -> QuickLookSoundEntry {

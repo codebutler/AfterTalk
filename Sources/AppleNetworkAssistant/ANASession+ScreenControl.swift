@@ -41,6 +41,8 @@ extension ANASession {
         scaleToThumbnail: Bool = false,
         sessionID: UInt16 = 0x0032
     ) async throws -> AsyncStream<ANAScreenFrame> {
+        // Both use the same session ID, so a stop that is still under way would end the new session too.
+        while let stop = screenStopTask { await stop.value }
         guard !isClosed else { throw ANAClientError.sessionClosed }
         // Classic ANA 3.x / 4.0 agents (`PROC_500.bin` / `PROC_501.bin`) stream legacy
         // scanline rect (`0x03 sub=2/3`) + planar CLUT (`sub=5`) frames, whereas ARD 1.0+
@@ -90,7 +92,16 @@ extension ANASession {
             observerAddress: transport.localNetAddress
         )
         let startPayload = ANAWireCodec.encodeScreenControl(startCtrl)
-        _ = try await sendStatusRPC(handlerID: ANAOpcodes.screenControl, payload: startPayload)
+        do {
+            _ = try await sendStatusRPC(handlerID: ANAOpcodes.screenControl, payload: startPayload)
+        } catch {
+            // Refused or no answer: nothing is shared, so `isObserving` must not say so.
+            activeScreenSessionID = 0
+            activeScreenControlMode = .observe
+            screenFramebuffer = nil
+            endScreenStream()
+            throw error
+        }
         return stream
     }
 
@@ -115,7 +126,20 @@ extension ANASession {
     }
 
     /// Stop the active screen-sharing session (`0x23 sub = 3`) and finish the frame stream.
+    ///
+    /// ``startObserving(controlMode:useTileProtocol:scaleToThumbnail:sessionID:)`` waits until this is done.
     public func stopObserving() async throws {
+        if let stop = screenStopTask { return await stop.value }
+        // A task of its own, so that it also finishes if the caller is cancelled.
+        let stop = Task {
+            await finishObserving()
+            screenStopTask = nil
+        }
+        screenStopTask = stop
+        await stop.value
+    }
+
+    private func finishObserving() async {
         let sid = activeScreenSessionID
         activeScreenSessionID = 0
         if !isClosed, sid != 0 {
@@ -129,6 +153,10 @@ extension ANASession {
             let payload = ANAWireCodec.encodeScreenControl(.stop(sessionID: sid))
             _ = try? await sendStatusRPC(handlerID: ANAOpcodes.screenControl, payload: payload)
         }
+        endScreenStream()
+    }
+
+    private func endScreenStream() {
         screenStreamContinuation?.finish()
         screenStreamContinuation = nil
         screenARQ = nil

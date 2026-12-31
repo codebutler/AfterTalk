@@ -402,6 +402,8 @@ public enum ClassicMacUnpacker {
         var totalResourceForkBytes: Int64 = 0
         var maxDepthReached: Int = 0
         var hitDepthLimit: Bool = false
+        /// How many folders surround the archive that is being read.
+        var folderDepth: Int = 0
         var layers: [ClassicMacUnpackLayer] = []
         var warnings: [String] = []
 
@@ -417,6 +419,17 @@ public enum ClassicMacUnpacker {
             let multiplier = Int64(max(2, options.maxDepth + 1))
             let (product, overflow) = options.maxTotalBytes.multipliedReportingOverflow(by: multiplier)
             return overflow ? Int64.max : product
+        }
+
+        /// Limits the folders around a file, counted across all archives. Everything that walks through the result
+        /// calls itself for each level, and threads other than the main one have a small stack.
+        func checkFolderDepth(_ depth: Int, name: String) throws {
+            guard folderDepth + depth <= StuffItArchive.maxFolderDepth else {
+                // Not a limit error, so that an archive inside another one is kept whole.
+                throw ClassicMacArchiveError.corruptedStructure(
+                    "'\(name)' is in more than \(StuffItArchive.maxFolderDepth) nested folders"
+                )
+            }
         }
 
         mutating func chargeEntry(isDirectory: Bool, name: String) throws {
@@ -486,6 +499,11 @@ public enum ClassicMacUnpacker {
         func clampedRemainingTotalInt() -> Int {
             let remaining = max(Int64(1), options.maxTotalBytes - emittedFileBytes)
             return Int(min(remaining, Int64(Int.max)))
+        }
+
+        /// What is left of ``intermediateWorkLimit``.
+        func remainingIntermediateBytes() -> Int64 {
+            max(1, intermediateWorkLimit - intermediateBytes)
         }
 
         /// Remaining entry count budget.
@@ -682,11 +700,16 @@ public enum ClassicMacUnpacker {
     /// preserves any inner archive that cannot be read (encrypted, unsupported, damaged, or a plain
     /// file that only resembles an archive) as an untouched leaf with a warning, while always
     /// propagating safety-limit breaches (`archiveLimitExceeded`).
+    ///
+    /// - Parameter folderDepth: How many folders of its archive the file is in.
     private static func processExtractedFile(
         _ file: ClassicMacFile,
         depth: Int,
+        folderDepth: Int = 0,
         budget: inout Budget
     ) throws -> [ClassicMacUnpackedNode] {
+        budget.folderDepth += folderDepth
+        defer { budget.folderDepth -= folderDepth }
         let rsrcOpt: Data? = file.resourceFork.isEmpty ? nil : file.resourceFork
         guard let nextFormat = detectArchiveFormat(
             dataFork: file.dataFork,
@@ -815,10 +838,14 @@ public enum ClassicMacUnpacker {
         // Clamp RLE90 output budget directly inside BinHex4.decode so RLE bombs fail before allocation.
         let rleCap = budget.clampedSingleLimitInt()
         let decoded: ClassicMacFile
+        var expandedBytes = 0
         do {
-            decoded = try BinHex4.decode(data, maxDecodedBytes: rleCap)
+            decoded = try BinHex4.decode(data, maxDecodedBytes: rleCap, expandedBytes: &expandedBytes)
         } catch ClassicMacArchiveError.corruptedStructure(let msg) where msg.contains("limit") {
             throw ClassicMacArchiveError.archiveLimitExceeded(msg)
+        } catch {
+            try budget.chargeIntermediateBytes(Int64(expandedBytes), context: sourceName)
+            throw error
         }
         try budget.chargeIntermediateBytes(
             Int64(decoded.dataFork.count) + Int64(decoded.resourceFork.count),
@@ -917,6 +944,11 @@ public enum ClassicMacUnpacker {
                     budget: &budget
                 )
             } else {
+                // Charged first, so that an entry whose checksum turns out wrong uses up the budget too.
+                try budget.chargeIntermediateBytes(
+                    Int64(entry.dataUncompressedLength) + Int64(entry.resourceUncompressedLength),
+                    context: entry.name
+                )
                 let extracted: ClassicMacFile
                 do {
                     extracted = try archive.extract(entry)
@@ -925,15 +957,14 @@ public enum ClassicMacUnpacker {
                     continue
                 }
                 failures.extractedAny = true
-                try budget.chargeIntermediateBytes(
-                    Int64(extracted.dataFork.count) + Int64(extracted.resourceFork.count),
-                    context: extracted.filename
-                )
                 let parentComps = Array(safeComps.dropLast())
                 let parentBuilder = try tree.ensureDirectoryChain(parentComps, budget: &budget)
-                let resolvedNodes = try processExtractedFile(extracted, depth: depth + 1, budget: &budget)
+                let resolvedNodes = try processExtractedFile(extracted, depth: depth + 1, folderDepth: parentComps.count, budget: &budget)
                 parentBuilder.appendNodes(resolvedNodes)
             }
+        }
+        if let truncation = archive.truncation {
+            try failures.record(truncation, path: "the rest of \(sourceName)", budget: &budget)
         }
         try failures.throwIfNothingWasExtracted()
         return tree.buildChildren()
@@ -949,21 +980,32 @@ public enum ClassicMacUnpacker {
         // Pass remaining byte/entry budgets directly to MacZipArchive.parse to stop zip bombs
         // during Deflate inflation before buffers can grow past the limit.
         let maxEntry = budget.clampedSingleLimitInt()
-        let maxTotal = Int(min(budget.intermediateWorkLimit, Int64(Int.max)))
         let maxEntries = max(1, min(MacZipArchive.defaultMaxEntries, budget.remainingEntries() * 2 + 16))
+        // The parser keeps every entry in memory, so it gets the limit for the whole result, not the larger work
+        // limit. The margin is for the AppleDouble headers of `__MACOSX` files, which macOS pads to 4 KB.
+        let sidecarMargin = min(budget.options.maxTotalBytes / 8, Int64(maxEntries) * 4096)
+        let (withMargin, overflow) = budget.options.maxTotalBytes.addingReportingOverflow(sidecarMargin)
+        let maxTotal = Int(clamping: min(overflow ? Int64.max : withMargin, budget.remainingIntermediateBytes()))
 
         let archive: MacZipArchive
+        var expandedBytes = 0
         do {
             archive = try MacZipArchive.parse(
                 data,
                 maxEntryBytes: maxEntry,
                 maxTotalBytes: maxTotal,
                 maxEntries: maxEntries,
-                skippingUnsupported: depth == 0
+                skippingUnsupported: depth == 0,
+                expandedBytes: &expandedBytes
             )
         } catch ClassicMacArchiveError.corruptedStructure(let detail)
             where detail.contains("exceeds") && (detail.contains("limit") || detail.contains("max")) {
             throw ClassicMacArchiveError.archiveLimitExceeded(detail)
+        } catch {
+            try budget.chargeIntermediateBytes(
+                Int64(expandedBytes), limit: budget.intermediateWorkLimit, context: sourceName
+            )
+            throw error
         }
 
         guard archive.entries.count <= budget.remainingEntries() else {
@@ -1004,7 +1046,7 @@ public enum ClassicMacUnpacker {
                 )
                 let parentComps = Array(safeComps.dropLast())
                 let parentBuilder = try tree.ensureDirectoryChain(parentComps, budget: &budget)
-                let resolvedNodes = try processExtractedFile(macFile, depth: depth + 1, budget: &budget)
+                let resolvedNodes = try processExtractedFile(macFile, depth: depth + 1, folderDepth: parentComps.count, budget: &budget)
                 parentBuilder.appendNodes(resolvedNodes)
             }
         }
@@ -1101,6 +1143,9 @@ public enum ClassicMacUnpacker {
             )
         }
 
+        // The folder that stands for the volume counts as well.
+        if budget.folderDepth > 0 { try budget.checkFolderDepth(folderDepth + 1, name: volume.volumeName) }
+
         let catalogItems = volume.contents(ofDirectoryID: directoryID).sorted { a, b in
             if a.isDirectory != b.isDirectory { return a.isDirectory }
             return a.name.lowercased() < b.name.lowercased()
@@ -1138,6 +1183,7 @@ public enum ClassicMacUnpacker {
                         "HFS file '\(item.name)' (\(declared) bytes) exceeds single-file limit (\(budget.singleFileLimit) bytes)"
                     )
                 }
+                try budget.chargeIntermediateBytes(Int64(declared), context: item.name)
                 let extracted: ClassicMacFile
                 do {
                     extracted = try volume.extractFile(item)
@@ -1146,11 +1192,8 @@ public enum ClassicMacUnpacker {
                     continue
                 }
                 skipped.extractedAny = true
-                try budget.chargeIntermediateBytes(
-                    Int64(extracted.dataFork.count) + Int64(extracted.resourceFork.count),
-                    context: extracted.filename
-                )
-                let resolved = try processExtractedFile(extracted, depth: archiveDepth, budget: &budget)
+                let resolved = try processExtractedFile(
+                    extracted, depth: archiveDepth, folderDepth: folderDepth + 1, budget: &budget)
                 nodes.append(contentsOf: resolved)
             }
         }
@@ -1234,6 +1277,7 @@ public enum ClassicMacUnpacker {
 
         func ensureDirectoryChain(_ components: [String], budget: inout Budget) throws -> DirSlot {
             var current = root
+            try budget.checkFolderDepth(components.count, name: components.last ?? "")
             for comp in components {
                 let key = comp.lowercased()
                 if let existing = current.subdirsByKey[key] {

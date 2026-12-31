@@ -539,7 +539,7 @@ public struct LPRSessionStateMachine: Sendable {
         }
     }
     private var activeQueue: String = ""
-    private var controlFile: LPRControlFile?
+    private var controlFiles: [LPRControlFile] = []
     private var dataFiles: [ReceivedDataFile] = []
     /// Bytes held in `dataFiles`.
     private var completedDataBytes: Int { dataFiles.reduce(0) { $0 + $1.data.count } }
@@ -677,7 +677,7 @@ public struct LPRSessionStateMachine: Sendable {
                 switch sub {
                 case .abortJob:
                     // RFC 1179 §6.1: discard all control and data files received for this job, then ACK.
-                    controlFile = nil
+                    controlFiles.removeAll()
                     dataFiles.removeAll()
                     actions.append(.sendAck)
 
@@ -744,14 +744,12 @@ public struct LPRSessionStateMachine: Sendable {
                         actions.append(.closeConnection)
                         break loop
                     }
-                    let parsed = LPRControlFile.parse(received)
-                    guard parsed.printDirectives.count <= Self.maxPrintDirectiveCount else {
+                    guard addControlFile(received) else {
                         phase = .closed
                         actions.append(.sendNak)
                         actions.append(.closeConnection)
                         break loop
                     }
-                    controlFile = parsed
                     phase = .awaitingSubcommand(queue: queue)
                     actions.append(.sendAck)
                 } else {
@@ -848,12 +846,10 @@ public struct LPRSessionStateMachine: Sendable {
             // Strip the RFC 1179 §6.2 trailing 0x00 terminator absorbed into the control file buffer
             // (RFC 1179 §7 control files are strictly text and never contain NUL bytes).
             let payload = Data(received.dropLast())
-            let parsed = LPRControlFile.parse(payload)
-            guard parsed.printDirectives.count <= Self.maxPrintDirectiveCount else {
+            guard addControlFile(payload) else {
                 phase = .closed
                 return [.sendNak, .closeConnection]
             }
-            controlFile = parsed
             phase = .awaitingSubcommand(queue: queue)
             return [.sendAck]
 
@@ -877,13 +873,19 @@ public struct LPRSessionStateMachine: Sendable {
     ///   - A small Classic Mac shortfall (`1...maxShortfallBytes` wire bytes short of `expectedBytes + 1`)
     ///     at TCP EOF is salvaged (stripping any absorbed trailing `0x00` terminator) and acknowledged
     ///     with `.sendAck` so half-closed clients also receive confirmation.
-    public mutating func finishEOF() -> [LPRSessionAction] {
+    ///
+    /// - Parameter isCutOff: The connection ended without the client closing its side. In `0`-length streaming mode
+    ///   nothing else marks the end of the data, so an unfinished document is dropped instead of printed as whole.
+    public mutating func finishEOF(isCutOff: Bool = false) -> [LPRSessionAction] {
         guard !finishedEOF else { return [] }
         finishedEOF = true
 
         var actions: [LPRSessionAction] = []
 
         switch phase {
+        case .receivingDataFileUntilEOF where isCutOff:
+            break
+
         case .receivingDataFileUntilEOF(_, let fileName, let received):
             // Commit the EOF-delimited data stream and send the final 0x00 ACK over the still-open
             // server-to-client half of the TCP connection.
@@ -925,7 +927,7 @@ public struct LPRSessionStateMachine: Sendable {
                 // RFC 1179 §7 control files are text and never end with NUL; strip an absorbed 0x00 if present.
                 let hasAbsorbedTerminator = maxShortfallBytes > 0 && received.count >= 2 && received.last == LPRConstants.ackByte
                 let cleaned = hasAbsorbedTerminator ? Data(received.dropLast()) : received
-                controlFile = LPRControlFile.parse(cleaned)
+                _ = addControlFile(cleaned)
                 if hasAbsorbedTerminator {
                     actions.append(.sendAck)
                 }
@@ -935,7 +937,7 @@ public struct LPRSessionStateMachine: Sendable {
                 let hasAbsorbedTerminator = received.count >= 2 && received.last == LPRConstants.ackByte
                 let cleaned = hasAbsorbedTerminator ? Data(received.dropLast()) : received
                 if Self.looksLikeCompletedControlFileData(cleaned) {
-                    controlFile = LPRControlFile.parse(cleaned)
+                    _ = addControlFile(cleaned)
                     if hasAbsorbedTerminator {
                         actions.append(.sendAck)
                     }
@@ -1074,6 +1076,18 @@ public struct LPRSessionStateMachine: Sendable {
         return line
     }
 
+    /// Keeps a control file (RFC 1179 §6.2). A client may send several jobs over one connection, each with its own.
+    /// Returns false if the connection has sent more of them, or more print directives, than any real client does.
+    private mutating func addControlFile(_ data: Data) -> Bool {
+        let parsed = LPRControlFile.parse(data)
+        let directiveCount = controlFiles.reduce(parsed.printDirectives.count) { $0 + $1.printDirectives.count }
+        guard controlFiles.count < Self.maxDataFileCount, directiveCount <= Self.maxPrintDirectiveCount else {
+            return false
+        }
+        controlFiles.append(parsed)
+        return true
+    }
+
     /// Match received RFC 1179 §6.3 data files against §7 print directives in control-file order,
     /// followed by any unreferenced data files so jobs without a control file still print.
     private func assembleCompletedJobs() -> [LPRCompletedRawJob] {
@@ -1081,9 +1095,14 @@ public struct LPRSessionStateMachine: Sendable {
         var consumedIndices = Set<Int>()
 
         // First emit data files in the exact order requested by RFC 1179 §7.17–§7.28 directives.
-        if let cf = controlFile, !cf.printDirectives.isEmpty {
+        for cf in controlFiles {
+            // A directive that names the same file again asks for another copy. A later job may reuse the name for
+            // its own file.
+            let usedByEarlierJobs = consumedIndices
             for directive in cf.printDirectives {
-                if let idx = dataFiles.firstIndex(where: { $0.name == directive.fileName }) {
+                if let idx = dataFiles.indices.first(where: {
+                    dataFiles[$0].name == directive.fileName && !usedByEarlierJobs.contains($0)
+                }) {
                     let df = dataFiles[idx]
                     emitted.append(LPRCompletedRawJob(
                         queue: activeQueue,
@@ -1102,7 +1121,7 @@ public struct LPRSessionStateMachine: Sendable {
                 queue: activeQueue,
                 dataFileName: df.name,
                 data: df.data,
-                controlFile: controlFile
+                controlFile: controlFiles.last
             ))
         }
 

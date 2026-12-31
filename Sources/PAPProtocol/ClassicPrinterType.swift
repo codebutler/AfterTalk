@@ -135,6 +135,12 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
     /// / `"StyleWriter1200"` / `"ColorStyleWriterPro"` NBP types over ADSP).
     case styleWriter = "stylewriter"
 
+    /// Whether the printer describes its status in words. ImageWriters send two bytes of flags instead, and their
+    /// drivers would read the letters of a text as faults (``ImageWriterStatusBitmask``).
+    var hasTextStatus: Bool {
+        self != .imageWriterII && self != .imageWriterLQ
+    }
+
     /// Canonical NBP entity type string registered on the server's listening socket
     /// (*Inside AppleTalk, 2nd Ed.*, Ch. 7 pp. 7-4–7-5; Ch. 10 p. 10-19).
     ///

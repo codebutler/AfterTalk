@@ -479,8 +479,9 @@ public enum ANAAudioCodec {
                 let c4 = quantizeMACE3(&state, target16: t4, is2Bit: true)
                 let c5 = quantizeMACE3(&state, target16: t5, is2Bit: false)
 
-                out[f * 2] = UInt8(((c0 & 7) << 5) | ((c1 & 3) << 3) | (c2 & 7))
-                out[f * 2 + 1] = UInt8(((c3 & 7) << 5) | ((c4 & 3) << 3) | (c5 & 7))
+                // Unlike in MACE 6:1, the first code of a byte is in its lowest bits.
+                out[f * 2] = UInt8(((c2 & 7) << 5) | ((c1 & 3) << 3) | (c0 & 7))
+                out[f * 2 + 1] = UInt8(((c5 & 7) << 5) | ((c4 & 3) << 3) | (c3 & 7))
             }
             return out
 
@@ -530,12 +531,12 @@ public enum ANAAudioCodec {
                 let b0 = Int(payload[s + f * 2])
                 let b1 = Int(payload[s + f * 2 + 1])
                 let base = f * 6
-                out[base + 0] = Float(state.decode3((b0 >> 5) & 7, is2Bit: false)) / 32768.0
+                out[base + 0] = Float(state.decode3(b0 & 7, is2Bit: false)) / 32768.0
                 out[base + 1] = Float(state.decode3((b0 >> 3) & 3, is2Bit: true)) / 32768.0
-                out[base + 2] = Float(state.decode3(b0 & 7, is2Bit: false)) / 32768.0
-                out[base + 3] = Float(state.decode3((b1 >> 5) & 7, is2Bit: false)) / 32768.0
+                out[base + 2] = Float(state.decode3((b0 >> 5) & 7, is2Bit: false)) / 32768.0
+                out[base + 3] = Float(state.decode3(b1 & 7, is2Bit: false)) / 32768.0
                 out[base + 4] = Float(state.decode3((b1 >> 3) & 3, is2Bit: true)) / 32768.0
-                out[base + 5] = Float(state.decode3(b1 & 7, is2Bit: false)) / 32768.0
+                out[base + 5] = Float(state.decode3((b1 >> 5) & 7, is2Bit: false)) / 32768.0
             }
             return out
 
