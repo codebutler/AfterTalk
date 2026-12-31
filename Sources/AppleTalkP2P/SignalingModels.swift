@@ -18,6 +18,11 @@ public enum TrysteroTopics {
         "wss://relay.primal.net",
     ]
 
+    /// The relays that a setting stands for: an empty list means the default ones.
+    static func effectiveRelays(_ relays: [String]) -> [String] {
+        relays.isEmpty ? defaultRelays : relays
+    }
+
     /// Polite/impolite tie-breaker: lexicographically higher peerID initiates offers.
     public static func isInitiator(localPeerID: String, remotePeerID: String) -> Bool {
         localPeerID.lowercased() > remotePeerID.lowercased()
