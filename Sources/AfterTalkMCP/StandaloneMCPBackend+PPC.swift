@@ -168,19 +168,20 @@ extension StandaloneMCPBackend {
         transport: TransportSpec?,
         credentials: CredentialRef?
     ) async throws -> Value {
-        guard eventClass.utf8.count == 4, eventID.utf8.count == 4 else {
+        guard let eventClassCode = AEFourCC(macRoman: eventClass), let eventIDCode = AEFourCC(macRoman: eventID) else {
             throw AfterTalkMCPError.invalidArgument("'event_class' and 'event_id' must be 4-character codes (e.g. 'aevt'/'oapp').")
         }
         let auth = Self.resolvePPCAuth(credentials)
         var aeParams: [AERecordField] = []
-        if let params = parameters {
-            for (k, v) in params.sorted(by: { $0.key < $1.key }) where k.utf8.count == 4 {
-                aeParams.append(AERecordField(keyword: AEFourCC(stringLiteral: k), value: Self.valueToAEDesc(v)))
+        for (key, value) in (parameters ?? [:]).sorted(by: { $0.key < $1.key }) {
+            guard let keyword = AEFourCC(macRoman: key) else {
+                throw AfterTalkMCPError.invalidArgument("Parameter keyword '\(key)' must be a 4-character code (e.g. '----').")
             }
+            aeParams.append(AERecordField(keyword: keyword, value: Self.valueToAEDesc(value)))
         }
         let event = AppleEvent(
-            eventClass: AEFourCC(stringLiteral: eventClass),
-            eventID: AEFourCC(stringLiteral: eventID),
+            eventClass: eventClassCode,
+            eventID: eventIDCode,
             parameters: aeParams
         )
 

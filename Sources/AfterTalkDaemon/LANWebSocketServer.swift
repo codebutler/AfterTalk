@@ -115,6 +115,7 @@ public actor LANWebSocketServer {
             .serverChannelOption(.backlog, value: 128)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(.socketOption(.so_reuseaddr), value: 1)
+            .detectingLostPeers()
             .childChannelInitializer { channel in
                 tracker.add(channel)
                 let wsUpgrader = NIOWebSocketServerUpgrader(
@@ -824,6 +825,7 @@ public enum LANWebSocketClientConnector {
 
         let bootstrap = ClientBootstrap(group: group)
             .connectTimeout(.seconds(8))
+            .detectingLostPeers()
             .channelInitializer { channel in
                 let httpHandler = LANWSClientUpgradeRequestHandler(host: "\(host):\(port)", path: path)
                 let wsUpgrader = NIOWebSocketClientUpgrader(

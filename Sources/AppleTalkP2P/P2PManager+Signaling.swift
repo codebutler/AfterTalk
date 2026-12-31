@@ -153,6 +153,8 @@ extension P2PManager {
             await answerOtherVersion(message.version, from: sender)
             return
         }
+        // The node that serves the peers handles it, now or when it starts.
+        guard linksToPeers else { return }
         // Handle each message once (§3.4). A `public_hello` is short-lived and never stored, so
         // memory is enough for it.
         guard message.isStored
@@ -588,6 +590,7 @@ extension P2PManager {
 
     /// Listens for offers from a peer that is, or may become, trusted, or that is a guest.
     func subscribePairwise(with peerID: String) async {
+        guard linksToPeers else { return }
         await subscribeOnce(topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peerID), since: nil)
     }
 

@@ -266,8 +266,9 @@ struct AFPCommand: AsyncParsableCommand {
                         if !shouldContinue { break }
                     } catch {
                         print("Error: \(error.localizedDescription)")
-                        // Exit on unexpected errors - they usually indicate unrecoverable state
-                        if !ErrorHelpers.isRecoverableError(error) {
+                        // Without the server every further command would only fail.
+                        if await state.hasLostConnection(after: error) {
+                            print("The connection to the server was lost.")
                             try? ln.saveHistory(toFile: historyPath)
                             await state.disconnect()
                             Self.exit(withError: ExitCode(1))

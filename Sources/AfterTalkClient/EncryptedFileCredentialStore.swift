@@ -23,6 +23,7 @@
 public import Foundation
 public import Crypto
 import HybridCrypto
+import Utilities
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)

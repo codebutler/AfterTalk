@@ -985,6 +985,8 @@ public actor AFPServerCore {
     private var inGraceCountdown = false
     private var shutdownCancelled = false
     private var stopped = false
+    /// False after a `stop(grace:)` that `cancelShutdown(message:)` ended.
+    public var isStopped: Bool { stopped }
     private var graceWaiter: CheckedContinuation<Void, Never>?
     private var graceCut = false
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []

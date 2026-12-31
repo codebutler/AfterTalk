@@ -10,6 +10,7 @@
 
 public import Foundation
 public import AfterTalkClient
+import Shared
 import AppleTalkCore
 public import AFPServer
 public import AppleTalkRouter
@@ -516,7 +517,7 @@ public enum DaemonServiceConfigParser {
             throw DaemonError.invalidArgument("afp_server requires 'auth_user' or 'users' when 'allow_guest' is false.")
         }
 
-        let rawInterface = resolveAppleTalkInterfaceString(
+        let rawInterface = try resolveAppleTalkInterfaceString(
             explicitInterface: cfg["interface"]?.stringValue,
             transport: transportSpec,
             defaultInterface: defaultInterface
@@ -562,7 +563,8 @@ public enum DaemonServiceConfigParser {
         public let enableHTTP: Bool
         public let httpConfig: RetroHTTPProxyConfiguration
         public let enableTLS: Bool
-        public let tlsRules: [TLSBridgeForwardRule]?
+        /// The rules to run when `enableTLS` is set.
+        public let tlsRules: [TLSBridgeForwardRule]
         public let tlsBindHost: String
     }
 
@@ -603,23 +605,24 @@ public enum DaemonServiceConfigParser {
             ?? []
         let allowInsecureTLS = cfg["allow_insecure_tls"]?.boolValue ?? false
 
-        let explicitRules: [TLSBridgeForwardRule]?
-        if !presets.isEmpty || !forwards.isEmpty {
-            explicitRules = try TLSBridgeRuleBuilder.build(
+        let hasExplicitRules = !presets.isEmpty || !forwards.isEmpty
+        let rules: [TLSBridgeForwardRule]
+        if hasExplicitRules {
+            rules = try TLSBridgeRuleBuilder.build(
                 presets: presets,
                 forwardSpecs: forwards,
                 localHost: tlsBindHost,
                 allowInsecureTLS: allowInsecureTLS
             )
         } else {
-            explicitRules = nil
+            rules = TLSBridgePreset.defaultRules(localHost: tlsBindHost, allowInsecureTLS: allowInsecureTLS)
         }
 
         return ParsedRetroProxyConfig(
             enableHTTP: enableHTTP,
             httpConfig: httpConfig,
-            enableTLS: enableTLS || (explicitRules != nil),
-            tlsRules: explicitRules,
+            enableTLS: enableTLS || hasExplicitRules,
+            tlsRules: rules,
             tlsBindHost: tlsBindHost
         )
     }
@@ -817,7 +820,7 @@ public enum DaemonServiceConfigParser {
         case .retroProxy:
             guard let proxy = try? parseRetroProxy(cfg) else { return [] }
             ports = (proxy.enableHTTP ? [proxy.httpConfig.port] : [])
-                + (proxy.enableTLS ? (proxy.tlsRules ?? []).map(\.localPort) : [])
+                + (proxy.enableTLS ? proxy.tlsRules.map(\.localPort) : [])
         default:
             return []
         }
@@ -1092,7 +1095,7 @@ public enum DaemonServiceConfigParser {
         let a2Tx = try DaemonTransportSpec.decodeChecked(from: firstSet(a2Obj?["transport"], cfg["apple2_transport"]))
         let a2ExplicitIface = a2Obj?["interface"]?.stringValue ?? cfg["apple2_interface"]?.stringValue
         let a2Iface = (a2ExplicitIface != nil || a2Tx != nil)
-            ? resolveAppleTalkInterfaceString(explicitInterface: a2ExplicitIface, transport: a2Tx, defaultInterface: nil)
+            ? try resolveAppleTalkInterfaceString(explicitInterface: a2ExplicitIface, transport: a2Tx, defaultInterface: nil)
             : nil
         let a2Name = a2Obj?["server_name"]?.stringValue ?? cfg["apple2_server_name"]?.stringValue
         let a2Zone = a2Obj?["zone"]?.stringValue ?? cfg["apple2_zone"]?.stringValue
@@ -1328,40 +1331,33 @@ public enum DaemonServiceConfigParser {
 
     // MARK: - Helpers
 
+    /// The interface string of the AppleTalk network that `transport` names, or else of
+    /// `explicitInterface` or the default.
     private static func resolveAppleTalkInterfaceString(
         explicitInterface: String?,
         transport: DaemonTransportSpec?,
         defaultInterface: String?
-    ) -> String {
-        if let tx = transport, let kind = tx.type?.lowercased() {
-            switch kind {
-            case "ltoudp":
-                if let rawGroup = tx.ltoudpGroup, let parsed = LToUDPConstants.parseSpec(rawGroup) {
-                    return LToUDPConstants.interfaceString(group: parsed.group, port: parsed.port)
-                }
-                let group = tx.ltoudpGroup ?? LToUDPConstants.defaultMulticastGroup
-                let port = tx.port ?? LToUDPConstants.defaultPort
-                return LToUDPConstants.interfaceString(group: group, port: port)
-            case "tashtalk":
-                if let dev = tx.serialDevice, !dev.isEmpty {
-                    let normalized = TashTalkConstants.isAutoSpec(dev)
-                        ? TashTalkConstants.autoDeviceToken
-                        : dev
-                    return TashTalkConstants.interfaceString(device: normalized)
-                }
-                return TashTalkConstants.interfaceString(device: TashTalkConstants.autoDeviceToken)
-            case "ethertalk":
-                if let iface = tx.interface, !iface.isEmpty {
-                    return iface
-                }
-            default:
+    ) throws -> String {
+        let explicit = explicitInterface?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fallback = explicit.isEmpty ? defaultInterface : explicit
+        if let transport, transport.type?.lowercased() != "tcp" {
+            switch try transport.resolveNetworkTransport(defaultInterface: fallback, defaultTransportType: nil).transport {
+            case .etherTalk(let interface):
+                return interface
+            case .ltoUDP(let group, let port):
+                // `port` belongs to a group only if that is not given with a port of its own.
+                return LToUDPConstants.interfaceString(
+                    group: group, port: transport.ltoudpGroup == nil ? transport.port ?? port : port
+                )
+            case .tashTalk(let device):
+                return TashTalkConstants.interfaceString(device: device)
+            case .aurp(let peerHost, let peerPort, let localPort):
+                return AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            case .tcp:
                 break
             }
         }
-        if let explicit = explicitInterface?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
-            return explicit
-        }
-        return defaultInterface ?? NetworkInterfaces.defaultEthernetInterface()
+        return fallback ?? NetworkInterfaces.defaultEthernetInterface()
     }
 
     private static func parseUAMValue(_ value: DaemonValue?) -> [String]? {

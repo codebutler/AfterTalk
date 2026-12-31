@@ -839,22 +839,22 @@ public enum TimbuktuClient {
             clientDisplayName: clientDisplayName,
             timeout: timeout
         )
-        defer { Task { await session.close() } }
-
-        // Wait for the first decoded framebuffer update.
-        var frame = try await session.waitForFrame(afterSequence: 0, timeout: timeout)
-        // Allow any trailing initial-paint bands to finish decoding until quiet for `settleDuration`.
-        let maxSettleDeadline = ContinuousClock.now.advanced(by: min(timeout, .seconds(3)))
-        while ContinuousClock.now < maxSettleDeadline {
-            let remaining = min(settleDuration, maxSettleDeadline - ContinuousClock.now)
-            guard remaining > .zero else { break }
-            do {
-                frame = try await session.waitForFrame(afterSequence: frame.sequenceNumber, timeout: remaining)
-            } catch TimbuktuError.timeout {
-                break
+        return try await withCleanup({ await session.close() }) {
+            // Wait for the first decoded framebuffer update.
+            var frame = try await session.waitForFrame(afterSequence: 0, timeout: timeout)
+            // Allow any trailing initial-paint bands to finish decoding until quiet for `settleDuration`.
+            let maxSettleDeadline = ContinuousClock.now.advanced(by: min(timeout, .seconds(3)))
+            while ContinuousClock.now < maxSettleDeadline {
+                let remaining = min(settleDuration, maxSettleDeadline - ContinuousClock.now)
+                guard remaining > .zero else { break }
+                do {
+                    frame = try await session.waitForFrame(afterSequence: frame.sequenceNumber, timeout: remaining)
+                } catch TimbuktuError.timeout {
+                    break
+                }
             }
+            return await session.latestFrame()
         }
-        return await session.latestFrame()
     }
 
     // MARK: - FlashNotes & Send File (Service ID 2)
@@ -877,80 +877,80 @@ public enum TimbuktuClient {
             clientPlatform: .macintosh,
             timeout: timeout
         )
-        defer { Task { await stream.close() } }
-
-        let noteBody = TimbuktuWire.formatFlashNoteDocument(message: note.message)
-        let noteFile = TimbuktuFileAttachment(
-            filename: "FlashNote",
-            fileType: 0x5445_5854,    // 'TEXT'
-            fileCreator: 0x5424_3261, // 'T$2a' (Timbuktu Pro authentic FlashNote creator)
-            dataFork: noteBody
-        )
-        let allFiles = [noteFile] + note.attachments
-        let totalBytes = allFiles.reduce(UInt32(0)) { acc, f in
-            acc &+ UInt32(f.dataFork.count) &+ UInt32(f.resourceFork.count)
-        }
-        // HFS dates count local time (*Inside Macintosh: Files*, Ch. 2).
-        let now = Date()
-        let macNow = UInt32(
-            clamping: Int64(now.timeIntervalSince1970) + Int64(TimeZone.current.secondsFromGMT(for: now)) + 0x7C25_B080
-        )
-        // Hosts before version 5 answer every step; later ones only the start, the end, and a step that failed
-        // (`docs/reverse-engineering/11-timbuktu.md` §6).
-        let answersEveryStep = setup.negotiatedServiceVersion < 5
-        func checkReply(after byteCount: Int = 0) async throws {
-            // Data that was sent may still be under way; LocalTalk moves about 20 KB a second.
-            let reply = try await readExact(from: stream, count: 2, timeout: timeout + .seconds(byteCount / 20_000))
-            let status = TimbuktuWire.readI16BE(reply, at: 0)
-            if status != 0 { throw TimbuktuError.fromHostCode(status, service: .send) }
-        }
-        func finishStep(_ message: Data, after byteCount: Int = 0) async throws {
-            try await stream.send(message)
-            if answersEveryStep { try await checkReply(after: byteCount) }
-        }
-
-        // 1. StartTransfer (0xFF [+ totalBytes + itemCount when ver >= 5])
-        try await stream.send(
-            TimbuktuWire.encodeStartTransfer(
-                protocolVersion: setup.negotiatedServiceVersion,
-                totalBytes: totalBytes,
-                itemCount: UInt32(allFiles.count)
+        try await withCleanup({ await stream.close() }) {
+            let noteBody = TimbuktuWire.formatFlashNoteDocument(message: note.message)
+            let noteFile = TimbuktuFileAttachment(
+                filename: "FlashNote",
+                fileType: 0x5445_5854,    // 'TEXT'
+                fileCreator: 0x5424_3261, // 'T$2a' (Timbuktu Pro authentic FlashNote creator)
+                dataFork: noteBody
             )
-        )
-        try await checkReply()
+            let allFiles = [noteFile] + note.attachments
+            let totalBytes = allFiles.reduce(UInt32(0)) { acc, f in
+                acc &+ UInt32(f.dataFork.count) &+ UInt32(f.resourceFork.count)
+            }
+            // HFS dates count local time (*Inside Macintosh: Files*, Ch. 2).
+            let now = Date()
+            let macNow = UInt32(
+                clamping: Int64(now.timeIntervalSince1970) + Int64(TimeZone.current.secondsFromGMT(for: now)) + 0x7C25_B080
+            )
+            // Hosts before version 5 answer every step; later ones only the start, the end, and a step that failed
+            // (`docs/reverse-engineering/11-timbuktu.md` §6).
+            let answersEveryStep = setup.negotiatedServiceVersion < 5
+            func checkReply(after byteCount: Int = 0) async throws {
+                // Data that was sent may still be under way; LocalTalk moves about 20 KB a second.
+                let reply = try await readExact(from: stream, count: 2, timeout: timeout + .seconds(byteCount / 20_000))
+                let status = TimbuktuWire.readI16BE(reply, at: 0)
+                if status != 0 { throw TimbuktuError.fromHostCode(status, service: .send) }
+            }
+            func finishStep(_ message: Data, after byteCount: Int = 0) async throws {
+                try await stream.send(message)
+                if answersEveryStep { try await checkReply(after: byteCount) }
+            }
 
-        // 2. Transmit the FlashNote text document first (dirDepth == 0), then any attachments.
-        for (file, macName) in zip(allFiles, MacFileName.names(for: allFiles.map(\.filename))) {
-            try await finishStep(
-                TimbuktuWire.encodeStartFile(
-                    filename: macName,
-                    fileType: file.fileType,
-                    fileCreator: file.fileCreator,
-                    finderFlags: file.finderFlags,
-                    dataForkLength: UInt32(file.dataFork.count),
-                    resourceForkLength: UInt32(file.resourceFork.count),
-                    macTimestamp: macNow
+            // 1. StartTransfer (0xFF [+ totalBytes + itemCount when ver >= 5])
+            try await stream.send(
+                TimbuktuWire.encodeStartTransfer(
+                    protocolVersion: setup.negotiatedServiceVersion,
+                    totalBytes: totalBytes,
+                    itemCount: UInt32(allFiles.count)
                 )
             )
-            // Data fork (forkType = 0)
-            try await sendFork(file.dataFork, isResourceFork: false, over: stream, step: finishStep)
-            // Resource fork (forkType = 1, only if non-empty)
-            if !file.resourceFork.isEmpty {
-                try await sendFork(file.resourceFork, isResourceFork: true, over: stream, step: finishStep)
+            try await checkReply()
+
+            // 2. Transmit the FlashNote text document first (dirDepth == 0), then any attachments.
+            for (file, macName) in zip(allFiles, MacFileName.names(for: allFiles.map(\.filename))) {
+                try await finishStep(
+                    TimbuktuWire.encodeStartFile(
+                        filename: macName,
+                        fileType: file.fileType,
+                        fileCreator: file.fileCreator,
+                        finderFlags: file.finderFlags,
+                        dataForkLength: UInt32(file.dataFork.count),
+                        resourceForkLength: UInt32(file.resourceFork.count),
+                        macTimestamp: macNow
+                    )
+                )
+                // Data fork (forkType = 0)
+                try await sendFork(file.dataFork, isResourceFork: false, over: stream, step: finishStep)
+                // Resource fork (forkType = 1, only if non-empty)
+                if !file.resourceFork.isEmpty {
+                    try await sendFork(file.resourceFork, isResourceFork: true, over: stream, step: finishStep)
+                }
+                // EndFile (0xFA)
+                try await finishStep(Data([TimbuktuWire.SendOpcode.endFile.rawValue]))
             }
-            // EndFile (0xFA)
-            try await finishStep(Data([TimbuktuWire.SendOpcode.endFile.rawValue]))
-        }
 
-        // 3. EndTransfer (0xFE)
-        try await stream.send(Data([TimbuktuWire.SendOpcode.endTransfer.rawValue]))
+            // 3. EndTransfer (0xFE)
+            try await stream.send(Data([TimbuktuWire.SendOpcode.endTransfer.rawValue]))
 
-        // 4. Read the final OSErr (`SendHost @ 0x10002798`), or the first error of a step before.
-        if answersEveryStep {
-            // Everything was answered, and this step has no answer. Give it time to arrive before the stream closes.
-            _ = try? await readExact(from: stream, count: 1, timeout: .milliseconds(500))
-        } else {
-            try await checkReply(after: Int(totalBytes))
+            // 4. Read the final OSErr (`SendHost @ 0x10002798`), or the first error of a step before.
+            if answersEveryStep {
+                // Everything was answered, and this step has no answer. Give it time to arrive before the stream closes.
+                _ = try? await readExact(from: stream, count: 1, timeout: .milliseconds(500))
+            } else {
+                try await checkReply(after: Int(totalBytes))
+            }
         }
     }
 
