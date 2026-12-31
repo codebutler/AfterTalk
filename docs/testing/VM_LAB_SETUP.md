@@ -222,7 +222,7 @@ python3 -m http.server -d docs/test-matrix 8080
 
 ## 7. Automated Live Tests (Linux, No Local Media)
 
-`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and SheepShaver and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve`, `aft p2p run`, `aft router start`, `aft macip start`, `aft talk dialin` and `aft ana` processes. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`.
+`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and SheepShaver and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve`, `aft p2p run`, `aft router start`, `aft macip start`, `aft talk dialin` and `aft ana` processes. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`, split over several machines.
 
 | Test | What it proves | System 7.5.5 | Mac OS 8.1 |
 | :--- | :--- | :--- | :--- |
@@ -247,11 +247,12 @@ sudo apt-get install -y gpsim-dev gputils g++ pkg-config libglib2.0-dev  # for t
 swift build --product aft
 sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft              # all tests, two per processor at a time
 sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft copy-7.5.5   # one test
+sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft --shard 1/2  # every other test, as each CI machine does
 ```
 
 The ROM and disk images are the browser demo's, listed in `scripts/wasm/demo/machines.json`. They are downloaded to `/var/cache/aft-live/assets` and never committed. Network Assistant 4.0's client installer comes from the same place and is checked against its SHA-256. Every test gets its own bridge, servers and copy of the disk, so the tests cannot affect each other.
 
-Screenshots of each step go to `/var/cache/aft-live/shots`, and the workflow uploads them as the `classic-mac-screenshots` artifact. `--print-screenshots` also writes them to the log as base64, for places that can read job logs but not artifacts.
+Screenshots of each step go to `/var/cache/aft-live/shots`, and the workflow uploads them as the `classic-mac-screenshots-*` artifacts, one per machine. `--print-screenshots` also writes them to the log as base64, for places that can read job logs but not artifacts.
 
 `tashtalk_cable.py` also works on its own, for trying `aft` without an adapter:
 
