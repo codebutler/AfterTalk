@@ -659,71 +659,13 @@ extension BrowserSession {
                     )
                     await MainActor.run { [weak self] in self?.refresh() }
                 } else if let localParent = toLocalDirectory {
-                    try FileManager.default.createDirectory(at: localParent, withIntermediateDirectories: true)
-                    let canonicalParent = localParent.standardizedFileURL.resolvingSymlinksInPath().path
-                    let rootComponents = Set(archive.entries.compactMap(\.pathComponents.first))
-                    let wrapInFolder = rootComponents.count > 1
-                    let extractionRoot: URL
-                    if wrapInFolder {
-                        extractionRoot = try DiskImageSession.resolveSafeExtractionURL(
-                            canonicalRootPath: canonicalParent,
-                            parentURL: localParent,
-                            componentName: DiskImageSession.safeLocalName(fallbackFolderName),
-                            isDirectory: true
-                        )
-                        try FileManager.default.createDirectory(at: extractionRoot, withIntermediateDirectories: true)
-                    } else {
-                        extractionRoot = localParent
-                    }
-                    let canonicalRoot = extractionRoot.standardizedFileURL.resolvingSymlinksInPath().path
-                    var localDirMeta: [(url: URL, depth: Int, finderInfo: FinderInfo?, creationDate: Date?, modificationDate: Date?)] = []
-
-                    func resolvePathComponents(_ components: [String], isDirectory: Bool) throws -> URL {
-                        var currentURL = extractionRoot
-                        for (idx, comp) in components.enumerated() {
-                            let safe = DiskImageSession.safeLocalName(comp)
-                            let isLast = (idx == components.count - 1)
-                            currentURL = try DiskImageSession.resolveSafeExtractionURL(
-                                canonicalRootPath: canonicalRoot,
-                                parentURL: currentURL,
-                                componentName: safe,
-                                isDirectory: isLast ? isDirectory : true
-                            )
-                            if !isLast {
-                                try FileManager.default.createDirectory(at: currentURL, withIntermediateDirectories: true)
-                            }
-                        }
-                        return currentURL
-                    }
-
-                    for entry in archive.entries {
-                        try Task.checkCancellation()
-                        let url = try resolvePathComponents(entry.pathComponents, isDirectory: entry.isDirectory)
-                        if entry.isDirectory {
-                            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-                            localDirMeta.append((
-                                url: url,
-                                depth: entry.pathComponents.count,
-                                finderInfo: entry.finderInfo,
-                                creationDate: entry.creationDate,
-                                modificationDate: entry.modificationDate
-                            ))
-                        } else {
-                            let macFile = entry.toClassicMacFile()
-                            try DiskImageSession.writeClassicMacFileLocally(macFile, to: url)
-                            doneExtract += Int64(macFile.dataFork.count + macFile.resourceFork.count)
-                            onStatus(macFile.filename, doneExtract, max(1, totalExtractBytes))
-                        }
-                    }
-
-                    for dirMeta in localDirMeta.sorted(by: { $0.depth > $1.depth }) {
-                        DiskImageSession.applyLocalDirectoryMetadata(
-                            at: dirMeta.url,
-                            finderInfo: dirMeta.finderInfo,
-                            creationDate: dirMeta.creationDate,
-                            modificationDate: dirMeta.modificationDate
-                        )
-                    }
+                    try Self.writeMacZipArchiveLocally(
+                        archive,
+                        multiRootWrapperFolderName: fallbackFolderName,
+                        to: localParent,
+                        totalBytes: max(1, totalExtractBytes),
+                        onStatus: onStatus
+                    )
                     PlatformBridge.finalizeExportDirectory(at: localParent)
                 }
             } catch is CancellationError {
@@ -738,6 +680,91 @@ extension BrowserSession {
                 self?.isTransferring = false
                 self?.transferTask = nil
             }
+        }
+    }
+
+    /// Write all entries of a parsed ``MacZipArchive`` into `localParent`, never over an existing
+    /// item: an archive with several top-level items gets a new folder, a single item a free name.
+    nonisolated static func writeMacZipArchiveLocally(
+        _ archive: MacZipArchive,
+        multiRootWrapperFolderName: String,
+        to localParent: URL,
+        totalBytes: Int64,
+        onStatus: @escaping @Sendable (String, Int64, Int64) -> Void
+    ) throws {
+        try FileManager.default.createDirectory(at: localParent, withIntermediateDirectories: true)
+        let canonicalParent = localParent.standardizedFileURL.resolvingSymlinksInPath().path
+        let rootComponents = Set(archive.entries.compactMap(\.pathComponents.first))
+        let wrapInFolder = rootComponents.count > 1
+        let extractionRoot: URL
+        if wrapInFolder {
+            extractionRoot = try DiskImageSession.resolveSafeExtractionURL(
+                canonicalRootPath: canonicalParent,
+                parentURL: localParent,
+                componentName: LocalNaming.uniqueName(
+                    for: DiskImageSession.safeLocalName(multiRootWrapperFolderName), in: localParent
+                ),
+                isDirectory: true
+            )
+            try FileManager.default.createDirectory(at: extractionRoot, withIntermediateDirectories: true)
+        } else {
+            extractionRoot = localParent
+        }
+        // An archive with one top-level item goes straight into the chosen folder, where a file of
+        // that name may exist. The free name is chosen once, before anything is written, so that
+        // everything inside a top-level folder lands in the same one.
+        let singleRootName = wrapInFolder ? nil : rootComponents.first.map {
+            LocalNaming.uniqueName(for: DiskImageSession.safeLocalName($0), in: localParent)
+        }
+        let canonicalRoot = extractionRoot.standardizedFileURL.resolvingSymlinksInPath().path
+        var doneExtract: Int64 = 0
+        var localDirMeta: [(url: URL, depth: Int, finderInfo: FinderInfo?, creationDate: Date?, modificationDate: Date?)] = []
+
+        func resolvePathComponents(_ components: [String], isDirectory: Bool) throws -> URL {
+            var currentURL = extractionRoot
+            for (idx, comp) in components.enumerated() {
+                let safe = idx == 0 ? singleRootName ?? DiskImageSession.safeLocalName(comp) : DiskImageSession.safeLocalName(comp)
+                let isLast = (idx == components.count - 1)
+                currentURL = try DiskImageSession.resolveSafeExtractionURL(
+                    canonicalRootPath: canonicalRoot,
+                    parentURL: currentURL,
+                    componentName: safe,
+                    isDirectory: isLast ? isDirectory : true
+                )
+                if !isLast {
+                    try FileManager.default.createDirectory(at: currentURL, withIntermediateDirectories: true)
+                }
+            }
+            return currentURL
+        }
+
+        for entry in archive.entries {
+            try Task.checkCancellation()
+            let url = try resolvePathComponents(entry.pathComponents, isDirectory: entry.isDirectory)
+            if entry.isDirectory {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                localDirMeta.append((
+                    url: url,
+                    depth: entry.pathComponents.count,
+                    finderInfo: entry.finderInfo,
+                    creationDate: entry.creationDate,
+                    modificationDate: entry.modificationDate
+                ))
+            } else {
+                let macFile = entry.toClassicMacFile()
+                try DiskImageSession.writeClassicMacFileLocally(macFile, to: url)
+                doneExtract += Int64(macFile.dataFork.count + macFile.resourceFork.count)
+                onStatus(macFile.filename, doneExtract, totalBytes)
+            }
+        }
+
+        for dirMeta in localDirMeta.sorted(by: { $0.depth > $1.depth }) {
+            DiskImageSession.applyLocalDirectoryMetadata(
+                at: dirMeta.url,
+                finderInfo: dirMeta.finderInfo,
+                creationDate: dirMeta.creationDate,
+                modificationDate: dirMeta.modificationDate
+            )
         }
     }
 
