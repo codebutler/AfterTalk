@@ -283,19 +283,23 @@ public actor AFPBackupManager {
             if let retry = retries[job.id], now < retry.notBefore { continue }
 
             if isDue {
+                // A run can take longer than the wait after it, so that wait begins when the run ends.
+                let clock = ContinuousClock()
+                let began = clock.now
+                var ended: Date { now.addingTimeInterval(began.duration(to: clock.now) / .seconds(1)) }
                 do {
                     let manifest = try await runBackupNow(jobID: job.id)
                     if manifest.status.countsAsSuccess {
                         retries.removeValue(forKey: job.id)
                     } else if manifest.status == .cancelled {
-                        waitForNextTurn(jobID: job.id, cadence: cadence, now: now)
+                        waitForNextTurn(jobID: job.id, cadence: cadence, now: ended)
                     } else {
-                        delayRetry(jobID: job.id, cadence: cadence, now: now)
+                        delayRetry(jobID: job.id, cadence: cadence, now: ended)
                     }
                 } catch is CancellationError {
-                    waitForNextTurn(jobID: job.id, cadence: cadence, now: now)
+                    waitForNextTurn(jobID: job.id, cadence: cadence, now: ended)
                 } catch {
-                    delayRetry(jobID: job.id, cadence: cadence, now: now)
+                    delayRetry(jobID: job.id, cadence: cadence, now: ended)
                     logger.warning("Scheduled backup failed for '\(job.name)': \(error.localizedDescription)")
                 }
             }

@@ -124,10 +124,16 @@ public actor AppleTalkTransport: AFPTransport {
     /// gave up on: a reply that still arrives opened a session on the
     /// server, which is closed from this socket first. For a failed
     /// connect; returns at once when nothing was abandoned.
+    ///
+    /// ``disconnect()`` may have been called before: `AFPClient` does so when a login fails.
     public func closeAfterLateReplies() async {
         await aspClient?.settleAbandonedOpenSession()
         await close()
+        await lateClose?.value
     }
+
+    /// Listens for the reply to an abandoned OpenSess after ``disconnect()``.
+    private var lateClose: Task<Void, Never>?
 
     /// Like `close()`, but the CloseSess is sent once and not waited for.
     public func closeNow() async {
@@ -304,8 +310,33 @@ public actor AppleTalkTransport: AFPTransport {
     ///
     /// Unlike DSI, ASP needs no new connection between GetStatus and OpenSess (Inside AppleTalk, 2nd Ed., Ch. 11,
     /// p. 11-29), so `AFPClient` does not call this between them.
+    ///
+    /// The network interface stays open a little longer (at most 20 s) after an OpenSess that got no reply: a reply
+    /// that still arrives opened a session, which has to be closed from the same socket.
     public func disconnect() async {
-        await close()
+        guard !hasSession, let aspClient, let dispatcher, await dispatcher.hasAbandonedTransactions,
+              self.aspClient === aspClient else {
+            await close()
+            return
+        }
+        let currentIO = io
+        connectionGeneration &+= 1
+        isConnecting = false
+        self.io = nil
+        self.dispatcher = nil
+        self.aspClient = nil
+        isConnected = false
+        lost = false
+        lossHandler = nil
+        await unpin()
+        let earlier = lateClose
+        lateClose = Task {
+            await aspClient.settleAbandonedOpenSession()
+            await aspClient.abandon()
+            await dispatcher.stop()
+            await currentIO?.close()
+            await earlier?.value
+        }
     }
 
     public func getServerStatus() async throws -> Data {

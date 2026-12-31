@@ -670,6 +670,26 @@ struct SlowAndFailedSessionTests {
         #expect(policy.maximumTotalTimeout == .infinity)
     }
 
+    @Test("A session that the server opens after the client has given up and hung up is closed")
+    func lateReplyAfterDisconnect() async throws {
+        let open = Box<SentRequest?>(nil)
+        let io = RespondingDatagramIO { request, _ in
+            guard request.isRequest else { return [] }
+            switch request.userBytes >> 24 {
+            case 4: open.update { $0 = request }; return []
+            case 1: return [(tresp(request.transactionID, seq: 0), sss)]
+            default: return []
+            }
+        }
+        let transport = AppleTalkTransport(interface: "x", serverSLS: sls, sourceSocket: 130, ioFactory: { io })
+        try await transport.connect()
+        await #expect(throws: ATPResponseTimeout.self) { try await transport.openSession() }
+        await transport.disconnect()
+        io.deliver(tresp(try #require(open.get()).transactionID, seq: 0, userBytes: 0xFB07_0000), from: sls)
+        await transport.closeAfterLateReplies()
+        #expect(io.sent.contains { $0.isRequest && $0.userBytes == 0x0107_0000 && $0.destination == sss })
+    }
+
     @Test("A connect that fails, and one that only asks for the status, let go of the network interface")
     func interfaceIsClosed() async throws {
         let opened = Box(0), closed = Box(0)

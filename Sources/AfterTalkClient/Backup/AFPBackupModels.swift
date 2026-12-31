@@ -169,10 +169,11 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
     }
 
     /// When the current source was last backed up. `snapshots` are the ones of this job, which can hold an earlier
-    /// source: they belong to the job ID, which an edit keeps.
+    /// source: they belong to the job ID, which an edit keeps. One that does not say what it holds counts only while
+    /// the source never changed.
     func lastSuccess(in snapshots: [AFPBackupSnapshotManifest]) -> Date? {
         snapshots
-            .filter { $0.status.countsAsSuccess && ($0.source ?? source) == source }
+            .filter { $0.status.countsAsSuccess && ($0.source.map { $0 == source } ?? (sourceChangedAt == nil)) }
             .map(\.completedAt)
             .max()
     }

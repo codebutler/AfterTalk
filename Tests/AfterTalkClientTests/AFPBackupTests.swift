@@ -1023,6 +1023,19 @@ extension AFPBackupTests {
         task.cancel()
     }
 
+    @Test("A snapshot that does not say what it holds counts until the target changes")
+    func snapshotWithoutSource() {
+        var config = job(port: 548, destination: FileManager.default.temporaryDirectory)
+        let snapshot = AFPBackupSnapshotManifest(
+            id: "a", jobID: "job", jobName: "", serverName: "", volumeName: "", remoteSubpath: "/",
+            contentSubdirectory: "", snapshotPath: "", previousSnapshotID: nil, startedAt: Date(), completedAt: Date(),
+            durationSeconds: 0, status: .completed, filesCopied: 0, filesSkipped: 0, directoriesCreated: 0,
+            bytesTransferred: 0, totalLogicalBytes: 0, errors: [], entries: [])
+        #expect(config.lastSuccess(in: [snapshot]) != nil)
+        config.sourceChangedAt = Date()
+        #expect(config.lastSuccess(in: [snapshot]) == nil)
+    }
+
     @Test("A backup that is changed to another server is due at once")
     func changedSourceIsDue() async throws {
         let root = try makeTempDir("src"), destination = try makeTempDir("dst")

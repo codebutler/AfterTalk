@@ -498,11 +498,9 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
         return itemCache.item(for: info, volumeID: volumeID, keepingLength: isWriting)
     }
 
-    /// Refresh item metadata from server if stale (skips synthetic items and root nodeID == 2)
+    /// Refresh item metadata from server if stale (skips synthetic items)
     private func refreshItemIfStale(_ afpItem: AFPItem, maximumAge: TimeInterval = AFPVolume.refreshInterval) async throws {
         guard !afpItem.isSyntheticAppleDouble && !afpItem.isSyntheticDSStore else { return }
-        // Root directory (nodeID 2, parent 1) cannot be queried with path=volumeName on all AFP servers
-        guard afpItem.nodeID != Self.rootDirectoryID else { return }
 
         let timeSinceLastRefresh = Date().timeIntervalSince(afpItem.lastRefreshed)
         guard timeSinceLastRefresh >= maximumAge else { return }
@@ -513,22 +511,27 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
         guard !isWriting else { return }
         let lengthBefore = afpItem.dataForkLength
 
-        let currentInfo = try await withReconnect(.safeToRepeat) {
-            try await self.client.getFileDirParams(
-                volumeID: self.currentVolumeID,
-                directoryID: afpItem.parentDirectoryID,
-                path: afpItem.name
-            )
-        }
+        let currentInfo = try await serverInfo(of: afpItem)
 
         // A write or truncation that finished meanwhile is newer than this answer.
         guard afpItem.dataForkLength == lengthBefore else { return }
         afpItem.lastRefreshed = Date()
         if currentInfo.modificationDate != afpItem.modificationDate ||
            currentInfo.dataForkLength != afpItem.dataForkLength ||
-           currentInfo.resourceForkLength != afpItem.resourceForkLength {
+           currentInfo.resourceForkLength != afpItem.resourceForkLength ||
+           currentInfo.finderInfo?.data != afpItem.finderInfo?.data {
             afpItem.update(from: currentInfo)
             itemCache.update(afpItem)
+        }
+    }
+
+    /// What the server says about the item now.
+    private func serverInfo(of afpItem: AFPItem) async throws -> AFPFileInfo {
+        let place = Self.place(of: afpItem)
+        return try await withReconnect(.safeToRepeat) {
+            try await self.client.getFileDirParams(
+                volumeID: self.currentVolumeID, directoryID: place.directoryID, path: place.path
+            )
         }
     }
 }
@@ -1875,6 +1878,17 @@ extension AFPVolume: FSVolume.XattrOperations {
             throw POSIXError(.ENOTSUP)
         }
 
+        if policy == .mustCreate || policy == .mustReplace {
+            // Another computer may have changed the file since it was last looked at. AFP has no call that checks and
+            // writes in one step, so a change between this answer and the write is still lost.
+            do {
+                let info = try await serverInfo(of: afpItem)
+                afpItem.finderInfo = info.finderInfo
+                afpItem.resourceForkLength = info.resourceForkLength
+            } catch {
+                throw mapErrorToPOSIX(error)
+            }
+        }
         let isPresent = xattrName == "com.apple.FinderInfo"
             ? afpItem.hasNonZeroFinderInfo : afpItem.resourceForkLength > 0
         switch policy {

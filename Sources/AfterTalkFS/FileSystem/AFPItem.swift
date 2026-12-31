@@ -154,6 +154,8 @@ final class AFPItem: FSItem, @unchecked Sendable {
         let afpEpoch = Date(timeIntervalSince1970: 946_684_800)
         item.creationDate = afpEpoch
         item.modificationDate = afpEpoch
+        // The first look at it asks the server for the real dates and the Finder info.
+        item.lastRefreshed = .distantPast
         return item
     }
 

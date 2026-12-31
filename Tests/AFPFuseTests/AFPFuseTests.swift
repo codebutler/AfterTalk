@@ -1196,4 +1196,24 @@ struct SharedRemoteVolumeTests {
         try await client.delete(volumeID: volume, directoryID: 2, path: "Short 0")
         #expect(try await client.enumerate(volumeID: volume, directoryID: 2).map(\.name) == ["Short 1"])
     }
+
+    @Test("A file that is really named like a stand-in name is not taken for the other file")
+    func literalStandInName() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("proxy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let foreign = "\u{6771}\u{4EAC}.txt"
+        try Data("x".utf8).write(to: folder.appendingPathComponent(foreign))
+        let upstream = LocalFilesystemVolume(name: "V", volumeID: 1, rootPath: folder, readOnly: false)
+        let nodeID = try #require(try await upstream.enumerate(directoryID: 2, path: "").first).nodeID
+        let standIn = AFPLongNameMangler.mangledName(for: foreign, nodeID: nodeID)
+        try Data("y".utf8).write(to: folder.appendingPathComponent(standIn))
+        let proxy = RemoteAFPProxyVolume(
+            config: RemoteAFPProxyConfig(host: "x", remoteVolume: "V"), volumeID: 1,
+            clientFactory: { _ in AFPClient(transport: InProcessAFPTransport(volume: upstream, version: "AFP3.2")) }
+        )
+        #expect(try await Set(proxy.enumerate(directoryID: 2, path: "").map(\.name)) == [foreign, standIn])
+        try await proxy.delete(directoryID: 2, path: standIn)
+        #expect(try await proxy.enumerate(directoryID: 2, path: "").map(\.name) == [foreign])
+    }
 }

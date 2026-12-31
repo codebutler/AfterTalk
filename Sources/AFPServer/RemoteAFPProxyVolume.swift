@@ -848,7 +848,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     }
 
     /// The server's name for `name`, which may be the `#ID` form that an AFP 2.x client got for a
-    /// name it can't show. Any other name is returned unchanged.
+    /// name it can't show. Any other name is returned unchanged, also one that only looks like such a form:
+    /// a file that has exactly this name comes first, as in ``LocalFilesystemVolume``.
     private func realName(of name: String, in directoryID: UInt32) async throws -> String {
         guard let nodeID = AFPLongNameMangler.mangledCNID(from: name, encoding: macEncoding) else { return name }
         if realNames[nodeID] == nil {
@@ -859,6 +860,14 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
               macEncoding.equal(
                 AFPLongNameMangler.mangledName(for: known.name, nodeID: nodeID, encoding: macEncoding), name
               ) else { return name }
+        do {
+            let found = try await withUpstream { client, volID in
+                let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
+                return try await client.getFileDirParams(volumeID: volID, directoryID: upDir, path: name)
+            }
+            // The server may resolve `#ID` names itself, and then reports the real name.
+            if macEncoding.equal(found.name, name) { return name }
+        } catch let error as AFPVolumeError where error.resultCode == AFPResultCode.objectNotFound.rawValue {}
         return known.name
     }
 
