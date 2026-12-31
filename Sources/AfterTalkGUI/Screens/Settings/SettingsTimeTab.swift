@@ -132,9 +132,7 @@ extension SettingsScreen {
             }
 
             if !timeServer.timeLordWarning.isEmpty {
-                Text(timeServer.timeLordWarning)
-                    .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(timeServer.timeLordWarning)
             }
         }
 
@@ -171,9 +169,7 @@ extension SettingsScreen {
             if !sntpSupported {
                 Caption("UDP SNTP/NTP requires the native desktop app. TimeLord over AppleTalk runs live in the browser.", wrapped: true)
             } else if !timeServer.sntpWarning.isEmpty {
-                Text(timeServer.sntpWarning)
-                    .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(timeServer.sntpWarning)
             }
         }
 

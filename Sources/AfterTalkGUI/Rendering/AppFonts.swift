@@ -5,6 +5,7 @@
 
 import Foundation
 import CImGui
+import SwiftImGui
 
 @MainActor
 enum AppFonts {
@@ -45,6 +46,7 @@ enum AppFonts {
         charcoal = PlatformBridge.loadBundledFont(named: "Charcoal", ext: "ttf", pixelSize: 16.0 * dpiScale)
         charcoalToolbar = PlatformBridge.loadBundledFont(named: "Charcoal", ext: "ttf", pixelSize: 15.0 * dpiScale)
         charcoalSmall = PlatformBridge.loadBundledFont(named: "Charcoal", ext: "ttf", pixelSize: 13.0 * dpiScale)
+        Tooltip.font = charcoalSmall
 
         // Geneva 12px (captions/icon labels), 13px (tables), & 15px (Chooser icon captions) — rasterized at native DPI.
         geneva = PlatformBridge.loadBundledFont(named: "Geneva", ext: "ttf", pixelSize: 12.0 * dpiScale)

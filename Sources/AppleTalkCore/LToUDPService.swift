@@ -130,6 +130,19 @@ public struct LToUDPPacket: Equatable, Sendable {
         self.payload = payload
     }
 
+    /// The datagram that carries `frame` from the station `senderID`.
+    public init(senderID: UInt32, frame: LLAPFrame) {
+        self.init(
+            senderID: senderID, destinationNode: frame.destinationNode, sourceNode: frame.sourceNode,
+            lapType: frame.lapType, payload: frame.payload
+        )
+    }
+
+    /// The LLAP frame in the datagram.
+    public var frame: LLAPFrame {
+        LLAPFrame(destinationNode: destinationNode, sourceNode: sourceNode, lapType: lapType, payload: payload)
+    }
+
     /// Encode to wire bytes: `[4B BE senderID][dstNode][srcNode][lapType][payload]`.
     public func encode() -> Data {
         var data = Data(capacity: LToUDPConstants.headerSize + payload.count)
@@ -550,7 +563,7 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
 /// Conforms to `AppleTalkDatagramIO`, `AppleTalkSelfAddressingIO`, and
 /// `AppleTalkRouterConfigurable` so `AFPClient`, `AFPServerCore`, `NBPBrowseService`,
 /// and `AppleTalkZoneDiscovery` work out of the box with no root/BPF/Helper privileges.
-public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTalkRouterConfigurable {
+public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTalkRouterConfigurable, LocalTalkEndNode {
     /// LocalTalk over UDP emulates a non-extended Phase 1/2 LocalTalk link (*Inside AppleTalk*, Ch. 4 p. 4-7).
     public nonisolated var isNonExtendedLocalTalk: Bool { true }
     public private(set) var group: String
@@ -569,9 +582,8 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
 
     private var isOpen = false
 
-    private var localAddress: AppleTalkAddress?
-    private var routerInfo: AppleTalkRouterInfo?
-    private var routerExpiresAt: ContinuousClock.Instant?
+    /// Our address and router, and what we do with packets, as on TashTalk.
+    private(set) var station = LocalTalkStation()
 
     // Newest dropped when full, like a full receive ring.
     private let received = DatagramQueue(capacity: DatagramQueue.serviceCapacity, whenFull: .dropNewest)
@@ -627,30 +639,17 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
     // MARK: - AppleTalkSelfAddressingIO
 
     public func acquiredLocalAddress() async -> AppleTalkAddress? {
-        localAddress
+        station.address
     }
 
     // MARK: - AppleTalkRouterConfigurable
 
     public func setRouter(_ router: AppleTalkRouterInfo?) async {
-        self.routerInfo = router
-        self.routerExpiresAt = nil
-        if let router, let current = localAddress, current.network == 0, router.networkRange.start != 0 {
-            self.localAddress = AppleTalkAddress(
-                network: router.networkRange.start,
-                node: current.node,
-                socket: current.socket
-            )
-        }
+        station.setRouter(router, lifetime: nil)
     }
 
-    public var activeRouter: AppleTalkRouterInfo? {
-        if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
-            routerInfo = nil
-            routerExpiresAt = nil
-        }
-        return routerInfo
-    }
+    /// The router that packets for other networks go to, unless it has been silent for too long.
+    public var activeRouter: AppleTalkRouterInfo? { station.activeRouter }
 
     // MARK: - AppleTalkDatagramIO
 
@@ -703,7 +702,7 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         }
 
         self.isOpen = true
-        self.trackedInterface = interface.isEmpty
+        station.interface = interface.isEmpty
             ? LToUDPConstants.interfaceString(group: group, port: port)
             : interface
 
@@ -717,49 +716,19 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
 
         do {
             let acquired = try await prober.acquire { [weak self] node in
-                try await self?.transmitENQ(node)
+                try await self?.transmit(LLAPFrame.enq(node: node))
             }
             guard isOpen, openGeneration == gen else { throw CancellationError() }
-            let initialNet = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
-            self.localAddress = AppleTalkAddress(network: initialNet, node: acquired, socket: 0)
-            // Per Inside AppleTalk, 2nd Ed., Ch. 5 (pp. 5-12–5-13, "RTMP Request Packet"),
-            // a newly started nonextended (LocalTalk/LToUDP) node with network == 0 should
-            // broadcast an RTMP Request (DDP type 5, function 0x01) to socket 1 so any
-            // router on the LocalTalk cable immediately returns its network number and node
-            // ID in an RTMP Response, rather than waiting up to 10s for the next periodic
-            // RTMP Data broadcast.
-            if initialNet == 0 && routerInfo == nil {
-                try? await probeLocalTalkRouter(sourceNode: acquired)
-            }
+            station.claim(node: acquired)
+            await askForRouter()
             guard isOpen, openGeneration == gen else { throw CancellationError() }
-            let net = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
-            self.localAddress = AppleTalkAddress(network: net, node: acquired, socket: 0)
-            ltoUDPLogger.info("LToUDP opened on \(group):\(port) — acquired node \(net).\(acquired) (senderID=0x\(String(senderID, radix: 16)))")
+            station.claim(node: acquired)
+            ltoUDPLogger.info("LToUDP opened on \(group):\(port) — acquired node \(station.network).\(acquired) (senderID=0x\(String(senderID, radix: 16)))")
         } catch {
             if openGeneration == gen {
                 await close()
             }
             throw error
-        }
-    }
-
-    /// Broadcast an RTMP Request (`DDP type 5, function 0x01`) on LocalTalk/LToUDP and wait
-    /// briefly (up to 250ms) for a router's RTMP Response (`DDP type 1`) to populate
-    /// ``routerInfo`` and the local cable network number (*Inside AppleTalk, 2nd Ed.*, Ch. 5,
-    /// pp. 5-12–5-13).
-    private func probeLocalTalkRouter(sourceNode: UInt8) async throws {
-        // Build a broadcast RTMP Request to (net 0, node 0xFF, socket 1) using long DDP so
-        // both Phase 1/2 LocalTalk routers and AfterTalk's AppleTalkRouter accept it.
-        let reqPayload = Data([RTMPConstants.requestFunction])
-        try await sendDDP(
-            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
-            sourceSocket: 0xFE,
-            protocolType: RTMPConstants.requestProtocolType,
-            payload: reqPayload
-        )
-        let deadline = ContinuousClock.now + .milliseconds(250)
-        while routerInfo == nil && ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(15))
         }
     }
 
@@ -784,14 +753,12 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         socket?.close()
         socket = nil
 
-        localAddress = nil
-        routerInfo = nil
-        routerExpiresAt = nil
+        station = LocalTalkStation()
     }
 
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {
         guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
-        localAddress = AppleTalkAddress(network: network, node: node, socket: 0)
+        station.address = AppleTalkAddress(network: network, node: node, socket: 0)
     }
 
     public func sendDDP(
@@ -801,198 +768,25 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         payload: Data
     ) async throws {
         guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
-        let srcAddr = AppleTalkAddress(
-            network: localAddress?.network ?? 0,
-            node: localAddress?.node ?? 0,
-            socket: sourceSocket
-        )
-        let llapDst = nextHopNode(for: destination)
-
-        // tashrouter PR #2: Always emit Extended/Long DDP (lapType = 0x02) for NBP on LocalTalk
-        // because ImageWriter II/LQ LocalTalk Option cards ignore the NBP tuple requester address
-        // and reply to the LLAP source node when receiving Short DDP (0x01) NBP lookups.
-        let useShort = preferShortDDP
-            && protocolType != DDPConstants.protocolNBP
-            && srcAddr.network == 0
-            && destination.network == 0
-
-        let lapType: UInt8
-        let ddpBytes: Data
-        if useShort {
-            lapType = LToUDPConstants.lapDDPShort
-            ddpBytes = DDPHelper.buildShortHeader(
-                destination: destination,
-                source: srcAddr,
-                protocolType: protocolType,
-                payload: payload
-            )
-        } else {
-            lapType = LToUDPConstants.lapDDPLong
-            ddpBytes = DDPHelper.buildLongHeader(
-                destination: destination,
-                source: srcAddr,
-                protocolType: protocolType,
-                payload: payload
-            )
-        }
-
-        let packet = LToUDPPacket(
-            senderID: senderID,
-            destinationNode: llapDst,
-            sourceNode: srcAddr.node,
-            lapType: lapType,
-            payload: ddpBytes
-        )
-        try await transmitRaw(packet.encode())
-        if let trackedInterface {
-            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
-                interface: trackedInterface,
-                destinationNetwork: destination.network,
-                destinationNode: destination.node
-            )
-        }
-    }
-
-    public func sendDDPBatch(
-        destination: AppleTalkAddress,
-        sourceSocket: UInt8,
-        protocolType: UInt8,
-        payloads: [Data]
-    ) async throws {
-        for payload in payloads {
-            try await sendDDP(
-                destination: destination,
-                sourceSocket: sourceSocket,
-                protocolType: protocolType,
-                payload: payload
-            )
-        }
-    }
-
-    /// Explicitly transmit a short DDP (`lapType = 1`) datagram (primarily for tests/diagnostics).
-    public func sendShortDDP(
-        destination: AppleTalkAddress,
-        sourceSocket: UInt8,
-        protocolType: UInt8,
-        payload: Data
-    ) async throws {
-        guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
-        let srcAddr = AppleTalkAddress(
-            network: localAddress?.network ?? 0,
-            node: localAddress?.node ?? 0,
-            socket: sourceSocket
-        )
-        let ddpBytes = DDPHelper.buildShortHeader(
-            destination: destination,
-            source: srcAddr,
-            protocolType: protocolType,
-            payload: payload
-        )
-        let packet = LToUDPPacket(
-            senderID: senderID,
-            destinationNode: nextHopNode(for: destination),
-            sourceNode: srcAddr.node,
-            lapType: LToUDPConstants.lapDDPShort,
-            payload: ddpBytes
-        )
-        try await transmitRaw(packet.encode())
-        if let trackedInterface {
-            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
-                interface: trackedInterface,
-                destinationNetwork: destination.network,
-                destinationNode: destination.node
-            )
-        }
-    }
-
-    /// Explicitly transmit a long DDP (`lapType = 2`) datagram (primarily for tests/diagnostics).
-    public func sendLongDDP(
-        destination: AppleTalkAddress,
-        sourceSocket: UInt8,
-        protocolType: UInt8,
-        payload: Data
-    ) async throws {
-        guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
-        let srcAddr = AppleTalkAddress(
-            network: localAddress?.network ?? 0,
-            node: localAddress?.node ?? 0,
-            socket: sourceSocket
-        )
-        let ddpBytes = DDPHelper.buildLongHeader(
-            destination: destination,
-            source: srcAddr,
-            protocolType: protocolType,
-            payload: payload
-        )
-        let packet = LToUDPPacket(
-            senderID: senderID,
-            destinationNode: nextHopNode(for: destination),
-            sourceNode: srcAddr.node,
-            lapType: LToUDPConstants.lapDDPLong,
-            payload: ddpBytes
-        )
-        try await transmitRaw(packet.encode())
-        if let trackedInterface {
-            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
-                interface: trackedInterface,
-                destinationNetwork: destination.network,
-                destinationNode: destination.node
-            )
-        }
+        try await transmit(station.frame(
+            to: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload,
+            preferShortDDP: preferShortDDP
+        ))
+        station.recordSent(to: destination)
     }
 
     /// Read the next incoming DDP datagram, waiting up to ~20ms if none is queued.
     public func readDDP() async throws -> AppleTalkDatagram? {
         guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
         guard let datagram = await received.popForService() else { return nil }
-        recordTrafficRx(datagram)
+        station.recordDelivered(datagram)
         return datagram
     }
 
-    private var trackedInterface: String?
-
-    private func recordTrafficRx(_ datagram: AppleTalkDatagram) {
-        if let trackedInterface {
-            AppleTalkInterfaceTrafficRegistry.shared.recordRx(
-                interface: trackedInterface,
-                sourceNetwork: datagram.sourceNet,
-                sourceNode: datagram.sourceNode
-            )
-        }
-    }
-
-    // MARK: - Next-Hop Routing
-
-    private func isLocalNetwork(_ network: UInt16, router: AppleTalkRouterInfo) -> Bool {
-        network == 0
-            || router.networkRange.contains(network)
-            || (0xFF00...0xFFFE).contains(network)
-    }
-
-    /// Compute LLAP destination node ID: direct for local/broadcast, or `A-ROUTER`'s
-    /// node ID when forwarding off-network DDP through a LocalTalk router (e.g. TashRouter).
+    /// The node that a frame for `destination` goes to: the router for another network, or else the
+    /// destination itself (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-18–4-19).
     public func nextHopNode(for destination: AppleTalkAddress) -> UInt8 {
-        if destination.node == 0xFF {
-            if destination.network == 0 { return 0xFF }
-            if let router = activeRouter, !isLocalNetwork(destination.network, router: router) {
-                return router.address.node
-            }
-            return 0xFF
-        }
-        if let router = activeRouter, !isLocalNetwork(destination.network, router: router) {
-            return router.address.node
-        }
-        return destination.node
-    }
-
-    /// Probe for `node`: a `lapENQ` from and to it (*Inside AppleTalk*, Ch. 1 p. 1-10).
-    private func transmitENQ(_ node: UInt8) async throws {
-        try await transmitRaw(LToUDPPacket(
-            senderID: senderID,
-            destinationNode: node,
-            sourceNode: node,
-            lapType: LToUDPConstants.lapENQ
-        ).encode())
+        station.nextHopNode(for: destination)
     }
 
     // MARK: - Incoming Packet Handling
@@ -1005,133 +799,33 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
             return
         }
 
+        let frame = packet.frame
+
         // 1. Dynamic node ID probing & collision handling (Inside AppleTalk Ch. 1)
-        if prober.isCollision(lapType: packet.lapType, destination: packet.destinationNode, source: packet.sourceNode) {
+        if prober.isCollision(lapType: frame.lapType, destination: frame.destinationNode, source: frame.sourceNode) {
             return
         }
 
-        if packet.lapType == LToUDPConstants.lapENQ {
-            if let myNode = localAddress?.node, packet.destinationNode == myNode {
-                // Defend our acquired node ID immediately with lapACK (dst = src = myNode)
-                let ack = LToUDPPacket(
-                    senderID: senderID,
-                    destinationNode: packet.sourceNode,
-                    sourceNode: myNode,
-                    lapType: LToUDPConstants.lapACK
-                ).encode()
-                try? await transmitRaw(ack)
+        if frame.lapType == LToUDPConstants.lapENQ {
+            if let myNode = station.address?.node, frame.destinationNode == myNode {
+                // Defend our acquired node ID immediately with lapACK. No firmware does it for us, as
+                // with TashTalk.
+                try? await transmit(LLAPFrame(
+                    destinationNode: frame.sourceNode, sourceNode: myNode, lapType: LToUDPConstants.lapACK
+                ))
             }
             return
         }
 
-        if packet.lapType == LToUDPConstants.lapACK
-            || packet.lapType == LToUDPConstants.lapRTS
-            || packet.lapType == LToUDPConstants.lapCTS {
-            return
-        }
-
-        // 2. DDP data frames: short (0x01) or long (0x02)
-        guard packet.lapType == LToUDPConstants.lapDDPShort || packet.lapType == LToUDPConstants.lapDDPLong else {
-            return
-        }
-
-        let myNode = localAddress?.node
-        let currentNet = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
-
-        if let myNode {
-            if packet.destinationNode != myNode && packet.destinationNode != 0xFF {
-                // Third-party unicast LLAP/DDP frame on the shared LToUDP multicast bus
-                // (*Inside AppleTalk, 2nd Ed.* Ch. 1 p. 1-5, Ch. 4 pp. 4-6–4-8):
-                // Passively record the direct `(src -> dst)` peer flow without touching
-                // AfterTalk's own Hub RX/TX counters or delivering to local sockets.
-                if let trackedInterface {
-                    LLAPTrafficObserver.recordThirdPartyFlow(
-                        lapType: packet.lapType, destination: packet.destinationNode, source: packet.sourceNode,
-                        payload: packet.payload, network: currentNet, node: myNode,
-                        interface: trackedInterface
-                    )
-                }
-                return
-            }
-        } else {
-            // While still probing, only observe broadcasts (e.g. RTMP Data)
-            guard packet.destinationNode == 0xFF else { return }
-        }
-
-        guard let parsed = DDPHelper.parse(packet.payload, lapType: packet.lapType) else {
-            return
-        }
-
-        let datagram: AppleTalkDatagram
-        if packet.lapType == LToUDPConstants.lapDDPShort {
-            // Short DDP carries sockets only; node IDs come from the LLAP header.
-            datagram = AppleTalkDatagram(
-                sourceNet: currentNet,
-                sourceNode: packet.sourceNode,
-                sourceSocket: parsed.source.socket,
-                destinationNet: currentNet,
-                destinationNode: packet.destinationNode,
-                destinationSocket: parsed.destination.socket,
-                protocolType: parsed.protocolType,
-                payload: parsed.payload
-            )
-        } else {
-            if let myNode {
-                let ddpDst = parsed.destination.node
-                guard ddpDst == myNode || ddpDst == 0xFF || ddpDst == 0 else {
-                    return
-                }
-            }
-            datagram = AppleTalkDatagram(
-                sourceNet: parsed.source.network,
-                sourceNode: parsed.source.node,
-                sourceSocket: parsed.source.socket,
-                destinationNet: parsed.destination.network,
-                destinationNode: parsed.destination.node,
-                destinationSocket: parsed.destination.socket,
-                protocolType: parsed.protocolType,
-                payload: parsed.payload
-            )
-        }
-
-        // Wire Doctor guard (`tashrouter #8`): drop bogus 0.0 / 0xFF source datagrams
-        // (*Inside AppleTalk* Ch. 1 p. 1-5, Ch. 4 pp. 4-6–4-7).
-        guard DDPWireDoctor.isValidSource(network: datagram.sourceNet, node: datagram.sourceNode) else {
-            return
-        }
-
-        // 3. Passive RTMP router tracking (learns router & local network on LocalTalk)
-        if datagram.protocolType == RTMPConstants.dataProtocolType,
-           let rtmp = RTMPParser.parseData(datagram.payload) {
-            let detected = AppleTalkRouterInfo(
-                address: rtmp.routerAddress,
-                networkRange: rtmp.networkRange,
-                isExtended: rtmp.isExtended,
-                defaultZone: routerInfo?.defaultZone,
-                multicastAddress: routerInfo?.multicastAddress,
-                onlyOneZone: routerInfo?.onlyOneZone ?? false,
-                useBroadcast: routerInfo?.useBroadcast ?? false
-            )
-            self.routerInfo = detected
-            self.routerExpiresAt = ContinuousClock.now + .seconds(Int(RTMPConstants.agingTimeout))
-            if let current = localAddress, current.network == 0, rtmp.routerNet != 0 {
-                self.localAddress = AppleTalkAddress(
-                    network: rtmp.routerNet,
-                    node: current.node,
-                    socket: current.socket
-                )
-            }
-        }
-
-        // Deliver only once node acquisition has completed
-        guard myNode != nil else { return }
+        // 2. DDP data frames. Other control frames need no answer and carry no data.
+        guard let datagram = station.receive(frame) else { return }
 
         // Always-on AEP Echoer on DDP socket 4 (Inside AppleTalk Ch. 6)
         if autoRespondToAEP,
            let reply = AEPResponder.makeReply(
                for: datagram,
-               localAddress: localAddress,
-               networkRange: activeRouter?.networkRange
+               localAddress: station.address,
+               networkRange: station.activeRouter?.networkRange
            ) {
             try? await sendDDP(
                 destination: reply.destination,
@@ -1143,6 +837,10 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         }
 
         received.push(datagram)
+    }
+
+    private func transmit(_ frame: LLAPFrame) async throws {
+        try await transmitRaw(LToUDPPacket(senderID: senderID, frame: frame).encode())
     }
 
     private func transmitRaw(_ data: Data) async throws {

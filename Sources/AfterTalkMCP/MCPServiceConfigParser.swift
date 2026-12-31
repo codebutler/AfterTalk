@@ -7,6 +7,7 @@
 // MCP client may name, and converts the errors.
 
 #if !os(WASI)
+public import AFPServer
 public import AfterTalkClient
 public import AfterTalkDaemon
 public import AppleTalkRouter
@@ -15,7 +16,6 @@ public import NetBootServer
 
 /// ``AfterTalkDaemon/DaemonServiceConfigParser`` for configurations that come from an MCP client.
 public enum MCPServiceConfigParser {
-    public typealias ParsedAFPVolumeSpec = DaemonServiceConfigParser.ParsedAFPVolumeSpec
     public typealias ParsedAFPServerConfig = DaemonServiceConfigParser.ParsedAFPServerConfig
 
     public static func parseAFPServer(
@@ -38,7 +38,7 @@ public enum MCPServiceConfigParser {
     }
 
     /// Reads the parameters of `add_volume`: a folder, a disk image, or a volume of another AFP server.
-    public static func parseVolume(_ params: [String: Value]) throws -> ParsedAFPVolumeSpec {
+    public static func parseVolume(_ params: [String: Value]) throws -> AFPSharedVolumeConfig {
         try parse(params) { try DaemonServiceConfigParser.parseVolume($0, secrets: $1) }
     }
 

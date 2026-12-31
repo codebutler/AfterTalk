@@ -64,7 +64,7 @@ struct DaemonServiceConfigTests {
     @Test("Guests may write only with guest_write, and never to a read-only volume")
     func guestWrite() throws {
         func guestReadOnly(_ server: [String: DaemonValue], _ volume: [String: DaemonValue]) throws -> Bool {
-            try #require(try parse(server, volume: volume).volumes.first).guestReadOnly
+            try #require(try parse(server, volume: volume).volumes.first).access(allowGuest: true).guestReadOnly
         }
         #expect(try guestReadOnly([:], [:]))
         #expect(try !guestReadOnly(["guest_write": .bool(true)], [:]))
@@ -113,11 +113,11 @@ struct DaemonServiceConfigTests {
     func volumeDefaults() throws {
         let server: [String: DaemonValue] = ["quota_mb": .int(100), "read_only": .bool(true), "legacy_volume_cap": .string("2gb")]
         let inherited = try #require(try parse(server).volumes.first)
-        #expect(inherited.quotaMegabytes == 100 && inherited.readOnly && inherited.legacyVolumeSizeCap == .cap2GB)
+        #expect(inherited.quotaMegabytes == 100 && inherited.isReadOnly && inherited.legacyVolumeSizeCap == .cap2GB)
         let own = try #require(try parse(server, volume: [
             "quota_mb": .int(0), "read_only": .bool(false), "legacy_volume_cap": .string("none"),
         ]).volumes.first)
-        #expect(own.quotaMegabytes == nil && !own.readOnly && own.legacyVolumeSizeCap == AFPLegacyVolumeSizeCap.none)
+        #expect(own.quotaMegabytes == nil && !own.isReadOnly && own.legacyVolumeSizeCap == AFPLegacyVolumeSizeCap.none)
     }
 
     @Test("A disk image never uses a quota, so a wrong one does not stop it from being shared")

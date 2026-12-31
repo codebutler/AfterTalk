@@ -605,14 +605,11 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var localAddress: AppleTalkAddress
     private var localZone: String
     private var peers: [String: AttachedPeer] = [:]
-    /// Received datagrams nobody has read yet, oldest first.
-    private var pendingDatagrams: [AppleTalkDatagram] = []
     /// Most unread datagrams kept. DDP is best effort, so the oldest is dropped when no
     /// service reads the queue.
     static let maxPendingDatagrams = 1024
-    private var readWaiters: [(id: UUID, cont: CheckedContinuation<AppleTalkDatagram?, any Error>)] = []
-    private var pendingReadWaiterIDs: Set<UUID> = []
-    private var cancelledReadWaiterIDs: Set<UUID> = []
+    /// Received datagrams that nobody has read yet.
+    private let received = DatagramQueue(capacity: maxPendingDatagrams)
     private var isOpen = true
     private var gameLobbySockets: Set<UInt8> = []
     private var egressQueue = P2PGameModePriorityQueue<(id: UInt64, link: any PeerChannelLink, wire: Data)>(maxDepth: 256)
@@ -687,11 +684,8 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             onPeerRangesChanged?(key, [], nil)
         }
         peers.removeAll()
-        let waiters = readWaiters
-        readWaiters.removeAll()
-        pendingReadWaiterIDs.removeAll()
-        cancelledReadWaiterIDs.removeAll()
-        for w in waiters { w.cont.resume(returning: nil) }
+        // Not closed for good: the service can be opened again.
+        received.reset()
     }
 
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {
@@ -950,44 +944,8 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     }
 
     public func readDDP() async throws -> AppleTalkDatagram? {
-        if !pendingDatagrams.isEmpty {
-            return pendingDatagrams.removeFirst()
-        }
         guard isOpen else { throw AppleTalkIOError.deviceClosed }
-        try Task.checkCancellation()
-
-        let waiterID = UUID()
-        pendingReadWaiterIDs.insert(waiterID)
-        defer {
-            pendingReadWaiterIDs.remove(waiterID)
-            cancelledReadWaiterIDs.remove(waiterID)
-        }
-
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { cont in
-                pendingReadWaiterIDs.remove(waiterID)
-                if cancelledReadWaiterIDs.remove(waiterID) != nil {
-                    cont.resume(throwing: CancellationError())
-                } else if !pendingDatagrams.isEmpty {
-                    cont.resume(returning: pendingDatagrams.removeFirst())
-                } else if !isOpen {
-                    cont.resume(returning: nil)
-                } else {
-                    readWaiters.append((id: waiterID, cont: cont))
-                }
-            }
-        } onCancel: {
-            Task { await self.cancelReadWaiter(id: waiterID) }
-        }
-    }
-
-    private func cancelReadWaiter(id: UUID) {
-        if let idx = readWaiters.firstIndex(where: { $0.id == id }) {
-            let entry = readWaiters.remove(at: idx)
-            entry.cont.resume(throwing: CancellationError())
-        } else if pendingReadWaiterIDs.contains(id) && isOpen {
-            cancelledReadWaiterIDs.insert(id)
-        }
+        return try await received.pop()
     }
 
     private func handlePeerDDP(peerID: String, attachID: UUID, raw: Data) {
@@ -1026,15 +984,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             payload: effectivePayload,
             linkSource: nil
         )
-        if !readWaiters.isEmpty {
-            let w = readWaiters.removeFirst()
-            w.cont.resume(returning: dgram)
-        } else {
-            if pendingDatagrams.count >= Self.maxPendingDatagrams {
-                pendingDatagrams.removeFirst()
-            }
-            pendingDatagrams.append(dgram)
-        }
+        received.push(dgram)
     }
 }
 

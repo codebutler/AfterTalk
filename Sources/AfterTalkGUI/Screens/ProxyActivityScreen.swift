@@ -23,11 +23,6 @@ struct ProxyActivityScreen: Screen {
 
     private static let filterLabels = ["All", "HTTP", "TLS"]
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     private var filteredEntries: [RetroProxyLogEntry] {
         switch proxy.logFilterIndex {
         case 1:
@@ -41,12 +36,12 @@ struct ProxyActivityScreen: Screen {
 
     @UIBuilder var body: Void {
         Window("Proxy Activity\(AfterTalkWindowID.retroProxyLog)",
+               style: .utility,
                open: appState.$showRetroProxyLog,
                size: ImVec2(760, 380),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(560, 260),
-               maxSize: ImVec2(1400, 1000),
-               flags: windowFlags) { [self] in
+               maxSize: ImVec2(1400, 1000)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .retroProxyLog }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
@@ -101,58 +96,47 @@ struct ProxyActivityScreen: Screen {
                 let footerReserve: Float = 30
                 let tableH = max(100, avail.y - footerReserve)
 
-                ListFontScope {
-                    Table(
-                        "##proxy_live_log_table",
-                        columns: 6,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(avail.x, tableH)
-                    ) {
-                        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 60)
-                        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 40)
-                        TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 96)
-                        TableSetupColumn("Request / Session", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
-                        TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 118)
-                        TableSetupColumn("Size", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 60)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##proxy_live_log_table",
+                    columns: 6,
+                    size: ImVec2(avail.x, tableH)
+                ) {
+                    TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 60)
+                    TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 40)
+                    TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 96)
+                    TableSetupColumn("Request / Session", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 118)
+                    TableSetupColumn("Size", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 60)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        ForEachIndex(0..<entries.count) { i in
-                            let entry = entries[i]
-                            TableNextRow()
+                    ForEachIndex(0..<entries.count) { i in
+                        let entry = entries[i]
+                        TableNextRow()
 
-                            TableNextColumn()
-                            Text(Self.timeFormatter.string(from: entry.timestamp))
+                        TableNextColumn()
+                        Text(Self.timeFormatter.string(from: entry.timestamp))
 
-                            TableNextColumn()
-                            Text(entry.kind.rawValue)
+                        TableNextColumn()
+                        Text(entry.kind.rawValue)
 
-                            TableNextColumn()
-                            Text(entry.clientAddress)
+                        TableNextColumn()
+                        Text(entry.clientAddress)
 
-                            TableNextColumn()
-                            Text(entry.summary).tooltip(entry.summary)
+                        TableNextColumn()
+                        Text(entry.summary).tooltip(entry.summary)
 
-                            TableNextColumn()
-                            if entry.isError {
-                                Text(entry.status)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                            } else {
-                                Text(entry.status)
-                            }
+                        TableNextColumn()
+                        StatusText(entry.status, isError: entry.isError)
 
-                            TableNextColumn()
-                            if entry.bytesTransferred > 0 {
-                                let clamped = Int64(min(entry.bytesTransferred, UInt64(Int64.max)))
-                                Text(Formatters.formatSize(clamped))
-                            } else {
-                                Text("—")
-                            }
+                        TableNextColumn()
+                        if entry.bytesTransferred > 0 {
+                            let clamped = Int64(min(entry.bytesTransferred, UInt64(Int64.max)))
+                            Text(Formatters.formatSize(clamped))
+                        } else {
+                            Text("—")
                         }
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
 

@@ -33,47 +33,19 @@ struct ANAQuitAppsModal: Screen {
     }
 
     @UIBuilder var body: Void {
-        OpenPopupTrigger(popupID, trigger: trigger)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal(popupID, flags: modalFlags) { [self] in
-            let startX = UI.cursorPos.x
-            let modalW: Float = 420
-            let resolvedMachine = targetMachine
+        AlertModal(name: popupID, trigger: trigger) { [self] in
+            let machine = targetMachine
                 ?? ana.machines.first(where: { $0.id == ana.quitAppsTargetMachineID })
                 ?? ana.selectedMachine
-            let targetName = resolvedMachine?.endpoint.name ?? "Selected Computer"
-
-            Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(32, 32))
-            SameLine(spacing: 12)
-            Group {
-                let wrapX = startX + modalW
-                Text("Are you sure you want to quit all the applications running on workstation \"\(targetName)\"?")
-                    .wrapped(at: wrapX)
-                Spacing()
-                GenevaScope {
-                    Text("Sends a Quit Apple Event to every running application on Classic Mac OS (Finder stays open). On Mac OS X ARD, logs out the current console user.")
-                        .wrapped(at: wrapX)
-                }
-            }
-
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("Cancel", minWidth: 84) { [self] in
-                        trigger.value = false
-                        CloseCurrentPopup.now()
-                    },
-                    DialogButton("Quit", minWidth: 84, enabled: resolvedMachine != nil, isDefault: true) { [self] in
-                        if let m = resolvedMachine {
-                            ana.quitApplications(on: m, useHelper: useHelper(for: m))
-                        }
-                        trigger.value = false
-                        CloseCurrentPopup.now()
-                    },
-                ],
-                width: modalW
+            return Alert(
+                icon: .caution,
+                message: "Are you sure you want to quit all the applications running on workstation \"\(machine?.endpoint.name ?? "Selected Computer")\"?",
+                detail: "Sends a Quit Apple Event to every running application on Classic Mac OS (Finder stays open). On Mac OS X ARD, logs out the current console user.",
+                action: Alert.Action(title: "Quit", isEnabled: machine != nil) { [self] in
+                    guard let machine else { return }
+                    ana.quitApplications(on: machine, useHelper: useHelper(for: machine))
+                },
+                dismiss: {}
             )
         }
     }

@@ -3,13 +3,6 @@
 //
 // Classic Mac OS 8/9 Platinum completion alert modal shown after a local or
 // remote multi-layer Classic Mac archive unpack finishes.
-//
-// Strictly follows Platinum Alert HIG:
-// - Standard modal alert window with `AlwaysAutoResize` and zero dead space
-// - 32x32 Classic Mac icon (folder icon, or Caution triangle if notes/warnings)
-// - Bold Charcoal headline ("Unpacked <archive>") + Geneva wrapped summary
-//   ("Extracted 14 files and 3 folders (2.4 MB) via BinHex 4.0 -> StuffIt 5 -> Disk Copy 4.2.")
-// - Right-aligned default-ringed "OK" button; Return / Escape dismisses cleanly
 
 import Foundation
 import SwiftImGui
@@ -19,81 +12,29 @@ import CImGui
 struct UnpackSummaryBanner: Screen {
     let session: BrowserSession
 
-    private let dialogWidth: Float = 428
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         if let notice = session.unpackSummary {
-            let isOpenBinding = Binding<Bool>(
-                get: { session.unpackSummary != nil },
-                set: { if !$0 { session.unpackSummary = nil } }
-            )
-
-            Window(
-                "Unpack Complete###unpack_complete_\(session.id)",
-                open: isOpenBinding,
-                size: ImVec2(dialogWidth, 0),
-                sizeCondition: .always,
-                isModal: true,
-                flags: windowFlags
-            ) { [self] in
-                KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), allowInTextInput: true) { [self] in
-                    session.unpackSummary = nil
-                }
-                KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), allowInTextInput: true) { [self] in
-                    session.unpackSummary = nil
-                }
-                KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
-                    session.unpackSummary = nil
-                }
-
-                let innerW = UI.contentRegionAvail.x
-                let iconColW: Float = 44
-                let textWrapW = max(120, innerW - iconColW)
-
-                let rowOrigin = UI.cursorPos
-                if notice.warnings.isEmpty {
-                    Image(textureID: SystemIconTextures.shared.folder32, size: ImVec2(32, 32))
-                } else {
-                    Image(textureID: SystemIconTextures.shared.caution32, size: ImVec2(32, 32))
-                }
-
-                SetCursorPos(ImVec2(rowOrigin.x + iconColW, rowOrigin.y))
-                Group {
-                    Text("Unpacked \(notice.sourceName)").wrapped(at: rowOrigin.x + iconColW + textWrapW)
-                    Spacing()
-                    Caption(Self.summarySentence(for: notice), wrapped: true)
-
-                    if !notice.warnings.isEmpty {
-                        Spacing()
-                        let visibleWarnings = Array(notice.warnings.prefix(3))
-                        let extraCount = notice.warnings.count - visibleWarnings.count
-                        let suffix = extraCount > 0 ? " (and \(extraCount) more)" : ""
-                        let notesPrefix = notice.warnings.count == 1 ? "Note: " : "Notes: "
-                        Caption(
-                            notesPrefix + visibleWarnings.joined(separator: "; ") + suffix,
-                            wrapped: true
-                        )
-                    }
-                }
-
-                DialogButtonBar(
-                    trailing: [
-                        DialogButton("OK", minWidth: 80, isDefault: true) { [self] in
-                            session.unpackSummary = nil
-                        },
-                    ],
-                    width: innerW
+            AlertWindow(
+                title: "Unpack Complete",
+                windowID: "###unpack_complete_\(session.id)",
+                alert: Alert(
+                    icon: notice.warnings.isEmpty ? .picture(SystemIconTextures.shared.folder32) : .caution,
+                    message: "Unpacked \(notice.sourceName)",
+                    detail: Self.detail(for: notice),
+                    dismiss: { [self] in session.unpackSummary = nil }
                 )
-            }
-            .dialogPadding()
+            )
         }
+    }
+
+    static func detail(for notice: UnpackSummaryNotice) -> String {
+        let summary = summarySentence(for: notice)
+        guard !notice.warnings.isEmpty else { return summary }
+        let visibleWarnings = notice.warnings.prefix(3)
+        let extraCount = notice.warnings.count - visibleWarnings.count
+        let suffix = extraCount > 0 ? " (and \(extraCount) more)" : ""
+        let notesPrefix = notice.warnings.count == 1 ? "Note: " : "Notes: "
+        return summary + "\n\n" + notesPrefix + visibleWarnings.joined(separator: "; ") + suffix
     }
 
     static func summarySentence(for notice: UnpackSummaryNotice) -> String {

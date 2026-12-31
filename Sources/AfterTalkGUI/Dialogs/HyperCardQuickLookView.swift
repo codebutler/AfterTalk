@@ -221,65 +221,52 @@ struct HyperCardQuickLookView: UIComponent {
                 let paneH = max(100, avail.y)
 
                 // Left pane: standard Classic Mac Platinum single-column Table of scripted objects
-                let scriptTableFlags = PlatinumForm.tableFlags & ~Int32(ImGuiTableFlags_Resizable.rawValue)
                 let selIdx = max(0, min(scripts.count - 1, Int(controller.hyperCardSelectedScriptIndex)))
-                ListFontScope { [self] in
-                    Table(
-                        "##hc_script_table",
-                        columns: 1,
-                        flags: scriptTableFlags,
-                        outerSize: ImVec2(listW, paneH)
-                    ) { [self] in
-                        TableSetupColumn(
-                            "Script",
-                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                            initWidthOrWeight: 1.0
-                        )
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##hc_script_table",
+                    columns: 1,
+                    size: ImVec2(listW, paneH)
+                ) { [self] in
+                    TableSetupColumn(
+                        "Script",
+                        flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                        initWidthOrWeight: 1.0
+                    )
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        ForEachIndex(0..<scripts.count) { i in
-                            let entry = scripts[i]
-                            let isSelected = (i == selIdx)
-                            let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
-                            let label: String = if entry.ownerKind == "Stack" {
-                                "Stack Script (\(entry.lineCount)L)"
-                            } else if !entry.ownerName.isEmpty {
-                                "\(entry.ownerKind): \(entry.ownerName)"
-                            } else {
-                                "\(entry.ownerKind) #\(entry.ownerID)"
-                            }
-
-                            TableNextRow()
-                            if isSelected {
-                                TableSetBgColor(
-                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                    color: UI.platinumRowHighlightU32()
-                                )
-                            }
-
-                            TableNextColumn()
-                            Selectable(
-                                "##hc_script_row_\(i)",
-                                selected: .constant(isSelected),
-                                flags: ImGuiSelectableFlags(
-                                    ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                    ImGuiSelectableFlags_AllowOverlap.rawValue
-                                )
-                            ) { [self] in
-                                controller.hyperCardSelectedScriptIndex = Int32(i)
-                            }
-                            .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                            .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                            .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-                            SameLine(spacing: 0)
-                            Text(label)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                    ForEachIndex(0..<scripts.count) { i in
+                        let entry = scripts[i]
+                        let isSelected = (i == selIdx)
+                        let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
+                        let label: String = if entry.ownerKind == "Stack" {
+                            "Stack Script (\(entry.lineCount)L)"
+                        } else if !entry.ownerName.isEmpty {
+                            "\(entry.ownerKind): \(entry.ownerName)"
+                        } else {
+                            "\(entry.ownerKind) #\(entry.ownerID)"
                         }
+
+                        ListTableRow(selected: isSelected)
+
+                        TableNextColumn()
+                        Selectable(
+                            "##hc_script_row_\(i)",
+                            selected: .constant(isSelected),
+                            flags: ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue
+                            )
+                        ) { [self] in
+                            controller.hyperCardSelectedScriptIndex = Int32(i)
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                        SameLine(spacing: 0)
+                        Text(label)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
 
                 SameLine(spacing: 8)

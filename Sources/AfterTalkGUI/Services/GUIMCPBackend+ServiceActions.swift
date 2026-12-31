@@ -412,15 +412,15 @@ extension GUIMCPBackend {
                 }
                 guard let added = await appState.fileSharingService.addVolumeLive(
                     name: spec.name,
-                    path: spec.localPath,
+                    path: spec.path,
                     kind: spec.kind,
-                    isReadOnly: spec.readOnly,
+                    isReadOnly: spec.isReadOnly,
                     p2pAudience: audience,
                     isTimeMachineTarget: spec.isTimeMachineTarget,
                     quotaMegabytes: spec.quotaMegabytes,
-                    guestReadOnly: !spec.guestWrite
+                    guestReadOnly: spec.guestReadOnly
                 ) else {
-                    throw AfterTalkMCPError.invalidArgument("Could not add volume (missing/invalid path or duplicate): \(spec.localPath)")
+                    throw AfterTalkMCPError.invalidArgument("Could not add volume (missing/invalid path or duplicate): \(spec.path)")
                 }
                 return .object([
                     "service_id": .string(serviceID),

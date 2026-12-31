@@ -30,11 +30,7 @@ struct TimbuktuActionModals: Screen {
 
     @UIBuilder private func renderAuthModal() -> Void {
         OpenPopupTrigger("Connect to Timbuktu Host###timbuktu_auth_modal", trigger: tb.$showAuthModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal("Connect to Timbuktu Host###timbuktu_auth_modal", flags: modalFlags) { [self] in
+        PopupModal("Connect to Timbuktu Host###timbuktu_auth_modal") { [self] in
             let startX = UI.cursorPos.x
             let modalW: Float = 368
             let fieldColX = startX + 74
@@ -97,11 +93,7 @@ struct TimbuktuActionModals: Screen {
 
     @UIBuilder private func renderFlashNoteModal() -> Void {
         OpenPopupTrigger("Send FlashNote###timbuktu_flashnote_modal", trigger: tb.$showFlashNoteModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal("Send FlashNote###timbuktu_flashnote_modal", flags: modalFlags) { [self] in
+        PopupModal("Send FlashNote###timbuktu_flashnote_modal") { [self] in
             let modalW: Float = 380
             let entry = tb.hosts.first(where: { $0.id == tb.flashNoteHostID })
             let name = entry?.endpoint.name ?? "Timbuktu Host"
@@ -116,8 +108,7 @@ struct TimbuktuActionModals: Screen {
 
             if !tb.flashNoteErrorText.isEmpty {
                 Spacing()
-                TextWrapped(tb.flashNoteErrorText)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(tb.flashNoteErrorText)
             }
 
             let canSend = !tb.flashNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -152,13 +143,6 @@ struct TimbuktuRemoteScreenView: Screen {
 
     private var tb: TimbuktuService { appState.timbuktuService }
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         let displayW: Float = 640
         let displayH: Float = 480
@@ -167,15 +151,12 @@ struct TimbuktuRemoteScreenView: Screen {
         let capturingRemoteKeys = window.isControlMode && !window.showFlashNoteModal
         // Disable ImGui keyboard nav only while actively forwarding keystrokes to the remote Classic Mac
         // so Tab, Space, Return, Escape, Cmd+., and Arrow keys are never stolen from the remote session.
-        let effectiveFlags = capturingRemoteKeys
-            ? (windowFlags | ImGuiWindowFlags(ImGuiWindowFlags_NoNavInputs.rawValue))
-            : windowFlags
 
         Window("\(window.windowTitle)\(window.windowID)",
+               style: .fitted,
                open: window.$isOpen,
                size: ImVec2(outerW, 0),
-               sizeCondition: .always,
-               flags: effectiveFlags) { [self] in
+               sizeCondition: .always) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .timbuktuRemoteScreen(window) }
 
             // Toggle Control -> Observe (Cmd+Shift+O), 1× PNG screenshot (Cmd+Shift+S), GIF record (Cmd+Shift+R)
@@ -281,16 +262,13 @@ struct TimbuktuRemoteScreenView: Screen {
             // Show an inline caption only when a connection error actually occurs (zero footer chrome during normal sessions)
             if !window.connectionErrorText.isEmpty {
                 Spacing()
-                GenevaScope {
-                    Text(window.connectionErrorText)
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                }
+                ErrorText(window.connectionErrorText)
             }
 
             // Per-window FlashNote modal
             let popupID = "Send FlashNote###tb_win_fn_\(window.id.uuidString)"
             OpenPopupTrigger(popupID, trigger: window.$showFlashNoteModal)
-            PopupModal(popupID, flags: ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue | ImGuiWindowFlags_AlwaysAutoResize.rawValue)) { [self] in
+            PopupModal(popupID) { [self] in
                 let modalW: Float = 380
                 Text("Send a FlashNote to \"\(window.computerName)\":")
                 Spacing()
@@ -319,6 +297,7 @@ struct TimbuktuRemoteScreenView: Screen {
                 )
             }
         }
+        .forwardsKeyboard(capturingRemoteKeys)
     }
 
     // MARK: - Remote Input Mapping (Control Mode)

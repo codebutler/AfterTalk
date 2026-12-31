@@ -2,7 +2,6 @@
 // AfterTalkGUI
 
 import SwiftImGui
-import CImGui
 import AFPProtocol
 
 @MainActor
@@ -10,60 +9,39 @@ struct DeleteConfirmDialog: Screen {
     let session: BrowserSession
 
     @UIBuilder var body: Void {
-        OpenPopupTrigger("Delete", trigger: session.$showDeleteDialog) { [self] in
-            session.dialogItems = session.selectedItems
-            session.operationError = ""
-            session.shouldCloseActiveModal = false
-        }
-        PopupModal("Delete",
-                   size: ImVec2(330, 0),
-                   sizeCondition: .always,
-                   flags: Int32(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )) { [self] in
-            if session.shouldCloseActiveModal {
-                let _ = { session.shouldCloseActiveModal = false }()
-                CloseCurrentPopup()
-            }
-
-            let targets = session.dialogItems
-
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInPopup: true, allowInTextInput: true) { [self] in
+        AlertModal(
+            name: "Delete",
+            trigger: session.$showDeleteDialog,
+            onOpen: { [self] in
+                session.dialogItems = session.selectedItems
                 session.operationError = ""
-                CloseCurrentPopup.now()
-            }
-
-            if targets.count > 1 {
-                TextWrapped("Are you sure you want to permanently delete \(targets.count) selected items?")
-            } else if let item = targets.first {
-                let kind = item.isDirectory ? "folder" : "file"
-                if item.isDirectory {
-                    TextWrapped("Are you sure you want to permanently delete the \(kind) \"\(item.name)\" and all of its contents?")
-                } else {
-                    TextWrapped("Are you sure you want to permanently delete the \(kind) \"\(item.name)\"?")
-                }
-            }
-
-            if !session.operationError.isEmpty {
-                Spacing()
-                TextWrapped(session.operationError)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-            }
-
-            DialogButtonBar(trailing: [
-                DialogButton("Cancel", minWidth: 82, isDefault: true) { [self] in
-                    session.operationError = ""
-                    CloseCurrentPopup.now()
-                },
-                DialogButton(
-                    session.isOperationRunning ? "Deleting..." : "Delete",
-                    minWidth: 88,
-                    enabled: !session.isOperationRunning && !targets.isEmpty
+                session.shouldCloseActiveModal = false
+            },
+            isFinished: session.$shouldCloseActiveModal
+        ) { [self] in
+            let targets = session.dialogItems
+            return Alert(
+                icon: .caution,
+                message: message(for: targets),
+                error: session.operationError,
+                action: Alert.Action(
+                    title: session.isOperationRunning ? "Deleting..." : "Delete",
+                    isEnabled: !session.isOperationRunning && !targets.isEmpty
                 ) { [self] in
                     session.deleteItems(targets)
                 },
-            ])
+                dismiss: { [self] in session.operationError = "" }
+            )
         }
+    }
+
+    private func message(for targets: [AFPFileInfo]) -> String {
+        guard targets.count == 1, let item = targets.first else {
+            return "Are you sure you want to permanently delete \(targets.count) selected items?"
+        }
+        if item.isDirectory {
+            return "Are you sure you want to permanently delete the folder \"\(item.name)\" and all of its contents?"
+        }
+        return "Are you sure you want to permanently delete the file \"\(item.name)\"?"
     }
 }

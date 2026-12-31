@@ -37,6 +37,20 @@ public struct PlatinumGroupBox: UIComponent {
     private let width: Float
     private let content: () -> Void
 
+    /// Drop from the layout cursor to the etched top edge, so a title straddles the border.
+    private static let titleDrop: Float = 7
+    private static let padBottom: Float = 10
+    /// Gap left between the box's bottom edge and the next item.
+    private static let bottomMargin: Float = 2
+
+    private static func padTop(titled: Bool) -> Float { titled ? 14 : 10 }
+
+    /// Height the box adds around its content, from the layout cursor to where the next item starts.
+    /// Subtract it from the available height to size a list that fills the rest of a pane exactly.
+    public static func chromeHeight(titled: Bool = true) -> Float {
+        (titled ? titleDrop : 0) + padTop(titled: titled) + padBottom + bottomMargin
+    }
+
     public init(
         _ title: String,
         width: Float = 0,
@@ -52,12 +66,12 @@ public struct PlatinumGroupBox: UIComponent {
         let avail = ImGui.GetContentRegionAvail()
         let boxWidth = width > 0 ? width : avail.x
         let padX: Float = 10
-        let padTop: Float = title.isEmpty ? 10 : 14
-        let padBottom: Float = 10
+        let padTop = Self.padTop(titled: !title.isEmpty)
+        let padBottom = Self.padBottom
 
         let startScreen = ImGui.GetCursorScreenPos()
         let localStartX = ImGui.GetCursorPosX()
-        let boxTop = startScreen.y + (title.isEmpty ? 0 : 7)
+        let boxTop = startScreen.y + (title.isEmpty ? 0 : Self.titleDrop)
 
         // Use a dedicated ImDrawListSplitter so PlatinumGroupBox can safely nest inside PlatinumTabView
         var splitter = ImDrawListSplitter()
@@ -97,7 +111,7 @@ public struct PlatinumGroupBox: UIComponent {
         }
 
         // Advance layout cursor cleanly below the group box
-        ImGui.SetCursorScreenPos(ImVec2(startScreen.x, boxBottom + 2))
+        ImGui.SetCursorScreenPos(ImVec2(startScreen.x, boxBottom + Self.bottomMargin))
         ImGui.Dummy(ImVec2(boxWidth, 0))
     }
 }

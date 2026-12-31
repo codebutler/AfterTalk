@@ -17,25 +17,18 @@ struct AddAdminKeyDialog: Screen {
     let appState: AppState
 
     private let dialogWidth: Float = 480
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
 
     @UIBuilder var body: Void {
         let rm = appState.remoteManagementService
 
         Window(
             "Add Admin Key\(AfterTalkWindowID.addAdminKey)",
+            style: .dialog,
             open: rm.$showAddAdminKeyModal,
             size: ImVec2(dialogWidth, 0),
             sizeCondition: .always,
             minSize: ImVec2(dialogWidth, 0),
-            maxSize: ImVec2(dialogWidth, 900),
-            flags: windowFlags
+            maxSize: ImVec2(dialogWidth, 900)
         ) { [self] in
             // Auto-generate a fresh single-use pairing key immediately when opened.
             let _ = {
@@ -89,8 +82,6 @@ struct AddAdminKeyDialog: Screen {
 
             Spacing()
             Text("Admin Key:").alignTextToFramePadding()
-
-            let keyWellOrigin = UI.cursorScreenPos
             let keyWellH: Float = 58
             let readOnlyKey = Binding<String>(
                 get: { rm.generatedAdminKey },
@@ -98,6 +89,7 @@ struct AddAdminKeyDialog: Screen {
             )
             InputTextMultiline(
                 "##add_key_output",
+                hint: rm.errorMessage.isEmpty ? "Preparing single-use admin key..." : rm.errorMessage,
                 text: readOnlyKey,
                 bufferSize: 1024,
                 size: ImVec2(innerW, keyWellH),
@@ -106,27 +98,6 @@ struct AddAdminKeyDialog: Screen {
                     ImGuiInputTextFlags_WordWrap.rawValue
                 )
             )
-            if rm.generatedAdminKey.isEmpty {
-                let hintText = rm.errorMessage.isEmpty
-                    ? "Preparing single-use admin key..."
-                    : rm.errorMessage
-                let dark = UI.isDarkMode
-                let hintCol: ImU32 = dark ? IM_COL32(0x88, 0x88, 0x98, 255) : IM_COL32(0x88, 0x88, 0x88, 255)
-                DrawList(.window) { dl in
-                    hintText.withCString { cstr in
-                        dl.pointee.AddText(
-                            AppFonts.geneva,
-                            12.0,
-                            ImVec2((keyWellOrigin.x + 7).rounded(), (keyWellOrigin.y + 5).rounded()),
-                            hintCol,
-                            cstr,
-                            nil,
-                            0,
-                            nil
-                        )
-                    }
-                }
-            }
 
             let copyLabel = rm.adminKeyCopied ? "Copied!" : "Copy Key"
             DialogButtonBar(
@@ -145,6 +116,5 @@ struct AddAdminKeyDialog: Screen {
                 width: innerW
             )
         }
-        .dialogPadding()
     }
 }
