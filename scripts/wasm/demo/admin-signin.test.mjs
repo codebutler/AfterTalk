@@ -244,3 +244,50 @@ test('offers and answers open only for their recipient, from the right sender, i
   const old = await sealAdminSignal({ ...answer, nowSeconds: Date.now() / 1000 - 400 }, daemonKeys, clientKeys.publicKeys);
   assert.equal(await openAdminSignal(old.content, clientKeys, daemonKeys.publicKeys), null);
 });
+
+test('everything that waits for the host ends with the connection', async () => {
+  let closes = 0;
+  const signedIn = async () => {
+    const connection = connect();
+    await connection.signIn();
+    connection.transport.onClose = () => { closes++; };
+    connection.transport.adminChannel = { readyState: 'open', close: () => {} };
+    return connection;
+  };
+  const { transport } = await signedIn();
+  const listing = transport.browseHostPath('/srv');
+  const failed = assert.rejects(listing, /closed/);
+  transport.close();
+  transport.close();
+  await failed;
+  assert.equal(closes, 1);
+  assert.equal(transport.isClosed, true);
+
+  // A host that never answers does not keep the page waiting for ever.
+  const silent = await signedIn();
+  await assert.rejects(silent.transport.callControl({ getStatus: {} }, 20), /did not answer/);
+
+  // The wait for the sign-in ends too.
+  const { transport: waiting } = connect();
+  const reply = assert.rejects(waiting._exchange(() => {}, 5000), /closed/);
+  waiting.close();
+  await reply;
+});
+
+test('the service buttons ask the daemon by name, and pass on its refusal', async () => {
+  const transport = new BrowserAdminTransport();
+  const requests = [];
+  transport.callControl = async (request) => {
+    requests.push(request);
+    return request.stopService ? { error: { code: 'x', message: 'No such service.' } } : { value: { _0: {} } };
+  };
+  await transport.serviceAction('files', 'start');
+  await transport.serviceAction('files', 'restart');
+  await assert.rejects(transport.serviceAction('files', 'stop'), /No such service/);
+  await assert.rejects(transport.serviceAction('files', 'erase'), /Unknown action/);
+  assert.deepEqual(requests, [
+    { startConfiguredService: { serviceID: 'files' } },
+    { restartService: { serviceID: 'files' } },
+    { stopService: { serviceID: 'files' } },
+  ]);
+});

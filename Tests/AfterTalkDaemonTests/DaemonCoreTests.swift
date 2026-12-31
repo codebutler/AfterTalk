@@ -139,7 +139,8 @@ struct DaemonCoreTests {
 
         await supervisor.shutdown()
         let remaining = await supervisor.listServiceSummaries()
-        #expect(remaining.isEmpty)
+        #expect(remaining.map(\.id) == ["afp", "proxy", "sntp"])
+        #expect(remaining.allSatisfy { $0.state == .stopped })
     }
 }
 

@@ -857,7 +857,7 @@ function createWebSerialImports({ webSerial, getMemory, getExports, withWasmByte
   };
 }
 
-function createRemoteAdminImports({ onAdminConnectLAN, onAdminConnectP2P, onAdminBrowsePath, onAdminDisconnect, readUTF8 }) {
+function createRemoteAdminImports({ onAdminConnectLAN, onAdminConnectP2P, onAdminBrowsePath, onAdminServiceAction, onAdminDisconnect, readUTF8 }) {
   return {
     aftertalk_admin_connect_lan(urlPtr, urlLen, fpPtr, fpLen, keyPtr, keyLen) {
       if (typeof onAdminConnectLAN === 'function') {
@@ -880,6 +880,14 @@ function createRemoteAdminImports({ onAdminConnectLAN, onAdminConnectP2P, onAdmi
       if (typeof onAdminBrowsePath === 'function') {
         const pathStr = readUTF8(pathPtr, pathLen);
         return onAdminBrowsePath(pathStr) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_admin_service_action(idPtr, idLen, actionPtr, actionLen) {
+      if (typeof onAdminServiceAction === 'function') {
+        const serviceID = readUTF8(idPtr, idLen);
+        const action = readUTF8(actionPtr, actionLen);
+        return onAdminServiceAction({ serviceID, action }) ? 1 : 0;
       }
       return 0;
     },
@@ -915,6 +923,7 @@ export async function startAfterTalkHost({
   onAdminConnectLAN,
   onAdminConnectP2P,
   onAdminBrowsePath,
+  onAdminServiceAction,
   onAdminDisconnect,
   onYoreFSMount,
   onYoreFSUnmount,
@@ -1021,6 +1030,7 @@ export async function startAfterTalkHost({
     onAdminConnectLAN,
     onAdminConnectP2P,
     onAdminBrowsePath,
+    onAdminServiceAction,
     onAdminDisconnect,
     onWakeRenderer: () => wakeRendererFn?.(),
     getMemory: () => memory,

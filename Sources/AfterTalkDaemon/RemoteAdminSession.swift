@@ -470,6 +470,10 @@ public actor RemoteAdminDispatcher {
                 let val = try await supervisor.startService(kind: kind, config: cfg, serviceID: sid)
                 return .value(val)
 
+            case .startConfiguredService(let sid):
+                let val = try await supervisor.startConfiguredService(serviceID: sid)
+                return .value(val)
+
             case .stopService(let sid, let grace, let msg):
                 let val = try await supervisor.stopService(serviceID: sid, graceSeconds: grace, message: msg)
                 return .value(val)

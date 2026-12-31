@@ -965,7 +965,7 @@ aft daemon remote mount-proxy --peer aft1... --endpoint wss://192.168.1.50:8749/
 aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749 --identity-path ~/.config/aftertalk/client-id.json
 ```
 
-In the desktop app, use **Switch Host → Add → Direct LAN Connection** with the daemon's `wss://` URL and a single-use Admin Key. Check the certificate fingerprint against the daemon before trusting it. The app saves the paired identity and certificate pin. Connecting to that saved host verifies access again. Desktop service controls still operate locally. Use the browser admin page or `aft daemon remote` to manage the daemon.
+In the desktop app, use **Switch Host → Add → Direct LAN Connection** with the daemon's `wss://` URL and a single-use Admin Key. Check the certificate fingerprint against the daemon before trusting it. The app saves the paired identity and certificate pin. Connecting to that saved host verifies access again. Desktop service controls still operate locally. Use the browser admin page or `aft daemon remote` to manage the daemon. The admin page lists the services of `daemon.json` and starts, stops and restarts them until the daemon restarts; settings are changed on the host.
 
 Reference `systemd`, `launchd`, Docker (`Dockerfile` / `docker-compose.yml`), and turnkey Raspberry Pi installer / `.deb` appliance scripts live in [`deploy/`](../deploy/). When deploying a macOS SwiftPM build, install its matching Sentry framework beside `aft` as described in the [launchd instructions](../deploy/README.md#macos-launchd).
 

@@ -139,9 +139,10 @@ The AfterTalk desktop app cannot control a remote host yet. **Switch Host…** a
 Manage your headless daemon from any modern browser — including Chromebooks, tablets, or locked-down workstations — using the **real WebAssembly Classic Mac OS 9 Platinum app** at `/AfterTalk/admin/` (sharing the exact same compiled WebAssembly module as `/AfterTalk/demo/`, booted directly onto a full-viewport WebGL2 canvas in standalone remote-admin mode with zero custom HTML forms, zero fake browser menu bar, and zero local virtual Macs).
 
 - Launches straight into the pure-P2P 3-line wrapping **Connect to Remote Host** Platinum window (**Admin Key** + **Connect**, accepting `aftadmin1…`, `aftertalk://admin/…`, and `#key=…` hash-only deep links — P2P WebRTC automatically picks direct LAN ICE candidates when on the same network).
-- Once paired, transitions seamlessly on the exact same WebGL2 canvas into `AfterTalk — <Host>` with the sunken `Connected to <Host>` bar above the toolbar.
+- Once paired, transitions seamlessly on the exact same WebGL2 canvas into `AfterTalk — <Host>`: a list of the services in the host's `daemon.json`, with their state and last error. **Start**, **Stop** and **Restart** act on the daemon itself and last until it restarts. A read-only key can only look.
+- Service settings are changed on the host, in `daemon.json` or with `aft daemon config`.
+- When the connection is lost the page says so and offers **Reconnect**.
 - Generates a persistent browser identity stored locally in **IndexedDB** (reconnecting automatically on reload with no repeated pairing).
-- Dynamically adapts capability gates (NetBoot, MCP, FUSE, FSKit, AirPrint) to the remote host’s reported platform capabilities rather than the browser’s sandbox.
 
 ![AfterTalk Browser Admin GUI pairing screen in Classic Platinum](/AfterTalk/gui/light/browser-admin-pair.png)
 ![AfterTalk Browser Admin GUI pairing screen in Classic Platinum](/AfterTalk/gui/dark/browser-admin-pair.png)

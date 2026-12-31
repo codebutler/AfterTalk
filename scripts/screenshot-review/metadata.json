@@ -1438,11 +1438,11 @@
     "remote-client-main": {
       "slug": "remote-client-main",
       "category": "Remote Management & Browser Admin",
-      "title": "Main Window — Remote-Client Mode (Studio Pi)",
+      "title": "Main Window — Services of a Remote Host (Studio Pi)",
       "sources": [
         "Sources/AfterTalkGUI/Screens/RemoteHostHeaderBar.swift",
         "Sources/AfterTalkGUI/Screens/MainWindowScreen.swift",
-        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+        "Sources/AfterTalkGUI/Screens/RemoteServicesView.swift"
       ]
     },
     "host-switcher": {

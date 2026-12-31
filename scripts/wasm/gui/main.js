@@ -531,6 +531,14 @@ async function boot() {
       }
       return 0;
     },
+    aftertalk_admin_service_action(idPtr, idLen, actionPtr, actionLen) {
+      if (typeof bootCfg.onAdminServiceAction === 'function') {
+        const serviceID = readUTF8(idPtr, idLen);
+        const action = readUTF8(actionPtr, actionLen);
+        return bootCfg.onAdminServiceAction({ serviceID, action }) ? 1 : 0;
+      }
+      return 0;
+    },
     aftertalk_admin_disconnect() {
       if (typeof bootCfg.onAdminDisconnect === 'function') {
         bootCfg.onAdminDisconnect();
@@ -848,9 +856,20 @@ async function boot() {
       wakeRenderer();
       return ok;
     },
-    openAdminSettings(paneIndex = 0) {
-      if (typeof exports?.wasi_gui_admin_open_settings !== 'function') return;
-      exports.wasi_gui_admin_open_settings(Number(paneIndex) || 0);
+    updateAdminServices(report) {
+      const bytes = encoder.encode(JSON.stringify(report));
+      withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_admin_update_services(ptr, len));
+      wakeRenderer();
+    },
+    adminServiceAction(serviceID, action) {
+      const ok = withWasmBytes(encoder.encode(serviceID), (idPtr, idLen) => (
+        withWasmBytes(encoder.encode(action), (actionPtr, actionLen) => (
+          exports.wasi_gui_admin_service_action(idPtr, idLen, actionPtr, actionLen)))));
+      wakeRenderer();
+      return ok !== 0;
+    },
+    adminConnectionLost() {
+      exports.wasi_gui_admin_connection_lost();
       wakeRenderer();
     },
     openAdminFolderBrowser() {
