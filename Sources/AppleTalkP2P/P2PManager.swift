@@ -298,6 +298,9 @@ public actor P2PManager {
         var remoteVirtualNetwork: UInt16
         var state: PeerConnectionState
         let startedAt = ContinuousClock.now
+        /// Whether `.peerConnected` was sent for this session. A session exists while its link is
+        /// still being set up, also for a peer that is offline.
+        var isAnnounced = false
     }
 
     /// A peer connected, or connecting, without mutual trust.
@@ -1441,6 +1444,7 @@ public actor P2PManager {
             switch state {
             case .connectedDirect, .connectedRelayed:
                 linkFailures.removeValue(forKey: key)
+                await announceLinkIfUp(peerID: key)
             case .connecting:
                 // A trusted peer may simply be offline; the offer stays open for it.
                 if session.isPublicGuest, now - session.startedAt > guestTimeout {
@@ -2074,6 +2078,22 @@ public actor P2PManager {
         }
     }
 
+    /// Ends the session of a guest that has become a trusted peer, so that the next one carries the
+    /// trusted peer's permissions, bridge and AFP origin. All of them are fixed when a session starts.
+    private func endGuestSession(peerID key: String) async {
+        let wasGuest = publicGuests.removeValue(forKey: key) != nil
+        guard wasGuest || activeSessions[key]?.isPublicGuest == true else { return }
+        if let session = activeSessions[key], !session.isPublicGuest { return }
+        if let pending = pendingWebRTCTransports.removeValue(forKey: key) {
+            await pending.transport.close()
+        }
+        if let session = activeSessions[key], session.isPublicGuest {
+            activeSessions.removeValue(forKey: key)
+            await teardownSession(session)
+        }
+        await attachedAFPServer?.disconnectPeer(peerID: key)
+    }
+
     private func initiatePeerConnection(
         peerID: String,
         encryptionPublicKeyHex: String,
@@ -2081,6 +2101,10 @@ public actor P2PManager {
         isPublicGuest: Bool
     ) async {
         let key = peerID.lowercased()
+        guard isRunning else { return }
+        if !isPublicGuest {
+            await endGuestSession(peerID: key)
+        }
         guard isRunning, activeSessions[key] == nil else { return }
 
         if inMemoryPeerNetwork != nil {
@@ -2335,8 +2359,35 @@ public actor P2PManager {
             : .p2pTrusted(peerID: key, displayName: displayName)
         peerOriginTable.setOrigin(origin, for: key)
         trustStore.touchLastSeen(peerID: key)
-        notifCont.yield(.peerConnected(peerID: key, displayName: displayName, relayed: fanout.isRelayed))
         notifCont.yield(.snapshotChanged)
+        await announceLinkIfUp(peerID: key)
+        if activeSessions[key]?.isAnnounced == false {
+            Task { [weak self] in await self?.awaitLink(peerID: key, sessionNonce: sessionNonce) }
+        }
+    }
+
+    /// Sends `.peerConnected` once per session, as soon as its link carries data.
+    private func announceLinkIfUp(peerID key: String) async {
+        guard let session = activeSessions[key], !session.isAnnounced,
+              await session.linkFanout.connectionState().isConnected,
+              activeSessions[key]?.sessionNonce == session.sessionNonce,
+              activeSessions[key]?.isAnnounced == false else { return }
+        activeSessions[key]?.isAnnounced = true
+        notifCont.yield(.peerConnected(
+            peerID: key, displayName: session.displayName, relayed: session.linkFanout.isRelayed
+        ))
+        notifCont.yield(.snapshotChanged)
+    }
+
+    /// Watches a new link closely while it is being set up. After that, `recoverLinks` finds a link
+    /// that comes up late, for example when an offline peer returns.
+    private func awaitLink(peerID key: String, sessionNonce: String) async {
+        let deadline = ContinuousClock.now + Self.guestConnectTimeout
+        while isRunning, ContinuousClock.now < deadline,
+              let session = activeSessions[key], session.sessionNonce == sessionNonce, !session.isAnnounced {
+            try? await Task.sleep(for: .milliseconds(250))
+            await announceLinkIfUp(peerID: key)
+        }
     }
 
     /// Announces this standalone P2P node's virtual network and AppleTalk zone over the

@@ -815,17 +815,9 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             return
         }
 
-        // Fallback fan-out if no peer has advertised the destination network yet
-        let priority = P2PGameModeClassifier.classify(datagram, gameLobbySockets: gameLobbySockets)
-        for peer in peers.values {
-            let wire = DDPHelper.buildLongHeader(
-                destination: datagram.destination,
-                source: datagram.source,
-                protocolType: datagram.protocolType,
-                payload: datagram.payload
-            )
-            try? await dispatchEgress(wire: wire, to: peer.link, priority: priority)
-        }
+        // Nobody owns the network, for example because the peer's link just went down. The datagram
+        // may hold that peer's data, so no other peer may see it (`docs/P2P_PROTOCOL.md` §7.3).
+        bridgeLogger.debug("No peer has network \(destination.network); dropping a type \(protocolType) datagram")
     }
 
     /// Makes an outgoing NBP `LkUp` or `LkUp-Reply` name this node's own address.

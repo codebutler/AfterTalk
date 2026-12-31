@@ -134,7 +134,7 @@ AfterTalk defines two distinct P2P peer roles:
 2. **Public Guest (`AFPSessionOrigin.p2pPublicGuest`):**
    - Ephemeral session permitted only while the host's `visibility == .publicOpen` and the peer is not blocked.
    - Fixed permissions (`PeerPermissions.publicGuest`): `allowAppleShare = true`, `allowPrinting = false`, `allowRouterBridge = false` (`PortForwardingPolicy.publicGuest` always forces `allowLocalLANBridge = false` and `isPublicGuest = true`).
-   - At most **16** guests are served at once. A guest whose link is not up within **60 seconds** is dropped. All guests are disconnected when visibility changes from Public.
+   - At most **16** guests are served at once. A guest whose link is not up within **60 seconds** is dropped. All guests are disconnected when visibility changes from Public. A connected guest that becomes a Trusted Peer gets a new session, because permissions, bridging and AFP origin are fixed when a session starts.
 
 #### Incoming Trust Request Disposition Order (`TrustStore.recordIncomingRequest`)
 
@@ -693,7 +693,7 @@ When a peer has any non-identity alias (`!alias.isIdentity`):
 | **Activation** | Always active whenever `P2PManager` is running | Hot-plugged dynamically via `router.attachPort(_:)` when a Trusted Peer has `allowRouterBridge == true` (never for Public Guests) |
 | **Interface / Role** | Implements `AppleTalkDatagramIO` + `AppleTalkSelfAddressingIO` on `(defaultVirtualNetwork, defaultVirtualNode)` | Implements `RouterPort` with `kind = .p2p`, `isExterior = true`, `isExtended = true`, `supportsMulticast = false`, `seedMode = .nonSeed`, `id = "p2p-<peerID[0..12]>"` |
 | **Who can communicate** | Local AfterTalk app's `AFPServerCore`, `AFPClient`, `PAPClient`, `PAPServer`, `NBPBrowseService` ↔ remote P2P peers | Local Classic Macs on EtherTalk / UDP Ethernet / LToUDP / TashTalk / ARAP ports ↔ remote P2P peers (and remote bridged LANs) |
-| **Multiplexing / Learning** | Broadcasts (`dest.net == 0 \|\| dest.node == 0xFF`) fan out to all peers; unicasts route by the networks each peer advertised on `"ctrl"`, plus its key-derived virtual network, after remapping; never learns networks from datagrams | Full Phase 2 RTMP + ZIP + NBP `BrRq`↔`LkUp`↔`FwdReq` routing across local ports and each attached `P2PRouterPort` |
+| **Multiplexing / Learning** | Broadcasts (`dest.net == 0 \|\| dest.node == 0xFF`) fan out to all peers; unicasts route by the networks each peer advertised on `"ctrl"`, plus its key-derived virtual network, after remapping, and are dropped when no connected peer owns the network; never learns networks from datagrams | Full Phase 2 RTMP + ZIP + NBP `BrRq`↔`LkUp`↔`FwdReq` routing across local ports and each attached `P2PRouterPort` |
 
 #### Safe `.softSeed` Probing & Link-Local Startup Range (`0xFF00...0xFFFE`)
 
