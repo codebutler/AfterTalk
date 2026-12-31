@@ -25,7 +25,7 @@ import Utilities
 extension ScreenshotCapture {
     static func runAirPrintCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
         let printing = appState.printSharingService
@@ -178,8 +178,8 @@ extension ScreenshotCapture {
         try? fm.createDirectory(at: darkDir, withIntermediateDirectories: true)
 
         for (mode, themeDir) in [(AppearanceMode.light, lightDir), (AppearanceMode.dark, darkDir)] {
-            appState.appearanceOverride = mode
-            appState.applyCurrentAppearance()
+            appState.appearance.modeOverride = mode
+            appState.appearance.applyMode()
             await waitFrames(250)
 
             // 1. Settings -> Printing -> Virtual Printers tab
@@ -213,7 +213,7 @@ extension ScreenshotCapture {
 
     static func runPrintersConsistencyCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
         let printing = appState.printSharingService
@@ -392,7 +392,7 @@ extension ScreenshotCapture {
 
     static func runClassicPrintersCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
         let printing = appState.printSharingService
@@ -523,7 +523,7 @@ extension ScreenshotCapture {
 
     static func runLPRPrintingCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
         await waitFrames(250)
 
         let printing = appState.printSharingService
@@ -609,7 +609,7 @@ extension ScreenshotCapture {
 
     static func runProxyCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
         await waitFrames(250)
 
         // 1. Active Retro/Readability HTTP Proxy + TLS Bridge
@@ -726,7 +726,7 @@ extension ScreenshotCapture {
     }
     static func runMacIPCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
         await waitFrames(250)
 
         let savedName = appState.macIPGatewayService.gatewayName
@@ -763,7 +763,7 @@ extension ScreenshotCapture {
 
     static func runTimeCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
         await waitFrames(250)
 
         let savedName = appState.timeServerService.serverName
@@ -814,10 +814,10 @@ extension ScreenshotCapture {
 
     static func runRouterCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
         await waitFrames(250)
 
-        let iface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+        let iface = appState.links.defaultInterface.isEmpty ? "en0" : appState.links.defaultInterface
         appState.routerService.seedDemo(primaryInterface: iface)
 
         // 1. Router Activity — Ports tab
@@ -865,13 +865,13 @@ extension ScreenshotCapture {
 
     static func runTashTalkCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
         await waitFrames(250)
 
-        let savedEnableTT = appState.enableTashTalk
-        let savedPath = appState.tashTalkDevicePath
-        let savedCustomPath = appState.useCustomTashTalkPath
-        let savedDevices = appState.availableSerialDevices
+        let savedEnableTT = appState.links.enableTashTalk
+        let savedPath = appState.links.tashTalkDevice
+        let savedCustomPath = appState.links.useCustomTashTalkPath
+        let savedDevices = appState.links.serialDevices
         let savedNetworkTab = appState.selectedNetworkSettingsTab
 
         // 1. Settings -> Network (LocalTalk tab) with detected USB serial adapter enabled (Device Path hidden)
@@ -879,12 +879,12 @@ extension ScreenshotCapture {
             SerialPortDevice(path: "/dev/cu.usbserial-FT8A1B2C", name: "cu.usbserial-FT8A1B2C", kind: .usbSerial),
             SerialPortDevice(path: "/dev/cu.usbmodem14101", name: "cu.usbmodem14101", kind: .usbModem),
         ]
-        appState.availableSerialDevices = demoDevices
-        appState.tashTalkDevicePath = demoDevices[0].path
-        appState.useCustomTashTalkPath = false
-        appState.enableTashTalk = true
+        appState.links.serialDevices = demoDevices
+        appState.links.tashTalkDevice = demoDevices[0].path
+        appState.links.useCustomTashTalkPath = false
+        appState.links.enableTashTalk = true
         appState.selectedNetworkSettingsTab = 1
-        appState.nbpBrowser.seedDemo(
+        appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "Macintosh SE", type: "AFPServer", zone: "LocalTalk", network: 300, node: 42, socket: 254, interface: TashTalkConstants.interfaceString(device: demoDevices[0].path)),
             ],
@@ -900,17 +900,17 @@ extension ScreenshotCapture {
         await snap("tashtalk-settings-detected.png", in: outputDir, focusedOnly: true)
 
         // 1b. Settings -> Network (LocalTalk tab) with Custom Path... active (Device Path revealed)
-        appState.tashTalkDevicePath = "/dev/cu.tashtalk-link"
-        appState.useCustomTashTalkPath = true
+        appState.links.tashTalkDevice = "/dev/cu.tashtalk-link"
+        appState.links.useCustomTashTalkPath = true
         await waitFrames(300)
         await snap("tashtalk-settings-custom-path.png", in: outputDir, focusedOnly: true)
 
         // 2. Settings -> Network (LocalTalk tab) with graceful "No USB serial devices detected" state
-        appState.availableSerialDevices = []
-        appState.tashTalkDevicePath = ""
-        appState.useCustomTashTalkPath = false
-        appState.enableTashTalk = false
-        appState.nbpBrowser.seedDemo(
+        appState.links.serialDevices = []
+        appState.links.tashTalkDevice = ""
+        appState.links.useCustomTashTalkPath = false
+        appState.links.enableTashTalk = false
+        appState.discovery.nbp.seedDemo(
             entries: [],
             statuses: [
                 InterfaceBrowseStatus(interface: "en0", state: .browsing),
@@ -922,8 +922,8 @@ extension ScreenshotCapture {
         await waitFrames(150)
 
         // 3. AppleTalk Router with TashTalk LocalTalk port selected in Port Settings editor
-        appState.availableSerialDevices = demoDevices
-        let iface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+        appState.links.serialDevices = demoDevices
+        let iface = appState.links.defaultInterface.isEmpty ? "en0" : appState.links.defaultInterface
         appState.routerService.seedDemo(primaryInterface: iface)
         // Add a TashTalk port and select it in the editable stopped state so the full Port Settings editor is visible
         appState.routerService.isRunning = false
@@ -947,10 +947,10 @@ extension ScreenshotCapture {
 
         // Restore persisted state
         appState.routerService.clearDemo()
-        appState.availableSerialDevices = savedDevices
-        appState.tashTalkDevicePath = savedPath
-        appState.useCustomTashTalkPath = savedCustomPath
-        appState.enableTashTalk = savedEnableTT
+        appState.links.serialDevices = savedDevices
+        appState.links.tashTalkDevice = savedPath
+        appState.links.useCustomTashTalkPath = savedCustomPath
+        appState.links.enableTashTalk = savedEnableTT
         appState.selectedNetworkSettingsTab = savedNetworkTab
         await waitFrames(150)
         Application.quit()
@@ -960,7 +960,7 @@ extension ScreenshotCapture {
     /// AppleTalk Settings, Mounted Volumes, and Volume Select previews.
     static func runFuseSettingsCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
         let savedPlatformOverride = appState.mountUIPlatformOverride
@@ -1091,18 +1091,18 @@ extension ScreenshotCapture {
     /// Settings → Appearance (both active matched accent and no-theme-detected state).
     static func runOmarchyAppearanceCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
         let savedPlatformOverride = appState.mountUIPlatformOverride
-        let savedUseSystem = appState.useSystemAccentScheme
-        let savedAccent = appState.omarchyThemeAccent
+        let savedUseSystem = appState.appearance.usesSystemAccent
+        let savedAccent = appState.appearance.omarchyThemeAccent
 
         // 1. macOS Settings -> Appearance (confirm zero regression on macOS)
         appState.mountUIPlatformOverride = .macOS
-        appState.useSystemAccentScheme = false
-        appState.omarchyThemeAccent = nil
-        appState.applyCurrentScheme()
+        appState.appearance.usesSystemAccent = false
+        appState.appearance.omarchyThemeAccent = nil
+        appState.appearance.applyScheme()
         appState.selectedSettingsTab = 9
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
@@ -1111,30 +1111,30 @@ extension ScreenshotCapture {
 
         // 2. Linux / Omarchy Settings -> Appearance (System variation with Tokyo Night accent)
         appState.mountUIPlatformOverride = .linux
-        appState.omarchyThemeAccent = OmarchyThemeAccent(
+        appState.appearance.omarchyThemeAccent = OmarchyThemeAccent(
             color: RGBColor(red: 0x7A, green: 0xA2, blue: 0xF7),
             source: .colorsToml,
             themeName: "Tokyo Night"
         )
-        appState.useSystemAccentScheme = true
-        appState.applyCurrentScheme()
+        appState.appearance.usesSystemAccent = true
+        appState.appearance.applyScheme()
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
         await snap("02-settings-appearance-omarchy-active.png", in: outputDir, focusedOnly: true)
 
         // 3. Linux / Omarchy Settings -> Appearance (No Omarchy theme detected)
-        appState.useSystemAccentScheme = false
-        appState.omarchyThemeAccent = nil
-        appState.applyCurrentScheme()
+        appState.appearance.usesSystemAccent = false
+        appState.appearance.omarchyThemeAccent = nil
+        appState.appearance.applyScheme()
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
         await snap("03-settings-appearance-linux-no-theme.png", in: outputDir, focusedOnly: true)
 
         appState.showSettings = false
         appState.mountUIPlatformOverride = savedPlatformOverride
-        appState.useSystemAccentScheme = savedUseSystem
-        appState.omarchyThemeAccent = savedAccent
-        appState.applyCurrentScheme()
+        appState.appearance.usesSystemAccent = savedUseSystem
+        appState.appearance.omarchyThemeAccent = savedAccent
+        appState.appearance.applyScheme()
         await waitFrames(150)
         PlatformBridge.exitProcess(0)
     }

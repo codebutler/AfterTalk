@@ -44,7 +44,7 @@ extension SettingsScreen {
                 subtitle = "Bridge EtherTalk, UDP Ethernet, LocalTalk, TashTalk, and AURP into one AppleTalk internet."
             }
             control = .stopped(canStart: !router.ports.isEmpty) { [self] in
-                router.ensureDefaultPorts(defaultInterface: appState.selectedInterfaceName)
+                router.ensureDefaultPorts(defaultInterface: appState.links.defaultInterface)
                 router.start()
             }
         }
@@ -195,7 +195,7 @@ extension SettingsScreen {
         let hasSelection = selIdx >= 0 && selIdx < router.ports.count
         BeginDisabled(!canEdit) { [self] in
             Button("Add Port...##srport_add", size: ImVec2(94, 0)) { [self] in
-                router.openAddPortModal(defaultInterface: appState.selectedInterfaceName)
+                router.openAddPortModal(defaultInterface: appState.links.defaultInterface)
             }
             SameLine(spacing: 8)
             BeginDisabled(!hasSelection) { [self] in
@@ -390,7 +390,7 @@ extension SettingsScreen {
                     switch picked {
                     case .etherTalk:
                         if p.interface.isEmpty || p.interface.contains(":") || p.interface.hasPrefix("/") {
-                            p.interface = appState.selectedInterfaceName
+                            p.interface = appState.links.defaultInterface
                         }
                     case .udpEthernet:
                         if !UDPEthernetSpec.isUDPEthernetInterface(p.interface) {
@@ -412,8 +412,8 @@ extension SettingsScreen {
                         appState.refreshSerialDevices()
                         router.portModalUseCustomSerialPath = false
                         if !p.interface.hasPrefix("/") {
-                            p.interface = appState.availableSerialDevices.first?.path
-                                ?? appState.tashTalkDevicePath
+                            p.interface = appState.links.serialDevices.first?.path
+                                ?? appState.links.tashTalkDevice
                         }
                         p.rangeEnd = p.rangeStart
                         let firstZone = p.zones
@@ -470,10 +470,10 @@ extension SettingsScreen {
             case .etherTalk:
                 Text("Interface:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
-                if !appState.interfaceItems.isEmpty {
+                if !appState.links.interfaceItems.isEmpty {
                     NetworkInterfacePicker(
                         "##srport_modal_iface",
-                        items: appState.interfaceItems,
+                        items: appState.links.interfaceItems,
                         selectedBSDName: ifaceBinding,
                         width: fieldW
                     )
@@ -503,7 +503,7 @@ extension SettingsScreen {
                     fieldLabel: "USB Device:",
                     emptyPlaceholder: "No USB serial devices detected",
                     unselectedPlaceholder: "Select USB serial device...",
-                    devices: appState.availableSerialDevices,
+                    devices: appState.links.serialDevices,
                     devicePath: ifaceBinding,
                     useCustomPath: router.$portModalUseCustomSerialPath,
                     labelColX: labelColX,
@@ -513,7 +513,7 @@ extension SettingsScreen {
                     refreshWidth: refreshW,
                     onRefresh: { [self] in
                         appState.refreshSerialDevices()
-                        return appState.availableSerialDevices
+                        return appState.links.serialDevices
                     }
                 )
 

@@ -151,13 +151,13 @@ extension AppState {
             }
         }
 
-        for s in discoveredServers {
+        for s in discovery.nbpServers {
             ingestEntity(object: s.object, type: s.type, zone: s.zone, network: s.network, node: s.node, socket: s.socket)
         }
-        for p in discoveredPrinters {
+        for p in chooserPrinters.printers {
             ingestEntity(object: p.object, type: p.type, zone: p.zone, network: p.network, node: p.node, socket: p.socket)
         }
-        for e in nbpBrowser.allEntries {
+        for e in discovery.nbp.allEntries {
             ingestEntity(object: e.object, type: e.type, zone: e.zone, network: e.network, node: e.node, socket: e.socket)
         }
         for e in networkInspector.inspection.entities {
@@ -253,11 +253,9 @@ extension AppState {
         guard isChooserBodyVisible else { return false }
         switch selectedChooserService {
         case .appleShare:
-            let rows = chooserRows
-            let idx = Int(selectedChooserIndex)
-            return idx >= 0 && idx < rows.count && rows[idx].isSelectable
+            return chooserServers.selectedRow != nil
         case .printers:
-            return selectedPrinter != nil
+            return chooserPrinters.selected != nil
         case .remoteControl:
             return selectedRemoteControlHost != nil
         }
@@ -267,12 +265,10 @@ extension AppState {
     func openGetInfoForSelectedChooserItem() {
         switch selectedChooserService {
         case .appleShare:
-            let rows = chooserRows
-            let idx = Int(selectedChooserIndex)
-            guard idx >= 0, idx < rows.count, rows[idx].isSelectable else { return }
-            openGetInfoForChooserServerRow(rows[idx])
+            guard let row = chooserServers.selectedRow else { return }
+            openGetInfoForChooserServerRow(row)
         case .printers:
-            guard let printer = selectedPrinter else { return }
+            guard let printer = chooserPrinters.selected else { return }
             openGetInfoForChooserPrinter(printer)
         case .remoteControl:
             guard let host = selectedRemoteControlHost else { return }
@@ -303,7 +299,7 @@ extension AppState {
                 appleTalkAddress: "\(srv.network).\(srv.node)",
                 appleTalkNetwork: srv.network,
                 appleTalkNode: srv.node,
-                interfaceName: srv.interface.isEmpty ? selectedInterfaceName : srv.interface,
+                interfaceName: srv.interface.isEmpty ? links.defaultInterface : srv.interface,
                 services: [.afp],
                 afpServerID: srv.id
             )
@@ -375,7 +371,7 @@ extension AppState {
                 openNetworkMapInspector(for: matched)
                 return
             }
-            let fabric: NetworkMapFabric = isTCP ? .tcpIP : NetworkMapSnapshot.fabric(forInterface: saved.interface ?? selectedInterfaceName)
+            let fabric: NetworkMapFabric = isTCP ? .tcpIP : NetworkMapSnapshot.fabric(forInterface: saved.interface ?? links.defaultInterface)
             let node = NetworkMapNode(
                 id: "chooser:saved:\(saved.key)",
                 kind: .localDevice,
@@ -386,7 +382,7 @@ extension AppState {
                 appleTalkAddress: (net != nil && nd != nil) ? "\(net!).\(nd!)" : nil,
                 appleTalkNetwork: net,
                 appleTalkNode: nd,
-                interfaceName: isTCP ? nil : (saved.interface ?? selectedInterfaceName),
+                interfaceName: isTCP ? nil : (saved.interface ?? links.defaultInterface),
                 tcpHost: isTCP ? saved.host : nil,
                 tcpPort: isTCP ? saved.port : nil,
                 services: [.afp]
@@ -421,7 +417,7 @@ extension AppState {
             appleTalkAddress: "\(printer.network).\(printer.node)",
             appleTalkNetwork: printer.network,
             appleTalkNode: printer.node,
-            interfaceName: printer.interface.isEmpty ? selectedInterfaceName : printer.interface,
+            interfaceName: printer.interface.isEmpty ? links.defaultInterface : printer.interface,
             services: [.pap],
             printerID: printer.id
         )
@@ -460,7 +456,7 @@ extension AppState {
             appleTalkAddress: (net != nil && nd != nil) ? "\(net!).\(nd!)" : nil,
             appleTalkNetwork: net,
             appleTalkNode: nd,
-            interfaceName: host.isIPOnly ? nil : (iface.isEmpty ? selectedInterfaceName : iface),
+            interfaceName: host.isIPOnly ? nil : (iface.isEmpty ? links.defaultInterface : iface),
             tcpHost: ip,
             tcpPort: port,
             osVersion: host.anaEndpoint?.osVersion,

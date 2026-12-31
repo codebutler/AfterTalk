@@ -103,26 +103,13 @@ extension StandaloneMCPBackend {
     /// Push one or more local files/folders (preserving dual forks + FinderInfo, with optional
     /// MacBinary/BinHex unwrapping and Copy & Open) to a remote Classic Mac or ARD workstation
     /// using authentic `0x28`/`0x0F`/`0x2A`/`0x02` wire framing.
-    public func anaCopyItems(
-        target: String?,
-        anaSessionID: String?,
-        localPaths: [String],
-        destination: String?,
-        conflictPolicy: String?,
-        copyAndOpen: Bool,
-        unwrapArchives: Bool,
-        fileType: String?,
-        creator: String?,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> Value {
-        guard !localPaths.isEmpty else {
+    public func anaCopyItems(_ request: ANACopyItemsRequest) async throws -> Value {
+        guard !request.localPaths.isEmpty else {
             throw AfterTalkMCPError.invalidArgument("'local_paths' must contain at least one local file or folder path.")
         }
 
-        let dest = ANACopyDestination.parse(destination ?? "desktop")
-        let policyRaw = (conflictPolicy ?? "cancel").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let dest = ANACopyDestination.parse(request.destination ?? "desktop")
+        let policyRaw = (request.conflictPolicy ?? "cancel").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let policy: ANACopyConflictPolicy
         switch policyRaw {
         case "replace", "overwrite":
@@ -130,28 +117,28 @@ extension StandaloneMCPBackend {
         case "cancel", "fail", "skip", "":
             policy = .cancel
         default:
-            throw AfterTalkMCPError.invalidArgument("Invalid conflict_policy '\(conflictPolicy ?? "")'. Expected 'cancel' or 'replace'.")
+            throw AfterTalkMCPError.invalidArgument("Invalid conflict_policy '\(request.conflictPolicy ?? "")'. Expected 'cancel' or 'replace'.")
         }
 
         var items: [ANACopyItem] = []
-        items.reserveCapacity(localPaths.count)
-        for path in localPaths {
+        items.reserveCapacity(request.localPaths.count)
+        for path in request.localPaths {
             let loaded = try ANACopyItemLoader.load(
                 fromLocalPath: try resolveLocalPath(path),
-                overrideType: localPaths.count == 1 ? fileType : nil,
-                overrideCreator: localPaths.count == 1 ? creator : nil,
-                unwrapArchives: unwrapArchives
+                overrideType: request.localPaths.count == 1 ? request.fileType : nil,
+                overrideCreator: request.localPaths.count == 1 ? request.creator : nil,
+                unwrapArchives: request.unwrapArchives
             )
             items.append(loaded)
         }
 
         let (managed, createdTemporary) = try await acquireANASession(
-            target: target,
-            anaSessionID: anaSessionID,
-            transport: transport,
-            credentials: credentials,
-            timeoutSeconds: timeoutSeconds,
-            keepSession: anaSessionID != nil
+            target: request.target,
+            anaSessionID: request.anaSessionID,
+            transport: request.transport,
+            credentials: request.credentials,
+            timeoutSeconds: request.timeoutSeconds,
+            keepSession: request.anaSessionID != nil
         )
 
         let itemsToCopy = items
@@ -162,7 +149,7 @@ extension StandaloneMCPBackend {
                     itemsToCopy,
                     to: dest,
                     conflictPolicy: policy,
-                    copyAndOpen: copyAndOpen
+                    copyAndOpen: request.copyAndOpen
                 )
             }
             if createdTemporary {

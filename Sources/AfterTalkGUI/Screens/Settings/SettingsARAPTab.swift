@@ -111,7 +111,7 @@ extension SettingsScreen {
                         fieldLabel: "Serial Port:",
                         emptyPlaceholder: "No serial ports detected",
                         unselectedPlaceholder: "Select serial port...",
-                        devices: appState.availableSerialDevices,
+                        devices: appState.links.serialDevices,
                         devicePath: pathBinding,
                         useCustomPath: arap.$useCustomSerialPath,
                         labelColX: labelColX,
@@ -119,7 +119,7 @@ extension SettingsScreen {
                         refreshWidth: 72,
                         onRefresh: { [self] in
                             appState.refreshSerialDevices()
-                            return appState.availableSerialDevices
+                            return appState.links.serialDevices
                         }
                     )
 

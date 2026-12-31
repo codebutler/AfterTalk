@@ -14,9 +14,9 @@ import SwiftImGui
 
 extension ScreenshotCapture {
     static func runNetBootCaptureSequence(appState: AppState, outputDir: URL) async {
-        let initialMode = appState.currentAppearanceMode
+        let initialMode = appState.appearance.currentMode
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
         await waitFrames(200)
 
         let nb = appState.netBootService
@@ -52,8 +52,8 @@ extension ScreenshotCapture {
         try? fm.createDirectory(at: darkDir, withIntermediateDirectories: true)
 
         func captureSuite(in themeDir: URL, mode: AppearanceMode) async {
-            appState.selectAppearanceMode(mode, persist: false)
-            appState.selectScheme(10, persist: false)
+            appState.appearance.selectMode(mode, persist: false)
+            appState.appearance.selectScheme(10, persist: false)
             await waitFrames(250)
 
             // 1. Settings -> NetBoot -> PowerPC Macs tab (Active ProxyDHCP BSDP + TFTP + AFP)
@@ -114,7 +114,7 @@ extension ScreenshotCapture {
         await captureSuite(in: darkDir, mode: .dark)
 
         // Restore persisted user settings & appearance
-        appState.selectAppearanceMode(initialMode, persist: false)
+        appState.appearance.selectMode(initialMode, persist: false)
         nb.clearDemo()
         nb.selectedModeTab = savedTab
         nb.enablePowerPCNetBoot = savedPPC

@@ -14,7 +14,7 @@ extension GUIMCPBackend {
     func guiGetState(path: String?) async throws -> Value {
         let root = await MainActor.run { [weak appState] () -> Value in
             guard let appState else { return .object(["gui_attached": .bool(false)]) }
-            return appState.buildMCPStateTree()
+            return GUIStateTree(app: appState).value
         }
         guard let sliced = MCPValueCodec.slice(root, path: path) else {
             throw AfterTalkMCPError.invalidArgument("GUI state path '\(path ?? "")' not found.")
@@ -28,14 +28,15 @@ extension GUIMCPBackend {
             guard let appState else {
                 throw AfterTalkMCPError.guiNotAttached
             }
-            return try appState.dispatchMCPGUIAction(action: action, params: p)
+            return try GUIActions(appState, action: action, params: p).run()
         }
     }
 
     func guiScreenshot(windowID: String?) async throws -> (payload: Value, pngData: Data) {
         if let windowID, !windowID.isEmpty {
             await MainActor.run { [weak appState] in
-                appState?.focusWindowByMCPName(windowID)
+                guard let appState else { return }
+                GUIActions(appState).focusWindow(windowID)
             }
             try? await Task.sleep(for: .milliseconds(150))
         }

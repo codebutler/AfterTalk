@@ -58,7 +58,7 @@ struct ChooserBodyView: Screen {
     }
 
     @UIBuilder var body: Void {
-        let rows = state.chooserRows
+        let rows = state.chooserServers.rows
         let service = state.selectedChooserService
 
         KeyboardShortcut(ImGuiKey(ImGuiKey_I.rawValue), modifiers: .command) { [self] in
@@ -136,7 +136,7 @@ struct ChooserBodyView: Screen {
     // MARK: - Left Column (Classic Chooser Icon Well + Optional AppleTalk Zones List)
 
     @UIBuilder private func renderLeftColumn(bodyHeight: Float) -> Void {
-        let zones = state.nbpBrowser.availableZones
+        let zones = state.discovery.nbp.availableZones
         if zones.count <= 1 {
             // Authentic Classic Mac OS Chooser: hide AppleTalk Zones list when 0 or 1 zone exists
             // and give the full left-column height to the device icon well.
@@ -221,7 +221,7 @@ struct ChooserBodyView: Screen {
     }
 
     @UIBuilder private func renderZonesList(zones: [String], height: Float) -> Void {
-        let currentZone = state.nbpBrowser.selectedZone
+        let currentZone = state.discovery.nbp.selectedZone
         let currentIndex = Int32(
             zones.firstIndex(where: { $0.caseInsensitiveCompare(currentZone) == .orderedSame }) ?? 0
         )
@@ -328,10 +328,9 @@ struct ChooserBodyView: Screen {
 
     @UIBuilder private func renderAppleShareList(rows: [ChooserServerRow], width: Float, height: Float) -> Void {
         let selectionBinding = Binding<Int32>(
-            get: { state.selectedChooserIndex },
+            get: { state.chooserServers.selectedIndex },
             set: { newValue in
-                state.selectedChooserIndex = newValue
-                state.syncChooserSelectionIDFromIndex()
+                state.chooserServers.selectedIndex = newValue
             }
         )
 
@@ -344,16 +343,8 @@ struct ChooserBodyView: Screen {
             childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
         ) { [self] in
             if rows.isEmpty {
-                if state.isDiscovering || state.isBonjourDiscovering || state.isSLPDiscovering {
-                    if state.appleTalkBrowsingMode == 0 {
-                        TextDisabled("Looking for TCP/IP file servers...")
-                        TextDisabled("AppleTalk is inactive.")
-                    } else {
-                        TextDisabled("Looking for file servers...")
-                    }
-                } else if state.appleTalkBrowsingMode == 0 {
-                    TextDisabled("AppleTalk is inactive.")
-                    TextDisabled("Click Connect or press Cmd+K to connect directly.")
+                if state.discovery.isBrowsing {
+                    TextDisabled("Looking for file servers...")
                 } else {
                     TextDisabled("No file servers have been found.")
                     TextDisabled("Click Connect or press Cmd+K to connect directly.")
@@ -377,8 +368,7 @@ struct ChooserBodyView: Screen {
                 }
                 .onDoubleClick { [self] i in
                     guard i >= 0, i < rows.count, rows[i].isSelectable else { return }
-                    state.selectedChooserIndex = Int32(i)
-                    state.syncChooserSelectionIDFromIndex()
+                    state.chooserServers.selectedIndex = Int32(i)
                     handleConnectServer(rows: rows)
                 }
                 .rowContextMenu { [self] i in
@@ -397,13 +387,11 @@ struct ChooserBodyView: Screen {
                             }
                         case .discovered(let srv) where !srv.isUnavailable:
                             MenuItem("Connect...") {
-                                state.selectedChooserIndex = Int32(i)
-                                state.syncChooserSelectionIDFromIndex()
+                                state.chooserServers.selectedIndex = Int32(i)
                                 handleConnectServer(rows: rows)
                             }
                             MenuItem("Get Info", shortcut: "Cmd+I") {
-                                state.selectedChooserIndex = Int32(i)
-                                state.syncChooserSelectionIDFromIndex()
+                                state.chooserServers.selectedIndex = Int32(i)
                                 state.openGetInfoForChooserServerRow(.discovered(srv))
                             }
                         case .bonjour(let srv) where srv.hasCompatibleUAM:
@@ -538,11 +526,11 @@ struct ChooserBodyView: Screen {
     // MARK: - Printers List
 
     @UIBuilder private func renderPrintersList(width: Float, height: Float) -> Void {
-        let printers = state.discoveredPrinters
+        let printers = state.chooserPrinters.printers
         let selectionBinding = Binding<Int32>(
-            get: { state.selectedPrinterIndex },
+            get: { state.chooserPrinters.selectedIndex },
             set: { newValue in
-                state.selectPrinter(at: newValue)
+                state.chooserPrinters.select(at: newValue)
             }
         )
 
@@ -557,10 +545,7 @@ struct ChooserBodyView: Screen {
             childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
         ) { [self] in
             if printers.isEmpty {
-                if state.appleTalkBrowsingMode == 0 {
-                    TextDisabled("AppleTalk is inactive.")
-                    TextDisabled("Turn AppleTalk Active to browse printers.")
-                } else if state.isDiscovering {
+                if state.discovery.nbp.isBrowsing {
                     TextDisabled("Looking for printers...")
                 } else {
                     TextDisabled("No printers have been found.")
@@ -586,31 +571,31 @@ struct ChooserBodyView: Screen {
                 .typeAheadLabels { i in printers[i].displayName }
                 .onDoubleClick { [self] i in
                     guard i >= 0, i < printers.count else { return }
-                    state.selectPrinter(at: Int32(i))
-                    if !state.isSendingPrintJob {
-                        state.printFileToSelectedPrinter()
+                    state.chooserPrinters.select(at: Int32(i))
+                    if !state.chooserPrinters.isPrinting {
+                        state.chooserPrinters.chooseAndPrintFile()
                     }
                 }
                 .rowContextMenu { [self] i in
                     if i >= 0 && i < printers.count {
                         let p = printers[i]
                         MenuItem("Print File...") {
-                            state.selectPrinter(at: Int32(i))
-                            state.printFileToSelectedPrinter()
+                            state.chooserPrinters.select(at: Int32(i))
+                            state.chooserPrinters.chooseAndPrintFile()
                         }
                         if p.type.caseInsensitiveCompare("LaserWriter") == .orderedSame {
                             MenuItem("LaserWriter Utility...") {
-                                state.selectPrinter(at: Int32(i))
+                                state.chooserPrinters.select(at: Int32(i))
                                 state.openLaserWriterUtilityWindow(for: p)
                             }
                         }
                         MenuItem("Get Info", shortcut: "Cmd+I") {
-                            state.selectPrinter(at: Int32(i))
+                            state.chooserPrinters.select(at: Int32(i))
                             state.openGetInfoForChooserPrinter(p)
                         }
                         MenuItem("Refresh Status") {
-                            state.selectPrinter(at: Int32(i))
-                            state.refreshSelectedPrinterStatus()
+                            state.chooserPrinters.select(at: Int32(i))
+                            state.chooserPrinters.refreshStatus()
                         }
                     }
                 }
@@ -633,15 +618,7 @@ struct ChooserBodyView: Screen {
                 childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
             ) { [self] in
                 if state.isDiscoveringRemoteControl {
-                    if state.appleTalkBrowsingMode == 0 {
-                        TextDisabled("Looking for IPv4 UDP 3283 computers...")
-                        TextDisabled("AppleTalk is inactive.")
-                    } else {
-                        TextDisabled("Looking for Remote Control computers...")
-                    }
-                } else if state.appleTalkBrowsingMode == 0 {
-                    TextDisabled("AppleTalk is inactive.")
-                    TextDisabled("Right-click to add an ANA/ARD or Program Linking IP host.")
+                    TextDisabled("Looking for Remote Control computers...")
                 } else {
                     TextDisabled("No Remote Control computers have been found.")
                     TextDisabled("Right-click to Refresh or Add IP...")
@@ -907,8 +884,8 @@ struct ChooserBodyView: Screen {
                 handleConnectServer(rows: rows)
             }
         case .printers:
-            if state.selectedPrinter != nil && !state.isSendingPrintJob {
-                state.printFileToSelectedPrinter()
+            if state.chooserPrinters.selected != nil && !state.chooserPrinters.isPrinting {
+                state.chooserPrinters.chooseAndPrintFile()
             }
         case .remoteControl:
             guard !isAnyANAModalOpen, let host = state.selectedRemoteControlHost else { return }
@@ -939,29 +916,28 @@ struct ChooserBodyView: Screen {
     }
 
     private func movePrinterSelection(delta: Int) {
-        let count = state.discoveredPrinters.count
+        let count = state.chooserPrinters.printers.count
         guard count > 0 else { return }
-        let current = Int(state.selectedPrinterIndex)
+        let current = Int(state.chooserPrinters.selectedIndex)
         let next: Int
         if current >= 0 && current < count {
             next = max(0, min(count - 1, current + delta))
         } else {
             next = delta > 0 ? 0 : count - 1
         }
-        state.selectPrinter(at: Int32(next))
+        state.chooserPrinters.select(at: Int32(next))
     }
 
     private func moveSelection(in rows: [ChooserServerRow], delta: Int) {
         let selectableIndices = rows.indices.filter { rows[$0].isSelectable }
         guard !selectableIndices.isEmpty else { return }
-        let current = Int(state.selectedChooserIndex)
+        let current = Int(state.chooserServers.selectedIndex)
         if let pos = selectableIndices.firstIndex(of: current) {
             let nextPos = max(0, min(selectableIndices.count - 1, pos + delta))
-            state.selectedChooserIndex = Int32(selectableIndices[nextPos])
+            state.chooserServers.selectedIndex = Int32(selectableIndices[nextPos])
         } else {
-            state.selectedChooserIndex = Int32(delta > 0 ? selectableIndices.first! : selectableIndices.last!)
+            state.chooserServers.selectedIndex = Int32(delta > 0 ? selectableIndices.first! : selectableIndices.last!)
         }
-        state.syncChooserSelectionIDFromIndex()
     }
 
     private func moveSelectionToEdge(service: ChooserServiceKind, rows: [ChooserServerRow], toStart: Bool) {
@@ -969,12 +945,11 @@ struct ChooserBodyView: Screen {
         case .appleShare:
             let selectableIndices = rows.indices.filter { rows[$0].isSelectable }
             guard let target = toStart ? selectableIndices.first : selectableIndices.last else { return }
-            state.selectedChooserIndex = Int32(target)
-            state.syncChooserSelectionIDFromIndex()
+            state.chooserServers.selectedIndex = Int32(target)
         case .printers:
-            let count = state.discoveredPrinters.count
+            let count = state.chooserPrinters.printers.count
             guard count > 0 else { return }
-            state.selectPrinter(at: Int32(toStart ? 0 : count - 1))
+            state.chooserPrinters.select(at: Int32(toStart ? 0 : count - 1))
         case .remoteControl:
             let hosts = state.remoteControlHosts
             guard let target = toStart ? hosts.first : hosts.last else { return }
@@ -1008,21 +983,20 @@ struct ChooserBodyView: Screen {
                             typed: typed,
                             labels: labels,
                             isSelectable: { rows[$0].isSelectable },
-                            currentIndex: Int(state.selectedChooserIndex)
+                            currentIndex: Int(state.chooserServers.selectedIndex)
                         ) {
-                            state.selectedChooserIndex = Int32(match)
-                            state.syncChooserSelectionIDFromIndex()
+                            state.chooserServers.selectedIndex = Int32(match)
                         }
                     case .printers:
-                        let labels = state.discoveredPrinters.map(\.displayName)
+                        let labels = state.chooserPrinters.printers.map(\.displayName)
                         if let match = KeyboardNavState.shared.matchListTypeAhead(
                             listID: 0xC005_0002,
                             typed: typed,
                             labels: labels,
                             isSelectable: { _ in true },
-                            currentIndex: Int(state.selectedPrinterIndex)
+                            currentIndex: Int(state.chooserPrinters.selectedIndex)
                         ) {
-                            state.selectPrinter(at: Int32(match))
+                            state.chooserPrinters.select(at: Int32(match))
                         }
                     case .remoteControl:
                         let hosts = state.remoteControlHosts
@@ -1046,13 +1020,13 @@ struct ChooserBodyView: Screen {
     }
 
     private func canConnectServer(rows: [ChooserServerRow]) -> Bool {
-        let idx = Int(state.selectedChooserIndex)
+        let idx = Int(state.chooserServers.selectedIndex)
         guard idx >= 0, idx < rows.count else { return false }
         return rows[idx].isSelectable
     }
 
     private func handleConnectServer(rows: [ChooserServerRow]) {
-        let idx = Int(state.selectedChooserIndex)
+        let idx = Int(state.chooserServers.selectedIndex)
         guard idx >= 0, idx < rows.count else { return }
         switch rows[idx] {
         case .discovered(let server):
@@ -1061,7 +1035,7 @@ struct ChooserBodyView: Screen {
                 state.showError(title: "No Network Interface", message: "No active network interface is available.")
                 return
             }
-            state.beginLogin(for: selection)
+            state.login.begin(for: selection)
 
         case .bonjour(let server):
             guard server.hasCompatibleUAM else { return }
@@ -1081,8 +1055,7 @@ struct ChooserBodyView: Screen {
 
     private func forgetSavedServer(_ saved: SavedServer) {
         let key = saved.key
-        state.selectedChooserRowID = nil
-        state.selectedChooserIndex = -1
+        state.chooserServers.clearSelection()
         state.savedServerStore.deferredRemove(key: key)
     }
 }

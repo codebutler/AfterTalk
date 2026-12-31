@@ -11,7 +11,7 @@ struct ConnectingDialog: Screen {
     let state: AppState
 
     @UIBuilder var body: Void {
-        if state.isConnecting {
+        if state.login.isConnecting {
             Window("Connecting###connecting_dlg",
                    size: ImVec2(290, 0),
                    sizeCondition: .always,
@@ -22,15 +22,15 @@ struct ConnectingDialog: Screen {
                 ImGuiWindowFlags_AlwaysAutoResize.rawValue
             )) { [self] in
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
-                    state.cancelLogin()
+                    state.login.cancel()
                 }
 
-                TextWrapped("Connecting to \"\(state.connectingServerName)\"...")
+                TextWrapped("Connecting to \"\(state.login.connectingServerName)\"...")
                 Spacing()
                 ProgressBar(fraction: -1.0, size: ImVec2(-1, 0))
                 DialogButtonBar(trailing: [
                     DialogButton("Cancel", minWidth: 76) { [self] in
-                        state.cancelLogin()
+                        state.login.cancel()
                     }
                 ])
             }

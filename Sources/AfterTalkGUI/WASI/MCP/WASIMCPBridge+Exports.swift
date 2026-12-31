@@ -6,6 +6,7 @@
 #if os(WASI)
 
 import Foundation
+import HostPolledExecutor
 
 // MARK: - WebMCP (`navigator.modelContext`) C-ABI Exports
 
@@ -55,7 +56,7 @@ func aftertalk_mcp_call_start(
     let callID = MainActor.assumeIsolated {
         WASIMCPBridge.shared.startCall(toolName: name, argsJSON: argsJSON, clientName: clientName)
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    _ = ReactorExecutor.shared.poll(budget: 4_000)
     return callID
 }
 
@@ -76,7 +77,7 @@ func aftertalk_mcp_call_poll(
     _ outCap: Int32
 ) -> Int32 {
     guard wasiRuntimeReady else { return -1 }
-    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    _ = ReactorExecutor.shared.poll(budget: 4_000)
     let wantsCopy = (outPtr != nil && outCap > 0)
     let cap = Int(outCap)
     let outcome: (code: Int32, data: Data?) = MainActor.assumeIsolated {
@@ -135,7 +136,7 @@ func aftertalk_open_mcp_activity() {
     MainActor.assumeIsolated {
         wasiAppState?.openMCPActivityWindow()
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
 #endif

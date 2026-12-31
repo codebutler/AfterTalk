@@ -49,7 +49,7 @@ extension ScreenshotCapture {
         appState.retroProxyService.seedDemo(mode: .retro)
         appState.netBootService.seedDemo(withNetBoot1: false)
         appState.p2pService.seedDemo()
-        let routerIface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+        let routerIface = appState.links.defaultInterface.isEmpty ? "en0" : appState.links.defaultInterface
         appState.routerService.seedDemo(primaryInterface: routerIface)
 
         await waitFrames(150)

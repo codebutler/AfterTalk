@@ -79,35 +79,40 @@ enum PrintDestinationKind: Int32, CaseIterable {
     }
 }
 
-private struct PersistedPrintSharingConfig: Codable {
-    var printerName: String
-    var selectedInterface: String
-    var destinationKind: Int32
-    var outputDirectory: String
-    var cupsPrinterName: String
-    var enableLPR: Bool
-    var lprPort: String
-    var enableLaserWriter: Bool
-    var enableImageWriterII: Bool
-    var enableImageWriterLQ: Bool
-    var enableDeskWriter: Bool
-    var enableStyleWriter: Bool
-    var imageWriterGreenBar: Bool
-    var autoStart: Bool
-    // AirPrint / IPP 2.0 Bridge persisted settings
-    var enableAirPrintBridge: Bool
-    var airPrintBindHost: String
-    var airPrintPort: String
-    var airPrintEnableBonjour: Bool
-    var airPrintInterface: String
-    var airPrintZone: String
-    var airPrintPrinters: [AirPrintBridgedPrinterConfig]
-    var autoStartAirPrint: Bool
-}
-
 @MainActor
 final class PrintSharingService {
-    private static let defaultsKey = "AfterTalkGUI.PrintSharingConfig.v1"
+    static let settings = StoredSettings<PrintSharingService>(
+        key: "AfterTalkGUI.PrintSharingConfig.v1",
+        fields: [
+            .value("printerName", \.printerName),
+            .value("selectedInterface", \.selectedInterface),
+            .value("destinationKind", get: { $0.destinationKind }, set: {
+                $0.destinationKind = (PrintDestinationKind(rawValue: $1) ?? .savePDF).rawValue
+            }),
+            .value("outputDirectory", \.outputDirectory),
+            .value("cupsPrinterName", \.cupsPrinterName),
+            .value("enableLPR", \.enableLPR),
+            .value("lprPort", \.lprPort),
+            .value("enableLaserWriter", \.enableLaserWriter),
+            .value("enableImageWriterII", \.enableImageWriterII),
+            .value("enableImageWriterLQ", \.enableImageWriterLQ),
+            .value("enableDeskWriter", \.enableDeskWriter),
+            .value("enableStyleWriter", \.enableStyleWriter),
+            .value("imageWriterGreenBar", \.imageWriterGreenBar),
+            .value("autoStart", \.autoStart),
+            .value("enableAirPrintBridge", \.enableAirPrintBridge),
+            .value("airPrintBindHost", \.airPrintBindHost),
+            .value("airPrintPort", \.airPrintPort),
+            .value("airPrintEnableBonjour", \.airPrintEnableBonjour),
+            .value("airPrintInterface", \.airPrintInterface),
+            .value("airPrintZone", \.airPrintZone),
+            .value("airPrintPrinters", get: { $0.airPrintPrinters }, set: {
+                $0.airPrintPrinters = AirPrintBridgeConfiguration.deduplicateSlugs($1)
+            }),
+            .value("autoStartAirPrint", \.autoStartAirPrint),
+        ]
+    )
+
     var printRunToken: UInt64 = 0
     var airPrintRunToken: UInt64 = 0
     var pendingStopTask: Task<Void, Never>?
@@ -248,67 +253,11 @@ final class PrintSharingService {
     }
 
     func persistConfig() {
-        let cfg = PersistedPrintSharingConfig(
-            printerName: printerName,
-            selectedInterface: selectedInterface,
-            destinationKind: destinationKind,
-            outputDirectory: outputDirectory,
-            cupsPrinterName: cupsPrinterName,
-            enableLPR: enableLPR,
-            lprPort: lprPort,
-            enableLaserWriter: enableLaserWriter,
-            enableImageWriterII: enableImageWriterII,
-            enableImageWriterLQ: enableImageWriterLQ,
-            enableDeskWriter: enableDeskWriter,
-            enableStyleWriter: enableStyleWriter,
-            imageWriterGreenBar: imageWriterGreenBar,
-            autoStart: autoStart,
-            enableAirPrintBridge: enableAirPrintBridge,
-            airPrintBindHost: airPrintBindHost,
-            airPrintPort: airPrintPort,
-            airPrintEnableBonjour: airPrintEnableBonjour,
-            airPrintInterface: airPrintInterface,
-            airPrintZone: airPrintZone,
-            airPrintPrinters: airPrintPrinters,
-            autoStartAirPrint: autoStartAirPrint
-        )
-        if let data = try? JSONEncoder().encode(cfg) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
+        Self.settings.save(self)
     }
 
     private func loadPersistedConfig() {
-        guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
-              let cfg = try? JSONDecoder().decode(PersistedPrintSharingConfig.self, from: data) else {
-            return
-        }
-        printerName = cfg.printerName
-        selectedInterface = cfg.selectedInterface
-        if PrintDestinationKind(rawValue: cfg.destinationKind) != nil {
-            destinationKind = cfg.destinationKind
-        } else {
-            destinationKind = PrintDestinationKind.savePDF.rawValue
-        }
-        outputDirectory = cfg.outputDirectory
-        cupsPrinterName = cfg.cupsPrinterName
-        enableLPR = cfg.enableLPR
-        lprPort = cfg.lprPort
-        enableLaserWriter = cfg.enableLaserWriter
-        enableImageWriterII = cfg.enableImageWriterII
-        enableImageWriterLQ = cfg.enableImageWriterLQ
-        enableDeskWriter = cfg.enableDeskWriter
-        enableStyleWriter = cfg.enableStyleWriter
-        imageWriterGreenBar = cfg.imageWriterGreenBar
-        autoStart = cfg.autoStart
-
-        enableAirPrintBridge = cfg.enableAirPrintBridge
-        airPrintBindHost = cfg.airPrintBindHost
-        airPrintPort = cfg.airPrintPort
-        airPrintEnableBonjour = cfg.airPrintEnableBonjour
-        airPrintInterface = cfg.airPrintInterface
-        airPrintZone = cfg.airPrintZone
-        airPrintPrinters = AirPrintBridgeConfiguration.deduplicateSlugs(cfg.airPrintPrinters)
-        autoStartAirPrint = cfg.autoStartAirPrint
+        guard Self.settings.load(into: self) else { return }
         if !airPrintPrinters.isEmpty {
             selectedAirPrintPrinterIndex = 0
         }

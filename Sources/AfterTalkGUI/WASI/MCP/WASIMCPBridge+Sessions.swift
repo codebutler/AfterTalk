@@ -69,7 +69,7 @@ extension WASIMCPBridge {
         }
 
         // 3. Check cached NBP entries first (instant resolution for already-discovered Macs)
-        if let entries = boundAppState?.nbpBrowser.allEntries {
+        if let entries = boundAppState?.discovery.nbp.allEntries {
             if let hit = entries.first(where: {
                 AppleTalkNameCodec.equalsCaseInsensitive($0.object, objQuery)
                     && (typeQuery == "=" || AppleTalkNameCodec.equalsCaseInsensitive($0.type, typeQuery))

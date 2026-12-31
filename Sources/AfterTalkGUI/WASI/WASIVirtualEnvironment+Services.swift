@@ -14,6 +14,7 @@ import AppleTalkCore
 import AppleTalkP2P
 import SwiftImGui
 import Utilities
+import HostPolledExecutor
 
 // MARK: - YoreFS Host Imports & C-ABI Exports
 
@@ -152,7 +153,7 @@ func aftertalk_demo_service_action(
             return false
         }
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    _ = ReactorExecutor.shared.poll(budget: 4_000)
     return ok ? 1 : 0
 }
 
@@ -175,7 +176,7 @@ func aftertalk_p2p_request_directory_peer(
         appState.p2pService.requestDirectoryPeer(card, customNote: note)
         return true
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    _ = ReactorExecutor.shared.poll(budget: 4_000)
     return ok ? 1 : 0
 }
 
@@ -195,7 +196,7 @@ func aftertalk_yorefs_sync_mounts(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32
     MainActor.assumeIsolated {
         wasiAppState?.fskitService.applySyncedMounts(jsonData: data)
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
 /// Completes a GUI-initiated YoreFS mount request (`aftertalk_yorefs_mount`), updating
@@ -217,7 +218,7 @@ func aftertalk_yorefs_mount_complete(
             message: message
         )
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
 /// Opens or focuses AfterTalk's Classic Mac OS 9 Platinum Finder / File Browser window
@@ -259,7 +260,7 @@ func wasi_gui_open_mounted_volume(
         )
         return true
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    _ = ReactorExecutor.shared.poll(budget: 4_000)
     return dispatched ? 1 : 0
 }
 
@@ -522,7 +523,7 @@ extension WASIVirtualEnvironment {
            let net = UInt16(parts[0]),
            let nodeNum = UInt8(parts[1]) {
             let sockOpt = parts.count == 3 ? UInt8(parts[2]) : nil
-            if let hit = appState.nbpBrowser.allEntries.first(where: {
+            if let hit = appState.discovery.nbp.allEntries.first(where: {
                 $0.network == net && $0.node == nodeNum && (sockOpt == nil || $0.socket == sockOpt)
             }) {
                 if AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, hit.object) {
@@ -569,9 +570,9 @@ extension WASIVirtualEnvironment {
                    localAddr.network == net && localAddr.node == nodeNum {
                     return hostedServerName
                 }
-                if let hit = appState.nbpBrowser.allEntries.first(where: {
+                if let hit = appState.discovery.nbp.allEntries.first(where: {
                     $0.network == net && $0.node == nodeNum && $0.type.caseInsensitiveCompare("AFPServer") == .orderedSame
-                }) ?? appState.nbpBrowser.allEntries.first(where: {
+                }) ?? appState.discovery.nbp.allEntries.first(where: {
                     $0.network == net && $0.node == nodeNum
                 }) {
                     return hit.object
@@ -622,7 +623,7 @@ extension WASIVirtualEnvironment {
         }
 
         // 5. Cached NBP entries (instant for already-discovered Classic Macs on the L2 switch).
-        if let hit = appState.nbpBrowser.allEntries.first(where: {
+        if let hit = appState.discovery.nbp.allEntries.first(where: {
             AppleTalkNameCodec.equalsCaseInsensitive($0.object, objQuery)
                 && (typeQuery == "=" || AppleTalkNameCodec.equalsCaseInsensitive($0.type, typeQuery))
         }) {

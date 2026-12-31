@@ -10,6 +10,7 @@
 import Foundation
 import AppleTalkCore
 import PAPProtocol
+import HostPolledExecutor
 
 // MARK: - Print Sharing WASM Host Imports & C-ABI Exports
 
@@ -42,7 +43,7 @@ func aftertalk_open_printers() {
     MainActor.assumeIsolated {
         wasiAppState?.openPrintersWindow()
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
 /// Opens and focuses AfterTalk's LaserWriter Utility window (used by browser demo
@@ -54,7 +55,7 @@ func aftertalk_open_laserwriter_utility() {
     MainActor.assumeIsolated {
         wasiAppState?.openLaserWriterUtilityWindow()
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
 /// Updates the status of an in-flight browser print job after Ghostscript WASM conversion.
@@ -106,7 +107,7 @@ func aftertalk_print_job_status(
             )
         }
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
 // MARK: - PrintSharingService WASI Backend

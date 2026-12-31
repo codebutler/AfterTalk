@@ -16,21 +16,6 @@ import AppleTalkP2P
 import AppleTalkRouter
 import SwiftImGui
 
-private struct PersistedP2PPreferences: Codable {
-    var enabled: Bool
-    var displayName: String
-    var zoneName: String
-    var note: String
-    var visibility: PeerVisibility
-    var privacyPolicy: RequestPrivacyPolicy
-    var relaysText: String
-    var turnHost: String
-    var turnPort: String
-    var turnUsername: String
-    var turnRelayOnly: Bool
-    var autoLANBridgeEnabled: Bool
-}
-
 /// Timestamped P2P lifecycle, peer connection, trust, and signaling relay event shown in P2P Activity.
 struct P2PActivityLogEntry: Identifiable, Sendable {
     let id: UUID
@@ -56,7 +41,27 @@ struct P2PActivityLogEntry: Identifiable, Sendable {
 
 @MainActor
 final class P2PService {
-    private static let defaultsKey = "AfterTalkGUI.P2PPreferences.v1"
+    static let settings = StoredSettings<P2PService>(
+        key: "AfterTalkGUI.P2PPreferences.v1",
+        fields: [
+            .value("enabled", \.isEnabled),
+            .value("displayName", \.displayName),
+            .value("zoneName", \.zoneName),
+            .value("note", \.note),
+            .value("visibility", get: { $0.visibility }, set: {
+                $0.visibilityIndex = Int32(PeerVisibility.allCases.firstIndex(of: $1) ?? 0)
+            }),
+            .value("privacyPolicy", get: { $0.privacyPolicy }, set: {
+                $0.privacyPolicyIndex = Int32(RequestPrivacyPolicy.allCases.firstIndex(of: $1) ?? 0)
+            }),
+            .value("relaysText", \.relaysText),
+            .value("turnHost", \.turnHost),
+            .value("turnPort", \.turnPort),
+            .value("turnUsername", \.turnUsername),
+            .value("turnRelayOnly", \.turnRelayOnly),
+            .value("autoLANBridgeEnabled", \.autoLANBridgeEnabled),
+        ]
+    )
 
     // Persisted preferences
     @State var isEnabled: Bool = false
@@ -279,48 +284,13 @@ final class P2PService {
         if turnPassword != storedTURNPassword, GUIKeychain.saveServiceSecret(turnPassword, for: .turnServer) {
             storedTURNPassword = turnPassword
         }
-        let prefs = PersistedP2PPreferences(
-            enabled: isEnabled,
-            displayName: displayName,
-            zoneName: zoneName,
-            note: note,
-            visibility: visibility,
-            privacyPolicy: privacyPolicy,
-            relaysText: relaysText,
-            turnHost: turnHost,
-            turnPort: turnPort,
-            turnUsername: turnUsername,
-            turnRelayOnly: turnRelayOnly,
-            autoLANBridgeEnabled: autoLANBridgeEnabled
-        )
-        if let data = try? JSONEncoder().encode(prefs) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
+        Self.settings.save(self)
     }
 
     private func loadPreferences() {
-        guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
-              let prefs = try? JSONDecoder().decode(PersistedP2PPreferences.self, from: data) else {
-            return
-        }
-        isEnabled = prefs.enabled
-        displayName = prefs.displayName
-        zoneName = prefs.zoneName
-        note = prefs.note
-        if let vIdx = PeerVisibility.allCases.firstIndex(of: prefs.visibility) {
-            visibilityIndex = Int32(vIdx)
-        }
-        if let pIdx = RequestPrivacyPolicy.allCases.firstIndex(of: prefs.privacyPolicy) {
-            privacyPolicyIndex = Int32(pIdx)
-        }
-        relaysText = prefs.relaysText
-        turnHost = prefs.turnHost
-        turnPort = prefs.turnPort
-        turnUsername = prefs.turnUsername
+        guard Self.settings.load(into: self) else { return }
         storedTURNPassword = GUIKeychain.loadServiceSecret(.turnServer) ?? ""
         turnPassword = storedTURNPassword
-        turnRelayOnly = prefs.turnRelayOnly
-        autoLANBridgeEnabled = prefs.autoLANBridgeEnabled
     }
 
     // MARK: - Lifecycle

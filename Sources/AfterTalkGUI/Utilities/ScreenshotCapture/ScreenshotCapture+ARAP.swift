@@ -12,13 +12,13 @@ import RetroProxy
 extension ScreenshotCapture {
     static func runARAPCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
         await waitFrames(250)
 
-        let savedSerialDevices = appState.availableSerialDevices
+        let savedSerialDevices = appState.links.serialDevices
         let savedProxyPort = appState.retroProxyService.httpPort
         appState.retroProxyService.httpPort = "\(RetroProxyDefaults.httpPort)"
-        appState.availableSerialDevices = [
+        appState.links.serialDevices = [
             SerialPortDevice(path: "/dev/cu.usbserial-FT232R", name: "cu.usbserial-FT232R", kind: .usbSerial),
             SerialPortDevice(path: "/dev/cu.usbmodem14201", name: "cu.usbmodem14201", kind: .usbModem),
         ]
@@ -55,7 +55,7 @@ extension ScreenshotCapture {
 
         appState.arapService.clearDemo()
         appState.retroProxyService.httpPort = savedProxyPort
-        appState.availableSerialDevices = savedSerialDevices
+        appState.links.serialDevices = savedSerialDevices
         appState.showSettings = false
         await waitFrames(150)
         Application.quit()

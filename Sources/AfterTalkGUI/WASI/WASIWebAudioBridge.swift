@@ -22,6 +22,7 @@
 import Foundation
 import AppleNetworkAssistant
 import Utilities
+import HostPolledExecutor
 
 // MARK: - Browser Host Imports ("aftertalk_gui")
 
@@ -309,7 +310,7 @@ func aftertalk_ana_audio_rx_pcm(_ pcmPtr: UnsafeRawPointer?, _ byteLen: Int32) {
     MainActor.assumeIsolated {
         WASIWebAudioBridge.shared.handleCapturedSamples(samples)
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
 /// Receives asynchronous browser `getUserMedia()` startup/error/ended notifications from
@@ -335,176 +336,37 @@ func aftertalk_ana_audio_capture_state(
             message: message
         )
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
-// MARK: - ANAAudioController WASI Backend (Live WebAudio Announce & Two-Way Talk)
+// MARK: - Devices for ANAAudioController
 
-extension ANAAudioController {
-    /// Stops any active browser WebAudio microphone capture and voice playback immediately.
-    func stopNativeAudioDevices() {
-        WASIWebAudioBridge.shared.stopCapture()
-        WASIWebAudioBridge.shared.stopPlayback()
+/// The browser's microphone and speaker.
+final class PlatformAudioDevices: LiveAudioDevices {
+    private let bridge = WASIWebAudioBridge.shared
+
+    var captureRequestStatus: String? { "Requesting browser microphone access..." }
+
+    var captureError: String? { bridge.lastError.isEmpty ? nil : bridge.lastError }
+
+    func startCapture(sampleRateHz: Double) async throws -> AsyncStream<[Float]> {
+        try await bridge.startCapture(sampleRateHz: sampleRateHz)
     }
 
-    /// Streams live browser microphone audio (`getUserMedia()` + WebAudio resampler) to a
-    /// Classic Mac workstation using authentic ANA 4.0 Audio Announce (`0x0032 cmd=1` →
-    /// `0x0033` audio datagrams → `0x0032 cmd=4`; `PROc 1001` `FUN_000045dc` / `FUN_00004bf2`).
-    func runLiveMicAnnounce(
-        session: ANASession,
-        config: ANAAudioConfiguration,
-        machineName: String
-    ) async throws {
-        statusLine = "Requesting browser microphone access..."
-        let micStream = try await WASIWebAudioBridge.shared.startCapture(
-            sampleRateHz: config.sampleRateHz
-        )
-        defer {
-            WASIWebAudioBridge.shared.stopCapture()
-        }
-
-        _ = try await session.startAudioAnnounce(config: config)
-        // Brief 40 ms settle window so Classic Mac `PROc 1001` `FUN_000045dc` finishes opening
-        // its `SndChannel` before the first `0x0033` datagram arrives.
-        try await Task.sleep(for: .milliseconds(40))
-        statusLine = "Announcing live microphone to \(machineName)..."
-
-        var encState = ANAAudioCodecState()
-        do {
-            for await chunk in micStream {
-                if Task.isCancelled { break }
-                txLevel = ANAAudioCodec.computeRMSLevel(chunk)
-                let encoded = ANAAudioCodec.encode(
-                    monoFloat: chunk,
-                    compression: config.compression,
-                    state: &encState
-                )
-                if !encoded.isEmpty {
-                    try await session.sendAudioData(encoded, compression: config.compression)
-                    packetsSent += 1
-                }
-            }
-        } catch {
-            _ = try? await session.stopAudio()
-            throw error
-        }
-
-        _ = try? await session.stopAudio()
-        if Task.isCancelled {
-            throw CancellationError()
-        }
-        if !WASIWebAudioBridge.shared.lastError.isEmpty {
-            statusLine = WASIWebAudioBridge.shared.lastError
-        } else {
-            statusLine = "Announce stopped (\(packetsSent) pkts)."
-        }
+    func stopCapture() {
+        bridge.stopCapture()
     }
 
-    /// Runs full-duplex Two-Way Voice Talk (`0x0032 cmd=2` + bidirectional `0x0033` packets →
-    /// `0x0032 cmd=4`) using browser WebAudio playback for incoming Classic Mac voice frames
-    /// and browser `getUserMedia()` capture (or WAV file playback) for outgoing voice frames.
-    func runLiveTalk(
-        session: ANASession,
-        config: ANAAudioConfiguration,
-        source: Int32,
-        wavPath: String,
-        machineName: String
-    ) async throws {
-        let rxStream = try await session.startAudioTalk(config: config)
-        let playbackReady = WASIWebAudioBridge.shared.startPlayback(sampleRateHz: config.sampleRateHz)
-        defer {
-            WASIWebAudioBridge.shared.stopPlayback()
-        }
+    func startPlayback(sampleRateHz: Double) -> Bool {
+        bridge.startPlayback(sampleRateHz: sampleRateHz)
+    }
 
-        statusLine = "Two-Way Talk active with \(machineName) (\(config.compression.cliName))."
+    func play(_ samples: [Float], sampleRateHz: Double) {
+        bridge.enqueuePlayback(samples, sampleRateHz: sampleRateHz)
+    }
 
-        let rxTask = Task { @MainActor [weak self] in
-            var decState = ANAAudioCodecState()
-            for await payload in rxStream {
-                if Task.isCancelled { break }
-                let decoded = ANAAudioCodec.decodeToMonoFloat(
-                    payload,
-                    compression: config.compression,
-                    state: &decState
-                )
-                let level = ANAAudioCodec.computeRMSLevel(decoded)
-                if playbackReady {
-                    WASIWebAudioBridge.shared.enqueuePlayback(decoded, sampleRateHz: config.sampleRateHz)
-                }
-                self?.packetsReceived += 1
-                self?.rxLevel = level
-            }
-        }
-        defer { rxTask.cancel() }
-
-        do {
-            if source == 1 && !wavPath.isEmpty {
-                let raw = try Data(contentsOf: URL(fileURLWithPath: wavPath))
-                let wav = try ANAWAVCodec.decode(raw)
-                let resampled = ANAAudioCodec.resampleMono(
-                    wav.monoSamples,
-                    fromRate: wav.sampleRateHz,
-                    toRate: config.sampleRateHz
-                )
-                var encState = ANAAudioCodecState()
-                let framesPerChunk = max(1, config.maxPacketBytes / config.compression.bytesPerPacketFrame)
-                let samplesPerChunk = framesPerChunk * config.compression.samplesPerPacketFrame
-                let start = ContinuousClock.now
-                var cursor = 0
-                while cursor < resampled.count && !Task.isCancelled {
-                    let end = min(resampled.count, cursor + samplesPerChunk)
-                    let slice = Array(resampled[cursor..<end])
-                    txLevel = ANAAudioCodec.computeRMSLevel(slice)
-                    let encoded = ANAAudioCodec.encode(
-                        monoFloat: slice,
-                        compression: config.compression,
-                        state: &encState
-                    )
-                    if !encoded.isEmpty {
-                        try await session.sendAudioData(encoded, compression: config.compression)
-                        packetsSent += 1
-                    }
-                    cursor = end
-                    let wake = start + Duration.milliseconds(Int((Double(cursor) / config.sampleRateHz) * 1000.0))
-                    if wake > ContinuousClock.now {
-                        try await Task.sleep(until: wake, clock: .continuous)
-                    }
-                }
-            } else {
-                statusLine = "Requesting browser microphone for Talk with \(machineName)..."
-                let micStream = try await WASIWebAudioBridge.shared.startCapture(
-                    sampleRateHz: config.sampleRateHz
-                )
-                defer {
-                    WASIWebAudioBridge.shared.stopCapture()
-                }
-                statusLine = "Two-Way Talk active with \(machineName) (\(config.compression.cliName))."
-
-                var encState = ANAAudioCodecState()
-                for await chunk in micStream {
-                    if Task.isCancelled { break }
-                    txLevel = ANAAudioCodec.computeRMSLevel(chunk)
-                    let encoded = ANAAudioCodec.encode(
-                        monoFloat: chunk,
-                        compression: config.compression,
-                        state: &encState
-                    )
-                    if !encoded.isEmpty {
-                        try await session.sendAudioData(encoded, compression: config.compression)
-                        packetsSent += 1
-                    }
-                }
-            }
-        } catch {
-            _ = try? await session.stopAudio()
-            throw error
-        }
-
-        _ = try? await session.stopAudio()
-        if Task.isCancelled {
-            throw CancellationError()
-        }
-        statusLine = "Talk ended (TX \(packetsSent) pkts, RX \(packetsReceived) pkts)."
+    func stopPlayback() {
+        bridge.stopPlayback()
     }
 }
 

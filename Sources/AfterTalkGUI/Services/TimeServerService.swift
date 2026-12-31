@@ -13,16 +13,6 @@ import Shared
 import TimeServer
 import SwiftImGui
 
-private struct PersistedTimeServerConfig: Codable {
-    var enableTimeLord: Bool
-    var serverName: String
-    var selectedInterface: String
-    var timeZoneModeRaw: String
-    var enableSNTP: Bool
-    var sntpPortText: String
-    var autoStart: Bool
-}
-
 struct UnifiedTimeSyncRow: Sendable, Equatable, Identifiable {
     let id: String
     let protocolLabel: String
@@ -33,7 +23,21 @@ struct UnifiedTimeSyncRow: Sendable, Equatable, Identifiable {
 
 @MainActor
 final class TimeServerService {
-    private static let defaultsKey = "AfterTalkGUI.TimeServerConfig.v1"
+    static let settings = StoredSettings<TimeServerService>(
+        key: "AfterTalkGUI.TimeServerConfig.v1",
+        fields: [
+            .value("enableTimeLord", \.enableTimeLord),
+            .value("serverName", \.serverName),
+            .value("selectedInterface", \.selectedInterface),
+            .value("timeZoneModeRaw", get: { $0.timeZoneMode.rawValue }, set: {
+                $0.timeZoneModeIndex = $1 == TimeLordTimeZoneMode.local.rawValue ? 1 : 0
+            }),
+            .value("enableSNTP", \.enableSNTP),
+            .value("sntpPortText", \.sntpPortText),
+            .value("autoStart", \.autoStart),
+        ]
+    )
+
     var runToken: UInt64 = 0
     var pendingStopTask: Task<Void, Never>?
 
@@ -95,32 +99,11 @@ final class TimeServerService {
     }
 
     func persistConfig() {
-        let cfg = PersistedTimeServerConfig(
-            enableTimeLord: enableTimeLord,
-            serverName: serverName,
-            selectedInterface: selectedInterface,
-            timeZoneModeRaw: timeZoneMode.rawValue,
-            enableSNTP: enableSNTP,
-            sntpPortText: sntpPortText,
-            autoStart: autoStart
-        )
-        if let data = try? JSONEncoder().encode(cfg) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
+        Self.settings.save(self)
     }
 
     private func loadPersistedConfig() {
-        guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
-              let cfg = try? JSONDecoder().decode(PersistedTimeServerConfig.self, from: data) else {
-            return
-        }
-        enableTimeLord = cfg.enableTimeLord
-        serverName = cfg.serverName
-        selectedInterface = cfg.selectedInterface
-        timeZoneModeIndex = (cfg.timeZoneModeRaw == TimeLordTimeZoneMode.local.rawValue) ? 1 : 0
-        enableSNTP = cfg.enableSNTP
-        sntpPortText = cfg.sntpPortText
-        autoStart = cfg.autoStart
+        Self.settings.load(into: self)
     }
 
     // Platform lifecycle lives in `Backends/TimeServer+Native.swift` and `WASI/Backends/TimeServer+WASI.swift`.

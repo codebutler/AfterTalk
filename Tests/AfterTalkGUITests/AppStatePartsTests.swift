@@ -1,0 +1,269 @@
+// AppStatePartsTests.swift
+// AfterTalkGUITests
+//
+// The parts AppState is made of, each tested without the rest of the app.
+
+import AppleTalkCore
+import Foundation
+import Testing
+@testable import AfterTalkGUI
+
+@MainActor
+@Suite("Parts of AppState")
+struct AppStatePartsTests {
+    /// Settings of their own, so that a test neither reads nor changes the user's.
+    private func withDefaults(_ body: (UserDefaults) throws -> Void) throws {
+        let name = "AfterTalkGUITests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        try body(defaults)
+    }
+
+    // MARK: - Appearance
+
+    @Test("Appearance settings saved by earlier versions still load")
+    func appearanceLoadsStoredKeys() throws {
+        try withDefaults { defaults in
+            defaults.set(3, forKey: "AfterTalkGUI.PlatinumSchemeIndex")
+            defaults.set(false, forKey: "AfterTalkGUI.UseSystemAccentScheme")
+            defaults.set(Int(AppearanceMode.dark.rawValue), forKey: "AfterTalkGUI.AppearanceMode")
+            let appearance = AppearanceSettings(defaults: defaults, environment: [:])
+            #expect(appearance.schemeIndex == 3)
+            #expect(!appearance.usesSystemAccent)
+            #expect(appearance.currentMode == .dark)
+            #expect(appearance.activeScheme.name == platinumSchemes[3].name)
+        }
+    }
+
+    @Test("An unknown scheme or mode falls back to the default")
+    func appearanceIgnoresBadValues() throws {
+        try withDefaults { defaults in
+            defaults.set(9_999, forKey: "AfterTalkGUI.PlatinumSchemeIndex")
+            defaults.set(42, forKey: "AfterTalkGUI.AppearanceMode")
+            let appearance = AppearanceSettings(defaults: defaults, environment: [:])
+            #expect(appearance.schemeIndex == 10)
+            #expect(appearance.currentMode == .system)
+        }
+    }
+
+    @Test("The environment overrides the saved mode without changing it")
+    func appearanceOverride() throws {
+        try withDefaults { defaults in
+            defaults.set(Int(AppearanceMode.light.rawValue), forKey: "AfterTalkGUI.AppearanceMode")
+            let appearance = AppearanceSettings(defaults: defaults, environment: ["AFTERTALK_APPEARANCE": "Dark"])
+            #expect(appearance.effectiveMode == .dark)
+            #expect(appearance.currentMode == .light)
+        }
+    }
+
+    // MARK: - Server address
+
+    @Test("A TCP address uses port 548 when the port is empty")
+    func tcpAddress() throws {
+        try withDefaults { defaults in
+            let draft = ServerAddressDraft(defaults: defaults)
+            #expect(draft.validatedSelection() == nil)
+            #expect(draft.validationFailureMessage() == "Enter a server name or IP address.")
+            draft.host = "  mac.example "
+            draft.port = ""
+            guard case .tcp(let host, let port)? = draft.validatedSelection()?.transport else {
+                Issue.record("Expected a TCP server")
+                return
+            }
+            #expect(host == "mac.example")
+            #expect(port == 548)
+            for bad in ["0", "65536", "-1", "afp"] {
+                draft.port = bad
+                #expect(draft.validatedSelection() == nil, "\(bad)")
+                #expect(draft.validationFailureMessage() == "Enter a valid TCP port (1-65535).")
+            }
+        }
+    }
+
+    @Test("Each AppleTalk transport needs a full net.node.socket address")
+    func appleTalkAddresses() throws {
+        try withDefaults { defaults in
+            let draft = ServerAddressDraft(defaults: defaults)
+            draft.interface = "en0"
+            draft.aurpPeer = "router.example"
+            draft.tashTalkDevice = "/dev/ttyUSB0"
+            for transport in ServerAddressTransport.allCases where transport != .tcp {
+                draft.selectTransport(transport.rawValue)
+                for text in ["", "1.2", "1.300.4"] {
+                    draft.appleTalk = text
+                    draft.ltoUDPTarget = text
+                    draft.aurpTarget = text
+                    draft.tashTalkTarget = text
+                    #expect(draft.validatedSelection() == nil, "\(transport) \(text)")
+                    #expect(draft.validationFailureMessage() == "Enter a valid AppleTalk address (net.node.socket).")
+                }
+                draft.appleTalk = "65280.128.250"
+                draft.ltoUDPTarget = "65280.128.250"
+                draft.aurpTarget = "65280.128.250"
+                draft.tashTalkTarget = "65280.128.250"
+                #expect(draft.validatedSelection()?.name == "65280.128.250", "\(transport)")
+            }
+        }
+    }
+
+    @Test("The chosen transport is remembered")
+    func transportIsSaved() throws {
+        try withDefaults { defaults in
+            ServerAddressDraft(defaults: defaults).selectTransport(ServerAddressTransport.aurp.rawValue)
+            #expect(ServerAddressDraft(defaults: defaults).selectedTransport == .aurp)
+        }
+    }
+
+    @Test("Opening the window replaces an interface that is gone and keeps a chosen serial device")
+    func prepareDraft() throws {
+        try withDefaults { defaults in
+            let draft = ServerAddressDraft(defaults: defaults)
+            draft.interface = "en9"
+            draft.error = "old"
+            draft.prepare(
+                interfaces: ["en0", "en1"], defaultInterface: "en1",
+                serialDevices: ["/dev/a", "/dev/b"], preferredSerialDevice: "/dev/b"
+            )
+            #expect(draft.interface == "en1")
+            #expect(draft.tashTalkDevice == "/dev/b")
+            #expect(draft.error.isEmpty)
+            draft.prepare(
+                interfaces: ["en0", "en1"], defaultInterface: "en0",
+                serialDevices: ["/dev/a"], preferredSerialDevice: "/dev/a"
+            )
+            #expect(draft.interface == "en1")
+            #expect(draft.tashTalkDevice == "/dev/b")
+        }
+    }
+
+    // MARK: - Remote hosts
+
+    @Test("Pairing a known host again updates it and keeps its trusted certificate")
+    func savedHostsMerge() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("remote_hosts.json")
+        let controller = RemoteHostController(management: RemoteManagementService(), savedHostsURL: url)
+        var host = SavedRemoteHost(
+            id: "1", hostName: "Pi", hostID: "h", daemonPeerID: "ABC", daemonFingerprint: "f",
+            preferredTransport: .lanHTTPS, lanAddress: "10.0.0.2:8749",
+            pinnedTLSFingerprint: "pin", lastConnectedAt: Date(timeIntervalSince1970: 1_000)
+        )
+        controller.upsertSavedHost(host)
+        host.id = "2"
+        host.hostName = "Studio Pi"
+        host.daemonPeerID = "abc"
+        host.pinnedTLSFingerprint = nil
+        controller.upsertSavedHost(host)
+        #expect(controller.savedHosts.count == 1)
+
+        let reloaded = RemoteHostController(management: RemoteManagementService(), savedHostsURL: url)
+        reloaded.loadSavedHosts()
+        #expect(reloaded.savedHosts.map(\.hostName) == ["Studio Pi"])
+        #expect(reloaded.savedHosts.first?.pinnedTLSFingerprint == "pin")
+    }
+
+    // MARK: - Network links
+
+    @Test("Network settings saved by earlier versions still load")
+    func linksLoadStoredKeys() throws {
+        try withDefaults { defaults in
+            defaults.set(1, forKey: "AfterTalkGUI.NetworkAccessMode")
+            defaults.set("eth1", forKey: "AfterTalkGUI.DefaultInterface")
+            defaults.set("eth0,eth1", forKey: "AfterTalkGUI.BrowseScope")
+            defaults.set("7", forKey: "AfterTalkGUI.LocalNode")
+            defaults.set(false, forKey: "AfterTalkGUI.EnableLToUDP")
+            defaults.set(true, forKey: "AfterTalkGUI.EnableTashTalk")
+            defaults.set("/dev/ttyUSB0", forKey: "AfterTalkGUI.TashTalkDevice")
+            let links = NetworkLinks(defaults: defaults)
+            #expect(links.accessMode == .direct)
+            #expect(links.defaultInterface == "eth1")
+            #expect(links.browseScope == .interfaces(["eth0", "eth1"]))
+            #expect(links.localNodeNumber == 7)
+            #expect(!links.enableLToUDP)
+            #expect(links.tashTalkInterface == TashTalkConstants.interfaceString(device: "/dev/ttyUSB0"))
+        }
+    }
+
+    @Test("Without saved settings, everything is browsed and LocalTalk over UDP is on")
+    func linksDefaults() throws {
+        try withDefaults { defaults in
+            let links = NetworkLinks(defaults: defaults)
+            #expect(links.accessMode == .automatic)
+            #expect(links.browseScope == .automatic)
+            #expect(links.enableLToUDP)
+            #expect(links.tashTalkInterface == nil)
+        }
+    }
+
+    @Test("Turning an interface off is saved, and keeps chosen interfaces that are unplugged")
+    func browsedInterfaces() throws {
+        try withDefaults { defaults in
+            let links = NetworkLinks(defaults: defaults)
+            var scopeChanges = 0
+            links.onChange = { if $0 { scopeChanges += 1 } }
+            links.interfaces = ["eth0", "eth1"]
+            links.setBrowsed("eth0", false)
+            #expect(links.browsedEthernetInterfaces == ["eth1"])
+            #expect(links.defaultInterface == "eth1")
+            links.interfaces = ["eth0"]
+            links.setBrowsed("eth0", true)
+            #expect(links.browseScope == .interfaces(["eth0", "eth1"]))
+            #expect(NetworkLinks(defaults: defaults).browseScope == links.browseScope)
+            links.setBrowsesAutomatically(true)
+            #expect(links.browsedEthernetInterfaces == ["eth0"])
+            #expect(scopeChanges == 3)
+        }
+    }
+
+    @Test("The local node is saved only while it is a node number")
+    func localNode() throws {
+        try withDefaults { defaults in
+            let links = NetworkLinks(defaults: defaults)
+            links.setLocalNode("x42")
+            #expect(links.localNodeNumber == 42)
+            links.setLocalNode("255")
+            #expect(!links.isLocalNodeValid)
+            #expect(links.localNodeNumber == 1)
+            #expect(NetworkLinks(defaults: defaults).localNode == "42")
+        }
+    }
+
+    // MARK: - Chooser
+
+    @Test("The Chooser keeps its selection when the list changes, and lists each server once")
+    func chooserSelection() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let discovery = ServerDiscovery()
+        let chooser = ChooserServers(
+            discovery: discovery, saved: SavedServerStore(fileURL: folder.appendingPathComponent("servers.json"))
+        )
+        func found(_ name: String, node: UInt8) -> AfterTalkGUI.DiscoveredServer {
+            .init(object: name, type: "AFPServer", zone: "*", network: 1, node: node, socket: 128)
+        }
+        discovery.nbp.afpServers = [found("Quadra", node: 2)]
+        chooser.selectedIndex = 0
+        #expect(chooser.selectedRow == nil, "A section header cannot be selected")
+        chooser.selectedIndex = 1
+        #expect(chooser.selectedRow?.liveDisplayName == "Quadra")
+
+        discovery.nbp.afpServers.append(found("Classic", node: 3))
+        chooser.reconcileSelection()
+        #expect(chooser.selectedIndex == 2)
+        #expect(chooser.selectedRow?.liveDisplayName == "Quadra")
+
+        discovery.slp.servers = [SLPAFPServer(
+            id: "slp", serviceName: "Quadra", host: "10.0.0.2", port: 548, url: "afp://10.0.0.2", slpVersion: .v2,
+            supportedUAMs: [], supportedAFPVersions: [], hasCompatibleUAM: true
+        )]
+        #expect(chooser.rows.filter { $0.liveDisplayName == "Quadra" }.count == 1)
+
+        discovery.slp.servers = []
+        discovery.nbp.afpServers = []
+        chooser.reconcileSelection()
+        #expect(chooser.selectedIndex == -1)
+        #expect(chooser.rows.isEmpty)
+    }
+}

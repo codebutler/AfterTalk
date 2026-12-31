@@ -25,61 +25,6 @@ import Utilities
 @preconcurrency import FSKit
 #endif
 
-struct MountedVolumeEntry: Identifiable, Sendable {
-    let id: String
-    let name: String
-    let sourceURL: String
-    let serverHost: String
-    let mountPoint: URL
-    let isReadOnly: Bool
-    let totalBytes: UInt64
-    let freeBytes: UInt64
-}
-
-enum ExtensionStatusKind: Equatable {
-    case checking
-    case enabled
-    case disabled
-    case notInstalled
-    case unavailable
-    case error(String)
-
-    var label: String {
-        switch self {
-        case .checking: return "Checking..."
-        case .enabled: return "Enabled"
-        case .disabled: return "Disabled"
-        case .notInstalled: return "Not Installed"
-        case .unavailable: return "Requires macOS 15.4+"
-        case .error(let msg): return "Unavailable (\(msg))"
-        }
-    }
-
-    var isWorking: Bool { self == .enabled }
-}
-
-enum HelperDaemonStatusKind: Equatable {
-    case checking
-    case enabled
-    case requiresApproval
-    case notRegistered
-    case notFound
-    case error(String)
-
-    var label: String {
-        switch self {
-        case .checking: return "Checking..."
-        case .enabled: return "Enabled"
-        case .requiresApproval: return "Approval Required"
-        case .notRegistered: return "Disabled"
-        case .notFound: return "Not Installed"
-        case .error(let msg): return "Unavailable (\(msg))"
-        }
-    }
-
-    var isWorking: Bool { self == .enabled }
-}
-
 @MainActor
 final class FSKitMountService {
     static let extensionBundleID = "com.codebutler.aftertalk.fs"

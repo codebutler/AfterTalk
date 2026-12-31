@@ -177,12 +177,12 @@ final class TimbuktuService {
 
     // MARK: - Discovery & Manual IP
 
-    func discover(interfaces: [String], zone: String, appleTalkActive: Bool) {
+    func discover(interfaces: [String], zone: String) {
         guard !isDemoMode else { return }
         discoveryTask?.cancel()
         discoveryGeneration &+= 1
         let gen = discoveryGeneration
-        guard appleTalkActive, !interfaces.isEmpty else {
+        guard !interfaces.isEmpty else {
             isDiscovering = false
             return
         }

@@ -372,11 +372,11 @@ extension AppState {
 
     private func resolvePrinterServer(for node: NetworkMapNode) -> DiscoveredServer? {
         if let id = node.printerID,
-           let direct = discoveredPrinters.first(where: { $0.id == id }) {
+           let direct = chooserPrinters.printers.first(where: { $0.id == id }) {
             return direct
         }
         if let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
-            if let byAddr = discoveredPrinters.first(where: { $0.network == net && $0.node == nd }) {
+            if let byAddr = chooserPrinters.printers.first(where: { $0.network == net && $0.node == nd }) {
                 return byAddr
             }
             let nbpType = node.rawServiceNames.first(where: { ClassicPrinterType.from(nbpType: $0) != nil })
@@ -388,7 +388,7 @@ extension AppState {
                 network: net,
                 node: nd,
                 socket: 129,
-                interface: node.interfaceName ?? selectedInterfaceName
+                interface: node.interfaceName ?? links.defaultInterface
             )
         }
         return nil
@@ -473,10 +473,10 @@ extension AppState {
         let printer = pending.printer
         let fileURL = pending.fileURL
         networkMapState.pendingPrintDrop = nil
-        if let idx = discoveredPrinters.firstIndex(where: { $0.id == printer.id }) {
-            selectPrinter(at: Int32(idx))
+        if let idx = chooserPrinters.printers.firstIndex(where: { $0.id == printer.id }) {
+            chooserPrinters.select(at: Int32(idx))
         }
-        printFile(fileURL, to: printer) {
+        chooserPrinters.printFile(fileURL, to: printer) {
             if pending.isTemporaryFile { StagedItem.remove(at: fileURL) }
         }
     }

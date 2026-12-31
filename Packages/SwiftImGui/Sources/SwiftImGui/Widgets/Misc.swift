@@ -149,7 +149,8 @@ public struct SetWindowFocus: UIComponent {
     public static func now(_ name: String) {
         if NativeWindowManager.shared.isEnabled {
             NativeWindowManager.shared.focusWindow(named: name)
-        } else {
+        } else if ImGui.GetCurrentContext() != nil {
+            // No context means no windows, as in unit tests.
             ImGui.SetWindowFocus(name)
         }
     }
