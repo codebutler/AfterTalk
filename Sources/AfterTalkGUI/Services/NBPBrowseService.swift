@@ -249,6 +249,14 @@ final class NBPBrowseService {
 
     // MARK: - Aggregation & Deduplication
 
+    /// Which of two entries for one address to list. What a peer offers is reached without the LAN bridge
+    /// that also shows it.
+    private static func isBetterRoute(_ new: DiscoveredServer, than old: DiscoveredServer) -> Bool {
+        if PeerAppleTalkNode.isPeerInterface(new.interface) { return true }
+        return new.interface.hasPrefix("vmenet") && !old.interface.hasPrefix("vmenet")
+            && !PeerAppleTalkNode.isPeerInterface(old.interface)
+    }
+
     func recomputePublished() {
         let allRaw = entriesByInterface.values.flatMap(\.values)
 
@@ -265,12 +273,7 @@ final class NBPBrowseService {
         for srv in rawAFP {
             let bridgeKey = "\(srv.object.lowercased())@\(srv.network).\(srv.node).\(srv.socket)"
             if let existing = bridgedMap[bridgeKey] {
-                // A peer's server that the LAN bridge also shows is reached without the bridge.
-                let isPeerLink = PeerAppleTalkNode.isPeerInterface(srv.interface)
-                if isPeerLink || srv.interface.hasPrefix("vmenet") && !existing.interface.hasPrefix("vmenet")
-                    && !PeerAppleTalkNode.isPeerInterface(existing.interface) {
-                    bridgedMap[bridgeKey] = srv
-                }
+                if Self.isBetterRoute(srv, than: existing) { bridgedMap[bridgeKey] = srv }
             } else {
                 bridgedMap[bridgeKey] = srv
             }
@@ -282,14 +285,17 @@ final class NBPBrowseService {
         }
 
         // 2b. AppleTalk PAP printer rows (LaserWriter, ImageWriter II, LQ, DeskWriter, StyleWriter)
-        let rawPrinters = allRaw.filter { ClassicPrinterType.from(nbpType: $0.type) != nil }
+        // Of peers' printers only those that the Chooser can print to: it speaks PAP, and the Color
+        // StyleWriters speak GrayShare on ADSP. The Network Map shows them all.
+        let rawPrinters = allRaw.filter {
+            guard let type = ClassicPrinterType.from(nbpType: $0.type) else { return false }
+            return type.transport == .pap || !PeerAppleTalkNode.isPeerInterface($0.interface)
+        }
         var bridgedPrinters: [String: DiscoveredServer] = [:]
         for printer in rawPrinters {
             let bridgeKey = "\(printer.object.lowercased()):\(printer.type.lowercased())@\(printer.network).\(printer.node).\(printer.socket)"
             if let existing = bridgedPrinters[bridgeKey] {
-                if printer.interface.hasPrefix("vmenet") && !existing.interface.hasPrefix("vmenet") {
-                    bridgedPrinters[bridgeKey] = printer
-                }
+                if Self.isBetterRoute(printer, than: existing) { bridgedPrinters[bridgeKey] = printer }
             } else {
                 bridgedPrinters[bridgeKey] = printer
             }
@@ -297,7 +303,7 @@ final class NBPBrowseService {
         laserWriters = bridgedPrinters.values.sorted { a, b in
             let cmp = a.displayName.localizedCaseInsensitiveCompare(b.displayName)
             if cmp != .orderedSame { return cmp == .orderedAscending }
-            return a.interface < b.interface
+            return (a.type, a.interface) < (b.type, b.interface)
         }
 
         // 3. Node-grouped AppleTalk Devices (grouped by interface + network.node, bridged dedupe preferring vmenet*)

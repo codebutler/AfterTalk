@@ -18,13 +18,12 @@ public enum PeerAppleTalkNode {
     /// The name of the links where an interface name is expected.
     public static let interface = "p2p"
 
-    private static let lock = PlatformLock()
-    private nonisolated(unsafe) static var current: AppleTalkSocketHost?
-
     /// The running node. Whoever starts Peer Sharing sets it, and clears it at the end.
+    public static let slot = AppleTalkHostSlot()
+
     public static var host: AppleTalkSocketHost? {
-        get { lock.withLock { unsafe current } }
-        set { lock.withLock { unsafe current = newValue } }
+        get { slot.host }
+        set { slot.host = newValue }
     }
 
     /// Whether `name` is ``interface``, or the name of one peer.
@@ -52,8 +51,12 @@ public enum PeerAppleTalkNode {
     }
     private static let ownerLock = PlatformLock()
 
-    /// Opens a socket with the number `preferred`, or a free dynamic one (128 to 254) when that is in use
-    /// or not given. The caller closes it.
+    /// Opens a socket with the number `preferred`, or a free one when that is in use or not given. The
+    /// caller closes it.
+    ///
+    /// The number is always a dynamic one (128 to 254, *Inside AppleTalk, 2nd Ed.*, Ch. 4 p. 4-6), whatever
+    /// is preferred. By that the links tell a client from a server: only a dynamic socket gets the answers
+    /// of a peer that may use nothing here (`docs/P2P_PROTOCOL.md` §7.2).
     ///
     /// With an ``interface(ofPeer:)``, the socket sends only to that peer. This is checked for each
     /// datagram, so a password never goes to another peer that got the address meanwhile.
@@ -71,6 +74,7 @@ public enum PeerAppleTalkNode {
 
     private static func openSocket(preferring preferred: UInt8?) throws -> AppleTalkHostSocket {
         guard let host else { throw PeerAppleTalkError.notRunning }
+        let preferred = preferred.flatMap { AppleTalkNode.dynamicSockets.contains($0) ? $0 : nil }
         do {
             return try host.openSocket(preferred)
         } catch AppleTalkNodeError.socketInUse {
@@ -78,6 +82,47 @@ public enum PeerAppleTalkNode {
         } catch AppleTalkNodeError.closed {
             throw PeerAppleTalkError.notRunning
         }
+    }
+}
+
+/// A place for an AppleTalk node that comes and goes, and for servers that follow it: they start whenever
+/// there is a node, whether that comes before or after them.
+public final class AppleTalkHostSlot: Sendable {
+    private let lock = PlatformLock()
+    private nonisolated(unsafe) var current: AppleTalkSocketHost?
+    private nonisolated(unsafe) var observers: [Int: AsyncStream<AppleTalkSocketHost?>.Continuation] = [:]
+    private nonisolated(unsafe) var lastObserver = 0
+
+    public init() {}
+
+    public var host: AppleTalkSocketHost? {
+        get { lock.withLock { unsafe current } }
+        set {
+            lock.withLock {
+                guard unsafe current !== newValue else { return }
+                unsafe current = newValue
+                for observer in unsafe observers.values { observer.yield(newValue) }
+            }
+        }
+    }
+
+    /// The node, or `nil`, now and after each change. A reader that is behind gets only the latest.
+    public func hosts() -> AsyncStream<AppleTalkSocketHost?> {
+        let (stream, continuation) = AsyncStream.makeStream(
+            of: AppleTalkSocketHost?.self, bufferingPolicy: .bufferingNewest(1)
+        )
+        let id = lock.withLock {
+            unsafe lastObserver += 1
+            unsafe observers[lastObserver] = continuation
+            continuation.yield(unsafe current)
+            return unsafe lastObserver
+        }
+        continuation.onTermination = { [weak self] _ in self?.removeObserver(id) }
+        return stream
+    }
+
+    private func removeObserver(_ id: Int) {
+        lock.withLock { unsafe observers[id] = nil }
     }
 }
 

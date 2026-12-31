@@ -421,8 +421,10 @@ public actor DaemonSupervisor {
             // takes its ID or wonders why its port is in use.
             let isStopped = await service.stop(grace: .seconds(min(grace, 86_400)), message: message)
             // Someone else may have stopped it at once meanwhile, and started another one.
-            if isStopped, services[serviceID]?.service === service {
+            if isStopped, let entry = services[serviceID], entry.service === service {
                 services.removeValue(forKey: serviceID)
+                // `stop(grace:)` ended the service itself. This ends what depends on it.
+                await entry.parts.stop()
             }
             await onServiceChanged?(serviceID)
             return .object([

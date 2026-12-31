@@ -193,6 +193,7 @@ public enum DaemonServiceSnapshots {
         config: PrintServerServiceConfiguration,
         outputMode: String,
         boundPrinters: [PAPBoundPrinter]?,
+        isPeersOnly: Bool = false,
         lprPort: UInt16?,
         jobs: [DaemonPrintJobRecorder.Entry],
         serviceID: String
@@ -207,6 +208,7 @@ public enum DaemonServiceSnapshots {
                 "green_bar": .bool(config.greenBarPaper),
                 "output_mode": .string(outputMode),
                 "pap_enabled": .bool(boundPrinters != nil),
+                "peers_only": .bool(isPeersOnly && boundPrinters != nil),
                 "bound_printers": .array((boundPrinters ?? []).map { b in
                     .object([
                         "name": .string(b.printerName),

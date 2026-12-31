@@ -84,6 +84,8 @@ public actor PAPMultiPrinterServer {
         case node(AppleTalkNode)
         /// From this host, on the configured sockets.
         case host(AppleTalkSocketHost)
+        /// From this host, which runs without the printers too, on free sockets.
+        case sharedHost(AppleTalkSocketHost)
         /// From a transport of their own.
         case perPrinter(interface: String, makeIO: @Sendable (UInt8) -> any AppleTalkDatagramIO)
     }
@@ -104,6 +106,44 @@ public actor PAPMultiPrinterServer {
         self.link = .node(node)
         self.configurations = Self.deduplicateSockets(configurations)
         self.onJobReceived = onJobReceived
+    }
+
+    /// Host the printers on a running host that other services use too. It goes on when the printers stop.
+    public init(
+        sharedHost: AppleTalkSocketHost,
+        configurations: [PAPServerConfiguration],
+        onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)? = nil
+    ) {
+        self.link = .sharedHost(sharedHost)
+        self.configurations = Self.deduplicateSockets(configurations)
+        self.onJobReceived = onJobReceived
+    }
+
+    /// Offers the printers to connected peers whenever there is a node on the links to them in `slot`, until
+    /// the task is cancelled. Which peers may use them is up to each peer's Printing permission
+    /// (`docs/P2P_PROTOCOL.md` §7.2).
+    public static func servePeers(
+        through slot: AppleTalkHostSlot = PeerAppleTalkNode.slot,
+        configurations: [PAPServerConfiguration],
+        onJobReceived: @escaping @Sendable (PAPReceivedJob) async -> Void
+    ) async {
+        guard !configurations.isEmpty else { return }
+        var running: PAPMultiPrinterServer?
+        for await host in slot.hosts() {
+            await running?.stop()
+            running = nil
+            guard let host else { continue }
+            let server = PAPMultiPrinterServer(
+                sharedHost: host, configurations: configurations, onJobReceived: onJobReceived
+            )
+            do {
+                try await server.start()
+                running = server
+            } catch {
+                multiPAPLogger.warning("The printers cannot be offered to peers: \(error)")
+            }
+        }
+        await running?.stop()
     }
 
     /// Host the printers on one transport (`LocalAppleTalkService`, `LToUDPService`, `TashTalkService`,
@@ -211,6 +251,10 @@ public actor PAPMultiPrinterServer {
                 GrayShareServer(
                     source: host, listeningSocket: configuration.slsSocket, configuration: grayShare, onJobReceived: onJob
                 )
+            case .sharedHost(let host):
+                GrayShareServer(
+                    source: host.printerSockets, listeningSocket: nil, configuration: grayShare, onJobReceived: onJob
+                )
             case .perPrinter(let interface, let makeIO):
                 GrayShareServer(
                     io: makeIO(configuration.slsSocket), interface: interface, configuration: grayShare, onJobReceived: onJob
@@ -223,6 +267,11 @@ public actor PAPMultiPrinterServer {
         case .host(let host):
             PAPServer(
                 source: host, listeningSocket: configuration.slsSocket,
+                configuration: configuration, onJobReceived: onJobReceived
+            )
+        case .sharedHost(let host):
+            PAPServer(
+                source: host.printerSockets, listeningSocket: nil,
                 configuration: configuration, onJobReceived: onJobReceived
             )
         case .perPrinter(let interface, let makeIO):

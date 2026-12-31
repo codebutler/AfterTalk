@@ -148,6 +148,14 @@ extension PrintSharingService {
             let bound = try await server.start()
             try run.checkWanted()
             showPrinters(server, bound: bound, interface: interface)
+
+            let peerPrinting = Task {
+                await PAPMultiPrinterServer.servePeers(configurations: printers, onJobReceived: jobCallback)
+            }
+            run.onStop {
+                peerPrinting.cancel()
+                await peerPrinting.value
+            }
         }
 
         showStarted()

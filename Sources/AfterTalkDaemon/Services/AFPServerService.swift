@@ -4,6 +4,7 @@
 #if !os(WASI)
 
 import AFPServer
+import AppleTalkP2P
 import Foundation
 
 /// File sharing: the AFP server and its volumes.
@@ -17,6 +18,8 @@ final class AFPServerService: WarningService {
     private let task: Task<Void, Never>
     /// The settings that the server started with.
     private let startSettings: DaemonValue
+    /// Which peers may open which volume.
+    private let audiences: LiveVolumeMetaRegistry
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let parsed = try DaemonServiceConfigParser.parseAFPServer(
@@ -37,7 +40,10 @@ final class AFPServerService: WarningService {
             volumes.append(share.volume)
             config.volumeAccess[volumeID] = share.access
         }
+        let audiences = LiveVolumeMetaRegistry()
+        start.peers.link.addResolvers(to: &config, audiences: audiences)
         let server = try await AFPServerCore(config: config, volumes: volumes)
+        await Self.update(audiences, from: server)
         let startError = StartErrorBox()
         let task = Task<Void, Never> {
             do {
@@ -57,7 +63,12 @@ final class AFPServerService: WarningService {
             await server.stop()
             task.cancel()
         }
+        // Volumes are for local clients only, unless their `p2p_audience` says otherwise.
+        let peers = start.peers
+        parts.add { await peers.withdraw(server) }
+        await peers.offer(server)
         id = start.id
+        self.audiences = audiences
         self.server = server
         self.task = task
         startSettings = DaemonServiceSnapshots.encodeAFPServerConfig(
@@ -132,7 +143,6 @@ final class AFPServerService: WarningService {
 
     private func addVolume(_ action: ServiceAction) async throws -> DaemonValue {
         var settings = try DaemonServiceConfigParser.parseVolume(action.params, secrets: action.secrets)
-        settings.p2pAudience = Self.audience(action.params) ?? .localLANOnly
         if settings.kind == .folder {
             var isFolder: ObjCBool = false
             guard unsafe FileManager.default.fileExists(atPath: settings.path, isDirectory: &isFolder), isFolder.boolValue else {
@@ -157,6 +167,7 @@ final class AFPServerService: WarningService {
             throw DaemonError.invalidArgument("Failed to open classic disk image '\(settings.path)': \(error)")
         }
         await server.addVolume(share.volume, access: share.access)
+        await Self.update(audiences, from: server)
         return DaemonServiceSnapshots.encodeAddedVolume(share.volume, settings: settings, serviceID: id)
     }
 
@@ -165,6 +176,7 @@ final class AFPServerService: WarningService {
             return answer(["removed": false, "ok": false])
         }
         let removed = await server.removeVolume(volumeID: volumeID)
+        await Self.update(audiences, from: server)
         return answer(["volume_id": .int(Int(volumeID)), "removed": .bool(removed), "ok": .bool(removed)])
     }
 
@@ -178,7 +190,7 @@ final class AFPServerService: WarningService {
         // Without an explicit `guest_write`, guests keep write access only if they have it now.
         let guestWrite = params["guest_write"]?.boolValue ?? !access.guestReadOnly
         access.guestReadOnly = (readOnly ?? current.isReadOnly) || !guestWrite
-        if let audience = Self.audience(params) { access.p2pAudience = audience }
+        if let audience = DaemonServiceConfigParser.peerAudience(params) { access.p2pAudience = audience }
         let updated = await server.updateVolume(
             volumeID: current.volumeID,
             name: newName?.isEmpty == false ? newName : nil,
@@ -190,6 +202,7 @@ final class AFPServerService: WarningService {
             legacyVolumeSizeCap: try DaemonServiceConfigParser.legacyVolumeCap(params["legacy_volume_cap"]),
             autoRestoreTypeCreator: params["fix_a_fork"]?.boolValue
         )
+        await Self.update(audiences, from: server)
         return answer(["volume_id": .int(Int(current.volumeID)), "updated": .bool(updated), "ok": .bool(updated)])
     }
 
@@ -208,8 +221,13 @@ final class AFPServerService: WarningService {
         return (found?.volumeID, found)
     }
 
-    private static func audience(_ params: [String: DaemonValue]) -> AFPP2PAudience? {
-        params["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:))
+    /// A volume that `audiences` does not list yet is hidden from peers.
+    private static func update(_ audiences: LiveVolumeMetaRegistry, from server: AFPServerCore) async {
+        await audiences.refresh {
+            Dictionary(uniqueKeysWithValues: await server.activeVolumes().map {
+                ($0.volumeID, (name: $0.name, defaultAudience: $0.access.p2pAudience, isReadOnly: $0.isReadOnly))
+            })
+        }
     }
 }
 

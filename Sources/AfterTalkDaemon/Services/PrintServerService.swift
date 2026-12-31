@@ -20,8 +20,10 @@ final class PrintServerService: ManagedService {
     private let config: PrintServerServiceConfiguration
     private let outputMode: String
     private let jobs: DaemonPrintJobRecorder
-    /// Nil without PAP.
+    /// The printers on the local AppleTalk network. Nil without PAP.
     private let boundPrinters: [PAPBoundPrinter]?
+    /// Whether the printers are for trusted peers only, without a local AppleTalk network.
+    private let isPeersOnly: Bool
     private let lprPort: UInt16?
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
@@ -38,33 +40,49 @@ final class PrintServerService: ManagedService {
         restartSettings = ["enable_pap": .bool(parsed.enablePAP), "enable_lpr": .bool(config.enableLPR)]
 
         let printers = parsed.enablePAP ? config.buildPAPConfigurations() : []
+        isPeersOnly = parsed.transportSpec?.isPeersOnly ?? false
         if printers.isEmpty {
             boundPrinters = nil
         } else {
-            let network = try await start.openAppleTalk(
-                parsed.transportSpec, socket: printers[0].slsSocket, isServerNode: true, parts: &parts
-            )
             let options = config.processingOptions
-            let server = PAPMultiPrinterServer(
-                io: network.io,
-                interface: network.interface,
-                ownsIO: false,
-                configurations: printers,
-                onJobReceived: { job in
-                    let title = job.metadata.title ?? "Untitled"
-                    let source = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                    let detail: String
-                    do {
-                        detail = try await PrintOutputBackend.processAsync(job: job, mode: mode, options: options).detail
-                    } catch {
-                        detail = "Failed: \(error)"
-                        Self.logger.error("Print job \(title.debugDescription) from \(source) failed: \(error)")
-                    }
-                    jobs.record(title: title, source: source, byteCount: job.data.count, outputDetail: detail)
+            let receive: @Sendable (PAPReceivedJob) async -> Void = { job in
+                let title = job.metadata.title ?? "Untitled"
+                let source = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                let detail: String
+                do {
+                    detail = try await PrintOutputBackend.processAsync(job: job, mode: mode, options: options).detail
+                } catch {
+                    detail = "Failed: \(error)"
+                    Self.logger.error("Print job \(title.debugDescription) from \(source) failed: \(error)")
                 }
-            )
-            parts.add { await server.stop() }
-            boundPrinters = try await server.start()
+                jobs.record(title: title, source: source, byteCount: job.data.count, outputDetail: detail)
+            }
+            if isPeersOnly {
+                // The printers start later, with the peers' service. A name that they can't have is an
+                // error now, as it is on a local network.
+                guard AppleTalkNameCodec.fitsNameField(config.zone) else {
+                    throw DaemonError.invalidArgument("The zone '\(config.zone)' is too long for an AppleTalk name.")
+                }
+                boundPrinters = []
+            } else {
+                let network = try await start.openAppleTalk(
+                    parsed.transportSpec, socket: printers[0].slsSocket, isServerNode: true, parts: &parts
+                )
+                let server = PAPMultiPrinterServer(
+                    io: network.io, interface: network.interface, ownsIO: false,
+                    configurations: printers, onJobReceived: receive
+                )
+                parts.add { await server.stop() }
+                boundPrinters = try await server.start()
+            }
+            let node = start.peers.node
+            let peers = Task {
+                await PAPMultiPrinterServer.servePeers(through: node, configurations: printers, onJobReceived: receive)
+            }
+            parts.add {
+                peers.cancel()
+                await peers.value
+            }
         }
 
         if config.enableLPR {
@@ -101,6 +119,7 @@ final class PrintServerService: ManagedService {
             config: config,
             outputMode: outputMode,
             boundPrinters: boundPrinters,
+            isPeersOnly: isPeersOnly,
             lprPort: lprPort,
             jobs: jobs.list(),
             serviceID: id

@@ -8,6 +8,7 @@
 import Foundation
 import AFPSession
 import AppleTalkCore
+import PAPProtocol
 import Logging
 import Shared
 
@@ -289,7 +290,7 @@ extension NBPBrowseService {
         }
     }
 
-    /// Looks for the file servers of connected peers (`docs/P2P_PROTOCOL.md` §7.2).
+    /// Looks for the file servers and printers of connected peers (`docs/P2P_PROTOCOL.md` §7.2).
     ///
     /// There is no router on these links to ask about zones, and each peer has a zone of its own. So the
     /// lookup is for zone `*` whatever zone is selected, and peers' servers are listed in every zone, as
@@ -307,7 +308,8 @@ extension NBPBrowseService {
         let reader = Task {
             while let datagram = try? await socket.readDDP(), self.generation == gen {
                 guard datagram.protocolType == DDPConstants.protocolNBP else { continue }
-                for tuple in NBPParser.parseLookupReply(datagram.payload) where tuple.type == "AFPServer" {
+                for tuple in NBPParser.parseLookupReply(datagram.payload)
+                    where tuple.type == "AFPServer" || ClassicPrinterType.from(nbpType: tuple.type) != nil {
                     let zone = tuple.zone == "*" ? selectedZone : tuple.zone
                     let address = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
                     guard let peer = PeerAppleTalkNode.owner?(address) else { continue }
@@ -337,7 +339,7 @@ extension NBPBrowseService {
             }
             if ContinuousClock.now >= next {
                 let lookup = NBPBuilder.lookupPacket(
-                    object: "=", type: "AFPServer", zone: "*", id: UInt8.random(in: 1...255), address: socket.boundAddress
+                    object: "=", type: "=", zone: "*", id: UInt8.random(in: 1...255), address: socket.boundAddress
                 )
                 try? await socket.sendDDP(
                     destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),

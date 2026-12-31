@@ -123,6 +123,24 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     /// Socket numbers bound now.
     public var boundSockets: [UInt8] { lock.withLock { sockets.keys.sorted() } }
 
+    /// Whether a printer opened `socket`, by ``printerSockets``.
+    public func isPrinterSocket(_ socket: UInt8) -> Bool {
+        lock.withLock { sockets[socket]?.belongsToPrinter == true }
+    }
+
+    /// Sockets of this host for printers. ``isPrinterSocket(_:)`` knows them all, also those that a printer
+    /// opens for each connection and never registers a name on (PAP, *Inside AppleTalk, 2nd Ed.*, Ch. 10
+    /// p. 10-6).
+    public var printerSockets: any AppleTalkSocketSource { PrinterSockets(host: self) }
+
+    private struct PrinterSockets: AppleTalkSocketSource {
+        let host: AppleTalkSocketHost
+        var hasSingleSocket: Bool { host.hasSingleSocket }
+        func bindSocket(_ number: UInt8?) async throws -> any AppleTalkServerSocket {
+            try host.openSocket(number, belongsToPrinter: true)
+        }
+    }
+
     public var statistics: AppleTalkNode.Statistics {
         lock.withLock {
             var result = stats
@@ -273,6 +291,12 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     /// Binds `number`, or the next free dynamic socket when `nil`. On a transport that has only one
     /// socket, the first caller gets that one and later callers get ``AppleTalkNodeError/noFreeSocket``.
     public func openSocket(_ number: UInt8? = nil, capacity: Int? = nil) throws -> AppleTalkHostSocket {
+        try openSocket(number, capacity: capacity, belongsToPrinter: false)
+    }
+
+    private func openSocket(
+        _ number: UInt8?, capacity: Int? = nil, belongsToPrinter: Bool
+    ) throws -> AppleTalkHostSocket {
         try lock.withLock {
             guard case .running = phase, let currentAddress else { throw AppleTalkNodeError.closed }
             var wanted = number
@@ -292,7 +316,8 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
                 chosen = free
             }
             let socket = AppleTalkHostSocket(
-                host: self, number: chosen, address: currentAddress, capacity: capacity ?? options.socketQueue
+                host: self, number: chosen, address: currentAddress, capacity: capacity ?? options.socketQueue,
+                belongsToPrinter: belongsToPrinter
             )
             sockets[chosen] = socket
             return socket
@@ -478,14 +503,18 @@ public final class AppleTalkHostSocket: AppleTalkServerSocket, AppleTalkSelfAddr
     public let isNonExtendedLocalTalk: Bool
     public let isSingleSocketBound: Bool
     let queue: DatagramQueue
+    fileprivate let belongsToPrinter: Bool
     private let host: AppleTalkSocketHost
     private let lock = PlatformLock()
     private var address: AppleTalkAddress
     private var pacer = BurstPacer()
     private var destinationCheck: (@Sendable (AppleTalkAddress) throws -> Void)?
 
-    fileprivate init(host: AppleTalkSocketHost, number: UInt8, address: AppleTalkAddress, capacity: Int) {
+    fileprivate init(
+        host: AppleTalkSocketHost, number: UInt8, address: AppleTalkAddress, capacity: Int, belongsToPrinter: Bool
+    ) {
         self.host = host
+        self.belongsToPrinter = belongsToPrinter
         self.number = number
         self.address = AppleTalkAddress(network: address.network, node: address.node, socket: number)
         self.queue = DatagramQueue(capacity: capacity)

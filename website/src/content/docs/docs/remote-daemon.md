@@ -55,6 +55,17 @@ sudo ./deploy/raspberry-pi/install-pi-daemon.sh --host-name "Studio Pi" --interf
 
 **Safe defaults:** Guests can only read. Set `"guest_write": true` on the server, or on one volume, to let them change files. A user without a password, or whose `auth_pass_secret` or `auth_pass_env` has no value, is a configuration error, and the service does not start. So is a port or other number outside its range. For a bridged AFP server that accepts only unencrypted passwords, set `"allow_cleartext_password": true` on that volume.
 
+**Share with peers:** Add a `p2p` service, and friends you trust can use this computer's folders and printers over the internet, without a local network link. Folders are for the local network only until you give a volume a `p2p_audience`: `trusted_ro` (trusted peers read), `trusted_rw` (trusted peers read and write), or `public_ro` (anyone who may connect reads). Printers of the `print_server` service are open to the peers whose **Printing** permission is on: `aft p2p permissions <peer> --printing`. If this computer has no access to a local AppleTalk network, set `"transport": { "type": "p2p" }` on the `print_server` service, and it offers the printers over AppleTalk to peers only. LPR, which is off by default, stays a separate choice.
+
+```bash
+aft daemon config add-service p2p --config-json '{"display_name": "Studio Pi"}'
+aft daemon config add-service afp_server --config-json '{
+  "server_name": "Studio Pi",
+  "enable_tcp": true,
+  "volumes": [{"local_path": "/srv/shares/Vintage", "name": "Vintage", "p2p_audience": "trusted_rw"}]
+}'
+```
+
 Reference templates for Linux (`systemd`), macOS (`launchd`), Docker (`Dockerfile` & `docker-compose.yml`), and Debian `.deb` appliance builds live in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy).
 
 ### 3. Generate a single-use pairing key

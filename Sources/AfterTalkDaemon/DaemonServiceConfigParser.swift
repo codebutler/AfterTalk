@@ -174,6 +174,7 @@ public enum DaemonServiceConfigParser {
             name: nonBlank(obj["name"]) ?? "",
             path: path,
             kind: isDiskImage ? .diskImage : .folder,
+            p2pAudience: peerAudience(obj) ?? .localLANOnly,
             isReadOnly: isReadOnly,
             isTimeMachineTarget: !isReadOnly && (obj["time_machine"]?.boolValue ?? defaults.timeMachine),
             quotaMegabytes: quota,
@@ -181,6 +182,11 @@ public enum DaemonServiceConfigParser {
             autoRestoreTypeCreator: obj["fix_a_fork"]?.boolValue ?? defaults.autoRestoreTypeCreator,
             guestReadOnly: !(obj["guest_write"]?.boolValue ?? defaults.guestWrite)
         )
+    }
+
+    /// Which peers may open the volume: `p2p_audience`, or `nil` without a known value.
+    static func peerAudience(_ obj: [String: DaemonValue]) -> AFPP2PAudience? {
+        obj["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:))
     }
 
     /// A text field without surrounding white space. `nil` when nothing is left.
@@ -250,6 +256,7 @@ public enum DaemonServiceConfigParser {
                 name: parsed.effectiveDisplayName,
                 path: parsed.formattedURL(includeCredentials: false),
                 kind: .remoteAFP,
+                p2pAudience: peerAudience(obj) ?? .localLANOnly,
                 isReadOnly: parsed.isReadOnly,
                 legacyVolumeSizeCap: legacyCap,
                 remoteAFPConfig: parsed,
@@ -292,6 +299,7 @@ public enum DaemonServiceConfigParser {
             name: proxyCfg.effectiveDisplayName,
             path: proxyCfg.formattedURL(includeCredentials: false),
             kind: .remoteAFP,
+            p2pAudience: peerAudience(obj) ?? .localLANOnly,
             isReadOnly: proxyCfg.isReadOnly,
             legacyVolumeSizeCap: legacyCap,
             remoteAFPConfig: proxyCfg,
