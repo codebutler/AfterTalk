@@ -331,7 +331,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
             }
 
             let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
-            defer { Task { await cleanup() } }
+            defer { await cleanup() }
 
             let info = try await TimbuktuClient.queryHostInfo(
                 provider: provider,
@@ -377,7 +377,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
         func run() async throws {
             root.globalOptions.configureLogging()
             let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
-            defer { Task { await cleanup() } }
+            defer { await cleanup() }
 
             let credentials = await auth.resolveCredentials()
             let frame = try await explainingReadablePassword {
@@ -440,8 +440,9 @@ struct TimbuktuCommand: AsyncParsableCommand {
 
         func run() async throws {
             root.globalOptions.configureLogging()
+            let parsedMods = try parseModifiers()
             let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
-            defer { Task { await cleanup() } }
+            defer { await cleanup() }
 
             let credentials = await auth.resolveCredentials()
             let session = try await explainingReadablePassword {
@@ -453,7 +454,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
                     timeout: .seconds(max(2.0, transport.timeout))
                 )
             }
-            defer { Task { await session.close() } }
+            defer { await session.close() }
 
             // Wait for initial screen paint burst to settle before injecting Control input.
             let initialFrame = try await session.waitForFrame(afterSequence: 0, timeout: .seconds(max(2.0, transport.timeout)))
@@ -470,15 +471,6 @@ struct TimbuktuCommand: AsyncParsableCommand {
                 try beforeSnap.toPNG().write(to: URL(fileURLWithPath: beforePath))
                 printLine("Saved before screenshot -> \(beforePath)")
             }
-
-            let parsedMods: TimbuktuModifiers = {
-                guard let modifiers, !modifiers.isEmpty else { return [] }
-                let names = modifiers.split(separator: ",").map(String.init)
-                if let parsed = ClassicMacModifiers.parse(names) {
-                    return TimbuktuModifiers(rawValue: parsed.rawValue)
-                }
-                return []
-            }()
 
             if let moveStr = move {
                 let (x, y) = try parsePoint(moveStr)
@@ -524,6 +516,22 @@ struct TimbuktuCommand: AsyncParsableCommand {
             }
         }
 
+        /// The keys named by `--modifiers`. An unknown name is an error: the key without its modifier
+        /// would do something else in the front application.
+        func parseModifiers() throws -> TimbuktuModifiers {
+            guard let modifiers, !modifiers.isEmpty else { return [] }
+            guard let parsed = ClassicMacModifiers.parse(modifiers.split(separator: ",").map(String.init)) else {
+                throw ValidationError(
+                    "Invalid --modifiers '\(modifiers)'. Use command, shift, option, control, or capslock, separated by commas."
+                )
+            }
+            return TimbuktuModifiers(rawValue: parsed.rawValue)
+        }
+
+        func validate() throws {
+            _ = try parseModifiers()
+        }
+
         private func parsePoint(_ raw: String) throws -> (Int16, Int16) {
             let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             guard parts.count == 2, let x = Int16(parts[0]), let y = Int16(parts[1]) else {
@@ -565,7 +573,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
             }
 
             let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
-            defer { Task { await cleanup() } }
+            defer { await cleanup() }
 
             let credentials = await auth.resolveCredentials()
             try await explainingReadablePassword {
@@ -607,7 +615,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
             func run() async throws {
                 root.globalOptions.configureLogging()
                 let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
-                defer { Task { await cleanup() } }
+                defer { await cleanup() }
 
                 let credentials = await auth.resolveCredentials()
                 let content = try await explainingReadablePassword {
@@ -697,7 +705,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
                 }
 
                 let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
-                defer { Task { await cleanup() } }
+                defer { await cleanup() }
 
                 let credentials = await auth.resolveCredentials()
                 try await explainingReadablePassword {

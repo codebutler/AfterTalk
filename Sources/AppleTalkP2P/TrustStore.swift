@@ -358,6 +358,12 @@ public final class TrustStore: @unchecked Sendable {
     #endif
     private var loadError: String?
     private var saveError: String?
+    #if !os(WASI)
+    /// The file `state` was last read from or written to.
+    private var knownFile: FileStamp?
+    /// What other processes changed since `takeOutsideChanges()` was called.
+    private var outsideChanges = OutsideChanges()
+    #endif
 
     public static var defaultStorageURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -432,7 +438,7 @@ public final class TrustStore: @unchecked Sendable {
             createdAt: now,
             expiresAt: now.addingTimeInterval(expiresIn)
         )
-        lock.withLock {
+        change {
             state.inviteTokens.removeAll { $0.isExpired(at: now) }
             state.inviteTokens.append(token)
             persistLocked()
@@ -452,7 +458,7 @@ public final class TrustStore: @unchecked Sendable {
     public func markInboxMessageHandled(peerID: String, timestamp: Int64, digest: Data) -> Bool {
         let key = peerID.lowercased()
         let digest = digest.p2pHexString
-        return lock.withLock {
+        return change {
             var marks = state.inboxMarks
             if let mark = marks[key], timestamp <= mark.timestamp {
                 guard timestamp == mark.timestamp, !mark.digests.contains(digest),
@@ -485,7 +491,7 @@ public final class TrustStore: @unchecked Sendable {
 
     /// Remembers the keys of a peer. They are saved for as long as the peer is trusted or requested.
     public func rememberKeys(_ keys: NodePublicKeys) {
-        lock.withLock {
+        change {
             guard knownKeys.updateValue(keys, forKey: keys.peerID) == nil else { return }
             let contacts = contactIDsLocked()
             if contacts.contains(keys.peerID) {
@@ -507,7 +513,7 @@ public final class TrustStore: @unchecked Sendable {
     /// Records whether an outgoing request was sent, or still waits for the peer's keys or a relay.
     func setRequestSent(_ sent: Bool, peerID: String) {
         let key = peerID.lowercased()
-        lock.withLock {
+        change {
             guard let index = state.pendingRequests.firstIndex(where: { $0.peerID == key && $0.direction == .outgoing })
             else { return }
             state.pendingRequests[index].sentAt = sent ? Date() : nil
@@ -525,7 +531,7 @@ public final class TrustStore: @unchecked Sendable {
         viaDirectory: Bool = false
     ) -> PendingTrustRequest {
         let key = peerID.lowercased()
-        return lock.withLock {
+        return change {
             state.pendingRequests.removeAll { $0.peerID == key && $0.direction == .outgoing }
             let req = PendingTrustRequest(
                 direction: .outgoing,
@@ -546,7 +552,7 @@ public final class TrustStore: @unchecked Sendable {
 
     public func cancelOutgoingRequest(peerID: String) {
         let key = peerID.lowercased()
-        lock.withLock {
+        change {
             state.pendingRequests.removeAll { $0.peerID == key && $0.direction == .outgoing }
             persistLocked()
         }
@@ -584,7 +590,7 @@ public final class TrustStore: @unchecked Sendable {
         let displayName = Self.limited(displayName, to: 48)
         let zoneName = Self.limited(zoneName, to: 32)
         let note = Self.limited(note, to: 140)
-        return lock.withLock {
+        return change {
             if state.blockedPeers.contains(where: { $0.peerID == key }) {
                 return .ignored(reason: "Peer is blocked.")
             }
@@ -679,7 +685,7 @@ public final class TrustStore: @unchecked Sendable {
         shareOverrides: [String: AFPShareAccessLevel] = [:]
     ) -> TrustedPeerRecord? {
         let key = peerID.lowercased()
-        return lock.withLock {
+        return change {
             guard let idx = state.pendingRequests.firstIndex(where: { $0.peerID == key && $0.direction == .incoming }) else {
                 return state.trustedPeers.first { $0.peerID == key }
             }
@@ -687,6 +693,12 @@ public final class TrustStore: @unchecked Sendable {
             state.pendingRequests.removeAll { $0.peerID == key }
             state.blockedPeers.removeAll { $0.peerID == key }
             state.ignoredCooldownUntil.removeValue(forKey: key)
+            if let trusted = state.trustedPeers.firstIndex(where: { $0.peerID == key }) {
+                if let permissions { state.trustedPeers[trusted].permissions = permissions }
+                state.trustedPeers[trusted].shareOverrides.merge(shareOverrides) { _, new in new }
+                persistLocked()
+                return state.trustedPeers[trusted]
+            }
             let record = TrustedPeerRecord(
                 peerID: key,
                 displayName: req.displayName,
@@ -711,7 +723,7 @@ public final class TrustStore: @unchecked Sendable {
         zoneName: String
     ) -> TrustedPeerRecord? {
         let key = peerID.lowercased()
-        return lock.withLock {
+        return change {
             if let existing = state.trustedPeers.first(where: { $0.peerID == key }) {
                 return existing
             }
@@ -719,6 +731,8 @@ public final class TrustStore: @unchecked Sendable {
                 return nil
             }
             let req = state.pendingRequests.remove(at: idx)
+            // The peer may have asked as well. Its request is settled now.
+            state.pendingRequests.removeAll { $0.peerID == key }
             let record = TrustedPeerRecord(
                 peerID: key,
                 displayName: displayName.isEmpty ? req.displayName : displayName,
@@ -736,7 +750,7 @@ public final class TrustStore: @unchecked Sendable {
 
     public func ignoreIncoming(peerID: String, cooldown: TimeInterval = 24 * 3600) {
         let key = peerID.lowercased()
-        lock.withLock {
+        change {
             state.pendingRequests.removeAll { $0.peerID == key && $0.direction == .incoming }
             state.ignoredCooldownUntil[key] = Date().addingTimeInterval(cooldown)
             persistLocked()
@@ -745,7 +759,7 @@ public final class TrustStore: @unchecked Sendable {
 
     public func removeTrustedPeer(peerID: String) {
         let key = peerID.lowercased()
-        lock.withLock {
+        change {
             state.trustedPeers.removeAll { $0.peerID == key }
             persistLocked()
         }
@@ -753,7 +767,7 @@ public final class TrustStore: @unchecked Sendable {
 
     public func blockPeer(peerID: String, displayName: String = "") {
         let key = peerID.lowercased()
-        lock.withLock {
+        change {
             let knownName = displayName.isEmpty
                 ? (state.trustedPeers.first(where: { $0.peerID == key })?.displayName
                    ?? state.pendingRequests.first(where: { $0.peerID == key })?.displayName
@@ -770,7 +784,7 @@ public final class TrustStore: @unchecked Sendable {
 
     public func unblockPeer(peerID: String) {
         let key = peerID.lowercased()
-        lock.withLock {
+        change {
             state.blockedPeers.removeAll { $0.peerID == key }
             state.ignoredCooldownUntil.removeValue(forKey: key)
             persistLocked()
@@ -779,7 +793,7 @@ public final class TrustStore: @unchecked Sendable {
 
     public func updatePermissions(peerID: String, _ mutate: (inout PeerPermissions) -> Void) {
         let key = peerID.lowercased()
-        lock.withLock {
+        change {
             guard let idx = state.trustedPeers.firstIndex(where: { $0.peerID == key }) else { return }
             mutate(&state.trustedPeers[idx].permissions)
             persistLocked()
@@ -788,7 +802,7 @@ public final class TrustStore: @unchecked Sendable {
 
     public func setShareOverride(peerID: String, shareName: String, level: AFPShareAccessLevel?) {
         let key = peerID.lowercased()
-        lock.withLock {
+        change {
             guard let idx = state.trustedPeers.firstIndex(where: { $0.peerID == key }) else { return }
             if let level {
                 state.trustedPeers[idx].shareOverrides[shareName] = level
@@ -801,7 +815,7 @@ public final class TrustStore: @unchecked Sendable {
 
     public func touchLastSeen(peerID: String, displayName: String? = nil, zoneName: String? = nil) {
         let key = peerID.lowercased()
-        lock.withLock {
+        change {
             guard let idx = state.trustedPeers.firstIndex(where: { $0.peerID == key }) else { return }
             state.trustedPeers[idx].lastSeenAt = Date()
             if let displayName, !displayName.isEmpty { state.trustedPeers[idx].displayName = displayName }
@@ -841,6 +855,93 @@ public final class TrustStore: @unchecked Sendable {
         }
     }
 
+    // MARK: - Changes by Other Processes
+
+    /// Runs `body`, which changes `state` and saves it.
+    ///
+    /// The app, the daemon, `aft p2p run` and each `aft p2p` command have a store of their own on the
+    /// same file. So the file stays locked during a change, and what others wrote is read first:
+    /// saving an older copy would undo it, for example a block.
+    private func change<T>(_ body: () -> T) -> T {
+        lock.withLock {
+            #if !os(WASI)
+            if let url = storageURL {
+                do {
+                    return try InterProcessFileLock.withExclusiveLock(for: url) {
+                        reloadIfReplacedLocked()
+                        return body()
+                    }
+                } catch {
+                    trustLogger.warning("\(error.localizedDescription)")
+                }
+            }
+            #endif
+            return body()
+        }
+    }
+
+    #if !os(WASI)
+    /// What other processes changed, for a running node to act on.
+    struct OutsideChanges {
+        /// Peers whose trust, permissions or share access changed, with their record from before, or
+        /// nil if they were not trusted.
+        var peersBefore: [String: TrustedPeerRecord?] = [:]
+        /// New requests in either direction.
+        var newRequests: [PendingTrustRequest] = []
+        var hasNewBlocks = false
+    }
+
+    private struct FileStamp: Equatable {
+        let inode: UInt64
+        let size: UInt64
+        let modified: Date
+
+        init?(_ url: URL) {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let inode = attributes[.systemFileNumber] as? NSNumber,
+                  let size = attributes[.size] as? NSNumber,
+                  let modified = attributes[.modificationDate] as? Date else { return nil }
+            self.inode = inode.uint64Value
+            self.size = size.uint64Value
+            self.modified = modified
+        }
+    }
+
+    /// Reads the file again if another process replaced it.
+    func reloadIfReplaced() {
+        lock.withLock { reloadIfReplacedLocked() }
+    }
+
+    /// Reads the file again if needed, and returns what other processes changed since the last call.
+    func takeOutsideChanges() -> OutsideChanges {
+        lock.withLock {
+            reloadIfReplacedLocked()
+            defer { outsideChanges = OutsideChanges() }
+            return outsideChanges
+        }
+    }
+
+    private func reloadIfReplacedLocked() {
+        guard let url = storageURL, let file = FileStamp(url), file != knownFile else { return }
+        let old = state
+        load()
+
+        let before = Dictionary(old.trustedPeers.map { ($0.peerID, $0) }) { first, _ in first }
+        let after = Dictionary(state.trustedPeers.map { ($0.peerID, $0) }) { first, _ in first }
+        for key in Set(before.keys).union(after.keys) where outsideChanges.peersBefore[key] == nil {
+            guard before[key]?.permissions != after[key]?.permissions
+                    || before[key]?.shareOverrides != after[key]?.shareOverrides else { continue }
+            outsideChanges.peersBefore[key] = .some(before[key])
+        }
+        let oldRequests = Set(old.pendingRequests.map(\.id))
+        outsideChanges.newRequests += state.pendingRequests.filter { !oldRequests.contains($0.id) }
+        let oldBlocks = Set(old.blockedPeers.map(\.peerID))
+        if state.blockedPeers.contains(where: { !oldBlocks.contains($0.peerID) }) {
+            outsideChanges.hasNewBlocks = true
+        }
+    }
+    #endif
+
     // MARK: - Persistence
 
     private struct OtherVersion: LocalizedError {
@@ -849,13 +950,18 @@ public final class TrustStore: @unchecked Sendable {
 
     private func load() {
         guard let url = storageURL, FileManager.default.fileExists(atPath: url.path) else { return }
+        #if !os(WASI)
+        // Taken first: if the file is replaced while it is read, it is read again.
+        knownFile = FileStamp(url)
+        #endif
         do {
             let loaded = try JSONDecoder().decode(PersistedState.self, from: Data(contentsOf: url))
             guard loaded.version == PersistedState.currentVersion else { throw OtherVersion() }
             state = loaded
+            loadError = nil
             #if !os(WASI)
-            knownKeys = state.peerKeys.reduce(into: [:]) { known, entry in
-                if let keys = NodePublicKeys(bundle: entry.value), keys.peerID == entry.key { known[entry.key] = keys }
+            for (peerID, bundle) in state.peerKeys where knownKeys[peerID] == nil {
+                if let keys = NodePublicKeys(bundle: bundle), keys.peerID == peerID { knownKeys[peerID] = keys }
             }
             #endif
         } catch {
@@ -881,6 +987,9 @@ public final class TrustStore: @unchecked Sendable {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             // The file holds live invite tokens.
             try PrivateFile.write(encoder.encode(state), to: url)
+            #if !os(WASI)
+            knownFile = FileStamp(url)
+            #endif
             saveError = nil
         } catch {
             saveError = "Could not save '\(url.path)': \(error.localizedDescription)"

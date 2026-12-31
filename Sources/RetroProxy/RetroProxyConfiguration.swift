@@ -572,14 +572,15 @@ public enum TLSBridgePreset: String, CaseIterable, Sendable {
 
     /// Starter preset list populated on first launch of AfterTalkGUI (IRC enabled by
     /// default; mail and Usenet entries pre-populated and ready to enable).
-    public static func defaultRules() -> [TLSBridgeForwardRule] {
-        [
-            TLSBridgePreset.ircLibera.makeRule(enabled: true),
-            TLSBridgePreset.imaps.makeRule(enabled: false),
-            TLSBridgePreset.pop3s.makeRule(enabled: false),
-            TLSBridgePreset.smtpStartTLS.makeRule(enabled: false),
-            TLSBridgePreset.nntps.makeRule(enabled: false),
-        ]
+    public static func defaultRules(
+        localHost: String = RetroProxyDefaults.tlsBindHost,
+        allowInsecureTLS: Bool = false
+    ) -> [TLSBridgeForwardRule] {
+        [ircLibera, imaps, pop3s, smtpStartTLS, nntps].map { preset in
+            var rule = preset.makeRule(localHost: localHost, enabled: preset == .ircLibera)
+            rule.allowInsecureTLS = allowInsecureTLS
+            return rule
+        }
     }
 }
 

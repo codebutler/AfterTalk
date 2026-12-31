@@ -26,6 +26,7 @@
 
 import ArgumentParser
 import Foundation
+import Utilities
 import AppleTalkCore
 import AFPProtocol
 import AppleNetworkAssistant
@@ -298,7 +299,7 @@ struct ANACommand: AsyncParsableCommand {
                 localSocket: localSocket
             )
             try await io.open(interface: openSpec, promiscuous: true)
-            defer { Task { await io.close() } }
+            defer { await io.close() }
 
             let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                 interface: openSpec,
@@ -337,7 +338,7 @@ struct ANACommand: AsyncParsableCommand {
                     interface: ep.interface
                 )
             }
-            print(NBPDiscoverFormatter.formatTable(entities: entities))
+            print(NBPDiscoverFormatter.formatTable(entities: entities, sanitize: { $0.sanitizedForDisplay() }))
         }
     }
 
@@ -369,7 +370,7 @@ struct ANACommand: AsyncParsableCommand {
                     localSocket: localSocket
                 )
                 try await io.open(interface: openSpec, promiscuous: true)
-                defer { Task { await io.close() } }
+                defer { await io.close() }
                 let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                     interface: openSpec, io: io, replySocket: localSocket, fetchZoneList: false
                 )

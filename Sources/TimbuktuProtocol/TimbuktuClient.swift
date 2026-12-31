@@ -832,7 +832,7 @@ public enum TimbuktuClient {
             clientDisplayName: clientDisplayName,
             timeout: timeout
         )
-        defer { Task { await session.close() } }
+        defer { await session.close() }
 
         // Wait for the first decoded framebuffer update.
         var frame = try await session.waitForFrame(afterSequence: 0, timeout: timeout)
@@ -870,7 +870,7 @@ public enum TimbuktuClient {
             clientPlatform: .macintosh,
             timeout: timeout
         )
-        defer { Task { await stream.close() } }
+        defer { await stream.close() }
 
         let noteBody = TimbuktuWire.formatFlashNoteDocument(message: note.message)
         let noteFile = TimbuktuFileAttachment(

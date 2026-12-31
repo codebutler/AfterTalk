@@ -123,7 +123,7 @@ struct TimeCommand: AsyncParsableCommand {
                             case .timeServed(let rec):
                                 let who = rec.clientName.map { "\($0) (\(rec.clientAddress))" } ?? rec.clientAddress
                                 let ctx = rec.context.map { " [\($0.rawValue)]" } ?? ""
-                                print("[timelord] Served time to \(who)\(ctx) -> macTime=\(rec.servedMacTime)")
+                                printLine("[timelord] Served time to \(who)\(ctx) -> macTime=\(rec.servedMacTime)")
                                 fflush(nil)
                             case .invalidRequest(let cmd, let client):
                                 print("[timelord] Rejected invalid command \(cmd) from \(client.network).\(client.node).\(client.socket)")
@@ -247,8 +247,8 @@ struct TimeCommand: AsyncParsableCommand {
         @Option(name: .long, help: "AppleTalk zone for TimeLord discovery (default: '*')")
         var zone: String = "*"
 
-        @Flag(name: .long, help: "Interpret TimeLord timestamp as local time instead of GMT")
-        var local: Bool = false
+        @Flag(name: .long, help: "The TimeLord server sends GMT instead of its local time, as 'aft time serve --gmt' does")
+        var gmt: Bool = false
 
         @Option(name: .long, help: "Query timeout in seconds (default: 3.0)")
         var timeout: Double = 3.0
@@ -328,9 +328,10 @@ struct TimeCommand: AsyncParsableCommand {
                 )
                 await io.close()
 
-                let mode: TimeLordTimeZoneMode = local ? .local : .gmt
+                // Local time is also what Timelord 1.4 and `aft time serve` send (see `Serve.run()`).
+                let mode: TimeLordTimeZoneMode = gmt ? .gmt : TimeServerServiceConfiguration.Defaults.timeZoneMode
                 let date = result.date(mode: mode)
-                print("TimeLord Server: \(targetLabel)")
+                printLine("TimeLord Server: \(targetLabel)")
                 print("  Mac Epoch:     \(result.macTimestamp) (\(mode.displayName))")
                 print("  Time:          \(iso.string(from: date))")
                 print("  RTT:           \(String(format: "%.2f", result.roundTripSeconds * 1000)) ms")

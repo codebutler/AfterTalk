@@ -68,19 +68,48 @@ public struct CredentialRef: Codable, Equatable, Sendable {
     /// `password_env`, the macOS Keychain (`AFPKeychainStore`), the passwords saved by the desktop app
     /// for the same user (`SavedPasswordStore`), and `AFTERTALK_PASSWORD` for mode `env`.
     /// Without a password source the password is empty; nothing stored is sent unless asked for.
-    public func resolve(serverKey: String? = nil) -> (username: String?, password: String?, isGuest: Bool) {
-        resolve(serverKey: serverKey, savedPasswords: .app)
+    ///
+    /// - Parameter savedUsername: the user name of the saved server that the call names, used when the
+    ///   credentials give none.
+    public func resolve(
+        serverKey: String? = nil, savedUsername: String? = nil
+    ) -> (username: String?, password: String?, isGuest: Bool) {
+        resolve(serverKey: serverKey, savedUsername: savedUsername, savedPasswords: .app)
+    }
+
+    /// Throws when these credentials ask to sign in with a password but no user name is known. Without
+    /// this the login would quietly become a guest login.
+    ///
+    /// - Parameter savedUsername: as in ``resolve(serverKey:savedUsername:)``.
+    func requireUsername(savedUsername: String?) throws {
+        let mode = mode?.lowercased()
+        guard mode != "guest", [username, savedUsername].allSatisfy(Self.isBlank) else { return }
+        let asksForPassword = ["env", "saved", "keychain"].contains(mode) || password?.isEmpty == false
+            || passwordEnv?.isEmpty == false
+        guard asksForPassword else { return }
+        throw AfterTalkMCPError.invalidArgument(
+            "credentials.username is required to sign in with a password. Use credentials.mode \"guest\" to sign in as a guest."
+        )
+    }
+
+    /// Whether these credentials sign in without the user name and password of a saved server.
+    var usesOwnLogin: Bool {
+        mode?.lowercased() == "guest" || !Self.isBlank(username) || password?.isEmpty == false || passwordEnv?.isEmpty == false
+    }
+
+    private static func isBlank(_ name: String?) -> Bool {
+        name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
     }
 
     func resolve(
-        serverKey: String?, savedPasswords: SavedPasswordStore
+        serverKey: String?, savedUsername: String? = nil, savedPasswords: SavedPasswordStore
     ) -> (username: String?, password: String?, isGuest: Bool) {
         let lowerMode = mode?.lowercased()
         if lowerMode == "guest" {
             return (nil, nil, true)
         }
 
-        let effectiveUser = username?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveUser = (Self.isBlank(username) ? savedUsername : username)?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let user = effectiveUser, !user.isEmpty else {
             return (nil, nil, true)
         }

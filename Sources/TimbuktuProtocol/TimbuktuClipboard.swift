@@ -200,7 +200,7 @@ extension TimbuktuClient {
             clientPlatform: .macintosh,
             timeout: timeout
         )
-        defer { Task { await stream.close() } }
+        defer { await stream.close() }
 
         // Step 1: Request host clipboard (0xFB).
         try await stream.send(TimbuktuClipboardWire.encodePullStart())
@@ -303,7 +303,7 @@ extension TimbuktuClient {
             clientPlatform: .macintosh,
             timeout: timeout
         )
-        defer { Task { await stream.close() } }
+        defer { await stream.close() }
 
         // Step 1: Announce push size (0xFE + UInt32 BE).
         try await stream.send(TimbuktuClipboardWire.encodePushStart(allocBytes: allocSize))

@@ -183,7 +183,7 @@ public final class TimbuktuAppleTalkTransportProvider: TimbuktuTransportProvider
             throw TimbuktuError.malformedPacket("ATP transaction payload \(payload.count) B exceeds 508 B limit")
         }
         let socket = try await node.openSocket()
-        defer { Task { await socket.close() } }
+        defer { await socket.close() }
 
         let tid = allocateTID()
         return try await TimbuktuATP.transaction(

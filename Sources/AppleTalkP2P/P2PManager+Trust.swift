@@ -213,7 +213,12 @@ extension P2PManager {
         let key = peerID.lowercased()
         trustStore.updatePermissions(peerID: key, mutate)
         guard let updated = trustStore.trustedPeer(for: key) else { return }
+        await applyPermissions(of: updated)
+        notifCont.yield(.snapshotChanged)
+    }
 
+    private func applyPermissions(of updated: TrustedPeerRecord) async {
+        let key = updated.peerID
         if !updated.permissions.allowAppleShare {
             await attachedAFPServer?.disconnectPeer(peerID: key)
         }
@@ -226,7 +231,6 @@ extension P2PManager {
         if !updated.permissions.allowRouterBridge {
             await reconcileAutoLANBridge()
         }
-        notifCont.yield(.snapshotChanged)
     }
 
     /// Sets a per-share override (nil for the default, hidden, read-only, read and write).
@@ -239,6 +243,50 @@ extension P2PManager {
         }
         notifCont.yield(.snapshotChanged)
     }
+
+    #if !os(WASI)
+    /// Carries out what another process, usually an `aft p2p` command, wrote to the trust store.
+    /// That process has told the peer already, if it had to.
+    func applyOutsideTrustChanges() async {
+        let changes = trustStore.takeOutsideChanges()
+        guard !changes.peersBefore.isEmpty || !changes.newRequests.isEmpty || changes.hasNewBlocks else { return }
+        if changes.hasNewBlocks {
+            // Guests too, who have no record in the store.
+            let keys = Set(activeSessions.keys).union(pendingWebRTCTransports.keys).union(publicGuests.keys)
+            for key in keys where trustStore.isBlocked(key) { await endSession(peerID: key) }
+        }
+        for (key, before) in changes.peersBefore {
+            guard isRunning else { return }
+            guard let now = trustStore.trustedPeer(for: key) else {
+                await endTrust(peerID: key, revoked: before)
+                continue
+            }
+            guard let before else {
+                await prepareBridge(for: now)
+                // The other program may use other relays, and the peer drops our offer until it knows
+                // of the approval. It ignores a second approval.
+                await signalApproval(of: now, link: .inBackground)
+                continue
+            }
+            if before.permissions != now.permissions { await applyPermissions(of: now) }
+            if now.shareOverrides.contains(where: { $0.value == .hidden && before.shareOverrides[$0.key] != .hidden }) {
+                await attachedAFPServer?.disconnectPeer(peerID: key)
+            }
+        }
+        for request in changes.newRequests {
+            guard isRunning else { return }
+            switch request.direction {
+            case .incoming:
+                if trustStore.incomingRequests.contains(where: { $0.id == request.id }) {
+                    notifCont.yield(.incomingTrustRequest(request))
+                }
+            case .outgoing:
+                await subscribePairwise(with: request.peerID)
+            }
+        }
+        notifCont.yield(.snapshotChanged)
+    }
+    #endif
 
     private func prepareBridge(for peer: TrustedPeerRecord) async {
         if peer.permissions.allowRouterBridge {

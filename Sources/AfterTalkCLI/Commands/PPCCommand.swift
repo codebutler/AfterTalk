@@ -147,7 +147,7 @@ struct PPCCommand: AsyncParsableCommand {
                 mode: parent.root.globalOptions.mode,
                 replySocket: replySocket
             )
-            defer { Task { await io.close() } }
+            defer { await io.close() }
 
             let hosts = try await PPCClient.discoverHosts(
                 io: io,
@@ -193,7 +193,7 @@ struct PPCCommand: AsyncParsableCommand {
             if host.lowercased().hasPrefix("eppc://") {
                 let parsed = try parseEPPCHost(host)
                 let client = try await EPPCClient.connect(host: parsed.host, port: parsed.port)
-                defer { Task { await client.close() } }
+                defer { await client.close() }
                 ports = try await client.listPorts()
             } else {
                 let replySocket: UInt8 = 0x91
@@ -201,7 +201,7 @@ struct PPCCommand: AsyncParsableCommand {
                     mode: parent.root.globalOptions.mode,
                     replySocket: replySocket
                 )
-                defer { Task { await io.close() } }
+                defer { await io.close() }
                 let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
                 ports = try await PPCClient.listPorts(on: targetAddr, over: io, localSocket: replySocket)
             }
@@ -592,7 +592,7 @@ private func sendEvent(
         // rejects wildcard "=" on 'SREQ' with destPortErr (-906) (`04-ppc-eppc.md` §2.3-§2.4).
         let targetPort = try await EPPCClient.resolvePort(named: effectiveApp, host: parsed.host, port: parsed.port)
         let client = try await EPPCClient.connect(host: parsed.host, port: parsed.port)
-        defer { Task { await client.close() } }
+        defer { await client.close() }
         try await client.startSession(targetPort: targetPort, auth: auth)
         return try await client.sendAppleEvent(event, expectReply: expectReply)
     }
@@ -600,7 +600,7 @@ private func sendEvent(
     let auth = try await authOptions.resolveAuth()
     let replySocket: UInt8 = 0x92
     let (io, localAddr, _) = try await tx.openDatagramIO(mode: mode, replySocket: replySocket)
-    defer { Task { await io.close() } }
+    defer { await io.close() }
 
     let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
     // Query 'LPRT' first to obtain the exact PPCPortRec (name, portKindSelector, portTypeStr)
@@ -618,7 +618,7 @@ private func sendEvent(
         over: io,
         localSocket: replySocket
     )
-    defer { Task { await session.end() } }
+    defer { await session.end() }
     return try await session.sendAppleEvent(event, expectReply: expectReply, throwOnReplyError: false)
 }
 
@@ -801,7 +801,7 @@ private func withPPCSender(
         let auth = try await authOptions.resolveAuth(fallbackUser: parsed.username)
         let targetPort = try await EPPCClient.resolvePort(named: effectiveApp, host: parsed.host, port: parsed.port)
         let client = try await EPPCClient.connect(host: parsed.host, port: parsed.port)
-        defer { Task { await client.close() } }
+        defer { await client.close() }
         try await client.startSession(targetPort: targetPort, auth: auth)
         try await body(client)
         return
@@ -810,7 +810,7 @@ private func withPPCSender(
     let auth = try await authOptions.resolveAuth()
     let replySocket: UInt8 = 0x92
     let (io, localAddr, _) = try await tx.openDatagramIO(mode: mode, replySocket: replySocket)
-    defer { Task { await io.close() } }
+    defer { await io.close() }
 
     let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
     let targetPort = try await PPCClient.resolvePort(
@@ -826,7 +826,7 @@ private func withPPCSender(
         over: io,
         localSocket: replySocket
     )
-    defer { Task { await session.end() } }
+    defer { await session.end() }
     try await body(session)
 }
 

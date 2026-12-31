@@ -7,6 +7,7 @@
 
 #if !os(WASI)
 import Foundation
+import Utilities
 
 /// Range-checked conversions for numeric MCP tool arguments.
 enum MCPArgument {
@@ -26,6 +27,27 @@ enum MCPArgument {
     /// Converts caller-supplied seconds to whole milliseconds, limited to 0 seconds through 24 hours.
     static func milliseconds(seconds: Double) -> Int {
         Int((boundedSeconds(seconds) * 1000.0).rounded())
+    }
+
+    /// Decodes a piece of a UTF-8 text whose first and last characters may have been cut.
+    ///
+    /// A character has up to three continuation bytes (`10xxxxxx`) after its first byte (RFC 3629, §3), so
+    /// at most three bytes are dropped at each end. Returns `nil` when the rest is not UTF-8.
+    static func utf8Text(inWindow bytes: Data) -> String? {
+        let start = bytes.prefix(3).prefix { $0 & 0xC0 == 0x80 }.count
+        var window = bytes.dropFirst(start)
+        if let text = String(data: window, encoding: .utf8) { return text }
+        guard let last = window.lastIndex(where: { $0 & 0xC0 != 0x80 }), window.endIndex - last <= 3 else { return nil }
+        // Only a character that is really unfinished may be dropped.
+        let length = switch window[last] {
+        case 0xC2...0xDF: 2
+        case 0xE0...0xEF: 3
+        case 0xF0...0xF4: 4
+        default: 1
+        }
+        guard window.endIndex - last < length else { return nil }
+        window = window[..<last]
+        return String(data: window, encoding: .utf8)
     }
 
     /// Returns `raw` (or `fallback` when omitted) as a UDP/TCP port. `0` asks for an ephemeral port.
@@ -128,14 +150,13 @@ enum MCPLocalPathGuard {
     static func resolve(_ rawPath: String, allowedRoots: [String]?) throws -> String {
         let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
         guard let allowedRoots else { return expanded }
-        let resolved = resolvingLinks(expanded)
-        // Foundation leaves a link whose target does not exist as it is. Writing to it would create
-        // the target, wherever that is.
-        guard (try? FileManager.default.destinationOfSymbolicLink(atPath: resolved)) == nil else {
+        let resolvedURL = URL(fileURLWithPath: expanded).resolvingExistingSymlinks
+        guard !resolvedURL.isSymbolicLinkItself else {
             throw AfterTalkMCPError.accessDenied("'\(rawPath)' is a symbolic link to a file that does not exist.")
         }
+        let resolved = resolvedURL.path
         let isAllowed = allowedRoots.contains { root in
-            let rootPath = resolvingLinks(MCPPathNormalizer.expandLocalPath(root))
+            let rootPath = URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath(root)).resolvingExistingSymlinks.path
             return resolved == rootPath || resolved.hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/")
         }
         guard isAllowed else {
@@ -144,27 +165,6 @@ enum MCPLocalPathGuard {
             )
         }
         return resolved
-    }
-
-    /// Resolves links in the longest existing part of `path`, so a file that is yet to be created is
-    /// judged by the real location of its parent folder.
-    private static func resolvingLinks(_ path: String) -> String {
-        var existing = URL(fileURLWithPath: path).standardizedFileURL
-        var missing: [String] = []
-        // `attributesOfItem` does not follow a final link, so a dangling link counts as existing.
-        while existing.path != "/", (try? FileManager.default.attributesOfItem(atPath: existing.path)) == nil {
-            missing.append(existing.lastPathComponent)
-            existing.deleteLastPathComponent()
-        }
-        var resolved = existing.resolvingSymlinksInPath()
-        if !missing.isEmpty, (try? FileManager.default.destinationOfSymbolicLink(atPath: resolved.path)) != nil {
-            // Keep the dangling link itself, so that ``resolve(_:allowedRoots:)`` refuses it.
-            return resolved.path
-        }
-        for name in missing.reversed() {
-            resolved.appendPathComponent(name)
-        }
-        return resolved.standardizedFileURL.path
     }
 }
 #endif

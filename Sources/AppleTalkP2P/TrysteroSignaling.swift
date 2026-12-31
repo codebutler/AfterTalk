@@ -156,19 +156,36 @@ public actor InMemorySignalingHub {
     }
 }
 
+/// The events of a signaling transport, as a new stream for each time it is started.
+///
+/// Cancelling the task that waits for the next element ends an `AsyncStream` for good, so a node that
+/// is stopped and started again cannot go on with the old one.
+private final class SignalingEventStream: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = AsyncStream.makeStream(of: SignalingEvent.self)
+
+    var events: AsyncStream<SignalingEvent> { lock.withLock { current.stream } }
+    var continuation: AsyncStream<SignalingEvent>.Continuation { lock.withLock { current.continuation } }
+
+    func renew() {
+        let old = lock.withLock {
+            defer { current = AsyncStream.makeStream(of: SignalingEvent.self) }
+            return current.continuation
+        }
+        old.finish()
+    }
+}
+
 public final class InMemorySignalingClient: SignalingTransport, @unchecked Sendable {
     private let hub: InMemorySignalingHub
     private let id = UUID()
-    public let events: AsyncStream<SignalingEvent>
-    private let continuation: AsyncStream<SignalingEvent>.Continuation
+    private let eventStream = SignalingEventStream()
+    public var events: AsyncStream<SignalingEvent> { eventStream.events }
     private let lock = NSLock()
     private var started = false
 
     public init(hub: InMemorySignalingHub) {
         self.hub = hub
-        let (stream, cont) = AsyncStream.makeStream(of: SignalingEvent.self)
-        self.events = stream
-        self.continuation = cont
     }
 
     public func start() async {
@@ -178,13 +195,14 @@ public final class InMemorySignalingClient: SignalingTransport, @unchecked Senda
             return true
         }
         if shouldReg {
-            await hub.register(id: id, continuation: continuation)
+            await hub.register(id: id, continuation: eventStream.continuation)
         }
     }
 
     public func stop() async {
-        lock.withLock { started = false }
+        guard lock.withLock({ defer { started = false }; return started }) else { return }
         await hub.unregister(id: id)
+        eventStream.renew()
     }
 
     public func subscribe(topicTag: String, since: Int64?) async {
@@ -478,8 +496,8 @@ public actor NostrRelayPool: SignalingTransport {
     private var maintainTask: Task<Void, Never>?
     private var isRunning = false
 
-    public nonisolated let events: AsyncStream<SignalingEvent>
-    private let continuation: AsyncStream<SignalingEvent>.Continuation
+    private nonisolated let eventStream = SignalingEventStream()
+    public nonisolated var events: AsyncStream<SignalingEvent> { eventStream.events }
 
     /// - Parameter pingInterval: Silence after which a relay is pinged. After three times that
     ///   without an answer the connection is closed and made again.
@@ -492,9 +510,6 @@ public actor NostrRelayPool: SignalingTransport {
         var sec = Data(count: 32)
         for i in 0..<32 { sec[i] = UInt8.random(in: 0...255) }
         self.ephemeralNostrSecret = sec
-        let (stream, cont) = AsyncStream.makeStream(of: SignalingEvent.self)
-        self.events = stream
-        self.continuation = cont
         var initialMap: [String: SignalingRelayStatus] = [:]
         for url in self.relayURLs {
             initialMap[url] = SignalingRelayStatus(url: url, state: .disconnected)
@@ -529,6 +544,14 @@ public actor NostrRelayPool: SignalingTransport {
 
     public func stop() async {
         lifecycleGeneration &+= 1
+        if isRunning {
+            // The next start is a new beginning: its owner subscribes again, and what was still
+            // unread must not count as seen.
+            eventStream.renew()
+            subscriptions.removeAll()
+            seenEventIDs.removeAll()
+            seenOrder.removeAll()
+        }
         isRunning = false
         maintainTask?.cancel()
         maintainTask = nil
@@ -676,6 +699,7 @@ public actor NostrRelayPool: SignalingTransport {
         let path = url.path.isEmpty ? "/" : url.path
 
         let wsPromise = group.next().makePromise(of: (any Channel).self)
+        var connection: (any Channel)?
         do {
             let sslContext: NIOSSLContext?
             if useTLS {
@@ -734,6 +758,7 @@ public actor NostrRelayPool: SignalingTransport {
                 }
 
             let rawChannel = try await bootstrap.connect(host: host, port: port).get()
+            connection = rawChannel
             guard isRunning, expectedGeneration == nil || lifecycleGeneration == expectedGeneration else {
                 try? await rawChannel.close().get()
                 wsPromise.fail(ChannelError.eof)
@@ -775,6 +800,8 @@ public actor NostrRelayPool: SignalingTransport {
             }
         } catch {
             wsPromise.fail(error)
+            // A relay that accepts the connection but never answers would keep it open for ever.
+            connection?.close(promise: nil)
             guard relayURLs.contains(urlString), channels[urlString]?.isActive != true else { return }
             let prevErr = relayStatusMap[urlString]
             relayStatusMap[urlString] = SignalingRelayStatus(
@@ -828,7 +855,7 @@ public actor NostrRelayPool: SignalingTransport {
             return
         }
         recordSeen(ev.id)
-        continuation.yield(ev)
+        eventStream.continuation.yield(ev)
     }
 
     private func recordSeen(_ id: String) {

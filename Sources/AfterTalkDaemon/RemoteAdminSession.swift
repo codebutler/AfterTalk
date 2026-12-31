@@ -546,6 +546,8 @@ public actor RemoteAdminClient {
     private var onEvent: (@Sendable (DaemonEvent) async -> Void)?
     private var onBinaryTunnelFrame: (@Sendable (Data) async -> Void)?
     private var isClosed = false
+    /// The tunnels over this connection, see `makeBinaryTunnelMultiplexer(onOpenChannel:)`.
+    private var tunnels: BinaryTunnelMultiplexer?
     /// Set when the daemon has closed the connection. Nothing reads replies after that, so a
     /// later request would wait forever.
     private var connectionEnded = false
@@ -600,6 +602,7 @@ public actor RemoteAdminClient {
         }
         connectionEnded = true
         failAllPending(with: DaemonError.operationFailed("Remote daemon connection closed."))
+        await tunnels?.closeAll(reason: "Remote daemon connection closed.")
     }
 
     /// Attaches a ``BinaryTunnelMultiplexer`` to this client's Plane 2 frames so
@@ -617,6 +620,10 @@ public actor RemoteAdminClient {
         )
         self.onBinaryTunnelFrame = { frame in
             await mux.handleIncomingFrame(frame)
+        }
+        tunnels = mux
+        if connectionEnded || isClosed {
+            Task { await mux.closeAll(reason: "Remote daemon connection closed.") }
         }
         return mux
     }
@@ -677,6 +684,7 @@ public actor RemoteAdminClient {
         receiveTask?.cancel()
         receiveTask = nil
         failAllPending(with: DaemonError.operationFailed("Remote admin client closed."))
+        await tunnels?.closeAll(reason: "Remote admin client closed.")
         await transport.close()
     }
 }
@@ -697,6 +705,7 @@ public actor LocalAdminControlServer {
     private let bindHost: String
     private let requestedPort: UInt16
     private let group: MultiThreadedEventLoopGroup
+    private var isStopped = false
     private var serverChannel: (any Channel)?
     private let connections = AdminConnectionTracker()
     public private(set) var boundPort: UInt16 = 0
@@ -731,6 +740,7 @@ public actor LocalAdminControlServer {
             .serverChannelOption(.backlog, value: 64)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(.socketOption(.so_reuseaddr), value: 1)
+            .detectingLostPeers()
             .childChannelInitializer { channel in
                 tracker.add(channel)
                 let (stream, cont) = AsyncStream.makeStream(of: Data.self)
@@ -755,13 +765,41 @@ public actor LocalAdminControlServer {
         return self.boundPort
     }
 
+    /// Stops the server for good. Does nothing the second time.
     public func stop() async {
+        guard !isStopped else { return }
+        isStopped = true
         if let ch = serverChannel {
             try? await ch.close().get()
             serverChannel = nil
         }
         await connections.shutDown(group)
         try? await group.shutdownGracefully()
+    }
+
+    /// Most requests of one connection that are worked on at once.
+    private static let maximumConcurrentRequests = 32
+
+    private static func answer(
+        _ request: DaemonRequest,
+        id: UInt64,
+        role: AdminRole,
+        dispatcher: RemoteAdminDispatcher,
+        sender: AdminRecordSender
+    ) async {
+        let response = await dispatcher.handle(request: request, role: role)
+        do {
+            try await sender.send(try AdminWireFraming.encodeControl(.response(id: id, response: response)))
+        } catch {
+            // A data channel refuses messages over its limit. Without any answer the client would
+            // wait for one.
+            let failure = DaemonResponse.error(
+                code: "too_large", message: "The answer could not be sent: \(error.localizedDescription)"
+            )
+            if let out = try? AdminWireFraming.encodeControl(.response(id: id, response: failure)) {
+                try? await sender.send(out)
+            }
+        }
     }
 
     /// Runs one admin connection: handshake, then control and tunnel frames until it closes.
@@ -855,38 +893,38 @@ public actor LocalAdminControlServer {
             }
         )
 
-        // Dispatch subsequent CBOR control frames and Plane 2 binary tunnel frames.
-        while let record = await iterator.next() {
-            transport.frameConsumed(byteCount: record.count)
-            // An altered, missing or repeated record ends the session.
-            guard let frame = try? client.opener.open(record) else { break }
-            guard await dispatcher.isSessionAuthorized(sessionID) else { break }
-            guard let kind = AdminWireFraming.peekKind(frame) else { continue }
-            switch kind {
-            case .cborControl:
-                if let env = try? AdminWireFraming.decodeControl(frame),
-                   case .request(let reqID, let req) = env {
-                    let resp = await dispatcher.handle(request: req, role: role)
-                    do {
-                        try await sender.send(try AdminWireFraming.encodeControl(.response(id: reqID, response: resp)))
-                    } catch {
-                        // A data channel refuses messages over its limit. Without any answer the
-                        // client would wait for one.
-                        let failure = DaemonResponse.error(
-                            code: "too_large", message: "The answer could not be sent: \(error.localizedDescription)"
-                        )
-                        if let out = try? AdminWireFraming.encodeControl(.response(id: reqID, response: failure)) {
-                            try? await sender.send(out)
-                        }
+        // Dispatch subsequent CBOR control frames and Plane 2 binary tunnel frames. A request can take
+        // long, such as a backup, and must not hold up its own `cancel`, other requests or the
+        // tunnels, so each has its own task.
+        await withTaskGroup(of: Void.self) { requests in
+            var unfinished = 0
+            while let record = await iterator.next() {
+                transport.frameConsumed(byteCount: record.count)
+                // An altered, missing or repeated record ends the session.
+                guard let frame = try? client.opener.open(record) else { break }
+                guard await dispatcher.isSessionAuthorized(sessionID) else { break }
+                guard let kind = AdminWireFraming.peekKind(frame) else { continue }
+                switch kind {
+                case .cborControl:
+                    guard let envelope = try? AdminWireFraming.decodeControl(frame),
+                          case .request(let id, let request) = envelope else { continue }
+                    if unfinished >= maximumConcurrentRequests {
+                        await requests.next()
+                        unfinished -= 1
                     }
+                    unfinished += 1
+                    requests.addTask {
+                        await answer(request, id: id, role: role, dispatcher: dispatcher, sender: sender)
+                    }
+                case .binaryTunnel:
+                    await mux.handleIncomingFrame(frame)
                 }
-            case .binaryTunnel:
-                await mux.handleIncomingFrame(frame)
             }
+            await dispatcher.unregisterSession(sessionID)
+            await mux.closeAll()
+            await transport.close()
+            // A request that still runs, such as a backup, ends by itself.
         }
-        await dispatcher.unregisterSession(sessionID)
-        await mux.closeAll()
-        await transport.close()
     }
 }
 
@@ -936,6 +974,7 @@ public enum LocalAdminControlClientConnector {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let (rawStream, cont) = AsyncStream.makeStream(of: Data.self)
         let bootstrap = ClientBootstrap(group: group)
+            .detectingLostPeers()
             .channelInitializer { channel in
                 channel.pipeline.addHandler(LengthPrefixedFrameHandler(continuation: cont, budget: nil))
             }

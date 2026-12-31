@@ -841,8 +841,11 @@ struct P2PLinkAndGuestTests {
         await node.recoverLinks()
         #expect(await node.snapshot().connectionStates[bob.peerID] == .connecting)
         signaling.setRelayCount(1)
-        await node.recoverLinks()
-        #expect(await poll { signaling.contents(pairTopic).count == 2 })
+        // The node only looks at links that are fully set up, which may be a moment after the offer.
+        #expect(await poll {
+            await node.recoverLinks()
+            return signaling.contents(pairTopic).count == 2
+        })
         await node.stop()
     }
 

@@ -5,6 +5,45 @@
 
 import Foundation
 import NIOCore
+import NIOPosix
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
+
+/// TCP keep-alive (RFC 1122 §4.2.3.6) for admin connections, which may be silent for hours. A peer
+/// that vanished without closing, such as a sleeping laptop, is noticed after about two minutes. Its
+/// session would otherwise keep one of the few places for good.
+private let keepAliveOptions: [(option: ChannelOptions.Types.SocketOption, value: SocketOptionValue)] = {
+    #if canImport(Darwin)
+    let idle = TCP_KEEPALIVE
+    #else
+    let idle = TCP_KEEPIDLE
+    #endif
+    return [
+        (.init(level: .socket, name: .so_keepalive), 1),
+        (.init(level: .tcp, name: .init(rawValue: idle)), 60),
+        (.init(level: .tcp, name: .init(rawValue: TCP_KEEPINTVL)), 15),
+        (.init(level: .tcp, name: .init(rawValue: TCP_KEEPCNT)), 4),
+    ]
+}()
+
+extension ServerBootstrap {
+    /// Closes accepted connections whose peer is gone.
+    func detectingLostPeers() -> ServerBootstrap {
+        keepAliveOptions.reduce(self) { $0.childChannelOption($1.option, value: $1.value) }
+    }
+}
+
+extension ClientBootstrap {
+    /// Closes the connection when the peer is gone.
+    func detectingLostPeers() -> ClientBootstrap {
+        keepAliveOptions.reduce(self) { $0.channelOption($1.option, value: $1.value) }
+    }
+}
 
 /// Open connections of one admin listener and the tasks that serve them.
 ///

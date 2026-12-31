@@ -264,13 +264,15 @@ extension StandaloneMCPBackend {
         ]
         if shouldDecodeText {
             let decoded: String
-            if lowerEnc == "utf8", let u = String(data: rawData, encoding: .utf8) {
+            var isUTF8 = false
+            if lowerEnc == "utf8", let u = MCPArgument.utf8Text(inWindow: rawData) {
                 decoded = u
+                isUTF8 = true
             } else {
                 decoded = MacRomanCodec.decode(rawData) ?? String(decoding: rawData, as: UTF8.self)
             }
             let normalizedNewlines = decoded.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            out["encoding"] = .string(lowerEnc == "utf8" ? "utf8" : "macroman")
+            out["encoding"] = .string(isUTF8 ? "utf8" : "macroman")
             out["text"] = .string(normalizedNewlines)
         } else {
             out["encoding"] = .string("base64")
