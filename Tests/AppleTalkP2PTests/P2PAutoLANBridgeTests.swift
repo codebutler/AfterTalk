@@ -22,6 +22,10 @@ import Testing
 @testable import AppleTalkP2P
 import AFPServer
 
+/// How long to wait for a step that normally takes milliseconds. GitHub's macOS runners have stopped
+/// the whole test process for more than 20 seconds, during which the clock goes on.
+private let patience = Duration.seconds(60)
+
 /// Deterministic in-memory L2 Ethernet switch connecting `QueuedFrameDevice` ports for
 /// zero-root end-to-end EtherTalk + AppleTalkRouter + P2PManager tests.
 private final class AutoBridgeTestSwitch: @unchecked Sendable {
@@ -277,7 +281,7 @@ struct P2PAutoLANBridgeTests {
 
         // Wait for BOTH auto-started soft-seed routers to seed their local cables and exchange P2P routes
         var bridgeReady = false
-        let readyDeadline = ContinuousClock.now + .seconds(8)
+        let readyDeadline = ContinuousClock.now + patience
         while ContinuousClock.now < readyDeadline {
             let snapA = await managerA.snapshot()
             let routerSnapA = await managerA.activeBridgeRouterSnapshot()
@@ -388,7 +392,7 @@ struct P2PAutoLANBridgeTests {
         )
 
         var discoveredRemoteAddr: AppleTalkAddress?
-        let nbpDeadline = ContinuousClock.now + .seconds(5)
+        let nbpDeadline = ContinuousClock.now + patience
         while ContinuousClock.now < nbpDeadline && discoveredRemoteAddr == nil {
             let nextPkt = try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
                 group.addTask { try await localMacService.readDDP() }
@@ -419,7 +423,7 @@ struct P2PAutoLANBridgeTests {
         )
 
         var gotEchoReply = false
-        let echoDeadline = ContinuousClock.now + .seconds(5)
+        let echoDeadline = ContinuousClock.now + patience
         while ContinuousClock.now < echoDeadline && !gotEchoReply {
             let nextPkt = try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
                 group.addTask { try await localMacService.readDDP() }
@@ -1158,7 +1162,7 @@ struct P2PAutoLANBridgeTests {
         // Wait for Host A's auto-bridge to seed HomeLAN AND learn Peer B's standalone
         // control announcement ("RemoteFriend") over the reliable "ctrl" channel.
         var converged = false
-        let convDeadline = ContinuousClock.now + .seconds(5)
+        let convDeadline = ContinuousClock.now + patience
         while ContinuousClock.now < convDeadline {
             if let snap = await managerA.activeBridgeRouterSnapshot() {
                 let hasLocal = snap.ports.contains { $0.id == "en0" && $0.isSeeded }
@@ -1206,7 +1210,7 @@ struct P2PAutoLANBridgeTests {
         )
 
         var discoveredPeerB: AppleTalkAddress?
-        let nbpDeadline = ContinuousClock.now + .seconds(5)
+        let nbpDeadline = ContinuousClock.now + patience
         while ContinuousClock.now < nbpDeadline && discoveredPeerB == nil {
             let nextPkt = try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
                 group.addTask { try await localMacService.readDDP() }
