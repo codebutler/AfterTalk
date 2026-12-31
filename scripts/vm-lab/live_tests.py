@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import json
 import os
 import random
@@ -22,7 +23,7 @@ import time
 import traceback
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -39,6 +40,7 @@ from live_mac import (  # noqa: E402
     log,
     macbinary,
     print_screenshots,
+    run,
     wait_until,
 )
 
@@ -210,6 +212,7 @@ class Lab:
         for server in self.servers:
             server.stop()
         self.network.__exit__()
+        self.mac.disk.unlink(missing_ok=True)  # Together the disks nearly fill a GitHub runner
 
     def start_file_server(self, network: Optional[Network] = None) -> Server:
         server = Server("file server", [
@@ -751,13 +754,34 @@ def test_server_killed(lab: Lab) -> None:
 
 def test_macip(lab: Lab) -> None:
     """Copy files over TCP/IP carried inside AppleTalk by the MacIP gateway."""
-    add_files(lab)
-    lab.start_macip()
-    server = lab.start_ip_file_server(5480 + lab.index)
-    lab.boot()
-    configure_macip(lab)
-    lab.mount_by_address(server, f"192.168.199.1:{5480 + lab.index}")
-    copy_both_ways(lab)
+    with nearly_full_disk(lab):
+        add_files(lab)
+        lab.start_macip()
+        server = lab.start_ip_file_server(5480 + lab.index)
+        lab.boot()
+        configure_macip(lab)
+        lab.mount_by_address(server, f"192.168.199.1:{5480 + lab.index}")
+        copy_both_ways(lab)
+
+
+@contextlib.contextmanager
+def nearly_full_disk(lab: Lab) -> Iterator[None]:
+    """Share a folder on a disk with less than 2 GB free, and far more used than the Mac has room for.
+
+    The Finder once took the disk's used space for the size of the shared files and refused to copy them.
+    """
+    image, disk = lab.dir / "server-disk.img", lab.dir / "server-disk"
+    disk.mkdir()
+    run(["truncate", "-s", "2G", str(image)])
+    run(["mkfs.ext4", "-q", "-m", "0", str(image)])
+    run(["mount", "-o", "loop", str(image), str(disk)])
+    try:
+        run(["fallocate", "-l", "600M", str(disk / "filler")])
+        lab.share = disk / "share"
+        lab.share.mkdir()
+        yield
+    finally:
+        run(["umount", "--lazy", str(disk)])  # The file server still has it open
 
 
 def close_panel(lab: Lab, name: str) -> None:
