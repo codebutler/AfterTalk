@@ -550,6 +550,23 @@ public final class FuseMountSession: @unchecked Sendable {
         }
         source.resume()
 
+        // Once the volume is unmounted from outside (`fusermount3 -u`, a file manager's Eject),
+        // epoll reports only `EPOLLERR` for `/dev/fuse` (Linux `fuse_dev_poll`). Dispatch read
+        // sources ignore that and re-arm in a busy loop, so look for the error with `poll(2)`.
+        let detachTimer = DispatchSource.makeTimerSource(queue: ioQueue)
+        detachTimer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(200))
+        detachTimer.setEventHandler { [weak self] in
+            // A cancelled source may have closed the descriptor already.
+            guard !sourceBox.source.isCancelled else { return }
+            var state = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            guard Glibc.poll(&state, 1, 0) > 0, state.revents & Int16(POLLERR) != 0 else { return }
+            self?.logger.info("FUSE device detached (volume unmounted)")
+            streamCont.finish()
+            sourceBox.source.cancel()
+        }
+        detachTimer.resume()
+        defer { detachTimer.cancel() }
+
         await withTaskCancellationHandler {
             for await requestFrame in requestStream {
                 if Task.isCancelled || isStopRequested() {

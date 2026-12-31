@@ -741,6 +741,25 @@ struct AFPFuseEndToEndTests {
         #expect(crHdr.error == -FuseErrno.erofs.rawValue)
     }
 
+    @Test("Names over the AFP 2.x limit of 31 characters fail with ENAMETOOLONG")
+    func longNames() async throws {
+        let rig = try await TestFuseRig.create()
+        let name = String(repeating: "n", count: 32)
+        let (lookup, _) = try decodeReply(await rig.fs.handleRequest(
+            makeRequest(opcode: .lookup, unique: 90, nodeid: 1, payload: cStringPayload(name))
+        ))
+        #expect(lookup.error == -FuseErrno.enametoolong.rawValue)
+
+        var folder = Data()
+        folder.appendLE32(0o755)
+        folder.appendLE32(0o022)
+        folder.append(cStringPayload(name))
+        let (mkdir, _) = try decodeReply(await rig.fs.handleRequest(
+            makeRequest(opcode: .mkdir, unique: 91, nodeid: 1, payload: folder)
+        ))
+        #expect(mkdir.error == -FuseErrno.enametoolong.rawValue)
+    }
+
     #if os(Linux)
     @Test("Live Linux kernel /dev/fuse mount via fusermount3 exercises real VFS file/dir/xattr syscalls")
     func liveLinuxKernelFuseMount() async throws {
