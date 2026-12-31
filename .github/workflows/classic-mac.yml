@@ -61,6 +61,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             basilisk2 hfsutils xvfb xdotool imagemagick ghostscript socat \
             fuse3 qemu-system-ppc openbios-ppc seabios genisoimage \
+            nftables ethtool \
             g++ make tcpdump libpcap-dev libxext-dev libx11-dev xfonts-base
 
       - name: Restore SheepShaver
