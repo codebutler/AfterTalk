@@ -7,7 +7,10 @@ extension UIComponent {
         return modifier(
             after: {
                 if ImGui.IsItemHovered(flags) {
-                    Tooltip.show(text)
+                    // An item reached with the keyboard also counts as hovered, wherever the pointer is.
+                    let (min, max) = (ImGui.GetItemRectMin(), ImGui.GetItemRectMax())
+                    let underPointer = ImGui.IsMouseHoveringRect(min, max)
+                    Tooltip.show(text, at: underPointer ? .pointer : .below(min: min, max: max))
                 }
             }
         )

@@ -958,6 +958,10 @@ private final class MockNativeWindowHost: NativeWindowHost {
         if let mouse = mousePositionByKey[handle.key] {
             io.pointee.AddMousePosEvent(mouse.x, mouse.y)
         }
+        if let key = pressedKeysByWindow.removeValue(forKey: handle.key) {
+            io.pointee.AddKeyEvent(key, true)
+            io.pointee.AddKeyEvent(key, false)
+        }
         return true
     }
 
@@ -984,6 +988,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
 
     func repositionPopup(_ handle: NativeWindowHandle, parentKey: String, relativeAnchor: ImVec2, size: ImVec2) {
         handle.currentSize = size
+        popupAnchorByKey[handle.key] = relativeAnchor
     }
 
     func showWindow(_ handle: NativeWindowHandle, focus: Bool) {
@@ -1005,6 +1010,8 @@ private final class MockNativeWindowHost: NativeWindowHost {
 
     var snapshotURLs: [URL] = []
     var mousePositionByKey: [String: ImVec2] = [:]
+    var pressedKeysByWindow: [String: ImGuiKey] = [:]
+    var popupAnchorByKey: [String: ImVec2] = [:]
 
     func captureSnapshot(handles: [NativeWindowHandle], focusedKey: String?, focusedOnly: Bool, to url: URL) {
         snapshotURLs.append(url)
@@ -1249,6 +1256,17 @@ struct NativeWindowManagerLifecycleTests {
         host.isAppActive = false
         stepFrames()
         #expect(mgr.activeOverlayCount == 0)
+
+        // Tabbing to the button shows its tooltip under it, not at the pointer.
+        host.isAppActive = true
+        host.mousePositionByKey["###main"] = ImVec2(-500, -500)
+        stepFrames()
+        #expect(mgr.activeOverlayCount == 0)
+        host.popupAnchorByKey.removeAll()
+        host.pressedKeysByWindow["###main"] = ImGuiKey_Tab
+        stepFrames()
+        #expect(mgr.activeOverlayCount == 1)
+        #expect((host.popupAnchorByKey.values.first?.y ?? 0) > 100)
     }
 
     @Test("Native combo popup opens, renders, and dismisses without crashing")
