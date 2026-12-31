@@ -1,5 +1,5 @@
 // ANAMockFileTransfer.swift
-// AppleNetworkAssistant
+// TestSupport
 //
 // Authentic `'TRAN'` Copy Items (`0x28` / `0x0F` / `0x2A` / `0x02`) & Quit Applications (`0x41`)
 // receiver state machine for `ANAMockClientAgent`, enabling unit & loopback testing of:
@@ -10,6 +10,7 @@
 // - Copy and Open automatic application launch upon `0x0F sub=2` commit
 // - Authentic Quit Applications (`0x41`) clearing non-Finder running apps and error injection
 
+public import AppleNetworkAssistant
 import Foundation
 
 /// Configuration overrides for mock Copy Items and Quit Applications tests.
@@ -221,11 +222,11 @@ extension ANAMockClientAgent {
     /// Handle `0x0F` File Transfer Data/Metadata/Finish/Abort block (`ARD Agent` `Handler_0x0f`).
     internal func handleMockFileTransferData(_ payload: Data, from peer: PeerKey) async {
         guard payload.count >= 20 else { return }
-        let sub = ANAWireCodec.readBE16(payload, at: 0x00)
-        let sessionID = ANAWireCodec.readBE16(payload, at: 0x02)
-        let windowID = Int32(bitPattern: ANAWireCodec.readBE32(payload, at: 0x0C))
-        let packetIndex = ANAWireCodec.readBE16(payload, at: 0x10)
-        let maxPacketIndex = ANAWireCodec.readBE16(payload, at: 0x12)
+        let sub = readBE16(payload, at: 0x00)
+        let sessionID = readBE16(payload, at: 0x02)
+        let windowID = Int32(bitPattern: readBE32(payload, at: 0x0C))
+        let packetIndex = readBE16(payload, at: 0x10)
+        let maxPacketIndex = readBE16(payload, at: 0x12)
 
         guard let start = fileTransferState.activeStart, start.sessionID == sessionID else {
             if sub == ANACopyConstants.subcommandFinish || sub == ANACopyConstants.subcommandAbort {
@@ -235,10 +236,10 @@ extension ANAMockClientAgent {
         }
 
         // Verify optional checksum when non-zero (`FUN_0002bd30`).
-        let wireChecksum = ANAWireCodec.readBE16(payload, at: 0x04)
+        let wireChecksum = readBE16(payload, at: 0x04)
         if wireChecksum != 0 {
             var zeroed = payload
-            ANAWireCodec.writeBE16(&zeroed, at: 0x04, 0)
+            zeroed.replaceSubrange(zeroed.startIndex + 0x04 ..< zeroed.startIndex + 0x04 + 2, with: [0, 0])
             let computed = ANACopyWireCodec.computeBlockChecksum(zeroed)
             guard computed == wireChecksum else { return } // silently drop corrupted packet -> NACK!
         }
@@ -291,9 +292,9 @@ extension ANAMockClientAgent {
     /// Handle `0x2A` File Transfer Probe (`ARD Agent` `Handler_0x2a @ 0x0002e02c` & `FUN_000363f8`).
     internal func handleMockFileTransferProbe(_ payload: Data, from peer: PeerKey) async {
         guard payload.count >= 20 else { return }
-        let sessionID = ANAWireCodec.readBE16(payload, at: 0x02)
-        let windowID = Int32(bitPattern: ANAWireCodec.readBE32(payload, at: 0x0C))
-        let maxIdx = ANAWireCodec.readBE16(payload, at: 0x10)
+        let sessionID = readBE16(payload, at: 0x02)
+        let windowID = Int32(bitPattern: readBE32(payload, at: 0x0C))
+        let maxIdx = readBE16(payload, at: 0x10)
 
         if windowID == 0 {
             await handleMockFileTransferStart(payload, from: peer)
@@ -360,13 +361,13 @@ extension ANAMockClientAgent {
     }
 
     private func applyMockWindowPacket(_ payload: Data) {
-        let sub = ANAWireCodec.readBE16(payload, at: 0x00)
+        let sub = readBE16(payload, at: 0x00)
         if sub == ANACopyConstants.subcommandMetadata {
             fileTransferState.flushActiveFileForks()
             guard let meta = try? ANACopyWireCodec.decodeMetadataPacket(payload) else { return }
-            let fileType = ANAWireCodec.readBE32(meta.fInfo, at: 0)
-            let creator = ANAWireCodec.readBE32(meta.fInfo, at: 4)
-            let fFlags = ANAWireCodec.readBE16(meta.fInfo, at: 8)
+            let fileType = readBE32(meta.fInfo, at: 0)
+            let creator = readBE32(meta.fInfo, at: 4)
+            let fFlags = readBE16(meta.fInfo, at: 8)
             let item: ANACopyItem
             if meta.isDirectory {
                 item = ANACopyItem(
@@ -426,4 +427,16 @@ extension ANAMockClientAgent {
         desktopState.frontmostApplication = "Finder"
         await sendStatus(.ok, forOpcode: ANAOpcodes.logoutUser, to: peer)
     }
+}
+
+private func readBE16(_ data: Data, at offset: Int) -> UInt16 {
+    UInt16(truncatingIfNeeded: readBE(data, at: offset, count: 2))
+}
+
+private func readBE32(_ data: Data, at offset: Int) -> UInt32 {
+    readBE(data, at: offset, count: 4)
+}
+
+private func readBE(_ data: Data, at offset: Int, count: Int) -> UInt32 {
+    data.dropFirst(offset).prefix(count).reduce(0) { $0 << 8 | UInt32($1) }
 }

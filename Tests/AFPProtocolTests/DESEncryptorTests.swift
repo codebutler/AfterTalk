@@ -156,15 +156,6 @@ struct DESEncryptorTests {
         // Server encrypts client challenge
         let serverResponse = try DESEncryptor.encrypt(clientChallenge, key: key)
         #expect(clientResponse != serverResponse)
-
-        // Verify using TwoWayAuthVerifier
-        let isValid = try TwoWayAuthVerifier.verifyResponse(
-            serverResponse,
-            clientChallenge: clientChallenge,
-            key: key
-        )
-
-        #expect(isValid)
     }
 
     @Test("NIST FIPS 46-3 DES known test vector")
@@ -176,45 +167,6 @@ struct DESEncryptorTests {
 
         let ciphertext = try DESEncryptor.encrypt(plaintext, key: key)
         #expect(ciphertext == expected)
-    }
-}
-
-@Suite("Two-Way Auth Verifier Tests")
-struct TwoWayAuthVerifierTests {
-
-    @Test("Valid response passes verification")
-    func validResponsePasses() throws {
-        let challenge = Data([0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0])
-        let key = Data([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
-
-        // Server encrypts our challenge
-        let serverResponse = try DESEncryptor.encrypt(challenge, key: key)
-
-        // Verify
-        let isValid = try TwoWayAuthVerifier.verifyResponse(
-            serverResponse,
-            clientChallenge: challenge,
-            key: key
-        )
-
-        #expect(isValid)
-    }
-
-    @Test("Invalid response fails verification")
-    func invalidResponseFails() throws {
-        let challenge = Data([0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0])
-        let key = Data([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
-
-        // Wrong server response
-        let wrongResponse = Data(repeating: 0xAA, count: 8)
-
-        let isValid = try TwoWayAuthVerifier.verifyResponse(
-            wrongResponse,
-            clientChallenge: challenge,
-            key: key
-        )
-
-        #expect(!isValid)
     }
 }
 

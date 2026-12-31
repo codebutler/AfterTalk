@@ -377,6 +377,9 @@ final class AppState {
         browseScope = AppleTalkBrowseScope(persistedValue: defaults.string(forKey: Self.browseScopeDefaultsKey))
         macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         arapService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
+        p2pService.onConnectionFailure = { [weak self] title, message in
+            self?.showError(title: title, message: message)
+        }
         if let storedNode = defaults.string(forKey: Self.localNodeDefaultsKey), !storedNode.isEmpty {
             globalLocalNode = storedNode
         }

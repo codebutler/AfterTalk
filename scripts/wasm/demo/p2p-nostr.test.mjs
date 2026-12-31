@@ -19,6 +19,8 @@ import {
   bytesToHex,
   createSignedDirectoryCard,
   createSignedInboxMessage,
+  createVersionNotice,
+  P2P_PROTOCOL_VERSION,
   decryptPairwiseSignal,
   deriveNodeIdentity,
   derivePairwiseKey,
@@ -34,6 +36,7 @@ import {
   verifyNostrEvent,
   verifySignedDirectoryCard,
   verifySignedInboxMessage,
+  verifyVersionNotice,
 } from './p2p-crypto.mjs';
 import { NostrRelayPool } from './p2p-nostr.mjs';
 import {
@@ -586,7 +589,7 @@ test('expired and replayed pairwise signals are ignored and bye needs the sessio
   const key = derivePairwiseKey(alice, bob.encryptionPublicKeyHex);
   const now = Math.floor(Date.now() / 1000);
   const send = async (fields) => {
-    const sealed = await encryptPairwiseSignal({ fromPeerID: alice.peerID, timestamp: now, ...fields }, key);
+    const sealed = await encryptPairwiseSignal({ version: P2P_PROTOCOL_VERSION, fromPeerID: alice.peerID, timestamp: now, ...fields }, key);
     await bridge._handlePairwiseEvent(info, sealed);
     return sealed;
   };
@@ -682,6 +685,7 @@ test('only the ddp and ctrl DataChannels of an offer are used', async () => {
   bridge.start();
   bridge._registerPairwisePeer(alice.peerID, alice.encryptionPublicKeyHex, 'Alice', false);
   await bridge._handlePairwiseEvent(bridge._pairwisePeers.get(alice.peerID), await encryptPairwiseSignal({
+    version: P2P_PROTOCOL_VERSION,
     kind: 'offer', fromPeerID: alice.peerID, sessionNonce: 'one', sdp: 'v=0', timestamp: Math.floor(Date.now() / 1000),
   }, derivePairwiseKey(alice, bob.encryptionPublicKeyHex)));
   const session = bridge._webrtcSessions.get(alice.peerID);
@@ -691,5 +695,80 @@ test('only the ddp and ctrl DataChannels of an offer are used', async () => {
   const ddp = channel('ddp');
   session.pc.ondatachannel({ channel: ddp });
   assert.equal(session.ddpDc, ddp);
+  bridge.stop();
+});
+
+// The Swift side of these values is `P2PProtocolVersionTests.swift`.
+test('the signed bytes of a card, an inbox message and a version notice match Swift', () => {
+  const alice = seededIdentity(7);
+  const bob = seededIdentity(0x11);
+  const nowSeconds = 1_800_000_000;
+  assert.equal(P2P_PROTOCOL_VERSION, 3);
+  assert.equal(createSignedDirectoryCard({
+    identity: alice, displayName: 'Alice é', zoneName: 'Zone', note: 'n', accessMode: 'public',
+    services: ['LaserWriter', 'AppleShare'], powDifficulty: 0, nowSeconds,
+  }).signatureHex, '3c79895b4a176922446c7dab4ce270be2d26241ed565aad428708524848aad9052af687c7601d05584d45ad86e072713ec863e1be938958614f2208f71e6fe04');
+  assert.equal(createSignedInboxMessage({
+    kind: 'trust_request', identity: alice, recipientPeerID: bob.peerID, displayName: 'Alice é', zoneName: 'Zone',
+    note: 'a|b', inviteToken: 'tok', viaDirectory: true, powDifficulty: 8, nowSeconds,
+  }).signatureHex, '595efd3c947c576c564193d2817417960550b6998cb8ebe68163dc417aced78d5f32155ded1be13932d8c14d44abc814c36d31446b32c04255b8da9370908b06');
+  const notice = createVersionNotice({ identity: alice, recipientPeerID: bob.peerID, nowSeconds });
+  assert.equal(notice.signatureHex, 'af54c5eeadc6fed65d1e7df544aaf6751ca3c6c1b77f30f761c102a46a99179cfa6dff6398fad96777b5afadfddd2b287857a4bd696194e8c79647ef8ae87703');
+  const ok = (n, opts = {}) => verifyVersionNotice(n, { recipientPeerID: bob.peerID, nowSeconds, ...opts });
+  assert.equal(ok(notice), true);
+  assert.equal(ok({ ...notice, version: 4 }), false);
+  assert.equal(ok(notice, { recipientPeerID: alice.peerID }), false);
+  assert.equal(ok(notice, { nowSeconds: nowSeconds + 301 }), false);
+});
+
+test('contact with a peer on another protocol version is reported, not dropped', async () => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const alice = seededIdentity(1);
+  const bob = seededIdentity(2);
+  const got = [];
+  const bridge = makeBridge(bob, MockNostrWebSocket, {
+    RTCPeerConnectionImpl: createMockRTCClass(), storage: null, onInboxMessage: (m) => got.push(m),
+  });
+  bridge.start();
+  const expected = (kind, version, isAuthenticated, enc = alice.encryptionPublicKeyHex) => [{
+    kind, fromPeerID: alice.peerID, fromEncryptionPublicKeyHex: enc, protocolVersion: version, isAuthenticated,
+  }];
+
+  for (const version of [2, 4]) {
+    bridge._handleDirectoryCardEvent(JSON.stringify(createSignedDirectoryCard({
+      identity: alice, displayName: 'A', powDifficulty: 4, version,
+    })));
+    assert.equal(bridge.snapshot().directoryPeers[0].protocolVersion, version);
+  }
+
+  // Only the envelope of a message in another version is read.
+  const seal = (msg) => sealSignedInboxMessage(msg, bob.encryptionPublicKeyHex);
+  await bridge._handleInboxEvent(await seal({
+    version: 4, kind: 'new_kind', fromPeerID: alice.peerID, fromEncryptionPublicKeyHex: alice.encryptionPublicKeyHex,
+  }));
+  assert.deepEqual(got.splice(0), expected('other_version', 4, false));
+  const notice = createVersionNotice({ identity: alice, recipientPeerID: bob.peerID, version: 4 });
+  await bridge._handleInboxEvent(await seal(notice));
+  assert.deepEqual(got.splice(0), expected('unsupported_version', 4, false, ''));
+  await bridge._handleInboxEvent(await seal(notice));
+  assert.deepEqual(got.splice(0), [], 'a repeated notice is ignored');
+  // Forged notices, and messages of this version that use the internal names, go nowhere.
+  await bridge._handleInboxEvent(await seal({
+    ...createVersionNotice({ identity: alice, recipientPeerID: bob.peerID, version: 4 }), version: 5,
+  }));
+  await bridge._handleInboxEvent(await seal(createSignedInboxMessage({
+    kind: 'other_version', identity: alice, recipientPeerID: bob.peerID, displayName: 'A',
+  })));
+  assert.deepEqual(got, []);
+
+  bridge._registerPairwisePeer(alice.peerID, alice.encryptionPublicKeyHex, 'Alice', false);
+  const key = derivePairwiseKey(alice, bob.encryptionPublicKeyHex);
+  for (const [version, reported] of [[4, 4], [undefined, 1]]) {
+    await bridge._handlePairwiseEvent(bridge._pairwisePeers.get(alice.peerID), await encryptPairwiseSignal({
+      version, kind: 'offer', fromPeerID: alice.peerID, sessionNonce: 'n', sdp: 'v=0', timestamp: Math.floor(Date.now() / 1000),
+    }, key));
+    assert.deepEqual(got.splice(0), expected('other_version', reported, true));
+  }
+  assert.equal(bridge._webrtcSessions.size, 0);
   bridge.stop();
 });

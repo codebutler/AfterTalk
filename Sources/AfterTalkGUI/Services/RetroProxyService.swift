@@ -254,7 +254,7 @@ final class RetroProxyService {
         await updateLiveHTTPServerConfigurationAsync(built)
     }
 
-    // Platform lifecycle methods live in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.
+    // Platform lifecycle methods live in `Backends/RetroProxy+Native.swift` and `WASI/Backends/RetroProxy+WASI.swift`.
 
     func stopAll(persistStop: Bool = true) {
         stopHTTPProxy(persistStop: persistStop)

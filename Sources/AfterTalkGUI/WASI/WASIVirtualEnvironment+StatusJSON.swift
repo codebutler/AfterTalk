@@ -92,6 +92,7 @@ extension WASIVirtualEnvironment {
         let zoneName: String
         let accessMode: String
         let fingerprint: String
+        let status: String
     }
 
     private struct P2PIncomingRequestSnapshot: Encodable {
@@ -512,7 +513,8 @@ extension WASIVirtualEnvironment {
                 displayName: card.displayName,
                 zoneName: card.zoneName,
                 accessMode: card.accessMode,
-                fingerprint: card.fingerprint
+                fingerprint: card.fingerprint,
+                status: p2p?.directoryStatus(for: card) ?? ""
             )
         }
         let incomingRequests = (p2p?.snapshot.incomingRequests ?? []).map { req in

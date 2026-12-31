@@ -75,7 +75,7 @@ var packageTargets: [Target] = [
         ]
     ),
 
-    // Apple Network Assistant (ANA) admin client, wire codecs, framebuffer compositor & mock agent
+    // Apple Network Assistant (ANA) admin client, wire codecs & framebuffer compositor
     .target(
         name: "AppleNetworkAssistant",
         dependencies: [
@@ -459,7 +459,10 @@ var packageTargets: [Target] = [
     // Helpers shared by the test targets below. Not a product, so nothing ships it.
     .target(
         name: "TestSupport",
-        dependencies: ["AFPServer", "AppleTalkCore", "ClassicMacArchives", "Utilities"],
+        dependencies: [
+            "AFPServer", "AppleTalkCore", "AppleNetworkAssistant", "ClassicMacArchives", "TimbuktuProtocol",
+            "Utilities",
+        ],
         path: "Tests/TestSupport"
     ),
 
@@ -631,6 +634,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "TimbuktuProtocolTests",
         dependencies: [
+            "TestSupport",
             "TimbuktuProtocol",
             "AppleTalkCore",
             "Utilities",
@@ -667,6 +671,8 @@ var packageTargets: [Target] = [
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
             .product(name: "Logging", package: "swift-log"),
         ]
     ),

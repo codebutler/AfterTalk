@@ -328,7 +328,7 @@ final class ARAPSharingService {
         autoStart = cfg.autoStart
     }
 
-    // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.
+    // Platform lifecycle lives in `Backends/ARAP+Native.swift` and `WASI/Backends/ARAP+WASI.swift`.
 
     func clearLog() {
         logEntries.removeAll()

@@ -1,5 +1,5 @@
 // swift-tools-version: 6.2
-// Vendored libdatachannel v0.25.0 (DataChannel-only: NO_MEDIA=1, NO_WEBSOCKET=1)
+// Vendored libdatachannel v0.25.1 (DataChannel-only: NO_MEDIA=1, NO_WEBSOCKET=1)
 // with libjuice (ICE/STUN/TURN) + usrsctp (SCTP) + plog + CNIOBoringSSL (DTLS 1.2).
 
 import PackageDescription

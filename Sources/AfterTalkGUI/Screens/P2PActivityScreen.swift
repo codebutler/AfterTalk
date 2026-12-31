@@ -170,7 +170,7 @@ struct P2PActivityScreen: Screen {
         case .connectedDirect: return 0
         case .connectedRelayed: return 1
         case .connecting: return 2
-        case .natBlockedTurnNeeded: return 3
+        case .natBlockedTurnNeeded, .incompatible: return 3
         case .offline: return 4
         }
     }
@@ -468,7 +468,7 @@ struct P2PActivityScreen: Screen {
         case .connectedDirect: return 0xFF3CB844
         case .connectedRelayed: return 0xFF289EE0
         case .connecting: return 0xFF33B8E8
-        case .natBlockedTurnNeeded: return 0xFF2A2ACC
+        case .natBlockedTurnNeeded, .incompatible: return 0xFF2A2ACC
         case .offline: return 0xFF999999
         }
     }

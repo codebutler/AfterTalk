@@ -1,0 +1,327 @@
+// AURPRouterPort.swift
+// AppleTalkRouter
+//
+// AURP exterior router port (UDP sockets off WASI, in-memory wire links everywhere).
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import Logging
+public import AppleTalkCore
+
+/// RFC 1504 AURP exterior-router port bridging UDP 387 (or `AURPLoopbackWireLink` /
+/// `WASIAURPUDPWireLink`) directly into `AppleTalkRouter`'s routing table, ZIT, and DDP forwarder.
+public actor AURPRouterPort: RouterPort {
+    public nonisolated let id: String
+    public nonisolated let config: RouterPortConfig
+    public nonisolated var isExtended: Bool { true }
+    public nonisolated var supportsMulticast: Bool { false }
+
+    private let customLink: (any AURPWireLink)?
+    private let passiveOnly: Bool
+    private let handshakeTimeout: Duration
+    private let tickleInterval: Duration
+    private let lastHeardTimeout: Duration
+
+    private var link: (any AURPWireLink)?
+    private var localDI: AURPDomainIdentifier = .null
+    private var peerDI: AURPDomainIdentifier = .null
+    private var address: AppleTalkAddress = AppleTalkAddress(network: 0, node: 0, socket: 0)
+
+    private var isOpen = false
+    /// Both RFC 1504 connections with the peer, their timers, and the routes and zones it sent.
+    private var session: AURPPeerSession?
+
+    private var rxTask: Task<Void, Never>?
+    private var timerTask: Task<Void, Never>?
+    private var timerDeadline: ContinuousClock.Instant?
+    private var rxContinuation: AsyncStream<Data>.Continuation?
+    /// Resumed when the peer's initial routes and zones are known, or the wait for them expires.
+    private var syncWaiter: CheckedContinuation<Void, Never>?
+
+    private var onPacketCallback: (@Sendable (IncomingRouterPacket) -> Void)?
+    private var onExteriorEventCallback: (@Sendable (ExteriorPortRoutingEvent) async -> Void)?
+    private var exportProvider: (@Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]))?
+
+    public init(
+        config: RouterPortConfig,
+        link: (any AURPWireLink)? = nil,
+        passiveOnly: Bool = false,
+        handshakeTimeout: Duration = .seconds(3),
+        tickleInterval: Duration = .seconds(30),
+        lastHeardTimeout: Duration = .seconds(AURPConstants.defaultLastHeardTimeoutSeconds)
+    ) {
+        self.id = config.id
+        self.config = config
+        self.customLink = link
+        self.passiveOnly = passiveOnly
+        self.handshakeTimeout = handshakeTimeout
+        self.tickleInterval = tickleInterval
+        self.lastHeardTimeout = lastHeardTimeout
+    }
+
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
+    public func open(
+        onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
+        onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) async -> Void,
+        exportRoutesAndZones: @escaping @Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]])
+    ) async throws -> AppleTalkAddress {
+        guard !isOpen else { return address }
+        guard !isOpening else { throw AURPError.notOpen }
+        isOpening = true
+        openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                isOpening = false
+            }
+        }
+
+        self.onPacketCallback = onPacket
+        self.onExteriorEventCallback = onExteriorEvent
+        self.exportProvider = exportRoutesAndZones
+
+        let parsed = AURPConstants.parseSpec(config.interface)
+        let activeLink: any AURPWireLink
+        if let customLink {
+            activeLink = customLink
+        } else {
+            activeLink = try AURPWireLinkRegistry.makeDefault(
+                peerHost: parsed?.peerHost ?? config.interface,
+                peerPort: parsed?.peerPort ?? AURPConstants.defaultPort,
+                localPort: config.localPort
+            )
+        }
+
+        let (stream, cont) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingOldest(RouterPortLimits.receiveQueue))
+        self.rxContinuation = cont
+        let ids: (localDI: AURPDomainIdentifier, peerDI: AURPDomainIdentifier)
+        do {
+            ids = try await activeLink.open { data in
+                cont.yield(data)
+            }
+        } catch {
+            cont.finish()
+            if openGeneration == gen {
+                self.rxContinuation = nil
+            }
+            throw error
+        }
+        guard openGeneration == gen else {
+            cont.finish()
+            await activeLink.close()
+            throw AURPError.notOpen
+        }
+
+        self.link = activeLink
+        self.localDI = ids.localDI
+        self.peerDI = ids.peerDI
+        self.isOpen = true
+        let isWildcard = AURPConstants.isWildcardPeer(parsed?.peerHost ?? config.interface)
+        self.session = AURPPeerSession(
+            configuration: AURPPeerSession.Configuration(
+                initiates: !passiveOnly,
+                awaitsPeer: isWildcard,
+                handshakeTimeout: handshakeTimeout,
+                tickleInterval: tickleInterval,
+                lastHeardTimeout: lastHeardTimeout
+            ),
+            localDI: localDI,
+            peerDI: peerDI,
+            now: .now
+        )
+
+        self.rxTask = Task { [weak self] in
+            for await raw in stream {
+                guard let self else { break }
+                await self.handleWirePacket(raw)
+            }
+        }
+
+        if let output = session?.start(now: .now) {
+            await apply(output)
+        }
+        if !passiveOnly && !isWildcard {
+            await waitForInitialSync()
+            if isOpen, openGeneration == gen, session?.isReceiverOpen != true {
+                portLogger.warning("AURP router port '\(id)' got no answer from its peer yet; it keeps trying")
+            }
+        }
+        return address
+    }
+
+    public func updateAddress(network: UInt16, node: UInt8) async throws {
+        self.address = AppleTalkAddress(network: network, node: node, socket: 0)
+    }
+
+    public func currentAddress() async -> AppleTalkAddress {
+        address
+    }
+
+    public func sendDDP(_ datagram: DDPDatagram, target: RouterPortDeliveryTarget) async throws {
+        guard isOpen, let link else { throw AURPError.notOpen }
+        let ddpBytes = DDPHelper.buildLongHeader(
+            destination: datagram.destination,
+            source: datagram.source,
+            protocolType: datagram.protocolType,
+            payload: datagram.payload,
+            hopCount: datagram.hopCount,
+            checksum: datagram.checksum
+        )
+        let pkt = AURPPacket.appleTalkDDP(
+            destinationDI: session?.peerDI ?? peerDI,
+            sourceDI: localDI,
+            ddpBytes: ddpBytes
+        )
+        try await link.send(pkt.encode())
+    }
+
+    public func pushExteriorUpdate(_ events: [AURPEventTuple]) async {
+        guard isOpen, let output = session?.push(events, now: .now) else { return }
+        await apply(output)
+    }
+
+    public func close() async {
+        openGeneration &+= 1
+        isOpening = false
+        let wasOpen = isOpen
+        let activeLink = link
+        // AIR 3.0.1 CODE:3 (0x3b74): Router-Down (errorCode = -1 normalClose) on every open connection.
+        let farewells = session?.shutdown() ?? []
+
+        isOpen = false
+        session = nil
+        link = nil
+        finishSyncWait()
+
+        timerTask?.cancel()
+        timerTask = nil
+        timerDeadline = nil
+        rxTask?.cancel()
+        rxTask = nil
+        rxContinuation?.finish()
+        rxContinuation = nil
+
+        if wasOpen, let activeLink {
+            for packet in farewells {
+                try? await activeLink.send(packet.encode())
+            }
+        }
+
+        if let activeLink {
+            await activeLink.close()
+        }
+    }
+
+    // MARK: - Session Driving & Packet Handling
+
+    /// Wait, at most ``handshakeTimeout``, for the peer's initial routes and zones, so that they
+    /// are normally known when the router starts. The session keeps trying after that.
+    private func waitForInitialSync() async {
+        guard isOpen, session?.isZoneDiscoveryComplete == false else { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            self.syncWaiter = cont
+            Task { [weak self, handshakeTimeout] in
+                try? await Task.sleep(for: handshakeTimeout)
+                await self?.finishSyncWait()
+            }
+        }
+    }
+
+    private func finishSyncWait() {
+        syncWaiter?.resume()
+        syncWaiter = nil
+    }
+
+    /// Transmit what the session produced, report route changes to the router and re-arm the timer.
+    private func apply(_ output: AURPPeerSession.Output) async {
+        for packet in output.packets {
+            try? await link?.send(packet.encode())
+        }
+        var tableChanged = false
+        for event in output.events {
+            switch event {
+            case .routesSynced, .routesChanged, .zonesChanged:
+                tableChanged = true
+            case .receiverLost:
+                portLogger.warning("AURP router port '\(id)' lost its peer; its routes were removed")
+                tableChanged = false
+                await onExteriorEventCallback?(.peerDisconnected(portID: id))
+            case .receiverRejected(let code):
+                portLogger.warning("AURP router port '\(id)' was refused by its peer (error \(code))")
+            case .peerReleased:
+                await link?.releaseLearnedPeer()
+            case .receiverOpened, .tickleAcked:
+                break
+            }
+        }
+        // A partial table would withdraw the routes that have not arrived yet.
+        if tableChanged, let session, session.initialRoutesComplete {
+            await onExteriorEventCallback?(.routesSynced(
+                portID: id,
+                routes: session.routes.values.sorted { $0.rangeStart < $1.rangeStart },
+                zonesByNetwork: session.zones
+            ))
+        }
+        if session?.isZoneDiscoveryComplete == true {
+            finishSyncWait()
+        }
+        armTimer()
+    }
+
+    /// Arrange for the session's next deadline (retransmission, `Tickle`, `LastHeard`, reopen).
+    private func armTimer() {
+        guard isOpen, let deadline = session?.nextDeadline else {
+            timerTask?.cancel()
+            timerTask = nil
+            timerDeadline = nil
+            return
+        }
+        // An earlier wake-up is harmless: it finds nothing due and re-arms.
+        if let timerDeadline, timerDeadline <= deadline { return }
+        timerTask?.cancel()
+        timerDeadline = deadline
+        timerTask = Task { [weak self] in
+            try? await Task.sleep(for: max(.zero, deadline - .now))
+            guard !Task.isCancelled else { return }
+            await self?.timerFired()
+        }
+    }
+
+    private func timerFired() async {
+        timerDeadline = nil
+        guard isOpen, let output = session?.tick(now: .now) else { return }
+        await apply(output)
+    }
+
+    private func handleWirePacket(_ raw: Data) async {
+        guard isOpen, let packet = AURPPacket.decode(raw) else { return }
+        session?.adoptPeerIdentifier(from: packet)
+
+        switch packet.body {
+        case .appleTalkDDP:
+            guard let datagram = AURPPeerSession.decodeTunneledDDP(packet) else { return }
+            onPacketCallback?(IncomingRouterPacket(
+                portID: id,
+                datagram: datagram,
+                sourceLinkAddress: nil,
+                wasBroadcastOrMulticast: false
+            ))
+
+        case .routing(let header, let command):
+            var exports = AURPPeerSession.Exports()
+            if AURPPeerSession.needsExports(header: header, command: command), let exportProvider {
+                let current = await exportProvider()
+                exports = AURPPeerSession.Exports(routes: current.routes, zones: current.zones)
+            }
+            guard isOpen, let output = session?.receive(
+                header: header, command: command, exports: exports, now: .now
+            ) else { return }
+            await apply(output)
+        }
+    }
+}

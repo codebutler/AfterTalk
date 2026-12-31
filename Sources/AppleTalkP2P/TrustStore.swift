@@ -113,6 +113,8 @@ public enum PeerConnectionState: Equatable, Sendable {
     case connectedDirect(latencyMs: Int?)
     case connectedRelayed(latencyMs: Int?)
     case natBlockedTurnNeeded
+    /// The peer is on another protocol version (`docs/P2P_PROTOCOL.md` §3.0).
+    case incompatible(P2PVersionProblem)
 
     public var isConnected: Bool {
         switch self {
@@ -131,6 +133,7 @@ public enum PeerConnectionState: Equatable, Sendable {
             return ms.map { "Connected, Relayed (\($0) ms)" } ?? "Connected, Relayed"
         case .natBlockedTurnNeeded:
             return "NAT blocked — configure TURN relay"
+        case .incompatible: return "Incompatible"
         }
     }
 }
@@ -272,8 +275,12 @@ public struct DirectoryPeerCard: Identifiable, Codable, Equatable, Sendable {
     /// `"approval"` or `"public"`
     public let accessMode: String
     public let services: [String]
+    /// The peer's ``P2PProtocol/version``.
+    public let protocolVersion: Int
     public let seenAt: Date
 
+    /// Set if the peer is on another protocol version and cannot be reached.
+    public var versionProblem: P2PVersionProblem? { P2PVersionProblem(peerVersion: protocolVersion) }
     public var isPublicOpen: Bool { accessMode == "public" }
     public var fingerprint: String { NodeIdentity.fingerprint(forPeerID: peerID) }
 
@@ -285,6 +292,7 @@ public struct DirectoryPeerCard: Identifiable, Codable, Equatable, Sendable {
         note: String = "",
         accessMode: String = "approval",
         services: [String] = [],
+        protocolVersion: Int = P2PProtocol.version,
         seenAt: Date = Date()
     ) {
         self.peerID = peerID.lowercased()
@@ -294,6 +302,7 @@ public struct DirectoryPeerCard: Identifiable, Codable, Equatable, Sendable {
         self.note = note
         self.accessMode = accessMode
         self.services = services
+        self.protocolVersion = protocolVersion
         self.seenAt = seenAt
     }
 }

@@ -61,15 +61,6 @@ public protocol TimbuktuStreamTransport: Sendable {
     func close() async
 }
 
-/// Optional unreliable datagram channel for legacy `< v9` 4-byte mouse move packets
-/// (`pef_2_Host.ScreenSharingHost.ppc.pef @ 0x10004eb4`).
-public protocol TimbuktuDatagramTransport: Sendable {
-    /// Send a single datagram payload to the host's mouse datagram port/socket.
-    func send(_ data: Data) async throws
-    /// Release the datagram socket.
-    func close() async
-}
-
 /// Factory pairing a request/reply transaction channel (ATP or UDP 407/1419) with
 /// dynamic stream opening (ADSP socket or TCP port) for a single Timbuktu host.
 public protocol TimbuktuTransportProvider: Sendable {

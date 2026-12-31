@@ -133,7 +133,11 @@ struct P2PCommand: AsyncParsableCommand {
             print("Sent Trust Request to \(req.displayName) (\(req.fingerprint)).")
             print("They will receive it even if currently offline.")
             try? await Task.sleep(for: .seconds(1))
+            let state = await manager.snapshot().connectionStates[req.peerID]
             await manager.stop()
+            if case .incompatible(let problem) = state {
+                throw P2PIdentityError.incompatibleVersion(problem)
+            }
         }
     }
 
@@ -429,6 +433,9 @@ struct P2PCommand: AsyncParsableCommand {
                     if !card.note.isEmpty {
                         print("    \"\(card.note)\"")
                     }
+                    if let problem = card.versionProblem {
+                        print("    Incompatible: \(problem.message)")
+                    }
                 }
             }
         }
@@ -674,26 +681,6 @@ struct P2PCommand: AsyncParsableCommand {
             }
             await manager.start()
 
-            if !trust.isEmpty {
-                // Allow signaling relay connection(s) to complete before publishing sealed Trust Request(s)
-                for _ in 0..<40 {
-                    if await manager.snapshot().connectedRelayCount > 0 { break }
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
-                for ref in trust {
-                    do {
-                        let req = try await manager.sendTrustRequest(peerReference: ref, note: note)
-                        if !statusJson {
-                            print("[TRUST] Sent Trust Request to \(req.displayName) [\(req.fingerprint)].")
-                        }
-                    } catch {
-                        if !statusJson {
-                            print("[TRUST ERROR] Failed to send Trust Request: \(error.localizedDescription)")
-                        }
-                    }
-                }
-            }
-
             @Sendable func emitJSON(_ dict: [String: Any]) {
                 guard statusJson,
                       let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
@@ -702,6 +689,32 @@ struct P2PCommand: AsyncParsableCommand {
                 }
                 print(line)
                 fflush(nil)
+            }
+
+            if !trust.isEmpty {
+                // Allow signaling relay connection(s) to complete before publishing sealed Trust Request(s)
+                for _ in 0..<40 {
+                    if await manager.snapshot().connectedRelayCount > 0 { break }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                for (index, ref) in trust.enumerated() {
+                    do {
+                        let req = try await manager.sendTrustRequest(peerReference: ref, note: note)
+                        if !statusJson {
+                            print("[TRUST] Sent Trust Request to \(req.displayName) [\(req.fingerprint)].")
+                        }
+                    } catch {
+                        // Never the reference itself: an invite link in it is a one-time secret.
+                        var failure: [String: Any] = [
+                            "event": "trust_request_failed", "index": index, "message": error.localizedDescription,
+                        ]
+                        failure["peer"] = (try? NodeIdentity.parsePeerReference(ref))?.peerID
+                        emitJSON(failure)
+                        if !statusJson {
+                            print("[TRUST ERROR] Failed to send Trust Request: \(error.localizedDescription)")
+                        }
+                    }
+                }
             }
 
             let initialSnap = await manager.snapshot()
@@ -768,6 +781,7 @@ struct P2PCommand: AsyncParsableCommand {
                                 "zoneName": card.zoneName,
                                 "accessMode": card.accessMode,
                                 "fingerprint": card.fingerprint,
+                                "protocolVersion": card.protocolVersion,
                             ])
                         }
                         lastDirIDs = curDirIDs
@@ -828,6 +842,16 @@ struct P2PCommand: AsyncParsableCommand {
                         emitJSON(["event": "peer_revoked", "peerID": pid, "displayName": displayName])
                         if !statusJson {
                             print("[REVOKED] \(displayName)")
+                        }
+                    case .peerIncompatible(let pid, let displayName, let problem):
+                        emitJSON([
+                            "event": "peer_incompatible",
+                            "peerID": pid,
+                            "displayName": displayName,
+                            "message": problem.message,
+                        ])
+                        if !statusJson {
+                            print("[INCOMPATIBLE] \(displayName): \(problem.message)")
                         }
                     case .snapshotChanged:
                         break

@@ -10,6 +10,7 @@
 #if !os(WASI)
 import Foundation
 import Testing
+import TestSupport
 import MCP
 import AfterTalkMCP
 import AppleNetworkAssistant

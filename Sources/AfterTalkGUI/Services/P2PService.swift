@@ -151,6 +151,41 @@ final class P2PService {
 
     var onOpenPeerInChooser: ((String, String) -> Void)?
 
+    /// Reports a peer connection the user asked for that did not come up (title, message).
+    var onConnectionFailure: ((String, String) -> Void)?
+
+    /// Public Directory peers the user asked to connect to, until the link is up or given up.
+    @State private(set) var connectingGuestPeerIDs: Set<String> = []
+
+    /// `P2PManager` and `p2p-bridge.mjs` drop a guest whose link is not up within 60 seconds
+    /// (`docs/P2P_PROTOCOL.md` §2.4). Both look every 5 seconds, so after 65 the attempt is gone
+    /// and the user can start a new one.
+    static let guestConnectTimeout: Duration = .seconds(65)
+
+    /// Text for the Directory list's Status column.
+    static func directoryStatus(for card: DirectoryPeerCard, snapshot: P2PSnapshot, connecting: Set<String>) -> String {
+        let peerID = card.peerID
+        if snapshot.connectionStates[peerID]?.isConnected == true { return "Connected" }
+        if versionProblem(for: card, snapshot: snapshot) != nil { return "Incompatible" }
+        if connecting.contains(peerID) { return "Connecting..." }
+        if snapshot.trustedPeers.contains(where: { $0.peerID == peerID }) { return "Trusted" }
+        if snapshot.outgoingRequests.contains(where: { $0.peerID == peerID }) { return "Requested" }
+        return "Online"
+    }
+
+    func directoryStatus(for card: DirectoryPeerCard) -> String {
+        Self.directoryStatus(for: card, snapshot: snapshot, connecting: connectingGuestPeerIDs)
+    }
+
+    /// Why a Directory peer that is not connected cannot be reached, if it is on another version.
+    static func versionProblem(for card: DirectoryPeerCard, snapshot: P2PSnapshot) -> P2PVersionProblem? {
+        switch snapshot.connectionStates[card.peerID] {
+        case .connectedDirect, .connectedRelayed: return nil
+        case .incompatible(let problem): return problem
+        default: return card.versionProblem
+        }
+    }
+
     var visibility: PeerVisibility {
         let all = PeerVisibility.allCases
         let idx = Int(visibilityIndex)
@@ -678,28 +713,76 @@ final class P2PService {
             return
         }
         guard let mgr = manager else { return }
+        if card.isPublicOpen {
+            connectPublicGuest(card, manager: mgr)
+            return
+        }
         let noteToSend = customNote ?? self.note
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                if card.isPublicOpen {
-                    try await mgr.connectPublicGuest(peerID: card.peerID)
-                    self.setTransientFeedback("Connected to \(card.displayName) (Public Guest).")
-                } else {
-                    _ = try await mgr.sendTrustRequest(
-                        peerID: card.peerID,
-                        encryptionPublicKeyHex: card.encryptionPublicKeyHex,
-                        displayName: card.displayName,
-                        zoneName: card.zoneName,
-                        note: noteToSend
-                    )
-                    self.setTransientFeedback("Sent Trust Request to \(card.displayName).")
-                }
+                _ = try await mgr.sendTrustRequest(
+                    peerID: card.peerID,
+                    encryptionPublicKeyHex: card.encryptionPublicKeyHex,
+                    displayName: card.displayName,
+                    zoneName: card.zoneName,
+                    note: noteToSend
+                )
+                self.setTransientFeedback("Sent Trust Request to \(card.displayName).")
                 self.snapshot = await mgr.snapshot()
             } catch {
                 self.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Connects to a Public Directory peer and follows the attempt to its end. The manager returns
+    /// as soon as the hello is sent, long before the WebRTC link is up, and drops a link that
+    /// never comes up without an event.
+    private func connectPublicGuest(_ card: DirectoryPeerCard, manager mgr: P2PManager) {
+        let peerID = card.peerID
+        guard !connectingGuestPeerIDs.contains(peerID),
+              snapshot.connectionStates[peerID]?.isConnected != true else { return }
+        connectingGuestPeerIDs.insert(peerID)
+        appendLog(category: "Peer", target: card.displayName, message: "Connecting as Public Guest (\(card.fingerprint))...")
+        setTransientFeedback("Connecting to \(card.displayName)...")
+        let generation = lifecycleGeneration
+        Task { @MainActor [weak self] in
+            defer { self?.connectingGuestPeerIDs.remove(peerID) }
+            do {
+                try await mgr.connectPublicGuest(peerID: peerID)
+            } catch {
+                self?.reportConnectionFailure(to: card.displayName, reason: error.localizedDescription)
+                return
+            }
+            let deadline = ContinuousClock.now + Self.guestConnectTimeout
+            while ContinuousClock.now < deadline {
+                let latest = await mgr.snapshot()
+                // Stopping Peer Sharing ends the attempt; that is not a failure to report.
+                guard let self, self.lifecycleGeneration == generation else { return }
+                if latest.connectionStates[peerID]?.isConnected == true {
+                    self.applySnapshot(latest)
+                    self.setTransientFeedback("Connected to \(card.displayName).")
+                    return
+                }
+                if case .incompatible(let problem) = latest.connectionStates[peerID] {
+                    self.applySnapshot(latest)
+                    self.reportConnectionFailure(to: card.displayName, reason: problem.message)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard let self, self.lifecycleGeneration == generation else { return }
+            self.reportConnectionFailure(
+                to: card.displayName,
+                reason: "The peer did not answer. It may be offline or behind a firewall."
+            )
+        }
+    }
+
+    private func reportConnectionFailure(to name: String, reason: String) {
+        appendLog(category: "Peer", target: name, message: "Could not connect. \(reason)")
+        onConnectionFailure?("Could not connect to \u{201C}\(name)\u{201D}.", reason)
     }
 
     /// Format a 64-char hex Ed25519 public key into 16 readable 4-char uppercase groups across 2 lines
@@ -1005,6 +1088,14 @@ final class P2PService {
         case .peerRevoked(let peerID, let displayName):
             let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
             appendLog(category: "Trust", target: label, message: "Peer trust revoked.")
+        case .peerIncompatible(let peerID, let displayName, let problem):
+            // `connectPublicGuest` reports the end of a visit itself.
+            guard !connectingGuestPeerIDs.contains(peerID) else { break }
+            if snapshot.trustedPeers.contains(where: { $0.peerID == peerID }) {
+                appendLog(category: "Peer", target: displayName, message: problem.message)
+            } else {
+                reportConnectionFailure(to: displayName, reason: problem.message)
+            }
         case .snapshotChanged:
             break
         }
@@ -1086,7 +1177,7 @@ final class P2PService {
         )
 
         let dirCards: [DirectoryPeerCard] = [
-            DirectoryPeerCard(peerID: dir1ID, encryptionPublicKeyHex: dir1ID, displayName: "Classic Software Mirror", zoneName: "Public Archive", note: "Read-only System 7 & Mac OS 9 freeware", accessMode: "public", services: ["AppleShare"]),
+            DirectoryPeerCard(peerID: dir1ID, encryptionPublicKeyHex: dir1ID, displayName: "Classic Software Mirror", zoneName: "Public Archive", note: "Read-only System 7 & Mac OS 9 freeware", accessMode: "public", services: ["AppleShare"], protocolVersion: P2PProtocol.version - 1),
             DirectoryPeerCard(peerID: dir2ID, encryptionPublicKeyHex: dir2ID, displayName: "Kira's IIci", zoneName: "Tokyo 68k", note: "Macintosh IIci + ImageWriter II", accessMode: "approval", services: ["AppleShare", "LaserWriter"]),
             DirectoryPeerCard(peerID: daveID, encryptionPublicKeyHex: daveID, displayName: "Dave's SE/30", zoneName: "Dave's Study", note: "68kMLA font & HyperCard stacks", accessMode: "approval", services: ["AppleShare"]),
             DirectoryPeerCard(peerID: retroID, encryptionPublicKeyHex: retroID, displayName: "RetroClub Archive", zoneName: "PDX Retro", note: "Open community AppleTalk zone", accessMode: "public", services: ["AppleShare", "LaserWriter"]),

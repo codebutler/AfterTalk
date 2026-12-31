@@ -316,10 +316,3 @@ public struct ATPResponseTimeout: Error, CustomStringConvertible, Sendable {
 }
 
 // Note: AEPConstants is now defined in AEPPacketBuilder.swift
-
-struct ATPParsedResponse {
-    let sequence: UInt8
-    let userBytes: UInt32
-    let payload: Data
-    let isEndOfMessage: Bool
-}
