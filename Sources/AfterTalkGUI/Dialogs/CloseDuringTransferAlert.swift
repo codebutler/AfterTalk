@@ -10,14 +10,19 @@ import SwiftImGui
 @MainActor
 struct CloseDuringTransferPrompt {
     let sessions: [BrowserSession]
-    let message: String
-    let detail: String
+    private(set) var message: String
+    private(set) var detail: String
     let isQuitting: Bool
 
     /// Asks before quitting. `nil` when nothing would be stopped.
     init?(quittingWith sessions: [BrowserSession], services: [String]) {
         if let transfer = Self(closing: sessions, isQuitting: true) {
             self = transfer
+            if !services.isEmpty {
+                message = "Files are still being transferred and services are running. If you quit AfterTalk, "
+                    + "all of them will stop and connected computers will be disconnected."
+                detail = ([transfer.detail] + services).joined(separator: ", ")
+            }
             return
         }
         guard !services.isEmpty else { return nil }

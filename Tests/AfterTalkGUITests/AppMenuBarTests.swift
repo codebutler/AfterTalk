@@ -55,6 +55,18 @@ struct AppMenuBarTests {
         app._focusedWindow = .timeActivity
         #expect(try item("Window > Time Activity").isChecked())
         #expect(try !item("Window > LaserWriter Utility").isChecked())
+        for id: UInt32 in [1, 2] {
+            app.openGetInfo(
+                item: AFPFileInfo(nodeID: id, parentDirectoryID: 2, isDirectory: false, name: "Read Me"),
+                session: BrowserSession(
+                    client: AFPClient(host: "127.0.0.1", port: 1), volumeID: 1, volumeName: "V", serverName: "S",
+                    ownsVolume: false
+                )
+            )
+        }
+        let sameTitle = items(in: AppMenuBar.menus(for: app)).filter { $0.path == "Window > Read Me Info" }
+        #expect(sameTitle.count == 2 && sameTitle[0].item.id != sameTitle[1].item.id)
+        app._focusedWindow = .timeActivity
         app.closeCurrentWindow()
         #expect(!app.openWindows.contains { $0.title == "Time Activity" })
     }

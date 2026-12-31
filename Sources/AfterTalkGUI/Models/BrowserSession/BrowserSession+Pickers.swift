@@ -5,19 +5,38 @@ import ClassicMacArchives
 /// Commands that first ask for a file or folder on this computer.
 /// The menu bar, the context menus and Quick Look all call these.
 extension BrowserSession {
+    enum DownloadFormat: Equatable {
+        case file, macBinary, macZip, folder
+    }
+
+    /// How to save `items`. A browser download is one stream of bytes without a place for the resource
+    /// fork and Finder information, so there one file with a resource fork is saved as MacBinary, and
+    /// folders or several files as one Mac .zip.
+    nonisolated static func downloadFormat(for items: [AFPFileInfo], inBrowser: Bool) -> DownloadFormat {
+        guard items.count == 1, !items[0].isDirectory else { return inBrowser ? .macZip : .folder }
+        return inBrowser && items[0].resourceForkLength > 0 ? .macBinary : .file
+    }
+
     func askWhereToDownload(_ items: [AFPFileInfo]) {
-        if items.count == 1, let file = items.first, !file.isDirectory {
-            // A browser download is one stream of bytes, so a file with a resource fork is saved as
-            // MacBinary, which keeps both forks and the Finder information.
-            if PlatformCapabilities.isBrowserHosted, file.resourceForkLength > 0 {
-                askWhereToExportMacBinary(file)
-                return
+        guard let first = items.first else { return }
+        switch Self.downloadFormat(for: items, inBrowser: PlatformCapabilities.isBrowserHosted) {
+        case .file:
+            PlatformBridge.chooseSaveURLAsync(title: "Download File", defaultName: first.name) { url in
+                if let url { self.downloadItem(first, to: url) }
             }
-            PlatformBridge.chooseSaveURLAsync(title: "Download File", defaultName: file.name) { url in
-                if let url { self.downloadItem(file, to: url) }
-            }
-        } else if !items.isEmpty {
+        case .macBinary:
+            askWhereToExportMacBinary(first)
+        case .macZip:
+            askWhereToExportMacZip(items)
+        case .folder:
             chooseFolder(title: "Download Items", prompt: "Download Here") { self.downloadItems(items, to: $0) }
+        }
+    }
+
+    func askWhereToExportMacZip(_ items: [AFPFileInfo]) {
+        let base = items.count == 1 ? items[0].name : (windowTitle.isEmpty ? "Archive" : windowTitle)
+        PlatformBridge.chooseSaveURLAsync(title: "Export as Mac .zip", defaultName: "\(base).zip") { url in
+            if let url { self.exportAsMacZip(items, to: url) }
         }
     }
 

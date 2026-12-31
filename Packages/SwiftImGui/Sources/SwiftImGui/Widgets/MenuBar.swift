@@ -21,6 +21,8 @@ public struct MenuBarMenu: MenuBarElement {
 /// A menu item. `isEnabled` and `isChecked` are asked each time the menu is shown.
 public struct MenuBarItem: MenuBarElement {
     public let title: String
+    /// Tells items with the same title apart, such as two windows in the Window menu.
+    public let id: String
     public let shortcut: MenuBarShortcut?
     public let isEnabled: () -> Bool
     public let isChecked: () -> Bool
@@ -28,12 +30,14 @@ public struct MenuBarItem: MenuBarElement {
 
     public init(
         _ title: String,
+        id: String? = nil,
         shortcut: MenuBarShortcut? = nil,
         isEnabled: @escaping () -> Bool = { true },
         isChecked: @escaping () -> Bool = { false },
         action: @escaping () -> Void
     ) {
         self.title = title
+        self.id = id ?? title
         self.shortcut = shortcut
         self.isEnabled = isEnabled
         self.isChecked = isChecked
@@ -131,9 +135,11 @@ public struct MenuBar: UIComponent {
                     ImGui.EndMenu()
                 }
             case let item as MenuBarItem:
+                ImGui.PushID(Int32(truncatingIfNeeded: item.id.hashValue))
                 if ImGui.MenuItem(item.title, item.shortcut?.label, item.isChecked(), item.isEnabled()) {
                     item.action()
                 }
+                ImGui.PopID()
             case let dynamic as MenuBarDynamic:
                 draw(dynamic.content())
             default:

@@ -8,6 +8,25 @@ import AFPProtocol
 
 @Suite("Finder window safety helpers")
 struct BrowserSafetyTests {
+    @Test("A browser download keeps resource forks")
+    func downloadFormat() {
+        func file(fork: Int64) -> AFPFileInfo {
+            var info = item(1, parent: 2)
+            info.resourceForkLength = fork
+            return info
+        }
+        let folder = item(3, parent: 2, folder: true)
+        func format(_ items: [AFPFileInfo]) -> BrowserSession.DownloadFormat {
+            BrowserSession.downloadFormat(for: items, inBrowser: true)
+        }
+        #expect(format([file(fork: 0)]) == .file)
+        #expect(format([file(fork: 9)]) == .macBinary)
+        #expect(format([folder]) == .macZip)
+        #expect(format([file(fork: 9), file(fork: 0)]) == .macZip)
+        #expect(BrowserSession.downloadFormat(for: [folder], inBrowser: false) == .folder)
+        #expect(BrowserSession.downloadFormat(for: [file(fork: 9)], inBrowser: false) == .file)
+    }
+
     private func item(_ id: UInt32, parent: UInt32, folder: Bool = false) -> AFPFileInfo {
         AFPFileInfo(nodeID: id, parentDirectoryID: parent, isDirectory: folder, name: "item \(id)")
     }

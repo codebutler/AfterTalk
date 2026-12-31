@@ -489,7 +489,7 @@ struct AppMenuBar {
                     MenuBarSeparator()
                 }
                 for window in windows {
-                    MenuBarItem(window.title, isChecked: { appState.focusedWindowID == window.id }) {
+                    MenuBarItem(window.title, id: window.id, isChecked: { appState.focusedWindowID == window.id }) {
                         SetWindowFocus.now(window.id)
                     }
                 }

@@ -159,7 +159,9 @@ struct TransferSafetyTests {
         #expect(idle.isOpen && busy.isOpen)
         let quit = CloseDuringTransferPrompt(quittingWith: [idle, busy], services: ["AppleShare"])
         #expect(quit?.message.contains("quit AfterTalk") == true)
-        #expect(quit?.detail == "System.img")
+        #expect(quit?.message.contains("services are running") == true)
+        #expect(quit?.detail == "System.img, AppleShare")
+        #expect(CloseDuringTransferPrompt(quittingWith: [busy], services: [])?.detail == "System.img")
         #expect(CloseDuringTransferPrompt(quittingWith: [], services: []) == nil)
     }
 

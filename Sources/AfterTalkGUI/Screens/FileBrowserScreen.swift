@@ -624,19 +624,7 @@ struct FileBrowserScreen: Screen {
             }
         }
         MenuItem("Export as Mac .zip...", enabled: !session.isTransferring) { [self] in
-            let session = self.session
-            let defaultZipName: String = {
-                if selected.count == 1, let single = selected.first {
-                    return "\(single.name).zip"
-                }
-                let base = session.windowTitle.isEmpty ? "Archive" : session.windowTitle
-                return "\(base).zip"
-            }()
-            PlatformBridge.chooseSaveURLAsync(title: "Export as Mac .zip", defaultName: defaultZipName) { url in
-                if let url {
-                    session.exportAsMacZip(selected, to: url)
-                }
-            }
+            session.askWhereToExportMacZip(selected)
         }
         MenuItem(isMulti ? "Duplicate \(selected.count) Items" : "Duplicate",
                  enabled: !session.isTransferring && !session.isReadOnly) { [self] in
