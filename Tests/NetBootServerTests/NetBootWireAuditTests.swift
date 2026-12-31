@@ -6,13 +6,22 @@ import Foundation
 import AppleTalkCore
 @testable import NetBootServer
 
-/// Minimal in-memory `AppleTalkDatagramIO` for testing `A2BootClient.fetchBlock` filtering.
+/// Minimal in-memory `AppleTalkDatagramIO` that hands over the given datagrams.
 private actor AuditA2BootIO: AppleTalkDatagramIO {
     private var incoming: [AppleTalkDatagram] = []
+    private var waitsForReplies = false
+    private var deliveredCount = 0
     private(set) var sentCount = 0
 
-    init(incoming: [AppleTalkDatagram]) {
+    init(incoming: [AppleTalkDatagram] = []) {
         self.incoming = incoming
+    }
+
+    /// Hand over `requests`, each only when the one before it has its reply, as a client does.
+    /// A socket drops packets when too many of them wait.
+    func ask(_ requests: [AppleTalkDatagram]) {
+        waitsForReplies = true
+        incoming = requests
     }
 
     func open(interface: String, promiscuous: Bool) async throws {}
@@ -25,10 +34,11 @@ private actor AuditA2BootIO: AppleTalkDatagramIO {
         sentCount += payloads.count
     }
     func readDDP() async throws -> AppleTalkDatagram? {
-        guard !incoming.isEmpty else {
-            try? await Task.sleep(for: .milliseconds(20))
+        guard !incoming.isEmpty, !waitsForReplies || sentCount >= deliveredCount else {
+            try? await Task.sleep(for: .milliseconds(1))
             return nil
         }
+        deliveredCount += 1
         return incoming.removeFirst()
     }
 }
@@ -88,7 +98,8 @@ struct NetBootWireAuditTests {
         _ requests: [(client: Int, exactlyOnce: Bool, transactionID: UInt16, block: UInt8)]
     ) async throws -> A2BootServerSnapshot {
         let kind = A2BootFileKind.proDOS16BootBlocks
-        let io = AuditA2BootIO(incoming: requests.map { request in
+        let io = AuditA2BootIO()
+        let datagrams = requests.map { request in
             AppleTalkDatagram(
                 sourceNet: 100, sourceNode: UInt8(10 + request.client / 100), sourceSocket: UInt8(128 + request.client % 100),
                 destinationNet: 100, destinationNode: 5, destinationSocket: A2BootConstants.defaultSocket,
@@ -101,7 +112,7 @@ struct NetBootWireAuditTests {
                     bitmap: ATPPacketBuilder.bitmapSingle
                 )
             )
-        })
+        }
         final class Ticks: @unchecked Sendable {
             private let lock = NSLock()
             private var value = 0.0
@@ -116,6 +127,7 @@ struct NetBootWireAuditTests {
             clock: { ticks.next() }
         )
         _ = try await server.start()
+        await io.ask(datagrams)
         while await io.sentCount < requests.count { try await Task.sleep(for: .milliseconds(5)) }
         let snapshot = await server.snapshot()
         await server.stop()

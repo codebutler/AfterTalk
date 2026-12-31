@@ -644,7 +644,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "NetBootServerTests",
         dependencies: [
-            "NetBootServer", "AppleTalkCore", "AFPServer", "Utilities",
+            "TestSupport", "NetBootServer", "AppleTalkCore", "AFPServer", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ]

@@ -86,11 +86,10 @@ public actor ASPServer: AFPServerTransport {
     private let logger = Logger(label: "com.codebutler.aftertalk.aspserver")
 
     public let serverName: String
-    private let io: any AppleTalkDatagramIO
-    private let localAddress: AppleTalkAddress
-    /// The socket the server listens on (and answers from): the I/O's own
-    /// socket when it is a bound node socket, otherwise 250.
-    private let slsSocket: UInt8
+    private let link: AppleTalkServerLink
+    /// The server listening socket (SLS), which everything the server sends leaves from. 250, unless
+    /// the server was given a bound socket or the transport has only one.
+    private let socket: any AppleTalkServerSocket
     public let timing: ASPServerTiming
 
     // Session management
@@ -139,13 +138,6 @@ public actor ASPServer: AFPServerTransport {
     /// receive `"No User Authent"` even when local LAN `allowGuest == false`).
     private var serverInfoProvider: (@Sendable (AppleTalkAddress) -> Data)?
 
-    // NBP registration
-    private var registeredNames: [(object: String, type: String, zone: String)] = []
-    /// Local AppleTalk zone learned from ZIP `GetNetInfo` during routed address acquisition
-    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 8 p. 8-14), used to match router-forwarded NBP `LkUp`
-    /// requests naming our local zone (e.g. `"ZoneB"`) when entities are registered with `"*"`.
-    private let learnedLocalZone: String?
-
     // Session stream and continuation (created together to avoid race)
     private let sessionStream: AsyncStream<any AFPServerSession>
     private let sessionContinuation: AsyncStream<any AFPServerSession>.Continuation
@@ -181,47 +173,18 @@ public actor ASPServer: AFPServerTransport {
             io = AppleTalkIOAdapter()
             #endif
         }
-        self.io = io
 
-        try await io.open(interface: interface, promiscuous: true)
-
-        let effectiveNetwork: UInt16
-        let effectiveNode: UInt8
-        let discoveredZone: String?
-        if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-           let acquired = await selfAddr.acquiredLocalAddress() {
-            effectiveNetwork = acquired.network
-            effectiveNode = acquired.node
-            discoveredZone = nil
-        } else if localNode == 0 {
-            // Auto-acquire a collision-free local AppleTalk address via ZIP GetNetInfo + AARP
-            // probing (Inside AppleTalk, 2nd Ed., Ch. 2 pp. 2-12–2-16 & Ch. 8 p. 8-14).
-            // This avoids squatting on 65280.1 (which collides with real Classic Macs on the
-            // startup range) and adopts the router's seeded network range on multi-zone networks.
-            let (acquired, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: io,
-                replySocket: 0x20,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(350)
-            )
-            effectiveNetwork = acquired.network
-            effectiveNode = acquired.node
-            discoveredZone = discovery.myZone
-        } else {
-            try await io.setLocalAddress(network: network, node: localNode)
-            effectiveNetwork = network
-            effectiveNode = localNode
-            discoveredZone = nil
-        }
-
-        let socket = (io as? any AppleTalkBoundSocketIO)?.boundAddress.socket ?? 250
-        self.slsSocket = socket
-        self.learnedLocalZone = discoveredZone
-        self.localAddress = AppleTalkAddress(network: effectiveNetwork, node: effectiveNode, socket: socket)
-
-        logger.info("ASPServer initialized on \(effectiveNetwork).\(effectiveNode):\(socket)")
+        // A transport that finds its own address keeps it. Otherwise node 0 stands for "find a free
+        // one" (Inside AppleTalk, 2nd Ed., Ch. 2 pp. 2-12–2-16 & Ch. 8 p. 8-14): a fixed one such as
+        // 65280.1 would collide with real Macs in the startup range.
+        let fixed = localNode == 0 || io is any AppleTalkSelfAddressingIO
+            ? nil : AppleTalkAddress(network: network, node: localNode, socket: 0)
+        self.link = AppleTalkServerLink(io: io, interface: interface, address: fixed)
+        self.socket = try await link.open(socket: Self.defaultSocket)
+        logger.info("ASPServer initialized on \(socket.boundAddress)")
     }
+
+    private static let defaultSocket: UInt8 = 250
 
     public nonisolated var incomingSessions: AsyncStream<any AFPServerSession> {
         sessionStream
@@ -230,7 +193,7 @@ public actor ASPServer: AFPServerTransport {
     /// Transport classification of this ASP listener (`.localTalk` for TashTalk / LToUDP,
     /// `.etherTalk` for EtherTalk / AURP), used for per-transport UAM policies (`Netatalk #3280`).
     public nonisolated var transportKind: AFPTransportKind {
-        io.isNonExtendedLocalTalk ? .localTalk : .etherTalk
+        socket.isNonExtendedLocalTalk ? .localTalk : .etherTalk
     }
 
     /// Set the server info payload (built by AFPServer)
@@ -250,17 +213,13 @@ public actor ASPServer: AFPServerTransport {
 
     /// Register a name for NBP advertisement
     public func registerNBP(object: String, type: String = "AFPServer", zone: String = "*") {
-        registeredNames.append((object: object, type: type, zone: zone))
-        // On a node socket the node's NBP process answers lookups (and sees
-        // them: they are addressed to socket 2, not to us).
-        if let registrar = io as? any AppleTalkNameRegistering {
-            do {
-                try registrar.registerNBPName(
-                    object: NBPNameMatcher.fitted(object), type: NBPNameMatcher.fitted(type), zone: NBPNameMatcher.fitted(zone)
-                )
-            } catch {
-                logger.error("NBP registration of \(object):\(type)@\(zone) failed: \(error)")
-            }
+        do {
+            try socket.registerNBPName(
+                object: NBPNameMatcher.fitted(object), type: NBPNameMatcher.fitted(type), zone: NBPNameMatcher.fitted(zone)
+            )
+        } catch {
+            logger.error("NBP registration of \(object):\(type)@\(zone) failed: \(error)")
+            return
         }
         logger.info("Registered NBP name: \(object):\(type)@\(zone)")
     }
@@ -273,7 +232,7 @@ public actor ASPServer: AFPServerTransport {
         readTask = Task { await self.runServerLoop() }
         maintenanceTask = Task { await self.runMaintenance() }
 
-        logger.info("ASPServer started listening on \(localAddress.network).\(localAddress.node):\(localAddress.socket)")
+        logger.info("ASPServer started listening on \(socket.boundAddress)")
     }
 
     /// Close every session (CloseSess to each workstation, best effort, one
@@ -318,7 +277,7 @@ public actor ASPServer: AFPServerTransport {
         for (_, entry) in attentionWaiters { entry.waiter.resume(returning: false) }
         attentionWaiters.removeAll()
 
-        await io.close()
+        await link.close(socket)
 
         sessionContinuation.finish()
         logger.info("ASPServer stopped")
@@ -331,30 +290,13 @@ public actor ASPServer: AFPServerTransport {
     // MARK: - Server Loop
 
     private func runServerLoop() async {
-        var failures = 0
-        while isRunning && !Task.isCancelled {
-            do {
-                let received = try await io.readDDP()
-                failures = 0
-                if let datagram = received {
-                    await handleDatagram(datagram)
-                }
-            } catch {
-                if !Task.isCancelled, failures == 0 {
-                    logger.error("Read error: \(error)")
-                }
-                // A closed IO fails every read: stop instead of spinning.
-                if let ioError = error as? AppleTalkIOError, ioError == .deviceClosed || ioError == .deviceNotOpen {
-                    isRunning = false
-                    sessionContinuation.finish()
-                    return
-                }
-                // Another error can also last, for example while an interface is down: wait longer
-                // each time, up to a second, and log it once.
-                failures = min(failures + 1, 7)
-                try? await Task.sleep(for: .milliseconds(min(1000, 10 << failures)))
-            }
+        while isRunning, !Task.isCancelled, let datagram = try? await socket.readDDP() {
+            await handleDatagram(datagram)
         }
+        // The socket was closed under the server: nothing will arrive any more.
+        guard isRunning, !Task.isCancelled else { return }
+        isRunning = false
+        sessionContinuation.finish()
     }
 
     /// Session maintenance: tickle every workstation, expire silent sessions.
@@ -390,7 +332,7 @@ public actor ASPServer: AFPServerTransport {
         guard let session = sessions[sessionID] else { return }
         let now = ContinuousClock.now
         lastHeard[sessionID] = now
-        if let link = session.link, let socket = io as? AppleTalkSocket,
+        if let link = session.link, let socket = socket as? AppleTalkSocket,
            lastTrustRenewal[sessionID].map({ now - $0 > .seconds(30) }) ?? true {
             lastTrustRenewal[sessionID] = now
             let owner = session.workstationSocket
@@ -413,7 +355,7 @@ public actor ASPServer: AFPServerTransport {
         // transaction ID would be taken for its retransmission and dropped.
         responders[sessionID] = nil
         if let request = openRequests.removeValue(forKey: sessionID) { openResponder.forget(request) }
-        if session.link != nil, let verifier = io as? any AppleTalkLinkVerifying {
+        if session.link != nil, let verifier = socket as? any AppleTalkLinkVerifying {
             let workstation = session.workstationSocket
             await verifier.unpinBinding(AppleTalkAddress(network: workstation.network, node: workstation.node, socket: 0))
         }
@@ -437,28 +379,10 @@ public actor ASPServer: AFPServerTransport {
     }
 
     private func handleDatagram(_ datagram: AppleTalkDatagram) async {
-        // Handle NBP packets (DDP type 2) - for Chooser discovery
-        if datagram.protocolType == DDPConstants.protocolNBP {
-            await handleNBPPacket(datagram)
-            return
-        }
-
-        // Handle AEP packets (DDP type 4) - Echo Protocol for connectivity tests
-        if datagram.protocolType == 4 && datagram.destinationSocket == 4 {
-            await handleEchoPacket(datagram)
-            return
-        }
-
         // Log packets at trace level
         logger.trace("Datagram: type=\(datagram.protocolType) to socket=\(datagram.destinationSocket) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
-        // Only handle ATP packets to our SLS socket
-        guard datagram.protocolType == DDPConstants.protocolATP, datagram.destinationSocket == slsSocket else {
-            if datagram.protocolType == DDPConstants.protocolATP {
-                logger.debug("ATP packet to wrong socket: dest=\(datagram.destinationSocket), expected=\(slsSocket)")
-            }
-            return
-        }
+        guard datagram.protocolType == DDPConstants.protocolATP else { return }
 
         guard let header = ATPHeader(data: datagram.payload) else {
             logger.warning("Failed to parse ATP header from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
@@ -525,14 +449,9 @@ public actor ASPServer: AFPServerTransport {
     }
 
     private func reply(to destination: AppleTalkAddress, linkSource: [UInt8]?, packets: [Data]) async throws {
-        if let direct = io as? any AppleTalkDirectReplying {
-            try await direct.sendDDPReplies(
-                destination: destination, protocolType: DDPConstants.protocolATP, payloads: packets,
-                replyingTo: linkSource
-            )
-        } else {
-            try await sendDDPBatch(to: destination, payloads: packets)
-        }
+        try await socket.sendDDPReplies(
+            destination: destination, protocolType: DDPConstants.protocolATP, payloads: packets, replyingTo: linkSource
+        )
     }
 
     /// Send to a session's workstation: always to the hardware address the
@@ -617,7 +536,7 @@ public actor ASPServer: AFPServerTransport {
         // Who is asking? The requester's protocol address must answer AARP
         // from the hardware address this OpenSess came from; the session is
         // then bound to that hardware address. Verified off the read loop.
-        if let link = datagram.linkSource, let verifier = io as? any AppleTalkLinkVerifying {
+        if let link = datagram.linkSource, let verifier = socket as? any AppleTalkLinkVerifying {
             // A second OpenSess from a hardware address that already has one
             // pending gets no new slot. The Mac asks again.
             guard !runningVerifications.contains(link), verificationQueue[link] == nil else {
@@ -712,7 +631,7 @@ public actor ASPServer: AFPServerTransport {
         reservedSessionIDs.insert(sessionID)
         // The session's binding is pinned while it lives (never evicted).
         let workstation = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: 0)
-        let verifier = datagram.linkSource == nil ? nil : io as? any AppleTalkLinkVerifying
+        let verifier = datagram.linkSource == nil ? nil : socket as? any AppleTalkLinkVerifying
         if let link = datagram.linkSource, let verifier {
             guard await verifier.pinBinding(workstation, mac: link) else {
                 reservedSessionIDs.remove(sessionID)
@@ -743,6 +662,7 @@ public actor ASPServer: AFPServerTransport {
         lastHeard[sessionID] = .now
 
         // Send OpenSession response: SSS (byte 0), SessionID (byte 1), Error (bytes 2-3)
+        let slsSocket = socket.boundAddress.socket
         let responseUserBytes: UInt32 = UInt32(slsSocket) << 24 | UInt32(sessionID) << 16 | 0
 
         logger.debug("OpenSession response: SSS=\(slsSocket) sessionID=\(sessionID) tid=\(header.transactionID) -> \(clientAddress.network).\(clientAddress.node)")
@@ -923,48 +843,6 @@ public actor ASPServer: AFPServerTransport {
         }
     }
 
-    // MARK: - AEP (Echo Protocol) Support
-
-    private func handleEchoPacket(_ datagram: AppleTalkDatagram) async {
-        guard datagram.destinationSocket == AEPConstants.echoerSocket,
-              datagram.sourceNode != 0, datagram.sourceNode != 0xFF,
-              datagram.sourceSocket != 0, datagram.sourceSocket != 0xFF,
-              let reply = AEPPacketBuilder.buildReplyFromRequest(datagram.payload) else {
-            return  // Only respond to valid echo requests addressed to socket 4
-        }
-
-        logger.debug("AEP Echo request from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) (\(datagram.payload.count) bytes)")
-
-        let destination = AppleTalkAddress(
-            network: datagram.sourceNet,
-            node: datagram.sourceNode,
-            socket: datagram.sourceSocket
-        )
-
-        do {
-            try await io.sendDDP(
-                destination: destination,
-                sourceSocket: AEPConstants.echoerSocket,
-                protocolType: AEPConstants.protocolType,
-                payload: reply
-            )
-        } catch {
-            logger.error("Failed to send AEP reply: \(error)")
-        }
-    }
-
-    // MARK: - NBP Support
-
-    /// Answer a lookup for the server's registered names, sent directly or passed on by a router.
-    private func handleNBPPacket(_ datagram: AppleTalkDatagram) async {
-        await io.answerNBPLookup(
-            datagram, at: localAddress, localZone: learnedLocalZone,
-            names: registeredNames.map {
-                NBPRegisteredName(object: $0.object, type: $0.type, zone: $0.zone, socket: slsSocket)
-            }
-        )
-    }
-
     // MARK: - Session Support Methods (called by ASPServerSessionImpl)
 
     /// Send a command's response (to the request's sender, by direct
@@ -1139,24 +1017,6 @@ public actor ASPServer: AFPServerTransport {
     }
 
     // MARK: - Helpers
-
-    private func sendDDP(to destination: AppleTalkAddress, payload: Data) async throws {
-        try await io.sendDDP(
-            destination: destination,
-            sourceSocket: slsSocket,
-            protocolType: DDPConstants.protocolATP,
-            payload: payload
-        )
-    }
-
-    private func sendDDPBatch(to destination: AppleTalkAddress, payloads: [Data]) async throws {
-        try await io.sendDDPBatch(
-            destination: destination,
-            sourceSocket: slsSocket,
-            protocolType: DDPConstants.protocolATP,
-            payloads: payloads
-        )
-    }
 
     private func allocateSessionID() -> UInt8 {
         let startID = nextSessionID
