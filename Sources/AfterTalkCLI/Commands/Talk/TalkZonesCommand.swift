@@ -32,55 +32,41 @@ extension TalkCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            let transport = try parent.resolveTransport()
-            let opened = try await AppleTalkDatagramOpener.open(
-                transport: transport,
+            let probeMs = max(250, Int((timeout * 350.0).rounded()))
+            let queryMs = max(600, Int((timeout * 650.0).rounded()))
+            let (localAddr, discovery) = try await withAppleTalkClient(
+                transport: parent.resolveTransport(),
                 mode: parent.root.globalOptions.mode,
                 replySocket: 0x20,
                 receiveInterface: parent.root.globalOptions.receiveInterface,
-                promiscuous: true
-            )
-            let interface = opened.interface
-            let io = opened.io
-            do {
-                let probeMs = max(250, Int((timeout * 350.0).rounded()))
-                let queryMs = max(600, Int((timeout * 650.0).rounded()))
-                let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: interface,
-                    io: io,
-                    replySocket: 0x20,
-                    fetchZoneList: true,
-                    localOnlyZones: localOnly,
+                setup: AppleTalkClientSetup(
+                    zones: localOnly ? .local : .all,
                     probeTimeout: .milliseconds(probeMs),
                     queryTimeout: .milliseconds(queryMs)
                 )
-                await io.close()
+            ) { ($0.address, $0.discovery) }
 
-                guard let router = discovery.router else {
-                    print("No AppleTalk router found (no zones on local network; local address \(localAddr.network).\(localAddr.node)).")
-                    return
-                }
+            guard let router = discovery.router else {
+                print("No AppleTalk router found (no zones on local network; local address \(localAddr.network).\(localAddr.node)).")
+                return
+            }
 
-                print("Router:  \(router.address.network).\(router.address.node) (\(router.isExtended ? "Phase 2 extended" : "Phase 1"))")
-                print("Network: \(router.networkRange.start)-\(router.networkRange.end) (local \(localAddr.network).\(localAddr.node))")
-                if let myZone = discovery.myZone {
-                    print("My Zone: \(myZone.sanitizedForDisplay())")
-                }
+            print("Router:  \(router.address.network).\(router.address.node) (\(router.isExtended ? "Phase 2 extended" : "Phase 1"))")
+            print("Network: \(router.networkRange.start)-\(router.networkRange.end) (local \(localAddr.network).\(localAddr.node))")
+            if let myZone = discovery.myZone {
+                print("My Zone: \(myZone.sanitizedForDisplay())")
+            }
 
-                if discovery.zones.isEmpty {
-                    print("Zones:   (none)")
-                } else {
-                    let heading = localOnly ? "Local Zones" : "Zones"
-                    print("\(heading) (\(discovery.zones.count)):")
-                    for zone in discovery.zones {
-                        let isMine = discovery.myZone.map { AppleTalkNameCodec.equalsCaseInsensitive($0, zone) } ?? false
-                        let marker = isMine ? "*" : " "
-                        print("  \(marker) \(zone.sanitizedForDisplay())")
-                    }
+            if discovery.zones.isEmpty {
+                print("Zones:   (none)")
+            } else {
+                let heading = localOnly ? "Local Zones" : "Zones"
+                print("\(heading) (\(discovery.zones.count)):")
+                for zone in discovery.zones {
+                    let isMine = discovery.myZone.map { AppleTalkNameCodec.equalsCaseInsensitive($0, zone) } ?? false
+                    let marker = isMine ? "*" : " "
+                    print("  \(marker) \(zone.sanitizedForDisplay())")
                 }
-            } catch {
-                await io.close()
-                throw error
             }
         }
     }

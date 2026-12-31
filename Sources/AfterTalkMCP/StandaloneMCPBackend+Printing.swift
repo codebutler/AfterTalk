@@ -24,9 +24,6 @@ extension StandaloneMCPBackend {
         printerTypes: [String]?,
         queryStatus: Bool
     ) async throws -> Value {
-        let tx = try resolveAppleTalkTransport(transport)
-        let replySocket: UInt8 = 0x22
-        let opened = try await openDatagramIO(transport: tx, replySocket: replySocket)
         let effectiveZone = zone ?? "*"
 
         // Resolve requested printer types to canonical + alias NBP types, defaulting to all 5 classic printer families.
@@ -47,34 +44,26 @@ extension StandaloneMCPBackend {
             nbpTypes = ClassicPrinterType.allSupportedNBPTypes
         }
 
-        do {
-            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: opened.interface,
-                io: opened.io,
-                replySocket: replySocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(350)
-            )
-            let client = PAPClient(io: opened.io, localSocket: replySocket)
+        return try await withClient(transport: transport, replySocket: 0x22) { client in
+            let pap = PAPClient(io: client.io, localSocket: client.socket)
 
             if let target = printer, !target.isEmpty {
                 let resolved = try await PAPPrinterResolver.resolve(
                     target: target,
                     zone: effectiveZone,
                     nbpTypes: nbpTypes,
-                    io: opened.io,
-                    localAddress: localAddr,
-                    replySocket: replySocket,
-                    router: discovery.router
+                    io: client.io,
+                    localAddress: client.address,
+                    replySocket: client.socket,
+                    router: client.router
                 )
                 let family = ClassicPrinterType.from(nbpType: resolved.nbpType)
                 let status: String?
                 if queryStatus && family?.transport != .adspGrayShare {
-                    status = try? await client.getStatus(at: resolved.address)
+                    status = try? await pap.getStatus(at: resolved.address)
                 } else {
                     status = nil
                 }
-                await opened.io.close()
                 let hwIcon = VintageHardwareIconCatalog.hardwareIconForPrinter(
                     nbpTypes: [resolved.nbpType],
                     displayName: resolved.name
@@ -96,17 +85,7 @@ extension StandaloneMCPBackend {
             var results: [Value] = []
             var seenKeys = Set<String>()
             for pType in nbpTypes {
-                let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
-                    io: opened.io,
-                    localAddress: localAddr,
-                    replySocket: replySocket,
-                    router: discovery.router,
-                    object: "=",
-                    type: pType,
-                    zone: effectiveZone,
-                    timeout: .seconds(3),
-                    retryInterval: .seconds(1)
-                )
+                let tuples = try await client.lookUp(type: pType, zone: effectiveZone)
                 for tuple in tuples {
                     let dedupKey = "\(tuple.object)|\(tuple.type)|\(tuple.network).\(tuple.node).\(tuple.socket)"
                     guard seenKeys.insert(dedupKey).inserted else { continue }
@@ -114,7 +93,7 @@ extension StandaloneMCPBackend {
                     let family = ClassicPrinterType.from(nbpType: tuple.type)
                     let status: String?
                     if queryStatus && family?.transport != .adspGrayShare {
-                        status = try? await client.getStatus(at: sls)
+                        status = try? await pap.getStatus(at: sls)
                     } else {
                         status = nil
                     }
@@ -134,16 +113,12 @@ extension StandaloneMCPBackend {
                     ]))
                 }
             }
-            await opened.io.close()
             let cupsPrinters = await PrintOutputBackend.listCUPSPrintersAsync()
             return .object([
                 "count": .int(results.count),
                 "printers": .array(results),
                 "cups_printers": .array(cupsPrinters.map { .string($0) }),
             ])
-        } catch {
-            await opened.io.close()
-            throw error
         }
     }
 
@@ -206,34 +181,23 @@ extension StandaloneMCPBackend {
             throw AfterTalkMCPError.invalidArgument("Provide 'local_path', 'text_content', or 'postscript_content'.")
         }
 
-        let tx = try resolveAppleTalkTransport(transport)
-        let replySocket: UInt8 = 0x22
-        let opened = try await openDatagramIO(transport: tx, replySocket: replySocket)
         let nbpTypes = requestedFamily?.allNBPTypes ?? ClassicPrinterType.allSupportedNBPTypes
 
-        do {
-            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: opened.interface,
-                io: opened.io,
-                replySocket: replySocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(350)
-            )
+        return try await withClient(transport: transport, replySocket: 0x22) { client in
             let resolved = try await PAPPrinterResolver.resolve(
                 target: printer,
                 zone: zone ?? "*",
                 nbpTypes: nbpTypes,
-                io: opened.io,
-                localAddress: localAddr,
-                replySocket: replySocket,
-                router: discovery.router
+                io: client.io,
+                localAddress: client.address,
+                replySocket: client.socket,
+                router: client.router
             )
             // Each family has its own printer language, so the job can only be made once the printer is known.
             let targetFamily = requestedFamily ?? ClassicPrinterType.from(nbpType: resolved.nbpType) ?? .laserWriter
             let payload = try await Self.preparePrintJob(source, for: targetFamily, color: color)
-            let client = PAPClient(io: opened.io, localSocket: replySocket)
-            try await client.sendJob(payload, to: resolved.address)
-            await opened.io.close()
+            let pap = PAPClient(io: client.io, localSocket: client.socket)
+            try await pap.sendJob(payload, to: resolved.address)
             return .object([
                 "printer": .string(resolved.name),
                 "printer_type": .string(targetFamily.rawValue),
@@ -242,9 +206,6 @@ extension StandaloneMCPBackend {
                 "bytes_sent": .int(payload.count),
                 "completed": .bool(true),
             ])
-        } catch {
-            await opened.io.close()
-            throw error
         }
     }
 
@@ -284,29 +245,19 @@ extension StandaloneMCPBackend {
             }
         }
 
-        let tx = try resolveAppleTalkTransport(transport)
-        let replySocket: UInt8 = 0x22
-        let opened = try await openDatagramIO(transport: tx, replySocket: replySocket)
 
-        do {
-            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: opened.interface,
-                io: opened.io,
-                replySocket: replySocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(350)
-            )
+        return try await withClient(transport: transport, replySocket: 0x22) { client in
             let resolved = try await PAPPrinterResolver.resolve(
                 target: printer,
                 zone: zone ?? "*",
                 nbpTypes: [PAPConstants.nbpType],
-                io: opened.io,
-                localAddress: localAddr,
-                replySocket: replySocket,
-                router: discovery.router
+                io: client.io,
+                localAddress: client.address,
+                replySocket: client.socket,
+                router: client.router
             )
-            let client = PAPClient(io: opened.io, localSocket: replySocket)
-            let utility = LaserWriterUtility(client: client, sls: resolved.address)
+            let pap = PAPClient(io: client.io, localSocket: client.socket)
+            let utility = LaserWriterUtility(client: pap, sls: resolved.address)
             let addressStr = "\(resolved.address.network).\(resolved.address.node).\(resolved.address.socket)"
 
             let resultValue: Value
@@ -391,11 +342,7 @@ extension StandaloneMCPBackend {
                 )
             }
 
-            await opened.io.close()
             return resultValue
-        } catch {
-            await opened.io.close()
-            throw error
         }
     }
 }

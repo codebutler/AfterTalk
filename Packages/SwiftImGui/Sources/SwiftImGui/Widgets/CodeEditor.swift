@@ -31,11 +31,6 @@ public struct CodeEditorSpan: Equatable, Sendable {
         self.color = color
         self.isBold = isBold
     }
-
-    /// Pack 8-bit RGB(A) channels into Dear ImGui's `ImU32` format (`r | g<<8 | b<<16 | a<<24`).
-    public static func packColor(r: UInt8, g: UInt8, b: UInt8, a: UInt8 = 255) -> ImU32 {
-        ImU32(r) | (ImU32(g) << 8) | (ImU32(b) << 16) | (ImU32(a) << 24)
-    }
 }
 
 /// Live 1-based cursor position and selection state reported by ``SyntaxHighlightedCodeEditor``.

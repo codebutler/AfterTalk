@@ -84,17 +84,17 @@ struct SetupWizardScreen: Screen {
         let rightG: UInt8 = isDark ? 42 : 246
         let rightB: UInt8 = isDark ? 48 : 252
 
-        let colLeft = packRGBA(leftR, leftG, leftB, 255)
-        let colRight = packRGBA(rightR, rightG, rightB, 255)
-        let colTopHighlight = isDark ? packRGBA(82, 82, 92, 255) : packRGBA(255, 255, 255, 220)
-        let colBottomRule = isDark ? packRGBA(20, 20, 24, 255) : packRGBA(42, 42, 48, 255)
+        let colLeft = IM_COL32(leftR, leftG, leftB, 255)
+        let colRight = IM_COL32(rightR, rightG, rightB, 255)
+        let colTopHighlight = isDark ? IM_COL32(82, 82, 92, 255) : IM_COL32(255, 255, 255, 220)
+        let colBottomRule = isDark ? IM_COL32(20, 20, 24, 255) : IM_COL32(42, 42, 48, 255)
 
         DrawList(.window) { dl in
             let pMin = origin
             let pMax = ImVec2(origin.x + width, origin.y + bannerHeight)
             dl.pointee.AddRectFilledMultiColor(pMin, pMax, colLeft, colRight, colRight, colLeft)
             // Subtle classic Mac horizontal pinstripe sheen on upper half
-            let stripeCol = isDark ? packRGBA(255, 255, 255, 8) : packRGBA(255, 255, 255, 36)
+            let stripeCol = isDark ? IM_COL32(255, 255, 255, 8) : IM_COL32(255, 255, 255, 36)
             var y = pMin.y + 3
             while y < pMax.y - 3 {
                 dl.pointee.AddLine(ImVec2(pMin.x, y), ImVec2(pMax.x, y), stripeCol, 1.0)
@@ -138,19 +138,19 @@ struct SetupWizardScreen: Screen {
         // - Configuration steps use a crisp white canvas (dark document surface in Dark Mode)
         let bgCol: ImU32 = {
             if isDark {
-                return isWelcome ? packRGBA(36, 36, 44, 255) : packRGBA(34, 34, 38, 255)
+                return isWelcome ? IM_COL32(36, 36, 44, 255) : IM_COL32(34, 34, 38, 255)
             }
             if isWelcome {
-                return packRGBA(
+                return IM_COL32(
                     UInt8(min(255, 224 + Int(scheme.c1.0) / 9)),
                     UInt8(min(255, 226 + Int(scheme.c1.1) / 9)),
                     UInt8(min(255, 232 + Int(scheme.c1.2) / 9)),
                     255
                 )
             }
-            return packRGBA(255, 255, 255, 255)
+            return IM_COL32(255, 255, 255, 255)
         }()
-        let borderCol = isDark ? packRGBA(20, 20, 24, 255) : packRGBA(52, 52, 58, 255)
+        let borderCol = isDark ? IM_COL32(20, 20, 24, 255) : IM_COL32(52, 52, 58, 255)
 
         DrawList(.window) { dl in
             let pMin = origin
@@ -978,10 +978,6 @@ struct SetupWizardScreen: Screen {
     }
 
     // MARK: - Helpers
-
-    private func packRGBA(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8) -> ImU32 {
-        ImU32(r) | (ImU32(g) << 8) | (ImU32(b) << 16) | (ImU32(a) << 24)
-    }
 
     private func abbreviateHome(_ path: String) -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path

@@ -17,7 +17,7 @@ Swift 6.2 declarative immediate-mode UI package built on top of Dear ImGui (`v1.
 
 - **Windowing (`MacNativeWindowHost`)**: borderless `PlatinumNSWindow` (`NSWindow` subclass) per top-level `Window`, backed by a layer-backed `CAMetalLayer` view (`PlatinumMetalView`). Supports native titlebar dragging, WDEF 64 grow-box resizing, WindowShade collapse, Finder file drag-and-drop (`Application.onDropFile`), and Retina PNG snapshots (`Application.requestSnapshot`).
 - **Rendering & input**: Metal (`imgui_impl_metal.mm`, `imgui_impl_metal_bridge.mm`) and Cocoa (`imgui_impl_osx.mm`, patched for per-window multi-context routing and file drops).
-- **Menu bar & tray**: declarative native macOS menu bar via `NativeMenu`, `NativeMenuItem`, `NativeMenuDynamic`, `NativeMenuSeparator`, and `@NativeMenuBuilder`; menu bar status item via `SystemTray` (`NSStatusItem`).
+- **Menu bar & tray**: one description of the menus (`MenuBarMenu`, `MenuBarItem`, `MenuBarDynamic`, `MenuBarSeparator`), shown as the native macOS menu bar or drawn by `MenuBar` where the host has none; menu bar status item via `SystemTray` (`NSStatusItem`).
 
 ### Linux
 
@@ -136,7 +136,7 @@ Packages/SwiftImGui/
         ├── Modifiers/            # StyleModifiers, EventModifiers, LayoutModifiers
         └── Platform/             # App, Application, ImGuiBootstrap, NativeWindowManager,
                                   # MacNativeWindowHost, LinuxNativeWindowHost, OpenGLContextProfile,
-                                  # NativeWindowGeometry, NativeMenu, SystemTray, WindowFocusTracker
+                                  # NativeWindowGeometry, NativeMenuController, SystemTray, WindowFocusTracker
 ```
 
 ## Building & Testing

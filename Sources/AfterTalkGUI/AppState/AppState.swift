@@ -735,10 +735,6 @@ final class AppState {
         #endif
     }
 
-    var hasActiveBackgroundServices: Bool {
-        !activeBackgroundServiceNames.isEmpty
-    }
-
     /// The running services that stop when the app quits, as the user knows them.
     var activeBackgroundServiceNames: [String] {
         let services: [(name: String, isRunning: Bool)] = [

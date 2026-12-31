@@ -25,10 +25,6 @@ final class WidgetGalleryState {
     @State var captured = false
 }
 
-private func galleryCol32(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8 = 255) -> ImU32 {
-    ImU32(r) | (ImU32(g) << 8) | (ImU32(b) << 16) | (ImU32(a) << 24)
-}
-
 /// Reserves a rect and draws a Platinum CDEF into it.
 @MainActor
 struct CDEFBox: Screen {
@@ -51,11 +47,11 @@ struct CDEFBox: Screen {
                 let dark = UI.isDarkMode
                 let color: ImU32
                 if labelPressed {
-                    color = galleryCol32(0xFF, 0xFF, 0xFF)
+                    color = IM_COL32(0xFF, 0xFF, 0xFF)
                 } else if labelActive {
-                    color = dark ? galleryCol32(0xEC, 0xEC, 0xF2) : galleryCol32(0x00, 0x00, 0x00)
+                    color = dark ? IM_COL32(0xEC, 0xEC, 0xF2) : IM_COL32(0x00, 0x00, 0x00)
                 } else {
-                    color = dark ? galleryCol32(0x78, 0x78, 0x82) : galleryCol32(0x88, 0x88, 0x88)
+                    color = dark ? IM_COL32(0x78, 0x78, 0x82) : IM_COL32(0x88, 0x88, 0x88)
                 }
                 dl.pointee.AddText(
                     nil, 0,

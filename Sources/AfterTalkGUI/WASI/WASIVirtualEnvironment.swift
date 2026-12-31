@@ -1240,24 +1240,6 @@ final class WASIVirtualEnvironment {
         )
     }
 
-    /// Downloads a file through the browser, with the same length checks as the desktop app.
-    ///
-    /// A browser download is one stream of bytes, so a file with a resource fork is saved as
-    /// MacBinary (`.bin`), which keeps both forks and the Finder information.
-    func downloadItem(_ item: AFPFileInfo, from session: BrowserSession) {
-        guard !item.isDirectory else { return }
-        let asMacBinary = item.resourceForkLength > 0
-        guard let url = PlatformBridge.chooseSaveURL(
-            title: "Download File",
-            defaultName: asMacBinary ? "\(item.name).bin" : item.name
-        ) else { return }
-        if asMacBinary {
-            session.exportAsMacBinary(item, to: url)
-        } else {
-            session.downloadItem(item, to: url)
-        }
-    }
-
     // MARK: - Initial Session & Sample Classic Mac Content
 
     private func openInitialBrowserSession(
