@@ -173,88 +173,51 @@ extension BrowserSession {
     private func copyItems(_ clipboard: FileClipboard, to destDirID: UInt32?) {
         guard !clipboard.items.isEmpty, !isTransferring, !refuseIfReadOnly() else { return }
 
-        isTransferring = true
-        operationError = ""
-        transferStatusLabel = destDirID == nil ? "Duplicating..." : "Copying..."
-        transferFileName = clipboard.items.first?.name ?? ""
-        transferProgress = 0
-        transferBytesDone = 0
         let totalBytes = ForkLengths.total(of: clipboard.items)
-        transferBytesTotal = totalBytes
-        transferRateBytesPerSec = 0
 
         let srcClient = clipboard.client
         let srcVolID = clipboard.volumeID
         let dstClient = self.client
         let dstVolID = self.volumeID
         let itemsToCopy = clipboard.items
-        let startTime = Date()
 
-        let onProgress: @Sendable (String, Int64, Int64) -> Void = { [weak self] name, done, total in
-            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
-            let rate = Double(done) / elapsed
-            let frac = total > 0 ? min(1.0, Float(done) / Float(total)) : 0
-            Task { @MainActor in
-                self?.transferFileName = name
-                self?.transferBytesDone = done
-                self?.transferBytesTotal = total
-                self?.transferRateBytesPerSec = rate
-                self?.transferProgress = frac
-            }
-        }
-
-        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
+        startTransfer(destDirID == nil ? "Duplicating..." : "Copying...", fileName: clipboard.items.first?.name ?? "", totalBytes: totalBytes, refreshWhenCancelled: true) { [weak self] onProgress in
             var completedBytes: Int64 = 0
-            do {
-                let longNames = await dstClient.afpVersion >= .afp30
-                let sameVolume = ObjectIdentifier(srcClient) == ObjectIdentifier(dstClient) && srcVolID == dstVolID
-                if sameVolume, let destDirID, itemsToCopy.contains(where: \.isDirectory) {
-                    let enclosing = try await Self.enclosingFolders(
-                        of: destDirID, client: dstClient, volumeID: dstVolID
-                    )
-                    if let folder = itemsToCopy.first(where: { $0.isDirectory && enclosing.contains($0.nodeID) }) {
-                        throw BrowserTransferError.copyIntoItself(folder.name)
-                    }
+            let longNames = await dstClient.afpVersion >= .afp30
+            let sameVolume = ObjectIdentifier(srcClient) == ObjectIdentifier(dstClient) && srcVolID == dstVolID
+            if sameVolume, let destDirID, itemsToCopy.contains(where: \.isDirectory) {
+                let enclosing = try await Self.enclosingFolders(
+                    of: destDirID, client: dstClient, volumeID: dstVolID
+                )
+                if let folder = itemsToCopy.first(where: { $0.isDirectory && enclosing.contains($0.nodeID) }) {
+                    throw BrowserTransferError.copyIntoItself(folder.name)
                 }
+            }
 
-                var usedNames: [UInt32: Set<String>] = [:]
-                for item in itemsToCopy {
-                    try Task.checkCancellation()
-                    let targetDirID = destDirID ?? item.parentDirectoryID
-                    if usedNames[targetDirID] == nil {
-                        let existing = try await dstClient.enumerate(volumeID: dstVolID, directoryID: targetDirID)
-                        usedNames[targetDirID] = Set(existing.map { $0.name.lowercased() })
-                    }
-                    var used = usedNames[targetDirID] ?? []
-                    let destName = used.contains(item.name.lowercased())
-                        ? RemoteNaming.copyName(base: item.name, used: &used, longNames: longNames)
-                        : RemoteNaming.transferName(base: item.name, used: &used, longNames: longNames)
-                    usedNames[targetDirID] = used
+            var usedNames: [UInt32: Set<String>] = [:]
+            for item in itemsToCopy {
+                try Task.checkCancellation()
+                let targetDirID = destDirID ?? item.parentDirectoryID
+                if usedNames[targetDirID] == nil {
+                    let existing = try await dstClient.enumerate(volumeID: dstVolID, directoryID: targetDirID)
+                    usedNames[targetDirID] = Set(existing.map { $0.name.lowercased() })
+                }
+                var used = usedNames[targetDirID] ?? []
+                let destName = used.contains(item.name.lowercased())
+                    ? RemoteNaming.copyName(base: item.name, used: &used, longNames: longNames)
+                    : RemoteNaming.transferName(base: item.name, used: &used, longNames: longNames)
+                usedNames[targetDirID] = used
 
-                    try await Self.copyItemRemote(
-                        srcClient: srcClient, srcVolID: srcVolID, srcDirID: item.parentDirectoryID,
-                        dstClient: dstClient, dstVolID: dstVolID, dstDirID: targetDirID,
-                        item: item, destName: destName, longNames: longNames, depth: 0,
-                        completedBytes: &completedBytes, totalBytes: totalBytes,
-                        onProgress: onProgress
-                    )
-                }
-                await MainActor.run { [weak self] in
-                    self?.refresh()
-                }
-            } catch is CancellationError {
-                await MainActor.run { [weak self] in
-                    self?.refresh()
-                }
-            } catch {
-                await MainActor.run { [weak self] in
-                    self?.operationError = error.localizedDescription
-                    self?.onError?(error.localizedDescription)
-                }
+                try await Self.copyItemRemote(
+                    srcClient: srcClient, srcVolID: srcVolID, srcDirID: item.parentDirectoryID,
+                    dstClient: dstClient, dstVolID: dstVolID, dstDirID: targetDirID,
+                    item: item, destName: destName, longNames: longNames, depth: 0,
+                    completedBytes: &completedBytes, totalBytes: totalBytes,
+                    onProgress: onProgress
+                )
             }
             await MainActor.run { [weak self] in
-                self?.isTransferring = false
-                self?.transferTask = nil
+                self?.refresh()
             }
         }
     }

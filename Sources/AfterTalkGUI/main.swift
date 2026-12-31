@@ -23,9 +23,9 @@ import AppKit
 private func parseWidgetGalleryArgs(into appState: AppState) {
     let args = CommandLine.arguments
     if args.contains("--dark") {
-        appState.appearanceOverride = .dark
+        appState.appearance.modeOverride = .dark
     } else if args.contains("--light") {
-        appState.appearanceOverride = .light
+        appState.appearance.modeOverride = .light
     }
     if args.contains("--setup-wizard") {
         appState.showSetupWizard = true
@@ -35,8 +35,8 @@ private func parseWidgetGalleryArgs(into appState: AppState) {
     appState.showWidgetGallery = true
     appState.showMainWindow = false
     if ProcessInfo.processInfo.environment["AFTERTALK_SCHEME"]?.isEmpty != false {
-        appState.useSystemAccentScheme = false
-        appState.currentSchemeIndex = 0
+        appState.appearance.usesSystemAccent = false
+        appState.appearance.schemeIndex = 0
     }
 
     if let outArg = args.first(where: { $0.hasPrefix("--widget-gallery-out=") }) {
@@ -220,60 +220,7 @@ MainActor.assumeIsolated {
         scene,
         onConfigure: { [weak appState] dpiScale in
             guard let appState else { return }
-            AppFonts.load(dpiScale: dpiScale)
-            appState.applyCurrentScheme()
-            appState.applyCurrentAppearance()
-            appState.startObservingSystemAppearance()
-            let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
-                || ProcessInfo.processInfo.environment["AFTERTALK_IDLE_PURITY_CHECK"] == "1"
-            let isWaylandDemo = ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1"
-            if !appState.showWidgetGallery && !isCapturing {
-                statusBar.start()
-            }
-            if !isCapturing {
-                appState.p2pService.localInterfacesProvider = { [weak appState] in
-                    guard let appState else { return [] }
-                    var candidates: [String] = []
-                    if !appState.browseInterfaces.isEmpty {
-                        candidates.append(contentsOf: appState.browseInterfaces)
-                    }
-                    if !appState.selectedInterfaceName.isEmpty {
-                        candidates.append(appState.selectedInterfaceName)
-                    }
-                    let normalized = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(candidates)
-                    if !normalized.isEmpty {
-                        return normalized
-                    }
-                    return P2PAutoLANBridgeBuilder.defaultLocalInterfaces()
-                }
-                appState.routerService.onRouterWillStart = { [weak appState] in
-                    await appState?.p2pService.prepareForUserRouterStart()
-                }
-                appState.routerService.onRouterStateChanged = { [weak appState] router in
-                    appState?.p2pService.attachRouter(router)
-                }
-                appState.fileSharingService.onServerStateChanged = { [weak appState] core in
-                    appState?.p2pService.attachAFPServer(core)
-                }
-                appState.fileSharingService.p2pManagerProvider = { [weak appState] in
-                    appState?.p2pService.manager
-                }
-                if !appState.showWidgetGallery && !isWaylandDemo && !ScreenshotCapture.isInteractiveMockMode {
-                    appState.sendLaunchTelemetryIfNeeded()
-                    appState.checkForUpdatesOnLaunchIfNeeded()
-                    if let resumeStep = appState.consumePendingApplicationsResume() {
-                        appState.openSetupWizard(hideMainWindows: true, initialStep: resumeStep)
-                    } else if !appState.hasCompletedSetupWizard || appState.showSetupWizard {
-                        appState.openSetupWizard(hideMainWindows: true)
-                    } else {
-                        if appState.isChooserBodyVisible {
-                            appState.autoStartDiscoveryIfNeeded()
-                        }
-                        appState.startPersistedBackgroundServices()
-                    }
-                }
-            }
-            ScreenshotCapture.startIfRequested(appState: appState)
+            appState.finishLaunching(dpiScale: dpiScale) { statusBar.start() }
         },
         onAbout: {
             appState.openAboutDialog()
@@ -290,19 +237,12 @@ MainActor.assumeIsolated {
             appState.openSettingsWindow()
         },
         onWillTerminate: {
-            if !ScreenshotCapture.isAutomatedCaptureSession && !appState.showWidgetGallery {
-                appState.persistMainWindowExpandedSize()
-            }
-            statusBar.stop()
-            appState.stopTelemetryHeartbeat()
-            appState.updateService.stop()
-            appState.mcpService.stop(persistStop: false)
-            appState.disconnectAll()
+            appState.prepareToQuit { statusBar.stop() }
         }
     ) {
         NativeMenu("File") {
             NativeMenuItem("Switch Host...") {
-                appState.openHostSwitcherDialog()
+                appState.remoteHost.openSwitcher()
             }
             NativeMenuSeparator()
             NativeMenuItem("Connect to Server...", shortcut: "k") {
@@ -688,14 +628,14 @@ MainActor.assumeIsolated {
             }
             NativeMenuSeparator()
             NativeMenu("Appearance") {
-                NativeMenuItem("System", isChecked: { appState.currentAppearanceMode == .system }) {
-                    appState.selectAppearanceMode(.system)
+                NativeMenuItem("System", isChecked: { appState.appearance.currentMode == .system }) {
+                    appState.appearance.selectMode(.system)
                 }
-                NativeMenuItem("Light", isChecked: { appState.currentAppearanceMode == .light }) {
-                    appState.selectAppearanceMode(.light)
+                NativeMenuItem("Light", isChecked: { appState.appearance.currentMode == .light }) {
+                    appState.appearance.selectMode(.light)
                 }
-                NativeMenuItem("Dark", isChecked: { appState.currentAppearanceMode == .dark }) {
-                    appState.selectAppearanceMode(.dark)
+                NativeMenuItem("Dark", isChecked: { appState.appearance.currentMode == .dark }) {
+                    appState.appearance.selectMode(.dark)
                 }
             }
         }
@@ -791,7 +731,7 @@ MainActor.assumeIsolated {
             }
             NativeMenuDynamic {
                 let hasViewers = appState.browserSessions.contains { $0.showTextViewer || $0.showResourceViewer }
-                let anyOpen = appState.showMainWindow || appState.loginServer != nil || appState.volumeSelectState != nil
+                let anyOpen = appState.showMainWindow || appState.login.server != nil || appState.volumeSelectState != nil
                     || appState.hasOpenBrowser || hasViewers || appState.hasAnyUtilityWindowOpen
                     || appState.getInfoWindows.contains(where: \.isOpen)
                 if anyOpen {
@@ -813,7 +753,7 @@ MainActor.assumeIsolated {
                         SetWindowFocus.now(AfterTalkWindowID.main)
                     }
                 }
-                if appState.loginServer != nil {
+                if appState.login.server != nil {
                     NativeMenuItem("Connect to Server", isChecked: {
                         if case .login = appState._focusedWindow { return true }
                         return false
@@ -1067,70 +1007,10 @@ MainActor.assumeIsolated {
         scene,
         onConfigure: { [weak appState] dpiScale in
             guard let appState else { return }
-            AppFonts.load(dpiScale: dpiScale)
-            appState.applyCurrentScheme()
-            appState.applyCurrentAppearance()
-            appState.startObservingSystemAppearance()
-            let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
-                || ProcessInfo.processInfo.environment["AFTERTALK_IDLE_PURITY_CHECK"] == "1"
-            let isWaylandDemo = ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1"
-            if !appState.showWidgetGallery && !isCapturing {
-                statusBar.start()
-            }
-            if !isCapturing {
-                appState.p2pService.localInterfacesProvider = { [weak appState] in
-                    guard let appState else { return [] }
-                    var candidates: [String] = []
-                    if !appState.browseInterfaces.isEmpty {
-                        candidates.append(contentsOf: appState.browseInterfaces)
-                    }
-                    if !appState.selectedInterfaceName.isEmpty {
-                        candidates.append(appState.selectedInterfaceName)
-                    }
-                    let normalized = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(candidates)
-                    if !normalized.isEmpty {
-                        return normalized
-                    }
-                    return P2PAutoLANBridgeBuilder.defaultLocalInterfaces()
-                }
-                appState.routerService.onRouterWillStart = { [weak appState] in
-                    await appState?.p2pService.prepareForUserRouterStart()
-                }
-                appState.routerService.onRouterStateChanged = { [weak appState] router in
-                    appState?.p2pService.attachRouter(router)
-                }
-                appState.fileSharingService.onServerStateChanged = { [weak appState] core in
-                    appState?.p2pService.attachAFPServer(core)
-                }
-                appState.fileSharingService.p2pManagerProvider = { [weak appState] in
-                    appState?.p2pService.manager
-                }
-                if !appState.showWidgetGallery && !isWaylandDemo && !ScreenshotCapture.isInteractiveMockMode {
-                    appState.sendLaunchTelemetryIfNeeded()
-                    appState.checkForUpdatesOnLaunchIfNeeded()
-                    if let resumeStep = appState.consumePendingApplicationsResume() {
-                        appState.openSetupWizard(hideMainWindows: true, initialStep: resumeStep)
-                    } else if !appState.hasCompletedSetupWizard || appState.showSetupWizard {
-                        appState.openSetupWizard(hideMainWindows: true)
-                    } else {
-                        if appState.isChooserBodyVisible {
-                            appState.autoStartDiscoveryIfNeeded()
-                        }
-                        appState.startPersistedBackgroundServices()
-                    }
-                }
-            }
-            ScreenshotCapture.startIfRequested(appState: appState)
+            appState.finishLaunching(dpiScale: dpiScale) { statusBar.start() }
         },
         onWillTerminate: {
-            if !ScreenshotCapture.isAutomatedCaptureSession && !appState.showWidgetGallery {
-                appState.persistMainWindowExpandedSize()
-            }
-            statusBar.stop()
-            appState.stopTelemetryHeartbeat()
-            appState.updateService.stop()
-            appState.mcpService.stop(persistStop: false)
-            appState.disconnectAll()
+            appState.prepareToQuit { statusBar.stop() }
         }
     )
     #endif

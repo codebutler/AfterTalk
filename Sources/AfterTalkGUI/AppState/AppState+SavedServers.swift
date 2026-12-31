@@ -15,12 +15,15 @@ import Shared
 extension AppState {
     // MARK: - Saved Server Helpers
 
-    func loadLoginPassword(for saved: SavedServer) -> String? {
-        PasswordSlots.login.password(for: saved)
-    }
-
-    func loadVolumePassword(for saved: SavedServer) -> String? {
-        GUIKeychain.loadVolumePassword(account: saved.key)
+    /// The name and passwords saved for `saved`.
+    func savedLogin(of saved: SavedServer) -> SavedLogin {
+        let hasPassword = saved.hasSavedPassword && !saved.isGuest
+        return SavedLogin(
+            isGuest: saved.isGuest,
+            username: saved.username,
+            password: hasPassword ? PasswordSlots.login.password(for: saved) ?? "" : nil,
+            volumePassword: hasPassword ? GUIKeychain.loadVolumePassword(account: saved.key) ?? "" : ""
+        )
     }
 
     func saveServer(
@@ -90,7 +93,7 @@ extension AppState {
             password: shouldSaveSecrets ? password : nil,
             volumePassword: shouldSaveSecrets ? volumePassword : nil
         )
-        reconcileChooserSelection()
+        chooserServers.reconcileSelection()
     }
 
     func matchesSavedServer(_ saved: SavedServer, selection: ServerSelection) -> Bool {
@@ -131,18 +134,6 @@ extension AppState {
 
     /// Restore fields from a saved server and initiate connection
     func connectSavedServer(_ saved: SavedServer) {
-        loginMode = saved.isGuest ? 0 : 1
-        username = saved.username
-        if saved.hasSavedPassword && !saved.isGuest {
-            password = loadLoginPassword(for: saved) ?? ""
-            pendingVolumePassword = loadVolumePassword(for: saved) ?? ""
-            savePassword = true
-        } else {
-            password = ""
-            pendingVolumePassword = ""
-            savePassword = false
-        }
-
         let selection: ServerSelection
         switch saved.transportType {
         case "tcp":
@@ -157,10 +148,10 @@ extension AppState {
                 return
             }
             let iface: String
-            if let savedIface = saved.interface, !savedIface.isEmpty, availableInterfaces.contains(savedIface) {
+            if let savedIface = saved.interface, !savedIface.isEmpty, links.interfaces.contains(savedIface) {
                 iface = savedIface
-            } else if !selectedInterfaceName.isEmpty && selectedInterfaceName != "(none)" {
-                iface = selectedInterfaceName
+            } else if !links.defaultInterface.isEmpty && links.defaultInterface != "(none)" {
+                iface = links.defaultInterface
             } else {
                 showError(title: "No Network Interface", message: "No Ethernet interface is available for this AppleTalk server.")
                 return
@@ -185,7 +176,7 @@ extension AppState {
                 showError(title: "Invalid Server Address", message: "Invalid saved TashTalk AppleTalk address: \(saved.host)")
                 return
             }
-            let device = (saved.interface?.isEmpty == false) ? saved.interface! : tashTalkDevicePath
+            let device = (saved.interface?.isEmpty == false) ? saved.interface! : links.tashTalkDevice
             guard !device.isEmpty else {
                 showError(title: "No Serial Device", message: "Configure a TashTalk USB serial device in Settings > AppleTalk.")
                 return
@@ -217,13 +208,6 @@ extension AppState {
             return
         }
 
-        pauseDiscoveryIfLinkIsExclusive(for: selection)
-        if !saved.isGuest && password.isEmpty {
-            loginServer = selection
-            SetWindowFocus.now(AfterTalkWindowID.login)
-            return
-        }
-
-        connectToServer(selection)
+        login.begin(for: selection, with: savedLogin(of: saved))
     }
 }

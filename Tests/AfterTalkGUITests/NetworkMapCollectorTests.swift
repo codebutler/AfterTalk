@@ -1,0 +1,81 @@
+// NetworkMapCollectorTests.swift
+// AfterTalkGUITests
+
+import AfterTalkClient
+import AppleTalkCore
+import AppleTalkP2P
+import AppleTalkRouter
+import Foundation
+import Testing
+@testable import AfterTalkGUI
+
+@MainActor
+@Suite("Network Map input")
+struct NetworkMapCollectorTests {
+    private let app = AppState(isInteractiveMockMode: true)
+
+    private func collect() -> NetworkMapInput {
+        var collector = NetworkMapCollector(app)
+        return collector.collect()
+    }
+
+    private func entity(
+        _ name: String, _ type: String, network: UInt16, node: UInt8, interface: String = "eth0"
+    ) -> AfterTalkGUI.DiscoveredServer {
+        .init(object: name, type: type, zone: "*", network: network, node: node, socket: 128, interface: interface)
+    }
+
+    @Test("AfterTalk's own printer is not shown as another computer")
+    func ownServices() {
+        app.printSharingService.isRunning = true
+        app.printSharingService.printerName = "Office"
+        app.printSharingService.boundAddress = "100.7.200"
+        app.discovery.nbp.allEntries = [
+            entity("Office", "LaserWriter", network: 100, node: 7),
+            entity("Office", "LaserWriter", network: 100, node: 8),
+        ]
+        #expect(collect().nbpEntities.map(\.node) == [8])
+    }
+
+    @Test("A server found by several browsers is listed once, as an AFP server")
+    func duplicates() {
+        let quadra = entity("Quadra", "AFPServer", network: 100, node: 42)
+        app.discovery.nbp.afpServers = [quadra]
+        app.discovery.nbp.allEntries = [quadra, entity("Quadra", "Workstation", network: 100, node: 42)]
+        #expect(collect().nbpEntities.map(\.type) == ["AFPServer", "Workstation"])
+    }
+
+    @Test("Only connected peers are shown, with their own services on them and routed zones")
+    func peers() {
+        app.discovery.nbp.allEntries = [
+            entity("Desk", "AFPServer", network: 600, node: 1, interface: "p2p:desk"),
+            entity("Mac Plus", "AFPServer", network: 600, node: 2, interface: "p2p:desk"),
+        ]
+        app.p2pService.snapshot = P2PSnapshot(
+            isRunning: true,
+            trustedPeers: ["desk", "away"].map {
+                TrustedPeerRecord(
+                    peerID: $0, encryptionPublicKeyHex: String(repeating: "a", count: 64),
+                    displayName: $0.capitalized, zoneName: "Home"
+                )
+            },
+            connectionStates: ["desk": .connectedRelayed(latencyMs: 9)],
+            activeGuestPeerIDs: ["desk", "Guest"]
+        )
+        app.p2pService.autoBridgeRouterSnapshot = RouterSnapshot(
+            isRunning: true, startedAt: nil, ports: [],
+            routes: [RouteTableEntrySnapshot(
+                networkRange: AppleTalkNetworkRange(start: 700, end: 700), portID: "p2p-guest", nextHop: nil,
+                hops: 1, state: .good, isExtended: true, zones: ["Lab"]
+            )],
+            zones: [], stats: RouterStatsSnapshot()
+        )
+        let input = collect()
+        #expect(input.nbpEntities.map(\.object) == ["Mac Plus"])
+        #expect(input.p2pPeers.map(\.peerID) == ["desk", "Guest"])
+        #expect(input.p2pPeers.first?.hostedServices == [.afp])
+        #expect(input.p2pPeers.first?.isRelayed == true)
+        #expect(input.p2pPeers.first?.zoneName == "Home")
+        #expect(input.p2pPeers.last?.zoneName == "Lab")
+    }
+}

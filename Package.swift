@@ -405,12 +405,17 @@ var packageTargets: [Target] = [
         ]
     ),
 
-    // The wasm reactor module (imports, exports, executor). Off WASI it
+    // Swift concurrency run by the host page or program instead of blocking.
+    // Used by both wasm modules; empty off WASI.
+    .target(name: "HostPolledExecutor"),
+
+    // The wasm reactor module (imports and exports). Off WASI it
     // builds to an empty executable.
     .executableTarget(
         name: "AfterTalkEmbed",
         dependencies: [
             "AfterTalkEmbedKit",
+            "HostPolledExecutor",
             .product(name: "Logging", package: "swift-log"),
         ],
         swiftSettings: [
@@ -813,15 +818,16 @@ if enableGUI {
         "Resources/AppIcon.icns",
     ]
     if isWasmGUI {
+        guiDependencies.append("HostPolledExecutor")
         // Desktop-only capture harness, native MCP host backend, OS mount/NetBoot daemons,
         // and native executable entry point are excluded cleanly at the package manifest level
         // rather than wrapping dozens of native files in `#if !os(WASI)`.
         guiExcludes.append(contentsOf: [
             "main.swift",
+            "AppState/AppState+Launch.swift",
             "Rendering/AppResources.swift",
             "Utilities/ScreenshotCapture",
-            "AppState/AppState+MCP.swift",
-            "Screens/MCPActivityScreen.swift",
+            "MCP",
             "Screens/Settings/SettingsMCPTab.swift",
             "Services/MCPBridgeService.swift",
             "Services/MCPBridgeService+Demo.swift",

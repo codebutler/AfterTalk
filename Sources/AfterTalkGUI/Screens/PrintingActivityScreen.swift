@@ -46,8 +46,8 @@ struct PrintingActivityScreen: Screen {
                 if !printing.selectedInterface.isEmpty && printInterfaces.contains(printing.selectedInterface) {
                     return printing.selectedInterface
                 }
-                if !appState.selectedInterfaceName.isEmpty && printInterfaces.contains(appState.selectedInterfaceName) {
-                    return appState.selectedInterfaceName
+                if !appState.links.defaultInterface.isEmpty && printInterfaces.contains(appState.links.defaultInterface) {
+                    return appState.links.defaultInterface
                 }
                 return printInterfaces.first ?? ""
             }()

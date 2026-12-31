@@ -44,11 +44,10 @@ extension ScreenshotCapture {
 
     /// Canonical shared mock dataset used by both live `--mock` iteration and PR/README screenshots.
     static func seedCanonicalMockTopology(appState: AppState, includeRelayedPeer: Bool = false) {
-        appState.stopDiscovery()
-        appState.stopBonjourDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.slpBrowser.clearResults()
-        appState.discoveryError = ""
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.slp.clearResults()
+        appState.discovery.errorMessage = ""
 
         appState.savedServerStore.seedDemo([
             SavedServer(
@@ -203,13 +202,11 @@ extension ScreenshotCapture {
         ]
 
         let tashTalkIface = TashTalkConstants.interfaceString(device: "/dev/cu.usbserial-FT1")
-        appState.appleTalkBrowsingMode = 1
-        appState.browseScope = .automatic
-        appState.availableInterfaces = ["en0"]
-        appState.interfaceItems = NetworkInterfaceDisplay.items(for: appState.availableInterfaces)
-        appState.enableTashTalk = true
-        appState.tashTalkDevicePath = "/dev/cu.usbserial-FT1"
-        appState.enableLToUDP = false
+        appState.links.browseScope = .automatic
+        appState.links.interfaces = ["en0"]
+        appState.links.enableTashTalk = true
+        appState.links.tashTalkDevice = "/dev/cu.usbserial-FT1"
+        appState.links.enableLToUDP = false
 
         var demoEntries: [DiscoveredServer] = [
                 // EtherTalk (Studio): Macintosh SE/30, Quadra 800, LaserWriter IIg (built-in AAUI Ethernet, 1991)
@@ -240,7 +237,7 @@ extension ScreenshotCapture {
             demoZones.append("Bob Studio")
         }
 
-        appState.nbpBrowser.seedDemo(
+        appState.discovery.nbp.seedDemo(
             entries: demoEntries,
             statuses: [
                 InterfaceBrowseStatus(interface: "en0", state: .browsing),
@@ -373,19 +370,18 @@ extension ScreenshotCapture {
         ))
 
         // Seed deterministic AEP Echo RTT/jitter for active demo game lobbies (0% idle CPU)
-        appState.networkMapState.isGameLatencyDemoSeeded = true
-        appState.networkMapState.gameLatencyByNodeKey = [
+        appState.gameLobbies.showDemo([
             "100.42": NetworkMapGameLatencyMetrics(rttMs: 4.0, jitterMs: 1.0, minRttMs: 3.0, maxRttMs: 5.0, packetLossPercent: 0.0, sampleCount: 6),
             "41000.12": NetworkMapGameLatencyMetrics(rttMs: 18.0, jitterMs: 2.0, minRttMs: 16.0, maxRttMs: 21.0, packetLossPercent: 0.0, sampleCount: 6),
-        ]
+        ])
     }
 
     static func runNetworkMapCaptureSequence(appState: AppState, outputDir: URL) async {
-        let initialAppearance = appState.appearanceOverride
+        let initialAppearance = appState.appearance.modeOverride
         let initialViewMode = appState.mainWindowViewMode
         let savedPinned = appState.pinnedToolbarServices
 
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.showSettings = false
         appState.showCustomizeToolbar = false
         appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
@@ -396,8 +392,8 @@ extension ScreenshotCapture {
         appState.pendingMainWindowSizeRestore = true
 
         func capturePair(_ suffix: String, mode: AppearanceMode) async {
-            appState.appearanceOverride = mode
-            appState.applyCurrentAppearance()
+            appState.appearance.modeOverride = mode
+            appState.appearance.applyMode()
             seedCanonicalMockTopology(appState: appState)
             await waitFrames(250)
 
@@ -586,8 +582,8 @@ extension ScreenshotCapture {
         await capturePair("dark", mode: .dark)
 
         // Cleanup
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         appState.setMainWindowViewMode(initialViewMode, persist: false)
         appState.pinnedToolbarServices = savedPinned
         appState.fileSharingService.isRunning = false
@@ -603,8 +599,7 @@ extension ScreenshotCapture {
         appState.ppcService.hosts = []
         appState.networkMapState.demoDeviceHints = [:]
         AppleTalkInterfaceTrafficRegistry.shared.resetForTesting()
-        appState.networkMapState.gameLatencyByNodeKey = [:]
-        appState.networkMapState.isGameLatencyDemoSeeded = false
+        appState.gameLobbies.showDemo(nil)
         appState.networkMapState.remoteHostInspector.demoInfoByTitle = [:]
         appState.showMainWindow = false
         await waitFrames(150)

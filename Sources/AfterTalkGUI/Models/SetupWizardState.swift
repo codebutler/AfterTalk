@@ -166,7 +166,7 @@ final class SetupWizardState {
         proxyCopyFeedback = ""
         statusError = ""
 
-        if appState.availableInterfaces.isEmpty {
+        if appState.links.interfaces.isEmpty {
             appState.refreshInterfaces()
         }
         appState.refreshSerialDevices()
@@ -211,22 +211,22 @@ final class SetupWizardState {
             nextDraft.p2pZoneName = appState.p2pService.zoneName
         }
 
-        if !appState.tashTalkDevicePath.isEmpty {
-            nextDraft.routerTashTalkDevice = appState.tashTalkDevicePath
-        } else if let firstSerial = appState.availableSerialDevices.first {
+        if !appState.links.tashTalkDevice.isEmpty {
+            nextDraft.routerTashTalkDevice = appState.links.tashTalkDevice
+        } else if let firstSerial = appState.links.serialDevices.first {
             nextDraft.routerTashTalkDevice = firstSerial.path
         }
 
         draft = nextDraft
-        browseScope = appState.browseScope
+        browseScope = appState.links.browseScope
         if case .interfaces(let set) = browseScope, let first = set.sorted().first {
             selectedInterface = first
         } else {
-            selectedInterface = appState.selectedInterfaceName.isEmpty
-                ? (appState.availableInterfaces.first ?? "")
-                : appState.selectedInterfaceName
+            selectedInterface = appState.links.defaultInterface.isEmpty
+                ? (appState.links.interfaces.first ?? "")
+                : appState.links.defaultInterface
         }
-        enableLToUDP = appState.enableLToUDP
+        enableLToUDP = appState.links.enableLToUDP
         linuxMountBaseDirectory = appState.fskitService.linuxMountBaseDirectory
         detectedLANIP = PlatformBridge.primaryLocalIPv4Address()
     }
@@ -334,21 +334,21 @@ final class SetupWizardState {
         statusError = ""
 
         // 1. System & Network preferences
-        appState.browseScope = browseScope
+        appState.links.browseScope = browseScope
         switch browseScope {
         case .automatic:
             // Keep selectedInterfaceName as the active default interface for single-port services
-            if selectedInterface.isEmpty, let first = appState.availableInterfaces.first {
+            if selectedInterface.isEmpty, let first = appState.links.interfaces.first {
                 selectedInterface = first
             }
         case .interfaces(let set):
             if let first = set.sorted().first {
                 selectedInterface = first
-                appState.selectedInterfaceName = first
+                appState.links.defaultInterface = first
             }
         }
-        appState.enableLToUDP = enableLToUDP
-        appState.persistAppleTalkPreferences()
+        appState.links.enableLToUDP = enableLToUDP
+        appState.links.save()
         if appState.mountUIPlatform == .linux && !linuxMountBaseDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             appState.fskitService.setLinuxMountBaseDirectory(linuxMountBaseDirectory)
         }
@@ -365,7 +365,7 @@ final class SetupWizardState {
                     && !lower.hasPrefix("tashtalk://") {
                     return candidate
                 }
-                return appState.availableInterfaces.first { iface in
+                return appState.links.interfaces.first { iface in
                     let l = iface.lowercased()
                     return !l.isEmpty && !l.hasPrefix("ltoudp://") && !l.hasPrefix("aurp://") && !l.hasPrefix("tashtalk://")
                 } ?? "en0"
@@ -456,9 +456,9 @@ final class SetupWizardState {
         sharing.autoStart = draft.enableFileSharing
         sharing.persistConfig()
         if draft.enableFileSharing {
-            let iface = sharing.selectedInterface.isEmpty ? appState.selectedInterfaceName : sharing.selectedInterface
+            let iface = sharing.selectedInterface.isEmpty ? appState.links.defaultInterface : sharing.selectedInterface
             sharing.start(
-                availableInterfaces: appState.availableInterfaces,
+                availableInterfaces: appState.links.interfaces,
                 useXPC: appState.shouldUseHelper(forInterface: iface)
             )
         } else if sharing.isRunning || sharing.isStarting {
@@ -497,7 +497,7 @@ final class SetupWizardState {
             let printIfaces = appState.printSharingInterfaces
             let iface = (!printing.selectedInterface.isEmpty && printIfaces.contains(printing.selectedInterface))
                 ? printing.selectedInterface
-                : (appState.selectedInterfaceName.isEmpty ? (printIfaces.first ?? "") : appState.selectedInterfaceName)
+                : (appState.links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : appState.links.defaultInterface)
             printing.start(
                 availableInterfaces: printIfaces,
                 useXPC: appState.shouldUseHelper(forInterface: iface)
@@ -564,7 +564,7 @@ final class SetupWizardState {
             let ifaces = appState.printSharingInterfaces
             let iface = (!timeSrv.selectedInterface.isEmpty && ifaces.contains(timeSrv.selectedInterface))
                 ? timeSrv.selectedInterface
-                : (appState.selectedInterfaceName.isEmpty ? (ifaces.first ?? "") : appState.selectedInterfaceName)
+                : (appState.links.defaultInterface.isEmpty ? (ifaces.first ?? "") : appState.links.defaultInterface)
             timeSrv.start(
                 availableInterfaces: ifaces,
                 useXPC: appState.shouldUseHelper(forInterface: iface)
@@ -580,7 +580,7 @@ final class SetupWizardState {
             let ifaces = appState.printSharingInterfaces
             let iface = (!macip.selectedInterface.isEmpty && ifaces.contains(macip.selectedInterface))
                 ? macip.selectedInterface
-                : (appState.selectedInterfaceName.isEmpty ? (ifaces.first ?? "") : appState.selectedInterfaceName)
+                : (appState.links.defaultInterface.isEmpty ? (ifaces.first ?? "") : appState.links.defaultInterface)
             macip.start(
                 availableInterfaces: ifaces,
                 useXPC: appState.shouldUseHelper(forInterface: iface)
@@ -623,19 +623,19 @@ final class SetupWizardState {
     /// skips local service startup, and opens AfterTalk directly on the remote host.
     func connectRemoteHostAndFinish(appState: AppState) {
         let connected: Bool
-        if appState.hostSwitcherShowAdvancedLAN && !appState.hostSwitcherLANURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            connected = appState.connectViaDirectLAN(
-                urlString: appState.hostSwitcherLANURLDraft,
-                adminKey: appState.hostSwitcherKeyDraft,
+        if appState.remoteHost.showAdvancedLAN && !appState.remoteHost.lanURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            connected = appState.remoteHost.connectViaDirectLAN(
+                urlString: appState.remoteHost.lanURLDraft,
+                adminKey: appState.remoteHost.keyDraft,
                 onConnected: { [weak appState] in
                     appState?.completeSetupWizard()
                 }
             )
             return
-        } else if !appState.hostSwitcherKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            connected = appState.connectWithAdminKey(appState.hostSwitcherKeyDraft)
+        } else if !appState.remoteHost.keyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            connected = appState.remoteHost.connectWithAdminKey(appState.remoteHost.keyDraft)
         } else {
-            appState.hostSwitcherError = "Paste an admin key or link to connect."
+            appState.remoteHost.errorMessage = "Paste an admin key or link to connect."
             connected = false
         }
         if connected {

@@ -53,11 +53,11 @@ struct AppleShareActivityScreen: Screen {
             } else {
                 headerTitle = "AppleShare is off."
                 headerSubtitle = "Start AppleShare here or in Settings > AppleShare."
-                let canStart = !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
+                let canStart = !sharing.volumes.isEmpty && (!appState.links.interfaces.isEmpty || sharing.enableTCP)
                 headerControl = .stopped(canStart: canStart) { [self] in
-                    let iface = sharing.selectedInterface.isEmpty ? appState.selectedInterfaceName : sharing.selectedInterface
+                    let iface = sharing.selectedInterface.isEmpty ? appState.links.defaultInterface : sharing.selectedInterface
                     sharing.start(
-                        availableInterfaces: appState.availableInterfaces,
+                        availableInterfaces: appState.links.interfaces,
                         useXPC: appState.shouldUseHelper(forInterface: iface)
                     )
                 }

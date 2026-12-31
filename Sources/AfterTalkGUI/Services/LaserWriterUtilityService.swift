@@ -192,13 +192,13 @@ final class LaserWriterUtilityService {
         var result: [LaserWriterTargetPrinter] = []
         var seenAddresses = Set<String>()
 
-        for server in appState.discoveredPrinters {
+        for server in appState.chooserPrinters.printers {
             let kind = ClassicPrinterType.from(nbpType: server.type)
             guard kind == .laserWriter || server.type.caseInsensitiveCompare("LaserWriter") == .orderedSame else {
                 continue
             }
             let addr = AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
-            let iface = server.interface.isEmpty ? appState.selectedInterfaceName : server.interface
+            let iface = server.interface.isEmpty ? appState.links.defaultInterface : server.interface
             let addrKey = "\(addr.network).\(addr.node).\(addr.socket)|\(iface)"
             guard seenAddresses.insert(addrKey).inserted else { continue }
             result.append(LaserWriterTargetPrinter(
@@ -217,7 +217,7 @@ final class LaserWriterUtilityService {
         let printing = appState.printSharingService
         if printing.isRunning && printing.enableLaserWriter,
            let parsedAddr = try? AppleTalkAddressParser.parse(printing.boundAddress) {
-            let iface = printing.boundInterface.isEmpty ? appState.selectedInterfaceName : printing.boundInterface
+            let iface = printing.boundInterface.isEmpty ? appState.links.defaultInterface : printing.boundInterface
             let addrKey = "\(parsedAddr.network).\(parsedAddr.node).\(parsedAddr.socket)|\(iface)"
             if seenAddresses.insert(addrKey).inserted {
                 let name = printing.printerName.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -426,11 +426,11 @@ struct SettingsScreen: Screen {
     /// has an error (`.needsHelper` or `.failed(_)` in `NBPBrowseService`, or an invalid
     /// Local Node value on the Advanced tab).
     private func hasNetworkPaneError() -> Bool {
-        if !appState.isGlobalLocalNodeValid {
+        if !appState.links.isLocalNodeValid {
             return true
         }
         let activeBrowseInterfaces = Set(appState.browseInterfaces)
-        for status in appState.nbpBrowser.interfaceStatuses {
+        for status in appState.discovery.nbp.interfaceStatuses {
             let isActive: Bool
             if activeBrowseInterfaces.contains(status.interface) {
                 isActive = true
@@ -439,7 +439,7 @@ struct SettingsScreen: Screen {
                 || status.interface.lowercased().hasPrefix(AURPConstants.interfacePrefix) {
                 isActive = false
             } else {
-                switch appState.browseScope {
+                switch appState.links.browseScope {
                 case .automatic:
                     isActive = true
                 case .interfaces(let selected):

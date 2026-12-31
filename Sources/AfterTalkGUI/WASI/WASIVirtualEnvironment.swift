@@ -17,6 +17,7 @@ import ClassicMacArchives
 import PAPProtocol
 import SwiftImGui
 import Utilities
+import HostPolledExecutor
 
 // MARK: - Virtual EtherTalk Phase 2 L2 Bridge Host Import & C-ABI Exports
 
@@ -73,7 +74,7 @@ func aftertalk_eth_rx(_ framePtr: UnsafeRawPointer?, _ frameLen: Int32) {
     guard wasiRuntimeReady, let framePtr, frameLen >= 14, frameLen <= 1518 else { return }
     let frame = Data(bytes: framePtr, count: Int(frameLen))
     if WASIVirtualEnvironment.receiveEthernetFrame(frame) {
-        _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+        _ = ReactorExecutor.shared.poll(budget: 1_000)
     }
 }
 
@@ -90,7 +91,7 @@ func aftertalk_trigger_nbp_refresh() {
             appState.refreshRemoteControlHosts()
         }
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
 // MARK: - Real EtherTalk Phase 2 Virtual NIC (QueuedFrameDevice + AppleTalkNode)
@@ -703,7 +704,6 @@ final class WASIVirtualEnvironment {
 
         // Ensure `"wasm0"` is active, configure browser WebSerial defaults, and start live NBP discovery.
         appState.refreshInterfaces()
-        appState.appleTalkBrowsingMode = 1
         WASIWebSerialBridge.configureDefaults(appState: appState)
 
         // Initialize uncustomized P2P display names synchronously before the first

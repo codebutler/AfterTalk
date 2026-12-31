@@ -52,7 +52,7 @@ struct AfterTalkScene: Scene {
         if state.showMainWindow {
             MainWindowScreen(state: state).render()
             if !state.showMainWindow {
-                state.stopDiscovery()
+                state.discovery.stop()
             }
         }
         if state.networkMapState.isInspectorOpen {
@@ -177,9 +177,9 @@ struct AfterTalkScene: Scene {
         }
 
         // Render Login dialog if connecting to a new server
-        if let server = state.loginServer {
+        if let server = state.login.server {
             LoginScreen(state: state, server: server).render()
-            if state.showChangePasswordModal {
+            if state.login.changePassword.isOpen {
                 ChangePasswordDialog(state: state, server: server).render()
             }
         }
@@ -235,25 +235,25 @@ struct AfterTalkScene: Scene {
         state.connectionInfoWindows.removeAll { !$0.isOpen }
 
         // Render Host Switcher, Add Remote Host, Add Admin Key, TOFU Trust Certificate, and Remote Folder Browser modals
-        if state.showHostSwitcher {
+        if state.remoteHost.showSwitcher {
             HostSwitcherDialog(appState: state).render()
         }
-        if state.showAddRemoteHostModal {
+        if state.remoteHost.showAddHost {
             AddRemoteHostDialog(appState: state).render()
         }
         if state.remoteManagementService.showAddAdminKeyModal {
             AddAdminKeyDialog(appState: state).render()
         }
-        if let trustPrompt = state.pendingTLSTrustPrompt {
+        if let trustPrompt = state.remoteHost.trustPrompt {
             TrustCertificateDialog(appState: state, prompt: trustPrompt).render()
         }
-        if state.remoteFolderBrowser.isOpen {
+        if state.remoteHost.folderBrowser.isOpen {
             RemoteFolderBrowserDialog(appState: state).render()
         }
 
         // Global dialogs (shown on top of any screen)
         ServerAddressDialog(state: state).render()
-        if state.loginServer == nil {
+        if state.login.server == nil {
             ConnectingDialog(state: state).render()
         }
         CleartextPasswordAlert(state: state).render()

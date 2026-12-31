@@ -37,12 +37,12 @@ extension SettingsScreen {
     // MARK: - Pane 9: Application
 
     @UIBuilder func renderAppearanceHeader(width: Float) -> Void {
-        let activeMode = appState.effectiveAppearanceMode
+        let activeMode = appState.appearance.effectiveMode
         let schemeName: String = {
-            if appState.useSystemAccentScheme {
-                return appState.systemAccentScheme.name
+            if appState.appearance.usesSystemAccent {
+                return appState.appearance.systemAccentScheme.name
             }
-            let idx = min(max(0, appState.currentSchemeIndex), platinumSchemes.count - 1)
+            let idx = min(max(0, appState.appearance.schemeIndex), platinumSchemes.count - 1)
             return platinumSchemes[idx].name
         }()
         let loginPart = appState.loginItemState == .enabled ? ", Launch at Login" : ""
@@ -212,13 +212,13 @@ extension SettingsScreen {
 
     @UIBuilder private func renderApplicationAppearanceTab(innerWidth: Float) -> Void {
         let isLinuxUI = appState.mountUIPlatform == .linux
-        let activeMode = appState.effectiveAppearanceMode
+        let activeMode = appState.appearance.effectiveMode
         let appearanceBinding = Binding<Int32>(
             get: { activeMode.rawValue },
             set: { newValue in
-                guard newValue != appState.effectiveAppearanceMode.rawValue,
+                guard newValue != appState.appearance.effectiveMode.rawValue,
                       let mode = AppearanceMode(rawValue: newValue) else { return }
-                appState.selectAppearanceMode(mode)
+                appState.appearance.selectMode(mode)
             }
         )
 
@@ -247,22 +247,22 @@ extension SettingsScreen {
         // Row 0 = System accent color (macOS accent / Omarchy or GNOME accent on Linux);
         // row 1 = divider; rows 2... = the 21 Classic Mac OS 9 schemes.
         let totalSchemeRows = platinumSchemes.count + 2
-        let selectedSchemeRow: Int32 = appState.useSystemAccentScheme
+        let selectedSchemeRow: Int32 = appState.appearance.usesSystemAccent
             ? 0
-            : Int32(appState.currentSchemeIndex + 2)
+            : Int32(appState.appearance.schemeIndex + 2)
         let schemeBinding = Binding<Int32>(
             get: { selectedSchemeRow },
             set: { newValue in
                 let row = Int(newValue)
                 if row == 0 {
-                    if !appState.useSystemAccentScheme {
-                        appState.selectSystemAccentScheme()
+                    if !appState.appearance.usesSystemAccent {
+                        appState.appearance.selectSystemAccentScheme()
                     }
                 } else if row >= 2 {
                     let idx = row - 2
                     if idx < platinumSchemes.count {
-                        if appState.useSystemAccentScheme || appState.currentSchemeIndex != idx {
-                            appState.selectScheme(idx)
+                        if appState.appearance.usesSystemAccent || appState.appearance.schemeIndex != idx {
+                            appState.appearance.selectScheme(idx)
                         }
                     }
                 }
@@ -284,7 +284,7 @@ extension SettingsScreen {
             ) {
                 ListFontScope {
                     SelectableList(count: totalSchemeRows, selection: schemeBinding) { i in
-                        let scheme = (i == 0) ? appState.systemAccentScheme : platinumSchemes[i - 2]
+                        let scheme = (i == 0) ? appState.appearance.systemAccentScheme : platinumSchemes[i - 2]
                         renderPlatinumSwatch(c0: scheme.c0, c4: scheme.c4)
                         SameLine(spacing: 6)
                         Text(scheme.name)
@@ -292,7 +292,7 @@ extension SettingsScreen {
                     .rowIsDivider { $0 == 1 }
                     .typeAheadLabels { i in
                         guard i != 1 else { return nil }
-                        return (i == 0) ? appState.systemAccentScheme.name : platinumSchemes[i - 2].name
+                        return (i == 0) ? appState.appearance.systemAccentScheme.name : platinumSchemes[i - 2].name
                     }
                 }
             }
@@ -302,7 +302,7 @@ extension SettingsScreen {
                 Spacing()
                 let refreshW: Float = 76
                 let statusText: String = {
-                    if let accent = appState.omarchyThemeAccent {
+                    if let accent = appState.appearance.omarchyThemeAccent {
                         return "System accent (Omarchy): \(accent.summaryDescription)"
                     }
                     return "System accent reads active Omarchy theme or desktop accent-color."
@@ -310,7 +310,7 @@ extension SettingsScreen {
                 Caption(statusText).alignTextToFramePadding()
                 SameLine(offsetFromStartX: boxInnerWidth - refreshW)
                 Button("Refresh##system_accent_refresh", size: ImVec2(refreshW, 0)) {
-                    appState.refreshOmarchyThemeAccent()
+                    appState.appearance.refreshOmarchyThemeAccent()
                 }
             }
         }

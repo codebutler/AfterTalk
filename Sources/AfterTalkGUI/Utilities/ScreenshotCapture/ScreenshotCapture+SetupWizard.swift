@@ -10,15 +10,14 @@ import SwiftImGui
 
 extension ScreenshotCapture {
     static func runSetupWizardCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
-        appState.appearanceOverride = .light
-        appState.applyCurrentAppearance()
-        appState.stopDiscovery()
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.modeOverride = .light
+        appState.appearance.applyMode()
+        appState.discovery.stop()
         appState.showMainWindow = false
         appState.showSettings = false
 
-        appState.availableInterfaces = ["en0", "vmenet0", "ltoudp://239.192.76.84:1954"]
-        appState.interfaceItems = NetworkInterfaceDisplay.items(for: appState.availableInterfaces)
+        appState.links.interfaces = ["en0", "vmenet0", "ltoudp://239.192.76.84:1954"]
         appState.fskitService.helperStatus = .notRegistered
         appState.fskitService.extensionStatus = .disabled
         appState.fskitService.cliSymlinkStatus = .notInstalled
@@ -61,23 +60,23 @@ extension ScreenshotCapture {
         await snap("01b-wizard-welcome-remote.png", in: outputDir, focusedOnly: true)
 
         appState.setupWizard.currentStep = .remoteHost
-        appState.hostSwitcherKeyDraft = "aftadmin1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgp8v4k9m"
-        appState.hostSwitcherShowAdvancedLAN = false
+        appState.remoteHost.keyDraft = "aftadmin1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgp8v4k9m"
+        appState.remoteHost.showAdvancedLAN = false
         SetWindowFocus.now(AfterTalkWindowID.setupWizard)
         await waitFrames(300)
         await snap("12-wizard-remote-host-light.png", in: outputDir, focusedOnly: true)
 
         // Expanded Direct LAN Connection (Advanced) in Setup Wizard (Light)
-        appState.hostSwitcherShowAdvancedLAN = true
-        appState.hostSwitcherLANURLDraft = "wss://192.168.1.50:8749/ws"
+        appState.remoteHost.showAdvancedLAN = true
+        appState.remoteHost.lanURLDraft = "wss://192.168.1.50:8749/ws"
         SetWindowFocus.now(AfterTalkWindowID.setupWizard)
         await waitFrames(300)
         await snap("12b-wizard-remote-host-advanced-light.png", in: outputDir, focusedOnly: true)
-        appState.hostSwitcherShowAdvancedLAN = false
+        appState.remoteHost.showAdvancedLAN = false
 
         // Also capture Welcome and Remote Host in Dark Platinum mode to verify dark theme parity
-        appState.appearanceOverride = .dark
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .dark
+        appState.appearance.applyMode()
         appState.setupWizard.setupMode = .local
         appState.setupWizard.currentStep = .welcome
         await waitFrames(300)
@@ -85,17 +84,17 @@ extension ScreenshotCapture {
 
         appState.setupWizard.setupMode = .remote
         appState.setupWizard.currentStep = .remoteHost
-        appState.hostSwitcherShowAdvancedLAN = false
+        appState.remoteHost.showAdvancedLAN = false
         SetWindowFocus.now(AfterTalkWindowID.setupWizard)
         await waitFrames(300)
         await snap("12-wizard-remote-host-dark.png", in: outputDir, focusedOnly: true)
 
         // Expanded Direct LAN Connection (Advanced) in Setup Wizard (Dark)
-        appState.hostSwitcherShowAdvancedLAN = true
+        appState.remoteHost.showAdvancedLAN = true
         SetWindowFocus.now(AfterTalkWindowID.setupWizard)
         await waitFrames(300)
         await snap("12b-wizard-remote-host-advanced-dark.png", in: outputDir, focusedOnly: true)
-        appState.hostSwitcherShowAdvancedLAN = false
+        appState.remoteHost.showAdvancedLAN = false
 
         appState.setupWizard.setupMode = .local
         appState.setupWizard.currentStep = .mcp

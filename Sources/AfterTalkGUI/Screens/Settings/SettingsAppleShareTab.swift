@@ -38,11 +38,11 @@ extension SettingsScreen {
             } else {
                 subtitle = "Shares local folders, classic disk images, and remote AFP-over-TCP volumes."
             }
-            let canStart = !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
+            let canStart = !sharing.volumes.isEmpty && (!appState.links.interfaces.isEmpty || sharing.enableTCP)
             control = .stopped(canStart: canStart) { [self] in
-                let iface = sharing.selectedInterface.isEmpty ? appState.selectedInterfaceName : sharing.selectedInterface
+                let iface = sharing.selectedInterface.isEmpty ? appState.links.defaultInterface : sharing.selectedInterface
                 sharing.start(
-                    availableInterfaces: appState.availableInterfaces,
+                    availableInterfaces: appState.links.interfaces,
                     useXPC: appState.shouldUseHelper(forInterface: iface)
                 )
             }
@@ -72,10 +72,10 @@ extension SettingsScreen {
 
         let ifaceBinding = Binding<String>(
             get: {
-                if !sharing.selectedInterface.isEmpty && appState.availableInterfaces.contains(sharing.selectedInterface) {
+                if !sharing.selectedInterface.isEmpty && appState.links.interfaces.contains(sharing.selectedInterface) {
                     return sharing.selectedInterface
                 }
-                return appState.selectedInterfaceName
+                return appState.links.defaultInterface
             },
             set: { newBSD in
                 sharing.selectedInterface = newBSD
@@ -98,7 +98,7 @@ extension SettingsScreen {
                 SameLine(offsetFromStartX: labelColX)
                 NetworkInterfacePicker(
                     "##fs_iface",
-                    items: appState.interfaceItems,
+                    items: appState.links.interfaceItems,
                     selectedBSDName: ifaceBinding,
                     width: fieldWidth
                 )

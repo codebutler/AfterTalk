@@ -27,12 +27,12 @@ extension AppState {
     /// Opens LaserWriter Utility pre-selected to the matching printer node (when applicable).
     func openLaserWriterUtilityForNetworkMapNode(_ node: NetworkMapNode) {
         if let id = node.printerID,
-           let printer = discoveredPrinters.first(where: { $0.id == id }) {
+           let printer = chooserPrinters.printers.first(where: { $0.id == id }) {
             openLaserWriterUtilityWindow(for: printer)
             return
         }
         if let net = node.appleTalkNetwork, let nd = node.appleTalkNode,
-           let printer = discoveredPrinters.first(where: { $0.network == net && $0.node == nd }) {
+           let printer = chooserPrinters.printers.first(where: { $0.network == net && $0.node == nd }) {
             openLaserWriterUtilityWindow(for: printer)
             return
         }
@@ -43,26 +43,26 @@ extension AppState {
     func connectNetworkMapNodeAFP(_ node: NetworkMapNode) {
         if node.afpTransportKind == "bonjour",
            let id = node.afpServerID,
-           let bonjour = bonjourServers.first(where: { $0.id == id }) {
+           let bonjour = discovery.bonjourServers.first(where: { $0.id == id }) {
             connectBonjourServer(bonjour)
             return
         }
         if node.afpTransportKind == "slp",
            let id = node.afpServerID,
-           let slp = slpServers.first(where: { $0.id == id }) {
+           let slp = discovery.slpServers.first(where: { $0.id == id }) {
             connectSLPServer(slp)
             return
         }
         if let id = node.afpServerID,
-           let disc = discoveredServers.first(where: { $0.id == id }),
+           let disc = discovery.nbpServers.first(where: { $0.id == id }),
            let selection = serverSelection(for: disc) {
-            beginLogin(for: selection)
+            login.begin(for: selection)
             return
         }
         if let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
-            if let disc = discoveredServers.first(where: { $0.network == net && $0.node == nd }),
+            if let disc = discovery.nbpServers.first(where: { $0.network == net && $0.node == nd }),
                let selection = serverSelection(for: disc) {
-                beginLogin(for: selection)
+                login.begin(for: selection)
                 return
             }
             let fallbackDisc = DiscoveredServer(
@@ -72,15 +72,15 @@ extension AppState {
                 network: net,
                 node: nd,
                 socket: 250,
-                interface: node.interfaceName ?? selectedInterfaceName
+                interface: node.interfaceName ?? links.defaultInterface
             )
             if let selection = serverSelection(for: fallbackDisc) {
-                beginLogin(for: selection)
+                login.begin(for: selection)
                 return
             }
         }
         if let host = node.tcpHost, !host.isEmpty {
-            beginLogin(for: ServerSelection(
+            login.begin(for: ServerSelection(
                 name: node.title,
                 transport: .tcp(host: host, port: node.tcpPort ?? 548)
             ))
@@ -92,15 +92,15 @@ extension AppState {
     /// Triggers PAP printing for a printer node selected in the Network Map.
     func printToNetworkMapNode(_ node: NetworkMapNode) {
         if let id = node.printerID,
-           let idx = discoveredPrinters.firstIndex(where: { $0.id == id }) {
-            selectPrinter(at: Int32(idx))
-            printFileToSelectedPrinter()
+           let idx = chooserPrinters.printers.firstIndex(where: { $0.id == id }) {
+            chooserPrinters.select(at: Int32(idx))
+            chooserPrinters.chooseAndPrintFile()
             return
         }
         if let net = node.appleTalkNetwork, let nd = node.appleTalkNode,
-           let idx = discoveredPrinters.firstIndex(where: { $0.network == net && $0.node == nd }) {
-            selectPrinter(at: Int32(idx))
-            printFileToSelectedPrinter()
+           let idx = chooserPrinters.printers.firstIndex(where: { $0.network == net && $0.node == nd }) {
+            chooserPrinters.select(at: Int32(idx))
+            chooserPrinters.chooseAndPrintFile()
             return
         }
         openPrintersWindow()
@@ -149,7 +149,7 @@ extension AppState {
                         zone: ppcEP.zone.isEmpty ? "*" : ppcEP.zone,
                         address: AppleTalkAddress(network: net, node: nd, socket: sock)
                     ),
-                    interface: ppcEP.interface.isEmpty ? selectedInterfaceName : ppcEP.interface
+                    interface: ppcEP.interface.isEmpty ? links.defaultInterface : ppcEP.interface
                 )
                 return .ppcAppleTalk(host: entry, auth: ppcService.currentAuth)
             }
@@ -167,7 +167,7 @@ extension AppState {
                     zone: node.zone.isEmpty ? "*" : node.zone,
                     address: AppleTalkAddress(network: net, node: nd, socket: 251)
                 ),
-                interface: node.interfaceName ?? selectedInterfaceName
+                interface: node.interfaceName ?? links.defaultInterface
             )
             return .ppcAppleTalk(host: entry, auth: ppcService.currentAuth)
         }
@@ -314,7 +314,7 @@ extension AppState {
                     nbpType: "Timbuktu Host",
                     zone: node.zone.isEmpty ? "*" : node.zone,
                     address: .appleTalk(AppleTalkAddress(network: net, node: nd, socket: 141)),
-                    interface: node.interfaceName ?? selectedInterfaceName
+                    interface: node.interfaceName ?? links.defaultInterface
                 )
                 let entry = TimbuktuHostEntry(endpoint: ep)
                 timbuktuService.promptAndOpenRemoteScreen(for: entry, controlMode: false)
@@ -354,7 +354,7 @@ extension AppState {
                 socket: 70,
                 ipAddress: nil,
                 port: nil,
-                interface: node.interfaceName ?? selectedInterfaceName,
+                interface: node.interfaceName ?? links.defaultInterface,
                 addressString: "\(net).\(nd)"
             )
             openProgramLinkingWindow(for: ep)
@@ -370,7 +370,7 @@ extension AppState {
         } else {
             pingService.target = node.title
         }
-        if let iface = node.interfaceName, !iface.isEmpty, availableInterfaces.contains(iface) {
+        if let iface = node.interfaceName, !iface.isEmpty, links.interfaces.contains(iface) {
             resolverService.selectedInterface = iface
         }
         openAppleTalkToolsWindow(tab: 4)
@@ -387,7 +387,7 @@ extension AppState {
         } else {
             packetMonitor.searchText = node.title
         }
-        if let iface = node.interfaceName, !iface.isEmpty, availableInterfaces.contains(iface) {
+        if let iface = node.interfaceName, !iface.isEmpty, links.interfaces.contains(iface) {
             resolverService.selectedInterface = iface
         }
         openPacketMonitorWindow()
@@ -524,9 +524,7 @@ extension AppState {
     func refreshNetworkMapDiscovery() {
         guard !isInteractiveMockMode else { return }
         startBonjourDiscovery()
-        if appleTalkBrowsingMode == 1 {
-            restartDiscovery()
-        }
+        restartDiscovery()
         if !isDiscoveringRemoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
             refreshRemoteControlHosts()
         }

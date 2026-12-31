@@ -13,33 +13,6 @@ import AFPProtocol
 import NetBootServer
 import SwiftImGui
 
-private struct PersistedNetBootConfig: Codable {
-    var enablePowerPCNetBoot: Bool
-    var imagesDirectory: String
-    var serverIPText: String
-    var serverName: String
-    var tftpPortText: String
-    var bsdpPortText: String
-    var afpPortText: String
-    var startAFPServer: Bool
-    var enableNetBoot1: Bool
-    var netBoot1RangeText: String
-    var netBoot1MaskText: String
-    var netBoot1ReservationsText: String
-    var autoStart: Bool
-
-    // Apple IIgs / Apple IIe (a2boot) persisted fields
-    var enableApple2: Bool
-    var apple2BootDirectory: String
-    var apple2Interface: String
-    var apple2Zone: String
-    var apple2SocketText: String
-    var apple2EnableAFP: Bool
-    var apple2AFPVolumeDirectory: String
-    var apple2AFPVolumeName: String
-    var apple2AFPAllowGuest: Bool
-}
-
 /// Unified activity table row merging BSDP/BOOTP, TFTP, and Apple II `a2boot` boot events.
 struct NetBootActivityRow: Sendable, Equatable, Identifiable {
     let id: String
@@ -52,7 +25,33 @@ struct NetBootActivityRow: Sendable, Equatable, Identifiable {
 
 @MainActor
 final class NetBootSharingService {
-    private static let defaultsKey = "AfterTalkGUI.NetBootConfig.v1"
+    static let settings = StoredSettings<NetBootSharingService>(
+        key: "AfterTalkGUI.NetBootConfig.v1",
+        fields: [
+            .value("enablePowerPCNetBoot", \.enablePowerPCNetBoot),
+            .value("imagesDirectory", \.imagesDirectory),
+            .nonEmpty("serverIPText", \.serverIPText),
+            .value("serverName", \.serverName),
+            .value("tftpPortText", \.tftpPortText),
+            .value("bsdpPortText", \.bsdpPortText),
+            .value("afpPortText", \.afpPortText),
+            .value("startAFPServer", \.startAFPServer),
+            .value("enableNetBoot1", \.enableNetBoot1),
+            .value("netBoot1RangeText", \.netBoot1RangeText),
+            .value("netBoot1MaskText", \.netBoot1MaskText),
+            .value("netBoot1ReservationsText", \.netBoot1ReservationsText),
+            .value("autoStart", \.autoStart),
+            .value("enableApple2", \.enableApple2),
+            .nonEmpty("apple2BootDirectory", \.apple2BootDirectory),
+            .value("apple2Interface", \.apple2Interface),
+            .nonEmpty("apple2Zone", \.apple2Zone),
+            .nonEmpty("apple2SocketText", \.apple2SocketText),
+            .value("apple2EnableAFP", \.apple2EnableAFP),
+            .value("apple2AFPVolumeDirectory", \.apple2AFPVolumeDirectory),
+            .nonEmpty("apple2AFPVolumeName", \.apple2AFPVolumeName),
+            .value("apple2AFPAllowGuest", \.apple2AFPAllowGuest),
+        ]
+    )
 
     /// Settings NetBoot sub-tab selection (`0` = PowerPC Macs, `1` = Apple IIgs / IIe).
     @State var selectedModeTab: Int32 = 0
@@ -321,73 +320,11 @@ final class NetBootSharingService {
     }
 
     func persistConfig() {
-        let cfg = PersistedNetBootConfig(
-            enablePowerPCNetBoot: enablePowerPCNetBoot,
-            imagesDirectory: imagesDirectory,
-            serverIPText: serverIPText,
-            serverName: serverName,
-            tftpPortText: tftpPortText,
-            bsdpPortText: bsdpPortText,
-            afpPortText: afpPortText,
-            startAFPServer: startAFPServer,
-            enableNetBoot1: enableNetBoot1,
-            netBoot1RangeText: netBoot1RangeText,
-            netBoot1MaskText: netBoot1MaskText,
-            netBoot1ReservationsText: netBoot1ReservationsText,
-            autoStart: autoStart,
-            enableApple2: enableApple2,
-            apple2BootDirectory: apple2BootDirectory,
-            apple2Interface: apple2Interface,
-            apple2Zone: apple2Zone,
-            apple2SocketText: apple2SocketText,
-            apple2EnableAFP: apple2EnableAFP,
-            apple2AFPVolumeDirectory: apple2AFPVolumeDirectory,
-            apple2AFPVolumeName: apple2AFPVolumeName,
-            apple2AFPAllowGuest: apple2AFPAllowGuest
-        )
-        if let data = try? JSONEncoder().encode(cfg) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
+        Self.settings.save(self)
     }
 
     private func loadPersistedConfig() {
-        guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
-              let cfg = try? JSONDecoder().decode(PersistedNetBootConfig.self, from: data) else {
-            return
-        }
-        enablePowerPCNetBoot = cfg.enablePowerPCNetBoot
-        imagesDirectory = cfg.imagesDirectory
-        if !cfg.serverIPText.isEmpty {
-            serverIPText = cfg.serverIPText
-        }
-        serverName = cfg.serverName
-        tftpPortText = cfg.tftpPortText
-        bsdpPortText = cfg.bsdpPortText
-        afpPortText = cfg.afpPortText
-        startAFPServer = cfg.startAFPServer
-        enableNetBoot1 = cfg.enableNetBoot1
-        netBoot1RangeText = cfg.netBoot1RangeText
-        netBoot1MaskText = cfg.netBoot1MaskText
-        netBoot1ReservationsText = cfg.netBoot1ReservationsText
-        autoStart = cfg.autoStart
-
-        enableApple2 = cfg.enableApple2
-        if !cfg.apple2BootDirectory.isEmpty {
-            apple2BootDirectory = cfg.apple2BootDirectory
-        }
-        apple2Interface = cfg.apple2Interface
-        if !cfg.apple2Zone.isEmpty {
-            apple2Zone = cfg.apple2Zone
-        }
-        if !cfg.apple2SocketText.isEmpty {
-            apple2SocketText = cfg.apple2SocketText
-        }
-        apple2EnableAFP = cfg.apple2EnableAFP
-        apple2AFPVolumeDirectory = cfg.apple2AFPVolumeDirectory
-        if !cfg.apple2AFPVolumeName.isEmpty {
-            apple2AFPVolumeName = cfg.apple2AFPVolumeName
-        }
-        apple2AFPAllowGuest = cfg.apple2AFPAllowGuest
+        Self.settings.load(into: self)
     }
 
     private static func expandUserPath(_ path: String) -> String {

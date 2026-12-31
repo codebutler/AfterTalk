@@ -17,10 +17,10 @@ import RetroProxy
 extension ScreenshotCapture {
     static func runSettingsNavCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        let initialAppearance = appState.appearanceOverride ?? .light
-        appState.selectScheme(10, persist: false)
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        let initialAppearance = appState.appearance.modeOverride ?? .light
+        appState.appearance.selectScheme(10, persist: false)
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         await waitFrames(250)
 
         // Seed a realistic mix of service statuses so all dot states and inline badges are visible:
@@ -54,7 +54,7 @@ extension ScreenshotCapture {
         appState.netBootService.seedDemo(withNetBoot1: false, withApple2: true)
         appState.p2pService.seedDemo()
         appState.backupService.seedDemo()
-        let routerIface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+        let routerIface = appState.links.defaultInterface.isEmpty ? "en0" : appState.links.defaultInterface
         appState.routerService.seedDemo(primaryInterface: routerIface)
         appState.mcpService.seedDemo(active: true)
 
@@ -103,12 +103,10 @@ extension ScreenshotCapture {
         await waitFrames(250)
         await snap("02-finder.png", in: outputDir, focusedOnly: true)
 
-        let savedIfaces = appState.availableInterfaces
-        let savedIfaceItems = appState.interfaceItems
-        let savedScope = appState.browseScope
-        appState.availableInterfaces = ["en0", "en5", "vmenet0"]
-        appState.interfaceItems = NetworkInterfaceDisplay.items(for: appState.availableInterfaces)
-        appState.nbpBrowser.seedDemo(
+        let savedIfaces = appState.links.interfaces
+        let savedScope = appState.links.browseScope
+        appState.links.interfaces = ["en0", "en5", "vmenet0"]
+        appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "Mac9", type: "AFPServer", zone: "Engineering", network: 100, node: 42, socket: 254, interface: "en0"),
                 DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 100, node: 88, socket: 254, interface: "en0"),
@@ -123,18 +121,18 @@ extension ScreenshotCapture {
 
         appState.selectedSettingsTab = 0
         appState.selectedNetworkSettingsTab = 0
-        appState.browseScope = .automatic
+        appState.links.browseScope = .automatic
         await waitFrames(250)
         await snap("03a-network-interfaces.png", in: outputDir, focusedOnly: true)
-        appState.browseScope = .interfaces(["en0", "vmenet0"])
+        appState.links.browseScope = .interfaces(["en0", "vmenet0"])
         await waitFrames(200)
         await snap("03a2-network-interfaces-manual.png", in: outputDir, focusedOnly: true)
-        appState.browseScope = .automatic
+        appState.links.browseScope = .automatic
 
         // Network error state: physical interfaces needing AfterTalk Helper
         let savedHelperStatus = appState.fskitService.helperStatus
         appState.fskitService.helperStatus = .notRegistered
-        appState.nbpBrowser.seedDemo(
+        appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "Mac7", type: "AFPServer", zone: "*", network: 65280, node: 226, socket: 254, interface: "vmenet0"),
             ],
@@ -151,7 +149,7 @@ extension ScreenshotCapture {
         await snap("03a4-network-needs-helper-unselected.png", in: outputDir, focusedOnly: true)
         appState.selectedSettingsTab = 0
         appState.fskitService.helperStatus = savedHelperStatus
-        appState.nbpBrowser.seedDemo(
+        appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "Mac9", type: "AFPServer", zone: "Engineering", network: 100, node: 42, socket: 254, interface: "en0"),
                 DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 100, node: 88, socket: 254, interface: "en0"),
@@ -171,9 +169,8 @@ extension ScreenshotCapture {
         await waitFrames(200)
         await snap("03c-network-advanced.png", in: outputDir, focusedOnly: true)
         appState.selectedNetworkSettingsTab = 0
-        appState.availableInterfaces = savedIfaces
-        appState.interfaceItems = savedIfaceItems
-        appState.browseScope = savedScope
+        appState.links.interfaces = savedIfaces
+        appState.links.browseScope = savedScope
 
         // 04–13: Services section (alphabetical: AppleShare .. Time) + refactored modals
         let servicePanes: [(Int32, String)] = [
@@ -333,8 +330,8 @@ extension ScreenshotCapture {
         }
 
         // 14–15: Dark Platinum spot-checks (AppleShare + Peers)
-        appState.appearanceOverride = .dark
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .dark
+        appState.appearance.applyMode()
         appState.selectedSettingsTab = 2
         await waitFrames(300)
         await snap("14-appleshare-dark.png", in: outputDir, focusedOnly: true)
@@ -345,8 +342,8 @@ extension ScreenshotCapture {
 
         // 16–23: All 8 unified Service Activity windows (alphabetical, respecting --light/--dark)
         appState.showSettings = false
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         await waitFrames(200)
 
         appState.showAppleShareActivity = true
@@ -443,8 +440,8 @@ extension ScreenshotCapture {
         appState.timeServerService.clearDemo()
         appState.arapService.errorMessage = ""
         appState.showSettings = false
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         await waitFrames(150)
         Application.quit()
     }

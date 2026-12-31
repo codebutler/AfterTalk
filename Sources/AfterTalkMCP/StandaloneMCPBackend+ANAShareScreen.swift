@@ -21,28 +21,9 @@ extension StandaloneMCPBackend {
     ///
     /// Runs for a bounded `durationSeconds` (default `3.0`s, clamped `0.05...60.0`s) and stops cleanly
     /// via `0x03 sub=0x10` + `0x23 sub=6`, returning negotiated display geometry and transfer stats.
-    public func anaShareScreen(
-        target: String?,
-        anaSessionID: String?,
-        source: String?,
-        listSources: Bool,
-        imagePath: String?,
-        imageBase64: String?,
-        displayIndex: Int?,
-        displayName: String?,
-        windowID: String?,
-        windowTitle: String?,
-        mode: String?,
-        fps: Double?,
-        durationSeconds: Double,
-        scaleToFit: Bool,
-        keepSession: Bool,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> Value {
+    public func anaShareScreen(_ request: ANAShareScreenRequest) async throws -> Value {
         // Optional source discovery mode — enumerate displays & windows without connecting.
-        if listSources {
+        if request.listSources {
             let sources = try await ANAHostScreenCapture.listCaptureSources()
             let displayValues: [Value] = sources.displays.map { d in
                 .object([
@@ -80,18 +61,18 @@ extension StandaloneMCPBackend {
         }
 
         // Resolve source mode: explicit `source` parameter or inferred from arguments.
-        let trimmedImagePath = imagePath?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedImageB64 = imageBase64?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedWindowID = windowID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedWindowTitle = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedDisplayName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedSource = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmedImagePath = request.imagePath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedImageB64 = request.imageBase64?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedWindowID = request.windowID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedWindowTitle = request.windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDisplayName = request.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedSource = (request.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         let effectiveSource: String
         if !normalizedSource.isEmpty {
             guard normalizedSource == "display" || normalizedSource == "window" || normalizedSource == "image" else {
                 throw AfterTalkMCPError.invalidArgument(
-                    "Unsupported source '\(source ?? "")'. Expected 'display', 'window', or 'image'."
+                    "Unsupported source '\(request.source ?? "")'. Expected 'display', 'window', or 'image'."
                 )
             }
             effectiveSource = normalizedSource
@@ -159,7 +140,7 @@ extension StandaloneMCPBackend {
             if let dname = trimmedDisplayName, !dname.isEmpty {
                 resolvedTarget = .displayNamed(dname)
             } else {
-                resolvedTarget = .display(index: max(1, displayIndex ?? 1))
+                resolvedTarget = .display(index: max(1, request.displayIndex ?? 1))
             }
             captureTarget = resolvedTarget
             let sources = try await ANAHostScreenCapture.listCaptureSources()
@@ -173,7 +154,7 @@ extension StandaloneMCPBackend {
         }
 
         let encodingMode: ANAShareScreenEncodingMode
-        switch (mode ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        switch (request.mode ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "", "auto": encodingMode = .auto
         case "tile", "tile16", "tile16bit": encodingMode = .tile16Bit
         case "8bit", "classic8", "classic8bit": encodingMode = .classic8Bit
@@ -181,21 +162,21 @@ extension StandaloneMCPBackend {
         case "32bit", "classic32", "classic32bit": encodingMode = .classic32Bit
         default:
             throw AfterTalkMCPError.invalidArgument(
-                "Unsupported mode '\(mode ?? "")'. Expected auto, tile, 8bit, 16bit, or 32bit."
+                "Unsupported mode '\(request.mode ?? "")'. Expected auto, tile, 8bit, 16bit, or 32bit."
             )
         }
 
-        let effectiveFPS = max(0.5, min(30.0, fps ?? (staticImage != nil ? 1.0 : 5.0)))
-        let clampedDuration = max(0.05, min(60.0, durationSeconds))
+        let effectiveFPS = max(0.5, min(30.0, request.fps ?? (staticImage != nil ? 1.0 : 5.0)))
+        let clampedDuration = max(0.05, min(60.0, request.durationSeconds))
         let durationLimit = Duration.milliseconds(Int((clampedDuration * 1000.0).rounded()))
 
-        let shouldPersist = keepSession || (anaSessionID != nil && !(anaSessionID?.isEmpty ?? true))
+        let shouldPersist = request.keepSession || (request.anaSessionID != nil && !(request.anaSessionID?.isEmpty ?? true))
         let (managed, createdTemporary) = try await acquireANASession(
-            target: target,
-            anaSessionID: anaSessionID,
-            transport: transport,
-            credentials: credentials,
-            timeoutSeconds: timeoutSeconds,
+            target: request.target,
+            anaSessionID: request.anaSessionID,
+            transport: request.transport,
+            credentials: request.credentials,
+            timeoutSeconds: request.timeoutSeconds,
             keepSession: shouldPersist
         )
 
@@ -204,7 +185,7 @@ extension StandaloneMCPBackend {
             let options = ANAShareScreenOptions(
                 mode: encodingMode,
                 framesPerSecond: effectiveFPS,
-                scaleToFit: scaleToFit,
+                scaleToFit: request.scaleToFit,
                 preserveAspectRatio: true,
                 letterbox: true,
                 dither8Bit: true
@@ -232,8 +213,8 @@ extension StandaloneMCPBackend {
                     } else if let captureTarget {
                         let captureConfig = ANAHostCaptureConfiguration(
                             target: captureTarget,
-                            maxWidth: scaleToFit ? share.targetWidth : nil,
-                            maxHeight: scaleToFit ? share.targetHeight : nil,
+                            maxWidth: request.scaleToFit ? share.targetWidth : nil,
+                            maxHeight: request.scaleToFit ? share.targetHeight : nil,
                             framesPerSecond: effectiveFPS,
                             showsCursor: true,
                             queueDepth: 3

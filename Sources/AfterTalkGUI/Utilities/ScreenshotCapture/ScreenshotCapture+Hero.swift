@@ -37,11 +37,10 @@ extension ScreenshotCapture {
         let serverOutDir = env["AFTERTALK_PAP_SERVER_OUT_DIR"] ?? outputDir.appendingPathComponent("received").path
         let expectedJobs = Int(env["AFTERTALK_PAP_EXPECTED_JOBS"] ?? "2") ?? 2
 
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.setMainWindowCompact(false, persist: false)
         appState.showMainWindow = true
-        appState.appleTalkBrowsingMode = 1
-        appState.setBrowseScope(.interface(iface), persist: false)
+        appState.links.setBrowseScope(.interface(iface), persist: false)
         appState.selectChooserService(.printers)
         appState.startDiscovery()
         SetWindowFocus.now(AfterTalkWindowID.main)
@@ -50,14 +49,14 @@ extension ScreenshotCapture {
         var discovered: DiscoveredServer? = nil
         for _ in 0..<60 {
             await waitFrames(200)
-            if let hit = appState.discoveredPrinters.first(where: { $0.object == targetPrinter }) {
+            if let hit = appState.chooserPrinters.printers.first(where: { $0.object == targetPrinter }) {
                 discovered = hit
                 break
             }
         }
 
         guard let printer = discovered,
-              let idx = appState.discoveredPrinters.firstIndex(where: { $0.id == printer.id }) else {
+              let idx = appState.chooserPrinters.printers.firstIndex(where: { $0.id == printer.id }) else {
             print("[PAP-E2E] Failed to discover LaserWriter '\(targetPrinter)' on \(iface)")
             fflush(nil)
             PlatformBridge.exitProcess(1)
@@ -66,33 +65,33 @@ extension ScreenshotCapture {
         fflush(nil)
 
         // Select printer -> triggers live PAP SendStatus query
-        appState.selectPrinter(at: Int32(idx))
+        appState.chooserPrinters.select(at: Int32(idx))
         for _ in 0..<40 {
             await waitFrames(150)
-            if !appState.isQueryingPrinterStatus && !appState.selectedPrinterStatus.isEmpty {
+            if !appState.chooserPrinters.isQueryingStatus && !appState.chooserPrinters.status.isEmpty {
                 break
             }
         }
-        print("[PAP-E2E] Direction A: Live PAP status = '\(appState.selectedPrinterStatus)'")
+        print("[PAP-E2E] Direction A: Live PAP status = '\(appState.chooserPrinters.status)'")
         fflush(nil)
         await waitFrames(300)
         await snap("01-chooser-laserwriter-live.png", in: outputDir, focusedOnly: true)
 
         // Direction A.2: Send a real file over PAP from GUI -> external LaserWriter
         if !sendFile.isEmpty {
-            appState.printFile(URL(fileURLWithPath: sendFile), to: printer)
+            appState.chooserPrinters.printFile(URL(fileURLWithPath: sendFile), to: printer)
             for _ in 0..<80 {
                 await waitFrames(150)
-                if !appState.isSendingPrintJob { break }
+                if !appState.chooserPrinters.isPrinting { break }
             }
-            print("[PAP-E2E] Direction A: Print finished, status = '\(appState.selectedPrinterStatus)'")
+            print("[PAP-E2E] Direction A: Print finished, status = '\(appState.chooserPrinters.status)'")
             fflush(nil)
             await waitFrames(300)
             await snap("02-chooser-printed-live.png", in: outputDir, focusedOnly: true)
         }
 
         // Stop Chooser discovery before starting GUI Virtual LaserWriter
-        appState.stopDiscovery()
+        appState.discovery.stop()
         appState.showMainWindow = false
         await waitFrames(250)
 
@@ -162,18 +161,17 @@ extension ScreenshotCapture {
         let pass = env["AFTERTALK_LIVE_PASSWORD"] ?? "test1234"
         let volumeName = env["AFTERTALK_LIVE_VOLUME"] ?? "Macintosh HD"
 
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.setMainWindowCompact(false, persist: false)
         appState.showMainWindow = true
-        appState.appleTalkBrowsingMode = 1
         if let liveIface = env["AFTERTALK_LIVE_INTERFACE"], !liveIface.isEmpty {
-            appState.enableLToUDP = false
-            appState.networkAccessMode = NetworkAccessMode.direct.rawValue
-            if !appState.availableInterfaces.contains(liveIface) {
-                appState.availableInterfaces.insert(liveIface, at: 0)
+            appState.links.enableLToUDP = false
+            appState.links.accessMode = .direct
+            if !appState.links.interfaces.contains(liveIface) {
+                appState.links.interfaces.insert(liveIface, at: 0)
             }
-            appState.selectedInterfaceName = liveIface
-            appState.browseScope = .interface(liveIface)
+            appState.links.defaultInterface = liveIface
+            appState.links.browseScope = .interface(liveIface)
         }
         appState.startDiscovery()
         SetWindowFocus.now(AfterTalkWindowID.main)
@@ -182,7 +180,7 @@ extension ScreenshotCapture {
         var discovered: DiscoveredServer? = nil
         for _ in 0..<60 {
             await waitFrames(200)
-            if let hit = appState.discoveredServers.first(where: {
+            if let hit = appState.discovery.nbpServers.first(where: {
                 $0.object == targetName || $0.object.localizedCaseInsensitiveContains(targetName)
             }) {
                 discovered = hit
@@ -193,14 +191,13 @@ extension ScreenshotCapture {
         if let hit = discovered {
             print("[LIVE] Discovered \(hit.object) at \(hit.addressString) on \(hit.interface)")
             fflush(nil)
-            if let idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == hit.object }) {
-                appState.selectedChooserIndex = Int32(idx)
-                appState.syncChooserSelectionIDFromIndex()
+            if let idx = appState.chooserServers.rows.firstIndex(where: { $0.liveDisplayName == hit.object }) {
+                appState.chooserServers.selectedIndex = Int32(idx)
             }
         } else if let liveIface = env["AFTERTALK_LIVE_INTERFACE"],
                   let liveAddrStr = env["AFTERTALK_LIVE_ADDRESS"],
                   let liveAddr = try? AddressParser.parseAddress(liveAddrStr) {
-            print("[LIVE] Using direct live server \(targetName) at \(liveAddrStr) on \(liveIface) (nbp statuses=\(appState.nbpBrowser.interfaceStatuses))")
+            print("[LIVE] Using direct live server \(targetName) at \(liveAddrStr) on \(liveIface) (nbp statuses=\(appState.discovery.nbp.interfaceStatuses))")
             fflush(nil)
             let direct = DiscoveredServer(
                 object: targetName,
@@ -212,11 +209,10 @@ extension ScreenshotCapture {
                 interface: liveIface
             )
             discovered = direct
-            appState.discoveredServers = [direct]
-            appState.selectedChooserIndex = 0
-            appState.syncChooserSelectionIDFromIndex()
+            appState.discovery.nbp.afpServers = [direct]
+            appState.chooserServers.selectedIndex = 0
         } else {
-            print("[LIVE] Failed to discover \(targetName); seen=\(appState.discoveredServers.map(\.object)) statuses=\(appState.nbpBrowser.interfaceStatuses)")
+            print("[LIVE] Failed to discover \(targetName); seen=\(appState.discovery.nbpServers.map(\.object)) statuses=\(appState.discovery.nbp.interfaceStatuses)")
             fflush(nil)
             PlatformBridge.exitProcess(1)
         }
@@ -231,11 +227,11 @@ extension ScreenshotCapture {
                 address: AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
             )
         )
-        appState.loginMode = 1
-        appState.username = user
-        appState.password = pass
-        appState.savePassword = false
-        appState.connectToServer(selection)
+        appState.login.mode = 1
+        appState.login.username = user
+        appState.login.password = pass
+        appState.login.savePassword = false
+        appState.login.connect(to: selection)
 
         // Wait up to 15s for volume list
         for _ in 0..<75 {
@@ -342,18 +338,17 @@ extension ScreenshotCapture {
     }
 
     static func runHeroCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.showSetupWizard = false
-        appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.slpBrowser.clearResults()
-        appState.discoveryError = ""
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.slp.clearResults()
+        appState.discovery.errorMessage = ""
         appState.showMainWindow = false
 
         // 1. Chooser with Quadra 800 selected + AppleTalk Zones
-        appState.appleTalkBrowsingMode = 1
-        appState.browseScope = .automatic
-        appState.nbpBrowser.seedDemo(
+        appState.links.browseScope = .automatic
+        appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 200, node: 42, socket: 250, interface: "vmenet0"),
                 DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Engineering", network: 200, node: 88, socket: 254, interface: "vmenet0"),
@@ -366,10 +361,9 @@ extension ScreenshotCapture {
             zones: ["Accounting", "Engineering", "Media Lab", "Twilight"],
             selectedZone: "Engineering"
         )
-        if let q800Idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == "Quadra 800" }) {
-            appState.selectedChooserIndex = Int32(q800Idx)
+        if let q800Idx = appState.chooserServers.rows.firstIndex(where: { $0.liveDisplayName == "Quadra 800" }) {
+            appState.chooserServers.selectedIndex = Int32(q800Idx)
         }
-        appState.syncChooserSelectionIDFromIndex()
         appState.setMainWindowCompact(false, persist: false)
         appState.showMainWindow = true
         SetWindowFocus.now(AfterTalkWindowID.main)
@@ -454,7 +448,7 @@ extension ScreenshotCapture {
     /// manager (macOS Finder on macOS, GNOME Files / Nautilus on Linux) — no Platinum
     /// `Quadra 800 HD` browser window and no Get Info dialog are opened here.
     static func configureAlignedHeroState(appState: AppState) async {
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.showSetupWizard = false
         appState.browserSessions = []
         appState.getInfoWindows = []
@@ -559,10 +553,9 @@ extension ScreenshotCapture {
         #endif
         await waitFrames(400)
         // Guard against any late async Bonjour/SLP callbacks from the host LAN.
-        appState.stopDiscovery()
-        appState.stopBonjourDiscovery()
-        appState.bonjourBrowser.seedDemo(servers: [])
-        appState.slpBrowser.seedDemo(servers: [])
+        appState.discovery.stop()
+        appState.discovery.bonjour.seedDemo(servers: [])
+        appState.discovery.slp.seedDemo(servers: [])
         appState.networkMapState.requestFit()
 
         SetWindowFocus.now(AfterTalkWindowID.main)

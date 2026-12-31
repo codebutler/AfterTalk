@@ -1,0 +1,73 @@
+// AppState+Launch.swift
+// AfterTalkGUI
+//
+// What the macOS and Linux apps both do once the window system is up, and when they quit.
+
+import Foundation
+import AppleTalkP2P
+
+extension AppState {
+    /// Set up fonts and appearance, connect the services to each other, and start what the user
+    /// left running.
+    func finishLaunching(dpiScale: Float, startStatusBar: () -> Void) {
+        AppFonts.load(dpiScale: dpiScale)
+        appearance.applyScheme()
+        appearance.applyMode()
+        appearance.observeSystemAppearance()
+        let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
+            || ProcessInfo.processInfo.environment["AFTERTALK_IDLE_PURITY_CHECK"] == "1"
+        let isWaylandDemo = ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1"
+        if !showWidgetGallery && !isCapturing {
+            startStatusBar()
+        }
+        if !isCapturing {
+            p2pService.localInterfacesProvider = { [weak self] in
+                guard let self else { return [] }
+                var candidates = browseInterfaces
+                if !links.defaultInterface.isEmpty {
+                    candidates.append(links.defaultInterface)
+                }
+                let normalized = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(candidates)
+                return normalized.isEmpty ? P2PAutoLANBridgeBuilder.defaultLocalInterfaces() : normalized
+            }
+            routerService.onRouterWillStart = { [weak self] in
+                await self?.p2pService.prepareForUserRouterStart()
+            }
+            routerService.onRouterStateChanged = { [weak self] router in
+                self?.p2pService.attachRouter(router)
+            }
+            fileSharingService.onServerStateChanged = { [weak self] core in
+                self?.p2pService.attachAFPServer(core)
+            }
+            fileSharingService.p2pManagerProvider = { [weak self] in
+                self?.p2pService.manager
+            }
+            if !showWidgetGallery && !isWaylandDemo && !ScreenshotCapture.isInteractiveMockMode {
+                sendLaunchTelemetryIfNeeded()
+                checkForUpdatesOnLaunchIfNeeded()
+                if let resumeStep = consumePendingApplicationsResume() {
+                    openSetupWizard(hideMainWindows: true, initialStep: resumeStep)
+                } else if !hasCompletedSetupWizard || showSetupWizard {
+                    openSetupWizard(hideMainWindows: true)
+                } else {
+                    if isChooserBodyVisible {
+                        autoStartDiscoveryIfNeeded()
+                    }
+                    startPersistedBackgroundServices()
+                }
+            }
+        }
+        ScreenshotCapture.startIfRequested(appState: self)
+    }
+
+    func prepareToQuit(stopStatusBar: () -> Void) {
+        if !ScreenshotCapture.isAutomatedCaptureSession && !showWidgetGallery {
+            persistMainWindowExpandedSize()
+        }
+        stopStatusBar()
+        stopTelemetryHeartbeat()
+        updateService.stop()
+        mcpService.stop(persistStop: false)
+        disconnectAll()
+    }
+}

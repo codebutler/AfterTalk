@@ -25,15 +25,14 @@ extension ScreenshotCapture {
     /// Populates a live multi-window demo desktop (Finder/Chooser resizable + Get Info/Toolbar fixed-size
     /// + overflowing Toolbar dropdown menu) without exiting, for interactive or Sway/Wayland QA.
     static func setupMultiWindowDemo(appState: AppState) async {
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
-        appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.slpBrowser.clearResults()
-        appState.discoveryError = ""
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.slp.clearResults()
+        appState.discovery.errorMessage = ""
 
-        appState.appleTalkBrowsingMode = 1
-        appState.browseScope = .automatic
-        appState.nbpBrowser.seedDemo(
+        appState.links.browseScope = .automatic
+        appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 200, node: 42, socket: 250, interface: "eth0"),
                 DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Engineering", network: 200, node: 88, socket: 254, interface: "eth0"),
@@ -43,10 +42,9 @@ extension ScreenshotCapture {
             zones: ["Accounting", "Engineering", "Media Lab", "Twilight"],
             selectedZone: "Engineering"
         )
-        if let q800Idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == "Quadra 800" }) {
-            appState.selectedChooserIndex = Int32(q800Idx)
+        if let q800Idx = appState.chooserServers.rows.firstIndex(where: { $0.liveDisplayName == "Quadra 800" }) {
+            appState.chooserServers.selectedIndex = Int32(q800Idx)
         }
-        appState.syncChooserSelectionIDFromIndex()
 
         let baseDate = Date(timeIntervalSince1970: 943_920_000)
         let demoItems: [AFPFileInfo] = [
@@ -98,11 +96,11 @@ extension ScreenshotCapture {
 
     static func runCaptureSequence(appState: AppState, outputDir: URL) async {
         // Ensure Lavender scheme initially
-        appState.selectScheme(10, persist: false)
-        appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.slpBrowser.clearResults()
-        appState.discoveryError = ""
+        appState.appearance.selectScheme(10, persist: false)
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.slp.clearResults()
+        appState.discovery.errorMessage = ""
         appState.setMainWindowCompact(false, persist: false)
 
         // 1. Classic Mac OS 9 Chooser (AppleShare with On Network + Saved Servers sections)
@@ -128,22 +126,21 @@ extension ScreenshotCapture {
                 lastVolume: "System 7"
             ),
         ])
-        appState.appleTalkBrowsingMode = 1
-        appState.browseScope = .automatic
+        appState.links.browseScope = .automatic
         let demoNBPEntries: [DiscoveredServer] = [
             DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "*", network: 65280, node: 142, socket: 254, interface: "vmenet0"),
             DiscoveredServer(object: "PowerMac G4", type: "Workstation", zone: "*", network: 65280, node: 142, socket: 4, interface: "vmenet0"),
             DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "*", network: 65280, node: 88, socket: 254, interface: "vmenet0"),
             DiscoveredServer(object: "Quadra 840AV", type: "AFPServer", zone: "*", network: 65280, node: 201, socket: 254, interface: "en0"),
         ]
-        appState.nbpBrowser.seedDemo(
+        appState.discovery.nbp.seedDemo(
             entries: demoNBPEntries,
             statuses: [
                 InterfaceBrowseStatus(interface: "vmenet0", state: .browsing),
                 InterfaceBrowseStatus(interface: "en0", state: .browsing),
             ]
         )
-        appState.bonjourBrowser.seedDemo(servers: [
+        appState.discovery.bonjour.seedDemo(servers: [
             BonjourAFPServer(
                 serviceName: "Synology NAS",
                 resolvedHost: "192.168.1.50",
@@ -154,7 +151,7 @@ extension ScreenshotCapture {
                 hasCompatibleUAM: true
             ),
         ])
-        appState.slpBrowser.seedDemo(servers: [
+        appState.discovery.slp.seedDemo(servers: [
             SLPAFPServer(
                 serviceName: "AppleShare IP 6.3",
                 host: "192.168.1.60",
@@ -166,19 +163,18 @@ extension ScreenshotCapture {
                 hasCompatibleUAM: true
             ),
         ])
-        if let firstSelectable = appState.chooserRows.firstIndex(where: \.isSelectable) {
-            appState.selectedChooserIndex = Int32(firstSelectable)
+        if let firstSelectable = appState.chooserServers.rows.firstIndex(where: \.isSelectable) {
+            appState.chooserServers.selectedIndex = Int32(firstSelectable)
         } else {
-            appState.selectedChooserIndex = -1
+            appState.chooserServers.selectedIndex = -1
         }
         appState.setMainWindowViewMode(.chooser, persist: false)
-        appState.syncChooserSelectionIDFromIndex()
         appState.showMainWindow = true
         await waitFrames(350)
         await snap("01-chooser.png", in: outputDir)
 
         // 1b. Classic Mac OS 9 Chooser with routed AppleTalk Zones
-        appState.nbpBrowser.seedDemo(
+        appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Engineering", network: 200, node: 88, socket: 254, interface: "en0"),
                 DiscoveredServer(object: "Quadra 840AV", type: "AFPServer", zone: "Engineering", network: 200, node: 201, socket: 254, interface: "en0"),
@@ -189,10 +185,9 @@ extension ScreenshotCapture {
             zones: ["Accounting", "Engineering", "Media Lab", "Twilight"],
             selectedZone: "Engineering"
         )
-        if let firstSelectable = appState.chooserRows.firstIndex(where: \.isSelectable) {
-            appState.selectedChooserIndex = Int32(firstSelectable)
+        if let firstSelectable = appState.chooserServers.rows.firstIndex(where: \.isSelectable) {
+            appState.chooserServers.selectedIndex = Int32(firstSelectable)
         }
-        appState.syncChooserSelectionIDFromIndex()
         await waitFrames(300)
         await snap("01b-chooser-zones.png", in: outputDir)
 
@@ -220,7 +215,7 @@ extension ScreenshotCapture {
         appState.ppcService.isDemoMode = false
 
         // Restore zoneless demo state for subsequent captures
-        appState.nbpBrowser.seedDemo(
+        appState.discovery.nbp.seedDemo(
             entries: demoNBPEntries,
             statuses: [
                 InterfaceBrowseStatus(interface: "vmenet0", state: .browsing),
@@ -229,8 +224,8 @@ extension ScreenshotCapture {
         )
 
         // Reset demo Bonjour & SLP lists for subsequent screenshots
-        appState.bonjourBrowser.clearResults()
-        appState.slpBrowser.clearResults()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.slp.clearResults()
 
         // Build rich demo BrowserSession (falling back to built-in fixtures if /tmp/aft-demo is absent)
         let demoRoot = "/tmp/aft-demo"
@@ -330,7 +325,7 @@ extension ScreenshotCapture {
         session.closeResourceViewer()
 
         // 6. Quick Look Text Viewer + Bondi Platinum Appearance Scheme!
-        appState.selectScheme(3, persist: false) // Bondi
+        appState.appearance.selectScheme(3, persist: false) // Bondi
         session.setContentViewerPlainText(readmeData, fileName: "Read Me First", encoding: 1)
         SetWindowFocus.now("###textviewer_\(session.id)")
         await waitFrames(350)
@@ -339,32 +334,32 @@ extension ScreenshotCapture {
 
         // Extra visual audit shots when AFTERTALK_AUDIT_ALL=1
         if ProcessInfo.processInfo.environment["AFTERTALK_AUDIT_ALL"] == "1" {
-            appState.selectScheme(10, persist: false) // Lavender
+            appState.appearance.selectScheme(10, persist: false) // Lavender
 
             // 7. Login dialog (with Change Password... button enabled when server advertises SupportsChgPwd)
-            appState.loginMode = 1
-            appState.username = "eric"
-            appState.password = "secret123"
-            appState.savePassword = true
-            appState.loginServerSupportsChangePassword = true
-            appState.loginServer = ServerSelection(name: "PowerMac G4", transport: .tcp(host: "192.168.1.42", port: 548))
+            appState.login.mode = 1
+            appState.login.username = "eric"
+            appState.login.password = "secret123"
+            appState.login.savePassword = true
+            appState.login.supportsChangePassword = true
+            appState.login.server = ServerSelection(name: "PowerMac G4", transport: .tcp(host: "192.168.1.42", port: 548))
             SetWindowFocus.now("###login_dialog")
             await waitFrames(300)
             await snap("07-login.png", in: outputDir, focusedOnly: true)
 
             // 7b. Classic Mac OS 9 Change Password modal (FPChangePassword 0x24)
-            appState.changePasswordOld = "secret123"
-            appState.changePasswordNew = "NewMacOS9Pass!"
-            appState.changePasswordVerify = "NewMacOS9Pass!"
-            appState.changePasswordError = ""
-            appState.changePasswordPromptNote = ""
-            appState.showChangePasswordModal = true
+            appState.login.changePassword.oldPassword = "secret123"
+            appState.login.changePassword.newPassword = "NewMacOS9Pass!"
+            appState.login.changePassword.verifyPassword = "NewMacOS9Pass!"
+            appState.login.changePassword.errorMessage = ""
+            appState.login.changePassword.promptNote = ""
+            appState.login.changePassword.isOpen = true
             SetWindowFocus.now(AfterTalkWindowID.changePassword)
             await waitFrames(300)
             await snap("07b-change-password.png", in: outputDir, focusedOnly: true)
-            appState.showChangePasswordModal = false
-            appState.loginServerSupportsChangePassword = false
-            appState.loginServer = nil
+            appState.login.changePassword.isOpen = false
+            appState.login.supportsChangePassword = false
+            appState.login.server = nil
 
             // 8. Volume Select dialog
             appState.volumeSelectState = VolumeSelectState(
@@ -382,7 +377,7 @@ extension ScreenshotCapture {
             appState.volumeSelectState = nil
 
             // 9. Progress dialog (CDEF 5 progress bar in Bondi scheme)
-            appState.selectScheme(3, persist: false) // Bondi
+            appState.appearance.selectScheme(3, persist: false) // Bondi
             session.isTransferring = true
             session.transferStatusLabel = "Downloading..."
             session.transferFileName = "Mac OS 9.2.2 Universal.img"
@@ -396,7 +391,7 @@ extension ScreenshotCapture {
             session.isTransferring = false
 
             // 10. Error Alert dialog (Stop sign + default OK button ring)
-            appState.selectScheme(10, persist: false) // Lavender
+            appState.appearance.selectScheme(10, persist: false) // Lavender
             appState.showError(
                 title: "The connection could not be made.",
                 message: "The AFP server \"Quadra 840AV\" did not respond on EtherTalk interface en0."
@@ -407,10 +402,10 @@ extension ScreenshotCapture {
             appState.showErrorAlert = false
 
             // 10b. Caution alert before a password is sent unencrypted
-            let login = Task { await appState.confirmCleartextPassword(serverName: "PowerMac G4") }
+            let login = Task { await appState.login.confirmCleartextPassword(serverName: "PowerMac G4") }
             await waitFrames(300)
             await snap("10b-cleartext-password-alert.png", in: outputDir, focusedOnly: true)
-            appState.answerCleartextPasswordPrompt(false)
+            appState.login.answerCleartextPasswordPrompt(false)
             _ = await login.value
 
             // 10c. Caution alert when closing a window would stop its transfer
@@ -431,32 +426,32 @@ extension ScreenshotCapture {
             // 11. Server Address standalone dialog (TCP/IP, LToUDP, and AURP modes)
             appState.browserSessions = []
             appState.showMainWindow = false
-            appState.addressDraftTransport = ServerAddressTransport.tcp.rawValue
-            appState.addressDraftHost = "192.168.1.42"
-            appState.addressDraftPort = "548"
+            appState.addressDraft.transport = ServerAddressTransport.tcp.rawValue
+            appState.addressDraft.host = "192.168.1.42"
+            appState.addressDraft.port = "548"
             appState.openServerAddressModal()
             await waitFrames(350)
             await snap("11-server-address.png", in: outputDir, focusedOnly: true)
 
-            appState.addressDraftTransport = ServerAddressTransport.ltoUDP.rawValue
-            appState.addressDraftLToUDPGroup = LToUDPConstants.defaultMulticastGroup
-            appState.addressDraftLToUDPPort = "\(LToUDPConstants.defaultPort)"
-            appState.addressDraftLToUDPTarget = "0.226.251"
+            appState.addressDraft.transport = ServerAddressTransport.ltoUDP.rawValue
+            appState.addressDraft.ltoUDPGroup = LToUDPConstants.defaultMulticastGroup
+            appState.addressDraft.ltoUDPPort = "\(LToUDPConstants.defaultPort)"
+            appState.addressDraft.ltoUDPTarget = "0.226.251"
             await waitFrames(250)
             await snap("11b-server-address-ltoudp.png", in: outputDir, focusedOnly: true)
 
-            appState.addressDraftTransport = ServerAddressTransport.aurp.rawValue
-            appState.addressDraftAURPPeer = "air.globaltalk.example"
-            appState.addressDraftAURPTarget = "200.42.251"
+            appState.addressDraft.transport = ServerAddressTransport.aurp.rawValue
+            appState.addressDraft.aurpPeer = "air.globaltalk.example"
+            appState.addressDraft.aurpTarget = "200.42.251"
             await waitFrames(250)
             await snap("11c-server-address-aurp.png", in: outputDir, focusedOnly: true)
-            appState.showServerAddressModal = false
+            appState.addressDraft.isOpen = false
 
             // 12. Settings — Network tab (with LToUDP enabled + sample AURP tunnels in Router)
             let savedRouterPorts = appState.routerService.ports
             let savedAURPIndex = appState.routerService.selectedAURPIndex
-            let savedLToUDP = appState.enableLToUDP
-            appState.enableLToUDP = true
+            let savedLToUDP = appState.links.enableLToUDP
+            appState.links.enableLToUDP = true
             appState.routerService.addAURPTunnel(peer: "air.globaltalk.example")
             appState.routerService.addAURPTunnel(peer: "192.168.1.50:387")
             appState.routerService.selectedAURPIndex = 0
@@ -603,7 +598,7 @@ extension ScreenshotCapture {
             appState.printSharingService.selectedJobIndex = savedJobIndex
             appState.routerService.ports = savedRouterPorts
             appState.routerService.selectedAURPIndex = savedAURPIndex
-            appState.enableLToUDP = savedLToUDP
+            appState.links.enableLToUDP = savedLToUDP
 
             // 14b. Settings — MacIP Gateway tab (populated with active Classic Mac leases)
             let savedMacIPName = appState.macIPGatewayService.gatewayName
@@ -724,7 +719,7 @@ extension ScreenshotCapture {
             appState.showMountedVolumes = false
 
             // 17. AppleTalk Tools — InterPoll Zones & NBP Inspector + Live AEP Echo Test
-            let inspectorIface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
+            let inspectorIface = appState.links.defaultInterface.isEmpty ? "vmenet0" : appState.links.defaultInterface
             appState.resolverService.selectedInterface = inspectorIface
             appState.networkInspector.seedDemo(interface: inspectorIface)
             appState.resolverService.selectedTabIndex = 0
@@ -751,7 +746,7 @@ extension ScreenshotCapture {
             appState.showAppleTalkTools = false
 
             // 17c. Router Activity (Ports, Routing Table, Zones, Log)
-            let routerIface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+            let routerIface = appState.links.defaultInterface.isEmpty ? "en0" : appState.links.defaultInterface
             appState.routerService.seedDemo(primaryInterface: routerIface)
             appState.routerService.selectedTabIndex = 0
             appState.showRouterActivity = true
@@ -800,7 +795,7 @@ extension ScreenshotCapture {
         }
 
         // Restore Lavender scheme before exiting
-        appState.selectScheme(10, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
         await waitFrames(150)
         Application.quit()
     }
@@ -809,7 +804,7 @@ extension ScreenshotCapture {
     /// flow in `LoginScreen` and `ChangePasswordDialog` (`FPChangePassword`, `0x24`, #91).
     static func runChangePasswordCaptureSequence(appState: AppState, outputDir: URL) async {
         await waitFrames(400)
-        appState.selectScheme(10, persist: false) // Lavender Platinum
+        appState.appearance.selectScheme(10, persist: false) // Lavender Platinum
         appState.showMainWindow = false
 
         let demoServer = ServerSelection(
@@ -818,32 +813,32 @@ extension ScreenshotCapture {
         )
 
         // 1. LoginScreen with "Change Password..." enabled on the left of the button bar
-        appState.loginMode = 1
-        appState.username = "eric"
-        appState.password = "secret123"
-        appState.savePassword = true
-        appState.loginServerSupportsChangePassword = true
-        appState.loginStatusNote = ""
-        appState.loginServer = demoServer
-        appState.showChangePasswordModal = false
+        appState.login.mode = 1
+        appState.login.username = "eric"
+        appState.login.password = "secret123"
+        appState.login.savePassword = true
+        appState.login.supportsChangePassword = true
+        appState.login.statusNote = ""
+        appState.login.server = demoServer
+        appState.login.changePassword.isOpen = false
         SetWindowFocus.now(AfterTalkWindowID.login)
         await waitFrames(350)
         await snap("01-login-change-password-button.png", in: outputDir, focusedOnly: true)
 
         // 2. Period-authentic Mac OS 9 Platinum "Change Password" modal dialog
-        appState.changePasswordOld = "secret123"
-        appState.changePasswordNew = "NewMacOS9Pass!"
-        appState.changePasswordVerify = "NewMacOS9Pass!"
-        appState.changePasswordError = ""
-        appState.changePasswordPromptNote = ""
-        appState.showChangePasswordModal = true
+        appState.login.changePassword.oldPassword = "secret123"
+        appState.login.changePassword.newPassword = "NewMacOS9Pass!"
+        appState.login.changePassword.verifyPassword = "NewMacOS9Pass!"
+        appState.login.changePassword.errorMessage = ""
+        appState.login.changePassword.promptNote = ""
+        appState.login.changePassword.isOpen = true
         SetWindowFocus.now(AfterTalkWindowID.changePassword)
         await waitFrames(350)
         await snap("02-change-password-modal.png", in: outputDir, focusedOnly: true)
 
-        appState.showChangePasswordModal = false
-        appState.loginServerSupportsChangePassword = false
-        appState.loginServer = nil
+        appState.login.changePassword.isOpen = false
+        appState.login.supportsChangePassword = false
+        appState.login.server = nil
         await waitFrames(150)
         Application.quit()
     }

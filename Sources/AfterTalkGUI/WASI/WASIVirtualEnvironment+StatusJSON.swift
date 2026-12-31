@@ -333,9 +333,9 @@ extension WASIVirtualEnvironment {
         let macStr = Self.virtualMAC.map { String(format: "%02x", $0) }.joined(separator: ":")
         let addrStr = Self.node.address.map { "\($0.network).\($0.node)" }
 
-        let servers = appState?.discoveredServers ?? []
-        let printers = appState?.discoveredPrinters ?? []
-        let allEntries = appState?.nbpBrowser.allEntries ?? []
+        let servers = appState?.discovery.nbpServers ?? []
+        let printers = appState?.chooserPrinters.printers ?? []
+        let allEntries = appState?.discovery.nbp.allEntries ?? []
         let openSessions = appState?.browserSessions.filter(\.isOpen) ?? []
 
         let sessionDetails = openSessions.map { s in
@@ -422,7 +422,7 @@ extension WASIVirtualEnvironment {
         let macip = appState?.macIPGatewayService
         let p2p = appState?.p2pService
 
-        let slpServers = (appState?.slpBrowser.servers ?? []).map { s in
+        let slpServers = (appState?.discovery.slp.servers ?? []).map { s in
             SLPServerSnapshot(name: s.displayName, host: s.host, port: s.port)
         }
 
@@ -605,8 +605,8 @@ extension WASIVirtualEnvironment {
             routedFlowCount: routedFlowCount,
             savedServersCount: appState?.savedServerStore.servers.count ?? 0,
             savedServerNames: (appState?.savedServerStore.servers ?? []).map(\.name),
-            currentSchemeIndex: appState?.currentSchemeIndex ?? 0,
-            appearanceMode: appState?.appearanceMode ?? 0,
+            currentSchemeIndex: appState?.appearance.schemeIndex ?? 0,
+            appearanceMode: appState?.appearance.mode ?? 0,
             slpServers: slpServers,
             selectedChooserService: chooserService,
             mainWindowViewMode: appState?.mainWindowViewMode.rawValue ?? "map",
@@ -624,10 +624,10 @@ extension WASIVirtualEnvironment {
             printServer: printServerSnap,
             browserSessions: openSessions.map(\.volumeName),
             browserSessionDetails: sessionDetails,
-            showServerAddressModal: appState?.showServerAddressModal ?? false,
-            addressDraftHost: appState?.addressDraftHost ?? "",
-            addressDraftError: appState?.addressDraftError ?? "",
-            loginServerName: WASIExplicitNull(appState?.loginServer?.name),
+            showServerAddressModal: appState?.addressDraft.isOpen ?? false,
+            addressDraftHost: appState?.addressDraft.host ?? "",
+            addressDraftError: appState?.addressDraft.error ?? "",
+            loginServerName: WASIExplicitNull(appState?.login.server?.name),
             showErrorAlert: appState?.showErrorAlert ?? false,
             errorAlertTitle: appState?.errorAlertTitle ?? "",
             connectionError: appState?.connectionError ?? "",

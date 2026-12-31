@@ -15,10 +15,10 @@ extension ScreenshotCapture {
     /// Capture Platinum visual QA screenshots of the Program Linking window
     /// (Remote Actions tab + GetAETE Scripting Dictionary tab).
     static func runPPCCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
-        appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.discoveryError = ""
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.errorMessage = ""
         appState.showMainWindow = false
 
         let ppc = appState.ppcService
@@ -82,10 +82,10 @@ extension ScreenshotCapture {
     /// Capture Platinum visual QA screenshots of the Classic Mac OS Script Editor window
     /// in both Result and Event Log views (Light or Dark Platinum controlled via `--light`/`--dark`).
     static func runScriptEditorCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
-        appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.discoveryError = ""
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.errorMessage = ""
         appState.showMainWindow = false
 
         let ppc = appState.ppcService
@@ -180,7 +180,7 @@ extension ScreenshotCapture {
         editor.cursorLine = 6
         editor.cursorColumn = 48
 
-        let suffix = appState.appearanceOverride == .dark ? "-dark" : ""
+        let suffix = appState.appearance.modeOverride == .dark ? "-dark" : ""
 
         // 1. Script Editor — Result tab
         editor.selectedBottomTab = 0
