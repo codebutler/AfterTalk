@@ -21,7 +21,6 @@ import sys
 import threading
 import time
 import traceback
-import urllib.request
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
@@ -1131,10 +1130,7 @@ CHAT_ROOM = "Test Room"
 
 def fetch_chat_app(lab: Lab) -> Path:
     """Download the released GlobalTalk Chat and unpack it with `aft`. Returns a MacBinary file."""
-    with urllib.request.urlopen("https://api.github.com/repos/kalleboo/GlobalTalk-Chat/releases/tags/release-1.2", timeout=60) as reply:
-        names = [asset["name"] for asset in json.load(reply)["assets"]]
-    log(f"GlobalTalk Chat's files: {names}")
-    archive = fetch_asset(CHAT_RELEASE, next(name for name in names if ".sit" in name), lab.cache)
+    archive = fetch_asset(CHAT_RELEASE, "GlobalTalk-Chat-1.2.sit", lab.cache)
     unpacked = lab.dir / "chat-app"
     unpacked.mkdir()
     done = subprocess.run([str(lab.aft), "mac", "decode", str(archive), "--output-dir", str(unpacked)], capture_output=True, text=True)
