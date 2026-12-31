@@ -278,11 +278,11 @@ struct DaemonServiceConfigTests {
         #expect(try value(String.self, "tcpBindHost", in: ["tcp_bind_host": .string("0.0.0.0")]) == "0.0.0.0")
     }
 
-    /// TCP ports on this computer that Macs behind the gateway can reach. Mirror, because this
+    /// Ports on this computer that Macs behind the gateway can reach. Mirror, because this
     /// target does not depend on MacIPGateway.
-    private func macIPHostPorts(_ cfg: [String: DaemonValue], services: [UInt16] = []) throws -> Set<UInt16> {
+    private func macIPHostPorts(_ cfg: [String: DaemonValue], services: [UInt16] = [], over kind: String = "tcpPorts") throws -> Set<UInt16> {
         var current: Any = try DaemonServiceConfigParser.parseMacIP(cfg, serviceHostPorts: services).config
-        for name in ["hostServices", "tcpPorts"] {
+        for name in ["hostServices", kind] {
             current = try #require(Mirror(reflecting: current).children.first { $0.label == name }).value
         }
         return try #require(current as? Set<UInt16>)
@@ -295,6 +295,9 @@ struct DaemonServiceConfigTests {
         #expect(!standard.contains(8080))
         let extra = try macIPHostPorts(["additional_host_ports": .array([.int(8080)])], services: [5480])
         #expect(extra == standard.union([8080, 5480]))
+        // AfterTalk's own services use TCP only, so UDP on the same port may be another program's.
+        let udp = try macIPHostPorts(["additional_host_ports": .array([.int(8080)])], services: [5480], over: "udpPorts")
+        #expect(udp == [123, 427, 8080])
         for bad in [DaemonValue.array([.int(0)]), .array([.int(65_536)]), .array([.string("http")]), .array([.null]), .int(8080)] {
             #expect(throws: DaemonError.self, "\(bad)") { _ = try macIPHostPorts(["additional_host_ports": bad]) }
         }
@@ -302,15 +305,16 @@ struct DaemonServiceConfigTests {
 
     @Test("PPP dial-in adds the listed ports and those of the daemon's own services")
     func dialInPorts() throws {
-        func ports(_ cfg: [String: DaemonValue], services: [UInt16] = []) throws -> [UInt16] {
+        func ports(_ cfg: [String: DaemonValue], services: [UInt16] = [], in name: String = "pppAdditionalHostPorts") throws -> [UInt16] {
             let config = try DaemonServiceConfigParser.parseARAP(
                 cfg, secrets: .owner(credentialStore: nil), serviceHostPorts: services
             ).config
-            let value = try #require(Mirror(reflecting: config).children.first { $0.label == "pppAdditionalHostPorts" }).value
+            let value = try #require(Mirror(reflecting: config).children.first { $0.label == name }).value
             return try #require(value as? [UInt16])
         }
         #expect(try ports([:]).isEmpty)
-        #expect(try Set(ports(["additional_host_ports": .array([.int(8080)])], services: [5480])) == [8080, 5480])
+        #expect(try ports(["additional_host_ports": .array([.int(8080)])], services: [5480]) == [8080])
+        #expect(try ports([:], services: [5480], in: "pppServiceTCPPorts") == [5480])
         #expect(throws: DaemonError.self) { _ = try ports(["additional_host_ports": .array([.int(0)])]) }
     }
 

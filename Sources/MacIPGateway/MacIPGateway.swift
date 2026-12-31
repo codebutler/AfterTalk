@@ -96,6 +96,7 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
     }
 
     /// Build a validated ``MacIPGatewayConfiguration`` from string/scalar frontend options.
+    /// For the last two parameters see ``NATHostServices/standard(adding:serviceTCPPorts:)``.
     public static func build(
         gatewayName: String? = nil,
         zone: String? = nil,
@@ -109,7 +110,8 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
         mtu: Int = Defaults.mtu,
         leaseDuration: TimeInterval = Defaults.leaseDuration,
         enableICMPProxy: Bool = Defaults.enableICMPProxy,
-        additionalHostPorts: [UInt16] = []
+        additionalHostPorts: [UInt16] = [],
+        serviceTCPPorts: [UInt16] = []
     ) throws -> MacIPGatewayConfiguration {
         let trimmedName = (gatewayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveName = trimmedName.isEmpty ? Defaults.gatewayName : trimmedName
@@ -180,7 +182,7 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
             mtu: mtu,
             leaseDuration: leaseDuration,
             enableICMPProxy: enableICMPProxy,
-            hostServices: .standard(adding: additionalHostPorts)
+            hostServices: .standard(adding: additionalHostPorts, serviceTCPPorts: serviceTCPPorts)
         )
     }
 }
