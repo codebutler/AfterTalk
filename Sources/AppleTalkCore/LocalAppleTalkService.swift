@@ -15,11 +15,9 @@ private let logger = Logger(label: "com.codebutler.aftertalk.local")
 /// that has to resolve a MAC never drops the datagrams a concurrent
 /// `readDDP()` is waiting for.
 ///
-/// Reads follow the device's `waitForFrames(until:)` contract. On BPF and
-/// AF_PACKET the device's read timeout paces each call, and `readDDP()`
-/// returns nil when it expires, as it always has. On a device that parks
-/// (`QueuedFrameDevice`), `readDDP()` suspends until a datagram arrives or
-/// the task is cancelled.
+/// Reads follow the device's `waitForFrames(until:)` contract: `readDDP()`
+/// suspends until a datagram arrives or the task is cancelled. On a device
+/// that cannot wait, it returns nil after a short pause.
 public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, AppleTalkHardwareAddressProviding, AppleTalkDeliveryFeedback, AppleTalkRouterConfigurable, AppleTalkSocketDirectReplying {
     /// Frames are traced up to the end of the ATP header (Ethernet 14 + SNAP
     /// 8 + long DDP 13 + ATP 8): what follows may be an AFP command block
@@ -47,6 +45,17 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     private static let bestRouterMaxAge: Duration = .seconds(40)
     private static let bestRouterCapacity = 128
 
+    /// Every router of this cable heard lately, with the hardware address its RTMP Data came from.
+    ///
+    /// With more than one, `A-ROUTER` is only the one heard last and "may be changing continually"
+    /// (Inside AppleTalk Ch. 5 pp. 5-18–5-19), while a remote station's datagrams keep coming
+    /// through the router they came through before.
+    private var cableRouters: [AppleTalkAddress: (mac: MacAddress, lastHeard: ContinuousClock.Instant)] = [:]
+    private static let cableRouterCapacity = 32
+    /// The next hop each pinned binding was pinned at, newest last. By the time a session ends,
+    /// `A-ROUTER` may be another router.
+    private var pinnedHops: [AppleTalkAddress: [AppleTalkAddress]] = [:]
+
     /// Configure the local AppleTalk router (`A-ROUTER`) for off-network DDP forwarding
     /// (Inside AppleTalk Ch. 4, p. 4-19).
     public func setRouter(_ router: AppleTalkRouterInfo?) {
@@ -65,6 +74,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         }
         if router == nil {
             self.bestRouterCache.removeAll()
+            self.cableRouters.removeAll()
         }
     }
 
@@ -74,6 +84,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             routerInfo = nil
             routerExpiresAt = nil
             bestRouterCache.removeAll()
+            cableRouters.removeAll()
         }
         return routerInfo
     }
@@ -92,6 +103,30 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         }
         return router.address
     }
+
+    /// The station whose hardware address a binding of `address` to `mac` is about: `address`
+    /// itself on this cable, else the router of this cable that `mac` claims to be, or `A-ROUTER`
+    /// if none does. The claim proves nothing: the binding is still verified with AARP.
+    private func bindingKey(for address: AppleTalkAddress, mac: MacAddress) -> AppleTalkAddress {
+        let hop = nextHopAddress(for: address)
+        let isRemote = hop.network != address.network || hop.node != address.node
+        if isRemote {
+            let aging = Duration.seconds(Int64(RTMPConstants.agingTimeout))
+            let claimed = cableRouters.first { $0.value.mac == mac && .now - $0.value.lastHeard < aging }
+            if let claimed { return claimed.key }
+        }
+        return AppleTalkAddress(network: hop.network, node: hop.node, socket: 0)
+    }
+
+    private func rememberRouter(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant) {
+        let key = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+        if cableRouters[key] == nil, cableRouters.count >= Self.cableRouterCapacity,
+           let oldest = cableRouters.min(by: { $0.value.lastHeard < $1.value.lastHeard })?.key {
+            cableRouters[oldest] = nil
+        }
+        cableRouters[key] = (mac: mac, lastHeard: now)
+    }
+
     private let isDirectNetwork: @Sendable (UInt16) -> Bool
     private let aarpCache = AARPCache()
 
@@ -310,15 +345,13 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         }
     }
 
-    /// The next datagram. Nil when a blocking device's read timed out with
-    /// none; a parking device waits for one instead.
+    /// The next datagram. Nil only on a device that cannot wait for one.
     public func readDDP() async throws -> AppleTalkDatagram? {
         try await readDDP(until: nil)
     }
 
-    /// The next datagram, waiting no later than `deadline` on a parking
-    /// device (`nil`: no deadline). Nil when none arrived in time, or when a
-    /// blocking device's read timed out.
+    /// The next datagram, waiting no later than `deadline` (`nil`: no deadline). Nil when none
+    /// arrived in time, or, after a short pause, on a device that cannot wait.
     public func readDDP(until deadline: ContinuousClock.Instant?) async throws -> AppleTalkDatagram? {
         while true {
             if !pendingDatagrams.isEmpty {
@@ -333,7 +366,36 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             }
             if let deadline, ContinuousClock.now >= deadline { return nil }
             unsuspendedReads = 0
-            guard try await readDevice.waitForFrames(until: deadline) else { return nil }
+            guard try await waitForDatagram(on: readDevice, until: deadline) else {
+                // This device cannot wait. Pause for it: callers read again at once after a nil.
+                try await Task.sleep(for: .milliseconds(5))
+                return nil
+            }
+        }
+    }
+
+    /// Reads of ``readDDP(until:)`` that sleep on the device.
+    private var parkedDatagramReads: [UInt64: Task<Bool, any Error>] = [:]
+    private var nextParkedRead: UInt64 = 0
+
+    /// Sleep until `readDevice` has frames or ``ingest(_:)`` queued a datagram.
+    ///
+    /// Address resolution and verification read the device too, and may take the frame this read
+    /// waits for. The device then has nothing left to wake it with, so `ingest` ends the wait.
+    /// The wait is registered before the actor is released, so that cannot be missed.
+    private func waitForDatagram(
+        on readDevice: any RawFrameDevice, until deadline: ContinuousClock.Instant?
+    ) async throws -> Bool {
+        let wait = Task { try await readDevice.waitForFrames(until: deadline) }
+        nextParkedRead &+= 1
+        let id = nextParkedRead
+        parkedDatagramReads[id] = wait
+        defer { parkedDatagramReads[id] = nil }
+        do {
+            return try await withTaskCancellationHandler { try await wait.value } onCancel: { wait.cancel() }
+        } catch is CancellationError {
+            try Task.checkCancellation()
+            return true
         }
     }
 
@@ -355,8 +417,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         try device.writeFrame(frame)
     }
 
-    /// The next raw frame, after one paced read (blocking devices) or no
-    /// wait at all (parking devices). Frames read here are also ingested.
+    /// The next raw frame, without waiting for one. Frames read here are also ingested.
     public func readFrame() async throws -> Data? {
         try await readFrame(until: .now)
     }
@@ -385,9 +446,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             guard remaining > .zero else { return nil }
             let waited = try await readDevice.waitForFrames(until: deadline)
             if !waited {
-                // Non-parking O_NONBLOCK devices (e.g., BPFDevice / AFPacketDevice) inherit the
-                // default `waitForFrames` returning `false` immediately; yield briefly instead of
-                // returning nil prematurely before `deadline` or busy-spinning the cooperative pool.
+                // A device that cannot wait: pause for it, or this spins until `deadline`.
                 let nap = min(remaining, .milliseconds(5))
                 try await Task.sleep(for: nap)
             }
@@ -421,7 +480,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
                     continue
                 }
                 let linkSrc: [UInt8]? = frame.count >= 12 ? Array(frame[frame.startIndex + 6..<frame.startIndex + 12]) : nil
-                observePassiveRTMP(ddp)
+                observePassiveRTMP(ddp, linkSource: linkSrc)
                 glean(ddp, frame: frame)
                 logger.trace("DDP \(ddp.source.network).\(ddp.source.node).\(ddp.source.socket) -> \(ddp.destination.network).\(ddp.destination.node).\(ddp.destination.socket), type \(ddp.protocolType)")
                 let datagram = AppleTalkDatagram(
@@ -461,6 +520,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
                 handleAARP(message, device: device)
             }
         }
+        if !pendingDatagrams.isEmpty {
+            for wait in parkedDatagramReads.values { wait.cancel() }
+        }
     }
 
     /// AARP addresses whose resolution we asked for and are awaiting.
@@ -488,7 +550,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     /// Never for this node (any network), our MAC, or a group address.
     /// Passively track `A-ROUTER` from periodic RTMP Data broadcasts (Ch. 5 pp. 5-19–5-20).
     /// Validates `THIS-NET-RANGE` consistency when a router is already known and resets the 50s timer.
-    private func observePassiveRTMP(_ ddp: DDPDatagram) {
+    private func observePassiveRTMP(_ ddp: DDPDatagram, linkSource: [UInt8]?) {
         guard ddp.protocolType == RTMPConstants.dataProtocolType,
               ddp.destination.socket == RTMPConstants.socket,
               let rtmp = RTMPParser.parseData(ddp.payload) else { return }
@@ -516,6 +578,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
                 isExtended: rtmp.isExtended
             )
             routerExpiresAt = now + aging
+        }
+        if let linkSource {
+            rememberRouter(rtmp.routerAddress, mac: MacAddress(bytes: linkSource), now: now)
         }
     }
 
@@ -711,8 +776,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     /// The bound owner of `address` was heard from `mac` (session traffic
     /// the server accepted): its trust is renewed.
     public func trustedOwnerHeard(_ address: AppleTalkAddress, mac: [UInt8]) {
-        let hop = nextHopAddress(for: address)
-        aarpCache.trustedOwnerHeard(AppleTalkAddress(network: hop.network, node: hop.node, socket: 0), mac: MacAddress(bytes: mac))
+        let owner = MacAddress(bytes: mac)
+        aarpCache.trustedOwnerHeard(bindingKey(for: address, mac: owner), mac: owner)
     }
 
     /// Tests: the mapping and trusted table sizes, and trust refusals.
@@ -722,13 +787,19 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
 
     /// A session bound to `address` at `mac` was accepted / ended.
     public func pinBinding(_ address: AppleTalkAddress, mac: [UInt8]) -> Bool {
-        let hop = nextHopAddress(for: address)
-        return aarpCache.pin(AppleTalkAddress(network: hop.network, node: hop.node, socket: 0), mac: MacAddress(bytes: mac))
+        let station = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+        let owner = MacAddress(bytes: mac)
+        let key = bindingKey(for: address, mac: owner)
+        guard aarpCache.pin(key, mac: owner) else { return false }
+        pinnedHops[station, default: []].append(key)
+        return true
     }
 
     public func unpinBinding(_ address: AppleTalkAddress) {
-        let hop = nextHopAddress(for: address)
-        aarpCache.unpin(AppleTalkAddress(network: hop.network, node: hop.node, socket: 0))
+        let station = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+        guard let key = pinnedHops[station]?.popLast() else { return }
+        if pinnedHops[station]?.isEmpty == true { pinnedHops[station] = nil }
+        aarpCache.unpin(key)
     }
 
     /// Tests: make a trust lifetime shorter than the floor.
@@ -745,9 +816,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     /// Whether a trusted answer already binds `address` to `expected`:
     /// verification then needs no request.
     public func isTrustedBinding(_ address: AppleTalkAddress, expected: [UInt8]) -> Bool {
-        let hop = nextHopAddress(for: address)
-        let key = AppleTalkAddress(network: hop.network, node: hop.node, socket: 0)
-        return aarpCache.isTrustedAnswer(key) && aarpCache.mac(for: key) == MacAddress(bytes: expected)
+        let expectedMac = MacAddress(bytes: expected)
+        let key = bindingKey(for: address, mac: expectedMac)
+        return aarpCache.isTrustedAnswer(key) && aarpCache.mac(for: key) == expectedMac
     }
 
     /// Whether `address` provably belongs to `expected` (a datagram claimed
@@ -762,29 +833,31 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     /// the trust lifetime), any other MAC is refused, whoever answers; a new
     /// MAC can be trusted only after the old one has aged out.
     public func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8], window: Duration = verificationWindow) async -> Bool {
-        let hop = nextHopAddress(for: address)
-        let key = AppleTalkAddress(network: hop.network, node: hop.node, socket: 0)
         let expectedMac = MacAddress(bytes: expected)
+        let key = bindingKey(for: address, mac: expectedMac)
         guard let device, let sourceMac, expected.count == 6, expected[0] & 0x01 == 0 else { return false }
         let trusted = aarpCache.trustedMac(for: key)
         // A live trusted MAC that is not `expected`: refused, always.
         if let trusted, trusted != expectedMac { return false }
         if trusted == expectedMac, aarpCache.isTrustedAnswer(key) { return true }
         do {
-            try beginCollecting(hop, key: key, sourceMac: sourceMac, device: device)
+            try beginCollecting(key, key: key, sourceMac: sourceMac, device: device)
         } catch {
             return false
         }
         // Wait the full verification window so conflicting second AARP answers are still observed,
-        // while actively draining non-blocking parking devices (`QueuedFrameDevice`) so AARP
+        // while reading the device meanwhile, so AARP
         // replies queued in the device ring are ingested promptly under heavy parallel load.
         let deadline = ContinuousClock.now + window
         while ContinuousClock.now < deadline {
             if let readDevice = receiveDevice ?? self.device,
                let parked = try? await readDevice.waitForFrames(until: deadline),
                parked {
-                if let frames = try? readDevice.readFrames(), !frames.isEmpty {
+                if let frames = try? readDevice.readFrames() {
                     ingest(frames)
+                } else {
+                    // A failing device may report itself readable at once each time.
+                    try? await Task.sleep(for: .milliseconds(5))
                 }
             } else {
                 let remaining = deadline - ContinuousClock.now
@@ -841,9 +914,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             if aarpCache.isTrusted(cacheKey) { return aarpCache.mac(for: cacheKey) }
             let remaining = deadline - ContinuousClock.now
             guard remaining > .zero else { return nil }
-            // Parking devices suspend in `waitForFrames`; non-parking O_NONBLOCK devices
-            // (BPFDevice / AFPacketDevice) return `false` immediately, so yield briefly to avoid
-            // busy-spinning Swift's cooperative thread pool for the full AARP deadline.
+            // A device that cannot wait returns false at once: pause for it, or this spins.
             let waited = try await readDevice.waitForFrames(until: deadline)
             if !waited {
                 let nap = min(remaining, .milliseconds(5))

@@ -300,9 +300,12 @@ public actor MacIPGateway {
     private var pendingNBPPackets: [IPv4Address: [(data: Data, queuedAt: Date)]] = [:]
     private var lastNBPLookupSent: [IPv4Address: Date] = [:]
     private var nextNBPID: UInt8 = 1
-    /// `IPGP_NAME` requests whose hostname is being resolved.
-    private var nameLookups: Set<ATPRequest.ID> = []
-    private static let maxNameLookups = 16
+    /// Requests that wait for something: a hostname to be resolved (`IPGP_NAME`), or an answer to
+    /// whether an address is in use (`IPGP_ASSIGN`).
+    private var slowRequests: Set<ATPRequest.ID> = []
+    private static let maxSlowRequests = 16
+    /// Addresses tried for one `IPGP_ASSIGN` request, each about a second. A Mac asks again later.
+    private static let maxAddressChecks = 4
 
     private var totalPacketsRx: UInt64 = 0
     private var totalPacketsTx: UInt64 = 0
@@ -746,6 +749,38 @@ public actor MacIPGateway {
         )
     }
 
+    /// Ends the leases that will have run out by `date`. For tests only.
+    func expireLeases(asOf date: Date) { leases.purgeExpired(now: date) }
+
+    /// Makes sure that the address `client` gets next is not in use. Returns `false` if every one
+    /// tried is.
+    ///
+    /// A lease that ran out does not mean that its Mac is off: only IP traffic renews it. So the
+    /// network is asked with the lookup that MacIP uses to find a client (`<ip>:IPADDRESS`,
+    /// IETF MacIP-1 section 3.7), which a Mac answers for the address it uses.
+    private func findUnusedAddress(for client: AppleTalkAddress) async -> Bool {
+        let generation = lifecycleGeneration
+        for _ in 0..<Self.maxAddressChecks {
+            guard let ip = leases.addressToVerify(for: client) else { return true }
+            if await isAnswered(ip) { continue } // The answer renewed the lease of its Mac.
+            guard isRunning, lifecycleGeneration == generation else { return false }
+            leases.confirmUnused(ip)
+        }
+        return leases.addressToVerify(for: client) == nil
+    }
+
+    private func isAnswered(_ ip: IPv4Address) async -> Bool {
+        for _ in 0..<3 {
+            lastNBPLookupSent[ip] = nil
+            await sendNBPLookupForIP(ip)
+            for _ in 0..<8 {
+                try? await Task.sleep(for: .milliseconds(50))
+                if leases.isActiveClientIP(ip) { return true }
+            }
+        }
+        return false
+    }
+
     // MARK: - KIP / MacIPGP ATP Control Plane
 
     private func handleKIPATPDatagram(_ datagram: AppleTalkDatagram) async {
@@ -765,17 +800,20 @@ public actor MacIPGateway {
             responder.abandon(transaction)
             return
         }
-        if request.knownOpcode == .ipName {
+        let mustVerifyAddress = request.knownOpcode == .ipAssign
+            && leases.addressToVerify(for: transaction.requester) != nil
+        if request.knownOpcode == .ipName || mustVerifyAddress {
             // A resolver may take many seconds to give up, and the receive loop carries all IP
-            // traffic. Repeats of a request being answered, and ones past the limit, are dropped:
-            // the client asks again.
-            guard nameLookups.count < Self.maxNameLookups, nameLookups.insert(transaction.id).inserted else {
+            // traffic, including the answer of a Mac that is asked whether it uses an address.
+            // Repeats of a request being answered, and ones past the limit, are dropped: the
+            // client asks again.
+            guard slowRequests.count < Self.maxSlowRequests, slowRequests.insert(transaction.id).inserted else {
                 responder.abandon(transaction)
                 return
             }
             let generation = lifecycleGeneration
             Task { [weak self] in
-                await self?.answerNameRequest(request, transaction: transaction, generation: generation)
+                await self?.answerSlowRequest(request, transaction: transaction, generation: generation)
             }
             return
         }
@@ -785,11 +823,11 @@ public actor MacIPGateway {
         await finish(transaction, with: response)
     }
 
-    private func answerNameRequest(
+    private func answerSlowRequest(
         _ request: KIPControlMessage, transaction: ATPRequest, generation: UInt64
     ) async {
         let response = await processKIPRequest(request, from: transaction.requester, linkSource: transaction.linkSource)
-        nameLookups.remove(transaction.id)
+        slowRequests.remove(transaction.id)
         guard isRunning, lifecycleGeneration == generation else {
             responder.abandon(transaction)
             return
@@ -846,7 +884,8 @@ public actor MacIPGateway {
         case .ipAssign:
             // Opcode 1 (`IPGP_ASSIGN`): allocate or renew dynamic IPv4 lease (`MacTCP 2.0.6`
             // `kipGetIPAddr @ 0x0712`, `Apple IP Gateway 1.0` `FUN_00001820` -> `FUN_00001706`).
-            guard let lease = leases.assignDynamic(for: client, linkSource: linkSource) else {
+            guard await findUnusedAddress(for: client),
+                  let lease = leases.assignDynamic(for: client, linkSource: linkSource) else {
                 return baseReply(opcode: .ipError, text: "No Address Available.")
             }
             macipLogger.info("MacIP IPASSIGN -> \(lease.ipAddress) for \(lease.appleTalkAddressString)")

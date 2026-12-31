@@ -261,6 +261,86 @@ struct RetroProxyAccessControlTests {
         }
     }
 
+    /// Answers each request with what `answer` returns, and closes.
+    private final class Scripted: ChannelInboundHandler, @unchecked Sendable {
+        typealias InboundIn = ByteBuffer
+        let answer: @Sendable (String) -> String
+        init(_ answer: @escaping @Sendable (String) -> String) { self.answer = answer }
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            let channel = context.channel
+            channel.writeAndFlush(ByteBuffer(string: answer(String(buffer: unwrapInboundIn(data)))))
+                .whenComplete { _ in channel.close(promise: nil) }
+        }
+    }
+
+    private func get(_ url: String, through port: UInt16) async throws -> String {
+        let promise = MultiThreadedEventLoopGroup.singleton.next().makePromise(of: String.self)
+        let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelInitializer { $0.pipeline.addHandler(Collector(promise: promise)) }
+            .connect(host: "127.0.0.1", port: Int(port)).get()
+        try await channel.writeAndFlush(ByteBuffer(string: "GET \(url) HTTP/1.0\r\n\r\n"))
+        return try await promise.futureResult.get()
+    }
+
+    @Test("An archived redirect to another address reaches the browser, one to another date does not")
+    func archivedRedirects() async throws {
+        let archive = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { $0.pipeline.addHandler(Scripted { request in
+                switch request.split(separator: " ")[1] {
+                case "/web/19991231id_/http://site.example/dir":
+                    "HTTP/1.0 302 Found\r\nLocation: /web/19991231id_/http://site.example/dir/\r\nContent-Length: 0\r\n\r\n"
+                case "/web/19991231id_/http://site.example/dir/":
+                    "HTTP/1.0 302 Found\r\nLocation: /web/19990101id_/http://www.site.example:80/dir/\r\nContent-Length: 0\r\n\r\n"
+                default:
+                    "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<html><body><a href=\"page.html\">p</a></body></html>"
+                }
+            }) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        var configuration = RetroHTTPProxyConfiguration(bindHost: "127.0.0.1", port: 0, allowLocalDestinations: true)
+        configuration.transformMode = .wayback
+        configuration.waybackDate = "19991231"
+        configuration.waybackBaseURL = "http://127.0.0.1:\(archive.localAddress!.port!)"
+        let proxy = RetroHTTPProxyServer(configuration: configuration)
+        let port = try await proxy.start()
+
+        let redirect = try await get("http://site.example/dir", through: port)
+        #expect(redirect.hasPrefix("HTTP/1.0 302"))
+        #expect(redirect.contains("Location: http://site.example/dir/\r\n"))
+        let page = try await get("http://site.example/dir/", through: port)
+        #expect(page.hasPrefix("HTTP/1.0 200"))
+        #expect(page.contains("page.html"))
+        await proxy.stop()
+        try await archive.close()
+    }
+
+    @Test("A site whose HTTPS port resets connections is fetched over HTTP")
+    func resetHTTPSPort() async throws {
+        let site = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { $0.pipeline.addHandler(Scripted { _ in
+                "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nplain site"
+            }) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let resetting = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            // Closing a connection with unread data resets it.
+            .childChannelOption(ChannelOptions.autoRead, value: false)
+            .childChannelInitializer { channel in
+                // Long enough for the proxy's first bytes to arrive.
+                channel.eventLoop.scheduleTask(in: .milliseconds(100)) { channel.close(promise: nil) }
+                return channel.eventLoop.makeSucceededVoidFuture()
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let httpPort = UInt16(site.localAddress!.port!)
+        let proxy = RetroHTTPProxyServer(
+            configuration: RetroHTTPProxyConfiguration(bindHost: "127.0.0.1", port: 0, allowLocalDestinations: true),
+            limits: .init(httpPort: httpPort, httpsPort: UInt16(resetting.localAddress!.port!))
+        )
+        let port = try await proxy.start()
+        #expect(try await get("http://2130706433:\(httpPort)/", through: port).contains("plain site"))
+        await proxy.stop()
+        try await site.close()
+        try await resetting.close()
+    }
+
     @Test("A host known to use HTTPS never gets the request in the clear")
     func noCleartextFallbackForHTTPSHost() async throws {
         try await withProxy(allowLocal: true) { proxy, _, originPort, log, send in

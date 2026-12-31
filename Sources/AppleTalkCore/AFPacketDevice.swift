@@ -22,6 +22,8 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.afpacket")
     private let lock = NIOLock()
     private var fd: Int32 = -1
+    /// Owns and closes the socket.
+    private let readWaiter: DescriptorReadWaiter
     private var pendingFrames: [Data] = []
     private var interfaceIndex: Int32 = 0
     private(set) var interfaceName: String
@@ -44,6 +46,7 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
             throw AFPacketError.socketCreationFailed(errno)
         }
         self.fd = sock
+        self.readWaiter = DescriptorReadWaiter(descriptor: sock, label: "com.codebutler.aftertalk.afpacket.wait")
 
         do {
             // Get interface index using standard POSIX if_nametoindex (avoids undersized ifreq stack smash)
@@ -75,15 +78,17 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
     }
 
     public func close() {
-        let fdToClose: Int32 = lock.withLock {
-            let current = fd
+        lock.withLock {
             fd = -1
             pendingFrames.removeAll()
-            return current
         }
-        if fdToClose >= 0 {
-            Glibc.close(fdToClose)
-        }
+        readWaiter.close()
+    }
+
+    /// Reads never block, so a reader that found nothing waits here until a frame arrives.
+    public func waitForFrames(until deadline: ContinuousClock.Instant?) async throws -> Bool {
+        if lock.withLock({ !pendingFrames.isEmpty }) { return true }
+        return try await readWaiter.wait(until: deadline)
     }
 
     /// Read a single frame (non-blocking). Returns nil if no data available.

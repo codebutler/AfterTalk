@@ -79,6 +79,9 @@ public actor ADSPListener {
     private static let maxDenialsInFlight = 32
     private var connectionsByLocalID: [UInt16: ADSPConnection] = [:]
     private var connectionsByRemoteAddress: [AppleTalkAddress: UInt16] = [:]
+    /// The latest Open Connection Request of each station whose earlier connection is being probed
+    /// (see `replaceIfDead`).
+    private var waitingOpenRequests: [AppleTalkAddress: ADSPPacket] = [:]
     /// Local ConnIDs currently completing the passive 3-way open handshake before entering
     /// `acceptedQueue`; counted together with `acceptedQueue` against `maxPendingAccepts`.
     private var openingLocalIDs: Set<UInt16> = []
@@ -373,8 +376,8 @@ public actor ADSPListener {
         // a given pair of sockets at a time (a single listening socket can host multiple
         // connections only when their remote sockets differ).
         if let existingLocalID = connectionsByRemoteAddress[source],
-           connectionsByLocalID[existingLocalID] != nil {
-            sendDenial(to: source, destinationConnID: remoteConnID)
+           let existing = connectionsByLocalID[existingLocalID] {
+            replaceIfDead(existing, with: packet, from: source)
             return
         }
 
@@ -444,6 +447,32 @@ public actor ADSPListener {
                 await conn.close(abort: true)
                 await self?.removeConnection(localConnID: localConnID, pairKey: pairKey)
             }
+        }
+    }
+
+    /// A station opens a second connection from a socket that already has one: most likely it was
+    /// restarted and the first one is half open (p. 12-5).
+    ///
+    /// The old peer is probed first, so a forged request cannot end a live connection. The request
+    /// is refused if the peer answers, and accepted if it does not. Meanwhile it gets no reply: a
+    /// refusal would be final for the station, while without one it repeats the request.
+    private func replaceIfDead(_ existing: ADSPConnection, with request: ADSPPacket, from source: AppleTalkAddress) {
+        let isBeingProbed = waitingOpenRequests[source] != nil
+        waitingOpenRequests[source] = request
+        guard !isBeingProbed else { return }
+        Task { [weak self] in
+            let isAlive = await existing.isPeerAlive()
+            if !isAlive { await existing.close(abort: true) }
+            await self?.finishProbe(of: source, isAlive: isAlive)
+        }
+    }
+
+    private func finishProbe(of source: AppleTalkAddress, isAlive: Bool) {
+        guard let request = waitingOpenRequests.removeValue(forKey: source), !isClosed else { return }
+        if isAlive {
+            sendDenial(to: source, destinationConnID: request.header.sourceConnID)
+        } else {
+            handleIncomingPacket(request, from: source)
         }
     }
 

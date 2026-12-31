@@ -796,6 +796,7 @@ All exterior port kinds (`RouterPortKind.isExterior`: `.p2p` and `.aurp`) are **
 
 Enforced in both planes:
 - **Control plane:** `AppleTalkRouter.exportRoutesAndZones` skips every route where `destIsExterior && srcIsExterior`; `pushExteriorDeletion` returns immediately when `sourcePortIsExterior == true`.
+- **Direct requests:** RTMP and ZIP requests that a peer sends to the router itself are answered only from the peer's own networks and those exported to it (`AppleTalkRouter.networksVisible(toPort:)`).
 - **Data plane:** `AppleTalkRouter.isCrossPortFlowAllowed` returns `false` unconditionally whenever `inExt && outExt` (called on DDP forwarding, node `0x00` delivery, NBP `BrRq`, and NBP `FwdReq`).
 
 #### Invariant 2 — Strict Directly-Connected-Local-Segments-Only Bridging (`distance == 0 && nextIR == nil`)

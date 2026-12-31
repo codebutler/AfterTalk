@@ -402,11 +402,11 @@ public enum PAPPacket: Equatable, Sendable {
             guard bytes.count >= 2 else { return nil }
             let peerLen = Int(bytes[0])
             guard 1 + peerLen + 1 <= bytes.count else { return nil }
-            let peerStr = String(decoding: bytes[1..<(1 + peerLen)], as: UTF8.self)
+            let peerStr = PPPLoginText.decode(bytes[1..<(1 + peerLen)])
             let passLenOffset = 1 + peerLen
             let passLen = Int(bytes[passLenOffset])
             guard passLenOffset + 1 + passLen <= bytes.count else { return nil }
-            let passStr = String(decoding: bytes[(passLenOffset + 1)..<(passLenOffset + 1 + passLen)], as: UTF8.self)
+            let passStr = PPPLoginText.decode(bytes[(passLenOffset + 1)..<(passLenOffset + 1 + passLen)])
             return .authenticateRequest(identifier: pkt.identifier, peerID: peerStr, password: passStr)
 
         case 2, 3:
@@ -480,7 +480,7 @@ public enum CHAPPacket: Equatable, Sendable {
             let valueSize = Int(bytes[0])
             guard 1 + valueSize <= bytes.count else { return nil }
             let value = Data(bytes[1..<(1 + valueSize)])
-            let name = String(decoding: bytes[(1 + valueSize)...], as: UTF8.self)
+            let name = PPPLoginText.decode(bytes[(1 + valueSize)...])
             return pkt.rawCode == 1
                 ? .challenge(identifier: pkt.identifier, value: value, name: name)
                 : .response(identifier: pkt.identifier, value: value, name: name)
@@ -499,13 +499,35 @@ public enum CHAPPacket: Equatable, Sendable {
     }
 }
 
+/// The text of names and passwords in PPP logins.
+///
+/// RFC 1334 §2.2.1 and RFC 1994 §4.1 define them as plain octets. A Classic Mac sends MacRoman, as it
+/// does everywhere, and other systems send UTF-8.
+enum PPPLoginText {
+    /// Reads UTF-8, or MacRoman if the bytes are not valid UTF-8. MacRoman text with accented
+    /// letters practically never is.
+    static func decode(_ bytes: ArraySlice<UInt8>) -> String {
+        String(validating: bytes, as: UTF8.self) ?? MacRomanCodec.decode(Array(bytes)) ?? String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// The octets that a caller may send, or hash, for `text`.
+    static func encodings(of text: String) -> [[UInt8]] {
+        let utf8 = Array(text.utf8)
+        guard let macRoman = MacRomanCodec.encode(text).map(Array.init), macRoman != utf8 else { return [utf8] }
+        return [utf8, macRoman]
+    }
+}
+
 /// Pure-Swift RFC 1994 §4.1 CHAP-MD5 digest calculation backed by `MD5Hash`.
 public enum CHAPMD5 {
     /// Compute the 16-byte CHAP-MD5 response value per RFC 1994 §4.1:
     /// `MD5(Identifier (1B) || Secret || Challenge-Value)`.
     public static func computeResponse(identifier: UInt8, secret: String, challenge: Data) -> Data {
+        computeResponse(identifier: identifier, secretBytes: Array(secret.utf8), challenge: challenge)
+    }
+
+    static func computeResponse(identifier: UInt8, secretBytes: [UInt8], challenge: Data) -> Data {
         var input: [UInt8] = []
-        let secretBytes = Array(secret.utf8)
         input.reserveCapacity(1 + secretBytes.count + challenge.count)
         input.append(identifier)
         input.append(contentsOf: secretBytes)
@@ -513,20 +535,25 @@ public enum CHAPMD5 {
         return Data(MD5Hash.hash(input))
     }
 
-    /// Constant-time verification of a peer's 16-byte CHAP-MD5 response.
+    /// Constant-time verification of a peer's 16-byte CHAP-MD5 response, which may be made from the
+    /// UTF-8 or, by a Classic Mac, the MacRoman form of `secret`.
     public static func verify(
         response: Data,
         identifier: UInt8,
         secret: String,
         challenge: Data
     ) -> Bool {
-        let expected = computeResponse(identifier: identifier, secret: secret, challenge: challenge)
-        guard response.count == expected.count else { return false }
-        var diff: UInt8 = 0
-        for (a, b) in zip(response, expected) {
-            diff |= (a ^ b)
+        var matches = false
+        for secretBytes in PPPLoginText.encodings(of: secret) {
+            let expected = computeResponse(identifier: identifier, secretBytes: secretBytes, challenge: challenge)
+            guard response.count == expected.count else { return false }
+            var diff: UInt8 = 0
+            for (a, b) in zip(response, expected) {
+                diff |= (a ^ b)
+            }
+            if diff == 0 { matches = true }
         }
-        return diff == 0
+        return matches
     }
 }
 

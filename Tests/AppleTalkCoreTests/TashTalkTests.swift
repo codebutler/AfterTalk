@@ -528,6 +528,26 @@ struct TashTalkTests {
     }
 
     #if !os(WASI) && (canImport(Darwin) || canImport(Glibc))
+    #if os(Linux)
+    @Test("A closed serial port is free for the next open")
+    func closedPortIsFree() async throws {
+        for _ in 0..<100 {
+            // A pseudo-terminal stays exclusive until its other end closes, so each round needs its own.
+            let master = posix_openpt(O_RDWR | O_NOCTTY)
+            try #require(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0)
+            defer { close(master) }
+            let path = String(cString: try #require(ptsname(master)))
+            let port = POSIXSerialPort(path: path)
+            try await port.open()
+            await port.close()
+            let stillOpen = try FileManager.default.contentsOfDirectory(atPath: "/proc/self/fd").contains {
+                (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/fd/\($0)")) == path
+            }
+            #expect(!stillOpen)
+        }
+    }
+    #endif
+
     @Test("POSIXSerialPort keeps PTY open across empty non-blocking reads (VMIN=1, VTIME=0 regression)")
     func posixSerialPortSurvivesIdleReadsAcrossChunksOnPTY() async throws {
         // Open a real POSIX pseudo-terminal pair (matching QEMU -chardev pty,id=serial0).

@@ -51,6 +51,8 @@ Or configure per browser:
 
 Pages that depend on modern client-side JavaScript may still render blank.
 
+In **Retro (Simplify)** mode, pages in Cyrillic, Japanese, and other older character sets are converted so that the browser shows the right letters if it has the fonts, and pages built from frames keep their frames.
+
 ### What the proxy refuses
 
 - **Clients outside your network:** Only computers with a private address, or on a network your computer is directly connected to, can use the proxy.

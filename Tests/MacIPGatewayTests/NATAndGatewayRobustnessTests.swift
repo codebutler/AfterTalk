@@ -125,6 +125,55 @@ struct NATAndGatewayRobustnessTests {
         func update(_ body: (inout Value) -> Void) { lock.withLock { body(&stored) } }
     }
 
+    // MARK: - Slow and quiet connections
+
+    @Test("Nothing is sent twice over a slow line that loses nothing")
+    func slowLine() async throws {
+        let total = 8_000
+        let (server, port) = try await tcpServer(greeting: Data(repeating: 7, count: total))
+        let harness = await Harness(ports: [port])
+        await harness.sendTCP(to: port, [.syn], seq: 100)
+        let synAck = try #require(try await harness.nextTCP())
+        let start = synAck.sequenceNumber &+ 1
+        var expected = start
+        await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected)
+        var segments = 0
+        while Int(expected &- start) < total {
+            let segment = try #require(try await harness.nextTCP())
+            guard !segment.payload.isEmpty else { continue }
+            segments += 1
+            #expect(segment.sequenceNumber == expected)
+            // As a 9,600 bps modem would: ten bits for each byte.
+            try await Task.sleep(for: .milliseconds((segment.payload.count + 40) * 10_000 / 9_600))
+            if segment.sequenceNumber == expected { expected &+= UInt32(segment.payload.count) }
+            await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected)
+        }
+        #expect(segments == (total + 535) / 536)
+        await harness.nat.stop()
+        try await server.close()
+    }
+
+    @Test("Keep-alive probes and a repeated FIN are answered")
+    func oldSegmentsAreAcknowledged() async throws {
+        let (server, port) = try await tcpServer()
+        let harness = await Harness(ports: [port])
+        await harness.sendTCP(to: port, [.syn], seq: 100)
+        let ack = try #require(try await harness.nextTCP()).sequenceNumber &+ 1
+        await harness.sendTCP(to: port, [.ack], seq: 101, ack: ack)
+
+        await harness.sendTCP(to: port, [.ack], seq: 100, ack: ack)
+        #expect(try await harness.nextTCP()?.acknowledgmentNumber == 101)
+        await harness.sendTCP(to: port, [.ack], seq: 101, ack: ack)
+        #expect(try await harness.nextTCP(within: .milliseconds(100)) == nil)
+
+        await harness.sendTCP(to: port, [.fin, .ack], seq: 101, ack: ack)
+        #expect(try await harness.nextTCP()?.acknowledgmentNumber == 102)
+        await harness.sendTCP(to: port, [.fin, .ack], seq: 101, ack: ack)
+        #expect(try await harness.nextTCP()?.acknowledgmentNumber == 102)
+        await harness.nat.stop()
+        try await server.close()
+    }
+
     // MARK: - TCP flow control
 
     @Test("A closed window gets one-byte probes, and the transfer goes on when it opens")
