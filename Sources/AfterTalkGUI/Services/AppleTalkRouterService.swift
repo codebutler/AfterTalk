@@ -7,6 +7,7 @@
 
 import Foundation
 import SwiftImGui
+import AfterTalkClient
 import AppleTalkCore
 import AppleTalkRouter
 
@@ -235,6 +236,28 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
     }
 }
 
+extension MountPlatformLabels {
+    /// Port kinds the port editor offers and the router can open on this platform.
+    ///
+    /// AURP tunnels have their own tab. Browsers have no UDP multicast or raw UDP sockets, and
+    /// the browser's TashTalk adapter already joins the virtual Ethernet (`wasm0`), so an
+    /// EtherTalk port reaches the Macs behind it.
+    var routerPortKinds: [RouterPortKind] {
+        platform == .web ? [.etherTalk] : [.etherTalk, .udpEthernet, .ltoUDP, .tashTalk]
+    }
+
+    /// Why a port of `kind` cannot be opened on this platform, or `nil` when it can.
+    func routerPortProblem(_ kind: RouterPortKind) -> String? {
+        switch kind {
+        case .aurp, .p2p, .arap:
+            return nil
+        case .etherTalk, .udpEthernet, .ltoUDP, .tashTalk:
+            guard !routerPortKinds.contains(kind) else { return nil }
+            return "\(kind.displayName) ports do not work in the browser. Remove the port to start the router."
+        }
+    }
+}
+
 /// Timestamped AppleTalk Router lifecycle, port, route, and zone event shown in Router Activity.
 struct RouterActivityLogEntry: Identifiable, Sendable {
     let id: UUID
@@ -275,6 +298,8 @@ final class AppleTalkRouterService {
     // Add / Edit Port & AURP Tunnel Modal State
     @State var showPortModal: Bool = false
     var editingPortIndex: Int? = nil
+    /// Decides which port kinds can be opened. Tests set another platform.
+    var platformLabels = MountPlatformLabels(platform: .current)
     @State var portModalDraft: RouterPortDraft = RouterPortDraft()
     @State var portModalUseCustomSerialPath: Bool = false
     @State var portModalError: String = ""
@@ -327,15 +352,17 @@ final class AppleTalkRouterService {
                 rangeEnd: "105",
                 zones: AppleTalkRouterConfig.Defaults.defaultZoneName
             ),
-            RouterPortDraft(
+        ]
+        if platformLabels.supportsLToUDP {
+            ports.append(RouterPortDraft(
                 kind: .ltoUDP,
                 interface: "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)",
                 seedMode: .softSeed,
                 rangeStart: "200",
                 rangeEnd: "200",
                 zones: AppleTalkRouterConfig.Defaults.defaultZoneName
-            ),
-        ]
+            ))
+        }
         selectedPortIndex = 0
         persistPorts()
     }
@@ -520,6 +547,10 @@ final class AppleTalkRouterService {
 
     @discardableResult
     func savePortModal() -> Bool {
+        if let problem = platformLabels.routerPortProblem(portModalDraft.kind) {
+            portModalError = problem
+            return false
+        }
         let checkIdx = editingPortIndex ?? ports.count
         do {
             _ = try portModalDraft.toRouterPortConfig(index: checkIdx)
@@ -614,6 +645,13 @@ final class AppleTalkRouterService {
 
         guard !ports.isEmpty else {
             errorMessage = "Add at least one port before starting the router."
+            return
+        }
+
+        // Settings saved by an older version can hold ports this platform cannot open.
+        if let problem = ports.lazy.compactMap({ self.platformLabels.routerPortProblem($0.kind) }).first {
+            errorMessage = problem
+            appendLog(category: "Error", source: "Config", message: problem)
             return
         }
 

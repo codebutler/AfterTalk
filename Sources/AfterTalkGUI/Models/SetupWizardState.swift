@@ -385,7 +385,7 @@ final class SetupWizardState {
                     zones: effectiveZone
                 )
             ]
-            if draft.routerBridgeLToUDP {
+            if draft.routerBridgeLToUDP && router.platformLabels.supportsLToUDP {
                 ports.append(
                     RouterPortDraft(
                         kind: .ltoUDP,
@@ -398,7 +398,8 @@ final class SetupWizardState {
                 )
             }
             let serialPath = draft.routerTashTalkDevice.trimmingCharacters(in: .whitespacesAndNewlines)
-            if draft.routerBridgeTashTalk && !serialPath.isEmpty {
+            if draft.routerBridgeTashTalk && !serialPath.isEmpty
+                && router.platformLabels.routerPortKinds.contains(.tashTalk) {
                 ports.append(
                     RouterPortDraft(
                         kind: .tashTalk,
