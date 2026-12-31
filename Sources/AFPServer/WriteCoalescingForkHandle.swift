@@ -4,8 +4,12 @@
 // Joins the small consecutive writes of a file copy into large ones, for volumes whose every write
 // is expensive.
 
-import AFPProtocol
+#if os(WASI)
+public import FoundationEssentials
+#else
 public import Foundation
+#endif
+import AFPProtocol
 
 /// A fork that collects consecutive writes and passes them on in one piece.
 ///
@@ -16,7 +20,8 @@ public import Foundation
 /// *Inside AppleTalk, 2nd Ed.* Ch. 13 lets a server buffer writes: `FPFlushFork` (p. 13-78) and
 /// `FPCloseFork` (p. 13-62) write out what is left. Here that also happens before any other use of the
 /// fork, when ``capacity`` is reached, and after ``idleTime`` without a write, so that other readers
-/// of the file soon see it. A delayed write that fails is reported by the next call on the fork.
+/// of the file soon see it. Data stays here until it was written: after a failure, the next
+/// call on the fork tries again first, and reports the error if there still is one.
 public actor WriteCoalescingForkHandle: ForkHandle {
     /// Bytes collected before they are written.
     static let capacity = 1024 * 1024
@@ -25,11 +30,11 @@ public actor WriteCoalescingForkHandle: ForkHandle {
     private let idleTime: Duration
     private var pendingOffset: Int64 = 0
     private var pending = Data()
-    /// The write in progress; the ones after it wait, so the order is kept.
+    /// Data on its way to ``base``, in order. Each piece leaves only after it was written.
+    private var batches: [(offset: Int64, data: Data)] = []
+    /// Writes ``batches``. Ends at the first failure.
     private var writing: Task<Void, any Error>?
     private var idleTask: Task<Void, Never>?
-    /// Error of a write that no caller was waiting for.
-    private var lateError: (any Error)?
 
     /// - Parameters:
     ///   - base: The fork to write to.
@@ -45,7 +50,8 @@ public actor WriteCoalescingForkHandle: ForkHandle {
         guard offset >= 0, !isTooFar else {
             throw AFPVolumeError(.paramErr, "Write offset out of range")
         }
-        if let error = takeLateError() { throw error }
+        // What is left after a failure goes first, and no more is taken until then.
+        if !batches.isEmpty, writing == nil { try await writeOut() }
         if !pending.isEmpty, offset != pendingOffset + Int64(pending.count) {
             try await writeOut()
         }
@@ -106,36 +112,25 @@ public actor WriteCoalescingForkHandle: ForkHandle {
         try await writeOut()
     }
 
-    private func takeLateError() -> (any Error)? {
-        defer { lateError = nil }
-        return lateError
-    }
-
     /// Writes everything collected so far and waits for it, and for writes started earlier.
     private func writeOut() async throws {
         idleTask?.cancel()
         idleTask = nil
         if !pending.isEmpty {
-            let offset = pendingOffset
-            let data = pending
+            batches.append((pendingOffset, pending))
             pending = Data()
-            let previous = writing
-            let base = base
-            writing = Task {
-                try await previous?.value
-                _ = try await base.write(offset: offset, data: data)
-            }
         }
-        if let current = writing {
-            do {
-                try await current.value
-                if writing == current { writing = nil }
-            } catch {
-                if writing == current { writing = nil }
-                throw error
+        while !batches.isEmpty {
+            let current = writing ?? Task {
+                defer { writing = nil }
+                while let batch = batches.first {
+                    _ = try await base.write(offset: batch.offset, data: batch.data)
+                    batches.removeFirst()
+                }
             }
+            writing = current
+            try await current.value
         }
-        if let error = takeLateError() { throw error }
     }
 
     private func scheduleIdleWrite() {
@@ -148,7 +143,8 @@ public actor WriteCoalescingForkHandle: ForkHandle {
     }
 
     private func writeOutWhenIdle() async {
-        do { try await writeOut() } catch { lateError = error }
+        // After a failure the data is still here, for the next call.
+        try? await writeOut()
     }
 }
 

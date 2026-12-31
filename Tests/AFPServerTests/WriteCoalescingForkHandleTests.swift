@@ -79,6 +79,13 @@ struct WriteCoalescingForkHandleTests {
         for fork in [first, second] { _ = try await fork.write(offset: 0, data: Data([1])) }
         await #expect(throws: AFPVolumeError.self) { try await forks.writePending() }
         #expect(await memory.writes == [1])
+        // Nothing is lost: the same bytes go out once there is room again, before later ones.
+        await #expect(throws: AFPVolumeError.self) { try await first.write(offset: 1, data: Data([2])) }
+        await full.failWrites(false)
+        _ = try await first.write(offset: 1, data: Data([2]))
+        try await forks.writePending()
+        #expect(await full.content == Data([1, 2]))
+        try await first.close()
         try await second.close()
     }
 

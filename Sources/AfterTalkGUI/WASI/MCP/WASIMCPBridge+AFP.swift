@@ -417,11 +417,9 @@ extension WASIMCPBridge {
             return .successJSON(.object(["session_id": .string(sid), "action": "mkdir", "path": .string(path), "ok": true]))
         case "rename":
             let dst = try reqString(args, "destination")
-            let newNames = AFPPath.names(inTyped: dst)
-            guard newNames.count == 1 else {
-                throw WASIMCPError.invalidArgument("The destination of a rename must be a new name, without a folder.")
-            }
-            try await managed.session.rename(from: name, to: newNames[0], in: folder)
+            // One new name, not a path, so "/" is part of it. ":" stands for "/" too, as in paths.
+            let newName = dst.replacingOccurrences(of: ":", with: "/")
+            try await managed.session.rename(from: name, to: newName, in: folder)
             return .successJSON(.object(["session_id": .string(sid), "action": "rename", "path": .string(path), "destination": .string(dst), "ok": true]))
         case "delete":
             try await managed.session.delete(name, in: folder)

@@ -59,6 +59,18 @@ struct LocalVolumeNameTests {
         }
     }
 
+    @Test("A link left in place of a resource fork is removed, and what it points to is kept")
+    func linkInPlaceOfSidecar() async throws {
+        try await withVolume { volume, root in
+            let target = root.appendingPathComponent("target")
+            try Data("other".utf8).write(to: target)
+            try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("._file"), withDestinationURL: target)
+            try await volume.createFile(directoryID: 2, name: "file")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == ["file", "target"])
+            #expect(try Data(contentsOf: target) == Data("other".utf8))
+        }
+    }
+
     @Test("RenameInhibit holds for moves that rename, and for every move of a folder")
     func renameInhibitOnMove() async throws {
         try await withVolume { volume, root in
