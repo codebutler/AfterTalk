@@ -543,8 +543,8 @@ struct TashTalkSerialLinkTests {
     @Test("A reconnect that fails halfway closes its stream before the next attempt")
     func failedRestore() async throws {
         let bus = VirtualTashTalkBus(), socket = Socket(bus: bus), clock = ManualSleep()
-        // Reset, clear node IDs and Self-ID succeed; programming the node IDs fails.
-        let failing = FailingStream(failingWrite: 4)
+        // Reset and clear node IDs succeed; programming the node IDs fails.
+        let failing = FailingStream(failingWrite: 3)
         let link = TashTalkSerialLink(
             name: "test", configuration: .tashTalk, hotplugPolicy: Self.policy,
             streamFactory: {

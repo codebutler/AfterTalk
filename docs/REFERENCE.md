@@ -217,15 +217,9 @@ Subcommands: `talk`, `afp`, `print`, `ppc`, `macip`, `time`, `netboot`, `router`
 ```bash
 aft talk zones --interface vmenet0
 aft talk zones --ltoudp                                   # Zero-privilege LToUDP (239.192.76.84:1954)
-aft talk zones --serial-device auto                       # Auto-discover TashTalk v2 USB LocalTalk via Self-ID (0x04)
+aft talk zones --serial-device auto                       # TashTalk on the only USB serial port
 aft talk zones --serial-device /dev/cu.usbserial-FT1234   # Explicit TashTalk USB LocalTalk (1 Mbps, RTS/CTS)
 aft talk zones --aurp router.example.com                  # Remote AIR / jrouter / GlobalTalk peer (UDP 387)
-```
-
-**Probe attached TashTalk v2 USB LocalTalk bridges** (Self-ID `0x04` → `0x00 0xFB 'TT'vvv`):
-```bash
-aft talk tashtalk
-aft talk tashtalk --timeout-ms 500 --json
 ```
 
 **Discover servers & NBP entities** (Chooser / InterPoll-style):
@@ -404,7 +398,7 @@ aft router start \
   --port ltoudp:200:LocalTalk
 
 # Bridge a real LocalTalk/PhoneNET Mac via TashTalk USB adapter (net 300) to EtherTalk
-# (omit the device path or use `tashtalk@auto:...` to auto-discover via TashTalk v2 Self-ID,
+# (omit the device path or use `tashtalk@auto:...` for the only USB serial port,
 #  with automatic USB hotplug reconnect recovery enabled by default; pass `--no-tashtalk-hotplug` to disable)
 aft router start \
   --port en0:100-105:Engineering \
@@ -801,7 +795,7 @@ AFTERTALK_SERVER_PASSWORD="<password>" aft afp serve --tcp-only --time-machine -
 # Zero-privilege LToUDP (239.192.76.84:1954)
 aft afp serve --ltoudp --name "AfterTalk" --volume /path/to/share:Share
 
-# Native TashTalk USB LocalTalk (1 Mbps UART + RTS/CTS; use `--serial-device auto` for v2 Self-ID)
+# Native TashTalk USB LocalTalk (1 Mbps UART + RTS/CTS; use `--serial-device auto` for the only USB serial port)
 aft afp serve --transport tashtalk --serial-device auto \
   --name "AfterTalk" --volume /path/to/share:Share
 
