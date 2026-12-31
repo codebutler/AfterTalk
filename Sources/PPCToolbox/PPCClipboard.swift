@@ -20,7 +20,7 @@
 // - Classic Mac OS `PACK 8` (`docs/reverse-engineering/04-ppc-eppc.md` §3): reply-gating requires
 //   `'inte' = 'nevi'` and `'timo'`/`'repq'` attributes, already handled by `PPCSession` and `EPPCClient`.
 
-public import Foundation
+import Foundation
 public import Utilities
 
 // MARK: - Clipboard Flavor Info
@@ -369,10 +369,5 @@ extension PPCAppleEventSender {
     /// Convenience wrapper pushing plain UTF-8 text (`\n` → `\r`, UTF-8 → MacRoman `'TEXT'`).
     public func setClipboardText(_ text: String, timeout: Duration = .seconds(15)) async throws {
         try await setClipboard(MacClipboardContent(text: text), timeout: timeout)
-    }
-
-    /// Convenience wrapper pushing a PNG image (PNG → QuickDraw Extended v2 `'PICT'`).
-    public func setClipboardPNG(_ pngData: Data, timeout: Duration = .seconds(15)) async throws {
-        try await setClipboard(MacClipboardContent(pngImage: pngData), preferImage: true, timeout: timeout)
     }
 }

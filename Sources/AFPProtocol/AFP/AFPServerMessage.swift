@@ -298,16 +298,6 @@ public struct AFPServerNotice: Sendable, Equatable, Identifiable {
         self.attentionCode = attentionCode
     }
 
-    /// True for shutdown warnings and server crashes.
-    public var isWarning: Bool {
-        switch kind {
-        case .shutdownWarning, .serverCrash:
-            return true
-        case .loginMessage, .serverMessage, .shutdownCancelled, .serverNotification, .attention:
-            return false
-        }
-    }
-
     /// True if this notice arrived asynchronously via ASP/DSI Attention (as opposed to an initial login greeting).
     public var isLiveAttention: Bool {
         switch kind {

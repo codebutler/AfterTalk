@@ -111,12 +111,6 @@ public struct WaybackDateComponents: Sendable, Equatable {
     /// Internet Archive Wayback Machine founding year.
     public static let minYear = 1996
 
-    /// English month labels ordered January (`1`) through December (`12`).
-    public static let monthNames: [String] = [
-        "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December",
-    ]
-
     /// Zero-padded two-digit ISO month strings (`"01"` through `"12"`).
     public static let paddedMonths: [String] = (1...12).map { $0 < 10 ? "0\($0)" : "\($0)" }
 

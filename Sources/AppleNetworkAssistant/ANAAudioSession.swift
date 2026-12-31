@@ -138,12 +138,6 @@ public struct ANAAudioSessionStats: Sendable, Equatable, Codable {
 
 extension ANASession {
 
-    /// Whether an Audio Announce or Two-Way Talk session is currently active on this `ANASession`.
-    public var isAudioActive: Bool { activeAudioMode != nil }
-
-    /// Active audio mode (`.announce` or `.talk`), or `nil` when idle.
-    public var currentAudioMode: ANAAudioMode? { activeAudioMode }
-
     /// Query the workstation's live audio state via opcode `0x0032` (`command = 8`;
     /// `PROc 1001` `FUN_00004936 @ 0x4982`).
     ///

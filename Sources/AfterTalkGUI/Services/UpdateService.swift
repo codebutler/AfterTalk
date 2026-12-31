@@ -172,12 +172,6 @@ final class UpdateService {
         runManifestCheck(trigger: .automatic, onUpdateAvailable: onUpdateAvailable)
     }
 
-    /// Re-runs the manifest check from inside the Platinum Update dialog.
-    func recheckInDialog() {
-        guard canCheckForUpdates else { return }
-        runManifestCheck(trigger: .manual, onUpdateAvailable: nil)
-    }
-
     /// Copies the primary channel upgrade command to the clipboard with a 2-second
     /// zero-layout-shift `"Copied!"` confirmation label.
     func copyPrimaryCommand() {
@@ -198,16 +192,6 @@ final class UpdateService {
     func openReleasesPage() {
         let raw = status.result?.instructions.releaseURL ?? UpgradeInstructions.releasesPageURL
         guard let url = URL(string: raw) else { return }
-        PlatformBridge.openURL(url)
-    }
-
-    /// Opens the channel's direct download URL in the host browser.
-    func openDownloadURL() {
-        guard let raw = status.result?.instructions.downloadURL,
-              let url = URL(string: raw) else {
-            openReleasesPage()
-            return
-        }
         PlatformBridge.openURL(url)
     }
 

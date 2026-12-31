@@ -149,11 +149,6 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
         leadingParentCount > 0
     }
 
-    /// Components after any leading ".." references
-    public var componentsAfterParentRefs: [String] {
-        Array(components.dropFirst(leadingParentCount))
-    }
-
     /// Resolve this path against a base path.
     ///
     /// - If `self.isAbsolute`, returns `self` unchanged (already clamped at root).

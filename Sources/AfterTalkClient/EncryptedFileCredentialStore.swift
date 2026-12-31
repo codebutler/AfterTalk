@@ -263,11 +263,6 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
         }
     }
 
-    /// Returns `true` if a secret exists for `key`.
-    public func containsSecret(forKey key: String) -> Bool {
-        (try? getSecret(forKey: key)) != nil
-    }
-
     // MARK: - Internal Encryption / Decryption (Caller Holds `lock`)
 
     /// Holds both locks for a read-modify-write of the vault. The file lock keeps another

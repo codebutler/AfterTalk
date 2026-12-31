@@ -390,19 +390,6 @@ public actor ASPClient {
         )
     }
 
-    /// Send ASP `SPWrite` (function `6`) with raw `commandBlock` (no 2-byte `CBSize` prefix).
-    ///
-    /// Per *Inside AppleTalk, Second Edition*, Chapter 11 (Fig. 11-12, pp. 11-32–11-34) and
-    /// Classic Mac OS System 7.6.1 `.XPP` (`DRVR:40`, `0x6d2..0x744`), `SPWrite` always carries
-    /// the raw `commandBlock` directly; this alias delegates directly to ``sendWrite(_:writeData:retryPolicy:)``.
-    func sendWriteNoCBSize(
-        _ commandBlock: Data,
-        writeData: Data,
-        retryPolicy: ATPRetryPolicy = .unlimited
-    ) async throws -> ASPWriteResponse {
-        try await sendWrite(commandBlock, writeData: writeData, retryPolicy: retryPolicy)
-    }
-
     /// Send an ASP `SPWrite` (function `6`) request with raw `commandBlock` (no 2-byte `CBSize`
     /// prefix) and ATP `TReq` retries per *Inside AppleTalk, Second Edition*, Chapter 11
     /// (pp. 11-32–11-34, Fig. 11-12) and System 7.6.1 `.XPP` (`DRVR:40`, `0x6d2..0x744`, `0x724`).

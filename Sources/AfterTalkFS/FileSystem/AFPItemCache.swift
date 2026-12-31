@@ -175,24 +175,6 @@ final class AFPItemCache: @unchecked Sendable {
             return Date().timeIntervalSince(cached.cachedAt) > maxAge
         }
     }
-
-    func invalidateStale(olderThan age: TimeInterval) {
-        withLock {
-            let now = Date()
-            let staleNodeIDs = byNodeID
-                .filter { $0.key != 2 && now.timeIntervalSince($0.value.cachedAt) > age }
-                .map { $0.key }
-
-            for nodeID in staleNodeIDs {
-                if let cached = byNodeID.removeValue(forKey: nodeID) {
-                    let key = CacheKey(parentID: cached.parentID, name: cached.name)
-                    if byParentAndName[key] == nodeID {
-                        byParentAndName.removeValue(forKey: key)
-                    }
-                }
-            }
-        }
-    }
 }
 
 // MARK: - Debug Support
@@ -200,18 +182,5 @@ final class AFPItemCache: @unchecked Sendable {
 extension AFPItemCache: CustomStringConvertible {
     var description: String {
         withLock { "AFPItemCache(\(byNodeID.count) items)" }
-    }
-
-    func debugDump() -> String {
-        withLock {
-            var lines: [String] = ["AFPItemCache contents:"]
-            for (nodeID, cached) in byNodeID.sorted(by: { $0.key < $1.key }) {
-                let item = cached.item
-                let type = item.isDirectory ? "D" : "F"
-                let age = Date().timeIntervalSince(cached.cachedAt)
-                lines.append("  [\(type)] \(nodeID): '\(cached.name)' (parent: \(cached.parentID), age: \(String(format: "%.1fs", age)))")
-            }
-            return lines.joined(separator: "\n")
-        }
     }
 }

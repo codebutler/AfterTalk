@@ -110,14 +110,6 @@ public enum P2PGameModeClassifier {
         // 6. Standard interactive session protocols (ATP/ASP/AFP, ADSP, MacIP).
         return .interactive
     }
-
-    /// Convenience predicate returning `true` when `datagram` classifies as `.realtimeGame`.
-    public static func isRealtimeGameDatagram(
-        _ datagram: DDPDatagram,
-        gameLobbySockets: Set<UInt8> = []
-    ) -> Bool {
-        classify(datagram, gameLobbySockets: gameLobbySockets) == .realtimeGame
-    }
 }
 
 /// Telemetry counters recorded by ``P2PGameModePriorityQueue``.

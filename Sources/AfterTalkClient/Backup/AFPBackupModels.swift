@@ -247,33 +247,6 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
         return "auto-" + Data(SHA256.hash(data: Data(source.utf8)).prefix(16)).afpLowercaseHexString()
         #endif
     }
-
-    /// Convenience factory from a `SavedServer`.
-    public static func fromSavedServer(
-        _ server: SavedServer,
-        destinationPath: String,
-        interval: AFPBackupScheduleInterval = .daily
-    ) -> AFPBackupJobConfig {
-        let vol = server.lastVolume
-        let displayName = vol.isEmpty ? server.name : "\(server.name) — \(vol)"
-        return AFPBackupJobConfig(
-            name: displayName,
-            transport: AFPBackupTransportConfig(
-                transportType: server.transportType,
-                host: server.host,
-                port: server.port,
-                interface: server.interface,
-                savedServerKey: server.key
-            ),
-            isGuest: server.isGuest,
-            username: server.username,
-            volumeName: vol,
-            remoteSubpath: "/",
-            destinationPath: destinationPath,
-            interval: interval,
-            enabled: true
-        )
-    }
 }
 
 /// Ephemeral runtime credentials passed for a backup run (never persisted to JSON).

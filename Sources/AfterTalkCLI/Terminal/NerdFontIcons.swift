@@ -15,9 +15,6 @@ public enum NerdFontIcons {
     /// Folder icon (nf-fa-folder)
     public static let folder = "\u{f07b}"
 
-    /// Open folder icon (nf-fa-folder_open)
-    public static let folderOpen = "\u{f07c}"
-
     /// Generic file icon (nf-fa-file)
     public static let file = "\u{f15b}"
 

@@ -60,14 +60,6 @@ public enum DaemonValue: Sendable, Equatable, Hashable, Codable {
         return nil
     }
 
-    public var bytesValue: Data? {
-        switch self {
-        case .bytes(let d): return d
-        case .string(let s): return Data(base64Encoded: s)
-        default: return nil
-        }
-    }
-
     public var arrayValue: [DaemonValue]? {
         if case .array(let arr) = self { return arr }
         return nil

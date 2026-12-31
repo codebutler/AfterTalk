@@ -253,12 +253,6 @@ public struct HTTPResponse: Sendable, Equatable {
         return headers.first { $0.name.lowercased() == lower }?.value
     }
 
-    /// Returns all header values matching `name` case-insensitively (e.g. multiple `Set-Cookie` lines).
-    public func headerValues(named name: String) -> [String] {
-        let lower = name.lowercased()
-        return headers.filter { $0.name.lowercased() == lower }.map(\.value)
-    }
-
     /// Replaces any existing headers matching `name` (case-insensitively) with a single header.
     public mutating func setHeader(_ name: String, value: String) {
         let lower = name.lowercased()
@@ -1072,40 +1066,5 @@ public enum HTTPChunkedDecoder {
             }
             cursor = afterChunk
         }
-    }
-
-    /// Best-effort fallback decoder invoked only when an upstream server closes the TCP
-    /// socket prematurely without emitting the terminal `0\r\n\r\n` last-chunk.
-    static func decodeBestEffort(from data: Data, maxBytes: Int) -> Data? {
-        var output = Data()
-        var cursor = data.startIndex
-        var decodedAny = false
-
-        while cursor < data.endIndex {
-            guard let lineEnd = data.range(of: crlf, in: cursor..<data.endIndex) else { break }
-            if data.distance(from: cursor, to: lineEnd.upperBound) > maxChunkLineBytes {
-                return decodedAny ? output : nil
-            }
-            let sizeLine = String(decoding: data[cursor..<lineEnd.lowerBound], as: UTF8.self)
-            let hexToken = sizeLine.split(separator: ";", maxSplits: 1).first?
-                .trimmingCharacters(in: .whitespaces) ?? ""
-            guard !hexToken.isEmpty, let chunkSize = Int(hexToken, radix: 16), chunkSize >= 0 else {
-                return decodedAny ? output : nil
-            }
-            cursor = lineEnd.upperBound
-            if chunkSize == 0 { return output }
-            // Overflow-safe cap check.
-            if chunkSize > maxBytes - output.count { break }
-            let avail = data.distance(from: cursor, to: data.endIndex)
-            let take = min(avail, chunkSize)
-            output.append(data[cursor..<data.index(cursor, offsetBy: take)])
-            decodedAny = true
-            cursor = data.index(cursor, offsetBy: take)
-            if data.distance(from: cursor, to: data.endIndex) >= 2 &&
-                data[cursor] == 0x0D && data[data.index(after: cursor)] == 0x0A {
-                cursor = data.index(cursor, offsetBy: 2)
-            }
-        }
-        return decodedAny ? output : nil
     }
 }

@@ -996,19 +996,6 @@ public actor TelemetryClient {
         )
     }
 
-    /// Builds an `app.heartbeat` event using the persisted random install UUID
-    /// and current coarse device/app context without transmitting it.
-    public func makeHeartbeatEvent(
-        isTestMode: Bool,
-        surface: TelemetrySurface? = nil
-    ) -> TelemetryEvent {
-        makeEvent(
-            type: TelemetryEvent.heartbeatType,
-            isTestMode: isTestMode,
-            surface: surface
-        )
-    }
-
     /// Evaluates opt-out/environment policy and, if permitted, posts a single anonymous
     /// `TelemetryDeck.Session.started` event to TelemetryDeck Ingest API v3.
     ///

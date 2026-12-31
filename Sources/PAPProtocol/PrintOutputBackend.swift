@@ -675,18 +675,6 @@ public enum PrintOutputBackend {
         #endif
     }
 
-    /// Async wrapper over ``preparePostScript(from:)`` that runs any PDF-to-PostScript
-    /// conversion subprocess (`gs` / `pdftops`) off Swift's cooperative thread pool.
-    public static func preparePostScriptAsync(from fileURL: URL) async throws -> Data {
-        #if os(WASI)
-        return try preparePostScript(from: fileURL)
-        #else
-        return try await PrintToolRunner.runBlocking {
-            try preparePostScript(from: fileURL)
-        }
-        #endif
-    }
-
     /// Prepare a local file for transmission to any classic AppleTalk printer over PAP:
     /// - `.laserWriter`: delegates to ``preparePostScript(from:)``.
     /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`, `.styleWriter`:

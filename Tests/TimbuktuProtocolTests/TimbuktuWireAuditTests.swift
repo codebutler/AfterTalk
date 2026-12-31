@@ -3,6 +3,7 @@
 
 import Testing
 import Foundation
+import TestSupport
 @testable import TimbuktuProtocol
 
 @Suite("Timbuktu Protocol Wire Audit Regression Tests")

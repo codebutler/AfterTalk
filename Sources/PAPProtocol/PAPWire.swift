@@ -257,13 +257,6 @@ public struct PAPStatusReply: Equatable, Sendable {
 public enum PAPWire {
     // MARK: Status Field (Pascal Length + MacRoman or Binary Bitmask)
 
-    /// Encode a MacRoman PAP status string as `[length: UInt8][bytes...]`
-    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 10 p. 10-12).
-    public static func encodePascalStatus(_ status: String) -> Data {
-        let bytes = Data(AppleTalkNameCodec.encode(status, maxBytes: PAPConstants.maxStatusStringLength))
-        return encodePascalStatusBytes(bytes)
-    }
-
     /// Encode raw PAP status bytes (such as ImageWriter II/LQ 2-byte binary bitmasks from
     /// `PDEF 5` `FUN_0000137a`) as `[length: UInt8][rawBytes...]`, clamped to 255 bytes.
     public static func encodePascalStatusBytes(_ bytes: Data) -> Data {
@@ -283,12 +276,6 @@ public enum PAPWire {
         let len = Int(data[s])
         guard 1 + len <= data.count else { return nil }
         return Data(data[(s + 1)..<(s + 1 + len)])
-    }
-
-    /// Decode a MacRoman string from a 1-byte Pascal-length-prefixed PAP status field.
-    public static func decodePascalStatus(_ data: Data) -> String? {
-        guard let raw = decodePascalStatusBytes(data) else { return nil }
-        return AppleTalkNameCodec.decode(raw)
     }
 
     // MARK: OpenConn / OpenConnReply

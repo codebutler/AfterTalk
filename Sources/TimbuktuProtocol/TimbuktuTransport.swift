@@ -31,21 +31,6 @@ import Utilities
 
 private let transportLogger = Logger(label: "com.codebutler.aftertalk.timbuktu.transport")
 
-/// Lightweight WASI-safe lock matching `AppleTalkCore.FrameDeviceLock`.
-internal final class TimbuktuLock: @unchecked Sendable {
-    #if !os(WASI)
-    private let lock = NSLock()
-    #endif
-    @inline(__always)
-    func withLock<T>(_ body: () throws -> T) rethrows -> T {
-        #if !os(WASI)
-        lock.lock()
-        defer { lock.unlock() }
-        #endif
-        return try body()
-    }
-}
-
 // MARK: - Transport Protocols
 
 /// Full-duplex raw unframed byte stream carrying a Timbuktu service session (ADSP or TCP).
@@ -158,7 +143,7 @@ internal enum TimbuktuATP {
 public final class TimbuktuAppleTalkTransportProvider: TimbuktuTransportProvider, @unchecked Sendable {
     private let node: AppleTalkNode
     private let hostAddress: AppleTalkAddress
-    private let tidLock = TimbuktuLock()
+    private let tidLock = PlatformLock()
     private var nextTID: UInt16 = UInt16.random(in: 1...UInt16.max)
 
     public var endpointDescription: String {
@@ -228,7 +213,7 @@ public final class TimbuktuAppleTalkIOTransportProvider: TimbuktuTransportProvid
     private let io: any AppleTalkDatagramIO
     private let localSocket: UInt8
     private let hostAddress: AppleTalkAddress
-    private let tidLock = TimbuktuLock()
+    private let tidLock = PlatformLock()
     private var nextTID: UInt16 = UInt16.random(in: 1...UInt16.max)
 
     public var endpointDescription: String {
@@ -342,7 +327,7 @@ public final class TimbuktuADSPStream: TimbuktuStreamTransport, @unchecked Senda
 /// Waiters are keyed by `UUID` and support cooperative task cancellation via
 /// `withTaskCancellationHandler` so timing out a `pop()` inside a task group never hangs.
 private final class NIOInboundQueue: @unchecked Sendable {
-    private let lock = TimbuktuLock()
+    private let lock = PlatformLock()
     private var buffer: [Data] = []
     private var waiters: [(id: UUID, cont: CheckedContinuation<Data?, any Error>)] = []
     private var cancelledIDs: Set<UUID> = []
@@ -595,7 +580,7 @@ public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @u
         // execute strictly once. Calling `channel.close().get()` a second time after `group` has
         // already shut down schedules on a dead NIO EventLoop and hangs indefinitely.
         final class TeardownState: @unchecked Sendable {
-            let lock = TimbuktuLock()
+            let lock = PlatformLock()
             var cleanedUp = false
         }
         let teardownState = TeardownState()
@@ -695,10 +680,10 @@ private final class TimbuktuTCPStream: TimbuktuStreamTransport, @unchecked Senda
     private let group: MultiThreadedEventLoopGroup
     private let channel: any Channel
     private let queue: NIOInboundQueue
-    private let closeLock = TimbuktuLock()
+    private let closeLock = PlatformLock()
     private var closed = false
     private var leftover = Data()
-    private let leftoverLock = TimbuktuLock()
+    private let leftoverLock = PlatformLock()
 
     init(group: MultiThreadedEventLoopGroup, channel: any Channel, queue: NIOInboundQueue) {
         self.group = group
@@ -762,7 +747,7 @@ public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, @unchecked S
             let cont: CheckedContinuation<Data?, any Error>
         }
 
-        private let lock = TimbuktuLock()
+        private let lock = PlatformLock()
         private var buffer = Data()
         private var waiters: [Waiter] = []
         private var cancelledIDs: Set<UUID> = []

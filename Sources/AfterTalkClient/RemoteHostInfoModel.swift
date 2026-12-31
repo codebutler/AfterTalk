@@ -933,18 +933,6 @@ public struct RemoteHostInfo: Codable, Equatable, Sendable {
         return nil
     }
 
-    /// Best advertised AFP versions (live AFP probe preferred, falling back to seed list).
-    public var bestAFPVersions: [String] {
-        if let live = afp?.afpVersions, !live.isEmpty { return live }
-        return seedAFPVersions
-    }
-
-    /// Best advertised AFP UAM list (live AFP probe preferred, falling back to seed list).
-    public var bestSupportedUAMs: [String] {
-        if let live = afp?.supportedUAMs, !live.isEmpty { return live }
-        return seedSupportedUAMs
-    }
-
     /// Deduplicated IPv4/IPv6/DNS addresses from TCP host, AFP `FPGetSrvrInfo`, and MacIP lease.
     public var bestIPAddresses: [String] {
         var result: [String] = []
@@ -1011,16 +999,6 @@ public struct RemoteHostInfo: Codable, Equatable, Sendable {
             return "\(model), \(os)"
         }
         return os ?? model
-    }
-
-    /// Whether any System & Software data is populated.
-    public var hasSystemAndSoftwareInfo: Bool {
-        bestOSVersion != nil
-            || bestMachineType != nil
-            || ana != nil
-            || finder != nil
-            || !ppcPorts.isEmpty
-            || timbuktu?.machineInfo.isEmpty == false
     }
 
     /// True while passive or deep probing is actively running.

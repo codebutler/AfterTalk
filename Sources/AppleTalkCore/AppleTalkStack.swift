@@ -883,12 +883,6 @@ public enum EtherTalkFramer {
         return (detailed.isAppleTalk, detailed.payload)
     }
 
-    /// Parse an Ethernet frame returning source/destination MACs, protocol kind, and payload.
-    public static func parseFull(_ frame: Data) -> (destination: MacAddress, source: MacAddress, isAppleTalk: Bool, payload: Data)? {
-        guard let detailed = parseDetailed(frame) else { return nil }
-        return (detailed.destination, detailed.source, detailed.isAppleTalk, detailed.payload)
-    }
-
     /// Parse an Ethernet frame returning complete L2 metadata including ``EtherTalkFraming``
     /// (Phase 1 Ethernet II `0x809B`/`0x80F3` vs. Phase 2 802.3 LLC/SNAP).
     public static func parseDetailed(_ frame: Data) -> EtherTalkParsedFrame? {

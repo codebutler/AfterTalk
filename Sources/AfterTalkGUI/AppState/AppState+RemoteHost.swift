@@ -24,15 +24,6 @@ extension AppState {
         }
     }
 
-    /// Runtime capability gates enabling NetBoot, MCP, AirPrint, and FUSE UIs
-    /// dynamically in Browser Admin (`AfterTalkGUI.wasm`) when connected to a
-    /// remote daemon host that supports them.
-    var canShowNetBootUI: Bool { remoteHost.capabilities.supportsNetBoot }
-    var canShowMCPUI: Bool { remoteHost.capabilities.supportsMCPTunnel }
-    var canShowFUSEUI: Bool { remoteHost.capabilities.supportsFUSE }
-    var canShowFSKitUI: Bool { remoteHost.capabilities.supportsFSKit }
-    var canShowAirPrintUI: Bool { remoteHost.capabilities.supportsAirPrint }
-
     /// Opens `Settings -> Remote Management`.
     func openRemoteManagementSettingsWindow() {
         selectedSettingsTab = SettingsPane.remoteManagement.rawValue

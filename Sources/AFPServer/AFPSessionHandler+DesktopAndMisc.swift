@@ -338,10 +338,6 @@ extension AFPSessionHandler {
 
     // MARK: - Shared File Parameter Encoding
 
-    /// The AFP 1.1 file bitmap bits (0-10); AFP 2.0–2.3 adds bit 13 (`ProDOSInfo`);
-    /// AFP 3.0+ adds bits 11–15 (`ExtDataForkLen`, `LaunchLimit`, `UTF8Name`, `ExtRsrcForkLen`, `UnixPrivs`).
-    static let fileBitmapBits: UInt16 = 0x07FF
-
     /// Standard AFP 3.0+ UTF-8 TextEncodingHint (`kTextEncodingUnicodeDefault` / `kUnicodeUTF8Format`).
     static let utf8TextEncodingHint: UInt32 = 0x0800_0103
 

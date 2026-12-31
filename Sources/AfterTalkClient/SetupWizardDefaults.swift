@@ -186,18 +186,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
             .filter { $0 }
             .count
     }
-
-    /// Human-readable list of enabled virtual printer names.
-    public var enabledVirtualPrinterNames: [String] {
-        var names: [String] = []
-        if enableLaserWriter { names.append("LaserWriter") }
-        if enableImageWriterII { names.append("ImageWriter II") }
-        if enableImageWriterLQ { names.append("ImageWriter LQ") }
-        if enableDeskWriter { names.append("DeskWriter") }
-        if enableStyleWriter { names.append("StyleWriter") }
-        if enableLPR { names.append("LPR") }
-        return names
-    }
 }
 
 /// Shared defaults and copy generators for the first-time Setup Assistant.

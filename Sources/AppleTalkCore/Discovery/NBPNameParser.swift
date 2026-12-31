@@ -86,11 +86,6 @@ public enum NBPNameParser {
 /// Host network interface discovery and address-format transport inference
 /// shared by `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
 public enum NetworkInterfaces {
-    /// Returns the first active Ethernet interface suitable for EtherTalk traffic.
-    public static func activeEthernetInterface() -> String? {
-        PlatformFactory.activeEthernetInterfaces().first
-    }
-
     /// Returns all active Ethernet interfaces on this host.
     public static func allEthernetInterfaces() -> [String] {
         PlatformFactory.activeEthernetInterfaces()

@@ -151,9 +151,6 @@ public enum MCPAgentSetupInstructions {
     /// Default local Streamable HTTP MCP port (mirrors `LocalMCPHTTPServer.defaultPort`).
     public static let defaultLocalHTTPPort = 8748
 
-    /// Codex user configuration file (same location on macOS and Linux).
-    public static let codexConfigPath = "~/.codex/config.toml"
-
     /// Cursor global MCP configuration file.
     public static let cursorGlobalConfigPath = "~/.cursor/mcp.json"
 

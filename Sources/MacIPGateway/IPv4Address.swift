@@ -82,10 +82,6 @@ public struct IPv4Address: Hashable, Comparable, Sendable, Codable, CustomString
         (rawValue & 0xF000_0000) == 0xE000_0000
     }
 
-    public var isLimitedBroadcast: Bool {
-        rawValue == 0xFFFF_FFFF
-    }
-
     public static func < (lhs: IPv4Address, rhs: IPv4Address) -> Bool {
         lhs.rawValue < rhs.rawValue
     }
