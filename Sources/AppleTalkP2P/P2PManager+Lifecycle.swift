@@ -237,8 +237,13 @@ extension P2PManager {
     func configChanged(from old: P2PNodeConfig?) async {
         let relaysChanged = old.map { $0.relays != config.relays } ?? false
         if relaysChanged { await signaling.setRelays(config.relays) }
-        // New relays have not seen this node's Directory card yet.
         guard isRunning, relaysChanged || config.visibility != old?.visibility else { return }
+        if relaysChanged {
+            // New relays have neither this node's key card (§3.2.1) nor its Directory card. The
+            // schedule sees only the number of relays, which a swap does not change.
+            keyCardSchedule = KeyCardSchedule()
+            await publishKeyCardIfNeeded()
+        }
         await dropInboundGuestsUnlessPublic()
         await publishPresenceIfVisible()
     }

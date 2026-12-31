@@ -513,15 +513,16 @@ struct P2PLinkAndGuestTests {
             if let relayCount = lock.withLock({ relayCount }) { return relayCount }
             return await client.connectedRelayCount()
         }
+        func publishReplacing(topicTag: String, content: String, nostrSecret: Data) async throws {
+            lock.withLock { published.append((topicTag, content)) }
+            try await client.publishReplacing(topicTag: topicTag, content: content, nostrSecret: nostrSecret)
+        }
         func publish(topicTag: String, content: String, ephemeral: Bool) async throws {
             let pass = lock.withLock {
                 published.append((topicTag, content))
                 return !blocked
             }
             if pass { try await client.publish(topicTag: topicTag, content: content, ephemeral: ephemeral) }
-        }
-        func publishReplacing(topicTag: String, content: String, nostrSecret: Data) async throws {
-            try await client.publishReplacing(topicTag: topicTag, content: content, nostrSecret: nostrSecret)
         }
     }
 
@@ -843,6 +844,23 @@ struct P2PLinkAndGuestTests {
         signaling.setRelayCount(1)
         await node.recoverLinks()
         #expect(await poll { signaling.contents(pairTopic).count == 2 })
+        await node.stop()
+    }
+
+    /// `docs/P2P_PROTOCOL.md` §3.2.1: the number of relays stays the same, so only the settings tell.
+    @Test("An unlisted node gives its key card to a relay that replaces another")
+    func keyCardAfterRelaySwap() async throws {
+        let alice = try identity(109)
+        let topic = TrysteroTopics.keyCardTag(for: alice.peerID)
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(alice, signaling: signaling)
+        await node.start()
+        #expect(await poll { signaling.contents(topic).count == 1 })
+        await node.updateConfig { $0.displayName = "Other" }
+        #expect(signaling.contents(topic).count == 1)
+        await node.updateConfig { $0.relays = ["ws://127.0.0.1:9/"] }
+        #expect(signaling.contents(topic).count == 2)
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).isEmpty)
         await node.stop()
     }
 

@@ -1058,7 +1058,11 @@ public actor DaemonSupervisor {
 
         case "p2p":
             let mgr = try ensureP2PManager()
+            // In one step, so that nothing is announced to the old relays or with the old visibility.
             await mgr.updateConfig { p2pCfg in
+                if let visStr = cfg["visibility"]?.stringValue, let vis = PeerVisibility(rawValue: visStr.lowercased()) {
+                    p2pCfg.visibility = vis
+                }
                 if let name = cfg["display_name"]?.stringValue { p2pCfg.displayName = name }
                 if let zone = cfg["zone"]?.stringValue { p2pCfg.zoneName = zone }
                 if let note = cfg["note"]?.stringValue { p2pCfg.note = note }
@@ -1074,9 +1078,6 @@ public actor DaemonSupervisor {
                    let policy = RequestPrivacyPolicy(rawValue: privStr.lowercased()) {
                     p2pCfg.privacyPolicy = policy
                 }
-            }
-            if let visStr = cfg["visibility"]?.stringValue, let vis = PeerVisibility(rawValue: visStr.lowercased()) {
-                await mgr.setVisibility(vis)
             }
             if !p2pStarted {
                 await mgr.start()

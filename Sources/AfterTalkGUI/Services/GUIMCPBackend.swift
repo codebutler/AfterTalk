@@ -455,6 +455,12 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         let requestedPrivacy = params["privacy_policy"]?.stringValue
             .flatMap { RequestPrivacyPolicy(rawValue: $0.lowercased()) }
 
+        // First, so that a node that goes offline does not announce its new settings before.
+        if requestedEnabled == false, await mgr.snapshot().isRunning {
+            await MainActor.run { appState.p2pService.stop() }
+            await mgr.stop()
+        }
+
         await MainActor.run {
             let p2p = appState.p2pService
             if let name = params["display_name"]?.stringValue { p2p.displayName = name }
@@ -477,10 +483,9 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             p2p.persistPreferences()
         }
 
-        if let vis = requestedVisibility {
-            await mgr.setVisibility(vis)
-        }
+        // In one step, so that nothing is announced to the old relays or with the old visibility.
         await mgr.updateConfig { cfg in
+            if let requestedVisibility { cfg.visibility = requestedVisibility }
             if let name = params["display_name"]?.stringValue { cfg.displayName = name }
             if let zone = params["zone"]?.stringValue { cfg.zoneName = zone }
             if let note = params["note"]?.stringValue { cfg.note = note }
@@ -494,15 +499,9 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             }
             if let policy = requestedPrivacy { cfg.privacyPolicy = policy }
         }
-        if let enabled = requestedEnabled {
-            let currentlyRunning = await mgr.snapshot().isRunning
-            if enabled && !currentlyRunning {
-                await MainActor.run { appState.p2pService.start() }
-                await mgr.start()
-            } else if !enabled && currentlyRunning {
-                await MainActor.run { appState.p2pService.stop() }
-                await mgr.stop()
-            }
+        if requestedEnabled == true, await !mgr.snapshot().isRunning {
+            await MainActor.run { appState.p2pService.start() }
+            await mgr.start()
         }
 
         let updatedSnap = await mgr.snapshot()
