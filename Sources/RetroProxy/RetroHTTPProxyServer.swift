@@ -836,6 +836,9 @@ public actor RetroHTTPProxyServer {
 
     // MARK: - Upstream SwiftNIO + NIOSSL HTTP/HTTPS Fetcher
 
+    /// Longest time for one complete exchange with an origin, however steadily it sends.
+    private static let maxExchangeTime = TimeAmount.minutes(15)
+
     /// Connects to `endpoint` via SwiftNIO `ClientBootstrap` (attaching `NIOSSLClientHandler`
     /// with RFC 6066 SNI when `endpoint.scheme == "https"`), sends an HTTP/1.1 origin-form
     /// request, and collects the complete ``HTTPResponse`` using ``IncrementalHTTPResponseParser``.
@@ -887,6 +890,10 @@ public actor RetroHTTPProxyServer {
                         )
                         try channel.pipeline.syncOperations.addHandler(sslHandler)
                     }
+                    // An origin that keeps sending may take long; one that stops does not get to.
+                    try channel.pipeline.syncOperations.addHandler(
+                        IdleStateHandler(allTimeout: .seconds(Int64(max(5, timeoutSeconds * 2))))
+                    )
                     try channel.pipeline.syncOperations.addHandler(
                         UpstreamHTTPResponseHandler(
                             requestBytes: requestBytes,
@@ -908,8 +915,9 @@ public actor RetroHTTPProxyServer {
             throw RetroProxyServerError.upstreamConnectionFailed("\(endpoint.host):\(endpoint.port) — \(error.localizedDescription)")
         }
 
-        // Enforce bounded response completion timeout so hung origins release resources.
-        let timeoutTask = channel.eventLoop.scheduleTask(in: .seconds(Int64(max(5, timeoutSeconds * 2)))) {
+        // Origins that trickle bytes forever are cut off as well, but only long after a slow
+        // large download has had time to finish.
+        let timeoutTask = channel.eventLoop.scheduleTask(in: Self.maxExchangeTime) {
             responsePromise.fail(RetroProxyServerError.upstreamTimeout)
             channel.close(promise: nil)
         }
@@ -1299,11 +1307,22 @@ private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @uncheck
         }
     }
 
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        guard event is IdleStateHandler.IdleStateEvent else {
+            context.fireUserInboundEventTriggered(event)
+            return
+        }
+        guard !completed else { return }
+        completed = true
+        promise.fail(RetroProxyServerError.upstreamTimeout)
+        context.close(promise: nil)
+    }
+
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
         // Many HTTPS servers close TCP after sending a full HTTP/1.1 `Connection: close`
-        // response without sending a TLS close_notify alert (RFC 8446 §6.1). If the
-        // incremental parser already has a complete response, succeed cleanly.
-        if !completed && parser.hasReceivedData {
+        // response without sending a TLS close_notify alert (RFC 8446 §6.1). Treat that as the
+        // end of the response. Any other error, such as a reset, cuts the response off.
+        if !completed, parser.hasReceivedData, case NIOSSLError.uncleanShutdown = error {
             if let resp = try? parser.finishEOF() {
                 completed = true
                 promise.succeed(resp)

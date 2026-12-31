@@ -483,3 +483,29 @@ private enum PlainSocketClient {
         }
     }
 }
+
+@Suite("Responses that end early")
+struct TruncatedResponseTests {
+    private func finish(_ text: String) throws -> HTTPResponse? {
+        var parser = IncrementalHTTPResponseParser()
+        if let whole = try parser.feed(Data(text.utf8)) { return whole }
+        return try parser.finishEOF()
+    }
+
+    @Test("A cut-off download is an error, not a finished file")
+    func downloads() {
+        for head in [
+            "HTTP/1.1 200 OK\r\nContent-Type: application/x-stuffit\r\nContent-Length: 100\r\n\r\nSIT!",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/x-stuffit\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nSIT!\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: 100\r\n\r\nSIT!",
+        ] {
+            #expect(throws: HTTPParseError.self) { _ = try finish(head) }
+        }
+    }
+
+    @Test("Part of a page is shown, and a body without a length ends with the connection")
+    func pages() throws {
+        #expect(try finish("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 100\r\n\r\n<p>Hi")?.body == Data("<p>Hi".utf8))
+        #expect(try finish("HTTP/1.0 200 OK\r\nContent-Type: application/x-stuffit\r\n\r\nSIT!")?.body == Data("SIT!".utf8))
+    }
+}
