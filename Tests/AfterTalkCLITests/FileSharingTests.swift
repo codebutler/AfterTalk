@@ -233,6 +233,22 @@ struct FileSharingTests {
         }
     }
 
+    @Test("Internet Peering with a shared folder starts and stops cleanly")
+    func peering() async throws {
+        defer { computer.remove() }
+        // No relay listens on port 1 of this computer, so nothing leaves it.
+        let running = try computer.start([
+            "p2p", "run", "--no-stun", "--no-auto-lan-bridge", "--relay", "ws://127.0.0.1:1",
+            "--share", "Projects=\(share.path)", "--status-json",
+        ])
+        for _ in 0..<300 where !running.output.contains("\"ready\"") && !running.hasExited {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let result = try await running.stop()
+        #expect(result.output.contains("\"ready\""), "\(result)")
+        #expect(result.exitCode == 0, "\(result)")
+    }
+
     @Test("Options that contradict each other are refused before the server starts", arguments: [
         [],
         ["--volume", "/tmp:Files", "--no-guest"],

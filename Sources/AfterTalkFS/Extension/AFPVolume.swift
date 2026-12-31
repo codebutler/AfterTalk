@@ -112,8 +112,6 @@ private struct OpenForkEntry {
 private struct UnflushedWrite {
     /// The reconnect generation in which it was sent.
     let generation: UInt64
-    /// Whether a sync of the volume has already reported that it may be lost.
-    var reported = false
 }
 
 /// FSKit volume implementation for an AFP volume
@@ -132,6 +130,9 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     private var _directoryVerifiers: [UInt32: UInt64] = [:]
     /// By node ID, the oldest write that no flush has confirmed.
     private var _unflushedWrites: [UInt32: UnflushedWrite] = [:]
+    /// By node ID, the open files with writes that may be lost, and whether a sync of the volume has
+    /// reported it. Only closing the file removes an entry: a later flush confirms later writes only.
+    private var _lostWrites: [UInt32: Bool] = [:]
     private var _totalBytes: UInt64
     private var _freeBytes: UInt64
 
@@ -257,22 +258,31 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     /// itself and then nobody sees the answer.
     private func reportLostWrites() -> Bool {
         withStateLock {
-            var found = false
-            for (nodeID, write) in _unflushedWrites where !write.reported {
-                guard write.generation != _reconnectGeneration || _needsReconnect else { continue }
-                _unflushedWrites[nodeID]?.reported = true
-                found = true
+            for nodeID in Array(_unflushedWrites.keys) {
+                noteIfLost(nodeID: nodeID)
             }
+            let found = _lostWrites.values.contains(false)
+            _lostWrites = _lostWrites.mapValues { _ in true }
             return found
         }
+    }
+
+    /// Moves the unflushed write of a file to the lost ones if its session has ended. Call with the
+    /// state lock held.
+    private func noteIfLost(nodeID: UInt32) {
+        guard let write = _unflushedWrites[nodeID],
+              write.generation != _reconnectGeneration || _needsReconnect else { return }
+        _unflushedWrites[nodeID] = nil
+        _lostWrites[nodeID] = false
     }
 
     /// Forgets the unconfirmed writes to a file that is being closed, and returns whether they may
     /// be lost.
     private func takeLostWrites(nodeID: UInt32) -> Bool {
         withStateLock {
-            guard let write = _unflushedWrites.removeValue(forKey: nodeID) else { return false }
-            return write.generation != _reconnectGeneration || _needsReconnect
+            noteIfLost(nodeID: nodeID)
+            _unflushedWrites[nodeID] = nil
+            return _lostWrites.removeValue(forKey: nodeID) != nil
         }
     }
 
@@ -592,11 +602,17 @@ extension AFPVolume: FSVolume.Operations {
                     }
                     for (nodeID, fork) in forks {
                         // Taken out first: a write that arrives during the flush needs its own.
-                        let write = self.withStateLock { self._unflushedWrites.removeValue(forKey: nodeID) }
+                        // One of an earlier session stays, because this flush says nothing about it.
+                        let write = self.withStateLock { () -> UnflushedWrite? in
+                            guard self._unflushedWrites[nodeID]?.generation == fork.generation else { return nil }
+                            return self._unflushedWrites.removeValue(forKey: nodeID)
+                        }
                         do {
                             try await self.client.flushFork(fork.forkRef)
                         } catch {
-                            self.withStateLock { self._unflushedWrites[nodeID] = write }
+                            if let write {
+                                self.withStateLock { self._unflushedWrites[nodeID] = write }
+                            }
                             throw error
                         }
                     }
@@ -858,7 +874,8 @@ extension AFPVolume: FSVolume.Operations {
         }
 
         let forkToClose = withStateLock {
-            _ = _unflushedWrites.removeValue(forKey: afpItem.nodeID)
+            _unflushedWrites[afpItem.nodeID] = nil
+            _lostWrites[afpItem.nodeID] = nil
             return _openForks.removeValue(forKey: afpItem.nodeID)?.forkRef
         }
         itemCache.remove(nodeID: afpItem.nodeID)
@@ -1579,7 +1596,11 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
                         }
                         written += min(advanced, chunk.count)
                         self.withStateLock {
-                            if self._unflushedWrites[afpItem.nodeID] == nil {
+                            let earlier = self._unflushedWrites[afpItem.nodeID]
+                            if let earlier, earlier.generation != generation {
+                                self._lostWrites[afpItem.nodeID] = false
+                            }
+                            if earlier?.generation != generation {
                                 self._unflushedWrites[afpItem.nodeID] = UnflushedWrite(generation: generation)
                             }
                         }

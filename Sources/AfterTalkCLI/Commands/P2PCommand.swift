@@ -617,9 +617,9 @@ struct P2PCommand: AsyncParsableCommand {
                 enableSTUN: !noStun
             )
 
+            let shutdown = ShutdownSignal()
             // Optionally host real AFPServerCore volumes directly over manager.datagramService!
             var afpServer: AFPServerCore?
-            var afpServerTask: Task<Void, Never>?
             if !share.isEmpty {
                 var volumes: [LocalFilesystemVolume] = []
                 var volumeMeta: [UInt16: (name: String, audience: AFPP2PAudience)] = [:]
@@ -668,18 +668,10 @@ struct P2PCommand: AsyncParsableCommand {
                     ioFactory: { io }
                 )
                 await manager.attachAFPServer(server)
-                let task: Task<Void, Never> = Task { _ = try? await server.start() }
+                Task { _ = try? await server.start() }
                 await server.waitUntilListening()
                 afpServer = server
-                afpServerTask = task
             }
-            defer {
-                afpServerTask?.cancel()
-                if let afpServer {
-                    Task { await afpServer.stop() }
-                }
-            }
-
             await manager.start()
 
             if !trust.isEmpty {
@@ -702,7 +694,7 @@ struct P2PCommand: AsyncParsableCommand {
                 }
             }
 
-            func emitJSON(_ dict: [String: Any]) {
+            @Sendable func emitJSON(_ dict: [String: Any]) {
                 guard statusJson,
                       let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
                       let line = String(data: data, encoding: .utf8) else {
@@ -745,10 +737,10 @@ struct P2PCommand: AsyncParsableCommand {
                 print("Press Ctrl+C to stop.")
             }
 
-            var lastDirIDs: Set<String> = []
-            var lastConnectedIDs: Set<String> = []
-            var lastBridgeStatus = bridgeStatus
-            await CLIServerTelemetry.withHeartbeat {
+            let events = Task {
+                var lastDirIDs: Set<String> = []
+                var lastConnectedIDs: Set<String> = []
+                var lastBridgeStatus = bridgeStatus
                 for await event in manager.notifications {
                     let snap = await manager.snapshot()
                     if snap.autoLANBridgeStatus != lastBridgeStatus {
@@ -842,6 +834,14 @@ struct P2PCommand: AsyncParsableCommand {
                     }
                 }
             }
+            await CLIServerTelemetry.withHeartbeat {
+                await shutdown.wait()
+            }
+
+            // The file server goes first, while its clients can still hear it say goodbye.
+            events.cancel()
+            await afpServer?.stop()
+            await manager.stop()
         }
     }
 }

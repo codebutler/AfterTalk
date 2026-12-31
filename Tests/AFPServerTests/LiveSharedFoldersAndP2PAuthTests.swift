@@ -534,4 +534,28 @@ struct ClassicVolumeNameTests {
             #expect(shared.volume(named: entry.name)?.volumeID == entry.volumeID)
         }
     }
+    @Test("The shortened name of a removed volume is not given to another one")
+    func namesAreNotReused() {
+        let root = FileManager.default.temporaryDirectory
+        func volume(_ name: String, _ id: UInt16) -> LocalFilesystemVolume {
+            LocalFilesystemVolume(name: name, volumeID: id, rootPath: root, readOnly: true)
+        }
+        let encoding = MacScriptEncoding.macRoman
+        let shared = AFPServerSharedState(
+            users: [],
+            volumes: [volume("Accounting Department 2025 A", 1), volume("Accounting Department 2025 B", 2)],
+            volumeAccess: [:]
+        )
+        func listed() -> [String] {
+            shared.allVolumes().map { encoding.decodeLossy(shared.classicName(of: $0, encoding: encoding)) }
+        }
+        let before = listed()
+        _ = shared.removeVolume(volumeID: 1)
+        #expect(listed() == [before[1]])
+        #expect(shared.volume(named: before[0], classicEncoding: encoding) == nil)
+
+        // Shared again, it has a new ID and its old name.
+        shared.addVolume(volume("Accounting Department 2025 A", 3))
+        #expect(listed() == [before[1], before[0]])
+    }
 }
