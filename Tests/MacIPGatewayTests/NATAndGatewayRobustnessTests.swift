@@ -9,6 +9,8 @@
 import Foundation
 import NIOCore
 import NIOPosix
+import Synchronization
+import TestSupport
 import Testing
 @testable import AppleTalkCore
 @testable import MacIPGateway
@@ -623,7 +625,7 @@ struct NATAndGatewayRobustnessTests {
         await gateway.stop()
     }
 
-    @Test("A fragmented datagram between two Macs arrives as fragments that fit DDP")
+    @Test("A fragmented datagram between two Macs arrives as fragments within the MTU")
     func fragmentsBetweenMacs() async throws {
         let io = TestIO()
         let gateway = MacIPGateway(io: io, interface: "test", localAddress: Self.address)
@@ -645,11 +647,65 @@ struct NATAndGatewayRobustnessTests {
             await io.receive(from: 20, type: MacIPConstants.ddpProtocolIP, fragment)
         }
         let delivered = try await io.payloads(to: 21, type: MacIPConstants.ddpProtocolIP, count: 4).dropFirst()
-        #expect(delivered.allSatisfy { $0.count <= MacIPMTU.maxDDPPayload })
+        #expect(delivered.allSatisfy { $0.count <= MacIPMTU.defaultMTU })
         var reassembler = IPv4Reassembler()
         let complete = delivered.compactMap { IPv4Packet.parse($0, validateChecksum: true).flatMap { reassembler.process($0) } }
         #expect(complete.map(\.payload) == [payload])
         await gateway.stop()
+    }
+
+    /// Records what the gateway hands to it.
+    private actor RecordingUplink: MacIPUplink {
+        private(set) var packets: [IPv4Packet] = []
+        private(set) var isStarted = false
+        nonisolated let send: @Sendable (Data) async -> Void
+
+        init(send: @escaping @Sendable (Data) async -> Void) { self.send = send }
+        func start() { isStarted = true }
+        func stop() { isStarted = false }
+        func handleInboundPacket(_ packet: IPv4Packet) { packets.append(packet) }
+        func snapshot() -> NATStatsSnapshot { NATStatsSnapshot(activeTCPConnections: 3) }
+    }
+
+    @Test("Another uplink gets whole packets, and what it sends reaches the Mac")
+    func otherUplink() async throws {
+        let io = TestIO()
+        let host = AppleTalkSocketHost(io: io, interface: "test", options: .init(address: Self.address))
+        _ = try await host.start()
+        let uplinks = Mutex<[RecordingUplink]>([])
+        let gateway = MacIPGateway(
+            node: host, interfaceName: "page", configuration: MacIPGatewayConfiguration(),
+            uplink: { send in
+                let uplink = RecordingUplink(send: send)
+                uplinks.withLock { $0.append(uplink) }
+                return uplink
+            }
+        )
+        try await gateway.start()
+        let uplink = try #require(uplinks.withLock { $0.first })
+        #expect(await uplink.isStarted)
+
+        let mac = IPv4Address(192, 168, 199, 20), server = IPv4Address(10, 1, 2, 3)
+        let payload = Data((0..<1500).map { UInt8(truncatingIfNeeded: $0) })
+        let request = IPv4Packet(identification: 9, protocolNumber: IPProtocol.udp.rawValue, source: mac, destination: server, payload: payload)
+        for fragment in request.fragment() {
+            await io.receive(from: 20, type: MacIPConstants.ddpProtocolIP, fragment)
+        }
+        #expect(await eventually { await !uplink.packets.isEmpty })
+        #expect(await uplink.packets.map(\.payload) == [payload])
+
+        await uplink.send(IPv4Packet(
+            identification: 1, protocolNumber: IPProtocol.udp.rawValue, source: server, destination: mac, payload: Data([1, 2, 3])
+        ).serialize())
+        let answer = try #require(await io.sentPayloads(to: 20, type: MacIPConstants.ddpProtocolIP).first)
+        #expect(IPv4Packet.parse(answer, validateChecksum: true)?.payload == Data([1, 2, 3]))
+        let snapshot = await gateway.snapshot()
+        #expect(snapshot.interface == "page")
+        #expect(snapshot.activeTCPConnections == 3)
+
+        await gateway.stop()
+        #expect(await !uplink.isStarted)
+        await host.stop()
     }
 
     @Test("A gateway that cannot start closes its transport")

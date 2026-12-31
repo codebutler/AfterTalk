@@ -2,10 +2,7 @@
 // NetBootServer
 //
 // AppleTalk NBP + ATP boot responder (`a2boot`) for diskless Apple IIgs and Apple IIe
-// Workstation Card network booting, plus a shared AppleTalk datagram socket multiplexer
-// so `A2BootServer` (socket 3) and paired `AFPServerCore` (socket 250, AFP 1.1/2.0 +
-// ProDOS metadata + `HasConfigInfo`) share one AppleTalk node and underlying transport
-// (EtherTalk, LToUDP, TashTalk LocalTalk serial, AURP, or macOS XPC helper).
+// Workstation Card network booting.
 //
 // Authoritative Specifications & Verified References:
 // - *Inside AppleTalk, Second Edition* (1990), Chapter 7: Name Binding Protocol
@@ -28,474 +25,6 @@ import Logging
 
 private let a2BootLogger = Logger(label: "com.codebutler.aftertalk.a2boot")
 
-// MARK: - Shared AppleTalk Datagram Multiplexer (Single Node for a2boot + AFPServer)
-
-/// Multiplexes multiple AppleTalk DDP sockets and a unified NBP Names Information Socket
-/// (NIS, socket 2) over a single underlying `AppleTalkDatagramIO` transport.
-///
-/// Essential for LocalTalk serial (`TashTalkService`) and single-node Apple II NetBoot setups
-/// where both `A2BootServer` (DDP socket 3, advertising `"Apple //gs"`, `"Apple //e Boot"`,
-/// `"ProDOS16 Image"`) and `AFPServerCore` (DDP socket 250, advertising `"AFPServer"`) MUST
-/// share one AppleTalk node address and one hardware/multicast handle.
-///
-/// Spec citations:
-/// - *Inside AppleTalk, 2nd Ed.* Ch. 4 (DDP socket demultiplexing p. 4-5)
-/// - *Inside AppleTalk, 2nd Ed.* Ch. 7 (NIS socket 2 p. 7-7, aliases & unique per-socket
-///   enumerators pp. 7-6, 7-9, `LkUp`/`FwdReq`/`LkUp-Reply` Figs. 7-1 & 7-2 pp. 7-14–7-17)
-/// - *Inside AppleTalk, 2nd Ed.* Ch. 8 (`GetNetInfo` local zone p. 8-14, `FwdReq` reply routing p. 8-20)
-public actor AppleTalkDatagramMultiplexer {
-    /// Thread-safe synchronous NBP registry accessible from child socket `registerNBPName`.
-    fileprivate final class NameRegistry: @unchecked Sendable {
-        private let lock = NSLock()
-        private var entries: [NBPRegisteredName] = []
-
-        func register(socket: UInt8, object: String, type: String, zone: String) {
-            lock.lock()
-            defer { lock.unlock() }
-            if entries.contains(where: {
-                $0.socket == socket
-                    && $0.object.caseInsensitiveCompare(object) == .orderedSame
-                    && $0.type.caseInsensitiveCompare(type) == .orderedSame
-                    && $0.zone.caseInsensitiveCompare(zone) == .orderedSame
-            }) {
-                return
-            }
-            // Assign the lowest unused per-socket enumerator (0...255, Inside AppleTalk Ch. 7 p. 7-9).
-            let usedEnums = Set(entries.filter { $0.socket == socket }.map(\.enumerator))
-            var nextEnum: UInt8 = 0
-            while usedEnums.contains(nextEnum) && nextEnum < UInt8.max {
-                nextEnum += 1
-            }
-            entries.append(NBPRegisteredName(
-                object: object, type: type, zone: zone, socket: socket, enumerator: nextEnum
-            ))
-        }
-
-        func replaceAll(forSocket socket: UInt8, names: [(object: String, type: String, zone: String)]) {
-            lock.lock()
-            defer { lock.unlock() }
-            entries.removeAll { $0.socket == socket }
-            for (idx, item) in names.enumerated() {
-                entries.append(NBPRegisteredName(
-                    object: item.object, type: item.type, zone: item.zone,
-                    socket: socket, enumerator: UInt8(idx & 0xFF)
-                ))
-            }
-        }
-
-        func removeAll(forSocket socket: UInt8) {
-            lock.lock()
-            defer { lock.unlock() }
-            entries.removeAll { $0.socket == socket }
-        }
-
-        func snapshot() -> [NBPRegisteredName] {
-            lock.lock()
-            defer { lock.unlock() }
-            return entries
-        }
-    }
-
-    /// Virtual child socket conforming to `AppleTalkBoundSocketIO`, `AppleTalkSelfAddressingIO`,
-    /// and `AppleTalkNameRegistering`, compatible with both `A2BootServer` and `ASPServer`/`AFPServerCore`.
-    public final class ChildSocket: AppleTalkBoundSocketIO, AppleTalkSelfAddressingIO, AppleTalkNameRegistering, AppleTalkSocketDirectReplying,
-        @unchecked Sendable {
-        public let boundAddress: AppleTalkAddress
-        public let isNonExtendedLocalTalk: Bool
-
-        private let parent: AppleTalkDatagramMultiplexer
-        private let registry: NameRegistry
-        private let mailbox = DatagramMailbox()
-
-        /// Non-blocking bounded FIFO mailbox for incoming DDP datagrams on this child socket.
-        private actor DatagramMailbox {
-            private let capacity = 256
-            private var buffer: [AppleTalkDatagram] = []
-            private var waiters: [CheckedContinuation<AppleTalkDatagram?, Never>] = []
-            private var closed = false
-
-            func push(_ datagram: AppleTalkDatagram) {
-                guard !closed else { return }
-                if !waiters.isEmpty {
-                    let waiter = waiters.removeFirst()
-                    waiter.resume(returning: datagram)
-                    return
-                }
-                if buffer.count >= capacity {
-                    buffer.removeFirst()
-                }
-                buffer.append(datagram)
-            }
-
-            func pop() async -> AppleTalkDatagram? {
-                if !buffer.isEmpty {
-                    return buffer.removeFirst()
-                }
-                guard !closed else { return nil }
-                return await withCheckedContinuation { cont in
-                    if !buffer.isEmpty {
-                        cont.resume(returning: buffer.removeFirst())
-                    } else if closed {
-                        cont.resume(returning: nil)
-                    } else {
-                        waiters.append(cont)
-                    }
-                }
-            }
-
-            func finish() {
-                closed = true
-                let pending = waiters
-                waiters.removeAll()
-                for w in pending {
-                    w.resume(returning: nil)
-                }
-            }
-        }
-
-        fileprivate init(
-            parent: AppleTalkDatagramMultiplexer,
-            registry: NameRegistry,
-            address: AppleTalkAddress,
-            isNonExtendedLocalTalk: Bool
-        ) {
-            self.parent = parent
-            self.registry = registry
-            self.boundAddress = address
-            self.isNonExtendedLocalTalk = isNonExtendedLocalTalk
-        }
-
-        fileprivate func enqueue(_ datagram: AppleTalkDatagram) async {
-            await mailbox.push(datagram)
-        }
-
-        fileprivate func finishStream() async {
-            await mailbox.finish()
-        }
-
-        public func open(interface: String, promiscuous: Bool) async throws {
-            // Underlying transport is already opened and addressed by the parent multiplexer.
-            _ = (interface, promiscuous)
-        }
-
-        public func setLocalAddress(network: UInt16, node: UInt8) async throws {
-            // Node address is owned by the parent multiplexer.
-            _ = (network, node)
-        }
-
-        public func acquiredLocalAddress() async -> AppleTalkAddress? {
-            boundAddress
-        }
-
-        public func sendDDP(
-            destination: AppleTalkAddress,
-            sourceSocket: UInt8,
-            protocolType: UInt8,
-            payload: Data
-        ) async throws {
-            let effectiveSrc = sourceSocket == 0 ? boundAddress.socket : sourceSocket
-            try await parent.sendFromChild(
-                destination: destination,
-                sourceSocket: effectiveSrc,
-                protocolType: protocolType,
-                payload: payload
-            )
-        }
-
-        public func sendDDPBatch(
-            destination: AppleTalkAddress,
-            sourceSocket: UInt8,
-            protocolType: UInt8,
-            payloads: [Data]
-        ) async throws {
-            let effectiveSrc = sourceSocket == 0 ? boundAddress.socket : sourceSocket
-            try await parent.sendBatchFromChild(
-                destination: destination,
-                sourceSocket: effectiveSrc,
-                protocolType: protocolType,
-                payloads: payloads
-            )
-        }
-
-        public func sendDDP(
-            destination: AppleTalkAddress,
-            sourceSocket: UInt8,
-            protocolType: UInt8,
-            payload: Data,
-            replyingTo mac: [UInt8]
-        ) async throws {
-            let effectiveSrc = sourceSocket == 0 ? boundAddress.socket : sourceSocket
-            try await parent.sendFromChild(
-                destination: destination,
-                sourceSocket: effectiveSrc,
-                protocolType: protocolType,
-                payload: payload,
-                replyingTo: mac
-            )
-        }
-
-        public func readDDP() async throws -> AppleTalkDatagram? {
-            guard let datagram = await mailbox.pop() else {
-                throw AppleTalkIOError.deviceClosed
-            }
-            return datagram
-        }
-
-        public func close() async {
-            await mailbox.finish()
-            registry.removeAll(forSocket: boundAddress.socket)
-            await parent.detachSocket(boundAddress.socket)
-        }
-
-        public func registerNBPName(object: String, type: String, zone: String) throws {
-            let fittedObj = NBPNameMatcher.fitted(object)
-            let fittedType = NBPNameMatcher.fitted(type)
-            let fittedZone = NBPNameMatcher.fitted(zone.isEmpty ? "*" : zone)
-            guard !fittedObj.isEmpty, !fittedType.isEmpty, !fittedZone.isEmpty else {
-                throw AppleTalkNodeError.invalidName
-            }
-            registry.register(socket: boundAddress.socket, object: fittedObj, type: fittedType, zone: fittedZone)
-        }
-
-        /// Replace all NBP registrations owned by this socket (used when `a2boot` reloads boot files).
-        public func replaceNBPNames(_ names: [(object: String, type: String, zone: String)]) {
-            let fitted = names.map {
-                (
-                    object: NBPNameMatcher.fitted($0.object),
-                    type: NBPNameMatcher.fitted($0.type),
-                    zone: NBPNameMatcher.fitted($0.zone.isEmpty ? "*" : $0.zone)
-                )
-            }
-            registry.replaceAll(forSocket: boundAddress.socket, names: fitted)
-        }
-    }
-
-    private let io: any AppleTalkDatagramIO
-    private let interface: String
-    private let ownsIO: Bool
-    private let preferredAddress: AppleTalkAddress?
-    private let registry = NameRegistry()
-
-    private var nodeAddress: AppleTalkAddress?
-    private var learnedLocalZone: String?
-    private var sockets: [UInt8: ChildSocket] = [:]
-    private var pumpTask: Task<Void, Never>?
-    private var isRunning = false
-
-    public init(
-        io: any AppleTalkDatagramIO,
-        interface: String,
-        preferredAddress: AppleTalkAddress? = nil,
-        ownsIO: Bool = true
-    ) {
-        self.io = io
-        self.interface = interface
-        self.preferredAddress = preferredAddress
-        self.ownsIO = ownsIO
-    }
-
-    private var isStarting = false
-    private var lifecycleGeneration: UInt64 = 0
-
-    /// Start the underlying AppleTalk transport, acquire a node address once, and begin
-    /// routing incoming DDP datagrams and answering NBP NIS lookups on socket 2.
-    @discardableResult
-    public func start() async throws -> AppleTalkAddress {
-        if let existing = nodeAddress, isRunning {
-            return existing
-        }
-        guard !isStarting else { throw AppleTalkNodeError.closed }
-        isStarting = true
-        lifecycleGeneration &+= 1
-        let gen = lifecycleGeneration
-        defer {
-            if lifecycleGeneration == gen {
-                isStarting = false
-            }
-        }
-
-        if ownsIO {
-            try await io.open(interface: interface, promiscuous: true)
-        }
-        guard lifecycleGeneration == gen else {
-            if ownsIO { await io.close() }
-            throw CancellationError()
-        }
-
-        let acquired: AppleTalkAddress
-        do {
-            if let preferred = preferredAddress {
-                try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-                acquired = preferred
-            } else if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-                      let resolved = await selfAddr.acquiredLocalAddress() {
-                acquired = resolved
-            } else {
-                let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: interface,
-                    io: io,
-                    replySocket: 0x21,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-                acquired = addr
-                self.learnedLocalZone = discovery.myZone
-            }
-        } catch {
-            if ownsIO { await io.close() }
-            throw error
-        }
-        guard lifecycleGeneration == gen else {
-            if ownsIO { await io.close() }
-            throw CancellationError()
-        }
-
-        self.nodeAddress = acquired
-        self.isRunning = true
-        self.pumpTask = Task { [weak self] in
-            guard let self else { return }
-            await self.runPump()
-        }
-        return acquired
-    }
-
-    /// Open a virtual bound DDP socket on this shared AppleTalk node.
-    public func openSocket(_ socketNumber: UInt8) throws -> ChildSocket {
-        guard let base = nodeAddress, isRunning else {
-            throw AppleTalkNodeError.closed
-        }
-        guard socketNumber != 0, socketNumber != 255, socketNumber != NBPConstants.nisSocket else {
-            throw AppleTalkNodeError.invalidSocket(socketNumber)
-        }
-        guard sockets[socketNumber] == nil else {
-            throw AppleTalkNodeError.socketInUse(socketNumber)
-        }
-        let child = ChildSocket(
-            parent: self,
-            registry: registry,
-            address: AppleTalkAddress(network: base.network, node: base.node, socket: socketNumber),
-            isNonExtendedLocalTalk: io.isNonExtendedLocalTalk
-        )
-        sockets[socketNumber] = child
-        return child
-    }
-
-    /// Stop the receive pump, detach all child sockets, and close the underlying transport if owned.
-    public func stop() async {
-        lifecycleGeneration &+= 1
-        isStarting = false
-        isRunning = false
-        pumpTask?.cancel()
-        pumpTask = nil
-        let attached = Array(sockets.values)
-        sockets.removeAll()
-        for child in attached {
-            registry.removeAll(forSocket: child.boundAddress.socket)
-            await child.finishStream()
-        }
-        if ownsIO {
-            await io.close()
-        }
-        nodeAddress = nil
-    }
-
-    fileprivate func detachSocket(_ socketNumber: UInt8) {
-        sockets.removeValue(forKey: socketNumber)
-    }
-
-    fileprivate func sendFromChild(
-        destination: AppleTalkAddress,
-        sourceSocket: UInt8,
-        protocolType: UInt8,
-        payload: Data,
-        replyingTo mac: [UInt8]? = nil
-    ) async throws {
-        if let mac, let local = io as? LocalAppleTalkService {
-            try await local.sendDDP(
-                destination: destination,
-                sourceSocket: sourceSocket,
-                protocolType: protocolType,
-                payload: payload,
-                replyingTo: mac
-            )
-        } else {
-            try await io.sendDDP(
-                destination: destination,
-                sourceSocket: sourceSocket,
-                protocolType: protocolType,
-                payload: payload
-            )
-        }
-    }
-
-    fileprivate func sendBatchFromChild(
-        destination: AppleTalkAddress,
-        sourceSocket: UInt8,
-        protocolType: UInt8,
-        payloads: [Data]
-    ) async throws {
-        try await io.sendDDPBatch(
-            destination: destination,
-            sourceSocket: sourceSocket,
-            protocolType: protocolType,
-            payloads: payloads
-        )
-    }
-
-    private func runPump() async {
-        while !Task.isCancelled && isRunning {
-            do {
-                if let datagram = try await io.readDDP() {
-                    await dispatch(datagram)
-                } else {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
-            } catch is CancellationError {
-                break
-            } catch AppleTalkIOError.deviceClosed {
-                break
-            } catch {
-                if isRunning {
-                    a2BootLogger.debug("AppleTalkDatagramMultiplexer read error: \(error)")
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
-            }
-        }
-    }
-
-    private func dispatch(_ datagram: AppleTalkDatagram) async {
-        guard let addr = nodeAddress else { return }
-
-        // Accept unicast to our node, cable broadcast (0xFF), and Phase 2 zone-multicast
-        // NBP LkUp datagrams addressed to node 0x00 on NIS socket 2 (Inside AppleTalk Ch. 7 & 8).
-        let isNBPLookupForLocalNet = datagram.destinationNode == 0x00
-            && (datagram.destinationNet == addr.network || datagram.destinationNet == 0)
-            && datagram.protocolType == DDPConstants.protocolNBP
-            && datagram.destinationSocket == NBPConstants.nisSocket
-        let isForUs = datagram.destinationNode == addr.node
-            || datagram.destinationNode == 0xFF
-            || isNBPLookupForLocalNet
-        guard isForUs else { return }
-
-        // Drop looped-back echoes of our own transmitted packets.
-        let isOwnEcho = datagram.sourceNode == addr.node
-            && (datagram.sourceNet == addr.network || datagram.sourceNet == 0)
-        if isOwnEcho { return }
-
-        // Answer NBP lookups centrally on NIS socket 2 for all attached sockets.
-        if datagram.protocolType == DDPConstants.protocolNBP
-            && datagram.destinationSocket == NBPConstants.nisSocket {
-            await io.answerNBPLookup(datagram, at: addr, localZone: learnedLocalZone, names: registry.snapshot())
-            return
-        }
-
-        // Route all other datagrams to the bound child socket.
-        if let child = sockets[datagram.destinationSocket] {
-            await child.enqueue(datagram)
-        }
-    }
-}
-
 // MARK: - a2boot AppleTalk Boot Responder Actor
 
 /// AppleTalk NBP + ATP diskless boot responder (`a2boot`) for Apple IIgs (ROM 01/03)
@@ -510,11 +39,6 @@ public actor AppleTalkDatagramMultiplexer {
 ///   (`30 s`–`8 min`), replays cached responses on duplicate `TReq` without double-counting,
 ///   and releases the entry upon `TRel` (`0xC0`).
 public actor A2BootServer {
-    private enum Mode {
-        case node(AppleTalkNode)
-        case standalone(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
-    }
-
     /// Tracks an in-progress multi-block boot stage download for a single client so activity
     /// logging summarizes each stage cleanly rather than emitting hundreds of per-block rows.
     private struct ClientStageKey: Hashable {
@@ -534,17 +58,13 @@ public actor A2BootServer {
 
     /// Server configuration provided at initialization.
     public let configuration: A2BootConfiguration
-    private let mode: Mode
+    private let link: AppleTalkServerLink
+    private let interfaceName: String
     private let clock: @Sendable () -> Date
     private let onEvent: (@Sendable (A2BootServerEvent) async -> Void)?
 
     private var store: A2BootBlockStore
-    private var serverIO: (any AppleTalkDatagramIO)?
-    private var serverAddress: AppleTalkAddress?
-    private var interfaceName: String = ""
-    private var learnedLocalZone: String?
-    private var isStandaloneRawMode = false
-    private var isRunning = false
+    private var socket: (any AppleTalkServerSocket)?
 
     private var readerTask: Task<Void, Never>?
     private var responder = ATPResponder()
@@ -557,16 +77,16 @@ public actor A2BootServer {
     private var invalidRequests: UInt64 = 0
     private var recentActivity: [A2BootActivityRecord] = []
 
-    /// Create an `a2boot` server running on a shared ``AppleTalkNode`` (which handles address
-    /// acquisition, NBP NIS registration on socket 2, and socket multiplexing).
+    /// Create an `a2boot` server on a node that is running already.
     public init(
-        node: AppleTalkNode,
+        node: any AppleTalkSocketSource,
         configuration: A2BootConfiguration = A2BootConfiguration(),
         preloadedStore: A2BootBlockStore? = nil,
         clock: (@Sendable () -> Date)? = nil,
         onEvent: (@Sendable (A2BootServerEvent) async -> Void)? = nil
     ) {
-        self.mode = .node(node)
+        self.link = .shared(node)
+        self.interfaceName = "node"
         self.configuration = configuration
         self.store = preloadedStore ?? A2BootBlockStore.load(
             fromDirectory: configuration.bootDirectory,
@@ -578,9 +98,7 @@ public actor A2BootServer {
         self.onEvent = onEvent
     }
 
-    /// Create an `a2boot` server running over any `AppleTalkDatagramIO` (including a standalone
-    /// `LocalAppleTalkService`/`LToUDPService`/`TashTalkService`, or a bound child socket from
-    /// ``AppleTalkDatagramMultiplexer``).
+    /// Create an `a2boot` server on a transport that nothing else reads from, or on a bound socket.
     public init(
         io: any AppleTalkDatagramIO,
         interface: String,
@@ -591,9 +109,9 @@ public actor A2BootServer {
         clock: (@Sendable () -> Date)? = nil,
         onEvent: (@Sendable (A2BootServerEvent) async -> Void)? = nil
     ) {
-        self.mode = .standalone(io: io, interface: interface, preferredAddress: localAddress, ownsIO: ownsIO)
-        self.configuration = configuration
+        self.link = AppleTalkServerLink(io: io, interface: interface, address: localAddress, ownsIO: ownsIO)
         self.interfaceName = interface
+        self.configuration = configuration
         self.store = preloadedStore ?? A2BootBlockStore.load(
             fromDirectory: configuration.bootDirectory,
             proDOS16BootBlocksOverride: configuration.proDOS16BootBlocksPath,
@@ -604,8 +122,9 @@ public actor A2BootServer {
         self.onEvent = onEvent
     }
 
-    /// Bound AppleTalk internet socket address while running, or `nil` when stopped.
-    public var listeningAddress: AppleTalkAddress? { serverAddress }
+    /// Bound AppleTalk internet socket address while running, or `nil` when stopped. It changes when
+    /// the transport learns its network number from a router.
+    public var listeningAddress: AppleTalkAddress? { socket?.boundAddress }
 
     private var isStarting = false
     private var lifecycleGeneration: UInt64 = 0
@@ -615,13 +134,7 @@ public actor A2BootServer {
     /// and begin answering Apple II boot-block ATP requests.
     @discardableResult
     public func start() async throws -> AppleTalkAddress {
-        guard !isRunning else {
-            return serverAddress ?? AppleTalkAddress(
-                network: 0,
-                node: 0,
-                socket: configuration.socket ?? A2BootConstants.defaultSocket
-            )
-        }
+        if let socket { return socket.boundAddress }
         guard !isStarting else { throw CancellationError() }
         isStarting = true
         lifecycleGeneration &+= 1
@@ -632,100 +145,33 @@ public actor A2BootServer {
             }
         }
 
-        let primaryName = NBPNameMatcher.fitted(configuration.serverName)
-        let nbpZone = configuration.zone.isEmpty ? "*" : configuration.zone
-        let typesToRegister = store.registeredNBPTypes
-
-        switch mode {
-        case .node(let node):
-            isStandaloneRawMode = false
-            let socket = try await node.openSocket(configuration.socket ?? A2BootConstants.defaultSocket)
-            guard lifecycleGeneration == gen else {
-                await socket.close()
-                throw CancellationError()
-            }
-            do {
-                for nbpType in typesToRegister {
-                    try socket.registerNBPName(object: primaryName, type: nbpType, zone: nbpZone)
-                }
-            } catch {
-                await socket.close()
-                throw error
-            }
-            self.serverIO = socket
-            self.serverAddress = socket.address
-            self.interfaceName = "node"
-
-        case .standalone(let io, let interface, let preferredAddress, let ownsIO):
-            self.interfaceName = interface
-            if let bound = io as? any AppleTalkBoundSocketIO {
-                // Attached to a multiplexed child socket: NIS is handled centrally by the multiplexer.
-                isStandaloneRawMode = false
-                if let registrar = io as? any AppleTalkNameRegistering {
-                    for nbpType in typesToRegister {
-                        try registrar.registerNBPName(object: primaryName, type: nbpType, zone: nbpZone)
-                    }
-                }
-                self.serverIO = io
-                self.serverAddress = bound.boundAddress
-            } else {
-                isStandaloneRawMode = true
-                let bindSocket = configuration.socket ?? A2BootConstants.defaultSocket
-                if ownsIO {
-                    try await io.open(interface: interface, promiscuous: true)
-                }
-                guard lifecycleGeneration == gen else {
-                    if ownsIO { await io.close() }
-                    throw CancellationError()
-                }
-                let acquired: AppleTalkAddress
-                do {
-                    if let preferred = preferredAddress {
-                        try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-                        acquired = preferred
-                    } else if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-                              let resolved = await selfAddr.acquiredLocalAddress() {
-                        acquired = resolved
-                    } else {
-                        let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                            interface: interface,
-                            io: io,
-                            replySocket: bindSocket,
-                            fetchZoneList: false,
-                            probeTimeout: .milliseconds(350)
-                        )
-                        acquired = addr
-                        self.learnedLocalZone = discovery.myZone
-                    }
-                } catch {
-                    if ownsIO { await io.close() }
-                    throw error
-                }
-                guard lifecycleGeneration == gen else {
-                    if ownsIO { await io.close() }
-                    throw CancellationError()
-                }
-                self.serverIO = io
-                self.serverAddress = AppleTalkAddress(
-                    network: acquired.network,
-                    node: acquired.node,
-                    socket: bindSocket
-                )
-            }
+        let socket = try await link.open(socket: configuration.socket ?? A2BootConstants.defaultSocket)
+        guard lifecycleGeneration == gen else {
+            // `stop()` came meanwhile and has closed what this server owns.
+            await socket.close()
+            throw CancellationError()
         }
-
-        isRunning = true
+        do {
+            try registerNames(on: socket)
+        } catch {
+            await link.close(socket)
+            throw error
+        }
+        self.socket = socket
         readerTask = Task { [weak self] in
-            guard let self else { return }
-            await self.runReadLoop()
+            // Ends when the socket closes.
+            while !Task.isCancelled, let datagram = try? await socket.readDDP() {
+                await self?.handleIncomingDatagram(datagram)
+            }
         }
 
-        let bound = serverAddress!
+        let bound = socket.boundAddress
+        let types = store.registeredNBPTypes
         let boundStr = "\(bound.network).\(bound.node).\(bound.socket)"
         a2BootLogger.info(
-            "A2BootServer '\(primaryName)' listening on \(boundStr) advertising [\(typesToRegister.joined(separator: ", "))]"
+            "A2BootServer '\(configuration.serverName)' listening on \(boundStr) advertising [\(types.joined(separator: ", "))]"
         )
-        await onEvent?(.started(address: boundStr, interface: interfaceName, registeredTypes: typesToRegister))
+        await onEvent?(.started(address: boundStr, interface: interfaceName, registeredTypes: types))
         return bound
     }
 
@@ -733,29 +179,27 @@ public actor A2BootServer {
     public func stop() async {
         lifecycleGeneration &+= 1
         isStarting = false
-        guard isRunning || serverIO != nil else { return }
-        isRunning = false
-
+        let open = socket
+        socket = nil
         readerTask?.cancel()
         readerTask = nil
         responder.removeAll()
         activeStages.removeAll()
-
-        switch mode {
-        case .node:
-            await serverIO?.close()
-        case .standalone(_, _, _, let ownsIO):
-            if ownsIO {
-                await serverIO?.close()
-            }
-        }
-
-        serverIO = nil
-        serverAddress = nil
+        await link.close(open)
+        guard open != nil else { return }
         await onEvent?(.stopped)
     }
 
-    /// Reload Stage 0–2 boot files from disk and update live NBP registrations if supported.
+    /// Registers one name per loaded boot file (`"Apple //gs"`, `"Apple //e Boot"`, `"ProDOS16 Image"`),
+    /// and removes those of files that are gone.
+    private func registerNames(on socket: any AppleTalkServerSocket) throws {
+        let object = NBPNameMatcher.fitted(configuration.serverName)
+        try socket.replaceNBPNames(store.registeredNBPTypes.map {
+            NBPName(object: object, type: $0, zone: configuration.zone)
+        })
+    }
+
+    /// Reload Stage 0–2 boot files from disk and update the registered names.
     @discardableResult
     public func reloadBootFiles() -> [A2BootFileInfo] {
         let refreshed = A2BootBlockStore.load(
@@ -766,23 +210,15 @@ public actor A2BootServer {
         )
         self.store = refreshed
 
-        let primaryName = NBPNameMatcher.fitted(configuration.serverName)
-        let nbpZone = configuration.zone.isEmpty ? "*" : configuration.zone
-        if let muxChild = serverIO as? AppleTalkDatagramMultiplexer.ChildSocket {
-            muxChild.replaceNBPNames(refreshed.registeredNBPTypes.map { (primaryName, $0, nbpZone) })
-        } else if let registrar = serverIO as? any AppleTalkNameRegistering {
-            for nbpType in refreshed.registeredNBPTypes {
-                try? registrar.registerNBPName(object: primaryName, type: nbpType, zone: nbpZone)
-            }
-        }
+        if let socket { try? registerNames(on: socket) }
         return refreshed.metadata
     }
 
     /// Return a live status snapshot of the `a2boot` responder.
     public func snapshot(afpRunning: Bool = false, afpConnectedClients: Int = 0) -> A2BootServerSnapshot {
-        let boundStr = serverAddress.map { "\($0.network).\($0.node).\($0.socket)" }
+        let boundStr = (socket?.boundAddress).map { "\($0.network).\($0.node).\($0.socket)" }
         return A2BootServerSnapshot(
-            isRunning: isRunning,
+            isRunning: socket != nil,
             serverName: configuration.serverName,
             zone: configuration.zone.isEmpty ? "*" : configuration.zone,
             interface: interfaceName,
@@ -801,70 +237,9 @@ public actor A2BootServer {
 
     // MARK: - Receive Loop
 
-    private func runReadLoop() async {
-        guard let io = serverIO else { return }
-        while !Task.isCancelled && isRunning {
-            do {
-                if let datagram = try await io.readDDP() {
-                    await handleIncomingDatagram(datagram)
-                } else {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
-            } catch is CancellationError {
-                break
-            } catch AppleTalkIOError.deviceClosed {
-                break
-            } catch {
-                if isRunning {
-                    a2BootLogger.debug("A2BootServer read error: \(error)")
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
-            }
-        }
-    }
-
     private func handleIncomingDatagram(_ datagram: AppleTalkDatagram) async {
-        guard let srvAddr = serverAddress else { return }
-
-        if isStandaloneRawMode {
-            let isNBPLookupForLocalNet = datagram.destinationNode == 0x00
-                && (datagram.destinationNet == srvAddr.network || datagram.destinationNet == 0)
-                && datagram.protocolType == DDPConstants.protocolNBP
-                && datagram.destinationSocket == NBPConstants.nisSocket
-            let isForUs = datagram.destinationNode == srvAddr.node
-                || datagram.destinationNode == 0xFF
-                || isNBPLookupForLocalNet
-            guard isForUs else { return }
-
-            let isOwnEcho = datagram.sourceNode == srvAddr.node
-                && (datagram.sourceNet == srvAddr.network || datagram.sourceNet == 0)
-            if isOwnEcho { return }
-
-            if datagram.protocolType == DDPConstants.protocolNBP
-                && datagram.destinationSocket == NBPConstants.nisSocket {
-                await serverIO?.answerNBPLookup(
-                    datagram, at: srvAddr, localZone: learnedLocalZone, names: registeredNames(socket: srvAddr.socket)
-                )
-                return
-            }
-
-            guard datagram.destinationSocket == srvAddr.socket else { return }
-        }
-
-        if datagram.protocolType == DDPConstants.protocolATP {
+        if socket != nil, datagram.protocolType == DDPConstants.protocolATP {
             await handleATPDatagram(datagram)
-        }
-    }
-
-    /// The names to answer lookups with on a transport of our own: one per loaded Apple II boot
-    /// file (`"Apple //gs"`, `"Apple //e Boot"`, `"ProDOS16 Image"`).
-    private func registeredNames(socket: UInt8) -> [NBPRegisteredName] {
-        let object = NBPNameMatcher.fitted(configuration.serverName)
-        return store.registeredNBPTypes.enumerated().map { index, type in
-            NBPRegisteredName(
-                object: object, type: type, zone: configuration.zone,
-                socket: socket, enumerator: UInt8(truncatingIfNeeded: index)
-            )
         }
     }
 
@@ -989,11 +364,11 @@ public actor A2BootServer {
 
     /// Send an answer to the socket that asked.
     private func sendReply(_ packets: [Data], to transaction: ATPRequest) async {
-        guard let io = serverIO, let address = serverAddress else { return }
-        try? await io.sendReply(
+        guard let socket else { return }
+        try? await socket.sendReply(
             packets,
             to: transaction.requester,
-            from: address.socket,
+            from: socket.boundAddress.socket,
             protocolType: DDPConstants.protocolATP,
             replyingTo: transaction.linkSource
         )

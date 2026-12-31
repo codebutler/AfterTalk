@@ -198,7 +198,7 @@ struct AppleTalkSocketHostTests {
 
     @Test("A transport with one socket gives out that one")
     func singleSocket() async throws {
-        let link = FakeLink(address: AppleTalkAddress(network: 42, node: 9, socket: 130), singleSocket: true)
+        let link = FakeLink(address: AppleTalkAddress(network: 42, node: 9, socket: 130), localTalk: false, singleSocket: true)
         let host = makeHost(link)
         try await host.start()
         #expect(host.hasSingleSocket)
@@ -207,6 +207,25 @@ struct AppleTalkSocketHostTests {
         #expect(throws: AppleTalkNodeError.noFreeSocket) { try host.openSocket() }
         link.deliver(datagram(to: AppleTalkAddress(network: 42, node: 9, socket: 130), [1]))
         #expect(try await socket.readDDP()?.payload == Data([1]))
+
+        // The macOS helper reports a broadcast lookup as one for its own socket. Replies to the
+        // server's own lookups come the same way and are for the server.
+        try socket.registerNBPName(object: "Files", type: "AFPServer", zone: "*")
+        let request = lookup("AFPServer", to: 42).payload
+        link.deliver(datagram(to: socket.boundAddress, type: DDPConstants.protocolNBP, Array(request)))
+        let answer = try await reply(on: link)
+        #expect(answer.tuples.map(\.socket) == [130])
+        link.deliver(datagram(to: socket.boundAddress, type: DDPConstants.protocolNBP, Array(answer.sent.payload)))
+        #expect(try await socket.readDDP()?.payload == answer.sent.payload)
+
+        // A router's lookup names the zone, which the helper has learned.
+        await link.setZone("Lab")
+        link.deliver(datagram(to: socket.boundAddress, type: DDPConstants.protocolNBP, Array(lookup("AFPServer", zone: "Attic", to: 42).payload)))
+        link.deliver(datagram(to: socket.boundAddress, type: DDPConstants.protocolNBP, Array(lookup("AFPServer", zone: "Lab", to: 42).payload)))
+        #expect(try await reply(on: link, after: 1).tuples.map(\.socket) == [130])
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await link.sent(type: DDPConstants.protocolNBP).count == 2) // None for the other zone.
+
         await socket.close()
         #expect(try host.openSocket().number == 130)
         await host.stop()

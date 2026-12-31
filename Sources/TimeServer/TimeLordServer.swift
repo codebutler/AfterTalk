@@ -40,8 +40,8 @@ public struct TimeLordServerConfiguration: Sendable, Equatable {
     /// `_SetDateTime` `0xA03A` without applying PRAM GMT offset via `_ReadLocation` `0xA0E4`).
     public var timeZoneMode: TimeLordTimeZoneMode
     /// Optional explicit DDP socket number. When `nil`, allocates a dynamic socket (DAS `128...254`,
-    /// Ch. 4 p. 4-5) on `AppleTalkNode` or defaults to ``TimeLordConstants/defaultStandaloneSocket``
-    /// (`204`) in standalone mode.
+    /// Ch. 4 p. 4-5) on a shared node, or ``TimeLordConstants/defaultStandaloneSocket`` (`204`) on a
+    /// transport of the server's own.
     public var socket: UInt8?
 
     /// Create a TimeLord server configuration (defaults to `.local` time to match `Timelord 1.4`
@@ -172,9 +172,8 @@ public struct TimeLordServerSnapshot: Sendable, Equatable {
 
 // MARK: - TimeLord Server Actor
 
-/// AppleTalk ATP TimeLord server supporting both a shared `AppleTalkNode` and
-/// standalone `AppleTalkDatagramIO` (`LocalAppleTalkService`, `LToUDPService`,
-/// `AURPTunnelService`, `XPCDDPDatagramIO`).
+/// AppleTalk ATP TimeLord server. It listens on one socket, of a node that it shares or of a
+/// transport of its own (`AppleTalkServerLink`), which also answers name lookups for it.
 ///
 /// Implements both ATP transaction modes defined in *Inside AppleTalk, Second Edition*, Ch. 9:
 /// - **At-Least-Once (ALO, `XO = 0`, pp. 9-5–9-6)**: answers every `TReq` directly with a fresh
@@ -185,26 +184,18 @@ public struct TimeLordServerSnapshot: Sendable, Equatable {
 ///   `TResp` on duplicate `TReq` without double-counting, resets the release timer on replay, and
 ///   frees the entry immediately upon receiving a matching `TRel` (`0xC0`).
 public actor TimeLordServer {
-    private enum Mode {
-        case node(AppleTalkNode)
-        case standalone(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
-    }
-
     private static let maxRecentSyncs = 50
 
     /// Immutable server configuration provided at initialization.
     public let configuration: TimeLordServerConfiguration
-    private let mode: Mode
+    private let link: AppleTalkServerLink
+    private let interfaceName: String
+    private let socketNumber: UInt8?
     private let clock: @Sendable () -> Date
     private let timeZone: TimeZone
     private let onEvent: (@Sendable (TimeLordServerEvent) async -> Void)?
 
-    private var serverIO: (any AppleTalkDatagramIO)?
-    private var serverAddress: AppleTalkAddress?
-    private var interfaceName: String = ""
-    private var learnedLocalZone: String?
-    private var isStandaloneMode = false
-    private var isRunning = false
+    private var socket: (any AppleTalkServerSocket)?
     private var startedAt: Date?
 
     private var readerTask: Task<Void, Never>?
@@ -215,24 +206,24 @@ public actor TimeLordServer {
     private var invalidRequests: UInt64 = 0
     private var recentSyncs: [TimeLordSyncRecord] = []
 
-    /// Create a TimeLord server running on an existing shared `AppleTalkNode`
-    /// (which handles address acquisition, NBP NIS registration, and socket multiplexing).
+    /// Create a TimeLord server on a node that is running already.
     public init(
-        node: AppleTalkNode,
+        node: any AppleTalkSocketSource,
         configuration: TimeLordServerConfiguration = TimeLordServerConfiguration(),
         clock: (@Sendable () -> Date)? = nil,
         timeZone: TimeZone = .current,
         onEvent: (@Sendable (TimeLordServerEvent) async -> Void)? = nil
     ) {
-        self.mode = .node(node)
+        self.link = .shared(node)
+        self.interfaceName = "node"
+        self.socketNumber = configuration.socket
         self.configuration = configuration
         self.clock = clock ?? { Date() }
         self.timeZone = timeZone
         self.onEvent = onEvent
     }
 
-    /// Create a standalone TimeLord server running directly over any `AppleTalkDatagramIO`
-    /// (handling its own address acquisition and NBP `LkUp`/`FwdReq` responses on socket 2).
+    /// Create a TimeLord server on a transport that nothing else reads from.
     public init(
         io: any AppleTalkDatagramIO,
         interface: String,
@@ -243,16 +234,18 @@ public actor TimeLordServer {
         timeZone: TimeZone = .current,
         onEvent: (@Sendable (TimeLordServerEvent) async -> Void)? = nil
     ) {
-        self.mode = .standalone(io: io, interface: interface, preferredAddress: localAddress, ownsIO: ownsIO)
-        self.configuration = configuration
+        self.link = AppleTalkServerLink(io: io, interface: interface, address: localAddress, ownsIO: ownsIO)
         self.interfaceName = interface
+        self.socketNumber = configuration.socket ?? TimeLordConstants.defaultStandaloneSocket
+        self.configuration = configuration
         self.clock = clock ?? { Date() }
         self.timeZone = timeZone
         self.onEvent = onEvent
     }
 
-    /// Bound AppleTalk internet socket address while running, or `nil` when stopped.
-    public var listeningAddress: AppleTalkAddress? { serverAddress }
+    /// Bound AppleTalk internet socket address while running, or `nil` when stopped. It changes when
+    /// the transport learns its network number from a router.
+    public var listeningAddress: AppleTalkAddress? { socket?.boundAddress }
 
     private var isStarting = false
     private var lifecycleGeneration: UInt64 = 0
@@ -261,13 +254,7 @@ public actor TimeLordServer {
     /// and begin answering ATP time requests.
     @discardableResult
     public func start() async throws -> AppleTalkAddress {
-        guard !isRunning else {
-            return serverAddress ?? AppleTalkAddress(
-                network: 0,
-                node: 0,
-                socket: configuration.socket ?? TimeLordConstants.defaultStandaloneSocket
-            )
-        }
+        if let socket { return socket.boundAddress }
         guard !isStarting else { throw CancellationError() }
         isStarting = true
         lifecycleGeneration &+= 1
@@ -280,85 +267,28 @@ public actor TimeLordServer {
 
         let primaryName = NBPNameMatcher.fitted(configuration.serverName)
 
-        switch mode {
-        case .node(let node):
-            isStandaloneMode = false
-            let socket = try await node.openSocket(configuration.socket)
-            guard lifecycleGeneration == gen else {
-                await socket.close()
-                throw CancellationError()
-            }
-            do {
-                try socket.registerNBPName(
-                    object: primaryName,
-                    type: TimeLordConstants.nbpType,
-                    zone: configuration.zone
-                )
-            } catch {
-                await socket.close()
-                throw error
-            }
-            self.serverIO = socket
-            self.serverAddress = socket.address
-            self.interfaceName = "node"
-
-        case .standalone(let io, let interface, let preferredAddress, let ownsIO):
-            isStandaloneMode = true
-            self.interfaceName = interface
-            let bindSocket = configuration.socket ?? TimeLordConstants.defaultStandaloneSocket
-            if ownsIO {
-                try await io.open(interface: interface, promiscuous: true)
-            }
-            guard lifecycleGeneration == gen else {
-                if ownsIO { await io.close() }
-                throw CancellationError()
-            }
-            let acquired: AppleTalkAddress
-            do {
-                if let preferred = preferredAddress {
-                    try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-                    acquired = preferred
-                } else if let selfAddressing = io as? any AppleTalkSelfAddressingIO,
-                          let assigned = await selfAddressing.acquiredLocalAddress(), assigned.network != 0 {
-                    // The transport already owns an address (LToUDP, TashTalk). Without a network
-                    // number it is not complete: the discovery below keeps it and asks a router.
-                    acquired = assigned
-                } else {
-                    let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: interface,
-                        io: io,
-                        replySocket: bindSocket,
-                        fetchZoneList: false,
-                        probeTimeout: .milliseconds(350)
-                    )
-                    acquired = addr
-                    self.learnedLocalZone = discovery.myZone
-                }
-            } catch {
-                if ownsIO { await io.close() }
-                throw error
-            }
-            guard lifecycleGeneration == gen else {
-                if ownsIO { await io.close() }
-                throw CancellationError()
-            }
-            self.serverIO = io
-            self.serverAddress = AppleTalkAddress(
-                network: acquired.network,
-                node: acquired.node,
-                socket: bindSocket
-            )
+        let socket = try await link.open(socket: socketNumber)
+        guard lifecycleGeneration == gen else {
+            // `stop()` came meanwhile and has closed what this server owns.
+            await socket.close()
+            throw CancellationError()
         }
-
-        isRunning = true
+        do {
+            try socket.registerNBPName(object: primaryName, type: TimeLordConstants.nbpType, zone: configuration.zone)
+        } catch {
+            await link.close(socket)
+            throw error
+        }
+        self.socket = socket
         startedAt = clock()
-
         readerTask = Task { [weak self] in
-            guard let self else { return }
-            await self.runReadLoop()
+            // Ends when the socket closes.
+            while !Task.isCancelled, let datagram = try? await socket.readDDP() {
+                await self?.handleIncomingDatagram(datagram)
+            }
         }
 
-        let bound = serverAddress!
+        let bound = socket.boundAddress
         timeLordLogger.info(
             "TimeLordServer '\(primaryName):\(TimeLordConstants.nbpType)@\(configuration.zone)' listening on \(bound.network).\(bound.node).\(bound.socket) (mode: \(configuration.timeZoneMode.rawValue))"
         )
@@ -370,36 +300,24 @@ public actor TimeLordServer {
     public func stop() async {
         lifecycleGeneration &+= 1
         isStarting = false
-        guard isRunning || serverIO != nil else { return }
-        isRunning = false
-
+        let open = socket
+        socket = nil
+        startedAt = nil
         readerTask?.cancel()
         readerTask = nil
         responder.removeAll()
-
-        switch mode {
-        case .node:
-            await serverIO?.close()
-        case .standalone(_, _, _, let ownsIO):
-            if ownsIO {
-                await serverIO?.close()
-            }
-        }
-
-        serverIO = nil
-        serverAddress = nil
-        startedAt = nil
-
+        await link.close(open)
+        guard open != nil else { return }
         await onEvent?(.stopped)
     }
 
     /// Return an actor-safe live status snapshot for CLI status displays and Platinum GUI tables.
     public func snapshot() -> TimeLordServerSnapshot {
         TimeLordServerSnapshot(
-            isRunning: isRunning,
+            isRunning: socket != nil,
             serverName: configuration.serverName,
             interface: interfaceName,
-            boundAddress: serverAddress,
+            boundAddress: socket?.boundAddress,
             timeZoneMode: configuration.timeZoneMode,
             requestsServed: requestsServed,
             invalidRequests: invalidRequests,
@@ -410,82 +328,9 @@ public actor TimeLordServer {
 
     // MARK: - Receive Loop
 
-    /// Continuously poll `serverIO.readDDP()` until stopped or cancelled.
-    private func runReadLoop() async {
-        guard let io = serverIO else { return }
-        while !Task.isCancelled && isRunning {
-            do {
-                if let datagram = try await io.readDDP() {
-                    await handleIncomingDatagram(datagram)
-                } else {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
-            } catch is CancellationError {
-                break
-            } catch AppleTalkIOError.deviceClosed {
-                break
-            } catch {
-                if isRunning {
-                    timeLordLogger.debug("TimeLordServer read error: \(error)")
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
-            }
-        }
-    }
-
-    /// Takes over the address that a self-addressing transport has now. TashTalk picks its node after
-    /// the port opens, and a LocalTalk node learns its network number only from a router's RTMP
-    /// broadcast (*Inside AppleTalk, 2nd Ed.*, Ch. 4 and 5), which may be long after the start.
-    private func refreshStandaloneAddress() async {
-        guard isStandaloneMode,
-              let selfAddressing = serverIO as? any AppleTalkSelfAddressingIO,
-              let live = await selfAddressing.acquiredLocalAddress(), live.network != 0,
-              let known = serverAddress, known.network != live.network || known.node != live.node else { return }
-        serverAddress = AppleTalkAddress(network: live.network, node: live.node, socket: known.socket)
-    }
-
-    /// Filter and dispatch an incoming DDP datagram to standalone NBP NIS handling or ATP handling.
     private func handleIncomingDatagram(_ datagram: AppleTalkDatagram) async {
-        await refreshStandaloneAddress()
-        guard let srvAddr = serverAddress else { return }
-
-        if isStandaloneMode {
-            // Standalone mode sees all cable traffic: accept unicast to our node, cable broadcast 0xFF,
-            // and Phase 2 zone-multicast NBP LkUp packets addressed to node 0x00 on NIS socket 2
-            // (Inside AppleTalk Ch. 7 & Ch. 8).
-            let isNBPLookupForLocalNet = datagram.destinationNode == 0x00
-                && (datagram.destinationNet == srvAddr.network || datagram.destinationNet == 0)
-                && datagram.protocolType == DDPConstants.protocolNBP
-                && datagram.destinationSocket == NBPConstants.nisSocket
-            let isForUs = datagram.destinationNode == srvAddr.node
-                || datagram.destinationNode == 0xFF
-                || isNBPLookupForLocalNet
-            guard isForUs else { return }
-
-            // Drop looped-back echoes of our own transmitted packets.
-            let isOwnEcho = datagram.sourceNode == srvAddr.node
-                && (datagram.sourceNet == srvAddr.network || datagram.sourceNet == 0)
-            if isOwnEcho { return }
-
-            // Answer NBP lookups on SAS socket 2 (NIS, Inside AppleTalk Ch. 7 p. 7-10 & App. C Fig. C-4).
-            if datagram.protocolType == DDPConstants.protocolNBP
-                && datagram.destinationSocket == NBPConstants.nisSocket {
-                await serverIO?.answerNBPLookup(datagram, at: srvAddr, localZone: learnedLocalZone, names: [
-                    NBPRegisteredName(
-                        object: NBPNameMatcher.fitted(configuration.serverName),
-                        type: TimeLordConstants.nbpType,
-                        zone: configuration.zone,
-                        socket: srvAddr.socket
-                    ),
-                ])
-                return
-            }
-
-            guard datagram.destinationSocket == srvAddr.socket else { return }
-        }
-
-        // Dispatch DDP protocol type 3 (ATP, Inside AppleTalk Ch. 9 & App. C Fig. C-3) to TimeLord.
-        if datagram.protocolType == DDPConstants.protocolATP {
+        // DDP protocol type 3 (ATP, Inside AppleTalk Ch. 9 & App. C Fig. C-3).
+        if socket != nil, datagram.protocolType == DDPConstants.protocolATP {
             await handleATPDatagram(datagram)
         }
     }
@@ -557,14 +402,13 @@ public actor TimeLordServer {
         }
     }
 
-    /// Transmit an ATP `TResp` back to `destination`, reusing direct link MAC when supported.
     /// Send an answer to the socket that asked.
     private func sendReply(_ packets: [Data], to transaction: ATPRequest) async {
-        guard let io = serverIO, let address = serverAddress else { return }
-        try? await io.sendReply(
+        guard let socket else { return }
+        try? await socket.sendReply(
             packets,
             to: transaction.requester,
-            from: address.socket,
+            from: socket.boundAddress.socket,
             protocolType: DDPConstants.protocolATP,
             replyingTo: transaction.linkSource
         )
