@@ -438,7 +438,7 @@ struct SignedAdminHTTPTests {
             // The body never comes, so the server is still waiting for it when it stops.
             let request = "PUT /api/v1/transfers/1?path=/x HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n"
             try await client.writeAndFlush(ByteBuffer(string: request))
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .microseconds(Int.random(in: 0...400)))
             await server.stop()
             // The server closes its connections when it stops.
             try await client.closeFuture.get()

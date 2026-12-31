@@ -12,24 +12,29 @@ import NIOCore
 /// afterwards waits forever, because its call never reaches the event loop, and SwiftNIO reports
 /// the lost promise as a fatal error in debug builds.
 final class AdminConnectionTracker: @unchecked Sendable {
-    /// Longest wait for tasks in ``shutDown()``. A request that itself stops the listener cannot
+    /// Longest wait for tasks in ``shutDown(_:)``. A request that itself stops the listener cannot
     /// finish before it.
     private static let shutdownTimeout: Duration = .seconds(5)
 
     private let lock = NSLock()
     private var channels: [ObjectIdentifier: any Channel] = [:]
     private var runningTasks = 0
+    private var isShutDown = false
 
-    /// Remembers an accepted connection until it closes.
+    /// Remembers an accepted connection until it closes. After ``shutDown(_:)`` it is closed at once.
     func add(_ channel: any Channel) {
         let id = ObjectIdentifier(channel)
-        lock.withLock { channels[id] = channel }
+        let isLate = lock.withLock {
+            channels[id] = channel
+            return isShutDown
+        }
+        if isLate { channel.close(promise: nil) }
         channel.closeFuture.whenComplete { [self] _ in
             lock.withLock { _ = channels.removeValue(forKey: id) }
         }
     }
 
-    /// Runs `work` in a task that ``shutDown()`` waits for.
+    /// Runs `work` in a task that ``shutDown(_:)`` waits for.
     func run(_ work: @escaping @Sendable () async -> Void) {
         lock.withLock { runningTasks += 1 }
         Task {
@@ -39,9 +44,18 @@ final class AdminConnectionTracker: @unchecked Sendable {
     }
 
     /// Closes all connections and waits until their tasks have ended. Call it after the listening
-    /// channel has closed and before the event loops shut down.
-    func shutDown() async {
-        for channel in lock.withLock({ Array(channels.values) }) {
+    /// channel has closed and before the event loops of `group` shut down.
+    func shutDown(_ group: any EventLoopGroup) async {
+        // A connection accepted just before is still on its way to `add(_:)`, on the event loops'
+        // queues. One left there would stay open for good, and its client would wait forever.
+        for loop in group.makeIterator() {
+            try? await loop.submit {}.get()
+        }
+        let open = lock.withLock {
+            isShutDown = true
+            return Array(channels.values)
+        }
+        for channel in open {
             try? await channel.close().get()
         }
         let deadline = ContinuousClock.now + Self.shutdownTimeout
