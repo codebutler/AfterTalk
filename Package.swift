@@ -34,6 +34,12 @@ var packageTargets: [Target] = [
         path: "Sources/CBigIntMath"
     ),
 
+    // Limits the Linux packages' network capabilities to one group; empty elsewhere
+    .target(
+        name: "CLinuxCapabilities",
+        path: "Sources/CLinuxCapabilities"
+    ),
+
     // Shared AFP Protocol definitions
     .target(
         name: "Shared",
@@ -62,6 +68,7 @@ var packageTargets: [Target] = [
         name: "AppleTalkCore",
         dependencies: [
             "Utilities",
+            .target(name: "CLinuxCapabilities", condition: .when(platforms: [.linux])),
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),

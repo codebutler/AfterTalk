@@ -226,7 +226,7 @@ for arch_pair in "x86_64:amd64" "aarch64:arm64"; do
     echo "FAIL: ${postinst_file} is not executable" >&2
     exit 1
   fi
-  if ! grep -Fq "setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft /usr/bin/AfterTalkGUI" "$postinst_file"; then
+  if ! grep -Fq "setcap cap_net_raw,cap_net_bind_service=p /usr/bin/aft /usr/bin/AfterTalkGUI" "$postinst_file"; then
     echo "FAIL: ${postinst_file} missing setcap command" >&2
     exit 1
   fi
@@ -267,7 +267,7 @@ for arch_pair in "x86_64:amd64" "aarch64:arm64"; do
     echo "FAIL: ${cli_postinst_file} is not executable" >&2
     exit 1
   fi
-  if ! grep -Fq "setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft" "$cli_postinst_file"; then
+  if ! grep -Fq "setcap cap_net_raw,cap_net_bind_service=p /usr/bin/aft" "$cli_postinst_file"; then
     echo "FAIL: ${cli_postinst_file} missing setcap command for /usr/bin/aft" >&2
     exit 1
   fi

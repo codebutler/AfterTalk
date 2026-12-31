@@ -63,7 +63,7 @@ check_contains("PKGBUILD-bin", [
 check_contains("aftertalk.install", [
     "post_install()",
     "post_upgrade()",
-    "cap_net_raw,cap_net_admin=eip",
+    "cap_net_raw,cap_net_bind_service=p",
     "/usr/bin/aft",
     "/usr/bin/AfterTalkGUI",
     "|| true",
