@@ -846,7 +846,6 @@ struct ChooserBodyView: Screen {
             ana.requestInventory(for: machine, useHelper: useHelper(for: machine))
         }
         MenuItem("Message...") { [self] in
-            ana.messageTitleDraft = "Message from Administrator"
             ana.messageBodyDraft = ""
             ana.showSendMessageModal = true
         }

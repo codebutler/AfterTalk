@@ -429,7 +429,25 @@ Verified in `Remote Desktop` (`FUN_00062de8 @ 0x00062de8`, `FUN_00004cfc @ 0x000
 
 ### 6.2 Core Administration Commands
 - **Inventory / Reports (`0x16` System Info, `0x18` SW Version, `0x1A` File Search, `0x37` SW Diff, `0x39` Disk Usage, `0x1C` Custom):** Requires `naprivs & 0x80000010` (`Handler_0x16 @ 0x0002d584`).
-- **Send Message (`0x1E`):** Requires `naprivs & 0x80000001` (`Handler_0x1e @ 0x0003b8e8`); fails with `0x18` if screen sharing or `0x1E` if screen locked.
+  - **Live capture:** the real `Network Assistant` 4.0 admin on Mac OS 9.0.4 against client 3.6.1 on Mac OS 8.1 (Quadra 650, SheepShaver and Basilisk II on one Ethernet bridge). Multi-byte fields are big-endian.
+  - **`0x16` System Information:** the request body is a `UInt32` option mask (`0`, or `0x0F` with every option chosen). The client answers status `0` on `0x0000`, then sends the report as its own **`0x17`** datagram of `380` B, and repeats it until the admin acknowledges it on `0x0000` with the 3 bytes `[0x0017][0x00]`.
+
+    | Offset | Type | Field |
+    |-------:|------|-------|
+    | `+0x04` | `UInt32` | System version (`Gestalt('sysv')`) |
+    | `+0x08` | `UInt32` | Installed memory in bytes |
+    | `+0x10` | `UInt32` | Memory used by the system in bytes |
+    | `+0x14` / `+0x18` | `UInt32` | Startup disk free / total, in KB |
+    | `+0x1C` | `UInt16` | Processor (`Gestalt('proc')`; `5` = 68040) |
+    | `+0x1E` / `+0x20` / `+0x22` | `UInt16` | Main screen height / width / depth |
+    | `+0x2E` | `NumVersion` | AppleTalk version (`0x3C308000` = 60.3) |
+    | `+0xA6` / `+0xAA` | `NumVersion` | Open Transport / TCP/IP versions |
+    | `+0xAF` | 6 B | Ethernet address |
+
+    There is no model name and no uptime in it; the admin's own report says `Not Supported` for the hardware vendor.
+  - **`0x39` Hard Disk:** the request body is `0xFFFFFFFF`. The reply is a **`0x3A`** datagram, acknowledged the same way: `UInt32` `1`, `UInt16` count, then `80` B per volume with a `Str27` name at `+0x00`, total KB at `+0x20` and free KB at `+0x24`. Clients 3.6.1 and 4.0.3 answer it on Mac OS 8.1, although the 4.0 admin only offers it for Mac OS 9.0 and later.
+- **Send Message (`0x1E`):** Requires `naprivs & 0x80000001` (`Handler_0x1e @ 0x0003b8e8`); fails with `0x18` if screen sharing or `0x1E` if screen locked. Messages sent while one is on screen are accepted and shown one after another. The body is always `320` B: `Str31` admin user name at `+0x00` (empty unless Macintosh Manager set one), `Str31` admin computer name at `+0x20`, `Str255` text at `+0x40`. There is no title field: the client's window is always "Important message for you…" with "From: Administrator (workstation “*computer*”)" above the text (live capture as above).
+- **Open Application (`0x42`):** Byte `+53` chooses how classic clients look for the application (3.6.1 and 4.0.3 on Mac OS 8.1, live). Set: by the creator at `+0x00`, and the name at `+0x14` is ignored, so creator `0` with any name opens an arbitrary application. Clear: by name, with creator `0` for any; status `4` means that nothing has the name. The file type at `+0x04` must be `'APPL'`; with `0` the client does not answer. A request with the same transaction ID (`+0x56`) as the one before it, even from an earlier login, gets the earlier status again and opens nothing.
 - **Real-Time Two-Way Text Chat (`0x0035` Admin→Client / `0x0036` Client→Admin):** Requires `naprivs & 0x80000001` (`ARD Agent` `Handler_0x35 @ 0x0003b56c`, `FUN_0000ec88 @ 0x0000ec88`; `Remote Desktop` `FUN_000639e0 @ 0x000639e0`; Classic Mac OS 9 `Network Assistant Startup` v4.0.3 `DLOG`/`DITL 15160` (`0x3B38` `"Text Chat With Administrator"`), `PROC_1003.bin @ 0x35c4`; live-verified via DDP socket `0x27` against Mac OS 9.2.2):
   - **`sub = 1` (Open Chat, `0x0035` Admin→Client, `258` B = `0x102`, RPC reply):** `+0x00`: `0x01`, `+0x01`: `0x00` pad, `+0x02..+0x21`: MacRoman Pascal `Str31` admin owner/user name (normally empty `0x00` when Macintosh Manager is inactive; Classic Mac OS 9 displays non-empty `+0x02` in `DITL 15160` Item 5 on open), `+0x22..+0x41`: MacRoman Pascal `Str31` admin computer name (rendered as `Responses from “^0”:` in `DITL 15160` Item 7), `+0x42..+0x101`: zero padding. `Handler_0x35` replies on `0x0000` with 2-byte `Int16` BE `ANAStatusCode` (`0x0000` OK, `0x13` no privileges, `0x18` screen sharing mode 4 active, `0x1E` screen locked, `0x20` another admin already chatting). `Handler_0x35` uses a 1-slot mailbox (`*(int *)(...1f38 + 2)`): it replies `0x0000` from the network interrupt handler immediately, then takes ~60–150 ms for the foreground UI thread to open `DLOG 15160`, emit an unsolicited `0x01` beacon with `activity = 0x12`, and clear the mailbox — sending `sub=3` before the mailbox clears is silently dropped.
   - **`sub = 2` (Close Chat, `0x0035` / `0x0036`, `2` B `[0x02, 0x00]`, RPC reply on `0x0035`):** `Handler_0x35` replies `0x0000` OK and wakes the UI thread to dispose `DLOG 15160` and restore the previous frontmost process. Must be transmitted and acknowledged **before** `0x7D02` logout (otherwise the agent rejects `0x0035 sub=2` with `-6409` unauthenticated and leaves the dialog open until its 30 s watchdog fires).

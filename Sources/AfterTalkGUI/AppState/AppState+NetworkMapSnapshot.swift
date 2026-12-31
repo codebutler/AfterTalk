@@ -411,7 +411,7 @@ extension AppState {
 
             let hint = knownAFPMachineByName[host.name.lowercased()]
             let osVersion = matchedANA?.inventory?.osVersion ?? host.anaEndpoint?.osVersion ?? hint?.osVersion
-            let machineModel = matchedANA?.inventory?.machineModel ?? hint?.machineType
+            let machineModel = matchedANA?.reportedModel ?? hint?.machineType
             let macAddress = matchedANA?.inventory?.macAddress
 
             let resolvedIface = rawIface.isEmpty ? selectedInterfaceName : rawIface

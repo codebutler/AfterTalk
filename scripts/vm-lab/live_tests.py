@@ -34,7 +34,10 @@ from live_mac import (  # noqa: E402
     Network,
     Server,
     appledouble_resource,
+    fetch_asset,
+    load_machine,
     log,
+    macbinary,
     print_screenshots,
     wait_until,
 )
@@ -168,6 +171,7 @@ class Lab:
         self.prints.mkdir()
         self.network = Network(f"aft{index}")
         self.shots = shots / name
+        self.cache = cache
         self.mac = Mac(desktop.machine, self.network, self.dir, cache, self.shots, 70 + index)
         self.relay_port = 7700 + index
         self.servers: List[Server] = []
@@ -736,6 +740,152 @@ def dial(lab: Lab, modem: Server) -> None:
     mac.wait_stable()
 
 
+# Network Assistant 4.0's client installer. The Mac OS 8.1 disk already has client 3.6.1, set up with
+# the password that `aft ana` uses unless told otherwise.
+ASSISTANT_IMAGE = "ana/ANA4_Client.raw.img"
+ASSISTANT_SHA256 = "9a3fc39d120c081bdbd083c6b017be27d61da3ae77c33383c97ccb4c799e6d7c"
+ASSISTANT_PARTS = ":Software Installers:Network Assistant Client:Network Assistant Parts:"
+ASSISTANT_CLIENT = "Network Assistant Startup"
+ASSISTANT_HOST = "Quadra 650 (OS 8.1)"
+
+
+def install_assistant_4(lab: Lab) -> None:
+    """Replace the Mac's Network Assistant client with version 4.0.3 before it starts."""
+    base = load_machine(lab.at.machine)["assetBaseUrl"]
+    image = lab.dir / "assistant.img"
+    shutil.copyfile(fetch_asset(base, ASSISTANT_IMAGE, lab.cache, ASSISTANT_SHA256), image)
+    client = lab.dir / "client.bin"
+    with HFSDisk(image) as disk:
+        disk.copy_out(ASSISTANT_PARTS + ASSISTANT_CLIENT, client)
+    with HFSDisk(lab.mac.disk) as disk:
+        disk.replace_file(":System Folder:Extensions:", ASSISTANT_CLIENT, client)
+
+
+def run_assistant(lab: Lab) -> None:
+    lab.boot()
+    mac, port = lab.mac, lab.network.add_host_port("an")
+
+    def ana(command: str, *args: str, ok: bool = True) -> str:
+        argv = [str(lab.aft), "ana", command, "--interface", port, *args]
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=90)
+        output = result.stdout + result.stderr
+        log(f"aft ana {command}: exit {result.returncode}\n{output[-1500:]}")
+        if (result.returncode == 0) != ok:
+            raise LiveMacError(f"aft ana {command} should have {'worked' if ok else 'failed'}")
+        return output
+
+    def shot_of(path: Path) -> bytes:
+        """A picture file as RGB rows, without the rows that `Mac.pixels` leaves out."""
+        rgb = subprocess.run(["convert", str(path), "-depth", "8", "rgb:-"], capture_output=True, check=True).stdout
+        return rgb[len(rgb) - len(mac.pixels()):]
+
+    def looks_like(picture: bytes, tolerance: int) -> bool:
+        """Whether nearly the whole screen matches. The rest allows for a cursor and rounded corners."""
+        screen = mac.pixels()
+        sample = range(0, len(screen), 97)
+        same = sum(abs(screen[i] - picture[i]) <= tolerance for i in sample)
+        return same > 0.98 * len(sample)
+
+    if ASSISTANT_HOST not in ana("list"):
+        raise LiveMacError("The Mac is missing from the list")
+    info = ana("info", ASSISTANT_HOST)
+    for fact in ("68040", "32 MB", "Mac OS 8.1", "640x480 (32-bit)", "Volumes:        Macintosh HD, Unix"):
+        if fact not in info:
+            raise LiveMacError(f"Computer Info lacks {fact!r}")
+
+    picture = lab.dir / "observed.png"
+    ana("observe", ASSISTANT_HOST, "--out", str(picture), "--duration", "2")
+    mac.wait_stable(1)
+    if not looks_like(shot_of(picture), 12):
+        raise LiveMacError("The observed picture differs from the Mac's screen")
+
+    # The window shows the sender on its first line and the message below the time.
+    ana("message", ASSISTANT_HOST, "Save your work")
+    mac.wait_ink(158, 150, 300, 160)
+    mac.wait_stable(1)
+    mac.screenshot("message")
+    # Another message waits for the one on screen.
+    ana("message", ASSISTANT_HOST, "Then log out")
+    for name in ("second-message", "messages-gone"):
+        mac.act(lambda: mac.key("Return"))
+        mac.screenshot(name)
+
+    ana("lock", ASSISTANT_HOST, "--message", "Eyes up front")
+    wait_until("the lock screen", lambda: not mac.shows(*lab.at.ready_pixel, STICKY_YELLOW), 20)
+    mac.screenshot("locked")
+    ana("unlock", ASSISTANT_HOST)
+    wait_until("the desktop to return", lambda: mac.shows(*lab.at.ready_pixel, STICKY_YELLOW), 20)
+
+    def redrawn(before: bytes) -> bool:
+        """Whether a window has opened. Selecting an icon changes far less of the screen."""
+        after = mac.pixels()
+        sample = range(0, len(after), 97)
+        return sum(after[i] != before[i] for i in sample) > 0.05 * len(sample)
+
+    before = mac.pixels()
+    ana("input", ASSISTANT_HOST, "--action", "double-click", "--x", str(lab.at.hard_disk[0]), "--y", str(lab.at.hard_disk[1]))
+    wait_until("the hard disk's window", lambda: redrawn(before), 20)
+    mac.wait_stable(1)
+    mac.screenshot("double-click")
+
+    before = mac.pixels()
+    if "No such application" not in ana("launch", ASSISTANT_HOST, "No Such App", ok=False):
+        raise LiveMacError("Opening a missing application should say so")
+    ana("launch", ASSISTANT_HOST, "SimpleText")
+    wait_until("SimpleText's window", lambda: redrawn(before), 30)
+    # The screen never rests while the insertion point blinks.
+    time.sleep(3)
+    ana("input", ASSISTANT_HOST, "--action", "type", "--text", "Typed by aft")
+    ana("input", ASSISTANT_HOST, "--action", "key", "--key", "s", "--modifiers", "command")
+    time.sleep(3)
+    ana("input", ASSISTANT_HOST, "--action", "type", "--text", "Note")
+    mac.screenshot("save")
+    mac.key("Return")
+    time.sleep(3)
+    mac.screenshot("saved")
+
+    data, resource = payload(21, 70_001), payload(22, 30_001)
+    package = lab.dir / "Sent.bin"
+    package.write_bytes(macbinary("Sent", data, resource))
+    ana("copy", ASSISTANT_HOST, str(package), "--dest", "desktop")
+
+    slide = lab.dir / "slide.png"
+    subprocess.run(["convert", "-size", f"{mac.width}x{mac.height}", "gradient:red-blue", str(slide)], check=True)
+    share = Server("share screen", [
+        str(lab.aft), "ana", "share-screen", ASSISTANT_HOST, "--interface", port, "--image", str(slide), "--duration", "25",
+    ], lab.dir / "share-screen.log")
+    lab.servers.append(share)
+    # Classic clients get 16-bit colour, so neighbouring shades merge.
+    expected = shot_of(slide)
+    wait_until("the shared picture", lambda: looks_like(expected, 12), 40)
+    mac.screenshot("shared")
+    share.stop()
+    wait_until("the shared picture to go", lambda: not looks_like(expected, 12), 60)
+
+    ana("shutdown", ASSISTANT_HOST)
+    mac.wait_power_off()
+    with HFSDisk(mac.disk) as disk:
+        note = disk.find(":", "Note")
+        if note is None or disk.read_file(note)[0] != b"Typed by aft":
+            raise LiveMacError(f"The typed note is wrong or missing: {note}")
+        got_data, got_resource = disk.read_file(":Desktop Folder:Sent")
+        # Bytes 16 to 255 of a resource fork belong to the system and the application
+        # (*Inside Macintosh: More Macintosh Toolbox*, Ch. 1), and the Mac fills in some of them.
+        if got_data != data or got_resource[:16] + got_resource[256:] != resource[:16] + resource[256:]:
+            raise LiveMacError("The copied file differs")
+
+
+def test_assistant(lab: Lab) -> None:
+    """Manage a Mac that has Network Assistant client 3.6.1"""
+    run_assistant(lab)
+
+
+def test_assistant_4(lab: Lab) -> None:
+    """Manage a Mac that has Network Assistant client 4.0.3"""
+    install_assistant_4(lab)
+    run_assistant(lab)
+
+
 TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "copy-7.5.5": (test_mount_and_copy, SYSTEM_755),
     "print-7.5.5": (test_print, SYSTEM_755),
@@ -751,6 +901,8 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "killed-7.5.5": (test_server_killed, SYSTEM_755),
     "macip-8.1": (test_macip, MAC_OS_81),
     "dial-8.1": (test_dial, MAC_OS_81),
+    "assistant-8.1": (test_assistant, MAC_OS_81),
+    "assistant4-8.1": (test_assistant_4, MAC_OS_81),
 }
 
 

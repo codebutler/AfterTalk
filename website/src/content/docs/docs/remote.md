@@ -88,7 +88,7 @@ Choose **Quit Applications…** to send a Quit Apple Event to every running appl
 
 ### Workstation controls & Timbuktu
 
-- **Info… & Message… (ANA & ARD 1.x)** — Inspect remote hardware, network, running apps, and mounted volumes (**Computer Info**), or pop up an administrator alert dialog (**Send Message**).
+- **Info… & Message… (ANA & ARD 1.x)** — See the Mac’s own report of its processor, memory, system, screen, network addresses, and volumes (**Computer Info**; what a Mac doesn’t report is left out), or show a message in the middle of its screen (**Send Message**). Further messages wait until the first one is dismissed.
 - **Lock Screen… / Unlock Screen (ANA & ARD 1.x)** — Engage or release the Screen Curtain with an optional custom message.
 - **Workstation management (ANA & ARD 1.x):** **Open Application…**, **Empty Trash**, **Log Out User**, **Sleep Computer…**, **Restart Computer…**, and **Shut Down Computer…**.
 - **Send FlashNote… (Timbuktu Pro 3–5)** — Send an instant FlashNote message to a Timbuktu host (from **Chooser → Actions…**, right-click, or the **FlashNote** button in the live Timbuktu remote screen toolbar).

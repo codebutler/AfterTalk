@@ -126,6 +126,12 @@ public enum ANAConstants {
     /// Fixed byte length of opcode `0x23` Screen Share Control packets (`0x21E` = `542` bytes;
     /// `ARD Agent` `Handler_0x23 @ 0x00012550`).
     public static let screenControlPacketSize: Int = 542
+    /// Opcode `0x1E` Send Message payload size (`0x140` = `320` bytes; ``ANAMessageRequest``).
+    public static let sendMessagePacketSize: Int = 320
+    /// Opcode `0x17` System Information report size (`0x17C` = `380` bytes; ``ANASystemInformation``).
+    public static let systemInfoReplySize: Int = 380
+    /// Size of one volume record in an opcode `0x3A` Hard Disk report (``ANAVolumeInformation``).
+    public static let hardDiskRecordSize: Int = 80
 
     /// Fixed byte length of opcode `0x05` Screen Share ARQ ACK/NACK packets (`0x16` = `22` bytes;
     /// `ARD Agent` `FUN_00035ea0`).
@@ -405,6 +411,13 @@ public enum ANAOpcodes {
     public static let discoveryProbe: UInt16 = 0x0015
     /// Admin → Agent: System Information / Inventory report (`naprivs & 0x80000010`).
     public static let systemInfoReport: UInt16 = 0x0016
+    /// Client → Admin: System Information report (`380` B; ``ANASystemInformation``). The client
+    /// repeats it until the admin acknowledges it.
+    public static let systemInfoReportReply: UInt16 = 0x0017
+    /// Admin → Client: Hard Disk report request.
+    public static let hardDiskReport: UInt16 = 0x0039
+    /// Client → Admin: Hard Disk report (``ANAVolumeInformation`` records), repeated until acknowledged.
+    public static let hardDiskReportReply: UInt16 = 0x003A
     /// Admin → Agent: Software Version report (`naprivs & 0x80000010`).
     public static let softwareVersionReport: UInt16 = 0x0018
     /// Admin → Agent: File Search report (`naprivs & 0x80000010`).
@@ -508,7 +521,11 @@ public struct ANAStatusCode: RawRepresentable, Sendable, Equatable, Hashable, Cu
     public static let generalError = ANAStatusCode(rawValue: 1)
     /// Item or application not found (`3` from `Handler_0x42`).
     public static let notFound = ANAStatusCode(rawValue: 3)
-    /// Invalid path (`4` from `Handler_0x42`).
+    /// The workstation could not take over the screen because a dialog is waiting for its user
+    /// (`0x000E` = 14, from clients 3.6.1 and 4.0.3 on Mac OS 8.1). A `0x1E` message is not refused:
+    /// up to three more were seen to wait for the one on screen.
+    public static let dialogOpen = ANAStatusCode(rawValue: 0x000E)
+    /// Invalid path, or no application with the name asked for (`4` from `Handler_0x42`).
     public static let badPath = ANAStatusCode(rawValue: 4)
     /// Workstation sound input/output hardware is already in use (`7`; `STR# 1250` #7, `PROc 1001` `FUN_0000543c`).
     public static let soundHardwareInUse = ANAStatusCode(rawValue: 7)
@@ -542,7 +559,8 @@ public struct ANAStatusCode: RawRepresentable, Sendable, Equatable, Hashable, Cu
         case .ok: return "OK"
         case .generalError: return "Error (1)"
         case .notFound: return "Not found (3)"
-        case .badPath: return "Invalid path (4)"
+        case .badPath: return "No such application or path (4)"
+        case .dialogOpen: return "A dialog is open on the workstation (0xE)"
         case .soundHardwareInUse: return "Sound hardware in use (7)"
         case .noPrivileges: return "Insufficient privileges (0x13)"
         case .busy: return "Client busy / local admin running (0x14)"
@@ -1033,8 +1051,10 @@ public struct ANAWorkstationStatus: Sendable, Equatable {
 
 // MARK: - Inventory & Admin Command Models
 
-/// Structured hardware and software inventory report combining `0x01` workstation status,
-/// `0x23 sub=9` display geometry, and `0x16` System Information report data.
+/// What a workstation reports about itself: its `0x01` status, `0x17` System Information and
+/// `0x3A` Hard Disk report. An empty string, an empty list or 0 means the workstation did not say.
+/// No report has the Mac's model, its running applications or how long it has been on, so
+/// ``machineModel`` is filled in only for the desktop app's demo Macs.
 public struct ANAInventoryReport: Sendable, Equatable {
     public let computerName: String
     public let machineModel: String
@@ -1049,9 +1069,7 @@ public struct ANAInventoryReport: Sendable, Equatable {
     public let screenHeight: UInt16
     public let colorDepthBits: UInt16
     public let frontmostApplication: String
-    public let runningApplications: [String]
     public let mountedVolumes: [String]
-    public let uptimeSeconds: UInt32
     public let isScreenLocked: Bool
     public let curtainMessage: String
     public let currentUser: String
@@ -1070,9 +1088,7 @@ public struct ANAInventoryReport: Sendable, Equatable {
         screenHeight: UInt16 = 480,
         colorDepthBits: UInt16 = 16,
         frontmostApplication: String = "Finder",
-        runningApplications: [String] = ["Finder"],
         mountedVolumes: [String] = ["Macintosh HD"],
-        uptimeSeconds: UInt32 = 0,
         isScreenLocked: Bool = false,
         curtainMessage: String = "",
         currentUser: String = ""
@@ -1090,54 +1106,38 @@ public struct ANAInventoryReport: Sendable, Equatable {
         self.screenHeight = screenHeight
         self.colorDepthBits = colorDepthBits
         self.frontmostApplication = frontmostApplication
-        self.runningApplications = runningApplications
         self.mountedVolumes = mountedVolumes
-        self.uptimeSeconds = uptimeSeconds
         self.isScreenLocked = isScreenLocked
         self.curtainMessage = curtainMessage
         self.currentUser = currentUser
     }
 
-    /// Synthesize an `ANAInventoryReport` directly from an authentic `0x01` status beacon
-    /// and optional `0x23 sub=9` display query reply (used when talking to real Classic Mac OS /
-    /// OS X agents where `0x16` streams async report records).
+    /// Combine what a workstation sent. Only its `0x01` status is always available.
     public init(
         status: ANAWorkstationStatus,
+        system: ANASystemInformation? = nil,
+        volumes: [ANAVolumeInformation] = [],
         screenInfo: ANAScreenShareControl? = nil,
         endpoint: ANAClientEndpoint? = nil
     ) {
-        let width = screenInfo.map { UInt16(max(0, Int($0.bounds.right) - Int($0.bounds.left))) } ?? 0
-        let height = screenInfo.map { UInt16(max(0, Int($0.bounds.bottom) - Int($0.bounds.top))) } ?? 0
-        let depth = screenInfo?.colorDepth ?? 0
-        let atAddr: String = {
-            if let ep = endpoint?.appleTalkAddress {
-                return "\(ep.network).\(ep.node).\(ep.socket)"
-            }
-            return ""
-        }()
-        let ipAddr: String = {
-            if let udp = endpoint?.udpEndpoint {
-                return udp.host
-            }
-            return ""
-        }()
+        let appleTalkAddress = endpoint?.appleTalkAddress.map { "\($0.network).\($0.node).\($0.socket)" } ?? ""
+        // Classic clients send a 222-byte status, which ends before the system version.
+        let osVersionBCD = status.osVersionBCD != 0 ? status.osVersionBCD : UInt32(system?.systemVersion ?? 0)
         self.init(
             computerName: status.computerName.isEmpty ? (endpoint?.name ?? "Macintosh") : status.computerName,
-            machineModel: status.osVersionBCD >= 0x1000 ? "Macintosh (Mac OS X)" : "Classic Macintosh",
-            cpuDescription: "PowerPC",
-            ramMegabytes: 0,
-            osVersion: status.formattedOSVersion,
+            machineModel: "",
+            cpuDescription: system?.processorName ?? "",
+            ramMegabytes: (system?.memoryBytes ?? 0) >> 20,
+            osVersion: ANAWorkstationStatus.formatGestaltOSVersion(osVersionBCD),
             networkAssistantVersion: "NetCommander \(status.formattedClientVersion)",
-            appleTalkAddress: atAddr,
-            ipAddress: ipAddr,
+            appleTalkAddress: appleTalkAddress,
+            ipAddress: endpoint?.udpEndpoint?.host ?? "",
             macAddress: status.formattedMACAddress,
-            screenWidth: width,
-            screenHeight: height,
-            colorDepthBits: depth,
-            frontmostApplication: status.frontmostApplication.isEmpty ? "Finder" : status.frontmostApplication,
-            runningApplications: status.frontmostApplication.isEmpty ? ["Finder"] : [status.frontmostApplication],
-            mountedVolumes: [],
-            uptimeSeconds: status.idleTicks / 60,
+            screenWidth: system?.screenWidth ?? screenInfo.map { UInt16(clamping: $0.bounds.width) } ?? 0,
+            screenHeight: system?.screenHeight ?? screenInfo.map { UInt16(clamping: $0.bounds.height) } ?? 0,
+            colorDepthBits: system?.colorDepth ?? screenInfo?.colorDepth ?? 0,
+            frontmostApplication: status.frontmostApplication,
+            mountedVolumes: volumes.map(\.name),
             isScreenLocked: status.isScreenLocked,
             curtainMessage: "",
             currentUser: status.currentUser
@@ -1145,17 +1145,116 @@ public struct ANAInventoryReport: Sendable, Equatable {
     }
 }
 
-/// Remote administrator message payload for opcode `0x1E` (`Handler_0x1e @ 0x0003b8e8`,
+/// System Information report, opcode `0x17` (`380` B = `0x17C`), the answer to `0x16`.
+///
+/// Field offsets come from comparing the packet that client 3.6.1 sent from Mac OS 8.1 (a Quadra
+/// 650 with 32 MB) with the report that Network Assistant 4.0 showed for it. Only fields whose
+/// meaning that comparison settles are decoded; the client leaves garbage in some of the others.
+/// - `+0x04..+0x05`: system version (`Gestalt('sysv')`, `0x0810` = 8.1)
+/// - `+0x08..+0x0B`: built-in memory in bytes
+/// - `+0x10..+0x13`: memory used by system software, in bytes
+/// - `+0x14..+0x17`, `+0x18..+0x1B`: free and total disk space of all volumes, in KB
+/// - `+0x1C..+0x1D`: processor (`Gestalt('proc')` for 68k; *Inside Macintosh: Operating System
+///   Utilities*, Ch. 1)
+/// - `+0x1E..+0x1F`, `+0x20..+0x21`, `+0x22..+0x23`: screen height, width and bits per pixel
+/// - `+0x2E..+0x31`: AppleTalk version (`0x3C308000` = 60.3)
+/// - `+0xA6..+0xA9`, `+0xAA..+0xAD`: Open Transport and TCP/IP versions
+/// - `+0xAF..+0xB4`: Ethernet address
+public struct ANASystemInformation: Sendable, Equatable {
+    /// System version from `Gestalt('sysv')`.
+    public var systemVersion: UInt16
+    /// Built-in memory in bytes.
+    public var memoryBytes: UInt32
+    /// Processor code from `Gestalt`.
+    public var processor: UInt16
+    public var screenWidth: UInt16
+    public var screenHeight: UInt16
+    /// Bits per pixel.
+    public var colorDepth: UInt16
+
+    public init(
+        systemVersion: UInt16, memoryBytes: UInt32, processor: UInt16,
+        screenWidth: UInt16, screenHeight: UInt16, colorDepth: UInt16
+    ) {
+        self.systemVersion = systemVersion
+        self.memoryBytes = memoryBytes
+        self.processor = processor
+        self.screenWidth = screenWidth
+        self.screenHeight = screenHeight
+        self.colorDepth = colorDepth
+    }
+
+    /// Processor name for the `gestaltProcessorType` (`1...5`) and `gestaltNativeCPUtype`
+    /// (`0x101...`) values in Universal Interfaces 3.4.2 `Gestalt.h`, or `nil` if unknown.
+    public var processorName: String? {
+        switch processor {
+        case 1: "68000"
+        case 2: "68010"
+        case 3: "68020"
+        case 4: "68030"
+        case 5: "68040"
+        case 0x101: "PowerPC 601"
+        case 0x103: "PowerPC 603"
+        case 0x104: "PowerPC 604"
+        case 0x106: "PowerPC 603e"
+        case 0x107: "PowerPC 603ev"
+        case 0x108: "PowerPC 750 (G3)"
+        case 0x109: "PowerPC 604e"
+        case 0x10A: "PowerPC 604ev"
+        case 0x10C: "PowerPC 7400 (G4)"
+        default: nil
+        }
+    }
+}
+
+/// One volume of a Hard Disk report, opcode `0x3A`, the answer to `0x39`.
+///
+/// The report is `UInt32` 1, a `UInt16` volume count, then 80-byte records: a Pascal `Str27` name
+/// at `+0x00`, and the size and free space in KB at `+0x20` and `+0x24`. Clients 3.6.1 and 4.0.3 on
+/// Mac OS 8.1 sent it, and its sizes add up to the totals in their ``ANASystemInformation``.
+public struct ANAVolumeInformation: Sendable, Equatable {
+    public var name: String
+    public var totalKilobytes: UInt32
+    public var freeKilobytes: UInt32
+
+    public init(name: String, totalKilobytes: UInt32 = 0, freeKilobytes: UInt32 = 0) {
+        self.name = name
+        self.totalKilobytes = totalKilobytes
+        self.freeKilobytes = freeKilobytes
+    }
+}
+
+/// Administrator text message for opcode `0x1E` (`Handler_0x1e @ 0x0003b8e8`,
 /// requires `naprivs & 0x80000001`).
+///
+/// Fixed 320-byte (`0x140`) layout, captured from Network Assistant 4.0 on Mac OS 9.0.4 sending to
+/// client 3.6.1 on Mac OS 8.1. The admin leaves stack garbage after each string:
+/// - `+0x00..+0x1F` (32 B): Pascal `Str31` administrator user name, normally empty
+/// - `+0x20..+0x3F` (32 B): Pascal `Str31` administrator computer name
+/// - `+0x40..+0x13F` (256 B): Pascal `Str255` message text
+///
+/// The client's window is always titled "Important message for you…". Its "From:" line shows
+/// `Administrator (workstation “<computer>”)`, or `Administrator (<user>)` when a user name is set.
 public struct ANAMessageRequest: Sendable, Equatable {
-    /// Dialog title / header (optional; included when displayed in mock/UI).
-    public let title: String
-    /// Body text shown to the workstation user.
+    /// Longest message text, in MacRoman bytes (`Str255`).
+    public static let maxBodyLength = 255
+
+    /// Administrator user name. When set, it is shown instead of the computer name.
+    public let senderUserName: String
+    /// Name of the administrator's computer.
+    public let senderComputerName: String
+    /// Text shown to the workstation user.
     public let body: String
 
-    public init(title: String = "Message from Administrator", body: String) {
-        self.title = title
+    public init(senderUserName: String = "", senderComputerName: String = "AfterTalk", body: String) {
+        self.senderUserName = senderUserName
+        self.senderComputerName = senderComputerName
         self.body = body
+    }
+
+    /// The sender as the classic client writes it on its "From:" line.
+    public var senderDescription: String {
+        "Administrator (\(senderUserName.isEmpty ? "workstation “\(senderComputerName)”" : senderUserName))"
     }
 }
 
@@ -1216,8 +1315,13 @@ public enum ANAPowerAction: Int16, Sendable, Equatable, CaseIterable, CustomStri
 
 /// Authentic `0x42` Open Application / Open Item request (`602` bytes = `0x25A`;
 /// `ARD Agent` `Handler_0x42 @ 0x00029298`, `FUN_0000d8bc`, `FUN_0000da28`; requires `naprivs & 0x80000020`).
+///
+/// Clients 3.6.1 and 4.0.3 on Mac OS 8.1 do one of two things, chosen by the flag at `+53`. If set,
+/// they open whichever application has the creator and ignore the name. If clear, they open the
+/// application with the name, and the creator must be 0 or match. They answer status 3 or 4 when they
+/// find nothing, and do not answer at all when the file type is 0.
 public struct ANAOpenItemRequest: Sendable, Equatable {
-    /// Application creator OSType (`+0..+3`, e.g. `'ttxt'` for SimpleText, `0` wildcard).
+    /// Application creator OSType (`+0..+3`, e.g. `'ttxt'` for SimpleText, `0` for any when opening by name).
     public let creator: UInt32
     /// File type OSType (`+4..+7`, e.g. `'APPL'` = `0x4150504C`, or `0` for open-item mode).
     public let fileType: UInt32
@@ -1225,8 +1329,8 @@ public struct ANAOpenItemRequest: Sendable, Equatable {
     public let itemName: String
     /// When `true` (`+52 != 0`), agent opens the exact path directly; when `false`, searches volumes.
     public let useExactPath: Bool
-    /// When `true` (`+53 != 0`), launch/activate application; when `false`, open document/item.
-    public let launchApplicationMode: Bool
+    /// When `true` (`+53 != 0`), find the application by ``creator``; when `false`, by ``itemName``.
+    public let findsByCreator: Bool
     /// Deduplication transaction ID (`+86..+89`, must increment per request).
     public let transactionID: UInt32
     /// Full path or item string (`+90..+601`, up to 512 bytes).
@@ -1238,14 +1342,14 @@ public struct ANAOpenItemRequest: Sendable, Equatable {
         creator: UInt32 = 0,
         fileType: UInt32 = 0x4150_504C, // 'APPL'
         useExactPath: Bool = false,
-        launchApplicationMode: Bool = true,
+        findsByCreator: Bool = false,
         transactionID: UInt32 = 1
     ) {
         self.creator = creator
         self.fileType = fileType
         self.itemName = applicationName
         self.useExactPath = useExactPath
-        self.launchApplicationMode = launchApplicationMode
+        self.findsByCreator = findsByCreator
         self.transactionID = transactionID
         self.path = path ?? applicationName
     }
@@ -1829,7 +1933,6 @@ public struct ANAMouseEvent: Sendable, Equatable {
         case move = 0
         case buttonDown = 1
         case buttonUp = 2
-        case doubleClick = 3
     }
 
     public let x: UInt16
@@ -1852,41 +1955,22 @@ public struct ANAMouseEvent: Sendable, Equatable {
         self.modifiers = modifiers
     }
 
-    /// Convert to one (or two for double-click) authentic `0x20` `ANAInputEvent` packets.
-    public func toInputEvents(startingSequence: UInt32) -> [ANAInputEvent] {
-        let pt = ANAQuickDrawPoint(x: Int16(clamping: Int(x)), y: Int16(clamping: Int(y)))
-        let km = ANAKeyMap(modifiers: modifiers)
+    /// Convert to the matching `0x20` `ANAInputEvent` packet.
+    public func toInputEvent(sequence: UInt32) -> ANAInputEvent {
+        let what: ANAEventKind
+        let isDown: Bool
         switch action {
-        case .move:
-            return [ANAInputEvent(
-                what: .nullOrMouseMove,
-                location: pt,
-                mouseButtonDown: (buttonMask & 0x01) != 0,
-                keyMap: km,
-                sequence: startingSequence
-            )]
-        case .buttonDown:
-            return [ANAInputEvent(
-                what: .mouseDown,
-                location: pt,
-                mouseButtonDown: true,
-                keyMap: km,
-                sequence: startingSequence
-            )]
-        case .buttonUp:
-            return [ANAInputEvent(
-                what: .mouseUp,
-                location: pt,
-                mouseButtonDown: false,
-                keyMap: km,
-                sequence: startingSequence
-            )]
-        case .doubleClick:
-            return [
-                ANAInputEvent(what: .mouseDown, location: pt, mouseButtonDown: true, keyMap: km, sequence: startingSequence),
-                ANAInputEvent(what: .mouseUp, location: pt, mouseButtonDown: false, keyMap: km, sequence: startingSequence &+ 1),
-            ]
+        case .move: (what, isDown) = (.nullOrMouseMove, (buttonMask & 0x01) != 0)
+        case .buttonDown: (what, isDown) = (.mouseDown, true)
+        case .buttonUp: (what, isDown) = (.mouseUp, false)
         }
+        return ANAInputEvent(
+            what: what,
+            location: ANAQuickDrawPoint(x: Int16(clamping: Int(x)), y: Int16(clamping: Int(y))),
+            mouseButtonDown: isDown,
+            keyMap: ANAKeyMap(modifiers: modifiers),
+            sequence: sequence
+        )
     }
 }
 
@@ -2622,44 +2706,38 @@ public enum ANAWireCodec {
 
     // MARK: - Admin Opcodes (`0x1E`, `0x1F`, `0x3D`, `0x16`, `0x26`, `0x41`, `0x42`, `0x0C`, `0x12`, `0x2D`, `0x1388`)
 
-    /// Encode opcode `0x1E` Send Message payload (`Handler_0x1e @ 0x0003b8e8`).
+    /// Encode opcode `0x1E` Send Message payload (`320` bytes; layout in ``ANAMessageRequest``).
     ///
-    /// Wire format: MacRoman Pascal `Str255` body (with optional title header separated by `\r`
-    /// when a non-default title is provided; pending live Mac OS 9 capture confirmation of the
-    /// UI worker struct offsets inside `Handler_0x1e`).
-    public static func encodeSendMessage(_ request: ANAMessageRequest) -> Data {
-        var out = Data()
-        let titleBytes = MacRomanCodec.encodeWithReplacement(request.title).prefix(63)
-        let bodyBytes = MacRomanCodec.encodeWithReplacement(request.body).prefix(255)
-        // [len: U8][body MacRoman][0x00][titleLen: U8][title MacRoman]
-        out.append(UInt8(bodyBytes.count))
-        out.append(contentsOf: bodyBytes)
-        out.append(0x00)
-        out.append(UInt8(titleBytes.count))
-        out.append(contentsOf: titleBytes)
+    /// - Throws: ``ANAWireError/invalidField(_:)`` if the text does not fit its `Str255`.
+    public static func encodeSendMessage(_ request: ANAMessageRequest) throws -> Data {
+        // Mac text uses CR for line breaks.
+        let text = request.body.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        let body = MacRomanCodec.encodeWithReplacement(text)
+        guard body.count <= ANAMessageRequest.maxBodyLength else {
+            throw ANAWireError.invalidField(
+                "The message is \(body.count) characters long. Network Assistant allows \(ANAMessageRequest.maxBodyLength)."
+            )
+        }
+        var out = Data(repeating: 0, count: ANAConstants.sendMessagePacketSize)
+        writePascalStr31(request.senderUserName, into: &out, at: 0)
+        writePascalStr31(request.senderComputerName, into: &out, at: 32)
+        out[64] = UInt8(body.count)
+        out.replaceSubrange(65..<(65 + body.count), with: body)
         return out
     }
 
-    /// Decode opcode `0x1E` Send Message payload.
+    /// Decode opcode `0x1E` Send Message payload (layout in ``ANAMessageRequest``).
     public static func decodeSendMessage(_ payload: Data) throws -> ANAMessageRequest {
-        guard !payload.isEmpty else {
-            throw ANAWireError.truncatedData(expected: 1, available: 0)
+        guard payload.count >= ANAConstants.sendMessagePacketSize else {
+            throw ANAWireError.truncatedData(expected: ANAConstants.sendMessagePacketSize, available: payload.count)
         }
-        let b = payload.startIndex
-        let bodyLen = Int(payload[b])
-        guard 1 + bodyLen <= payload.count else {
-            throw ANAWireError.truncatedData(expected: 1 + bodyLen, available: payload.count)
-        }
-        let body = MacRomanCodec.decode(Data(payload[(b + 1)..<(b + 1 + bodyLen)])) ?? ""
-        var title = "Message from Administrator"
-        let titlePos = 1 + bodyLen + 1
-        if titlePos < payload.count {
-            let titleLen = Int(payload[b + titlePos])
-            if titlePos + 1 + titleLen <= payload.count && titleLen > 0 {
-                title = MacRomanCodec.decode(Data(payload[(b + titlePos + 1)..<(b + titlePos + 1 + titleLen)])) ?? title
-            }
-        }
-        return ANAMessageRequest(title: title, body: body)
+        let start = payload.startIndex + 65
+        let body = payload[start..<(start + Int(payload[start - 1]))]
+        return ANAMessageRequest(
+            senderUserName: readPascalStr31(payload, at: 0),
+            senderComputerName: readPascalStr31(payload, at: 32),
+            body: MacRomanCodec.decode(Data(body)) ?? ""
+        )
     }
 
     /// Encode opcode `0x1F` Lock / Unlock Curtain Screen (`0x242` = `578` bytes).
@@ -2784,106 +2862,74 @@ public enum ANAWireCodec {
         return action
     }
 
-    /// Encode opcode `0x16` System Info / Inventory request (`4` bytes `UInt32` BE report flags;
-    /// `ARD Agent` `Handler_0x16 @ 0x0002d584`).
-    public static func encodeSystemInfoRequest(reportMask: UInt32 = 0xFFFF_FFFF) -> Data {
+    /// Encode opcode `0x16` System Information request: a `UInt32` mask of extra items to collect.
+    ///
+    /// Network Assistant 4.0 sends `0` for items the client already knows and `0x0F` when every
+    /// item is selected. Every field that ``ANASystemInformation`` decodes is filled in for `0`.
+    public static func encodeSystemInfoRequest(extraItems: UInt32 = 0) -> Data {
         var out = Data(capacity: 4)
-        appendBE32(&out, reportMask)
+        appendBE32(&out, extraItems)
         return out
     }
 
-    /// Encode a structured `ANAInventoryReport` reply payload for `0x16` (used by the test agent `ANAMockClientAgent`
-    /// inside `0x0000` reply body after the 2-byte `0x0000` status code).
-    public static func encodeInventoryReportBody(_ report: ANAInventoryReport) -> Data {
-        var out = Data()
-        appendBE16(&out, 0x0000) // Status OK
-        appendU8MacRoman(&out, report.computerName)
-        appendU8MacRoman(&out, report.machineModel)
-        appendU8MacRoman(&out, report.cpuDescription)
-        appendBE32(&out, report.ramMegabytes)
-        appendU8MacRoman(&out, report.osVersion)
-        appendU8MacRoman(&out, report.networkAssistantVersion)
-        appendU8MacRoman(&out, report.appleTalkAddress)
-        appendU8MacRoman(&out, report.ipAddress)
-        appendU8MacRoman(&out, report.macAddress)
-        appendBE16(&out, report.screenWidth)
-        appendBE16(&out, report.screenHeight)
-        appendBE16(&out, report.colorDepthBits)
-        appendU8MacRoman(&out, report.frontmostApplication)
-        out.append(UInt8(min(report.runningApplications.count, 16)))
-        for app in report.runningApplications.prefix(16) {
-            appendU8MacRoman(&out, app)
-        }
-        out.append(UInt8(min(report.mountedVolumes.count, 16)))
-        for vol in report.mountedVolumes.prefix(16) {
-            appendU8MacRoman(&out, vol)
-        }
-        appendBE32(&out, report.uptimeSeconds)
-        out.append(report.isScreenLocked ? 1 : 0)
-        appendU8MacRoman(&out, report.curtainMessage)
-        appendU8MacRoman(&out, report.currentUser)
+    /// Encode an opcode `0x17` System Information report (layout in ``ANASystemInformation``).
+    public static func encodeSystemInformation(_ info: ANASystemInformation) -> Data {
+        var out = Data(repeating: 0, count: ANAConstants.systemInfoReplySize)
+        writeBE16(&out, at: 0x04, info.systemVersion)
+        writeBE32(&out, at: 0x08, info.memoryBytes)
+        writeBE16(&out, at: 0x1C, info.processor)
+        writeBE16(&out, at: 0x1E, info.screenHeight)
+        writeBE16(&out, at: 0x20, info.screenWidth)
+        writeBE16(&out, at: 0x22, info.colorDepth)
         return out
     }
 
-    /// Decode an extended `ANAInventoryReport` body from a `0x16` reply, returning `nil` if the
-    /// responder returned only the 2-byte immediate `0x0000` ACK (real OS X / Classic agent).
-    public static func decodeInventoryReportBody(_ body: Data) -> ANAInventoryReport? {
-        guard body.count > 2 else { return nil }
-        var pos = 2
-        guard let computerName = readU8MacRoman(body, pos: &pos),
-              let machineModel = readU8MacRoman(body, pos: &pos),
-              let cpuDescription = readU8MacRoman(body, pos: &pos),
-              pos + 4 <= body.count else { return nil }
-        let ramMB = readBE32(body, at: pos); pos += 4
-        guard let osVersion = readU8MacRoman(body, pos: &pos),
-              let anaVersion = readU8MacRoman(body, pos: &pos),
-              let atAddr = readU8MacRoman(body, pos: &pos),
-              let ipAddr = readU8MacRoman(body, pos: &pos),
-              let macAddr = readU8MacRoman(body, pos: &pos),
-              pos + 6 <= body.count else { return nil }
-        let sw = readBE16(body, at: pos); pos += 2
-        let sh = readBE16(body, at: pos); pos += 2
-        let depth = readBE16(body, at: pos); pos += 2
-        guard let frontApp = readU8MacRoman(body, pos: &pos), pos < body.count else { return nil }
-        let appCount = Int(body[body.startIndex + pos]); pos += 1
-        var apps: [String] = []
-        for _ in 0..<appCount {
-            guard let app = readU8MacRoman(body, pos: &pos) else { return nil }
-            apps.append(app)
+    /// Decode an opcode `0x17` System Information report (layout in ``ANASystemInformation``).
+    public static func decodeSystemInformation(_ payload: Data) throws -> ANASystemInformation {
+        guard payload.count >= ANAConstants.systemInfoReplySize else {
+            throw ANAWireError.truncatedData(expected: ANAConstants.systemInfoReplySize, available: payload.count)
         }
-        guard pos < body.count else { return nil }
-        let volCount = Int(body[body.startIndex + pos]); pos += 1
-        var vols: [String] = []
-        for _ in 0..<volCount {
-            guard let vol = readU8MacRoman(body, pos: &pos) else { return nil }
-            vols.append(vol)
-        }
-        guard pos + 5 <= body.count else { return nil }
-        let uptime = readBE32(body, at: pos); pos += 4
-        let locked = body[body.startIndex + pos] != 0; pos += 1
-        let curtain = readU8MacRoman(body, pos: &pos) ?? ""
-        let user = readU8MacRoman(body, pos: &pos) ?? ""
-        return ANAInventoryReport(
-            computerName: computerName,
-            machineModel: machineModel,
-            cpuDescription: cpuDescription,
-            ramMegabytes: ramMB,
-            osVersion: osVersion,
-            networkAssistantVersion: anaVersion,
-            appleTalkAddress: atAddr,
-            ipAddress: ipAddr,
-            macAddress: macAddr,
-            screenWidth: sw,
-            screenHeight: sh,
-            colorDepthBits: depth,
-            frontmostApplication: frontApp,
-            runningApplications: apps,
-            mountedVolumes: vols,
-            uptimeSeconds: uptime,
-            isScreenLocked: locked,
-            curtainMessage: curtain,
-            currentUser: user
+        return ANASystemInformation(
+            systemVersion: readBE16(payload, at: 0x04),
+            memoryBytes: readBE32(payload, at: 0x08),
+            processor: readBE16(payload, at: 0x1C),
+            screenWidth: readBE16(payload, at: 0x20),
+            screenHeight: readBE16(payload, at: 0x1E),
+            colorDepth: readBE16(payload, at: 0x22)
         )
+    }
+
+    /// Encode an opcode `0x3A` Hard Disk report (layout in ``ANAVolumeInformation``).
+    public static func encodeHardDiskReport(_ volumes: [ANAVolumeInformation]) -> Data {
+        var out = Data()
+        appendBE32(&out, 1)
+        appendBE16(&out, UInt16(clamping: volumes.count))
+        for volume in volumes {
+            var record = Data(repeating: 0, count: ANAConstants.hardDiskRecordSize)
+            writePascalStr31(String(volume.name.prefix(27)), into: &record, at: 0)
+            writeBE32(&record, at: 0x20, volume.totalKilobytes)
+            writeBE32(&record, at: 0x24, volume.freeKilobytes)
+            out.append(record)
+        }
+        return out
+    }
+
+    /// Decode an opcode `0x3A` Hard Disk report (layout in ``ANAVolumeInformation``).
+    public static func decodeHardDiskReport(_ payload: Data) throws -> [ANAVolumeInformation] {
+        guard payload.count >= 6 else { throw ANAWireError.truncatedData(expected: 6, available: payload.count) }
+        let count = Int(readBE16(payload, at: 4))
+        let expected = 6 + count * ANAConstants.hardDiskRecordSize
+        guard payload.count >= expected else {
+            throw ANAWireError.truncatedData(expected: expected, available: payload.count)
+        }
+        return (0..<count).map { index in
+            let start = 6 + index * ANAConstants.hardDiskRecordSize
+            return ANAVolumeInformation(
+                name: readPascalStr31(payload, at: start),
+                totalKilobytes: readBE32(payload, at: start + 0x20),
+                freeKilobytes: readBE32(payload, at: start + 0x24)
+            )
+        }
     }
 
     /// Encode opcode `0x42` Open Application / Open Item (`602` bytes = `0x25A` over UDP,
@@ -2895,7 +2941,7 @@ public enum ANAWireCodec {
         writeBE32(&out, at: 4, request.fileType)
         writePascalStr31(request.itemName, into: &out, at: 20)
         out[52] = request.useExactPath ? 1 : 0
-        out[53] = request.launchApplicationMode ? 1 : 0
+        out[53] = request.findsByCreator ? 1 : 0
         writeBE32(&out, at: 86, request.transactionID)
         writeCString(request.path, into: &out, at: 90, maxLength: totalLen - 90)
         return out
@@ -2913,7 +2959,7 @@ public enum ANAWireCodec {
             creator: readBE32(payload, at: 0),
             fileType: readBE32(payload, at: 4),
             useExactPath: payload[b + 52] != 0,
-            launchApplicationMode: payload[b + 53] != 0,
+            findsByCreator: payload[b + 53] != 0,
             transactionID: readBE32(payload, at: 86)
         )
     }
@@ -3685,21 +3731,5 @@ public enum ANAWireCodec {
         guard end > 0 else { return "" }
         let slice = Data(data[b..<(b + end)])
         return String(data: slice, encoding: .utf8) ?? MacRomanCodec.decode(slice) ?? ""
-    }
-
-    private static func appendU8MacRoman(_ data: inout Data, _ string: String) {
-        let bytes = MacRomanCodec.encodeWithReplacement(string).prefix(255)
-        data.append(UInt8(bytes.count))
-        data.append(contentsOf: bytes)
-    }
-
-    private static func readU8MacRoman(_ data: Data, pos: inout Int) -> String? {
-        guard pos < data.count else { return nil }
-        let len = Int(data[data.startIndex + pos])
-        pos += 1
-        guard pos + len <= data.count else { return nil }
-        let start = data.startIndex + pos
-        pos += len
-        return MacRomanCodec.decode(Data(data[start..<(start + len)]))
     }
 }

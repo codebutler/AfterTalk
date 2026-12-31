@@ -39,13 +39,17 @@ struct ANAInventoryReportBody: Screen {
         PlatinumGroupBox("Hardware & Network", width: modalWidth) {
             GenevaScope {
                 let labelX: Float = 112
-                PlatinumKeyValueRow(label: "Model:", value: report.machineModel, labelRightX: labelX)
-                PlatinumKeyValueRow(label: "Processor:", value: report.cpuDescription, labelRightX: labelX)
-                PlatinumKeyValueRow(label: "Memory:", value: "\(report.ramMegabytes) MB", labelRightX: labelX)
-                PlatinumKeyValueRow(label: "Display:", value: "\(report.screenWidth) × \(report.screenHeight) (\(report.colorDepthBits)-bit)", labelRightX: labelX)
+                if !report.cpuDescription.isEmpty {
+                    PlatinumKeyValueRow(label: "Processor:", value: report.cpuDescription, labelRightX: labelX)
+                }
+                if report.ramMegabytes > 0 {
+                    PlatinumKeyValueRow(label: "Memory:", value: "\(report.ramMegabytes) MB", labelRightX: labelX)
+                }
+                if report.screenWidth > 0 {
+                    PlatinumKeyValueRow(label: "Display:", value: "\(report.screenWidth) × \(report.screenHeight) (\(report.colorDepthBits)-bit)", labelRightX: labelX)
+                }
                 PlatinumKeyValueRow(label: "AppleTalk:", value: report.appleTalkAddress.isEmpty ? "—" : report.appleTalkAddress, labelRightX: labelX)
                 PlatinumKeyValueRow(label: "IP Address:", value: report.ipAddress.isEmpty ? "—" : report.ipAddress, labelRightX: labelX)
-                PlatinumKeyValueRow(label: "Uptime:", value: PlatinumForm.formatDuration(TimeInterval(report.uptimeSeconds)), labelRightX: labelX)
             }
         }
 
@@ -54,9 +58,12 @@ struct ANAInventoryReportBody: Screen {
             GenevaScope {
                 let labelX: Float = 112
                 PlatinumKeyValueRow(label: "Screen Lock:", value: report.isScreenLocked ? "Locked (\(report.curtainMessage))" : "Unlocked", labelRightX: labelX)
-                PlatinumKeyValueRow(label: "Frontmost App:", value: report.frontmostApplication, labelRightX: labelX)
-                PlatinumKeyValueRow(label: "Running Apps:", value: report.runningApplications.joined(separator: ", "), labelRightX: labelX)
-                PlatinumKeyValueRow(label: "Volumes:", value: report.mountedVolumes.joined(separator: ", "), labelRightX: labelX)
+                if !report.frontmostApplication.isEmpty {
+                    PlatinumKeyValueRow(label: "Frontmost App:", value: report.frontmostApplication, labelRightX: labelX)
+                }
+                if !report.mountedVolumes.isEmpty {
+                    PlatinumKeyValueRow(label: "Volumes:", value: report.mountedVolumes.joined(separator: ", "), labelRightX: labelX)
+                }
             }
         }
     }
@@ -277,11 +284,6 @@ struct ANAActionModals: Screen {
             Text("Send a text message to \"\(targetName)\":")
             Spacing()
 
-            Text("Title:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: fieldColX)
-            SetNextItemWidth(modalW - 72)
-            InputText("##ana_msg_title", text: ana.$messageTitleDraft)
-
             Text("Message:").alignTextToFramePadding()
             SameLine(offsetFromStartX: fieldColX)
             SetNextItemWidth(modalW - 72)
@@ -298,7 +300,6 @@ struct ANAActionModals: Screen {
                         if let m = ana.selectedMachine {
                             ana.sendMessage(
                                 to: m,
-                                title: ana.messageTitleDraft,
                                 body: ana.messageBodyDraft,
                                 useHelper: useHelper(for: m)
                             )
@@ -601,7 +602,6 @@ struct ANARemoteScreenView: Screen {
                     }
                     Separator()
                     MenuItem("Send Message...") { [self] in
-                        window.messageTitleDraft = "Message from Administrator"
                         window.messageBodyDraft = ""
                         window.showSendMessageModal = true
                     }
@@ -670,13 +670,6 @@ struct ANARemoteScreenView: Screen {
                     origin: screenOrigin,
                     displayW: displayW,
                     displayH: displayH
-                )
-            }
-            .onDoubleTap { [self] in
-                let coords = mappedRemoteCoords(origin: screenOrigin, displayW: displayW, displayH: displayH)
-                ana.forwardMouseEvent(
-                    ANAMouseEvent(x: coords.x, y: coords.y, action: .doubleClick, buttonMask: 0x01, modifiers: currentModifiers()),
-                    to: window
                 )
             }
             .styleVar(ImGuiStyleVar(ImGuiStyleVar_ItemSpacing.rawValue), ImVec2(0, 0))
@@ -835,11 +828,6 @@ struct ANARemoteScreenView: Screen {
             let fieldColX = startX + 70
             Text("Send a text message to \"\(window.computerName)\":")
             Spacing()
-            Text("Title:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: fieldColX)
-            SetNextItemWidth(modalW - 70)
-            InputText("##ana_wmsg_title", text: window.$messageTitleDraft)
-
             Text("Message:").alignTextToFramePadding()
             SameLine(offsetFromStartX: fieldColX)
             SetNextItemWidth(modalW - 70)
@@ -855,7 +843,6 @@ struct ANARemoteScreenView: Screen {
                         if let m = machine {
                             ana.sendMessage(
                                 to: m,
-                                title: window.messageTitleDraft,
                                 body: window.messageBodyDraft,
                                 useHelper: useHelper(for: m)
                             )

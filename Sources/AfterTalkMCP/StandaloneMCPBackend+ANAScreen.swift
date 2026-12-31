@@ -132,6 +132,7 @@ extension StandaloneMCPBackend {
                         try? await managed.session.stopObserving()
                     }
                     _ = try await managed.session.startObserving(controlMode: .controlShared, useTileProtocol: nil)
+                    try await managed.session.waitUntilControllable()
                 }
 
                 var details: [String: Value] = [

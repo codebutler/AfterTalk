@@ -119,6 +119,16 @@ struct ANASpecialKeysTests {
         #expect(keyEvents[4].what == .keyUp   && keyEvents[4].adbKeyCode == 0x3A)
         #expect(keyEvents[5].what == .keyUp   && keyEvents[5].adbKeyCode == 0x37)
 
+        // A double-click is two whole clicks.
+        try await session.sendDoubleClick(x: 40, y: 50)
+        var clicks: [ANAEventKind] = []
+        let clickDeadline = ContinuousClock.now + .seconds(3)
+        while clicks.count < 4, ContinuousClock.now < clickDeadline {
+            try? await Task.sleep(for: .milliseconds(25))
+            clicks = await agent.snapshotLog().inputEvents.map(\.what).filter { $0 == .mouseDown || $0 == .mouseUp }
+        }
+        #expect(clicks == [.mouseDown, .mouseUp, .mouseDown, .mouseUp])
+
         try? await session.stopObserving()
     }
 }

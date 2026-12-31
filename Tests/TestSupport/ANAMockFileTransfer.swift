@@ -264,9 +264,6 @@ extension ANAMockClientAgent {
             log.copiedTransfers.append(transfer)
             if start.copyAndOpen, let first = items.first {
                 desktopState.frontmostApplication = first.name
-                if !runningApps.contains(where: { $0.caseInsensitiveCompare(first.name) == .orderedSame }) {
-                    runningApps.append(first.name)
-                }
             }
             fileTransferState.reset()
             // Authentic 1-byte RPC reply body (`Handler_0x0f` `*param_6 = 1`).
@@ -423,7 +420,6 @@ extension ANAMockClientAgent {
         log.logoutUserCount += 1
         log.quitApplicationsCount += 1
         // Authentic Classic Mac OS 9 behavior (`PROC_1003.bin`): quits all user apps, leaving Finder frontmost.
-        runningApps = ["Finder"]
         desktopState.frontmostApplication = "Finder"
         await sendStatus(.ok, forOpcode: ANAOpcodes.logoutUser, to: peer)
     }

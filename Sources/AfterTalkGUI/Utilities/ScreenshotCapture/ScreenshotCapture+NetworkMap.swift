@@ -155,9 +155,7 @@ extension ScreenshotCapture {
                     machineModel: "Macintosh Quadra 800",
                     cpuDescription: "Motorola 68040 @ 33 MHz",
                     ramMegabytes: 64,
-                    uptimeSeconds: 18_420,
                     mountedVolumes: ["Quadra 800 HD", "Classic Apps"],
-                    runningApplications: ["Finder", "SimpleText", "Script Editor", "ClarisWorks"],
                     isDeepInventory: true
                 ),
                 finder: RemoteHostFinderSystemInfo(

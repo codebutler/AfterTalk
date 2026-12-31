@@ -220,7 +220,6 @@ extension StandaloneMCPBackend {
                         "user_name": .string(inv.currentUser),
                         "frontmost_application": .string(inv.frontmostApplication),
                         "os_version": .string(inv.osVersion),
-                        "machine_model": .string(inv.machineModel),
                         "hardware_icon": hwIcon.map { .string($0.rawValue) } ?? .null,
                         "cpu_description": .string(inv.cpuDescription),
                         "ram_mb": .int(Int(inv.ramMegabytes)),
@@ -231,7 +230,6 @@ extension StandaloneMCPBackend {
                         "agent_version": .string(inv.networkAssistantVersion),
                         "ip_address": .string(inv.ipAddress),
                         "appletalk_address": .string(inv.appleTalkAddress),
-                        "running_applications": .array(inv.runningApplications.map { .string($0) }),
                         "mounted_volumes": .array(inv.mountedVolumes.map { .string($0) }),
                     ])
 
@@ -250,8 +248,7 @@ extension StandaloneMCPBackend {
                     guard !body.isEmpty else {
                         throw AfterTalkMCPError.invalidArgument("Action 'message' requires params.body (or params.text).")
                     }
-                    let title = p["title"]?.stringValue ?? "Administrator"
-                    let status = try await managed.session.sendMessage(body, title: title)
+                    let status = try await managed.session.sendMessage(body)
                     return self.encodeANAStatusReply(action: lowerAction, target: managed.target, status: status)
 
                 case "lock":
@@ -266,7 +263,7 @@ extension StandaloneMCPBackend {
                 case "launch":
                     let app = p["app"]?.stringValue ?? p["name"]?.stringValue ?? ""
                     guard !app.isEmpty else {
-                        throw AfterTalkMCPError.invalidArgument("Action 'launch' requires params.app (application or document name).")
+                        throw AfterTalkMCPError.invalidArgument("Action 'launch' requires params.app (application name).")
                     }
                     let path = p["path"]?.stringValue
                     let exact = p["exact_path"]?.boolValue ?? false

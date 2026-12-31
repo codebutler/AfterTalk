@@ -124,7 +124,7 @@ public enum ANASyntheticDesktop {
             canvas.fillRect(dlgX + 16, dlgY + 18, 24, 24, Color(0xEE, 0xEE, 0xEE))
             canvas.strokeRect(dlgX + 16, dlgY + 18, 24, 24, .black)
             canvas.drawText("i", x: dlgX + 26, y: dlgY + 26, color: .black)
-            canvas.drawText(String(alert.title.prefix(34)), x: dlgX + 52, y: dlgY + 18, color: .black)
+            canvas.drawText(String(alert.senderDescription.prefix(38)), x: dlgX + 52, y: dlgY + 18, color: .black)
             canvas.drawText(String(alert.body.prefix(38)), x: dlgX + 52, y: dlgY + 36, color: .black)
             if alert.body.count > 38 {
                 canvas.drawText(String(alert.body.dropFirst(38).prefix(38)), x: dlgX + 52, y: dlgY + 50, color: .black)

@@ -156,20 +156,11 @@ struct RemoteHostInspectorTests {
             screenHeight: 768,
             colorDepthBits: 16,
             frontmostApplication: "SimpleText",
-            runningApplications: ["Finder", "SimpleText", "ClarisWorks"],
             mountedVolumes: ["Macintosh HD", "Apps"],
-            uptimeSeconds: 7200,
             isScreenLocked: false,
             curtainMessage: "",
             currentUser: "Alex"
         )
-        // Verify structured 0x16 body round-trips cleanly too
-        let encoded = ANAWireCodec.encodeInventoryReportBody(deepReport)
-        let decoded = ANAWireCodec.decodeInventoryReportBody(encoded)
-        #expect(decoded?.machineModel == "Macintosh Quadra 800")
-        #expect(decoded?.ramMegabytes == 64)
-        #expect(decoded?.mountedVolumes == ["Macintosh HD", "Apps"])
-
         let merged = RemoteHostANAStatusInfo(inventory: deepReport, merging: passive)
         #expect(merged.isDeepInventory)
         #expect(merged.machineModel == "Macintosh Quadra 800")
