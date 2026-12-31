@@ -426,9 +426,11 @@ public actor MacIPGateway {
                     try await io.setLocalAddress(network: preferred.network, node: preferred.node)
                     acquired = preferred
                 } else if let selfAddressing = io as? any AppleTalkSelfAddressingIO,
-                          let assigned = await selfAddressing.acquiredLocalAddress() {
+                          let assigned = await selfAddressing.acquiredLocalAddress(), assigned.network != 0 {
                     // The transport already owns an address (LToUDP, TashTalk): probing for a
                     // second one would answer from an address that the link does not receive on.
+                    // Without a network number it is not complete: the discovery below keeps it
+                    // and asks a router.
                     acquired = assigned
                 } else {
                     let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
@@ -572,7 +574,19 @@ public actor MacIPGateway {
         }
     }
 
+    /// Takes over the address that a self-addressing transport has now. TashTalk picks its node after
+    /// the port opens, and a LocalTalk node learns its network number only from a router's RTMP
+    /// broadcast (*Inside AppleTalk, 2nd Ed.*, Ch. 4 and 5), which may be long after the start.
+    private func refreshStandaloneAddress() async {
+        guard isStandaloneMode,
+              let selfAddressing = gatewayIO as? any AppleTalkSelfAddressingIO,
+              let live = await selfAddressing.acquiredLocalAddress(), live.network != 0,
+              let known = gatewayAddress, known.network != live.network || known.node != live.node else { return }
+        gatewayAddress = AppleTalkAddress(network: live.network, node: live.node, socket: known.socket)
+    }
+
     private func handleIncomingDatagram(_ datagram: AppleTalkDatagram) async {
+        await refreshStandaloneAddress()
         guard let gwAddr = gatewayAddress else { return }
 
         if isStandaloneMode {

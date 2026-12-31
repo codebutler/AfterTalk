@@ -510,6 +510,7 @@ struct PrintCommand: AsyncParsableCommand {
             let enableLPR = serviceConfig.enableLPR
             let enablePAP = !serviceConfig.lprOnly
 
+            let shutdown = ShutdownSignal()
             var papIO: (any AppleTalkDatagramIO)?
             var multiPAPServer: PAPMultiPrinterServer?
             var lprServer: LPRServer?
@@ -580,23 +581,8 @@ struct PrintCommand: AsyncParsableCommand {
                 print("Press Ctrl+C to stop.")
                 fflush(nil)
 
-                let activePAP = multiPAPServer
-                let activeIO = papIO
-                let activeLPR = lprServer
-
-                // Wait until cancelled (SIGINT/SIGTERM) while emitting a 24-hour anonymous heartbeat
                 await CLIServerTelemetry.withHeartbeat {
-                    await withTaskCancellationHandler {
-                        while !Task.isCancelled {
-                            try? await Task.sleep(for: .seconds(1))
-                        }
-                    } onCancel: {
-                        Task {
-                            await activeLPR?.stop()
-                            await activePAP?.stop()
-                            await activeIO?.close()
-                        }
-                    }
+                    await shutdown.wait()
                 }
 
                 await lprServer?.stop()

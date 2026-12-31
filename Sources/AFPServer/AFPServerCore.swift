@@ -453,6 +453,8 @@ final class AFPServerSharedState: @unchecked Sendable {
     private var updatedUsers: [AFPServerUser]?
     private var liveVolumes: [LiveVolumeEntry] = []
     private var nextVolumeIDCursor: UInt16 = 1
+    /// The names that clients before AFP 3.0 have been given for the volumes, by script.
+    private var classicNameTables: [MacScriptEncoding: ClassicNameTable] = [:]
     private var desktops: [UInt16: InMemoryDesktopDatabase] = [:]
     /// Per-volume monotonic catalog modification counters incremented on structural/metadata
     /// AFP mutations so `FPCatSearch` / `FPCatSearchExt` detects stale `CatPosition` cursors
@@ -545,7 +547,7 @@ final class AFPServerSharedState: @unchecked Sendable {
         }
         guard let classicEncoding else { return nil }
         let wanted = classicEncoding.encodeWithReplacement(name)
-        let names = Self.classicNames(of: volumes, encoding: classicEncoding)
+        let names = classicNames(of: volumes, encoding: classicEncoding)
         return zip(volumes, names).first { classicEncoding.foldBytes([UInt8]($1)) == classicEncoding.foldBytes([UInt8](wanted)) }?.0
     }
 
@@ -559,29 +561,62 @@ final class AFPServerSharedState: @unchecked Sendable {
         guard let index = volumes.firstIndex(where: { $0.volumeID == entry.volumeID }) else {
             return encoding.encodeTruncated(entry.name, maxBytes: Self.maxClassicNameBytes)
         }
-        return Self.classicNames(of: volumes, encoding: encoding)[index]
+        return classicNames(of: volumes, encoding: encoding)[index]
     }
 
     private static let maxClassicNameBytes = 27
 
+    /// A volume in the table of shortened names: its full name, and a count for equal names. A share
+    /// that is switched off and on again has a new volume ID, but should keep its shortened name.
+    private struct ClassicNameOwner: Hashable {
+        let name: String
+        let occurrence: Int
+    }
+
+    /// The names given out so far in one script.
+    private struct ClassicNameTable {
+        var names: [ClassicNameOwner: Data] = [:]
+        /// Who has a name, by its case-folded bytes.
+        var owners: [[UInt8]: ClassicNameOwner] = [:]
+    }
+
     /// One distinct name per volume. Names that fit keep their spelling, whatever the order of the
     /// volumes; a shortened name that is already taken ends in "#2", "#3" and so on.
-    private static func classicNames(of volumes: [LiveVolumeEntry], encoding: MacScriptEncoding) -> [Data] {
-        let shortened = volumes.map { encoding.encodeTruncated($0.name, maxBytes: maxClassicNameBytes) }
+    ///
+    /// The name of a volume that is no longer shared is not given to another one: a Mac may still
+    /// show the old list, and would open the wrong volume.
+    private func classicNames(of volumes: [LiveVolumeEntry], encoding: MacScriptEncoding) -> [Data] {
+        var occurrences: [String: Int] = [:]
+        let owners = volumes.map { entry in
+            occurrences[entry.name, default: 0] += 1
+            return ClassicNameOwner(name: entry.name, occurrence: occurrences[entry.name, default: 1])
+        }
+        let shortened = volumes.map { encoding.encodeTruncated($0.name, maxBytes: Self.maxClassicNameBytes) }
         let fits = zip(volumes, shortened).map { encoding.encode($0.name) == $1 }
-        var taken = Set(zip(shortened, fits).filter(\.1).map { encoding.foldBytes([UInt8]($0.0)) })
-        return volumes.indices.map { index in
-            if fits[index] { return shortened[index] }
-            var candidate = shortened[index]
-            var number = 2
-            while !taken.insert(encoding.foldBytes([UInt8](candidate))).inserted {
-                let suffix = Data("#\(number)".utf8)
-                candidate = encoding.encodeTruncated(
-                    volumes[index].name, maxBytes: maxClassicNameBytes - suffix.count
-                ) + suffix
-                number += 1
+        return lock.withLock {
+            var table = classicNameTables[encoding] ?? ClassicNameTable()
+            defer { classicNameTables[encoding] = table }
+            func key(_ name: Data) -> [UInt8] { encoding.foldBytes([UInt8](name)) }
+            for index in volumes.indices where fits[index] {
+                table.owners[key(shortened[index])] = owners[index]
             }
-            return candidate
+            return volumes.indices.map { index in
+                if fits[index] { return shortened[index] }
+                let owner = owners[index]
+                if let name = table.names[owner], table.owners[key(name)] == owner { return name }
+                var candidate = shortened[index]
+                var number = 2
+                while let other = table.owners[key(candidate)], other != owner {
+                    let suffix = Data("#\(number)".utf8)
+                    candidate = encoding.encodeTruncated(
+                        volumes[index].name, maxBytes: Self.maxClassicNameBytes - suffix.count
+                    ) + suffix
+                    number += 1
+                }
+                table.names[owner] = candidate
+                table.owners[key(candidate)] = owner
+                return candidate
+            }
         }
     }
 

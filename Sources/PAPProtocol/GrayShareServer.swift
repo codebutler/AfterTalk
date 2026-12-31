@@ -1150,6 +1150,7 @@ public actor GrayShareServer {
     private var standaloneReaderTask: Task<Void, Never>?
     private var acceptTask: Task<Void, Never>?
     private var sessionTasks: [UUID: Task<Void, Never>] = [:]
+    private let deliveries = PrintJobDeliveries()
     private var isRunning = false
     private var nextTokenSeed: UInt32 = 0x4753_0001
 
@@ -1335,6 +1336,8 @@ public actor GrayShareServer {
     }
 
     /// Stop the GrayShare ADSP server, cancel active sessions, and release sockets.
+    ///
+    /// Returns once the jobs that clients had committed are delivered.
     public func stop() async {
         lifecycleGeneration &+= 1
         isStarting = false
@@ -1355,6 +1358,7 @@ public actor GrayShareServer {
 
         await listener?.close()
         listener = nil
+        await deliveries.finishAll()
 
         standaloneMux?.closeAll()
         standaloneMux = nil
@@ -1416,11 +1420,13 @@ public actor GrayShareServer {
                 guard let result = handler.handleMessage(message) else {
                     break
                 }
-                try await connection.send(result.replyFrame, eom: true)
-
+                var delivery: Task<Void, Never>?
                 if let committed = result.committedJob, let callback = onJobReceived {
-                    await callback(committed)
+                    // The reply tells the client that the job is printed, so its delivery starts first.
+                    delivery = deliveries.start { await callback(committed) }
                 }
+                try await connection.send(result.replyFrame, eom: true)
+                await delivery?.value
                 if result.shouldClose {
                     try? await connection.flush()
                     // Allow the Classic Mac GrayShare client to process `0x03` Close Reply and

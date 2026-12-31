@@ -901,6 +901,34 @@ struct PAPProtocolTests {
         await server.stop()
     }
 
+    @Test("Stopping the server finishes a job the Mac was told is printed", .timeLimit(.minutes(1)))
+    func stopFinishesAcceptedJob() async throws {
+        let hub = VirtualEthernet()
+        defer { hub.closeAll() }
+        let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x03, 0x05])
+        let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x03, 0x06])
+        defer {
+            serverNode.close()
+            clientNode.close()
+        }
+        let collector = JobCollector()
+        let server = PAPServer(
+            node: serverNode,
+            configuration: PAPServerConfiguration(printerName: "Slow LW", timing: Self.fastTiming),
+            onJobReceived: { job in
+                // Saving takes a moment, and would fail if it were cancelled.
+                guard (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
+                collector.append(job)
+            }
+        )
+        let sls = try await server.start()
+        let document = Data("%!PS-Adobe-2.0\n%%EndComments\nshowpage\n%%EOF\n".utf8)
+        try await PAPClient(node: clientNode, timing: Self.fastTiming).sendJob(document, to: sls)
+
+        await server.stop()
+        #expect(collector.all.map(\.data) == [document])
+    }
+
     @Test("Loopback: Multi-quantum (16 KB) PostScript print job byte-for-byte integrity and DSC metadata")
     func testLoopbackMultiQuantumPrintJob() async throws {
         let hub = VirtualEthernet()
