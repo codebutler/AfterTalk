@@ -231,12 +231,12 @@ class Network:
 class Server:
     """A real `aft` process whose output goes to a log file."""
 
-    def __init__(self, name: str, argv: Sequence[str], log_path: Path):
+    def __init__(self, name: str, argv: Sequence[str], log_path: Path, env: Optional[Dict[str, str]] = None):
         self.name = name
         self.log_path = log_path
         self._log = log_path.open("wb")
         log(f"Starting {name}: {' '.join(argv)}")
-        self.process = subprocess.Popen(list(argv), stdout=self._log, stderr=subprocess.STDOUT)
+        self.process = subprocess.Popen(list(argv), stdout=self._log, stderr=subprocess.STDOUT, env={**os.environ, **(env or {})})
 
     def text(self) -> str:
         return self.log_path.read_text(encoding="utf-8", errors="replace")

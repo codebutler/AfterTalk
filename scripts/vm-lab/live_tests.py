@@ -167,7 +167,10 @@ class Lab:
             str(self.aft), "--log-level", "debug", "afp", "serve", "--name", SERVER_NAME,
             "--volume", f"{self.share}:{VOLUME_NAME}", "--interface", self.network.add_host_port("fs"),
             "--guest-write",  # The Macs log in as guests, who can otherwise only read
-        ], self.dir / "file-server.log")
+        ], self.dir / "file-server.log", {
+            # AfterTalk's own data inside the shared folder, as when a whole home folder is shared.
+            "XDG_DATA_HOME": str(self.share / "Settings"),
+        })
         self.servers.append(server)
         server.wait_for("ready - listening", 30)
         return server
@@ -334,6 +337,11 @@ def test_mount_and_copy(lab: Lab) -> None:
         print(disk.listing(f":{VOLUME_NAME}:"))
         for name, wanted in {**served, "Photos:One.jpg": photo, "Album:One.jpg": photo}.items():
             expect_same(f"Downloaded {name}", disk.read_file(f":{VOLUME_NAME}:{name}")[0], wanted)
+        # The Mac copied the folders around AfterTalk's data, but never saw the data.
+        stores = lab.share / "Settings" / "aftertalk" / "shared-folders"
+        expect(any(stores.glob("*.db")), "The server kept no file IDs")
+        copied = disk.listing(f":{VOLUME_NAME}:Settings:aftertalk:")
+        expect("shared-folders" not in copied, f"AfterTalk's own data reached the Mac:\n{copied}")
     server.assert_alive()
 
 
