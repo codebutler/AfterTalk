@@ -77,6 +77,12 @@ public enum DaemonServiceConfigParser {
         return exact
     }
 
+    /// The value of a field that has two names. JSON `null` counts as absent, so the other name is used.
+    private static func firstSet(_ preferred: DaemonValue?, _ other: DaemonValue?) -> DaemonValue? {
+        if let preferred, !preferred.isNull { return preferred }
+        return other
+    }
+
     /// ``optionalInteger(_:_:in:)`` with a default for an absent field.
     static func integer<T: FixedWidthInteger & Sendable>(
         _ value: DaemonValue?,
@@ -196,7 +202,10 @@ public enum DaemonServiceConfigParser {
             || obj["is_disk_image"]?.boolValue == true
             || AFPVolumeFactory.isDiskImageFile(at: path)
         // Zero is an answer too: this volume has no quota although the server's default is one.
-        let quota: UInt64? = if let value = obj["quota_mb"], !value.isNull {
+        // Disk images are read-only and never use a quota, so theirs is not read at all.
+        let quota: UInt64? = if isDiskImage {
+            nil
+        } else if let value = obj["quota_mb"], !value.isNull {
             try quotaMegabytes(value)
         } else {
             defaults.quotaMegabytes
@@ -561,7 +570,7 @@ public enum DaemonServiceConfigParser {
         let enableHTTP = cfg["enable_http"]?.boolValue ?? true
         let enableTLS = cfg["enable_tls_bridge"]?.boolValue ?? false
 
-        let rawMode = (cfg["mode"] ?? cfg["transform_mode"])?.stringValue
+        let rawMode = firstSet(cfg["mode"], cfg["transform_mode"])?.stringValue
         let transformMode: RetroTransformMode
         if let rawMode, !rawMode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard let parsed = RetroTransformMode.parse(rawMode) else {
@@ -572,7 +581,7 @@ public enum DaemonServiceConfigParser {
             transformMode = RetroProxyDefaults.transformMode
         }
 
-        let httpPort = try integer(cfg["http_port"] ?? cfg["port"], "http_port", default: RetroProxyDefaults.httpPort)
+        let httpPort = try integer(firstSet(cfg["http_port"], cfg["port"]), "http_port", default: RetroProxyDefaults.httpPort)
         let httpConfig = try RetroHTTPProxyConfiguration.build(
             bindHost: cfg["bind_host"]?.stringValue,
             port: httpPort,
@@ -634,13 +643,13 @@ public enum DaemonServiceConfigParser {
 
         let lprObj = cfg["lpr"]?.objectValue
         let enableLPR = lprObj?["enabled"]?.boolValue ?? cfg["enable_lpr"]?.boolValue ?? (lowerKind == "lpr")
-        let lprPort = try integer(lprObj?["port"] ?? cfg["lpr_port"], "lpr_port", default: PrintServerServiceConfiguration.Defaults.lprPort)
+        let lprPort = try integer(firstSet(lprObj?["port"], cfg["lpr_port"]), "lpr_port", default: PrintServerServiceConfiguration.Defaults.lprPort)
         let lprBindHost = lprObj?["bind_host"]?.stringValue ?? cfg["lpr_bind_host"]?.stringValue
 
         var rawTypes: [String] = []
         if let arr = cfg["printer_types"]?.arrayValue {
             rawTypes = arr.compactMap(\.stringValue)
-        } else if let single = (cfg["printer_type"] ?? cfg["type"])?.stringValue {
+        } else if let single = firstSet(cfg["printer_type"], cfg["type"])?.stringValue {
             rawTypes = [single]
         }
 
@@ -803,7 +812,7 @@ public enum DaemonServiceConfigParser {
         case .printServer:
             let lpr = cfg["lpr"]?.objectValue
             guard lpr?["enabled"]?.boolValue ?? cfg["enable_lpr"]?.boolValue ?? false else { return [] }
-            ports = [try? optionalInteger(lpr?["port"] ?? cfg["lpr_port"], "lpr_port")]
+            ports = [try? optionalInteger(firstSet(lpr?["port"], cfg["lpr_port"]), "lpr_port")]
         case .retroProxy:
             guard let proxy = try? parseRetroProxy(cfg) else { return [] }
             ports = (proxy.enableHTTP ? [proxy.httpConfig.port] : [])
@@ -834,7 +843,7 @@ public enum DaemonServiceConfigParser {
         serviceHostPorts: [UInt16] = []
     ) throws -> ParsedARAPConfig {
         let protocolMode: DialInProtocolMode
-        if let rawProto = (cfg["protocol_mode"] ?? cfg["mode"])?.stringValue {
+        if let rawProto = firstSet(cfg["protocol_mode"], cfg["mode"])?.stringValue {
             guard let parsed = DialInProtocolMode.parse(rawProto) else {
                 throw DaemonError.invalidArgument("Invalid dial-in protocol_mode '\(rawProto)'. Expected 'auto', 'arap', or 'ppp'.")
             }
@@ -1066,9 +1075,9 @@ public enum DaemonServiceConfigParser {
         let nb1Lease = try integer(nb1Obj?["lease_time_seconds"], "lease_time_seconds", default: NetBootServerConfiguration.Defaults.netBoot1LeaseSeconds)
 
         var nb1Reservations: [String] = []
-        if let arr = (nb1Obj?["reservations"] ?? cfg["netboot1_reservations"])?.arrayValue {
+        if let arr = firstSet(nb1Obj?["reservations"], cfg["netboot1_reservations"])?.arrayValue {
             nb1Reservations = arr.compactMap(\.stringValue)
-        } else if let map = (nb1Obj?["reservations"] ?? cfg["netboot1_reservations"])?.objectValue {
+        } else if let map = firstSet(nb1Obj?["reservations"], cfg["netboot1_reservations"])?.objectValue {
             for (mac, ipVal) in map {
                 if let ip = ipVal.stringValue {
                     nb1Reservations.append("\(mac)=\(ip)")
@@ -1079,14 +1088,14 @@ public enum DaemonServiceConfigParser {
         let a2Obj = cfg["apple2"]?.objectValue
         let enableA2 = a2Obj?["enabled"]?.boolValue ?? cfg["enable_apple2"]?.boolValue ?? false
         let a2BootDir = a2Obj?["boot_dir"]?.stringValue ?? cfg["apple2_boot_dir"]?.stringValue
-        let a2Tx = try DaemonTransportSpec.decodeChecked(from: a2Obj?["transport"] ?? cfg["apple2_transport"])
+        let a2Tx = try DaemonTransportSpec.decodeChecked(from: firstSet(a2Obj?["transport"], cfg["apple2_transport"]))
         let a2ExplicitIface = a2Obj?["interface"]?.stringValue ?? cfg["apple2_interface"]?.stringValue
         let a2Iface = (a2ExplicitIface != nil || a2Tx != nil)
             ? resolveAppleTalkInterfaceString(explicitInterface: a2ExplicitIface, transport: a2Tx, defaultInterface: nil)
             : nil
         let a2Name = a2Obj?["server_name"]?.stringValue ?? cfg["apple2_server_name"]?.stringValue
         let a2Zone = a2Obj?["zone"]?.stringValue ?? cfg["apple2_zone"]?.stringValue
-        let a2Socket: UInt8? = try optionalInteger(a2Obj?["socket"] ?? cfg["apple2_socket"], "apple2 socket", in: 1...254)
+        let a2Socket: UInt8? = try optionalInteger(firstSet(a2Obj?["socket"], cfg["apple2_socket"]), "apple2 socket", in: 1...254)
         let a2P16Blocks = a2Obj?["prodos16_boot_blocks"]?.stringValue ?? cfg["apple2_prodos16_boot_blocks"]?.stringValue
         let a2IIeBlocks = a2Obj?["apple2e_boot_blocks"]?.stringValue ?? cfg["apple2_apple2e_boot_blocks"]?.stringValue
         let a2P16Img = a2Obj?["prodos16_image"]?.stringValue ?? cfg["apple2_prodos16_image"]?.stringValue
@@ -1242,9 +1251,9 @@ public enum DaemonServiceConfigParser {
             ?? transportObj?["type"]?.stringValue
             ?? dict["transport"]?.stringValue
             ?? "tcp").lowercased()
-        let port = try integer(dict["port"] ?? transportObj?["port"], "port", default: UInt16(548))
+        let port = try integer(firstSet(dict["port"], transportObj?["port"]), "port", default: UInt16(548))
         let iface = dict["interface"]?.stringValue ?? transportObj?["interface"]?.stringValue
-        let localNode = try optionalInteger(dict["local_node"] ?? transportObj?["local_node"], "local_node") as UInt8?
+        let localNode = try optionalInteger(firstSet(dict["local_node"], transportObj?["local_node"]), "local_node") as UInt8?
         let uam = dict["uam"]?.stringValue
 
         let volumeName = (dict["volume"]?.stringValue ?? "")

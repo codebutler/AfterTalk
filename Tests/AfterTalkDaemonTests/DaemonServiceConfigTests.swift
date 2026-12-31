@@ -120,6 +120,60 @@ struct DaemonServiceConfigTests {
         #expect(own.quotaMegabytes == nil && !own.readOnly && own.legacyVolumeSizeCap == AFPLegacyVolumeSizeCap.none)
     }
 
+    @Test("A disk image never uses a quota, so a wrong one does not stop it from being shared")
+    func diskImageQuota() throws {
+        let image = try DaemonServiceConfigParser.parseVolume(
+            ["image_path": .string("/tmp/A.dsk"), "quota_mb": .string("big")],
+            secrets: .owner(credentialStore: nil)
+        )
+        #expect(image.isDiskImage && image.quotaMegabytes == nil)
+        #expect(throws: DaemonError.self) {
+            try DaemonServiceConfigParser.parseVolume(
+                ["local_path": .string("/tmp"), "quota_mb": .string("big")], secrets: .owner(credentialStore: nil)
+            )
+        }
+    }
+
+    @Test("When a setting has two names, null under the first leaves the second in use")
+    func nullLeavesOtherNameInUse() throws {
+        let job = try DaemonServiceConfigParser.parseBackupJob([
+            "host": .string("127.0.0.1"), "username": .string("u"), "volume": .string("V"), "destination": .string("/tmp/b"),
+            "port": .null, "transport": .object(["type": .string("tcp"), "host": .string("127.0.0.1"), "port": .int(5480)]),
+        ], secrets: .owner(credentialStore: nil))
+        #expect(job.job.transport.port == 5480)
+        #expect(throws: DaemonError.self) {
+            try DaemonServiceConfigParser.parseRetroProxy(["http_port": .string("x"), "port": .int(8080)])
+        }
+        let proxy = try DaemonServiceConfigParser.parseRetroProxy(["http_port": .null, "port": .int(8080)])
+        #expect("\(proxy)".contains("8080"))
+    }
+
+    @Test("A mistake in one backup job leaves the saved jobs alone")
+    func refusedBackupStartSavesNothing() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("backups.json")
+        func job(_ extra: [String: DaemonValue]) -> DaemonValue {
+            .object([
+                "host": .string("127.0.0.1"), "username": .string("u"), "volume": .string("V"),
+                "destination": .string(dir.appendingPathComponent("b").path),
+            ].merging(extra) { $1 })
+        }
+        func start(_ jobs: [DaemonValue]) async throws {
+            let supervisor = DaemonSupervisor(config: DaemonConfig(hostName: "Pi"))
+            _ = try await supervisor.startService(
+                kind: "backup",
+                config: ["config_path": .string(file.path), "start_scheduler": .bool(false), "jobs": .array(jobs)],
+                serviceID: "backup"
+            )
+            _ = try await supervisor.stopService(serviceID: "backup")
+        }
+        await #expect(throws: DaemonError.self) { try await start([job([:]), job(["port": .int(70_000)])]) }
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        try await start([job([:])])
+        #expect(FileManager.default.fileExists(atPath: file.path))
+    }
+
     @Test("A proxy volume given as a URL can have a volume password")
     func proxyURLVolumePassword() throws {
         let value = DaemonValue.object(["url": .string("afp://10.0.0.2/Share"), "volume_password": .string("sesame")])

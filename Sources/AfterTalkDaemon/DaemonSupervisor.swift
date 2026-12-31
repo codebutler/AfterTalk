@@ -1033,9 +1033,11 @@ public actor DaemonSupervisor {
             }()
             let manager = AFPBackupManager(configURL: configURL)
             if let rawJobs = cfg["jobs"]?.arrayValue {
-                for rawJob in rawJobs {
-                    guard let jobObj = rawJob.objectValue else { continue }
-                    let parsed = try DaemonServiceConfigParser.parseBackupJob(jobObj, secrets: secrets)
+                // Read all jobs before saving the first, so a mistake in one leaves the saved jobs alone.
+                let parsedJobs = try rawJobs.compactMap(\.objectValue).map {
+                    try DaemonServiceConfigParser.parseBackupJob($0, secrets: secrets)
+                }
+                for parsed in parsedJobs {
                     _ = try await manager.upsertJob(parsed.job, credentials: parsed.credentials)
                 }
             }
