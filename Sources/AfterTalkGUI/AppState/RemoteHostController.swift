@@ -308,6 +308,7 @@ final class RemoteHostController {
                         self.folderBrowser.parentPath = listing.parentPath
                         self.folderBrowser.allowedRoots = listing.allowedRoots
                         self.folderBrowser.entries = listing.entries
+                        self.folderBrowser.omittedEntries = listing.omittedEntries
                         self.folderBrowser.selectedIndex = -1
                         self.folderBrowser.isLoading = false
                     case .error(_, let msg):

@@ -89,7 +89,8 @@ public struct UpgradeInstructions: Codable, Sendable, Equatable {
 
         case .debianAPT:
             var commands = ["sudo apt update && sudo apt upgrade"]
-            if let download {
+            // The name comes from the update manifest and ends up in a command run as root, so only plain names.
+            if let download, isPlainFileName(download.fileName) {
                 // Manual fallback when the static APT repository is not configured.
                 commands.append("sudo apt install ./\(download.fileName)")
             }
@@ -144,5 +145,15 @@ public struct UpgradeInstructions: Codable, Sendable, Equatable {
     /// POSIX `sh` single-quote escaping (`'` → `'\''`), safe for paths with spaces or quotes.
     static func shellQuoted(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
+/// Whether a name can stand in a shell command as it is.
+private func isPlainFileName(_ name: String) -> Bool {
+    !name.hasPrefix("-") && !name.hasPrefix(".") && !name.isEmpty && name.unicodeScalars.allSatisfy { scalar in
+        switch scalar {
+        case "A"..."Z", "a"..."z", "0"..."9", ".", "_", "+", "-", "~": return true
+        default: return false
+        }
     }
 }

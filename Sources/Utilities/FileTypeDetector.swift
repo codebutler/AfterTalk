@@ -37,7 +37,8 @@ public struct FileTypeDetector {
 
         func matches(_ data: Data) -> Bool {
             guard data.count >= offset + magic.count else { return false }
-            let slice = data[offset..<(offset + magic.count)]
+            let start = data.startIndex + offset
+            let slice = data[start..<(start + magic.count)]
 
             if let mask = mask {
                 // Apply mask before comparing
@@ -406,6 +407,21 @@ public struct FileTypeDetector {
     ///   - filename: Optional filename for extension-based fallback
     /// - Returns: Detected type/creator or nil if unknown
     public static func detect(data: Data, filename: String? = nil) -> TypeCreator? {
+        // NSString.pathExtension without Foundation: the text after the
+        // last ".", unless that dot leads the name or ends it.
+        var ext = ""
+        if let filename, let dot = filename.lastIndex(of: "."), dot != filename.startIndex,
+           filename.index(after: dot) != filename.endIndex {
+            ext = filename[filename.index(after: dot)...].lowercased()
+        }
+
+        // Some signatures only name a container that many formats share.
+        switch detectContainer(data, fileExtension: ext) {
+        case .known(let result): return result
+        case .unknownContent: return extensionMap[ext]
+        case .notAContainer: break
+        }
+
         // Try magic signature matching first
         for rule in magicRules {
             if rule.matches(data) {
@@ -414,21 +430,51 @@ public struct FileTypeDetector {
         }
 
         // Fall back to extension-based detection
-        if let filename = filename {
-            // NSString.pathExtension without Foundation: the text after the
-            // last ".", unless that dot leads the name or ends it.
-            let ext: String
-            if let dot = filename.lastIndex(of: "."), dot != filename.startIndex, filename.index(after: dot) != filename.endIndex {
-                ext = filename[filename.index(after: dot)...].lowercased()
-            } else {
-                ext = ""
-            }
-            if let result = extensionMap[ext] {
-                return result
-            }
+        return extensionMap[ext]
+    }
+
+    private enum ContainerContent {
+        case notAContainer
+        case known(TypeCreator)
+        /// A container whose content the file name has to tell.
+        case unknownContent
+    }
+
+    /// Look inside the generic containers: RIFF (WAV, AVI, WebP), IFF `FORM` (AIFF and others), ISO base media
+    /// files with an `ftyp` box (ISO/IEC 14496-12 §4.3: movies, AAC audio, HEIC pictures) and ZIP (Office files).
+    private static func detectContainer(_ data: Data, fileExtension ext: String) -> ContainerContent {
+        func ascii(at offset: Int) -> String? {
+            guard data.count >= offset + 4 else { return nil }
+            let start = data.startIndex + offset
+            return String(decoding: data[start..<(start + 4)], as: UTF8.self)
+        }
+        func byExtension(_ name: String) -> ContainerContent {
+            extensionMap[name].map { .known($0) } ?? .unknownContent
         }
 
-        return nil
+        switch ascii(at: 0) {
+        case "RIFF":
+            switch ascii(at: 8) {
+            case "WAVE": return .notAContainer
+            case "AVI ": return byExtension("avi")
+            default: return .unknownContent
+            }
+        case "FORM":
+            return ["AIFF", "AIFC"].contains(ascii(at: 8)) ? .notAContainer : .unknownContent
+        case "PK\u{03}\u{04}":
+            return ["docx", "xlsx", "pptx"].contains(ext) ? byExtension(ext) : .notAContainer
+        default:
+            break
+        }
+        guard ascii(at: 4) == "ftyp" else { return .notAContainer }
+        switch ascii(at: 8) {
+        case "M4A ", "M4B ", "M4P ":
+            return byExtension("m4a")
+        case "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1", "avif", "avis":
+            return .unknownContent
+        default:
+            return ["m4a", "m4v", "mp4"].contains(ext) ? byExtension(ext) : .notAContainer
+        }
     }
 
     #if !os(WASI)

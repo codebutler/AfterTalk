@@ -138,11 +138,13 @@ extension StandaloneMCPBackend {
         credentials: TimbuktuCredentials = .guest,
         timeout: Duration = .seconds(15)
     ) async throws -> (payload: Value, pngData: Data?) {
-        let content = try await TimbuktuClient.pullClipboard(
-            provider: provider,
-            credentials: credentials,
-            timeout: timeout
-        )
+        let content = try await Self.explainingReadablePassword {
+            try await TimbuktuClient.pullClipboard(
+                provider: provider,
+                credentials: credentials,
+                timeout: timeout
+            )
+        }
         return encodeClipboardPayload(content, target: provider.endpointDescription, protocolName: "timbuktu")
     }
 
@@ -157,12 +159,14 @@ extension StandaloneMCPBackend {
         timeout: Duration = .seconds(15)
     ) async throws -> Value {
         let content = try buildMCPClipboardContent(text: text, imagePath: imagePath, imageBase64: imageBase64)
-        try await TimbuktuClient.pushClipboard(
-            content,
-            provider: provider,
-            credentials: credentials,
-            timeout: timeout
-        )
+        try await Self.explainingReadablePassword {
+            try await TimbuktuClient.pushClipboard(
+                content,
+                provider: provider,
+                credentials: credentials,
+                timeout: timeout
+            )
+        }
         return .object([
             "ok": .bool(true),
             "target": .string(provider.endpointDescription),
@@ -187,12 +191,14 @@ extension StandaloneMCPBackend {
         let creds = resolveTimbuktuCredentials(credentials)
         let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
         defer { Task { await cleanup() } }
-        let frame = try await TimbuktuClient.captureScreenshot(
-            provider: provider,
-            credentials: creds,
-            timeout: timeoutDur,
-            settleDuration: settleDur
-        )
+        let frame = try await Self.explainingReadablePassword {
+            try await TimbuktuClient.captureScreenshot(
+                provider: provider,
+                credentials: creds,
+                timeout: timeoutDur,
+                settleDuration: settleDur
+            )
+        }
         return Self.encodeTimbuktuFrame(frame, target: provider.endpointDescription)
     }
 
@@ -251,12 +257,14 @@ extension StandaloneMCPBackend {
         }
         let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
         defer { Task { await cleanup() } }
-        try await TimbuktuClient.sendFlashNote(
-            provider: provider,
-            note: TimbuktuFlashNote(message: message, attachments: files),
-            credentials: creds,
-            timeout: timeoutDur
-        )
+        try await Self.explainingReadablePassword {
+            try await TimbuktuClient.sendFlashNote(
+                provider: provider,
+                note: TimbuktuFlashNote(message: message, attachments: files),
+                credentials: creds,
+                timeout: timeoutDur
+            )
+        }
         return .object([
             "target": .string(provider.endpointDescription),
             "delivered": .bool(true),
@@ -310,12 +318,14 @@ extension StandaloneMCPBackend {
         timeout: Duration
     ) async throws -> (payload: Value, pngData: Data?) {
         let mods = parseTimbuktuModifiers(modifiers)
-        let session = try await TimbuktuClient.openScreenSession(
-            provider: provider,
-            mode: .control,
-            credentials: credentials,
-            timeout: timeout
-        )
+        let session = try await Self.explainingReadablePassword {
+            try await TimbuktuClient.openScreenSession(
+                provider: provider,
+                mode: .control,
+                credentials: credentials,
+                timeout: timeout
+            )
+        }
         defer { Task { await session.close() } }
 
         // Wait for initial frame before injecting input.
@@ -419,9 +429,21 @@ extension StandaloneMCPBackend {
         let (username, password, isGuest) = ref?.resolve() ?? (nil, nil, true)
         if !isGuest, let user = username?.trimmingCharacters(in: .whitespacesAndNewlines), !user.isEmpty {
             let pw = password ?? ""
-            return .registeredUser(username: user, password: pw)
+            return .registeredUser(username: user, password: pw, allowReversible: ref?.allowCleartextPassword ?? false)
         }
         return .guest
+    }
+
+    /// Runs a Timbuktu login. When the host needs a password others on the network can read, the error also
+    /// says which argument allows it. Nothing is retried: sending the password is the person's decision.
+    private static func explainingReadablePassword<Result>(_ login: () async throws -> Result) async throws -> Result {
+        do {
+            return try await login()
+        } catch TimbuktuError.reversiblePasswordRequired {
+            throw AfterTalkMCPError.accessDenied(
+                "\(TimbuktuError.reversiblePasswordRequired.localizedDescription). To send it anyway, repeat the call with credentials.allow_cleartext_password."
+            )
+        }
     }
 
     private func openTimbuktuProvider(

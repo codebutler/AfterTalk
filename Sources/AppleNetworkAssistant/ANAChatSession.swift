@@ -363,6 +363,8 @@ public actor ANAChatSession {
     /// Tracks whether `localLiveText` has been displayed on the remote workstation and should be
     /// committed via `[0x03, 0x00, 0x00, 0x00]` before replacing it with a subsequent message line.
     private var hasDisplayedLocalLine: Bool = false
+    /// Chat events and packets kept for a reader that falls behind. The workstation decides how many it sends.
+    private static let maxBufferedEvents = 1024
 
     private static let logger = Logger(label: "com.codebutler.aftertalk.ana.chat")
 
@@ -380,13 +382,13 @@ public actor ANAChatSession {
         self.peerTimeout = peerTimeout
         let (stream, cont) = AsyncStream.makeStream(
             of: ANAChatEvent.self,
-            bufferingPolicy: .unbounded
+            bufferingPolicy: .bufferingNewest(Self.maxBufferedEvents)
         )
         self.events = stream
         self.continuation = cont
         let (inStream, inCont) = AsyncStream.makeStream(
             of: ANAChatPacket.self,
-            bufferingPolicy: .unbounded
+            bufferingPolicy: .bufferingNewest(Self.maxBufferedEvents)
         )
         self.incomingStream = inStream
         self.incomingContinuation = inCont

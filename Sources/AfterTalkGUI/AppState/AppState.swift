@@ -240,6 +240,9 @@ final class AppState {
         let defaults = UserDefaults.standard
         macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         arapService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
+        timbuktuService.confirmReadablePassword = { [weak self] hostName in
+            await self?.login.confirmCleartextPassword(serverName: hostName) ?? false
+        }
         p2pService.onConnectionFailure = { [weak self] title, message in
             self?.showError(title: title, message: message)
         }

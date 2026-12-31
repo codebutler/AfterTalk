@@ -187,6 +187,9 @@ public struct MacZipArchive: Equatable, Sendable {
     /// Default maximum number of ZIP entries permitted during parse.
     public static let defaultMaxEntries = 10_000
 
+    /// Paths of files left out because their compression method is unknown.
+    public internal(set) var skippedEntries: [String] = []
+
     /// User-visible file and directory entries extracted from the archive (excluding `__MACOSX/` sidecars).
     public let entries: [MacZipEntry]
 
@@ -262,6 +265,8 @@ public struct MacZipArchive: Equatable, Sendable {
     ///   - maxEntryBytes: Maximum uncompressed bytes permitted for any single entry (default 128 MiB).
     ///   - maxTotalBytes: Maximum cumulative uncompressed bytes across all entries (default 256 MiB).
     ///   - maxEntries: Maximum number of Central Directory entries permitted (default 10,000).
+    ///   - skippingUnsupported: Leave out files packed with an unknown method and name them in
+    ///     ``skippedEntries``, instead of failing. An archive with no other file still fails.
     /// - Returns: A parsed ``MacZipArchive`` containing all user entries with merged metadata.
     /// - Throws: ``ClassicMacArchiveError`` on malformed headers, path traversal, encryption,
     ///   unsupported compression methods, CRC-32 mismatches, or size-limit breaches.
@@ -269,7 +274,8 @@ public struct MacZipArchive: Equatable, Sendable {
         _ data: Data,
         maxEntryBytes: Int = defaultMaxEntryBytes,
         maxTotalBytes: Int = defaultMaxTotalBytes,
-        maxEntries: Int = defaultMaxEntries
+        maxEntries: Int = defaultMaxEntries,
+        skippingUnsupported: Bool = false
     ) throws -> MacZipArchive {
         guard data.count >= 22 else {
             throw ClassicMacArchiveError.truncatedData("ZIP archive is shorter than 22-byte EOCD record")
@@ -288,6 +294,8 @@ public struct MacZipArchive: Equatable, Sendable {
             let modificationDate: Date?
         }
 
+        var skipped: [String] = []
+        var firstUnsupported: ClassicMacArchiveError?
         var regularItems: [RawZipItem] = []
         var sidecarMap: [[String]: AppleDouble.ParsedData] = [:]
         var sawMacOSXSidecar = false
@@ -424,11 +432,16 @@ public struct MacZipArchive: Equatable, Sendable {
                     }
                     payload = inflated
                 default:
-                    let methodName = method <= UInt16(UInt8.max) ? "ZIP method \(method)" : "ZIP method \(method)"
-                    throw ClassicMacArchiveError.unsupportedCompressionMethod(
+                    let error = ClassicMacArchiveError.unsupportedCompressionMethod(
                         UInt8(clamping: method),
-                        name: methodName
+                        name: "ZIP method \(method)"
                     )
+                    guard skippingUnsupported else { throw error }
+                    firstUnsupported = firstUnsupported ?? error
+                    skipped.append(components.joined(separator: "/"))
+                    cdOffset = nextCDOffset
+                    parsedCount += 1
+                    continue
                 }
 
                 // Verify IEEE 802.3 CRC-32 against the Central Directory record (APPNOTE §4.4.7).
@@ -471,6 +484,14 @@ public struct MacZipArchive: Equatable, Sendable {
             parsedCount += 1
         }
 
+        // Fewer entries than announced means that some are missing (APPNOTE §4.4.22).
+        guard parsedCount == cd.entryCount else {
+            throw ClassicMacArchiveError.truncatedData(
+                "ZIP central directory lists \(parsedCount) of \(cd.entryCount) entries"
+            )
+        }
+        if let firstUnsupported, !regularItems.contains(where: { !$0.isDirectory }) { throw firstUnsupported }
+
         // Assemble final entries, merging any paired `__MACOSX/.../._<name>` AppleDouble metadata.
         var entries: [MacZipEntry] = []
         entries.reserveCapacity(regularItems.count)
@@ -501,7 +522,9 @@ public struct MacZipArchive: Equatable, Sendable {
             ))
         }
 
-        return MacZipArchive(entries: entries, hasMacOSXMetadata: sawMacOSXSidecar)
+        var archive = MacZipArchive(entries: entries, hasMacOSXMetadata: sawMacOSXSidecar)
+        archive.skippedEntries = skipped
+        return archive
     }
 
     // MARK: - Writer / Exporter

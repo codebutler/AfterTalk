@@ -178,6 +178,8 @@ final class RemoteFolderBrowserState {
     var parentPath: String? = nil
     var allowedRoots: [String] = []
     var entries: [RemoteHostDirectoryEntry] = []
+    /// Items the remote host left out because the folder holds too many.
+    var omittedEntries: Int = 0
     @State var selectedIndex: Int32 = -1
     var isLoading: Bool = false
     var errorMessage: String = ""

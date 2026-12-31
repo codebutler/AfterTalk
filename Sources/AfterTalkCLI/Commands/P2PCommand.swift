@@ -11,10 +11,60 @@ import Darwin
 import Glibc
 #endif
 import Logging
+import Utilities
 import AFPServer
 import AppleTalkCore
 import AppleTalkP2P
 import AppleTalkRouter
+
+/// A peer that a command can be told about.
+protocol NamedPeer {
+    var peerID: String { get }
+    var fingerprint: String { get }
+    var displayName: String { get }
+}
+
+extension TrustedPeerRecord: NamedPeer {}
+extension PendingTrustRequest: NamedPeer {}
+extension BlockedPeerRecord: NamedPeer {}
+
+/// The first error of work that another task does.
+private final class FirstError: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: (any Error)?
+
+    var error: (any Error)? { lock.withLock { stored } }
+    func record(_ error: any Error) { lock.withLock { stored = stored ?? error } }
+}
+
+/// The one peer that `query` names: by ID, the start of an ID, fingerprint or display name.
+///
+/// Peers choose their own display names, so a name or prefix that fits several peers is an error, never
+/// a guess. An empty query, such as an unset shell variable, fits none.
+func resolvePeer<Peer>(
+    _ query: String, in peers: [Peer], called kind: String, as named: (Peer) -> any NamedPeer
+) throws -> Peer {
+    let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !wanted.isEmpty else { throw ValidationError("Name a \(kind): its ID, fingerprint or display name.") }
+    var matches = peers.filter { named($0).peerID.lowercased() == wanted || named($0).fingerprint.lowercased() == wanted }
+    if matches.isEmpty {
+        matches = peers.filter {
+            named($0).peerID.lowercased().hasPrefix(wanted) || named($0).displayName.lowercased() == wanted
+        }
+    }
+    guard let match = matches.first else {
+        throw ValidationError("No \(kind) matching '\(query.sanitizedForDisplay())'.")
+    }
+    guard Set(matches.map { named($0).peerID }).count == 1 else {
+        let choices = Set(matches.map { named($0).fingerprint }).sorted().joined(separator: ", ")
+        throw ValidationError("'\(query.sanitizedForDisplay())' fits more than one \(kind). Use a fingerprint: \(choices).")
+    }
+    return match
+}
+
+func resolvePeer<Peer: NamedPeer>(_ query: String, in peers: [Peer], called kind: String) throws -> Peer {
+    try resolvePeer(query, in: peers, called: kind) { $0 }
+}
 
 struct P2PCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -52,11 +102,11 @@ struct P2PCommand: AsyncParsableCommand {
         func run() async throws {
             globalOptions.configureLogging()
             let identity = try NodeIdentity.loadOrCreate()
-            print("Fingerprint:     \(identity.fingerprint)")
-            print("Peer Code:       \(identity.peerCode)")
-            print("Peer URI:        \(identity.peerURI)")
-            print("Peer ID (hex):   \(identity.peerID)")
-            print("Virtual Network: \(identity.defaultVirtualNetwork)")
+            printLine("Fingerprint:     \(identity.fingerprint)")
+            printLine("Peer Code:       \(identity.peerCode)")
+            printLine("Peer URI:        \(identity.peerURI)")
+            printLine("Peer ID (hex):   \(identity.peerID)")
+            printLine("Virtual Network: \(identity.defaultVirtualNetwork)")
         }
     }
 
@@ -95,7 +145,7 @@ struct P2PCommand: AsyncParsableCommand {
             )
             let token = store.createOneTimeInvite(permissions: perms, expiresIn: expiresHours * 3600)
             let uri = identity.inviteURI(token: token.token, displayName: name ?? P2PNodeConfig.defaultLocalHostName)
-            print("One-Time Invite URI (single-use, expires in \(Int(expiresHours))h):")
+            printLine("One-Time Invite URI (single-use, expires in \(Int(expiresHours))h):")
             print(uri)
         }
     }
@@ -130,7 +180,7 @@ struct P2PCommand: AsyncParsableCommand {
             await manager.start()
             try? await Task.sleep(for: .seconds(1))
             let req = try await manager.sendTrustRequest(peerReference: reference, note: note)
-            print("Sent Trust Request to \(req.displayName) (\(req.fingerprint)).")
+            printLine("Sent Trust Request to \(req.displayName) (\(req.fingerprint)).")
             print("They will receive it even if currently offline.")
             try? await Task.sleep(for: .seconds(1))
             let state = await manager.snapshot().connectionStates[req.peerID]
@@ -150,7 +200,7 @@ struct P2PCommand: AsyncParsableCommand {
 
         @OptionGroup var globalOptions: GlobalOptions
 
-        @Argument(help: "Peer ID prefix or fingerprint (e.g. A7F2-91C4)")
+        @Argument(help: "Peer ID prefix, fingerprint (e.g. A7F2-91C4), or display name")
         var peerQuery: String
 
         @Flag(name: .long, help: "Allow printing")
@@ -163,18 +213,13 @@ struct P2PCommand: AsyncParsableCommand {
             globalOptions.configureLogging()
             let identity = try NodeIdentity.loadOrCreate()
             let store = TrustStore()
-            let query = peerQuery.lowercased()
-            guard let match = store.incomingRequests.first(where: {
-                $0.peerID.hasPrefix(query) || $0.fingerprint.lowercased() == query
-            }) else {
-                throw ValidationError("No pending incoming request matching '\(peerQuery)'.")
-            }
+            let match = try resolvePeer(peerQuery, in: store.incomingRequests, called: "pending incoming request")
             let manager = P2PManager(identity: identity, trustStore: store)
             await manager.start()
             try? await Task.sleep(for: .seconds(1))
             let perms = PeerPermissions(allowAppleShare: true, allowPrinting: printing, allowRouterBridge: bridge)
             if let peer = try await manager.approveRequest(peerID: match.peerID, permissions: perms) {
-                print("Approved \(peer.displayName) (\(peer.fingerprint)).")
+                printLine("Approved \(peer.displayName) (\(peer.fingerprint)).")
             }
             try? await Task.sleep(for: .seconds(1))
             await manager.stop()
@@ -197,18 +242,11 @@ struct P2PCommand: AsyncParsableCommand {
             globalOptions.configureLogging()
             let identity = try NodeIdentity.loadOrCreate()
             let store = TrustStore()
-            let query = peerQuery.lowercased()
-            guard let match = store.trustedPeers.first(where: {
-                $0.peerID.hasPrefix(query)
-                    || $0.fingerprint.lowercased() == query
-                    || $0.displayName.lowercased() == query
-            }) else {
-                throw ValidationError("No trusted peer matching '\(peerQuery)'.")
-            }
+            let match = try resolvePeer(peerQuery, in: store.trustedPeers, called: "trusted peer")
             let manager = P2PManager(identity: identity, trustStore: store)
             await manager.start()
             await manager.revokePeer(peerID: match.peerID)
-            print("Revoked trust for \(match.displayName) (\(match.fingerprint)).")
+            printLine("Revoked trust for \(match.displayName) (\(match.fingerprint)).")
             try? await Task.sleep(for: .milliseconds(500))
             await manager.stop()
         }
@@ -218,23 +256,27 @@ struct P2PCommand: AsyncParsableCommand {
 
     struct Block: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Permanently block a peer by Peer ID or fingerprint"
+            abstract: "Permanently block a peer by Peer Code, Peer ID, fingerprint, or display name"
         )
 
         @OptionGroup var globalOptions: GlobalOptions
 
-        @Argument(help: "Peer ID (hex) or prefix matching a known peer")
+        @Argument(help: "Peer Code, full Peer ID, or the ID prefix, fingerprint or display name of a known peer")
         var peerQuery: String
 
         func run() async throws {
             globalOptions.configureLogging()
             let store = TrustStore()
-            let query = peerQuery.lowercased()
-            let targetID = store.trustedPeers.first(where: { $0.peerID.hasPrefix(query) || $0.fingerprint.lowercased() == query })?.peerID
-                ?? store.incomingRequests.first(where: { $0.peerID.hasPrefix(query) || $0.fingerprint.lowercased() == query })?.peerID
-                ?? query
+            let targetID: String
+            if let reference = try? NodeIdentity.parsePeerReference(peerQuery) {
+                // A complete Peer Code or ID, so the peer need not be known here.
+                targetID = reference.peerID
+            } else {
+                let known: [any NamedPeer] = store.trustedPeers + store.incomingRequests + store.outgoingRequests
+                targetID = try resolvePeer(peerQuery, in: known, called: "known peer") { $0 }.peerID
+            }
             store.blockPeer(peerID: targetID)
-            print("Blocked peer \(NodeIdentity.fingerprint(forPeerID: targetID)) (\(targetID.prefix(16))...).")
+            printLine("Blocked peer \(NodeIdentity.fingerprint(forPeerID: targetID)) (\(targetID.prefix(16))...).")
         }
     }
 
@@ -254,17 +296,10 @@ struct P2PCommand: AsyncParsableCommand {
         func run() async throws {
             globalOptions.configureLogging()
             let store = TrustStore()
-            let query = peerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard let match = store.blockedPeers.first(where: {
-                $0.peerID.hasPrefix(query)
-                    || $0.fingerprint.lowercased() == query
-                    || (!$0.displayName.isEmpty && $0.displayName.lowercased() == query)
-            }) else {
-                throw ValidationError("No blocked peer matching '\(peerQuery)'.")
-            }
+            let match = try resolvePeer(peerQuery, in: store.blockedPeers, called: "blocked peer")
             store.unblockPeer(peerID: match.peerID)
             let label = match.displayName.isEmpty ? match.fingerprint : "\(match.displayName) (\(match.fingerprint))"
-            print("Unblocked peer \(label).")
+            printLine("Unblocked peer \(label).")
         }
     }
 
@@ -284,14 +319,9 @@ struct P2PCommand: AsyncParsableCommand {
         func run() async throws {
             globalOptions.configureLogging()
             let store = TrustStore()
-            let query = peerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard let req = store.incomingRequests.first(where: {
-                $0.peerID.hasPrefix(query) || $0.fingerprint.lowercased() == query || $0.displayName.lowercased() == query
-            }) else {
-                throw ValidationError("No incoming trust request matching '\(peerQuery)'.")
-            }
+            let req = try resolvePeer(peerQuery, in: store.incomingRequests, called: "incoming trust request")
             store.ignoreIncoming(peerID: req.peerID)
-            print("Ignored incoming request from \(req.displayName) (\(req.fingerprint)).")
+            printLine("Ignored incoming request from \(req.displayName) (\(req.fingerprint)).")
         }
     }
 
@@ -309,14 +339,9 @@ struct P2PCommand: AsyncParsableCommand {
         func run() async throws {
             globalOptions.configureLogging()
             let store = TrustStore()
-            let query = peerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard let req = store.outgoingRequests.first(where: {
-                $0.peerID.hasPrefix(query) || $0.fingerprint.lowercased() == query || $0.displayName.lowercased() == query
-            }) else {
-                throw ValidationError("No outgoing trust request matching '\(peerQuery)'.")
-            }
+            let req = try resolvePeer(peerQuery, in: store.outgoingRequests, called: "outgoing trust request")
             store.cancelOutgoingRequest(peerID: req.peerID)
-            print("Cancelled outgoing request to \(req.displayName) (\(req.fingerprint)).")
+            printLine("Cancelled outgoing request to \(req.displayName) (\(req.fingerprint)).")
         }
     }
 
@@ -343,19 +368,14 @@ struct P2PCommand: AsyncParsableCommand {
         func run() async throws {
             globalOptions.configureLogging()
             let store = TrustStore()
-            let query = peerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard let peer = store.trustedPeers.first(where: {
-                $0.peerID.hasPrefix(query) || $0.fingerprint.lowercased() == query || $0.displayName.lowercased() == query
-            }) else {
-                throw ValidationError("No trusted peer matching '\(peerQuery)'.")
-            }
+            let peer = try resolvePeer(peerQuery, in: store.trustedPeers, called: "trusted peer")
             store.updatePermissions(peerID: peer.peerID) { perms in
                 if let v = appleShare { perms.allowAppleShare = v }
                 if let v = printing { perms.allowPrinting = v }
                 if let v = bridge { perms.allowRouterBridge = v }
             }
             if let updated = store.trustedPeer(for: peer.peerID) {
-                print("Updated permissions for \(updated.displayName) (\(updated.fingerprint)): AppleShare=\(updated.permissions.allowAppleShare) Printing=\(updated.permissions.allowPrinting) Bridge=\(updated.permissions.allowRouterBridge)")
+                printLine("Updated permissions for \(updated.displayName) (\(updated.fingerprint)): AppleShare=\(updated.permissions.allowAppleShare) Printing=\(updated.permissions.allowPrinting) Bridge=\(updated.permissions.allowRouterBridge)")
             }
         }
     }
@@ -380,12 +400,7 @@ struct P2PCommand: AsyncParsableCommand {
         func run() async throws {
             globalOptions.configureLogging()
             let store = TrustStore()
-            let query = peerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard let peer = store.trustedPeers.first(where: {
-                $0.peerID.hasPrefix(query) || $0.fingerprint.lowercased() == query || $0.displayName.lowercased() == query
-            }) else {
-                throw ValidationError("No trusted peer matching '\(peerQuery)'.")
-            }
+            let peer = try resolvePeer(peerQuery, in: store.trustedPeers, called: "trusted peer")
             let level: AFPShareAccessLevel?
             switch accessLevel.lowercased() {
             case "default": level = nil
@@ -396,7 +411,7 @@ struct P2PCommand: AsyncParsableCommand {
                 throw ValidationError("Invalid access level '\(accessLevel)'. Expected default, hidden, read_only, or read_write.")
             }
             store.setShareOverride(peerID: peer.peerID, shareName: shareName, level: level)
-            print("Set share ACL for \(peer.displayName) (\(peer.fingerprint)) on '\(shareName)' -> \(level?.rawValue ?? "default").")
+            printLine("Set share ACL for \(peer.displayName) (\(peer.fingerprint)) on '\(shareName)' -> \(level?.rawValue ?? "default").")
         }
     }
 
@@ -422,19 +437,19 @@ struct P2PCommand: AsyncParsableCommand {
             let snap = await manager.snapshot()
             await manager.stop()
 
-            print("Directory (\(snap.directoryPeers.count)) · Connected relays: \(snap.connectedRelayCount)")
+            printLine("Directory (\(snap.directoryPeers.count)) · Connected relays: \(snap.connectedRelayCount)")
             if snap.directoryPeers.isEmpty {
                 print("  (No public or discoverable peers seen during window.)")
             } else {
                 for card in snap.directoryPeers {
                     let mode = card.isPublicOpen ? "Public" : "Approval"
                     let zone = card.zoneName.isEmpty ? "—" : card.zoneName
-                    print("  • \(card.displayName) [\(card.fingerprint)]  Zone: \(zone)  Mode: \(mode)")
+                    printLine("  • \(card.displayName) [\(card.fingerprint)]  Zone: \(zone)  Mode: \(mode)")
                     if !card.note.isEmpty {
-                        print("    \"\(card.note)\"")
+                        printLine("    \"\(card.note)\"")
                     }
                     if let problem = card.versionProblem {
-                        print("    Incompatible: \(problem.message)")
+                        printLine("    Incompatible: \(problem.message)")
                     }
                 }
             }
@@ -454,10 +469,10 @@ struct P2PCommand: AsyncParsableCommand {
             globalOptions.configureLogging()
             let identity = try NodeIdentity.loadOrCreate()
             let store = TrustStore()
-            print("AfterTalk P2P Identity: \(identity.fingerprint) (Virtual Net \(identity.defaultVirtualNetwork))")
-            print("Peer Code: \(identity.peerCode)")
+            printLine("AfterTalk P2P Identity: \(identity.fingerprint) (Virtual Net \(identity.defaultVirtualNetwork))")
+            printLine("Peer Code: \(identity.peerCode)")
             print("")
-            print("Trusted Peers (\(store.trustedPeers.count)):")
+            printLine("Trusted Peers (\(store.trustedPeers.count)):")
             var bridgedCount = 0
             for p in store.trustedPeers {
                 var flags: [String] = []
@@ -467,25 +482,25 @@ struct P2PCommand: AsyncParsableCommand {
                     flags.append("Bridge")
                     bridgedCount += 1
                 }
-                print("  • \(p.displayName) [\(p.fingerprint)]  Zone: \(p.zoneName.isEmpty ? "—" : p.zoneName)  [\(flags.joined(separator: ", "))]")
+                printLine("  • \(p.displayName) [\(p.fingerprint)]  Zone: \(p.zoneName.isEmpty ? "—" : p.zoneName)  [\(flags.joined(separator: ", "))]")
             }
             if bridgedCount > 0 {
                 let defaultIfaces = P2PAutoLANBridgeBuilder.defaultLocalInterfaces()
                 let ifaceNote = defaultIfaces.isEmpty ? "none detected" : defaultIfaces.joined(separator: ", ")
-                print("Auto LAN Bridge: enabled by default (soft-seed, local interfaces: \(ifaceNote), opt out with --no-auto-lan-bridge)")
+                printLine("Auto LAN Bridge: enabled by default (soft-seed, local interfaces: \(ifaceNote), opt out with --no-auto-lan-bridge)")
             }
             print("")
-            print("Incoming Requests (\(store.incomingRequests.count)):")
+            printLine("Incoming Requests (\(store.incomingRequests.count)):")
             for r in store.incomingRequests {
-                print("  • \(r.displayName) [\(r.fingerprint)]  \"\(r.note)\"")
+                printLine("  • \(r.displayName) [\(r.fingerprint)]  \"\(r.note)\"")
             }
-            print("Outgoing Requests (\(store.outgoingRequests.count)):")
+            printLine("Outgoing Requests (\(store.outgoingRequests.count)):")
             for r in store.outgoingRequests {
-                print("  • \(r.displayName) [\(r.fingerprint)]")
+                printLine("  • \(r.displayName) [\(r.fingerprint)]")
             }
-            print("Blocked Peers (\(store.blockedPeers.count)):")
+            printLine("Blocked Peers (\(store.blockedPeers.count)):")
             for b in store.blockedPeers {
-                print("  • \(b.displayName.isEmpty ? b.fingerprint : b.displayName) [\(b.fingerprint)]")
+                printLine("  • \(b.displayName.isEmpty ? b.fingerprint : b.displayName) [\(b.fingerprint)]")
             }
         }
     }
@@ -511,7 +526,7 @@ struct P2PCommand: AsyncParsableCommand {
             let identity = try NodeIdentity.loadOrCreate()
             let data = try identity.exportEncryptedBackup(passphrase: passphrase)
             try data.write(to: URL(fileURLWithPath: out), options: .atomic)
-            print("Exported encrypted identity (\(identity.fingerprint)) to \(out).")
+            printLine("Exported encrypted identity (\(identity.fingerprint)) to \(out).")
         }
     }
 
@@ -534,7 +549,7 @@ struct P2PCommand: AsyncParsableCommand {
             let data = try Data(contentsOf: URL(fileURLWithPath: file))
             let identity = try NodeIdentity.importEncryptedBackup(data, passphrase: passphrase)
             try identity.save()
-            print("Restored identity \(identity.fingerprint) (\(identity.peerCode)).")
+            printLine("Restored identity \(identity.fingerprint) (\(identity.peerCode)).")
         }
     }
 
@@ -594,10 +609,16 @@ struct P2PCommand: AsyncParsableCommand {
 
         func run() async throws {
             globalOptions.configureLogging()
-            let vis = PeerVisibility(rawValue: visibility.lowercased()) ?? .unlisted
+            guard let vis = PeerVisibility(rawValue: visibility.lowercased()) else {
+                let choices = PeerVisibility.allCases.map(\.rawValue).joined(separator: ", ")
+                throw ValidationError("Invalid --visibility '\(visibility)'. Use one of: \(choices).")
+            }
             let identity: NodeIdentity
             let store: TrustStore
-            if let hex = seedHex, let seedData = Data(p2pHexString: hex), seedData.count == 32 {
+            if let hex = seedHex {
+                guard let seedData = Data(p2pHexString: hex), seedData.count == 32 else {
+                    throw ValidationError("--seed-hex must be 64 hexadecimal digits.")
+                }
                 identity = try NodeIdentity(seed: seedData)
                 store = TrustStore(storageURL: nil)
             } else {
@@ -675,8 +696,18 @@ struct P2PCommand: AsyncParsableCommand {
                     ioFactory: { io }
                 )
                 await manager.attachAFPServer(server)
-                Task { _ = try? await server.start() }
+                let failure = FirstError()
+                Task {
+                    do {
+                        try await server.start()
+                    } catch {
+                        failure.record(error)
+                        // Also ends the wait below.
+                        await server.stop()
+                    }
+                }
                 await server.waitUntilListening()
+                if let error = failure.error { throw error }
                 afpServer = server
             }
             await manager.start()
@@ -701,7 +732,7 @@ struct P2PCommand: AsyncParsableCommand {
                     do {
                         let req = try await manager.sendTrustRequest(peerReference: ref, note: note)
                         if !statusJson {
-                            print("[TRUST] Sent Trust Request to \(req.displayName) [\(req.fingerprint)].")
+                            printLine("[TRUST] Sent Trust Request to \(req.displayName) [\(req.fingerprint)].")
                         }
                     } catch {
                         // Never the reference itself: an invite link in it is a one-time secret.
@@ -711,7 +742,7 @@ struct P2PCommand: AsyncParsableCommand {
                         failure["peer"] = (try? NodeIdentity.parsePeerReference(ref))?.peerID
                         emitJSON(failure)
                         if !statusJson {
-                            print("[TRUST ERROR] Failed to send Trust Request: \(error.localizedDescription)")
+                            printLine("[TRUST ERROR] Failed to send Trust Request: \(error.localizedDescription)")
                         }
                     }
                 }
@@ -744,9 +775,9 @@ struct P2PCommand: AsyncParsableCommand {
                 }
                 emitJSON(readyPayload)
             } else {
-                print("AfterTalk P2P running as \"\(name)\" [\(identity.fingerprint)], Visibility: \(vis.displayLabel)")
-                print("Peer Code: \(identity.peerCode)")
-                print("Local LAN Bridge: \(bridgeStatus.summaryText)")
+                printLine("AfterTalk P2P running as \"\(name)\" [\(identity.fingerprint)], Visibility: \(vis.displayLabel)")
+                printLine("Peer Code: \(identity.peerCode)")
+                printLine("Local LAN Bridge: \(bridgeStatus.summaryText)")
                 print("Press Ctrl+C to stop.")
             }
 
@@ -768,7 +799,7 @@ struct P2PCommand: AsyncParsableCommand {
                                 "summary": lastBridgeStatus.summaryText,
                             ])
                         } else {
-                            print("[LAN BRIDGE] \(lastBridgeStatus.summaryText)")
+                            printLine("[LAN BRIDGE] \(lastBridgeStatus.summaryText)")
                         }
                     }
                     if statusJson {
@@ -805,8 +836,8 @@ struct P2PCommand: AsyncParsableCommand {
                             "note": req.note,
                         ])
                         if !statusJson {
-                            print("[REQUEST] \(req.displayName) [\(req.fingerprint)] wants to connect: \"\(req.note)\"")
-                            print("          Run: aft p2p approve \(req.fingerprint)")
+                            printLine("[REQUEST] \(req.displayName) [\(req.fingerprint)] wants to connect: \"\(req.note)\"")
+                            printLine("          Run: aft p2p approve \(req.fingerprint)")
                         }
                         if autoApprove {
                             let perms = PeerPermissions(
@@ -819,29 +850,29 @@ struct P2PCommand: AsyncParsableCommand {
                     case .trustAutoApproved(let peer):
                         emitJSON(["event": "trust_approved", "peerID": peer.peerID, "displayName": peer.displayName])
                         if !statusJson {
-                            print("[APPROVED] \(peer.displayName) [\(peer.fingerprint)] auto-approved via one-time invite.")
+                            printLine("[APPROVED] \(peer.displayName) [\(peer.fingerprint)] auto-approved via one-time invite.")
                         }
                     case .trustAccepted(let peer):
                         emitJSON(["event": "trust_accepted", "peerID": peer.peerID, "displayName": peer.displayName])
                         if !statusJson {
-                            print("[ACCEPTED] \(peer.displayName) [\(peer.fingerprint)] approved your request!")
+                            printLine("[ACCEPTED] \(peer.displayName) [\(peer.fingerprint)] approved your request!")
                         }
                     case .peerConnected(let pid, let displayName, let relayed):
                         emitJSON(["event": "peer_connected", "peerID": pid, "displayName": displayName, "relayed": relayed])
                         if !statusJson {
-                            print("[CONNECTED] \(displayName) (\(relayed ? "Relayed" : "Direct"))")
+                            printLine("[CONNECTED] \(displayName) (\(relayed ? "Relayed" : "Direct"))")
                         }
                     case .peerDisconnected(let pid, let displayName):
                         lastConnectedIDs.remove(pid)
                         emitJSON(["event": "peer_disconnected", "peerID": pid, "displayName": displayName])
                         if !statusJson {
-                            print("[DISCONNECTED] \(displayName)")
+                            printLine("[DISCONNECTED] \(displayName)")
                         }
                     case .peerRevoked(let pid, let displayName):
                         lastConnectedIDs.remove(pid)
                         emitJSON(["event": "peer_revoked", "peerID": pid, "displayName": displayName])
                         if !statusJson {
-                            print("[REVOKED] \(displayName)")
+                            printLine("[REVOKED] \(displayName)")
                         }
                     case .peerIncompatible(let pid, let displayName, let problem):
                         emitJSON([
@@ -851,7 +882,7 @@ struct P2PCommand: AsyncParsableCommand {
                             "message": problem.message,
                         ])
                         if !statusJson {
-                            print("[INCOMPATIBLE] \(displayName): \(problem.message)")
+                            printLine("[INCOMPATIBLE] \(displayName): \(problem.message)")
                         }
                     case .snapshotChanged:
                         break

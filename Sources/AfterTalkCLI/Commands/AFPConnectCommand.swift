@@ -287,12 +287,10 @@ struct AFPCommand: AsyncParsableCommand {
                         let shouldContinue = try await REPLRunner.executeCommand(trimmed, state: state)
                         if !shouldContinue { break }
                     } catch {
-                        print("Error: \(error.localizedDescription)")
-                        // Exit on unexpected errors - they usually indicate unrecoverable state
-                        if !ErrorHelpers.isRecoverableError(error) {
-                            await state.disconnect()
-                            Self.exit(withError: ExitCode(1))
-                        }
+                        // A script's later commands may rely on this one, such as `rm` after `get`.
+                        FileHandle.standardError.write(Data("Error: \(error.localizedDescription)\n".utf8))
+                        await state.disconnect()
+                        throw ExitCode(1)
                     }
                 }
             }

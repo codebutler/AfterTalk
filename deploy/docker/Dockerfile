@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# Multi-stage headless AfterTalk daemon image (Ubuntu 24.04 + Swift 6.2).
+# Multi-stage headless AfterTalk daemon image (Ubuntu 24.04 + Swift 6.4).
 #
 # Build:
 #   docker build -f deploy/docker/Dockerfile -t aftertalk-daemon:latest .
@@ -10,7 +10,7 @@
 #     -v /srv/shares:/srv/shares \
 #     aftertalk-daemon:latest
 
-FROM swift:6.2.3-noble AS builder
+FROM swift:6.4.4-noble AS builder
 WORKDIR /src
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

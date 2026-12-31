@@ -170,7 +170,6 @@ struct MCPCommand: AsyncParsableCommand {
 
         var config = MCPConfiguration(
             serverName: "AfterTalk",
-            serverVersion: "1.0.0",
             mode: .standalone,
             enabledProfiles: profiles,
             readOnly: readOnly,
@@ -200,15 +199,24 @@ struct MCPCommand: AsyncParsableCommand {
         }
         let clientIdentity = try NodeIdentity.loadOrCreate(at: idURL)
 
-        let endpointRaw = remoteEndpoint ?? ((remote?.contains(":") == true) ? remote : nil)
+        // `--remote` names a peer. With `--pair` the key names the daemon, so it may be the address.
+        let isRemoteAnAddress = remote.map { (try? NodeIdentity.parsePeerReference($0)) == nil && $0.contains(":") } ?? false
+        if isRemoteAnAddress, pair == nil {
+            throw ValidationError(
+                "--remote takes the daemon's Peer ID, which proves its identity. Give the address with --remote-endpoint host:port."
+            )
+        }
+        let endpointRaw = remoteEndpoint ?? (isRemoteAnAddress ? remote : nil)
 
         let client: RemoteAdminClient
         if let ep = endpointRaw, !ep.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let parts = ep.split(separator: ":")
-            guard parts.count == 2, let port = UInt16(parts[1]) else {
-                throw ValidationError("Invalid remote endpoint '\(ep)'. Expected host:port.")
+            // RFC 3986, §3.2: an IPv6 address stands in brackets, as in [fe80::1]:8749.
+            guard let url = URLComponents(string: "//" + ep.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  let bracketed = url.host, !bracketed.isEmpty, let port = url.port.flatMap(UInt16.init(exactly:)),
+                  url.path.isEmpty, url.user == nil else {
+                throw ValidationError("Invalid remote endpoint '\(ep)'. Expected host:port or [IPv6 address]:port.")
             }
-            let host = String(parts[0])
+            let host = bracketed.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             if let pairKey = pair {
                 let parsed = try AdminPairingKey.parse(pairKey)
                 let (c, _) = try await LocalAdminControlClientConnector.connectAndPair(

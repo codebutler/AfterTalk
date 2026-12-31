@@ -30,6 +30,42 @@ import Testing
         #expect(numEntries >= 1)
     }
 
+    @Test("Many descriptors for the same bytes are read once, and the first counts", .timeLimit(.minutes(1)))
+    func repeatedEntries() throws {
+        func number(_ value: UInt32) -> [UInt8] { (0..<4).map { UInt8(truncatingIfNeeded: value >> (24 - 8 * $0)) } }
+        let count = 65_535
+        let bodyOffset = UInt32(26 + 12 * count)
+        var file = Data(number(0x0005_1607) + number(0x0002_0000) + [UInt8](repeating: 0, count: 16) + [0xFF, 0xFF])
+        file.append(contentsOf: number(2) + number(bodyOffset) + number(4))
+        for _ in 1..<count { file.append(contentsOf: number(2) + number(0) + number(bodyOffset)) }
+        file.append(contentsOf: Array("rsrc".utf8))
+        #expect(AppleDouble.parse(file)?.resourceFork == Data("rsrc".utf8))
+    }
+
+    #if os(Linux)
+    @Test("Changing one part of a sidecar keeps the others, and a file that is something else is left alone")
+    func sidecarUpdates() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sidecar-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("App").path
+        let sidecar = folder.appendingPathComponent("._App")
+        let dates = AppleDouble.FileDates(creationDate: Date(timeIntervalSince1970: 800_000_000), modificationDate: Date(timeIntervalSince1970: 900_000_000))
+        try AppleDouble.build(finderInfo: nil, resourceFork: Data([1]), dates: dates).write(to: sidecar)
+        let info = FinderInfo(data: Data("APPLttxt".utf8) + Data(count: 24))
+        #expect(MetadataPreserver.setFinderInfo(info, at: path))
+        try MetadataPreserver.writeResourceFork(Data([2]), at: path, finderInfo: nil)
+        let parsed = try #require(AppleDouble.parse(try Data(contentsOf: sidecar)))
+        #expect(parsed.finderInfo?.prefix(8) == Data("APPLttxt".utf8))
+        #expect(parsed.resourceFork == Data([2]))
+        #expect(parsed.dates?.creationDate == dates.creationDate)
+
+        try Data("something else".utf8).write(to: sidecar)
+        #expect(!MetadataPreserver.setFinderInfo(info, at: path))
+        #expect(try Data(contentsOf: sidecar) == Data("something else".utf8))
+    }
+    #endif
+
     @Test func buildWithFinderInfoOnly() {
         var finderInfo = Data(count: 32)
         finderInfo[0] = 0x54  // T

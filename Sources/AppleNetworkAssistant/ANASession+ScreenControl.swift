@@ -186,6 +186,9 @@ extension ANASession {
             return
         }
         guard var fb = screenFramebuffer else { return }
+        // Hold the only reference while drawing, so a packet changes the pixels in place instead of copying them all.
+        screenFramebuffer = nil
+        defer { screenFramebuffer = fb }
 
         switch pkt {
         case .tileStream(let sub, let sid, let seq, let cursor, let tileData, let splitCont, let splitTail):
@@ -215,7 +218,6 @@ extension ANASession {
                         Self.logger.warning("Failed to apply tile packet seq=\(item.sequence) len=\(item.data.count) cont=\(item.splitContinueBytes) tail=\(item.splitTailOffset): \(error)")
                     }
                 }
-                screenFramebuffer = fb
                 screenTilesApplied += totalTiles
                 if screenTilesApplied >= ((fb.width + 31) / 32) * ((fb.height + 31) / 32) {
                     screenPictureComplete = true
@@ -236,7 +238,6 @@ extension ANASession {
             } else {
                 do {
                     let applied = try fb.apply(pkt)
-                    screenFramebuffer = fb
                     screenTilesApplied += applied
                     screenStreamContinuation?.yield(
                         ANAScreenFrame(sequence: seq, framebuffer: fb, appliedTileCount: applied)
@@ -268,7 +269,6 @@ extension ANASession {
                 classicBatchReceivedMask |= (UInt32(1) << UInt32(pktIdx))
             }
             if let applied = try? fb.apply(pkt) {
-                screenFramebuffer = fb
                 if applied > 0 {
                     screenStreamContinuation?.yield(
                         ANAScreenFrame(sequence: fb.lastSequence, framebuffer: fb, appliedTileCount: applied)
@@ -291,7 +291,6 @@ extension ANASession {
 
         case .clutUpdate(let sid, let frameSeq, let chunkIdx, let lastChunkIdx, _, _, _, _):
             if let applied = try? fb.apply(pkt) {
-                screenFramebuffer = fb
                 if applied > 0 {
                     screenStreamContinuation?.yield(
                         ANAScreenFrame(sequence: fb.lastSequence, framebuffer: fb, appliedTileCount: applied)
@@ -306,7 +305,6 @@ extension ANASession {
             // Per `ARD Agent` `Handler_0x03 case 0xb / 0xc`, cursor packets update cursor state
             // without sending an opcode `0x05` ARQ ACK.
             if let applied = try? fb.apply(pkt) {
-                screenFramebuffer = fb
                 screenTilesApplied += applied
                 if applied > 0 {
                     screenStreamContinuation?.yield(

@@ -152,6 +152,57 @@ struct NetBootLimitsTests {
         #expect(try request(1, .request, after: 7_421 + 86_401) == address)
     }
 
+    // MARK: - Requests meant for other servers, and wrong addresses
+
+    @Test("A request that chose another server is left to it, and a wrong address is refused")
+    func otherServers() throws {
+        var responder = NetBootProtocolResponder(
+            serverIP: NetBootIPv4(10, 0, 0, 1),
+            images: [NetBootAdvertisedImage(
+                id: BSDPImageID(index: 1, kind: .macOS9, isInstall: false), name: "OS 9",
+                booterTFTPPath: "Mac OS ROM", systemImageRelativePath: "NetBoot HD.img"
+            )],
+            netBoot1: NetBoot1Config(
+                isEnabled: true, ipRange: NetBoot1IPRange(start: NetBootIPv4(10, 0, 0, 10), end: NetBootIPv4(10, 0, 0, 20)),
+                leaseTimeSeconds: 3_600
+            )
+        )
+        func request(_ last: UInt8, _ type: DHCPMessageType, server: NetBootIPv4? = nil, address: NetBootIPv4? = nil) -> BOOTPPacket? {
+            var options = [
+                DHCPRawOption(code: .vendorClassIdentifier, value: Data(BOOTPConstants.macNCVendorClass.utf8)),
+                DHCPRawOption(code: .dhcpMessageType, value: Data([type.rawValue])),
+            ]
+            if let server { options.append(DHCPRawOption(code: .serverIdentifier, value: Data(server.bytes))) }
+            if let address { options.append(DHCPRawOption(code: .requestedIPAddress, value: Data(address.bytes))) }
+            let packet = BOOTPPacket(
+                op: .bootRequest, xid: 1, chaddr: Data([0, 0x0A, 0x95, 0, 0, last] + [UInt8](repeating: 0, count: 10)), options: options
+            )
+            return responder.handleRequest(packet) { _, _ in
+                NetBootShadowReplyInfo(shadowFileRelativePath: "client/shadow.img", machineName: "Mac")
+            }?.packet
+        }
+        func messageType(_ packet: BOOTPPacket?) -> UInt8? { packet?.optionValue(.dhcpMessageType)?.first }
+        let own = NetBootIPv4(10, 0, 0, 1)
+        let offered = try #require(request(1, .discover)?.yiaddr)
+        #expect(request(1, .request, server: NetBootIPv4(10, 0, 0, 2), address: offered) == nil)
+        #expect(messageType(request(1, .request, server: own, address: offered)) == DHCPMessageType.ack.rawValue)
+        let refusal = request(1, .request, server: own, address: NetBootIPv4(10, 0, 0, 99))
+        #expect(messageType(refusal) == DHCPMessageType.nak.rawValue)
+        #expect(refusal?.yiaddr == .zero)
+        // A computer that another server gave an address.
+        #expect(request(7, .request, address: NetBootIPv4(10, 0, 0, 99)) == nil)
+    }
+
+    @Test("Names in a NetBoot path are Mac Roman")
+    func macRomanPath() throws {
+        let path = MacNCAFPPath(
+            serverIP: NetBootIPv4(10, 0, 0, 1), serverPort: 548, volumeName: "Caf\u{E9}", directoryID: 2, pathComponents: ["\u{DC}ben"]
+        )
+        let bytes = path.encode()
+        #expect(bytes.range(of: Data([4, 0x43, 0x61, 0x66, 0x8E])) != nil)
+        #expect(MacNCAFPPath.parse(bytes) == path)
+    }
+
     // MARK: - TFTP
 
     @Test("Failed and short reads end a transfer with an ERROR")

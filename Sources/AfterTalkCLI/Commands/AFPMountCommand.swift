@@ -174,11 +174,12 @@ struct AFPMountCommand: AsyncParsableCommand {
                 sigtermSource.cancel()
             }
 
-            print("Mounted \"\(selectedVolumeName)\" at \(resolvedMountPoint)\(readOnly ? " (read-only)" : "").")
-            print("Press Ctrl+C or run `fusermount3 -u \(resolvedMountPoint)` to unmount.")
-
             try await CLIServerTelemetry.withHeartbeat {
-                try await session.mountAndRun()
+                try await session.mountAndRun {
+                    print("Mounted \"\(selectedVolumeName.sanitizedForDisplay())\" at \(resolvedMountPoint)\(readOnly ? " (read-only)" : "").")
+                    print("Press Ctrl+C or run `fusermount3 -u \(resolvedMountPoint)` to unmount.")
+                    fflush(nil)
+                }
             }
             let activeVolID = await fs.activeVolumeID
             try? await client.closeVolume(activeVolID)

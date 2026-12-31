@@ -143,6 +143,15 @@ public struct AirPrintRenderedJob: Equatable, Sendable {
 /// Pure-Swift rendering and conversion pipeline transforming incoming AirPrint / IPP jobs
 /// into native wire streams for Classic AppleTalk printers.
 public enum AirPrintJobRenderer {
+    /// Whether this platform can decode JPEG (ImageIO).
+    public static let canDecodeJPEG: Bool = {
+        #if canImport(ImageIO) && canImport(CoreGraphics)
+        true
+        #else
+        false
+        #endif
+    }()
+
     /// Most pages rendered from one job.
     private static let pageLimits = RasterJobLimits(maxPages: 500, maxTotalPixels: 500 * 2_550 * 4_200)
     /// Largest wire stream produced for one job. LocalTalk carries this in more than two hours.
@@ -458,6 +467,14 @@ public enum AirPrintJobRenderer {
     private static func rasterPage(from image: DecodedPNGImage, dpi: Int) -> RasterPage {
         var page = RasterPage(width: image.width, height: image.height, dpiX: dpi, dpiY: dpi)
         page.rgba = image.rgba
+        // Paper is white: blend transparent areas, whose hidden color is usually black, onto it.
+        for i in stride(from: 0, to: page.rgba.count - 3, by: 4) where page.rgba[i + 3] != 255 {
+            let alpha = Int(page.rgba[i + 3])
+            for channel in i..<(i + 3) {
+                page.rgba[channel] = UInt8((Int(page.rgba[channel]) * alpha + 255 * (255 - alpha) + 127) / 255)
+            }
+            page.rgba[i + 3] = 255
+        }
         page.hasInk = true
         return page
     }
@@ -479,8 +496,9 @@ public enum AirPrintJobRenderer {
         colorMode: Bool = false
     ) -> Data {
         var body = Data()
+        var paper = PostScriptPaper.letter
         for (index, page) in pages.enumerated() {
-            appendPostScriptPage(page, number: index + 1, colorMode: colorMode, to: &body)
+            appendPostScriptPage(page, number: index + 1, colorMode: colorMode, paper: &paper, to: &body)
         }
         return postScriptDocument(title: title, pageCount: pages.count, body: body)
     }
@@ -493,9 +511,10 @@ public enum AirPrintJobRenderer {
     ) throws -> (data: Data, pageCount: Int) {
         var body = Data()
         var pageCount = 0
+        var paper = PostScriptPaper.letter
         try producePages { page in
             pageCount += 1
-            appendPostScriptPage(page, number: pageCount, colorMode: colorMode, to: &body)
+            appendPostScriptPage(page, number: pageCount, colorMode: colorMode, paper: &paper, to: &body)
             try checkWireSize(body)
         }
         return (postScriptDocument(title: title, pageCount: pageCount, body: body), pageCount)
@@ -518,11 +537,44 @@ public enum AirPrintJobRenderer {
         return out
     }
 
-    /// Append one page description (`%%Page` to `showpage`) to `out`.
+    /// Paper sizes a page can ask a PostScript printer for.
+    private enum PostScriptPaper: String, CaseIterable {
+        // The names are also the operators that select the size in PostScript Level 1.
+        case letter, a4, legal
+
+        var size: (width: Double, height: Double) {
+            switch self {
+            case .letter: return (612, 792)
+            case .a4: return (595, 842)
+            case .legal: return (612, 1008)
+            }
+        }
+
+        /// The paper a page of this size (in points) was made for. Photos and odd sizes go on Letter.
+        init(width: Double, height: Double) {
+            self = Self.allCases.first { abs($0.size.width - width) <= 5 && abs($0.size.height - height) <= 5 } ?? .letter
+        }
+
+        /// Selects this paper: `setpagedevice` in Level 2 (PLRM 2nd Ed. §4.11), a named operator in Level 1.
+        /// A printer without it raises an error, which is ignored.
+        var selection: String {
+            """
+            { /setpagedevice where
+              { pop 1 dict dup /PageSize [\(Int(size.width)) \(Int(size.height))] put setpagedevice }
+              { /\(rawValue) where { /\(rawValue) get exec } if } ifelse
+            } stopped { clear } if
+
+            """
+        }
+    }
+
+    /// Append one page description (`%%Page` to `showpage`) to `out`. `paper` is the paper in use, and is changed
+    /// when the page needs another one.
     private static func appendPostScriptPage(
         _ rawPage: RasterPage,
         number pageNum: Int,
         colorMode: Bool,
+        paper: inout PostScriptPaper,
         to out: inout Data
     ) {
         let hexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
@@ -534,11 +586,31 @@ public enum AirPrintJobRenderer {
         // (PostScript Language Reference Manual, 2nd Ed., §4.10).
         let rawPtW = rawPage.widthPoints
         let rawPtH = rawPage.heightPoints
-        let scale = min(1.0, min(612.0 / max(1.0, rawPtW), 792.0 / max(1.0, rawPtH)))
+        let wantedPaper = PostScriptPaper(width: rawPtW, height: rawPtH)
+        let (paperW, paperH) = wantedPaper.size
+        let scale = min(1.0, min(paperW / max(1.0, rawPtW), paperH / max(1.0, rawPtH)))
         let drawW = rawPtW * scale
         let drawH = rawPtH * scale
-        let originX = (612.0 - drawW) * 0.5
-        let originY = (792.0 - drawH) * 0.5
+        let originX = (paperW - drawW) * 0.5
+        let originY = (paperH - drawH) * 0.5
+
+        var setup = "%%Page: \(pageNum) \(pageNum)\n"
+        if wantedPaper != paper {
+            setup += wantedPaper.selection
+            paper = wantedPaper
+        }
+        setup += "gsave\n"
+        if wantedPaper != .letter {
+            // The printer may have no such paper. When its printable area ends well below the top of the page,
+            // shrink the page to Letter instead of cutting it off.
+            let fit = 792.0 / paperH
+            setup += """
+            gsave initclip clippath pathbbox grestore 4 1 roll pop pop pop
+            \(formatPSDouble(paperH - 40)) lt { \(formatPSDouble((612.0 - paperW * fit) * 0.5)) 0 translate \
+            \(formatPSDouble(fit)) \(formatPSDouble(fit)) scale } if
+
+            """
+        }
 
         // Cap LaserWriter raster width to 1200px (mono) or 600px (color) to keep AppleTalk PAP transfer fast,
         // scaling the resampled page's effective DPI proportionally to preserve physical dimensions.
@@ -553,9 +625,7 @@ public enum AirPrintJobRenderer {
 
         if colorMode {
             let rowBytes = page.width * 3
-            let preamble = """
-            %%Page: \(pageNum) \(pageNum)
-            gsave
+            let preamble = setup + """
             \(formatPSDouble(originX)) \(formatPSDouble(originY)) translate
             \(formatPSDouble(drawW)) \(formatPSDouble(drawH)) scale
             /picstr \(rowBytes) string def
@@ -589,9 +659,7 @@ public enum AirPrintJobRenderer {
             // Monochrome 1-bit Floyd-Steinberg dithered Level 1 `image` (bit 1 = white, bit 0 = black).
             let dithered = floydSteinbergDither(page, colorMode: false)
             let rowBytes = (dithered.width + 7) / 8
-            let preamble = """
-            %%Page: \(pageNum) \(pageNum)
-            gsave
+            let preamble = setup + """
             \(formatPSDouble(originX)) \(formatPSDouble(originY)) translate
             \(formatPSDouble(drawW)) \(formatPSDouble(drawH)) scale
             /picstr \(rowBytes) string def
@@ -883,9 +951,15 @@ public enum AirPrintJobRenderer {
             throw AirPrintRenderError.rasterDecodeFailed("Document has more than \(pageLimits.maxPages) pages")
         }
         for url in pageFiles {
-            if let png = try? Data(contentsOf: url), let decoded = try? MacPNGDecoder.decode(png) {
-                try onPage(rasterPage(from: decoded, dpi: dpi))
+            let png = try Data(contentsOf: url)
+            let decoded: DecodedPNGImage
+            do {
+                // The default limit stops at 19 inches for 216 dpi.
+                decoded = try MacPNGDecoder.decode(png, maxDimension: 8_192)
+            } catch {
+                throw AirPrintRenderError.rasterDecodeFailed("Page \(url.lastPathComponent): \(error)")
             }
+            try onPage(rasterPage(from: decoded, dpi: dpi))
         }
     }
 

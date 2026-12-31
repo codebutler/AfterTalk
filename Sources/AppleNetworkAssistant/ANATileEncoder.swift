@@ -117,6 +117,9 @@ public struct ANARGBAImage: Sendable, Equatable {
 
         let outW = letterbox ? clampedMaxW : drawW
         let outH = letterbox ? clampedMaxH : drawH
+        guard outW <= ANAConstants.maxScreenDimension, outH <= ANAConstants.maxScreenDimension else {
+            throw ANAWireError.invalidTileBounds("Cannot scale an image to \(outW)x\(outH)")
+        }
         let offsetX = (outW - drawW) / 2
         let offsetY = (outH - drawH) / 2
 

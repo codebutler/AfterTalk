@@ -1101,6 +1101,7 @@ private struct WASIRemoteDirListingPayload: Decodable {
     var parentPath: String?
     var allowedRoots: [String]?
     var entries: [WASIRemoteDirEntryPayload]
+    var omittedEntries: Int?
     var error: String?
 }
 
@@ -1134,6 +1135,7 @@ func wasi_gui_admin_apply_directory_listing(_ jsonPtr: UnsafeRawPointer?, _ json
                 isWritable: e.isWritable ?? true
             )
         }
+        state.remoteHost.folderBrowser.omittedEntries = payload.omittedEntries ?? 0
         state.remoteHost.folderBrowser.selectedIndex = -1
         state.remoteHost.folderBrowser.errorMessage = ""
         state.remoteHost.folderBrowser.isLoading = false

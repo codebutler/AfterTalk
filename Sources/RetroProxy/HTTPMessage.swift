@@ -508,18 +508,17 @@ public enum HTTPWireParser {
 
     // MARK: - Internal Header Utilities
 
-    fileprivate static let crlfcrlf = Data([0x0D, 0x0A, 0x0D, 0x0A])
+    fileprivate static let lfcrlf = Data([0x0A, 0x0D, 0x0A])
     fileprivate static let lflf = Data([0x0A, 0x0A])
 
-    /// Locates the end-of-headers empty line (`CRLF CRLF`, falling back to `LF LF` per RFC 9112 §2.2).
+    /// Locates the empty line that ends the headers. Lines may end in CR LF or in LF alone (RFC 9112 §2.2), so this
+    /// is the first LF that is followed by another line end, whichever kind comes first.
     fileprivate static func findHeaderEnd(in data: Data) -> (Range<Data.Index>, Data.Index)? {
-        if let range = data.range(of: crlfcrlf) {
-            return (data.startIndex..<range.lowerBound, range.upperBound)
-        }
-        if let range = data.range(of: lflf) {
-            return (data.startIndex..<range.lowerBound, range.upperBound)
-        }
-        return nil
+        let candidates = [data.range(of: lflf), data.range(of: lfcrlf)].compactMap { $0 }
+        guard let range = candidates.min(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
+        var end = range.lowerBound
+        if end > data.startIndex, data[data.index(before: end)] == 0x0D { end = data.index(before: end) }
+        return (data.startIndex..<end, range.upperBound)
     }
 
     /// Splits a header block into individual lines, normalizing `CRLF` to `LF`.

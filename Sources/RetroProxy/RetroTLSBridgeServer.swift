@@ -45,6 +45,12 @@ public actor RetroTLSBridgeServer {
     /// timing out and tearing down both ends of the bridge.
     public nonisolated let startTLSTimeoutSeconds: Int
 
+    /// Bounds the clients served at once, as in ``RetroHTTPProxyServer``.
+    fileprivate nonisolated let connectionLimiter: ConnectionLimiter
+    /// A bridged connection without traffic for this long is closed. Mail clients that wait for new mail speak at
+    /// least every 29 minutes (RFC 2177 §3).
+    fileprivate nonisolated let idleTimeout: TimeAmount
+
     private var group: MultiThreadedEventLoopGroup?
     private var listeners: [UUID: (rule: TLSBridgeForwardRule, channel: any Channel, boundPort: UInt16)] = [:]
     private var activeSessions: Int = 0
@@ -56,6 +62,21 @@ public actor RetroTLSBridgeServer {
         logBuffer: RetroProxyLogBuffer = RetroProxyLogBuffer(),
         startTLSTimeoutSeconds: Int = 15
     ) {
+        self.init(
+            logBuffer: logBuffer,
+            startTLSTimeoutSeconds: startTLSTimeoutSeconds,
+            clientConnections: RetroProxyDefaults.maxClientConnections
+        )
+    }
+
+    init(
+        logBuffer: RetroProxyLogBuffer = RetroProxyLogBuffer(),
+        startTLSTimeoutSeconds: Int = 15,
+        clientConnections: Int,
+        idleTimeout: TimeAmount = .minutes(30)
+    ) {
+        self.connectionLimiter = ConnectionLimiter(limit: clientConnections)
+        self.idleTimeout = idleTimeout
         self.logBuffer = logBuffer
         self.startTLSTimeoutSeconds = max(1, startTLSTimeoutSeconds)
     }
@@ -235,6 +256,21 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
         let bridge = self.bridge
         let elg = self.eventLoopGroup
 
+        // The bridge sends whatever it gets to a configured server, so it serves the local network only.
+        let isLocal = clientChannel.remoteAddress.map(ProxyAddressRules.isLocalClient) ?? true
+        guard isLocal, bridge.connectionLimiter.acquire() else {
+            bridge.logBuffer.append(
+                kind: .tlsBridge,
+                clientAddress: clientAddr,
+                summary: "\(rule.name) (:\(rule.localPort) -> \(rule.remoteEndpoint))",
+                status: isLocal ? "Too many open connections" : "Client not on a local network",
+                isError: true
+            )
+            context.close(promise: nil)
+            return
+        }
+        clientChannel.closeFuture.whenComplete { _ in bridge.connectionLimiter.release() }
+
         let sslContext: NIOSSLContext
         do {
             var tlsConfig = TLSConfiguration.makeClientConfiguration()
@@ -286,6 +322,7 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
                         acceptHandler: self,
                         upstreamChannel: upstreamChannel,
                         initialGreetingForClient: nil,
+                        idleTimeout: bridge.idleTimeout,
                         tracker: sessionTracker
                     )
                 case .failure(let error):
@@ -315,6 +352,7 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
                         acceptHandler: self,
                         upstreamChannel: upstreamChannel,
                         initialGreetingForClient: greeting,
+                        idleTimeout: bridge.idleTimeout,
                         tracker: sessionTracker
                     )
                 },
@@ -362,6 +400,7 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
         acceptHandler: TLSBridgeClientAcceptHandler,
         upstreamChannel: any Channel,
         initialGreetingForClient: Data?,
+        idleTimeout: TimeAmount,
         tracker: BridgeSessionTracker
     ) {
         let clientToUpstream = ProxyByteRelayHandler(
@@ -384,7 +423,12 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
             }
 
             clientChannel.pipeline.removeHandler(acceptHandler).flatMap {
-                clientChannel.pipeline.addHandler(clientToUpstream)
+                clientChannel.eventLoop.makeCompletedFuture {
+                    try clientChannel.pipeline.syncOperations.addHandlers([
+                        IdleStateHandler(allTimeout: idleTimeout),
+                        clientToUpstream,
+                    ])
+                }
             }.whenComplete { clientResult in
                 guard case .success = clientResult else {
                     upstreamChannel.close(promise: nil)

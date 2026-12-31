@@ -398,6 +398,17 @@ struct UpdateSystemTests {
         #expect(apt.primaryCommand == "sudo apt update && sudo apt upgrade")
         #expect(apt.commands.contains("sudo apt install ./aftertalk_1.3.0_amd64.deb"))
 
+        // The name comes from the network and the command is run as root.
+        for name in ["a;reboot.deb", "a$(id).deb", "-o.deb", "a b.deb"] {
+            let odd = UpdateManifest(version: "1.3.0", tag: "v1.3.0", releaseURL: manifest.releaseURL, downloads: [
+                UpdateAssetKey.debianDesktop(.x86_64): UpdateDownload(url: "https://example.invalid/" + (name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
+            ])
+            let commands = UpgradeInstructions.make(
+                detection: .init(channel: .debianAPT, reason: "dpkg"), manifest: odd, architecture: .x86_64
+            ).commands
+            #expect(!commands.contains { $0.contains(".deb") }, "\(name)")
+        }
+
         let aur = UpgradeInstructions.make(
             detection: .init(channel: .archAUR, reason: "pacman", packageName: "aftertalk-bin"),
             manifest: manifest,

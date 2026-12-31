@@ -234,6 +234,28 @@ struct PPCWireTests {
         }
     }
 
+    @Test("Only the answer to this request ends the wait for a reply")
+    func replyRole() {
+        func role(_ eventClass: AEFourCC, _ id: AEFourCC, returnID: UInt16) -> AppleEventReplyRole {
+            AppleEventReplyRole(of: PPCToolbox.AppleEvent(eventClass: eventClass, eventID: id, returnID: returnID), awaiting: 7)
+        }
+        #expect(role(AEConstants.classRequired, AEConstants.eventAnswer, returnID: 7) == .reply)
+        #expect(role(AEConstants.classRequired, AEConstants.eventAnswer, returnID: 0) == .reply)
+        #expect(role(AEConstants.classRequired, AEConstants.eventAnswer, returnID: 8) == .unrelated)
+        #expect(role(AEConstants.classRequired, AEConstants.eventResetTimer, returnID: 7) == .resetsTimer)
+        #expect(role(AEConstants.classFinder, AEConstants.eventSleep, returnID: 7) == .unrelated)
+    }
+
+    @Test("The password is left out of an eppc address", arguments: [
+        ("eppc://eric:pw@host/Finder", "eppc://eric@host/Finder"),
+        (" EPPC://eric:p@w:x@host", " EPPC://eric@host"),
+        ("eppc://eric@host:3031", "eppc://eric@host:3031"),
+        ("Power Mac: a@b", "Power Mac: a@b"),
+    ])
+    func redactedAddress(raw: String, shown: String) {
+        #expect(EPPCURL.redactingPassword(in: raw) == shown)
+    }
+
     @Test func cryptoMatchesRFCVectorsAndAuthenticMacOS9TruncatedInnerHMAC() throws {
         // RFC 3174 SHA-1("abc") = a9993e364706816aba3e25717850c26c9cd0d89d
         let sha = SHA1Hash.hash(Data("abc".utf8))

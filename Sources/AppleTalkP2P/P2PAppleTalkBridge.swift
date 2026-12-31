@@ -68,9 +68,59 @@ public enum P2PPacketPolicyFilter {
             }
             return true
         default:
+            // A lookup for every type (`=`) shows the peer no printer, but it can still guess an address.
+            if !policy.allowPrinting, isPAPContact(datagram) { return false }
             // ATP/ASP/PAP traffic: allow if at least one service or LAN bridge is enabled
             return policy.allowAppleShare || policy.allowPrinting || policy.allowLocalLANBridge
         }
+    }
+
+    /// Whether `datagram` is the first packet of any use of a printer: a PAP `OpenConn` or `SendStatus`
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 10 pp. 10-10-10-14, Figs. 10-4 and 10-5).
+    ///
+    /// Both are ATP requests with the PAP function in the second user byte. ASP puts its function in the
+    /// first user byte (Ch. 11), so a session ID can look like a PAP function. What tells them apart:
+    /// - `OpenConn` (1) carries exactly four bytes, and the first is the client's ATP socket. Client
+    ///   sockets are dynamic (`0x80...0xFE`, Ch. 4). The only AFP commands that high are `0xC0...`,
+    ///   and those are longer.
+    /// - `SendStatus` (8) has the connection ID 0, which is not an ASP function.
+    static func isPAPContact(_ datagram: DDPDatagram) -> Bool {
+        let bytes = [UInt8](datagram.payload)
+        // ATP header (Ch. 9 Fig. 9-3): control, bitmap, transaction ID (2), user bytes (4). TReq = 01.
+        guard datagram.protocolType == DDPConstants.protocolATP, bytes.count >= 8, bytes[0] & 0xC0 == 0x40 else {
+            return false
+        }
+        switch bytes[5] {
+        case 1: return bytes[6] == 0 && bytes[7] == 0 && bytes.count == 12 && bytes[8] >= 0x80
+        case 8: return bytes[4] == 0
+        default: return false
+        }
+    }
+
+    /// The NBP packet to send to a peer that may not print: without the printers in a `LkUp-Reply`
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 7 Figs. 7-1 and 7-2), or `nil` when no tuple is left. A lookup
+    /// for all types is allowed, so the answers have to be filtered. Other packets pass unchanged.
+    static func hidingPrinters(inNBP payload: Data) -> Data? {
+        let bytes = [UInt8](payload)
+        guard bytes.count >= 2, bytes[0] >> 4 == NBPConstants.lookupReply else { return payload }
+        var kept: [UInt8] = [], count: UInt8 = 0
+        var offset = 2
+        for _ in 0..<(bytes[0] & 0x0F) {
+            // Address (4) and enumerator (1), then object, type and zone as Pascal strings.
+            let start = offset
+            var fields: [ArraySlice<UInt8>] = []
+            offset += 5
+            for _ in 0..<3 {
+                guard offset < bytes.count, offset + 1 + Int(bytes[offset]) <= bytes.count else { return nil }
+                fields.append(bytes[(offset + 1)..<(offset + 1 + Int(bytes[offset]))])
+                offset += 1 + Int(bytes[offset])
+            }
+            if isClassicPrinterNBPEntityType(AppleTalkNameCodec.decode(Data(fields[1]))) { continue }
+            kept += bytes[start..<offset]
+            count += 1
+        }
+        guard count > 0 else { return nil }
+        return Data([(NBPConstants.lookupReply << 4) | count, bytes[1]] + kept)
     }
 
     /// Returns `true` if `entityType` matches any Classic Mac AppleTalk printer NBP type
@@ -109,7 +159,7 @@ public enum P2PPacketPolicyFilter {
         let typeLen = Int(bytes[offset])
         offset += 1
         guard offset + typeLen <= bytes.count else { return nil }
-        return String(bytes: bytes[offset..<(offset + typeLen)], encoding: .ascii)
+        return AppleTalkNameCodec.decode(Data(bytes[offset..<(offset + typeLen)]))
     }
 }
 
@@ -323,6 +373,16 @@ public actor P2PRouterPort: RouterPort {
 
     public func sendDDP(_ datagram: DDPDatagram, target: RouterPortDeliveryTarget) async throws {
         guard isOpen else { throw PeerTransportError.closed }
+        var datagram = datagram
+        if datagram.protocolType == DDPConstants.protocolNBP, !policy.allowPrinting {
+            guard let payload = P2PPacketPolicyFilter.hidingPrinters(inNBP: datagram.payload) else { return }
+            if payload != datagram.payload {
+                datagram = DDPDatagram(
+                    source: datagram.source, destination: datagram.destination,
+                    protocolType: datagram.protocolType, payload: payload, hopCount: datagram.hopCount
+                )
+            }
+        }
         let rewritten = remapper.rewriteEgress(datagram)
         let wire = DDPHelper.buildLongHeader(
             destination: rewritten.destination,
@@ -552,7 +612,8 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var cancelledReadWaiterIDs: Set<UUID> = []
     private var isOpen = true
     private var gameLobbySockets: Set<UInt8> = []
-    private var egressQueue = P2PGameModePriorityQueue<(link: any PeerChannelLink, wire: Data)>(maxDepth: 256)
+    private var egressQueue = P2PGameModePriorityQueue<(id: UInt64, link: any PeerChannelLink, wire: Data)>(maxDepth: 256)
+    private var nextEgressID: UInt64 = 0
     private var isDrainingEgress = false
     private var onPeerRangesChanged: (@Sendable (String, [AppleTalkNetworkRange], AppleTalkNetworkRange?) -> Void)?
     private var externallyOccupiedRanges: (@Sendable (String) async -> [AppleTalkNetworkRange])?
@@ -854,13 +915,24 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         to link: any PeerChannelLink,
         priority: P2PDDPPriority
     ) async throws {
-        egressQueue.enqueue((link: link, wire: wire), priority: priority)
+        nextEgressID &+= 1
+        let ownID = nextEgressID
+        egressQueue.enqueue((id: ownID, link: link, wire: wire), priority: priority)
         guard !isDrainingEgress else { return }
         isDrainingEgress = true
         defer { isDrainingEgress = false }
+        // The queue holds datagrams for all peers: one that cannot be reached must not hold up the
+        // others, and only the caller whose own datagram failed gets the error.
+        var ownError: (any Error)?
         while isOpen, let next = egressQueue.dequeue() {
-            try await next.element.link.sendDDP(next.element.wire)
+            do {
+                try await next.element.link.sendDDP(next.element.wire)
+            } catch {
+                bridgeLogger.debug("Could not send a datagram to \(next.element.link.peerID.prefix(12)): \(error)")
+                if next.element.id == ownID { ownError = error }
+            }
         }
+        if let ownError { throw ownError }
     }
 
     public func sendDDPBatch(
@@ -992,7 +1064,9 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
             self.peerID = parent.upstream.peerID
             self.isRelayed = parent.upstream.isRelayed
             let (dStream, dCont) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(2048))
-            let (cStream, cCont) = AsyncStream.makeStream(of: Data.self)
+            let (cStream, cCont) = AsyncStream.makeStream(
+                of: Data.self, bufferingPolicy: .bufferingOldest(PeerChannelLinkFanout.maxUnreadControl)
+            )
             self.incomingDDP = dStream
             self.ddpCont = dCont
             self.incomingControl = cStream
@@ -1003,7 +1077,11 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
         }
 
         func yieldDDP(_ data: Data) { ddpCont.yield(data) }
-        func yieldControl(_ data: Data) { ctrlCont.yield(data) }
+        /// False when the reader is so far behind that the message was dropped.
+        func yieldControl(_ data: Data) -> Bool {
+            if case .dropped = ctrlCont.yield(data) { return false }
+            return true
+        }
 
         func finishStreams() {
             ddpCont.finish()
@@ -1034,6 +1112,10 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
             finishStreams()
         }
     }
+
+    /// Most control messages one subscriber may leave unread. They are at most 256 KiB each, and
+    /// applying routes is slower than receiving them, so a peer could otherwise fill the memory.
+    static let maxUnreadControl = 64
 
     public let upstream: any PeerChannelLink
     private let lock = NSLock()
@@ -1137,7 +1219,13 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
             }
             return Array(subscribers.values)
         }
-        for sub in targets { sub.yieldControl(data) }
+        var isKeepingUp = true
+        for sub in targets where !sub.yieldControl(data) { isKeepingUp = false }
+        // `"ctrl"` is an ordered channel whose messages build on each other, so none may be left out.
+        if !isKeepingUp {
+            bridgeLogger.warning("Closing the link to \(upstream.peerID.prefix(12)): too many unread control messages")
+            Task { await close() }
+        }
     }
 
     private func finishAllSubscribers() {

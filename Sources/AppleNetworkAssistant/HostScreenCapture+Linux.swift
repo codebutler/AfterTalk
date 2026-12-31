@@ -536,11 +536,17 @@ extension ANAHostScreenCapture {
     // MARK: - Subprocess Utilities
 
     /// Seconds a tool may take for one screenshot. Some ask the user for permission first.
-    private static let captureToolTimeout: TimeInterval = 30
+    static let captureToolTimeout: TimeInterval = 30
 
-    private static func runCommandStdout(_ executablePath: String, args: [String]) -> Data? {
+    /// Runs a tool and returns what it printed, or nil when it fails or takes longer than `timeout` seconds.
+    /// Blocks, so call it on a dispatch queue only.
+    static func runCommandStdout(
+        _ executablePath: String,
+        args: [String],
+        timeout: TimeInterval = captureToolTimeout
+    ) -> Data? {
         let result = SubprocessRunner.run(
-            executablePath: executablePath, arguments: args, limits: .init(timeout: captureToolTimeout)
+            executablePath: executablePath, arguments: args, limits: .init(timeout: timeout)
         )
         return result.succeeded ? result.stdout : nil
     }

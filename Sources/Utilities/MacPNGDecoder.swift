@@ -142,7 +142,8 @@ public enum MacPNGDecoder {
                     palette.append((bytes[off], bytes[off + 1], bytes[off + 2]))
                 }
             } else if c0 == 0x74 && c1 == 0x52 && c2 == 0x4E && c3 == 0x53 {
-                // "tRNS" (`ISO/IEC 15948 §11.3.2.1`): palette alpha table
+                // "tRNS" (`ISO/IEC 15948 §11.3.2.1`): palette alpha table, or the one gray or RGB sample value
+                // that is transparent
                 paletteAlpha = Array(bytes[dataStart..<(dataStart + chunkLen)])
             } else if c0 == 0x49 && c1 == 0x44 && c2 == 0x41 && c3 == 0x54 {
                 // "IDAT" (`ISO/IEC 15948 §11.2.4`): concatenated zlib stream chunks
@@ -361,6 +362,25 @@ public enum MacPNGDecoder {
         yStep: Int
     ) throws {
         let maxSample = (1 << bitDepth) - 1
+        // Gray and RGB images name one fully transparent sample value, as 16-bit numbers. Compare it with the
+        // stored sample, before that is scaled to 8 bits.
+        let transparent: [UInt8]? = switch (colorType, paletteAlpha.count) {
+        case (0, 2...): Array(paletteAlpha.prefix(2))
+        case (2, 6...): Array(paletteAlpha.prefix(6))
+        default: nil
+        }
+        func isTransparent(_ offset: Int) -> Bool {
+            guard let transparent else { return false }
+            for i in 0..<(transparent.count / 2) {
+                if bitDepth == 16 {
+                    guard unfiltered[offset + i * 2] == transparent[i * 2],
+                          unfiltered[offset + i * 2 + 1] == transparent[i * 2 + 1] else { return false }
+                } else {
+                    guard unfiltered[offset + i] == transparent[i * 2 + 1] else { return false }
+                }
+            }
+            return true
+        }
         for py in 0..<passHeight {
             let y = yStart + py * yStep
             let srcRow = py * rowBytes
@@ -386,13 +406,13 @@ public enum MacPNGDecoder {
                     rgba[dst] = unfiltered[s]
                     rgba[dst + 1] = unfiltered[s + 1]
                     rgba[dst + 2] = unfiltered[s + 2]
-                    rgba[dst + 3] = 0xFF
+                    rgba[dst + 3] = isTransparent(s) ? 0 : 0xFF
                 case (2, 16):
                     let s = srcRow + px * 6
                     rgba[dst] = unfiltered[s]
                     rgba[dst + 1] = unfiltered[s + 2]
                     rgba[dst + 2] = unfiltered[s + 4]
-                    rgba[dst + 3] = 0xFF
+                    rgba[dst + 3] = isTransparent(s) ? 0 : 0xFF
                 case (4, 8):
                     let s = srcRow + px * 2
                     let g = unfiltered[s]
@@ -405,17 +425,20 @@ public enum MacPNGDecoder {
                     rgba[dst + 3] = unfiltered[s + 2]
                 case (0, 8):
                     let g = unfiltered[srcRow + px]
-                    rgba[dst] = g; rgba[dst + 1] = g; rgba[dst + 2] = g; rgba[dst + 3] = 0xFF
+                    rgba[dst] = g; rgba[dst + 1] = g; rgba[dst + 2] = g
+                    rgba[dst + 3] = isTransparent(srcRow + px) ? 0 : 0xFF
                 case (0, 16):
                     let g = unfiltered[srcRow + px * 2]
-                    rgba[dst] = g; rgba[dst + 1] = g; rgba[dst + 2] = g; rgba[dst + 3] = 0xFF
+                    rgba[dst] = g; rgba[dst + 1] = g; rgba[dst + 2] = g
+                    rgba[dst + 3] = isTransparent(srcRow + px * 2) ? 0 : 0xFF
                 case (0, 1), (0, 2), (0, 4):
                     let bitIdx = px * bitDepth
                     let byteVal = unfiltered[srcRow + (bitIdx >> 3)]
                     let shift = 8 - bitDepth - (bitIdx & 7)
                     let sample = Int((byteVal >> shift) & UInt8(maxSample))
                     let g = UInt8((sample * 255) / maxSample)
-                    rgba[dst] = g; rgba[dst + 1] = g; rgba[dst + 2] = g; rgba[dst + 3] = 0xFF
+                    rgba[dst] = g; rgba[dst + 1] = g; rgba[dst + 2] = g
+                    rgba[dst + 3] = transparent.map { Int($0[1]) == sample } == true ? 0 : 0xFF
                 case (3, 1), (3, 2), (3, 4), (3, 8):
                     let idx: Int
                     if bitDepth == 8 {

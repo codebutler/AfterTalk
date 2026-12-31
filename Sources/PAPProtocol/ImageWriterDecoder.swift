@@ -369,7 +369,8 @@ public struct ImageWriterDecoder: Sendable {
             let xInt = Int(cursorX.rounded())
             let yBase = Int(cursorY.rounded())
 
-            if byte != 0 {
+            // Columns past the right edge of the paper print nothing.
+            if byte != 0, xInt < currentPage.width, budget.chargeWork(8 * dotW * pinStepY) {
                 let ink = ribbonColor.rasterColor
                 for pin in 0..<8 {
                     if (byte & (1 << pin)) != 0 {
@@ -406,7 +407,8 @@ public struct ImageWriterDecoder: Sendable {
             let yBase = Int(cursorY.rounded())
             let ink = ribbonColor.rasterColor
 
-            let groupBytes: (UInt8, UInt8, UInt8) = (b0, b1, b2)
+            let groupBytes: (UInt8, UInt8, UInt8) = xInt < currentPage.width && budget.chargeWork(24 * dotW * pinStepY)
+                ? (b0, b1, b2) : (0, 0, 0)
             for (groupIdx, byte) in [(0, groupBytes.0), (1, groupBytes.1), (2, groupBytes.2)] {
                 guard byte != 0 else { continue }
                 let groupOffsetY = groupIdx * 8 * pinStepY

@@ -9,6 +9,8 @@ import Foundation
 enum CLIError: Error, LocalizedError {
     case fileNotFound(String)
     case commandFailed(String)
+    /// An export was written, but without `count` of the items, some of which are `names`.
+    case incompleteArchive(count: Int, names: String)
 
     var errorDescription: String? {
         switch self {
@@ -16,6 +18,8 @@ enum CLIError: Error, LocalizedError {
             return "File not found: \(path)"
         case .commandFailed(let message):
             return message
+        case .incompleteArchive(let count, let names):
+            return "\(count) item\(count == 1 ? " is" : "s are") missing from the archive: \(names)"
         }
     }
 }

@@ -194,8 +194,11 @@ struct AFPBackupCommand: AsyncParsableCommand {
 
         printManifestSummary(manifest)
 
-        if manifest.status == .failed {
-            throw ExitCode(1)
+        // Cron and systemd only see the exit code.
+        switch manifest.status {
+        case .completed, .dryRun: break
+        case .failed, .cancelled: throw ExitCode(1)
+        case .completedWithErrors: throw ExitCode(2)
         }
     }
 

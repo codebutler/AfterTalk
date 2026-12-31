@@ -393,9 +393,9 @@ public actor TimbuktuScreenSession {
                 for ctrl in controls {
                     try await handleControlMessage(ctrl)
                 }
-                if updated {
-                    let frame = decoder.snapshot()
-                    notifyFrame(frame)
+                // Rendering copies the whole screen, so skip it while nobody is watching.
+                if updated && !(frameWaiters.isEmpty && streamContinuations.isEmpty) {
+                    notifyFrame(decoder.snapshot())
                 }
             } catch {
                 if !isClosed {
@@ -600,6 +600,26 @@ public enum TimbuktuClient {
     }
     #endif
 
+    /// Refuses to send a password in a form anyone on the network, or a machine posing as the host, can read.
+    ///
+    /// The host's info reply chooses the password method. Method 3 answers a DES challenge and doesn't reveal the
+    /// password. Method 1 sends a Registered User's password XORed with a fixed sequence and an Old Guest
+    /// password as plain text. Hosts that speak `0x0023` always use method 3, so method 1 is refused there.
+    /// Older `0x0020` hosts (Timbuktu Pro 1.x-2.x) may only know method 1, so it needs `allowReversible`
+    /// (`docs/reverse-engineering/11-timbuktu.md` §4.1).
+    static func checkPasswordMethod(info: TimbuktuHostInfo, credentials: TimbuktuCredentials) throws {
+        let allowReversible: Bool
+        switch credentials {
+        case .guest, .askPermission: return
+        case .registeredUser(_, _, let allowed), .oldGuestPassword(_, let allowed): allowReversible = allowed
+        }
+        guard info.authMethod != .desChallengeResponse else { return }
+        guard info.protocolVersion == TimbuktuConstants.legacyInfoProtocolVersion else {
+            throw TimbuktuError.unsupportedPasswordMethod
+        }
+        guard allowReversible else { throw TimbuktuError.reversiblePasswordRequired }
+    }
+
     // MARK: - Authenticated Service Stream Setup (`0x0023 / 0x07` + 16 B Bind or Legacy `0x22`)
 
     /// Executes the full info query + session setup + stream bind handshake for any service.
@@ -613,6 +633,7 @@ public enum TimbuktuClient {
         timeout: Duration
     ) async throws -> (hostInfo: TimbuktuHostInfo, setupReply: TimbuktuSessionSetupReply, stream: any TimbuktuStreamTransport) {
         let info = try await queryHostInfo(provider: provider, service: service, timeout: timeout)
+        try checkPasswordMethod(info: info, credentials: credentials)
 
         if info.protocolVersion == TimbuktuConstants.legacyInfoProtocolVersion {
             // Legacy 1-step 0x22 connect directly over the service's advertised stream socket/port.

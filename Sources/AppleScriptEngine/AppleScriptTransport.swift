@@ -41,8 +41,10 @@ public struct AppleScriptTargetSpec: Equatable, Hashable, Sendable {
     }
 
     /// Concise human-readable label for Event Log entries (e.g. `Finder @ Power Mac G4`).
+    /// Shown in logs, so a password inside an `eppc://` address is left out.
     public var displayLabel: String {
-        if let machine, !machine.isEmpty {
+        let application = EPPCURL.redactingPassword(in: application)
+        if let machine = machine.map(EPPCURL.redactingPassword(in:)), !machine.isEmpty {
             if zone != "*" && !machine.lowercased().hasPrefix("eppc://") {
                 return "\(application) @ \(machine) (\(zone))"
             }

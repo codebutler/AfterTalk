@@ -53,6 +53,9 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: AfterTalk Maintainers <aftertalk@codebutler.com>
 Depends: libc6
+Conflicts: aftertalk-cli, aftertalk
+Replaces: aftertalk-cli, aftertalk
+Provides: aftertalk-cli
 Description: AfterTalk headless Classic Mac and AppleTalk daemon
  Supervises AFP File Sharing, AppleTalk routing, PAP/AirPrint printing,
  Retro Proxy, NetBoot, MacIP, ARAP, and encrypted P2P/WSS remote control

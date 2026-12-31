@@ -123,6 +123,9 @@ public struct SelfSignedTLSIdentity: Sendable, Equatable {
     /// Loads an existing PEM cert+key pair from disk, or generates and saves a new one
     /// with `0600` permissions on the private key so the pinned fingerprint remains stable
     /// across daemon restarts.
+    ///
+    /// Throws when there is a certificate that can't be used. A new one in its place would look like an
+    /// attack to every client that trusts the old one, so that is for the owner to decide.
     public static func loadOrCreate(
         certPath: URL,
         keyPath: URL,
@@ -131,12 +134,14 @@ public struct SelfSignedTLSIdentity: Sendable, Equatable {
         sanIPv4Addresses: [String] = ["127.0.0.1"]
     ) throws -> SelfSignedTLSIdentity {
         let fm = FileManager.default
-        if fm.fileExists(atPath: certPath.path), fm.fileExists(atPath: keyPath.path) {
-            let certPEM = try String(contentsOf: certPath, encoding: .utf8)
-            let keyPEM = try String(contentsOf: keyPath, encoding: .utf8)
-            if let der = unwrapPEM(certPEM) {
-                return SelfSignedTLSIdentity(certificateDER: der, privateKeyPEM: keyPEM)
+        if fm.fileExists(atPath: certPath.path) {
+            guard fm.fileExists(atPath: keyPath.path), let der = unwrapPEM(try String(contentsOf: certPath, encoding: .utf8)) else {
+                throw DaemonError.operationFailed(
+                    "The certificate '\(certPath.path)' or its key '\(keyPath.path)' is missing or damaged. "
+                    + "Restore both files, or delete both to make a new certificate, which clients have to trust again."
+                )
             }
+            return SelfSignedTLSIdentity(certificateDER: der, privateKeyPEM: try String(contentsOf: keyPath, encoding: .utf8))
         }
         let fresh = try generate(
             commonName: commonName,
@@ -145,12 +150,30 @@ public struct SelfSignedTLSIdentity: Sendable, Equatable {
         )
         try fm.createDirectory(at: certPath.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.createDirectory(at: keyPath.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // The certificate comes last: a key alone means that this was interrupted, and is replaced.
+        try writePrivately(Data(fresh.privateKeyPEM.utf8), to: keyPath)
         try Data(fresh.certificatePEM.utf8).write(to: certPath, options: .atomic)
-        try Data(fresh.privateKeyPEM.utf8).write(to: keyPath, options: .atomic)
-        #if os(macOS) || os(Linux)
-        _ = chmod(keyPath.path, mode_t(0o600))
-        #endif
         return fresh
+    }
+
+    /// Replaces `url` with a file that nobody else can read at any moment: the mode is set as it is created.
+    private static func writePrivately(_ data: Data, to url: URL) throws {
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
+        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw DaemonError.operationFailed("Could not create '\(url.path)': \(String(cString: strerror(errno)))")
+        }
+        do {
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try handle.write(contentsOf: data)
+            try handle.close()
+            guard rename(temporary.path, url.path) == 0 else {
+                throw DaemonError.operationFailed("Could not write '\(url.path)': \(String(cString: strerror(errno)))")
+            }
+        } catch {
+            unlink(temporary.path)
+            throw error
+        }
     }
 
     /// Normalizes a SHA-256 fingerprint string (stripping colons/spaces/hyphens and uppercasing)

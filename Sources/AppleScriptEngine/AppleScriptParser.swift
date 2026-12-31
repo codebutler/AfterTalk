@@ -18,6 +18,9 @@ public struct AppleScriptParser: Sendable {
     private var operatorCount = 0
     /// Tallest chain of operators in any finished subexpression of the innermost open expression.
     private var nestedOperatorHeight = 0
+    /// How many `repeat` loops of the current handler surround the statement being parsed. `exit repeat`
+    /// is only valid inside one (*AppleScript Language Guide*, "exit").
+    private var loopDepth = 0
 
     /// Limit on constructs that enclose one another.
     ///
@@ -219,6 +222,9 @@ public struct AppleScriptParser: Sendable {
             return try parseRepeatStatement()
         }
         if checkWord("exit") && checkWord("repeat", offset: 1) {
+            guard loopDepth > 0 else {
+                throw AppleScriptError.parseError(message: "'exit repeat' used outside of a repeat loop.", location: loc)
+            }
             advance(); advance()
             try expectStatementEnd()
             return .exitRepeat(location: loc)
@@ -487,7 +493,9 @@ public struct AppleScriptParser: Sendable {
         }
 
         try expectStatementEnd()
+        loopDepth += 1
         let body = try parseBlock(stopWords: ["end"])
+        loopDepth -= 1
         try expectWord("end", context: "to close 'repeat' block")
         _ = matchWord("repeat")
         try expectStatementEnd()
@@ -596,7 +604,11 @@ public struct AppleScriptParser: Sendable {
         }
 
         try expectStatementEnd()
+        // `exit repeat` in a handler cannot leave a loop around the call or the declaration.
+        let outerLoopDepth = loopDepth
+        loopDepth = 0
         let body = try parseBlock(stopWords: ["end"])
+        loopDepth = outerLoopDepth
         try expectWord("end", context: "to close handler '\(name)'")
         if case .word = current.kind {
             advance() // optional handler name after 'end'

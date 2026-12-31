@@ -383,7 +383,7 @@ extension StandaloneMCPBackend {
                     "event_log": .array([]),
                 ])
             case .failure(let err):
-                return Self.encodeAppleScriptError(err, checkOnly: true, eventLog: [])
+                return Self.encodeAppleScriptError(err, checkOnly: true)
             }
         }
 
@@ -429,8 +429,15 @@ extension StandaloneMCPBackend {
             }
         )
 
+        let program: AppleScriptProgram
         do {
-            let execResult = try await AppleScriptInterpreter.run(script, transport: ppcTransport)
+            program = try AppleScriptParser.parse(script)
+        } catch let asErr as AppleScriptError {
+            return Self.encodeAppleScriptError(asErr, checkOnly: false)
+        }
+        let report = await AppleScriptInterpreter.report(program, transport: ppcTransport)
+        do {
+            let execResult = try report.outcome.get()
             return .object([
                 "ok": .bool(true),
                 "check_only": .bool(false),
@@ -441,14 +448,15 @@ extension StandaloneMCPBackend {
                 "event_log": .array(execResult.eventLog.map(Self.encodeAppleScriptLogEntry)),
             ])
         } catch let asErr as AppleScriptError {
-            return Self.encodeAppleScriptError(asErr, checkOnly: false, eventLog: [])
+            return Self.encodeAppleScriptError(asErr, checkOnly: false, logs: report.logs, eventLog: report.eventLog)
         }
     }
 
     private static func encodeAppleScriptError(
         _ error: AppleScriptError,
         checkOnly: Bool,
-        eventLog: [AppleScriptEventLogEntry]
+        logs: [String] = [],
+        eventLog: [AppleScriptEventLogEntry] = []
     ) -> Value {
         var errObj: [String: Value] = [
             "message": .string(error.localizedDescription),
@@ -462,7 +470,7 @@ extension StandaloneMCPBackend {
             "ok": .bool(false),
             "check_only": .bool(checkOnly),
             "result": .string(""),
-            "logs": .array([]),
+            "logs": .array(logs.map { .string($0) }),
             "event_log": .array(eventLog.map(encodeAppleScriptLogEntry)),
             "error": .object(errObj),
         ])

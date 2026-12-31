@@ -351,7 +351,8 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
             modemMode: effectiveModemMode,
             baudRate: serialBaudRate,
             physicalModemInit: physicalModemInit,
-            mru: pppMRU
+            mru: pppMRU,
+            maxConnectTimeSeconds: maxConnectTimeSeconds
         )
     }
 }

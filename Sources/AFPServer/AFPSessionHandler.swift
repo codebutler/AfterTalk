@@ -54,6 +54,9 @@ public actor AFPSessionHandler {
     /// Always resolved against `shared.volume(id:)` so live volume removals and metadata
     /// updates take effect immediately without stale snapshots.
     var openVolumes: Set<UInt16> = []
+    /// The `ExtBytesFree` last sent together with `ExtBytesTotal`, by volume (see
+    /// ``steadyFreeSpace(of:free:sendsTotal:)``).
+    var shownFreeSpace: [UInt16: UInt64] = [:]
     var openForks: [UInt16: OpenFork] = [:]
     /// The folder listing an `FPEnumerate` sequence is paging through (see ``listing(_:directoryID:path:continuing:)``).
     var enumeration: (volumeID: UInt16, directoryID: UInt32, path: String, generation: UInt64, taken: ContinuousClock.Instant, items: [ServerFileInfo])?

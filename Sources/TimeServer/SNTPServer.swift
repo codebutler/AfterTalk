@@ -494,21 +494,24 @@ private final class SNTPClientReplyBox: @unchecked Sendable {
     }
 }
 
-/// NIO inbound handler capturing the first UDP reply datagram for ``SNTPClient``.
+/// NIO inbound handler capturing the first UDP datagram that answers our request for ``SNTPClient``.
 private final class SNTPClientHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     private let box: SNTPClientReplyBox
+    private let transmitTimestamp: NTPTimestamp
 
-    init(box: SNTPClientReplyBox) {
+    init(box: SNTPClientReplyBox, transmitTimestamp: NTPTimestamp) {
         self.box = box
+        self.transmitTimestamp = transmitTimestamp
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let env = unwrapInboundIn(data)
         var buf = env.data
-        if let bytes = buf.readBytes(length: buf.readableBytes) {
-            box.finish(with: .success(Data(bytes)))
-        }
+        guard let bytes = buf.readBytes(length: buf.readableBytes) else { return }
+        // The answer repeats the time stamp of our request. Another one is late or forged (RFC 4330 §5, check 3).
+        if let reply = SNTPPacket.parse(Data(bytes)), reply.originateTimestamp != transmitTimestamp { return }
+        box.finish(with: .success(Data(bytes)))
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
@@ -545,7 +548,7 @@ public enum SNTPClient {
         do {
             let replyData: Data = try await withCheckedThrowingContinuation { continuation in
                 let box = SNTPClientReplyBox(continuation)
-                let handler = SNTPClientHandler(box: box)
+                let handler = SNTPClientHandler(box: box, transmitTimestamp: request.transmitTimestamp)
                 // Match local ephemeral socket address family to the resolved server address (IPv4 vs IPv6).
                 let bindHost = targetAddress.protocol == .inet6 ? "::" : "0.0.0.0"
 

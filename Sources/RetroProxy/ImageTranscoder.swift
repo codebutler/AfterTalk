@@ -127,6 +127,12 @@ public enum RetroImageTranscoder {
         return nil
     }
 
+    /// Largest SVG text parsed, the same as for HTML pages.
+    static let maxSVGBytes = 8 * 1024 * 1024
+    /// Largest bitmap decoded, 256 MB in memory at four bytes per pixel. Larger ones are passed on as they are.
+    static let maxSourcePixels: Int64 = 64_000_000
+    static let maxSourceSide: Int64 = 65_535
+
     /// Transcodes modern image formats (`image/svg+xml`, `image/webp`, `image/avif`,
     /// `image/png`, `image/heic`) into GIF89a (for SVG vectors and images with alpha
     /// transparency) or baseline JPEG (opaque raster photos), optionally downscaling
@@ -154,6 +160,10 @@ public enum RetroImageTranscoder {
         // CompuServe GIF89a so Classic Mac browsers never show broken icons or raw XML.
         let mediaType = normalizedMediaType(from: contentType)
         if mediaType == "image/svg+xml" || mediaType == "image/svg" {
+            // The parser builds a tree many times the size of the text.
+            guard data.count <= maxSVGBytes else {
+                return ImageTranscodeResult(data: data, contentType: contentType, wasTranscoded: false)
+            }
             if let gifData = SVGRasterizer.rasterizeToGIF(data: data, maxWidth: maxWidth), !gifData.isEmpty {
                 return ImageTranscodeResult(data: gifData, contentType: "image/gif", wasTranscoded: true)
             }
@@ -161,7 +171,13 @@ public enum RetroImageTranscoder {
         }
 
         #if canImport(ImageIO) && canImport(CoreGraphics)
+        // Read the size first: a small file can announce an image that takes gigabytes once decoded.
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let sourceWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.int64Value,
+              let sourceHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.int64Value,
+              (1...maxSourceSide).contains(sourceWidth), (1...maxSourceSide).contains(sourceHeight),
+              sourceWidth * sourceHeight <= maxSourcePixels,
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return ImageTranscodeResult(data: data, contentType: contentType, wasTranscoded: false)
         }

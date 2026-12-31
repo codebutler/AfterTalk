@@ -284,6 +284,93 @@ struct NATAndGatewayRobustnessTests {
         try await server.close()
     }
 
+    @Test("Silent connections make room for new ones once a client is at its limit")
+    func silentConnectionsMakeRoom() async throws {
+        let (server, port) = try await tcpServer()
+        let harness = await Harness(ports: [port])
+        await harness.nat.setTCPEvictableAfter(0)
+        let limit = UserspaceNATEngine.maxTCPFlowsPerClient
+        for offset in 0..<limit {
+            await harness.sendTCP(to: port, from: UInt16(4000 + offset), [.syn], seq: 1)
+        }
+        for _ in 0..<limit { #expect(try await harness.nextTCP()?.flags == [.syn, .ack]) }
+        await harness.sendTCP(to: port, from: 5000, [.syn], seq: 1)
+        // One old connection is reset, and the new one opened.
+        var opened: Set<UInt16> = []
+        var reset: Set<UInt16> = []
+        while !opened.contains(5000) || reset.isEmpty {
+            let packet = try #require(try await harness.nextTCP())
+            if packet.flags.contains(.rst) { reset.insert(packet.destinationPort) } else { opened.insert(packet.destinationPort) }
+        }
+        #expect(!reset.contains(5000))
+        await harness.nat.stop()
+        try await server.close()
+    }
+
+    @Test("Data that is sent again in other pieces does not block later data")
+    func overlappingSegments() async throws {
+        let received = Locked(0)
+        let (server, port) = try await tcpServer(onRead: { count in received.update { $0 += count } })
+        let harness = await Harness(ports: [port])
+        await harness.sendTCP(to: port, [.syn], seq: 100)
+        let ack = try #require(try await harness.nextTCP()).sequenceNumber &+ 1
+        await harness.sendTCP(to: port, [.ack], seq: 101, ack: ack)
+        var next: UInt32 = 101
+        // Every round leaves a segment behind in the buffer that starts before the data sent next.
+        for _ in 0..<40 {
+            await harness.sendTCP(to: port, [.ack], seq: next + 10, ack: ack, payload: Data(count: 10))
+            await harness.sendTCP(to: port, [.ack], seq: next, ack: ack, payload: Data(count: 15))
+            next += 20
+        }
+        while received.value < 800 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(received.value == 800)
+        await harness.nat.stop()
+        try await server.close()
+    }
+
+    @Test("A server that floods a slow link is limited, and its datagrams stay in order")
+    func udpFlood() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        final class Flooder: ChannelInboundHandler, @unchecked Sendable {
+            typealias InboundIn = AddressedEnvelope<ByteBuffer>
+            typealias OutboundOut = AddressedEnvelope<ByteBuffer>
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                let client = unwrapInboundIn(data).remoteAddress
+                for number in 0..<UInt16(1_000) {
+                    context.writeAndFlush(wrapOutboundOut(.init(remoteAddress: client, data: ByteBuffer(integer: number))), promise: nil)
+                }
+            }
+        }
+        let server = try await DatagramBootstrap(group: group)
+            .channelInitializer { $0.pipeline.addHandler(Flooder()) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let port = UInt16(server.localAddress!.port!)
+        let received = Locked<[UInt16]>([])
+        let nat = UserspaceNATEngine(
+            gatewayIP: Self.gateway, dnsServer: IPv4Address(1, 1, 1, 1), enableICMPProxy: false,
+            hostServices: .standard(adding: [port]),
+            emitIPv4: { packet in
+                received.update { $0.append(UInt16(packet[packet.count - 2]) << 8 | UInt16(packet[packet.count - 1])) }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        )
+        await nat.start()
+        await nat.handleInboundPacket(IPv4Packet(
+            identification: 1, ttl: 64, protocolNumber: IPProtocol.udp.rawValue, source: Self.client, destination: Self.gateway,
+            payload: UDPPacket(sourcePort: 3000, destinationPort: port, payload: Data([1]))
+                .serialize(sourceIP: Self.client, destinationIP: Self.gateway)
+        ))
+        var last = -1
+        while received.value.count != last || last == 0 {
+            last = received.value.count
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        #expect(received.value == received.value.sorted())
+        #expect((1...500).contains(received.value.count))
+        await nat.stop()
+        try await server.close()
+    }
+
     @Test("UDP replies are only taken from the server that was asked")
     func udpSender() async throws {
         final class Receiver: ChannelInboundHandler, @unchecked Sendable {

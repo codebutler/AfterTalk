@@ -618,6 +618,8 @@ public actor ARAPServer {
     // MARK: - Session Tracking
 
     private func recordClientUpdate(_ clientSnap: ARAPClientSnapshot) {
+        // Sessions report from tasks of their own, so an update can arrive after the end of its session.
+        guard activeSessions[clientSnap.id] != nil else { return }
         if clientSnap.phase == .disconnected {
             clientSnapshots.removeValue(forKey: clientSnap.id)
         } else {

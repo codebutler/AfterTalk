@@ -623,14 +623,15 @@ final class ScriptEditorService {
                 }
             )
 
+            let report = await AppleScriptInterpreter.report(program, transport: transport)
+            // After an error or Stop too: the log shows which commands the remote Mac already got.
+            if self.runGeneration == gen {
+                self.eventLog = report.eventLog
+            }
             do {
-                let execResult = try await AppleScriptInterpreter.evaluate(
-                    program,
-                    transport: transport
-                )
+                let execResult = try report.outcome.get()
                 guard !Task.isCancelled, self.runGeneration == gen else { return }
                 self.setResult(execResult.value, dictionaries: execResult.dictionaries)
-                self.eventLog = execResult.eventLog
                 self.errorMessage = ""
                 self.errorLine = nil
                 let evCount = execResult.eventLog.count

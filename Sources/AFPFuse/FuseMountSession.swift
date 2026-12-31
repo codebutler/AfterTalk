@@ -351,7 +351,9 @@ public final class FuseMountSession: @unchecked Sendable {
 
     /// Mounts the filesystem on `mountPoint` and serves FUSE kernel requests until
     /// `stop()` is called, the task is cancelled, or the volume is unmounted externally.
-    public func mountAndRun() async throws {
+    ///
+    /// - Parameter onMounted: called once the volume is mounted, before any request is served.
+    public func mountAndRun(onMounted: @Sendable () -> Void = {}) async throws {
         #if os(Linux)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: mountPoint, isDirectory: &isDir), isDir.boolValue else {
@@ -373,6 +375,7 @@ public final class FuseMountSession: @unchecked Sendable {
         let fd = try await openFuseFDViaFusermountAsync(binaryPath: fusermountPath)
         stateLock.withLock { fuseFD = fd }
         logger.info("Mounted AFP volume '\(filesystem.config.volumeName)' at \(mountPoint)")
+        onMounted()
 
         do {
             try await runLoop(fd: fd)

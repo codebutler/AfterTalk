@@ -314,12 +314,19 @@ public actor PPCSession {
         guard expectReply else { return nil }
 
         // Skip any intermediate 'aevt'/'cans' (AEResetTimer, PACK 8 FUN_00005362) notifications
-        // while awaiting the final 'aevt'/'ansr' reply event, bounded by `replyTimeout`.
+        // and events that are not our reply while awaiting the final 'aevt'/'ansr' reply event.
+        var deadline = ContinuousClock.now + replyTimeout
         while true {
-            let replyBlock = try await readBlockWithTimeout(replyTimeout)
+            let replyBlock = try await readBlockWithTimeout(max(.zero, deadline - .now))
             let replyEvent = try AEDescCodec.decodePPCAppleEventPayload(replyBlock.data)
-            if replyEvent.eventClass == AEConstants.classRequired && replyEvent.eventID == AEConstants.eventResetTimer {
+            switch AppleEventReplyRole(of: replyEvent, awaiting: returnID) {
+            case .resetsTimer:
+                deadline = .now + replyTimeout
                 continue
+            case .unrelated:
+                continue
+            case .reply:
+                break
             }
             if throwOnReplyError, let errn = replyEvent.errorNumber, errn != 0 {
                 throw PPCError.appleEventError(code: errn, message: replyEvent.errorString)
@@ -421,6 +428,30 @@ public actor PPCSession {
         let id = nextReturnID
         nextReturnID = nextReturnID == UInt16.max ? 1 : nextReturnID &+ 1
         return id
+    }
+}
+
+/// What an Apple Event that arrives while a reply is awaited means to the waiting request.
+enum AppleEventReplyRole: Equatable {
+    /// The `'aevt'`/`'ansr'` reply to the request.
+    case reply
+    /// `AEResetTimer` (`'aevt'`/`'cans'`, `PACK 8` `FUN_00005362`): the server is still working on it.
+    case resetsTimer
+    /// Any other event, for example one that the remote application sends on its own.
+    case unrelated
+
+    /// The replying Mac echoes the request's return ID in `HighLevelEventMsg.userRefCon`
+    /// (`PACK 8 AevtMgr` line 3092, `docs/reverse-engineering/04-ppc-eppc.md`). A reply with return
+    /// ID 0 carries none, so it cannot belong to another request.
+    init(of event: AppleEvent, awaiting returnID: UInt16) {
+        switch (event.eventClass, event.eventID) {
+        case (AEConstants.classRequired, AEConstants.eventResetTimer):
+            self = .resetsTimer
+        case (AEConstants.classRequired, AEConstants.eventAnswer) where event.returnID == returnID || event.returnID == 0:
+            self = .reply
+        default:
+            self = .unrelated
+        }
     }
 }
 
@@ -1455,11 +1486,18 @@ public actor EPPCClient {
         try await writeBlock(block)
 
         guard expectReply else { return nil }
+        var deadline = ContinuousClock.now + replyTimeout
         while true {
-            let replyBlock = try await readBlockWithTimeout(replyTimeout)
+            let replyBlock = try await readBlockWithTimeout(max(.zero, deadline - .now))
             let replyEvent = try AEDescCodec.decodePPCAppleEventPayload(replyBlock.data)
-            if replyEvent.eventClass == AEConstants.classRequired && replyEvent.eventID == AEConstants.eventResetTimer {
+            switch AppleEventReplyRole(of: replyEvent, awaiting: returnID) {
+            case .resetsTimer:
+                deadline = .now + replyTimeout
                 continue
+            case .unrelated:
+                continue
+            case .reply:
+                break
             }
             if throwOnReplyError, let errn = replyEvent.errorNumber, errn != 0 {
                 throw PPCError.appleEventError(code: errn, message: replyEvent.errorString)

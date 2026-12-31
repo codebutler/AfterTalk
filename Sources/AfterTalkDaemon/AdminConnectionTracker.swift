@@ -16,17 +16,22 @@ final class AdminConnectionTracker: @unchecked Sendable {
     /// finish before it.
     private static let shutdownTimeout: Duration = .seconds(5)
 
+    /// Most connections at once. Anyone who can reach the port can open some, and each holds a
+    /// socket and buffers.
+    static let maximumConnections = 256
+
     private let lock = NSLock()
     private var channels: [ObjectIdentifier: any Channel] = [:]
     private var runningTasks = 0
     private var isShutDown = false
 
-    /// Remembers an accepted connection until it closes. After ``shutDown(_:)`` it is closed at once.
+    /// Remembers an accepted connection until it closes. After ``shutDown(_:)``, or when there are
+    /// already ``maximumConnections``, it is closed at once.
     func add(_ channel: any Channel) {
         let id = ObjectIdentifier(channel)
         let isLate = lock.withLock {
             channels[id] = channel
-            return isShutDown
+            return isShutDown || channels.count > Self.maximumConnections
         }
         if isLate { channel.close(promise: nil) }
         channel.closeFuture.whenComplete { [self] _ in

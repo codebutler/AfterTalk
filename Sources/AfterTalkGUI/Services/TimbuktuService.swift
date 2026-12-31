@@ -97,7 +97,6 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
 
     fileprivate var session: TimbuktuScreenSession?
     fileprivate var pumpTask: Task<Void, Never>?
-    fileprivate var transportCleanup: (@Sendable () async -> Void)?
 
     init(entry: TimbuktuHostEntry, controlMode: Bool) {
         self.hostID = entry.id
@@ -170,6 +169,10 @@ final class TimbuktuService {
     @State var showFlashNoteModal: Bool = false
     @State var flashNoteHostID: String?
     @State var flashNoteDraft: String = ""
+
+    /// Asks whether the named host may have the password in a form others on the network can read.
+    /// Without an answer (no UI) the password is not sent.
+    var confirmReadablePassword: (_ hostName: String) async -> Bool = { _ in false }
 
     private var savedCredentialsByHostID: [String: TimbuktuCredentials] = [:]
     private var discoveryTask: Task<Void, Never>?
@@ -285,6 +288,26 @@ final class TimbuktuService {
         }
     }
 
+    /// Runs `login`, asking first when an old host takes passwords only in a form others can read.
+    /// The answer holds until the app quits. Cancelling the alert throws `CancellationError`.
+    private func login<Result: Sendable>(
+        to entry: TimbuktuHostEntry,
+        credentials: TimbuktuCredentials,
+        _ login: @Sendable (TimbuktuCredentials) async throws -> Result
+    ) async throws -> Result {
+        do {
+            return try await login(credentials)
+        } catch TimbuktuError.reversiblePasswordRequired {
+            guard await confirmReadablePassword(entry.endpoint.name) else { throw CancellationError() }
+            try Task.checkCancellation()
+            let allowed = credentials.allowingReversiblePassword
+            if savedCredentialsByHostID[entry.id] == credentials {
+                savedCredentialsByHostID[entry.id] = allowed
+            }
+            return try await login(allowed)
+        }
+    }
+
     func openRemoteScreen(for entry: TimbuktuHostEntry, controlMode: Bool, credentials: TimbuktuCredentials) {
         if let existing = remoteWindows.first(where: { $0.hostID == entry.id && $0.isOpen }) {
             SetWindowFocus.now(existing.windowID)
@@ -297,47 +320,54 @@ final class TimbuktuService {
 
         let endpoint = entry.endpoint
         win.pumpTask = Task { [weak self, weak win] in
+            var cleanup: (@Sendable () async -> Void)?
+            var session: TimbuktuScreenSession?
             do {
-                let (provider, cleanup) = try await Self.makeProvider(for: endpoint)
-                await MainActor.run { win?.transportCleanup = cleanup }
-
-                let session = try await TimbuktuClient.openScreenSession(
-                    provider: provider,
-                    mode: controlMode ? .control : .observe,
-                    credentials: credentials,
-                    timeout: .seconds(8)
-                )
-                await MainActor.run {
-                    win?.session = session
-                    win?.statusText = controlMode ? "Controlling" : "Observing"
+                let (provider, closeTransport) = try await Self.makeProvider(for: endpoint)
+                cleanup = closeTransport
+                // The window may have been closed while the transport was opening.
+                try Task.checkCancellation()
+                guard let self else { throw CancellationError() }
+                let live = try await self.login(to: entry, credentials: credentials) { creds in
+                    try await TimbuktuClient.openScreenSession(
+                        provider: provider,
+                        mode: controlMode ? .control : .observe,
+                        credentials: creds,
+                        timeout: .seconds(8)
+                    )
                 }
+                session = live
+                try Task.checkCancellation()
+                win?.session = live
+                win?.statusText = controlMode ? "Controlling" : "Observing"
 
-                let stream = await session.frames()
-                for await frame in stream {
+                for await frame in await live.frames() {
                     guard !Task.isCancelled else { break }
-                    await MainActor.run {
-                        win?.uploadFrame(frame)
-                    }
+                    win?.uploadFrame(frame)
                 }
-                await session.close()
-                await cleanup()
-                await MainActor.run {
-                    if let win, win.isOpen {
-                        win.statusText = "Disconnected"
-                    }
-                    entry.statusText = "Available"
+                if let win, win.isOpen {
+                    win.statusText = "Disconnected"
+                }
+            } catch is CancellationError {
+                if let win, win.isOpen {
+                    win.statusText = "Not connected"
                 }
             } catch {
-                await MainActor.run { [weak self] in
-                    win?.statusText = "Error: \(error.localizedDescription)"
-                    win?.connectionErrorText = error.localizedDescription
-                    entry.statusText = "Available"
-                    self?.lastError = error.localizedDescription
-                    if case TimbuktuError.authenticationFailed = error {
-                        self?.savedCredentialsByHostID.removeValue(forKey: entry.id)
-                    }
+                win?.statusText = "Error: \(error.localizedDescription)"
+                win?.connectionErrorText = error.localizedDescription
+                self?.lastError = error.localizedDescription
+                if case TimbuktuError.authenticationFailed = error {
+                    self?.savedCredentialsByHostID.removeValue(forKey: entry.id)
                 }
             }
+            win?.session = nil
+            // Another window for the same host may have opened since this one was closed.
+            if self?.remoteWindows.contains(where: { $0 !== win && $0.hostID == entry.id && $0.isOpen }) != true {
+                entry.statusText = "Available"
+            }
+            // This task owns the connection, so it closes it however the session ended.
+            await session?.close()
+            await cleanup?()
         }
     }
 
@@ -382,14 +412,10 @@ final class TimbuktuService {
             win.capture.cancelRecording()
             win.pumpTask?.cancel()
             win.pumpTask = nil
+            // Ends the frame stream; `pumpTask` then closes the transport.
             let session = win.session
-            let cleanup = win.transportCleanup
             win.session = nil
-            win.transportCleanup = nil
-            Task {
-                await session?.close()
-                await cleanup?()
-            }
+            Task { await session?.close() }
             if let entry = hosts.first(where: { $0.id == win.hostID }) {
                 entry.statusText = "Available"
             }
@@ -411,12 +437,15 @@ final class TimbuktuService {
             do {
                 let (provider, cleanup) = try await Self.makeProvider(for: endpoint)
                 defer { Task { await cleanup() } }
-                try await TimbuktuClient.sendFlashNote(
-                    provider: provider,
-                    note: TimbuktuFlashNote(message: trimmed),
-                    credentials: creds,
-                    timeout: .seconds(10)
-                )
+                guard let self else { return }
+                try await self.login(to: entry, credentials: creds) {
+                    try await TimbuktuClient.sendFlashNote(
+                        provider: provider,
+                        note: TimbuktuFlashNote(message: trimmed),
+                        credentials: $0,
+                        timeout: .seconds(10)
+                    )
+                }
                 await MainActor.run {
                     entry.statusText = "FlashNote Sent"
                 }
@@ -454,11 +483,14 @@ final class TimbuktuService {
             do {
                 let (provider, cleanup) = try await Self.makeProvider(for: endpoint)
                 defer { Task { await cleanup() } }
-                let content = try await TimbuktuClient.pullClipboard(
-                    provider: provider,
-                    credentials: creds,
-                    timeout: .seconds(15)
-                )
+                guard let self else { return }
+                let content = try await self.login(to: entry, credentials: creds) {
+                    try await TimbuktuClient.pullClipboard(
+                        provider: provider,
+                        credentials: $0,
+                        timeout: .seconds(15)
+                    )
+                }
                 await MainActor.run {
                     window?.isClipboardBusy = false
                     if content.isEmpty {
@@ -507,12 +539,15 @@ final class TimbuktuService {
             do {
                 let (provider, cleanup) = try await Self.makeProvider(for: endpoint)
                 defer { Task { await cleanup() } }
-                try await TimbuktuClient.pushClipboard(
-                    content,
-                    provider: provider,
-                    credentials: creds,
-                    timeout: .seconds(15)
-                )
+                guard let self else { return }
+                try await self.login(to: entry, credentials: creds) {
+                    try await TimbuktuClient.pushClipboard(
+                        content,
+                        provider: provider,
+                        credentials: $0,
+                        timeout: .seconds(15)
+                    )
+                }
                 await MainActor.run {
                     window?.isClipboardBusy = false
                     window?.lastLocalClipboardGen = PlatformBridge.clipboardChangeGeneration()

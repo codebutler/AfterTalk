@@ -457,9 +457,8 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
                     var buf = channel.allocator.buffer(capacity: chunk.count)
                     buf.writeBytes(chunk)
                     let immutableBuf = buf
-                    try await channel.eventLoop.submit {
-                        channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(immutableBuf)), promise: nil)
-                    }.get()
+                    // Wait until the bytes are with the system, so a slow reader does not fill memory.
+                    try await channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(immutableBuf))).get()
                 }
             }
             channel.closeFuture.whenComplete { _ in pump.cancel() }

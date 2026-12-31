@@ -95,6 +95,23 @@ struct HTTPRequestReaderTests {
         }
     }
 
+    @Test("The first empty line ends the headers, whichever line ending it uses")
+    func mixedLineEndings() throws {
+        let body = "a=1\r\n\r\nb"
+        let wire = Data("POST http://a/ HTTP/1.0\nContent-Length: \(body.utf8.count)\n\n\(body)".utf8)
+        let request = try #require(try HTTPWireParser.parseRequest(from: wire)?.request)
+        #expect(request.body == Data(body.utf8))
+        let mixed = Data("GET http://a/ HTTP/1.0\r\nX: 1\n\r\nrest".utf8)
+        #expect(try HTTPWireParser.parseRequest(from: mixed)?.request.headerValue(named: "X") == "1")
+    }
+
+    @Test("An SVG file that is too large is passed on unchanged")
+    func largeSVG() {
+        let svg = Data("<svg width='1' height='1'><!--".utf8) + Data(repeating: 0x20, count: RetroImageTranscoder.maxSVGBytes) + Data("--></svg>".utf8)
+        let result = RetroImageTranscoder.transcodeIfNeeded(data: svg, contentType: "image/svg+xml", maxWidth: 0)
+        #expect(!result.wasTranscoded && result.data == svg)
+    }
+
     @Test("Bytes behind the request are kept, and limits apply")
     func trailingAndLimits() throws {
         var reader = HTTPRequestReader()
@@ -169,6 +186,7 @@ struct RetroProxyAccessControlTests {
         allowLocal: Bool = false,
         limits: (UInt16) -> RetroHTTPProxyServer.Limits = { _ in .init() },
         connectPorts: (UInt16) -> Set<UInt16> = { _ in [443] },
+        allowInsecureTLS: Bool = false,
         _ body: (_ proxy: RetroHTTPProxyServer, _ proxyPort: UInt16, _ originPort: UInt16, _ log: Origin.Log, _ send: (String) async throws -> String) async throws -> Void
     ) async throws {
         let group = MultiThreadedEventLoopGroup.singleton
@@ -178,7 +196,8 @@ struct RetroProxyAccessControlTests {
             .bind(host: "127.0.0.1", port: 0).get()
         let originPort = UInt16(origin.localAddress!.port!)
         let proxy = RetroHTTPProxyServer(configuration: RetroHTTPProxyConfiguration(
-            bindHost: "127.0.0.1", port: 0, allowLocalDestinations: allowLocal, allowedConnectPorts: connectPorts(originPort)
+            bindHost: "127.0.0.1", port: 0, allowInsecureUpstreamTLS: allowInsecureTLS,
+            allowLocalDestinations: allowLocal, allowedConnectPorts: connectPorts(originPort)
         ), limits: limits(originPort))
         let proxyPort = try await proxy.start()
         do {
@@ -276,22 +295,110 @@ struct RetroProxyAccessControlTests {
         func request(_ method: String, _ originPort: UInt16) -> String {
             "\(method) http://2130706433:\(originPort)/ HTTP/1.0\r\nCookie: secret\r\nAuthorization: Basic secret\r\n\r\n"
         }
-        for (httpsPort, keepsCredentials) in [(tlsPort, false), (closedPort, true)] {
-            try await withProxy(
-                allowLocal: true,
-                limits: { .init(httpPort: $0, httpsPort: httpsPort) }
-            ) { _, _, originPort, log, send in
-                let answer = try await send(request("GET", originPort))
-                #expect(answer.contains("origin"))
-                #expect(log.text.contains("secret") == keepsCredentials)
-                // A request with side effects is not sent a second time.
-                let post = try await send(request("POST", originPort))
-                #expect(post.contains(" 502 "))
-                #expect(!log.text.contains("POST"))
-            }
+        try await withProxy(allowLocal: true, limits: { .init(httpPort: $0, httpsPort: tlsPort) }) { _, _, originPort, log, send in
+            let page = try await send(request("GET", originPort))
+            #expect(page.contains("origin"))
+            #expect(!log.text.contains("secret"))
+            // The server may have read the request, so one with side effects is not sent a second time.
+            let refused = try await send(request("POST", originPort))
+            #expect(refused.contains(" 502 "))
+            #expect(!log.text.contains("POST"))
+        }
+        try await withProxy(allowLocal: true, limits: { .init(httpPort: $0, httpsPort: closedPort) }) { _, _, originPort, log, send in
+            // Without an HTTPS connection nothing was sent yet, so any request goes out in the clear, once.
+            let posted = try await send(request("POST", originPort))
+            #expect(posted.contains("origin"))
+            #expect(log.text.components(separatedBy: "POST").count == 2)
+            #expect(log.text.contains("secret"))
+            let page = try await send(request("GET", originPort))
+            #expect(page.contains("origin"))
         }
         #expect(tlsLog.text.isEmpty)
         try await tlsOrigin.close().get()
+    }
+
+    @Test("A site that sends HTTPS visitors back to HTTP is fetched over HTTP instead of redirecting in circles")
+    func redirectBackToHTTP() async throws {
+        let sslContext = try LoopbackTestCerts.makeServerSSLContext()
+        let group = MultiThreadedEventLoopGroup.singleton
+        final class Redirect: ChannelInboundHandler, @unchecked Sendable {
+            typealias InboundIn = ByteBuffer
+            typealias OutboundOut = ByteBuffer
+            let log: Origin.Log
+            init(log: Origin.Log) { self.log = log }
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                let request = String(buffer: unwrapInboundIn(data))
+                log.append(Data(request.utf8))
+                let host = request.split(separator: "\r\n").first { $0.hasPrefix("X-Origin: ") }?.dropFirst(10) ?? ""
+                let reply = "HTTP/1.1 302 Found\r\nLocation: http://\(host)/page\r\nContent-Length: 0\r\n\r\n"
+                let channel = context.channel
+                context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: reply))).whenComplete { _ in channel.close(promise: nil) }
+            }
+        }
+        let tlsLog = Origin.Log()
+        let tlsOrigin = try await ServerBootstrap(group: group)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers([
+                        NIOSSLServerHandler(context: sslContext), Redirect(log: tlsLog),
+                    ])
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let tlsPort = UInt16(tlsOrigin.localAddress!.port!)
+        try await withProxy(
+            allowLocal: true, limits: { .init(httpPort: $0, httpsPort: tlsPort) }, allowInsecureTLS: true
+        ) { _, _, originPort, log, send in
+            let host = "2130706433:\(originPort)"
+            for _ in 0..<2 {
+                let answer = try await send("GET http://\(host)/page HTTP/1.0\r\nX-Origin: \(host)\r\n\r\n")
+                #expect(answer.contains(" 200 ") && answer.contains("origin"))
+            }
+            #expect(log.text.components(separatedBy: "GET /page").count == 3)
+            // Only that page is known to be on HTTP. A form elsewhere on the site still goes out encrypted.
+            _ = try await send("POST http://\(host)/login HTTP/1.0\r\nX-Origin: \(host)\r\nContent-Length: 0\r\n\r\n")
+            #expect(!log.text.contains("POST"))
+            #expect(tlsLog.text.contains("POST /login"))
+        }
+        // The second request went straight to HTTP.
+        #expect(tlsLog.text.components(separatedBy: "GET /page").count == 2)
+        try await tlsOrigin.close().get()
+    }
+
+    @Test("The TLS bridge limits its clients and closes silent connections", .timeLimit(.minutes(1)))
+    func tlsBridgeLimits() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let sslContext = try LoopbackTestCerts.makeServerSSLContext()
+        let server = try await ServerBootstrap(group: group)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers([
+                        NIOSSLServerHandler(context: sslContext),
+                        Origin(greeting: "ready", page: "", log: .init()),
+                    ])
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let rule = TLSBridgeForwardRule(
+            name: "Test", localHost: "127.0.0.1", localPort: 0, remoteHost: "127.0.0.1",
+            remotePort: UInt16(server.localAddress!.port!), startTLS: .none, enabled: true, allowInsecureTLS: true
+        )
+        let bridge = RetroTLSBridgeServer(clientConnections: 1, idleTimeout: .seconds(1))
+        let port = try #require(await bridge.start(rules: [rule])[rule.id])
+        func open() async throws -> EventLoopFuture<String> {
+            let promise = group.next().makePromise(of: String.self)
+            _ = try await ClientBootstrap(group: group)
+                .channelInitializer { $0.pipeline.addHandler(Collector(promise: promise)) }
+                .connect(host: "127.0.0.1", port: Int(port)).get()
+            return promise.futureResult
+        }
+        let first = try await open()
+        // Connections run on different event loops, so let the first one be counted.
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try await open().get() == "")
+        #expect(try await first.get() == "ready")
+        await bridge.stop()
+        try await server.close().get()
     }
 
     @Test("Rewriting a large page does not hold up the proxy")

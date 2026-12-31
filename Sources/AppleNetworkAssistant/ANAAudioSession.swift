@@ -205,7 +205,8 @@ extension ANASession {
         )
         // Prepare incoming `0x0033` stream before sending `0x32 cmd=2` so no initial packets are lost.
         audioStreamContinuation?.finish()
-        let stream = AsyncStream<Data> { cont in
+        // About 3 seconds of the best quality (22 kHz, 16-bit, 512-byte packets) for a reader that falls behind.
+        let stream = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(256)) { cont in
             self.audioStreamContinuation = cont
         }
         do {

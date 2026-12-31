@@ -332,6 +332,9 @@ extension AFPSessionHandler {
             // 8.1 (AFP 2.2) refused with "the disk is too small". The 32-bit fields would also show
             // the host's used space once it has less than 2 GB free. The size of the shared files
             // is not known, so show no used space, but never a volume without any size.
+            sizes.extFree = steadyFreeSpace(
+                of: entry.volumeID, free: sizes.extFree, sendsTotal: bitmap & 0x0400 != 0
+            )
             sizes.total32 = max(sizes.free32, info.blockSize)
             sizes.extTotal = max(sizes.extFree, UInt64(info.blockSize))
         }
@@ -381,6 +384,19 @@ extension AFPSessionHandler {
 
         logger.trace("OpenVol/GetVolParms response: \(response.count) bytes = \(response.hex(separator: " "))")
         return .success(response)
+    }
+
+    /// The free space to show an AFP 2.x client for a folder on a disk that other programs use too.
+    ///
+    /// The Finder of Mac OS 8.1 reads `ExtBytesTotal` when it mounts a volume and afterwards polls only
+    /// the free space (`FPGetVolParms` bitmap `0x0248`), so everything written to the host disk since
+    /// then would count as shared files, and copying the volume by its icon would fail with "the disk is
+    /// too small". The figure sent with the total therefore stays while at least 2 GB are free, the
+    /// largest file such a client can write. Below that, the real figure matters more.
+    private func steadyFreeSpace(of volumeID: UInt16, free: UInt64, sendsTotal: Bool) -> UInt64 {
+        if sendsTotal { shownFreeSpace[volumeID] = free }
+        guard free >= AFPLegacyVolumeSizeCap.limit2GB, let shown = shownFreeSpace[volumeID] else { return free }
+        return shown
     }
 
     /// FPGetVolParms bytes free/total: 4 bytes in AFP 2.x. The spec calls

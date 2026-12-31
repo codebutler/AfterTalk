@@ -258,7 +258,9 @@ public enum AFPBackupEngine {
             phase: .scanning
         ))
 
-        let snapshotID = makeSnapshotID(from: now, existingDestination: destPath)
+        let snapshotID = dryRun
+            ? makeSnapshotID(from: now, existingDestination: destPath)
+            : try await AFPBackupDiskIO.run { try reserveSnapshotID(from: now, destination: destPath) }
         let stagingDirURL = URL(fileURLWithPath: destPath, isDirectory: true)
             .appendingPathComponent(".in-progress-\(snapshotID)", isDirectory: true)
         let finalSnapshotURL = URL(fileURLWithPath: destPath, isDirectory: true)
@@ -274,13 +276,21 @@ public enum AFPBackupEngine {
             ))
         }
 
-        let scan = try await DirectoryScanner.scan(
-            session: session,
-            remotePath: normalizedSubpath,
-            localBasePath: stagingContentRoot.path,
-            skipSystemFolders: !config.includeSystemFolders,
-            progress: scanProgressHandler
-        )
+        let scan: DirectoryScan
+        do {
+            scan = try await DirectoryScanner.scan(
+                session: session,
+                remotePath: normalizedSubpath,
+                localBasePath: stagingContentRoot.path,
+                skipSystemFolders: !config.includeSystemFolders,
+                progress: scanProgressHandler
+            )
+        } catch {
+            if !dryRun {
+                try? await AFPBackupDiskIO.run { try FileManager.default.removeItem(at: stagingDirURL) }
+            }
+            throw error
+        }
 
         // 4. Plan incremental actions (copy vs hard-link unchanged).
         struct PlannedEntry: Sendable {
@@ -937,6 +947,22 @@ public enum AFPBackupEngine {
                 number += 1
             }
             return candidate
+        }
+    }
+
+    /// Chooses a snapshot ID and claims it by creating its staging folder. Another process may back up to the same
+    /// place in the same second, and only one of them can create the folder.
+    static func reserveSnapshotID(from date: Date, destination: String) throws -> String {
+        while true {
+            let id = makeSnapshotID(from: date, existingDestination: destination)
+            let staging = destination + "/.in-progress-" + id
+            do {
+                try FileManager.default.createDirectory(atPath: staging, withIntermediateDirectories: false)
+                return id
+            } catch {
+                // Taken in the meantime: the next ID differs. Anything else is a real error.
+                guard FileManager.default.fileExists(atPath: staging) else { throw error }
+            }
         }
     }
 

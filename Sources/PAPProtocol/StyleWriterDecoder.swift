@@ -154,7 +154,10 @@ public struct StyleWriterDecoder: Sendable {
 
         // 1. Check for authentic GrayShare QuickDraw `strm` spool tags (`strm 128`:
         //    `Indx`, `Shpe`, `Text`, `Rgn `, `Poly`, `BitM`, `PixM`, `Mask`, `CTab`, `PixP`, `Stte`, `Patt`).
-        let detectedTags = detectQuickDrawStreamTags(in: data)
+        //    Compressed PCL3 data can contain the same four bytes by chance, so a job that starts as PCL3
+        //    is not searched further than its start.
+        let isPCL3 = looksLikePCL3(data)
+        let detectedTags = detectQuickDrawStreamTags(in: isPCL3 ? data.prefix(64) : data)
         if !detectedTags.isEmpty && !looksLikePlainText(data) {
             let tagNames = detectedTags.map(\.rawValue).joined(separator: ", ")
             return StyleWriterDecodeResult(
@@ -167,7 +170,7 @@ public struct StyleWriterDecoder: Sendable {
 
         // 2. Check for PCL3 escape sequences (`ESC E` or `ESC *` / `ESC &`) used by
         //    Color StyleWriter Pro (HP DeskJet-based engine) or PCL3 test senders.
-        if looksLikePCL3(data) {
+        if isPCL3 {
             var pageCount = 0
             let pclResult = try PCL3Decoder().decode(data, limits: limits) { page in
                 pageCount += 1
@@ -208,19 +211,29 @@ public struct StyleWriterDecoder: Sendable {
                 page = RasterPage(width: pageW, height: pageH, dpiX: textDPI, dpiY: textDPI)
             }
 
+            // Mac text ends its lines with CR alone. In text that also has LF, CR only returns to the margin,
+            // as on a real printer (bold is printed by going over a line twice).
+            let returnEndsLine = !data.contains(0x0A)
+
+            /// Move to the next line, or to the next page when this one is full.
+            func newLine() throws {
+                x = marginX
+                y += lineHeight
+                if y + lineHeight > pageH - marginY {
+                    // A page of blank lines is not printed, but the text after it starts at the top again.
+                    if page.hasInk { try commitPage() }
+                    y = marginY
+                }
+            }
+
             for byte in data {
                 // Stop at the job's page or pixel limit instead of rendering without bound.
                 if budget.isExhausted { break }
                 switch byte {
-                case 0x0D:
+                case 0x0D where !returnEndsLine:
                     x = marginX
-                case 0x0A:
-                    x = marginX
-                    y += lineHeight
-                    if y + lineHeight > pageH - marginY && page.hasInk {
-                        try commitPage()
-                        y = marginY
-                    }
+                case 0x0A, 0x0D:
+                    try newLine()
                 case 0x0C:
                     if page.hasInk {
                         try commitPage()
@@ -233,8 +246,7 @@ public struct StyleWriterDecoder: Sendable {
                 default:
                     if byte >= 0x20 {
                         if x + charAdvance > pageW - marginX {
-                            x = marginX
-                            y += lineHeight
+                            try newLine()
                         }
                         page.drawGlyph(
                             byte: byte,

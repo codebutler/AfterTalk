@@ -59,6 +59,32 @@ struct MacZipWriterTests {
         }
     }
 
+    @Test("Files that end up with the same name are all kept")
+    func duplicateNames() throws {
+        let entries = ["1", "2", "3"].map { MacZipEntry(pathComponents: ["Folder", "Note.txt"], dataFork: Data($0.utf8)) }
+            + [MacZipEntry(pathComponents: ["Folder", "Note 2.txt"], dataFork: Data("4".utf8))]
+        let files = try MacZipArchive.parse(MacZipArchive.encode(entries)).entries.filter { !$0.isDirectory }
+        #expect(files.map { $0.pathComponents.last } == ["Note.txt", "Note 2.txt", "Note 3.txt", "Note 2 2.txt"])
+        #expect(files.map(\.dataFork) == ["1", "2", "3", "4"].map { Data($0.utf8) })
+    }
+
+    @Test("A file and a folder never get the same path, whichever comes first", arguments: [false, true])
+    func fileAndFolderNames(folderFirst: Bool) throws {
+        let files = ["1", "2"].map { MacZipEntry(pathComponents: ["Note"], dataFork: Data($0.utf8)) }
+        let folder = [
+            MacZipEntry(pathComponents: ["Note 2"], isDirectory: true),
+            MacZipEntry(pathComponents: ["Note 2", "Inside"], dataFork: Data("3".utf8), resourceFork: Data([1])),
+        ]
+        let entries = try MacZipArchive.parse(MacZipArchive.encode(folderFirst ? folder + files : files + folder)).entries
+        let paths = entries.map { $0.pathComponents.joined(separator: "/") }
+        #expect(Set(paths).count == 4)
+        let folderName = folderFirst ? "Note 2" : "Note 2 2"
+        #expect(entries.filter(\.isDirectory).map { $0.pathComponents } == [[folderName]])
+        let inside = entries.first { $0.pathComponents == [folderName, "Inside"] }
+        #expect(inside?.resourceFork == Data([1]))
+        #expect(Set(entries.filter { !$0.isDirectory }.map(\.dataFork)) == Set(["1", "2", "3"].map { Data($0.utf8) }))
+    }
+
     @Test("An abandoned export keeps the file that was already there and leaves nothing behind")
     func abandonedExport() throws {
         let dir = try makeTempDir()

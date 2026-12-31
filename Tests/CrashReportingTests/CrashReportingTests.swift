@@ -104,6 +104,19 @@ struct CrashReportingTests {
         )
     }
 
+    @Test("Sanitizer hides labelled values, quoted ones with spaces, and volume names", arguments: [
+        ("connect(host: \"jane-mac.lan\", port: 548)", "connect(host: [REDACTED], port: 548)"),
+        ("server: \"Jane's Mac Plus\" failed", "server: [REDACTED] failed"),
+        ("password=\"two words\" next", "password=[REDACTED] next"),
+        ("open /Volumes/Jane Backup/file.txt", "open /Volumes/[REDACTED]/file.txt"),
+        ("/run/media/jane/USB Stick/a", "/run/media/[REDACTED]/[REDACTED]/a"),
+        ("/media/jane/disk/a", "/media/[REDACTED]/[REDACTED]/a"),
+        ("Foundation.URLError at index: 5", "Foundation.URLError at index: 5"),
+    ])
+    func sanitizeLabelledValues(input: String, expected: String) {
+        #expect(CrashReportSanitizer.sanitizeString(input) == expected)
+    }
+
     @Test("Sanitizer redacts IPv4 and IPv6 addresses without corrupting OS or app versions")
     func sanitizeIPAddressesPreservingVersions() {
         let input = "Connect failed to 192.168.1.42:548, 10.0.0.5, 172.16.4.1/24, 127.0.0.1, 203.0.113.99, ::1, fe80::1%en0, [2001:db8::dead:beef]:548 on macOS 26.0.0 (AfterTalk 1.2.3)"
@@ -589,6 +602,35 @@ struct CrashReportingTests {
         }
         let reports = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         #expect(reports.contains { $0.hasSuffix(".crash") })
+    }
+
+    @Test("When two threads crash together, the first report is still complete")
+    func twoCrashesAtOnce() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aft-crash-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        await #expect(processExitsWith: .signal(SIGSEGV)) { [path = directory.path as String] in
+            let service = CrashReportingService()
+            _ = service.startIfAllowed(
+                config: CrashReportingConfig(
+                    dsn: "https://key@example.invalid/1",
+                    cacheDirectoryURL: URL(fileURLWithPath: path)
+                ),
+                store: InMemoryCrashReportingPreferencesStore(isCrashReportingEnabled: true),
+                environment: [:],
+                isDebugBuild: false,
+                linuxUploadTransport: StubEnvelopeTransport(statusCode: 200)
+            )
+            guard service.isActive else { exit(3) }
+            for _ in 0..<4 {
+                // Not SIGABRT, which threads that Dispatch started, and theirs, block.
+                Thread { raise(SIGSEGV) }.start()
+            }
+            try? await Task.sleep(for: .seconds(30))
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".crash") }
+        #expect(names.count == 1)
+        let record = try String(contentsOf: directory.appendingPathComponent(try #require(names.first)), encoding: .utf8)
+        #expect(record.hasSuffix("END\n"))
     }
 
     // The sanitizers need their own pthread_create(), so there only the main thread is covered.

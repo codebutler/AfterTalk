@@ -279,7 +279,7 @@ struct ANACommand: AsyncParsableCommand {
                     timeout: .milliseconds(max(400, Int(transport.timeout * 1000)))
                 )
                 if found.isEmpty {
-                    print("No ANA/ARD workstations responded on UDP \(target):\(transport.port).")
+                    printLine("No ANA/ARD workstations responded on UDP \(target):\(transport.port).")
                     return
                 }
                 print("Computer                         IP Address        Subnet Mask")
@@ -287,7 +287,7 @@ struct ANACommand: AsyncParsableCommand {
                 for (ep, disc) in found {
                     let namePad = ep.name.padding(toLength: 31, withPad: " ", startingAt: 0)
                     let ipPad = ep.addressString.padding(toLength: 16, withPad: " ", startingAt: 0)
-                    print("\(namePad)  \(ipPad)  \(ANANetAddress.formatIPv4(disc.subnetMask))")
+                    printLine("\(namePad)  \(ipPad)  \(ANANetAddress.formatIPv4(disc.subnetMask))")
                 }
                 return
             }
@@ -321,7 +321,7 @@ struct ANACommand: AsyncParsableCommand {
             )
 
             if clients.isEmpty {
-                print("No Apple Network Assistant ('MLS 2.0') clients found on \(displayIface).")
+                printLine("No Apple Network Assistant ('MLS 2.0') clients found on \(displayIface).")
                 return
             }
 
@@ -416,15 +416,15 @@ struct ANACommand: AsyncParsableCommand {
                 status = finalStatus
             }
 
-            print("Computer:       \(status.computerName)")
-            print("Zone / Info:    \(status.zoneName)")
-            print("OS Version:     \(status.formattedOSVersion)")
-            print("Client Version: \(status.formattedClientVersion)")
-            print("Activity:       \(status.activity)")
-            print("Frontmost App:  \(status.frontmostApplication)")
-            if !status.currentUser.isEmpty { print("Current User:   \(status.currentUser)") }
-            if !status.formattedMACAddress.isEmpty { print("Ethernet MAC:   \(status.formattedMACAddress)") }
-            print("Idle Time:      \(status.idleTicks / 60)s")
+            printLine("Computer:       \(status.computerName)")
+            printLine("Zone / Info:    \(status.zoneName)")
+            printLine("OS Version:     \(status.formattedOSVersion)")
+            printLine("Client Version: \(status.formattedClientVersion)")
+            printLine("Activity:       \(status.activity)")
+            printLine("Frontmost App:  \(status.frontmostApplication)")
+            if !status.currentUser.isEmpty { printLine("Current User:   \(status.currentUser)") }
+            if !status.formattedMACAddress.isEmpty { printLine("Ethernet MAC:   \(status.formattedMACAddress)") }
+            printLine("Idle Time:      \(status.idleTicks / 60)s")
         }
     }
 
@@ -449,16 +449,16 @@ struct ANACommand: AsyncParsableCommand {
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { try await $0.getPrivileges() }
 
-            print("Privileges raw:          0x\(String(format: "%04x", privs.rawValue))")
-            print("Enabled:                 \(privs.contains(.enabled))")
-            print("Observe/Control/Lock:    \(privs.contains(.observeControlLock))")
-            print("Send Messages:           \(privs.contains(.sendMessages))")
-            print("Power Control:           \(privs.contains(.powerControl))")
-            print("Open/Quit/Logout:        \(privs.contains(.openQuitLogout))")
-            print("Copy/Install:            \(privs.contains(.copyInstall))")
-            print("Delete Items:            \(privs.contains(.deleteItems))")
-            print("Generate Reports:        \(privs.contains(.generateReports))")
-            print("Change Settings:         \(privs.contains(.changeSettings))")
+            printLine("Privileges raw:          0x\(String(format: "%04x", privs.rawValue))")
+            printLine("Enabled:                 \(privs.contains(.enabled))")
+            printLine("Observe/Control/Lock:    \(privs.contains(.observeControlLock))")
+            printLine("Send Messages:           \(privs.contains(.sendMessages))")
+            printLine("Power Control:           \(privs.contains(.powerControl))")
+            printLine("Open/Quit/Logout:        \(privs.contains(.openQuitLogout))")
+            printLine("Copy/Install:            \(privs.contains(.copyInstall))")
+            printLine("Delete Items:            \(privs.contains(.deleteItems))")
+            printLine("Generate Reports:        \(privs.contains(.generateReports))")
+            printLine("Change Settings:         \(privs.contains(.changeSettings))")
         }
     }
 
@@ -483,7 +483,7 @@ struct ANACommand: AsyncParsableCommand {
             let status = try await ANACommand.withConnectedSession(
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { try await $0.renameComputer(newName) }
-            print("Renamed \(host) to '\(newName)': \(status)")
+            printLine("Renamed \(host) to '\(newName)': \(status)")
         }
     }
 
@@ -511,20 +511,20 @@ struct ANACommand: AsyncParsableCommand {
                 return (inv, session.authTier)
             }
 
-            print("Computer:       \(report.computerName)")
-            print("Auth Tier:      \(tier)")
-            if !report.cpuDescription.isEmpty { print("Processor:      \(report.cpuDescription)") }
-            if report.ramMegabytes > 0 { print("Memory:         \(report.ramMegabytes) MB") }
-            print("System:         \(report.osVersion)")
-            print("Agent:          \(report.networkAssistantVersion)")
-            if !report.appleTalkAddress.isEmpty { print("AppleTalk:      \(report.appleTalkAddress)") }
-            if !report.ipAddress.isEmpty { print("IP Address:     \(report.ipAddress)") }
-            if !report.macAddress.isEmpty { print("Ethernet MAC:   \(report.macAddress)") }
-            if report.screenWidth > 0 { print("Display:        \(report.screenWidth)x\(report.screenHeight) (\(report.colorDepthBits)-bit)") }
-            print("Screen Lock:    \(report.isScreenLocked ? "Locked" : "Unlocked")")
-            if !report.frontmostApplication.isEmpty { print("Frontmost App:  \(report.frontmostApplication)") }
+            printLine("Computer:       \(report.computerName)")
+            printLine("Auth Tier:      \(tier)")
+            if !report.cpuDescription.isEmpty { printLine("Processor:      \(report.cpuDescription)") }
+            if report.ramMegabytes > 0 { printLine("Memory:         \(report.ramMegabytes) MB") }
+            printLine("System:         \(report.osVersion)")
+            printLine("Agent:          \(report.networkAssistantVersion)")
+            if !report.appleTalkAddress.isEmpty { printLine("AppleTalk:      \(report.appleTalkAddress)") }
+            if !report.ipAddress.isEmpty { printLine("IP Address:     \(report.ipAddress)") }
+            if !report.macAddress.isEmpty { printLine("Ethernet MAC:   \(report.macAddress)") }
+            if report.screenWidth > 0 { printLine("Display:        \(report.screenWidth)x\(report.screenHeight) (\(report.colorDepthBits)-bit)") }
+            printLine("Screen Lock:    \(report.isScreenLocked ? "Locked" : "Unlocked")")
+            if !report.frontmostApplication.isEmpty { printLine("Frontmost App:  \(report.frontmostApplication)") }
             if !report.mountedVolumes.isEmpty {
-                print("Volumes:        \(report.mountedVolumes.joined(separator: ", "))")
+                printLine("Volumes:        \(report.mountedVolumes.joined(separator: ", "))")
             }
         }
     }
@@ -544,7 +544,7 @@ struct ANACommand: AsyncParsableCommand {
             let status = try await ANACommand.withConnectedSession(
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { try await $0.sendMessage(text, from: auth.adminName) }
-            print("Sent message to \(host): \(status)")
+            printLine("Sent message to \(host): \(status)")
         }
     }
 
@@ -561,7 +561,7 @@ struct ANACommand: AsyncParsableCommand {
             let status = try await ANACommand.withConnectedSession(
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { try await $0.setScreenLocked(true, message: message) }
-            print("Locked \(host): \(status)")
+            printLine("Locked \(host): \(status)")
         }
     }
 
@@ -577,7 +577,7 @@ struct ANACommand: AsyncParsableCommand {
             let status = try await ANACommand.withConnectedSession(
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { try await $0.setScreenLocked(false, message: "") }
-            print("Unlocked \(host): \(status)")
+            printLine("Unlocked \(host): \(status)")
         }
     }
 
@@ -594,7 +594,7 @@ struct ANACommand: AsyncParsableCommand {
             let status = try await ANACommand.withConnectedSession(
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { try await $0.openApplication(application) }
-            print("Open '\(application)' on \(host): \(status)")
+            printLine("Open '\(application)' on \(host): \(status)")
         }
     }
 
@@ -610,7 +610,7 @@ struct ANACommand: AsyncParsableCommand {
             let status = try await ANACommand.withConnectedSession(
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { try await $0.emptyTrash() }
-            print("Emptied Trash on \(host): \(status)")
+            printLine("Emptied Trash on \(host): \(status)")
         }
     }
 
@@ -626,7 +626,7 @@ struct ANACommand: AsyncParsableCommand {
             let status = try await ANACommand.withConnectedSession(
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { try await $0.logoutUser() }
-            print("Logged out user on \(host): \(status)")
+            printLine("Logged out user on \(host): \(status)")
         }
     }
 
@@ -643,7 +643,7 @@ struct ANACommand: AsyncParsableCommand {
             let status = try await ANACommand.withConnectedSession(
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { try await $0.restart(force: force) }
-            print("Restarted \(host): \(status)")
+            printLine("Restarted \(host): \(status)")
         }
     }
 
@@ -660,7 +660,7 @@ struct ANACommand: AsyncParsableCommand {
             let status = try await ANACommand.withConnectedSession(
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { try await $0.shutDown(force: force) }
-            print("Shut down \(host): \(status)")
+            printLine("Shut down \(host): \(status)")
         }
     }
 
@@ -676,7 +676,7 @@ struct ANACommand: AsyncParsableCommand {
             let status = try await ANACommand.withConnectedSession(
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { try await $0.sleep() }
-            print("Sleep sent to \(host): \(status)")
+            printLine("Sleep sent to \(host): \(status)")
         }
     }
 
@@ -692,7 +692,7 @@ struct ANACommand: AsyncParsableCommand {
             let status = try await ANACommand.withConnectedSession(
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { try await $0.wake() }
-            print("Wake sent to \(host): \(status)")
+            printLine("Wake sent to \(host): \(status)")
         }
     }
 
@@ -711,7 +711,7 @@ struct ANACommand: AsyncParsableCommand {
                 throw ValidationError("Invalid MAC address '\(macAddress)'. Expected 6 hex octets like 00:0A:95:11:22:33.")
             }
             try await ANAClient.sendWakeOnLAN(macAddress: bytes, broadcastHost: broadcast, port: port)
-            print("Sent NetCommander 0x1388 Wake-on-LAN magic packet for \(macAddress) to \(broadcast):\(port).")
+            printLine("Sent NetCommander 0x1388 Wake-on-LAN magic packet for \(macAddress) to \(broadcast):\(port).")
         }
     }
 
@@ -746,7 +746,7 @@ struct ANACommand: AsyncParsableCommand {
         @Option(name: .long, help: "Output PNG file path for the decoded remote framebuffer")
         var out: String = "/tmp/ana-screen.png"
 
-        @Option(name: .long, help: "Observation capture duration in seconds (default: 4.0)")
+        @Option(name: .long, help: "Observation capture duration in seconds, longer if the first picture is not complete by then (default: 4.0)")
         var duration: Double = 4.0
 
         @Flag(name: .long, help: "Negotiate interactive shared control mode (mode=1) instead of read-only observe (mode=0)")
@@ -781,14 +781,14 @@ struct ANACommand: AsyncParsableCommand {
                 host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
             ) { session in
                 let info = try await session.queryScreenInfo()
-                print("Screen info: \(info.bounds.width)x\(info.bounds.height) @ \(info.colorDepth)-bit (busy=\(info.isBusy))")
+                printLine("Screen info: \(info.bounds.width)x\(info.bounds.height) @ \(info.colorDepth)-bit (busy=\(info.isBusy))")
 
                 let stream = try await session.startObserving(
                     controlMode: wantControl ? .controlShared : .observe,
                     useTileProtocol: legacy ? false : nil
                 )
                 let modeDesc = legacy ? "legacy" : "auto"
-                print("Started \(wantControl ? "control" : "observe") stream (mode=\(modeDesc))...")
+                printLine("Started \(wantControl ? "control" : "observe") stream (mode=\(modeDesc))...")
 
                 // Optionally inject 0x20 mouse click in control mode, then stop cleanly after duration.
                 let helperTask = Task {
@@ -801,6 +801,9 @@ struct ANACommand: AsyncParsableCommand {
                         try? await session.sendMouseEvent(ANAMouseEvent(x: cx, y: cy, action: .buttonUp))
                     }
                     try? await Task.sleep(for: .seconds(captureSecs))
+                    // A classic Mac sends 640x480 at 32 bits as 2,400 packets, which can take longer than the
+                    // duration. Stopping early would save a picture with holes.
+                    try? await session.waitUntilControllable()
                     try? await session.stopObserving()
                 }
                 defer { helperTask.cancel() }
@@ -821,7 +824,7 @@ struct ANACommand: AsyncParsableCommand {
                     throw ValidationError("Failed to encode \(fb.width)x\(fb.height) framebuffer as PNG")
                 }
                 try png.write(to: URL(fileURLWithPath: outputPath))
-                print("Saved decoded framebuffer: \(outputPath) (\(fb.width)x\(fb.height), \(png.count) B, frames=\(frameCount), tiles=\(totalTiles), bitDepth=\(fb.bitDepth), cursor=(\(fb.cursorPosition.h),\(fb.cursorPosition.v)))")
+                printLine("Saved decoded framebuffer: \(outputPath) (\(fb.width)x\(fb.height), \(png.count) B, frames=\(frameCount), tiles=\(totalTiles), bitDepth=\(fb.bitDepth), cursor=(\(fb.cursorPosition.h),\(fb.cursorPosition.v)))")
             }
         }
     }
@@ -884,7 +887,7 @@ struct ANACommand: AsyncParsableCommand {
                 }
                 try? await session.stopObserving()
             }
-            print("Sent ANA input '\(action)' to \(host).")
+            printLine("Sent ANA input '\(action)' to \(host).")
         }
     }
 
@@ -936,12 +939,12 @@ struct ANACommand: AsyncParsableCommand {
                     adminName: adminComputer,
                     adminUserName: auth.user
                 )
-                print("Text Chat opened with \(chat.workstationName) as '\(adminComputer)'.")
+                printLine("Text Chat opened with \(chat.workstationName) as '\(adminComputer)'.")
 
                 if let initial = initialMessage, !initial.isEmpty {
                     let sent = try await chat.sendMessage(initial)
                     for msg in sent {
-                        print("[\(adminComputer)] \(msg.text)")
+                        printLine("[\(adminComputer)] \(msg.text)")
                     }
                 }
 
@@ -963,11 +966,11 @@ struct ANACommand: AsyncParsableCommand {
                         case .peerTyping(let draft):
                             lastTyping = draft
                             if printTyping, !draft.isEmpty {
-                                print("[\(chat.workstationName) typing] \(draft)")
+                                printLine("[\(chat.workstationName) typing] \(draft)")
                             }
                         case .message(let msg):
                             if msg.sender == .remote {
-                                print("[\(chat.workstationName)] \(msg.text)")
+                                printLine("[\(chat.workstationName)] \(msg.text)")
                                 if stopOnFirstReply {
                                     await chat.close()
                                 }
@@ -978,7 +981,7 @@ struct ANACommand: AsyncParsableCommand {
                             if !lastTyping.isEmpty, printTyping {
                                 lastTyping = ""
                             }
-                            print("Text Chat closed (\(reason.rawValue)).")
+                            printLine("Text Chat closed (\(reason.rawValue)).")
                         }
                     }
                     return
@@ -994,16 +997,16 @@ struct ANACommand: AsyncParsableCommand {
                             break
                         case .peerTyping(let draft):
                             if printTyping, !draft.isEmpty {
-                                print("[\(wsName) typing] \(draft)")
+                                printLine("[\(wsName) typing] \(draft)")
                             }
                         case .message(let msg):
                             if msg.sender == .remote {
-                                print("[\(wsName)] \(msg.text)")
+                                printLine("[\(wsName)] \(msg.text)")
                             }
                         case .keepaliveReceived:
                             break
                         case .closed(let reason):
-                            print("Text Chat closed (\(reason.rawValue)).")
+                            printLine("Text Chat closed (\(reason.rawValue)).")
                         }
                     }
                 }
@@ -1021,7 +1024,7 @@ struct ANACommand: AsyncParsableCommand {
                     do {
                         _ = try await chat.sendMessage(rawLine)
                     } catch {
-                        print("Failed to send message: \(error)")
+                        printLine("Failed to send message: \(error)")
                         break
                     }
                 }

@@ -263,6 +263,8 @@ struct P2PProtocolVersionTests {
         }
         // Nobody asked: a stranger's notice is ignored.
         try await setup.sendInbox(try notice(P2PProtocol.version + 1, age: 90))
+        // It must have arrived before the first request is made, or it counts as an answer to it.
+        #expect(await poll { await setup.node.handledSignals[setup.peer.peerID]?.count == 1 })
         let first = try notice(P2PProtocol.version + 1, age: 60)
         for sent in [first, try notice(P2PProtocol.version + 1, age: 30)] {
             try await setup.node.sendTrustRequest(peerReference: setup.peer.peerCode)

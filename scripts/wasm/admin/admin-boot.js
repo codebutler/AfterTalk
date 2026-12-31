@@ -226,6 +226,7 @@ async function startAdminApp() {
             isWritable: Boolean(e.is_writable),
           }))
           : [],
+        omittedEntries: Number(listing.omitted_entries || 0),
       };
       window.__AFTERTALK_ADMIN_LAST_LISTING__ = normalized;
       guiHandle?.applyAdminDirectoryListing(normalized);

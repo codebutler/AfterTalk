@@ -953,7 +953,11 @@ public enum PrintOutputBackend {
             // Ghostscript expands `%d` in output file names as the page number.
             .replacingOccurrences(of: "%", with: "-")
             .replacingOccurrences(of: "\0", with: "")
-        let trimmed = String(cleaned.prefix(64)).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        // File systems limit a name to 255 bytes, and one character can take many. The time stamp, a counter and
+        // the extension need part of that.
+        var shortened = String(cleaned.prefix(64))
+        while shortened.utf8.count > 200 { shortened.removeLast() }
+        let trimmed = shortened.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         let stem = trimmed.isEmpty ? "Print Job" : trimmed
 
         let formatter = DateFormatter()

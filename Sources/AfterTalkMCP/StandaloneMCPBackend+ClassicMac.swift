@@ -58,7 +58,9 @@ extension StandaloneMCPBackend {
                 var fi = MetadataPreserver.getFinderInfo(at: expanded) ?? FinderInfo()
                 fi.fileType = FourCharCode(ft)
                 fi.creator = FourCharCode(cr)
-                MetadataPreserver.setFinderInfo(fi, at: expanded)
+                guard MetadataPreserver.setFinderInfo(fi, at: expanded) else {
+                    throw AfterTalkMCPError.operationFailed("Could not save the file type of '\(expanded)'.")
+                }
                 return .object(["path": .string(expanded), "file_type": .string(ft), "creator": .string(cr), "ok": .bool(true)])
             default:
                 throw AfterTalkMCPError.invalidArgument("set_type_creator is only supported on 'afp' and 'local' targets.")

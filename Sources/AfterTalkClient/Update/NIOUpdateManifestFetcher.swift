@@ -35,6 +35,10 @@ public struct NIOUpdateManifestFetcher: UpdateManifestFetching {
                       let next = URL(string: location, relativeTo: current)?.absoluteURL else {
                     throw UpdateFetchError.httpStatus(response.status)
                 }
+                // The manifest says what to download, so it must not start to travel unprotected.
+                guard next.scheme?.lowercased() == "https" || current.scheme?.lowercased() != "https" else {
+                    throw UpdateFetchError.unsupportedURL(next.absoluteString)
+                }
                 current = next
             default:
                 throw UpdateFetchError.httpStatus(response.status)
