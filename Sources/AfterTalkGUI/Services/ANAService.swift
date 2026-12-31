@@ -72,6 +72,12 @@ final class ANALabMachine: Identifiable {
         }
     }
 
+    /// Hardware model, if the workstation reported one. Classic Network Assistant never does.
+    var reportedModel: String? {
+        guard let model = inventory?.machineModel, !model.isEmpty else { return nil }
+        return model
+    }
+
     var osAndModelSummary: String {
         guard let inv = inventory else {
             return endpoint.transportKind == .udpIPv4 ? "NetCommander (UDP 3283)" : "Classic Mac (MLS 2.0)"
@@ -128,7 +134,6 @@ final class ANARemoteScreenWindow: Identifiable {
 
     /// Per-window modal state (Send Message, Lock Curtain, Inventory, Copy Items, Quit Apps).
     @State var showSendMessageModal: Bool = false
-    @State var messageTitleDraft: String = "Message from Administrator"
     @State var messageBodyDraft: String = ""
     @State var showLockCurtainModal: Bool = false
     @State var curtainMessageDraft: String = "Eyes on the front of the room."
@@ -268,7 +273,6 @@ final class ANAService {
     @State var connectIPPortDraft: String = "3283"
 
     @State var showSendMessageModal: Bool = false
-    @State var messageTitleDraft: String = "Message from Administrator"
     @State var messageBodyDraft: String = ""
 
     @State var showLockModal: Bool = false
@@ -309,7 +313,7 @@ final class ANAService {
         case shareScreen
         case textChat
         case fetchInventory
-        case sendMessage(title: String, body: String)
+        case sendMessage(body: String)
         case setScreenLock(locked: Bool, message: String)
         case openApp(String)
         case copyItems(
@@ -666,7 +670,7 @@ final class ANAService {
         }
     }
 
-    func sendMessage(to machine: ANALabMachine, title: String, body: String, useHelper: Bool) {
+    func sendMessage(to machine: ANALabMachine, body: String, useHelper: Bool) {
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -675,7 +679,7 @@ final class ANAService {
                 computerName: machine.endpoint.name,
                 desktopTheme: machine.desktopTheme
             )
-            state.activeAlert = ANAMessageRequest(title: title, body: trimmed)
+            state.activeAlert = ANAMessageRequest(senderComputerName: Self.adminComputerName, body: trimmed)
             machine.syntheticState = state
             machine.statusText = "Message Sent"
             refreshSyntheticVisuals(for: machine)
@@ -687,14 +691,14 @@ final class ANAService {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
-                    _ = try await session.sendMessage(trimmed, title: title)
+                    _ = try await session.sendMessage(trimmed, from: Self.adminComputerName)
                     self.statusFeedback = "Sent message to \(machine.endpoint.name)."
                 } catch {
                     self.errorMessage = PlatinumForm.friendlyError(error)
                 }
             }
         } else {
-            promptPassword(for: machine, action: .sendMessage(title: title, body: trimmed))
+            promptPassword(for: machine, action: .sendMessage(body: trimmed))
         }
     }
 
@@ -725,9 +729,7 @@ final class ANAService {
                     screenHeight: inv.screenHeight,
                     colorDepthBits: inv.colorDepthBits,
                     frontmostApplication: inv.frontmostApplication,
-                    runningApplications: inv.runningApplications,
                     mountedVolumes: inv.mountedVolumes,
-                    uptimeSeconds: inv.uptimeSeconds,
                     isScreenLocked: locked,
                     curtainMessage: locked ? message : "",
                     currentUser: inv.currentUser
@@ -1082,10 +1084,15 @@ final class ANAService {
         SetWindowFocus.now(win.windowID)
     }
 
+    /// This computer's name, as workstations show it to their users.
+    private static var adminComputerName: String {
+        let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "AfterTalk" : name
+    }
+
     private func startLiveTextChat(for machine: ANALabMachine) {
         guard let session = machine.activeSession else { return }
-        let adminComputer = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveAdmin = (adminComputer?.isEmpty == false) ? adminComputer! : "AfterTalk"
+        let effectiveAdmin = Self.adminComputerName
         let win = ANAChatWindow(machine: machine, adminName: effectiveAdmin)
         win.statusText = "Opening Text Chat..."
         chatWindows.append(win)
@@ -1342,8 +1349,8 @@ final class ANAService {
                     self.startLiveTextChat(for: machine)
                 case .fetchInventory:
                     self.requestInventory(for: machine, useHelper: useHelper)
-                case .sendMessage(let title, let body):
-                    self.sendMessage(to: machine, title: title, body: body, useHelper: useHelper)
+                case .sendMessage(let body):
+                    self.sendMessage(to: machine, body: body, useHelper: useHelper)
                 case .setScreenLock(let locked, let msg):
                     self.setScreenLocked(for: machine, locked: locked, message: msg, useHelper: useHelper)
                 case .openApp(let name):
@@ -1435,9 +1442,7 @@ final class ANAService {
                     screenHeight: 480,
                     colorDepthBits: 16,
                     frontmostApplication: "SimpleText",
-                    runningApplications: ["Finder", "SimpleText", "Apple System Profiler", "ClarisWorks 5.0"],
                     mountedVolumes: ["Macintosh HD", "Lab Server", "Student Work"],
-                    uptimeSeconds: 14_820,
                     isScreenLocked: false,
                     curtainMessage: ""
                 ),
@@ -1478,9 +1483,7 @@ final class ANAService {
                     screenHeight: 480,
                     colorDepthBits: 16,
                     frontmostApplication: "HyperCard",
-                    runningApplications: ["Finder", "HyperCard", "QuickTime Player"],
                     mountedVolumes: ["Macintosh HD", "Lab Server"],
-                    uptimeSeconds: 9_120,
                     isScreenLocked: false,
                     curtainMessage: ""
                 ),
@@ -1520,9 +1523,7 @@ final class ANAService {
                     screenHeight: 480,
                     colorDepthBits: 16,
                     frontmostApplication: "ClarisWorks",
-                    runningApplications: ["Finder", "ClarisWorks", "Eudora Light"],
                     mountedVolumes: ["Pismo HD", "Faculty Share"],
-                    uptimeSeconds: 28_440,
                     isScreenLocked: false,
                     curtainMessage: ""
                 ),
@@ -1563,9 +1564,7 @@ final class ANAService {
                     screenHeight: 480,
                     colorDepthBits: 8,
                     frontmostApplication: "Finder",
-                    runningApplications: ["Finder", "SimpleText"],
                     mountedVolumes: ["Macintosh HD"],
-                    uptimeSeconds: 4_320,
                     isScreenLocked: true,
                     curtainMessage: "Eyes on the front of the room."
                 ),

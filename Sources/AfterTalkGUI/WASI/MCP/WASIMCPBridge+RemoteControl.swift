@@ -167,7 +167,6 @@ extension WASIMCPBridge {
             return .successJSON(.object([
                 "target": .string(managed.target),
                 "computer_name": .string(inv.computerName),
-                "machine_model": .string(inv.machineModel),
                 "cpu": .string(inv.cpuDescription),
                 "ram_mb": .int(Int(inv.ramMegabytes)),
                 "os_version": .string(inv.osVersion),
@@ -176,7 +175,6 @@ extension WASIMCPBridge {
                 "screen_width": .int(Int(inv.screenWidth)),
                 "screen_height": .int(Int(inv.screenHeight)),
                 "frontmost_application": .string(inv.frontmostApplication),
-                "running_applications": .array(inv.runningApplications.map(WASIJSONValue.string)),
                 "mounted_volumes": .array(inv.mountedVolumes.map(WASIJSONValue.string)),
             ]))
 
@@ -188,9 +186,8 @@ extension WASIMCPBridge {
             ]))
 
         case "message":
-            let title = params["title"]?.stringValue ?? "Message from AfterTalk"
             let body = params["body"]?.stringValue ?? ""
-            let code = try await managed.session.sendMessage(body, title: title)
+            let code = try await managed.session.sendMessage(body)
             return .successJSON(.object(["target": .string(managed.target), "status": .string(code.description)]))
 
         case "lock":
@@ -335,6 +332,7 @@ extension WASIMCPBridge {
             let currentMode = await managed.session.screenControlMode
             if !observing || currentMode == .observe {
                 _ = try await managed.session.startObserving(controlMode: .controlShared)
+                try await managed.session.waitUntilControllable()
             }
 
             switch action {

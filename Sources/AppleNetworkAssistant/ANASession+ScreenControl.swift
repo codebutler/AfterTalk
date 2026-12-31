@@ -74,8 +74,10 @@ extension ANASession {
         activeScreenSessionID = sessionID
         classicBatchFrameSeq = 0
         classicBatchReceivedMask = 0
+        classicBatchEndsPicture = false
         activeScreenControlMode = controlMode
         screenTilesApplied = 0
+        screenPictureComplete = false
         screenStreamContinuation = continuation
 
         // Step 2: Send `0x23 sub = 1` (Start Observe / Control).
@@ -92,11 +94,36 @@ extension ANASession {
         return stream
     }
 
+    /// Wait until a session opened by ``startObserving(controlMode:useTileProtocol:scaleToThumbnail:sessionID:)``
+    /// accepts `0x20` input.
+    ///
+    /// A classic client answers `0x23 sub=1` at interrupt level and opens the session afterwards
+    /// (it first measures the link with `0x2D` probes). It drops any `0x20` event that arrives
+    /// before then: with clients 3.6.1 and 4.0.3 on Mac OS 8.1, typing right after the reply lost
+    /// the first character. Input sent while the first picture is still arriving moves the pointer
+    /// but its clicks are lost, so this waits for the whole picture: the `endOfFrame` that
+    /// reaches the bottom of the screen in a classic stream, or as many 32×32 tiles as the screen has.
+    ///
+    /// - Parameter timeout: Longest wait. Input is still allowed afterwards, because a workstation
+    ///   with an unchanged screen may have nothing to send.
+    public func waitUntilControllable(timeout: Duration = .seconds(8)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while activeScreenSessionID != 0, !screenPictureComplete, ContinuousClock.now < deadline {
+            guard !isClosed else { throw ANAClientError.sessionClosed }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     /// Stop the active screen-sharing session (`0x23 sub = 3`) and finish the frame stream.
     public func stopObserving() async throws {
         let sid = activeScreenSessionID
         activeScreenSessionID = 0
         if !isClosed, sid != 0 {
+            // A classic client replays queued `0x20` events later and drops those still waiting when
+            // `0x23 sub=3` arrives, so a click or key sent just before would be lost.
+            if let sent = lastInputSent {
+                try? await Task.sleep(until: sent + .milliseconds(500), clock: .continuous)
+            }
             // Wait for the `0x0000` reply to `0x23 sub=3` BEFORE closing the stream so the
             // workstation cleanly ends the session and removes the observe indicator.
             let payload = ANAWireCodec.encodeScreenControl(.stop(sessionID: sid))
@@ -129,16 +156,14 @@ extension ANASession {
         guard !isClosed else { throw ANAClientError.sessionClosed }
         let payload = try ANAWireCodec.encodeInputEvent(event, cipher: sessionCipher)
         try await transport.send(ANADatagram(handlerID: ANAOpcodes.inputEvent, payload: payload))
+        lastInputSent = .now
     }
 
-    /// Convenience helper translating a high-level `ANAMouseEvent` into one (or two for double-click)
-    /// authentic `0x20` input datagrams with monotonically increasing sequence numbers.
+    /// Convenience helper translating a high-level `ANAMouseEvent` into an authentic `0x20` input datagram.
     public func sendMouseEvent(_ event: ANAMouseEvent) async throws {
-        let events = event.toInputEvents(startingSequence: inputSequence)
-        inputSequence &+= UInt32(events.count)
-        for ev in events {
-            try await sendInputEvent(ev)
-        }
+        let sequence = inputSequence
+        inputSequence &+= 1
+        try await sendInputEvent(event.toInputEvent(sequence: sequence))
     }
 
     /// Convenience helper translating a high-level `ANAKeyEvent` into an authentic `0x20` input datagram.
@@ -192,6 +217,9 @@ extension ANASession {
                 }
                 screenFramebuffer = fb
                 screenTilesApplied += totalTiles
+                if screenTilesApplied >= ((fb.width + 31) / 32) * ((fb.height + 31) / 32) {
+                    screenPictureComplete = true
+                }
                 if !ordered.isEmpty {
                     screenStreamContinuation?.yield(
                         ANAScreenFrame(sequence: arq.lastInOrderSeq, framebuffer: fb, appliedTileCount: totalTiles)
@@ -230,10 +258,11 @@ extension ANASession {
                 Task { try? await xport.send(replyDgram) }
             }
 
-        case .legacyRect(let subType, let sid, _, _, let frameSeq, let pktIdx, let lastPktIdx, _, _, let endOfFrame, _, _, _):
+        case .legacyRect(let subType, let sid, _, _, let frameSeq, let pktIdx, let lastPktIdx, let rect, _, let endOfFrame, _, _, _):
             if frameSeq != classicBatchFrameSeq {
                 classicBatchFrameSeq = frameSeq
                 classicBatchReceivedMask = 0
+                classicBatchEndsPicture = false
             }
             if pktIdx < 32 {
                 classicBatchReceivedMask |= (UInt32(1) << UInt32(pktIdx))
@@ -249,6 +278,10 @@ extension ANASession {
             let expectedCount = min(32, Int(lastPktIdx) + 1)
             let expectedMask: UInt32 = expectedCount >= 32 ? 0xFFFF_FFFF : ((UInt32(1) << UInt32(expectedCount)) - 1)
             let batchComplete = (expectedMask & ~classicBatchReceivedMask) == 0
+            // Every band ends with `endOfFrame`, so only the band at the bottom of the screen ends the
+            // picture, and only once a retransmission has filled any gap in its batch.
+            if endOfFrame, Int(rect.bottom) >= fb.height { classicBatchEndsPicture = true }
+            if classicBatchEndsPicture, batchComplete { screenPictureComplete = true }
             // Acknowledge immediately at batch boundary (`pktIdx == lastPktIdx || endOfFrame`),
             // or as soon as a `sub=3` retransmission fills the final missing packet (`ARD Agent`
             // `Handler_0x03` line 220: `bVar12 = (*param_3 == 3)`).

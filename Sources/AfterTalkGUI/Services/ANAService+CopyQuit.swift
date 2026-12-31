@@ -207,9 +207,7 @@ extension ANAService {
                     screenHeight: inv.screenHeight,
                     colorDepthBits: inv.colorDepthBits,
                     frontmostApplication: "Finder",
-                    runningApplications: ["Finder"],
                     mountedVolumes: inv.mountedVolumes,
-                    uptimeSeconds: inv.uptimeSeconds,
                     isScreenLocked: inv.isScreenLocked,
                     curtainMessage: inv.curtainMessage
                 )

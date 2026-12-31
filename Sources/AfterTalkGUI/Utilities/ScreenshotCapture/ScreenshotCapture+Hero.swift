@@ -488,9 +488,7 @@ extension ScreenshotCapture {
             screenHeight: 600,
             colorDepthBits: 24,
             frontmostApplication: "Finder",
-            runningApplications: ["Finder", "SimpleText"],
             mountedVolumes: ["Quadra 800 HD"],
-            uptimeSeconds: 18_420,
             isScreenLocked: false,
             curtainMessage: ""
         )

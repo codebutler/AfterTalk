@@ -119,6 +119,40 @@ struct ANASpecialKeysTests {
         #expect(keyEvents[4].what == .keyUp   && keyEvents[4].adbKeyCode == 0x3A)
         #expect(keyEvents[5].what == .keyUp   && keyEvents[5].adbKeyCode == 0x37)
 
+        // A double-click is two whole clicks.
+        try await session.sendDoubleClick(x: 40, y: 50)
+        var clicks: [ANAEventKind] = []
+        let clickDeadline = ContinuousClock.now + .seconds(3)
+        while clicks.count < 4, ContinuousClock.now < clickDeadline {
+            try? await Task.sleep(for: .milliseconds(25))
+            clicks = await agent.snapshotLog().inputEvents.map(\.what).filter { $0 == .mouseDown || $0 == .mouseUp }
+        }
+        #expect(clicks == [.mouseDown, .mouseUp, .mouseDown, .mouseUp])
+
+        // The end of the picture does not count while an earlier packet of its batch is missing.
+        #expect(try await session.pictureComplete(afterPackets: [0, 2]) == false)
+        #expect(try await session.pictureComplete(afterPackets: [0, 2, 1]) == true)
+
         try? await session.stopObserving()
+    }
+}
+
+private extension ANASession {
+    /// Whether the picture counts as whole after these packets of a three-packet `0x03 sub=2` batch,
+    /// whose last one reaches the bottom of a 4×3 screen.
+    func pictureComplete(afterPackets packets: [Int]) throws -> Bool {
+        screenFramebuffer = try ANAFramebuffer(width: 4, height: 3)
+        screenPictureComplete = false
+        // Another batch first, so that every call starts without received packets.
+        for (frame, index) in [(UInt32(900), 0)] + packets.map({ (UInt32(901), $0) }) {
+            handleIncomingScreenData(ANAWireCodec.encodeScreenPacket(.legacyRect(
+                subType: 2, sessionID: 1, chunkIndex: 0, isLargeMTU: false,
+                frameSeq: frame, packetIndex: UInt16(index), lastPacketIndex: 2,
+                rect: ANAQuickDrawRect(x: 0, y: index, width: 4, height: 1),
+                rowBytes: 4, endOfFrame: index == 2, depthShift: 0, cursor: .hidden,
+                pixelData: Data(count: 4)
+            )))
+        }
+        return screenPictureComplete
     }
 }

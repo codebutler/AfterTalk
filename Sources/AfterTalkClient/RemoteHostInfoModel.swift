@@ -427,9 +427,7 @@ public struct RemoteHostANAStatusInfo: Codable, Equatable, Sendable {
     public let machineModel: String?
     public let cpuDescription: String?
     public let ramMegabytes: UInt32?
-    public let uptimeSeconds: UInt32?
     public let mountedVolumes: [String]
-    public let runningApplications: [String]
     public let isDeepInventory: Bool
 
     public init(
@@ -452,9 +450,7 @@ public struct RemoteHostANAStatusInfo: Codable, Equatable, Sendable {
         machineModel: String? = nil,
         cpuDescription: String? = nil,
         ramMegabytes: UInt32? = nil,
-        uptimeSeconds: UInt32? = nil,
         mountedVolumes: [String] = [],
-        runningApplications: [String] = [],
         isDeepInventory: Bool = false
     ) {
         self.computerName = computerName
@@ -476,9 +472,7 @@ public struct RemoteHostANAStatusInfo: Codable, Equatable, Sendable {
         self.machineModel = machineModel
         self.cpuDescription = cpuDescription
         self.ramMegabytes = ramMegabytes
-        self.uptimeSeconds = uptimeSeconds
         self.mountedVolumes = mountedVolumes
-        self.runningApplications = runningApplications
         self.isDeepInventory = isDeepInventory
     }
 
@@ -515,9 +509,7 @@ public struct RemoteHostANAStatusInfo: Codable, Equatable, Sendable {
         self.machineModel = nil
         self.cpuDescription = nil
         self.ramMegabytes = nil
-        self.uptimeSeconds = nil
         self.mountedVolumes = []
-        self.runningApplications = status.frontmostApplication.isEmpty ? [] : [status.frontmostApplication]
         self.isDeepInventory = false
     }
 
@@ -545,9 +537,7 @@ public struct RemoteHostANAStatusInfo: Codable, Equatable, Sendable {
         let cpu = Self.nonPlaceholder(inventory.cpuDescription)
         self.cpuDescription = cpu ?? existing?.cpuDescription
         self.ramMegabytes = inventory.ramMegabytes > 0 ? inventory.ramMegabytes : existing?.ramMegabytes
-        self.uptimeSeconds = inventory.uptimeSeconds > 0 ? inventory.uptimeSeconds : existing?.uptimeSeconds
         self.mountedVolumes = inventory.mountedVolumes.isEmpty ? (existing?.mountedVolumes ?? []) : inventory.mountedVolumes
-        self.runningApplications = inventory.runningApplications.isEmpty ? (existing?.runningApplications ?? []) : inventory.runningApplications
         self.isDeepInventory = true
     }
 
@@ -986,9 +976,6 @@ public struct RemoteHostInfo: Codable, Equatable, Sendable {
     public var bestRunningApps: [String] {
         if let procs = finder?.runningProcesses, !procs.isEmpty {
             return procs
-        }
-        if let anaApps = ana?.runningApplications, !anaApps.isEmpty {
-            return anaApps
         }
         if !ppcPorts.isEmpty {
             return ppcPorts.map(\.name)

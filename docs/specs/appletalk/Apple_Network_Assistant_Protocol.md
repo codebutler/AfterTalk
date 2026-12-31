@@ -86,8 +86,9 @@ Synchronous replies are returned on **`handlerID = 0x0000`** with payload `[echo
 |-------:|-----------------------|--------|
 | `0x0C` | `0x80000040` | Rename Workstation (`32` B Pascal `Str31`) |
 | `0x12` | — | Get Admin Privileges (`4` B `UInt32` BE `naprivs`) |
-| `0x16` | `0x80000010` | System Information / Inventory Report |
-| `0x1E` | `0x80000001` | Send Administrator Text Message |
+| `0x16` → `0x17` | `0x80000010` | System Information report (4 B option mask → `380` B, repeated until acknowledged) |
+| `0x39` → `0x3A` | `0x80000010` | Hard Disk report (4 B `0xFFFFFFFF` → `[1: BE32][count: BE16]` + `80` B per volume) |
+| `0x1E` | `0x80000001` | Send Administrator Text Message (`320` B: `Str31` admin user, `Str31` admin computer, `Str255` text) |
 | `0x1F` | `0x80000002` | Lock / Unlock Screen Curtain (`byte[0] != 0` locks) |
 | `0x26` | `0x80000040` | Empty Trash |
 | `0x29`/`0x28`/`0x0F`/`0x2A`/`0x02`/`0x2B` | `0x80000004` | File Copy & Package Install (`'TRAN'` dual-fork) |
