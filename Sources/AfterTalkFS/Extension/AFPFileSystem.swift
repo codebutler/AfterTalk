@@ -164,23 +164,18 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             }
 
             let addressString = pathComponents[0]
-            let addressParts = addressString.split(separator: ".")
-            guard addressParts.count == 3,
-                  let serverNet = UInt16(addressParts[0]),
-                  let serverNode = UInt8(addressParts[1]),
-                  let serverSocket = UInt8(addressParts[2]) else {
+            guard let serverAddress = try? AddressParser.parseAddress(addressString) else {
                 throw AFPFSError.invalidURL("Invalid AppleTalk address: \(addressString)")
             }
 
             volumeName = pathComponents.dropFirst().joined(separator: "/")
-            keychainServerKey = "\(serverNet).\(serverNode).\(serverSocket)"
+            keychainServerKey = serverAddress.description
             if !isGuest && password.isEmpty {
                 password = FSKeychainLookup.lookupPassword(serverKey: keychainServerKey, username: username) ?? ""
             }
 
             logger.info("Connecting via AppleTalk: interface=\(interface) server=\(keychainServerKey) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
 
-            let serverAddress = AppleTalkAddress(network: serverNet, node: serverNode, socket: serverSocket)
             transport = AppleTalkTransport(
                 interface: interface,
                 serverSLS: serverAddress,
@@ -189,9 +184,9 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             )
             connectionInfo = AFPConnectionInfo(
                 interface: interface,
-                serverNet: serverNet,
-                serverNode: serverNode,
-                serverSocket: serverSocket,
+                serverNet: serverAddress.network,
+                serverNode: serverAddress.node,
+                serverSocket: serverAddress.socket,
                 username: username,
                 password: password,
                 volumeName: volumeName,

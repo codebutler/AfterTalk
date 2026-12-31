@@ -633,137 +633,6 @@ public enum MacSoundDecoder {
 
     // MARK: - MACE 3:1 & MACE 6:1 Decoder
 
-    /// Per-channel adaptive predictor state for Macintosh Audio Compression and Expansion (MACE).
-    ///
-    /// Reference: Apple MACE 3:1 / 6:1 algorithm (*Inside Macintosh: Sound*, Chapter 2 "MACE";
-    /// public reference behavior in FFmpeg `libavcodec/mace.c`).
-    private struct MACEChannelState {
-        /// Adaptive quantization table index (`0...0x7FF`; `(index & 0x7F0) >> 4` selects row `0...127`).
-        var index: Int = 0
-        /// Adaptive pole-filter scaling factor (used by MACE 6:1).
-        var factor: Int = 0
-        /// Two-samples-ago history value for MACE 6:1 1-to-2 interpolation.
-        var prev2: Int = 0
-        /// Previous reconstructed sample for MACE 6:1 interpolation and sign adaptation.
-        var previous: Int = 0
-        /// Integrated recursive feedback level.
-        var level: Int = 0
-    }
-
-    /// MACE 3-bit code index adaptation delta table (`MACEtab1`, symmetric around midpoint).
-    private static let maceTab1: [Int] = [-13, 8, 76, 222, 222, 76, 8, -13]
-    /// MACE 2-bit code index adaptation delta table (`MACEtab3`, symmetric around midpoint).
-    private static let maceTab3: [Int] = [-18, 140, 140, -18]
-
-    /// 128-row MACE 3-bit dequantization step table (`MACEtab2`, 4 positive magnitudes per row;
-    /// each 16-row octave doubles the previous octave, saturated at `Int16.max`).
-    private static let maceTab2: [[Int]] = {
-        let base: [[Int]] = [
-            [37, 116, 206, 330], [39, 121, 216, 346], [41, 127, 225, 361], [42, 132, 235, 377],
-            [44, 137, 245, 392], [46, 144, 255, 409], [48, 150, 265, 425], [50, 156, 276, 442],
-            [52, 163, 287, 460], [54, 169, 298, 478], [56, 176, 310, 497], [59, 183, 323, 517],
-            [61, 190, 336, 538], [64, 198, 350, 560], [67, 206, 364, 583], [70, 215, 379, 607],
-        ]
-        var rows = base
-        rows.reserveCapacity(128)
-        for r in 16..<128 {
-            let prev = rows[r - 16]
-            rows.append(prev.map { min(32767, $0 * 2) })
-        }
-        return rows
-    }()
-
-    /// 128-row MACE 2-bit dequantization step table (`MACEtab4`, 2 positive magnitudes per row).
-    private static let maceTab4: [[Int]] = {
-        let base: [[Int]] = [
-            [64, 216], [67, 226], [70, 237], [73, 248],
-            [77, 260], [80, 273], [84, 286], [88, 300],
-            [93, 315], [97, 331], [102, 347], [107, 365],
-            [113, 384], [118, 403], [124, 424], [131, 446],
-        ]
-        var rows = base
-        rows.reserveCapacity(128)
-        for r in 16..<128 {
-            let prev = rows[r - 16]
-            rows.append(prev.map { min(32767, $0 * 2) })
-        }
-        return rows
-    }()
-
-    /// Clips an accumulated MACE sample matching Apple's original binary decoder quirk
-    /// (clamping `< -32768` to `-32767` rather than `-32768`).
-    private static func maceBrokenClipInt16(_ n: Int) -> Int {
-        if n > 32767 { return 32767 }
-        if n < -32768 { return -32767 }
-        return n
-    }
-
-    /// Replicates the high byte into the low byte (`QT_8S_2_16S`) so 8-bit MACE output spans
-    /// the full signed 16-bit PCM range cleanly.
-    private static func qt8To16(_ x: Int) -> Int16 {
-        let clamped = max(-32768, min(32767, x))
-        let u = UInt16(bitPattern: Int16(clamped))
-        let replicated = (u & 0xFF00) | ((u >> 8) & 0x00FF)
-        return Int16(bitPattern: replicated)
-    }
-
-    /// Looks up the signed quantization delta for `val` using table symmetry and adapts
-    /// `state.index` with a leaky decay term (`index >> 5`).
-    private static func maceReadTable(_ state: inout MACEChannelState, val: Int, is2Bit: Bool) -> Int {
-        let row = (state.index & 0x7F0) >> 4
-        let stride = is2Bit ? 2 : 4
-        let table = is2Bit ? maceTab4 : maceTab2
-        let stepTable = is2Bit ? maceTab3 : maceTab1
-
-        // Lower half of codes maps to positive magnitudes; upper half mirrors negatively via (-1 - mag).
-        let current: Int
-        if val < stride {
-            current = table[row][val]
-        } else {
-            current = -1 - table[row][2 * stride - val - 1]
-        }
-
-        state.index += stepTable[val] - (state.index >> 5)
-        if state.index < 0 { state.index = 0 }
-        if state.index > 0x7FF { state.index = 0x7FF }
-        return current
-    }
-
-    /// Decodes a single MACE 3:1 code into one 16-bit PCM sample using a fixed 7/8 leaky integrator.
-    private static func chomp3(_ state: inout MACEChannelState, val: Int, is2Bit: Bool) -> Int16 {
-        var current = maceReadTable(&state, val: val, is2Bit: is2Bit)
-        current = maceBrokenClipInt16(current + state.level)
-        // First-order leaky integrator: level = current * 7/8.
-        state.level = current - (current >> 3)
-        return qt8To16(current)
-    }
-
-    /// Decodes a single MACE 6:1 code into two interpolated 16-bit PCM samples using adaptive
-    /// sign-correlation gain (`state.factor`) and 3-tap quadratic/linear interpolation.
-    private static func chomp6(_ state: inout MACEChannelState, val: Int, is2Bit: Bool) -> (Int16, Int16) {
-        var current = maceReadTable(&state, val: val, is2Bit: is2Bit)
-        // Increase adaptation factor when successive deltas share sign; decrease on sign flip.
-        if (state.previous ^ current) >= 0 {
-            state.factor = min(state.factor + 506, 32767)
-        } else {
-            if state.factor - 314 < -32768 {
-                state.factor = -32767
-            } else {
-                state.factor -= 314
-            }
-        }
-        current = maceBrokenClipInt16(current + state.level)
-        state.level = (current * state.factor) >> 15
-        current >>= 1
-
-        // Synthesize two output samples from (prev2, previous, current).
-        let out0 = qt8To16(state.previous + state.prev2 - ((state.prev2 - current) >> 2))
-        let out1 = qt8To16(state.previous + current + ((state.prev2 - current) >> 2))
-        state.prev2 = state.previous
-        state.previous = current
-        return (out0, out1)
-    }
-
     /// Decodes a MACE 3:1 (`MAC3`) or MACE 6:1 (`MAC6`) packet stream into interleaved PCM.
     ///
     /// Packet geometry (*Inside Macintosh: Sound*, Chapter 2, "MACE"):
@@ -788,7 +657,7 @@ public enum MacSoundDecoder {
 
         var pcm16 = [Int16](repeating: 0, count: frameCount * channels)
         var floats = [Float](repeating: 0, count: frameCount * channels)
-        var states = [MACEChannelState](repeating: MACEChannelState(), count: channels)
+        var states = [MACEPredictor](repeating: MACEPredictor(), count: channels)
 
         var srcOffset = 0
         for p in 0..<packets {
@@ -799,21 +668,21 @@ public enum MacSoundDecoder {
                     // 1 byte -> 3 codes (3-bit, 2-bit, 3-bit) -> 6 interpolated samples.
                     let b = Int(payload.byte(at: srcOffset) ?? 0)
                     srcOffset += 1
-                    let (s0, s1) = chomp6(&states[ch], val: (b >> 5) & 7, is2Bit: false)
-                    let (s2, s3) = chomp6(&states[ch], val: (b >> 3) & 3, is2Bit: true)
-                    let (s4, s5) = chomp6(&states[ch], val: b & 7, is2Bit: false)
+                    let (s0, s1) = states[ch].decode6((b >> 5) & 7, is2Bit: false)
+                    let (s2, s3) = states[ch].decode6((b >> 3) & 3, is2Bit: true)
+                    let (s4, s5) = states[ch].decode6(b & 7, is2Bit: false)
                     outSamples = [s0, s1, s2, s3, s4, s5]
                 } else {
                     // 2 bytes -> 6 codes (3-bit, 2-bit, 3-bit each) -> 6 direct samples.
                     let b0 = Int(payload.byte(at: srcOffset) ?? 0)
                     let b1 = Int(payload.byte(at: srcOffset + 1) ?? 0)
                     srcOffset += 2
-                    outSamples[0] = chomp3(&states[ch], val: (b0 >> 5) & 7, is2Bit: false)
-                    outSamples[1] = chomp3(&states[ch], val: (b0 >> 3) & 3, is2Bit: true)
-                    outSamples[2] = chomp3(&states[ch], val: b0 & 7, is2Bit: false)
-                    outSamples[3] = chomp3(&states[ch], val: (b1 >> 5) & 7, is2Bit: false)
-                    outSamples[4] = chomp3(&states[ch], val: (b1 >> 3) & 3, is2Bit: true)
-                    outSamples[5] = chomp3(&states[ch], val: b1 & 7, is2Bit: false)
+                    outSamples[0] = states[ch].decode3((b0 >> 5) & 7, is2Bit: false)
+                    outSamples[1] = states[ch].decode3((b0 >> 3) & 3, is2Bit: true)
+                    outSamples[2] = states[ch].decode3(b0 & 7, is2Bit: false)
+                    outSamples[3] = states[ch].decode3((b1 >> 5) & 7, is2Bit: false)
+                    outSamples[4] = states[ch].decode3((b1 >> 3) & 3, is2Bit: true)
+                    outSamples[5] = states[ch].decode3(b1 & 7, is2Bit: false)
                 }
 
                 for i in 0..<6 {

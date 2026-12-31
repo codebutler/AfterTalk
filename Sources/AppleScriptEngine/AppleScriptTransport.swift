@@ -411,7 +411,7 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
         let (io, localAddr) = try await opener(replySocket)
         do {
             let destAddr: AppleTalkAddress
-            if let parsedAddr = parseDottedAddress(machine) {
+            if let parsedAddr = try? AddressParser.parseAddress(machine) {
                 destAddr = parsedAddr
             } else {
                 let hosts = try await PPCClient.discoverHosts(
@@ -472,16 +472,5 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
             await io.close()
             throw error
         }
-    }
-
-    private func parseDottedAddress(_ raw: String) -> AppleTalkAddress? {
-        let parts = raw.split(separator: ".")
-        guard parts.count == 3,
-              let net = UInt16(parts[0]),
-              let node = UInt8(parts[1]),
-              let sock = UInt8(parts[2]) else {
-            return nil
-        }
-        return AppleTalkAddress(network: net, node: node, socket: sock)
     }
 }

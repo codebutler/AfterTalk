@@ -20,6 +20,7 @@ import AfterTalkClient
 import AppleTalkCore
 import Shared
 import SwiftImGui
+import Utilities
 #if canImport(FSKit)
 @preconcurrency import FSKit
 #endif
@@ -746,7 +747,7 @@ final class FSKitMountService {
         statusMessage = "Ejecting \"\(entry.name)\"..."
         let path = entry.mountPoint.path
         Task.detached { [weak self] in
-            let (status, errMsg) = (try? await Self.runProcess("/sbin/umount", arguments: [path])) ?? (-1, "Failed to eject volume.")
+            let (status, errMsg) = await Self.runProcess("/sbin/umount", arguments: [path])
             if status == 0 {
                 // Only remove empty directories inside AfterTalk's own managed Mounts folder (never recursive removeItem!)
                 Self.removeEmptyManagedMountPoint(path)
@@ -863,7 +864,7 @@ final class FSKitMountService {
         }
         args.append(contentsOf: [url.absoluteString, mountPoint.path])
 
-        let (status, errMsg) = try await runProcess("/sbin/mount", arguments: args)
+        let (status, errMsg) = await runProcess("/sbin/mount", arguments: args)
         if status == 0 {
             return mountPoint
         }
@@ -875,29 +876,13 @@ final class FSKitMountService {
         )
     }
 
-    private nonisolated static func runProcess(_ executable: String, arguments: [String]) async throws -> (Int32, String) {
-        try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
-            process.executableURL = URL(filePath: executable)
-            process.arguments = arguments
-
-            let errPipe = Pipe()
-            process.standardError = errPipe
-
-            do {
-                try process.run()
-            } catch {
-                continuation.resume(throwing: error)
-                return
-            }
-            // Read before waiting: a tool that writes more than the pipe holds never ends otherwise.
-            DispatchQueue.global(qos: .userInitiated).async {
-                let data = errPipe.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                let msg = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                continuation.resume(returning: (process.terminationStatus, msg))
-            }
-        }
+    /// Run `mount` or `umount` and return its status and trimmed error output. No deadline: a slow
+    /// server may take minutes to answer.
+    private nonisolated static func runProcess(_ executable: String, arguments: [String]) async -> (Int32, String) {
+        let result = await SubprocessRunner.runAsync(
+            executablePath: executable, arguments: arguments, limits: .init(timeout: nil)
+        )
+        return (result.status, String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private nonisolated static func scanMountedVolumes() -> [MountedVolumeEntry] {

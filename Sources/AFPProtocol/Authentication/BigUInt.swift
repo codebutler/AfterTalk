@@ -13,6 +13,7 @@ public import Foundation
 #if canImport(CBigIntMath)
 import CBigIntMath
 #endif
+import Utilities
 
 /// Arbitrary-precision unsigned integer stored in little-endian 64-bit limbs.
 public struct BigUInt: Sendable, Equatable, Comparable {

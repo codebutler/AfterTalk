@@ -174,6 +174,7 @@ targetTemplates:
           - "-lAFPSession"
           - "-lAFPFuse"
           - "-lAfterTalkClient"
+          - "-lOneShotHTTP"
           - "-lAfterTalkDaemon"
           - "-lAfterTalkMCP"
           - "-lAppleTalkCore"
@@ -206,6 +207,7 @@ targetTemplates:
       - target: AFPSession
       - target: AFPFuse
       - target: AfterTalkClient
+      - target: OneShotHTTP
       - target: AfterTalkDaemon
       - target: AfterTalkMCP
       - target: AppleTalkCore
@@ -377,6 +379,27 @@ targets:
       - package: sentry-cocoa
         product: Sentry-WithoutUIKitOrAppKit
 
+  OneShotHTTP:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/OneShotHTTP
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: OneShotHTTP
+        DEFINES_MODULE: YES
+    dependencies:
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-nio
+        product: NIOHTTP1
+      - package: swift-nio-ssl
+        product: NIOSSL
+
   AfterTalkClient:
     type: library.static
     platform: macOS
@@ -397,20 +420,13 @@ targets:
       - target: PAPProtocol
       - target: PPCToolbox
       - target: ClassicMacArchives
+      - target: OneShotHTTP
       - target: Utilities
       - target: Shared
       - package: swift-log
         product: Logging
       - package: swift-crypto
         product: Crypto
-      - package: swift-nio
-        product: NIOCore
-      - package: swift-nio
-        product: NIOPosix
-      - package: swift-nio
-        product: NIOHTTP1
-      - package: swift-nio-ssl
-        product: NIOSSL
 
   AFPSession:
     type: library.static
@@ -816,7 +832,6 @@ targets:
           - "$(inherited)"
           - "-strict-memory-safety"
     dependencies:
-      - target: AFPProtocol
       - target: AppleTalkCore
       - target: Utilities
       - package: swift-log
@@ -889,7 +904,6 @@ targets:
     dependencies:
       - target: AppleTalkCore
       - target: AppleTalkRouter
-      - target: AFPProtocol
       - target: MacIPGateway
       - target: Utilities
       - package: swift-log
@@ -938,6 +952,7 @@ targets:
           - "-enable-upcoming-feature"
           - "NonisolatedNonsendingByDefault"
     dependencies:
+      - target: Utilities
       - package: swift-log
         product: Logging
       - package: SwiftSoup

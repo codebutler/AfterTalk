@@ -29,7 +29,6 @@
 // - RFC 3174 (SHA-1), RFC 2104 (HMAC), RFC 2898 (PBKDF2).
 
 public import Foundation
-import AFPProtocol
 import Utilities
 
 // MARK: - Constants & Errors
@@ -1221,82 +1220,6 @@ public enum COBSZPE {
 ///   authenticates subsequent COBS frames via chained `HMAC-SHA1(key, msg || prevDigest)`.
 /// - Standard algorithms per RFC 3174 (SHA-1), RFC 2104 (HMAC), RFC 2898 (PBKDF2).
 public enum PPCCrypto {
-    /// Compute the 20-byte SHA-1 digest of `data` (RFC 3174).
-    public static func sha1(_ data: Data) -> Data {
-        var h0: UInt32 = 0x6745_2301
-        var h1: UInt32 = 0xEFCD_AB89
-        var h2: UInt32 = 0x98BA_DCFE
-        var h3: UInt32 = 0x1032_5476
-        var h4: UInt32 = 0xC3D2_E1F0
-
-        var message = Array(data)
-        let bitLen = UInt64(message.count) &* 8
-        message.append(0x80)
-        while (message.count % 64) != 56 {
-            message.append(0x00)
-        }
-        for shift in stride(from: 56, through: 0, by: -8) {
-            message.append(UInt8((bitLen >> shift) & 0xFF))
-        }
-
-        var w = [UInt32](repeating: 0, count: 80)
-        var chunkStart = 0
-        while chunkStart < message.count {
-            for i in 0..<16 {
-                let b = chunkStart + i * 4
-                w[i] = (UInt32(message[b]) << 24)
-                    | (UInt32(message[b + 1]) << 16)
-                    | (UInt32(message[b + 2]) << 8)
-                    | UInt32(message[b + 3])
-            }
-            for i in 16..<80 {
-                let x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]
-                w[i] = (x << 1) | (x >> 31)
-            }
-
-            var a = h0, b = h1, c = h2, d = h3, e = h4
-            for i in 0..<80 {
-                let f: UInt32
-                let k: UInt32
-                if i < 20 {
-                    f = (b & c) | ((~b) & d)
-                    k = 0x5A82_7999
-                } else if i < 40 {
-                    f = b ^ c ^ d
-                    k = 0x6ED9_EBA1
-                } else if i < 60 {
-                    f = (b & c) | (b & d) | (c & d)
-                    k = 0x8F1B_BCDC
-                } else {
-                    f = b ^ c ^ d
-                    k = 0xCA62_C1D6
-                }
-                let temp = ((a << 5) | (a >> 27)) &+ f &+ e &+ k &+ w[i]
-                e = d
-                d = c
-                c = (b << 30) | (b >> 2)
-                b = a
-                a = temp
-            }
-
-            h0 = h0 &+ a
-            h1 = h1 &+ b
-            h2 = h2 &+ c
-            h3 = h3 &+ d
-            h4 = h4 &+ e
-            chunkStart += 64
-        }
-
-        var digest = Data()
-        digest.reserveCapacity(20)
-        AEDescCodec.appendBE32(&digest, h0)
-        AEDescCodec.appendBE32(&digest, h1)
-        AEDescCodec.appendBE32(&digest, h2)
-        AEDescCodec.appendBE32(&digest, h3)
-        AEDescCodec.appendBE32(&digest, h4)
-        return digest
-    }
-
     /// Compute the 20-byte HMAC-SHA1 tag of `message` using `key` (standard RFC 2104).
     public static func hmacSHA1(key: Data, message: Data) -> Data {
         hmacSHA1Internal(key: key, message: message, innerDigestLength: 20)
@@ -1328,7 +1251,7 @@ public enum PPCCrypto {
         let blockSize = 64
         var keyBytes = Array(key)
         if keyBytes.count > blockSize {
-            keyBytes = Array(sha1(key))
+            keyBytes = Array(SHA1Hash.hash(key))
         }
         if keyBytes.count < blockSize {
             keyBytes.append(contentsOf: repeatElement(UInt8(0), count: blockSize - keyBytes.count))
@@ -1341,10 +1264,10 @@ public enum PPCCrypto {
             iKeyPad.append(byte ^ 0x36)
         }
         iKeyPad.append(message)
-        let innerHash = sha1(iKeyPad)
+        let innerHash = SHA1Hash.hash(iKeyPad)
         // Standard RFC 2104 feeds all 20 bytes; Mac OS 9.2.2 FUN_1000c41c feeds only 16 bytes!
         oKeyPad.append(innerHash.prefix(innerDigestLength))
-        return sha1(oKeyPad)
+        return SHA1Hash.hash(oKeyPad)
     }
 
     /// Derive `keyLength` bytes using standard PBKDF2-HMAC-SHA1 (RFC 2898 §5.2).
@@ -1478,16 +1401,6 @@ public enum PPCCrypto {
             bytes[i] = b
         }
         return Data(bytes)
-    }
-
-    /// Constant-time comparison of two equal-length byte buffers (for MAC / auth checks).
-    public static func constantTimeEqual(_ lhs: Data, _ rhs: Data) -> Bool {
-        guard lhs.count == rhs.count else { return false }
-        var diff: UInt8 = 0
-        for (a, b) in zip(lhs, rhs) {
-            diff |= (a ^ b)
-        }
-        return diff == 0
     }
 }
 

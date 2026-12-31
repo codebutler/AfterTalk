@@ -1,12 +1,13 @@
 // DHXAuthTests.swift
 // AfterTalk Tests
 //
-// Comprehensive unit tests for BigUInt, MD5Hash, CAST128, DHX2Auth, DHCAST128Auth,
+// Comprehensive unit tests for BigUInt, CAST128, DHX2Auth, DHCAST128Auth,
 // and full end-to-end mock server handshakes through AFPClient.
 
 import Testing
 import Foundation
 @testable import AFPProtocol
+import Utilities
 
 #if canImport(CommonCrypto)
 import CommonCrypto
@@ -144,30 +145,6 @@ struct BigUIntTests {
         // Full 128-bit wrap
         let allFF = Array(repeating: UInt8(0xFF), count: 16)
         #expect(BigUInt.incrementBigEndian128(allFF) == Array(repeating: UInt8(0x00), count: 16))
-    }
-}
-
-// MARK: - MD5 Tests
-
-@Suite("MD5 RFC 1321 Tests")
-struct MD5HashTests {
-
-    @Test("RFC 1321 official test vectors")
-    func rfc1321Vectors() {
-        let vectors: [(String, String)] = [
-            ("", "d41d8cd98f00b204e9800998ecf8427e"),
-            ("a", "0cc175b9c0f1b6a831c399e269772661"),
-            ("abc", "900150983cd24fb0d6963f7d28e17f72"),
-            ("message digest", "f96b697d7cb7938d525a2f31aaf161d0"),
-            ("abcdefghijklmnopqrstuvwxyz", "c3fcd3d76192e4007dfb496cca67e13b"),
-            ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", "d174ab98d277d9f5a5611c2c9f419d9f"),
-            ("12345678901234567890123456789012345678901234567890123456789012345678901234567890", "57edf4a22be3c955ac49da2e2107b67a"),
-        ]
-
-        for (input, expectedHex) in vectors {
-            let digest = MD5Hash.hash(Array(input.utf8))
-            #expect(toHex(digest) == expectedHex)
-        }
     }
 }
 

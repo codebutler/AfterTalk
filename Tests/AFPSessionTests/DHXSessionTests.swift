@@ -8,6 +8,7 @@ import Foundation
 import AFPProtocol
 import AFPSession
 import Shared
+import Utilities
 
 /// Minimal mock AFPTransport for AFPSession DHX2/DHCAST128 integration tests.
 private actor SessionDHXMockTransport: AFPTransport {

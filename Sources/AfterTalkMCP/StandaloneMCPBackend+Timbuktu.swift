@@ -449,7 +449,7 @@ extension StandaloneMCPBackend {
         }
 
         let tx = try resolveAppleTalkTransport(transport)
-        let directAddr = parseDottedAppleTalk(trimmed)
+        let directAddr = try? AddressParser.parseAddress(trimmed)
         if case .etherTalk(let iface) = tx {
             let device = try await PlatformFactory.createRawEthernetDeviceAsync(
                 interface: iface,
@@ -521,17 +521,6 @@ extension StandaloneMCPBackend {
             await opened.io.close()
             throw error
         }
-    }
-
-    private func parseDottedAppleTalk(_ raw: String) -> AppleTalkAddress? {
-        let parts = raw.split(separator: ".")
-        guard parts.count == 3,
-              let net = UInt16(parts[0]),
-              let node = UInt8(parts[1]),
-              let sock = UInt8(parts[2]) else {
-            return nil
-        }
-        return AppleTalkAddress(network: net, node: node, socket: sock)
     }
 }
 

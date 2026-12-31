@@ -57,7 +57,7 @@ public enum PAPPrinterResolver {
         replySocket: UInt8,
         router: AppleTalkRouterInfo?
     ) async throws -> ResolvedPAPPrinter {
-        if let addr = try? AppleTalkAddressParser.parse(target) {
+        if let addr = try? AddressParser.parseAddress(target) {
             return ResolvedPAPPrinter(
                 name: "\(addr.network).\(addr.node).\(addr.socket)",
                 nbpType: nbpTypes.first ?? PAPConstants.nbpType,
