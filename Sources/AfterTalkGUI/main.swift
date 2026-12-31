@@ -152,19 +152,7 @@ MainActor.assumeIsolated {
         guard appState.hasActiveBackgroundServices else { return .terminateNow }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        let runningFile = appState.fileSharingService.isRunning
-        let runningPrint = appState.printSharingService.isRunning
-        let runningMacIP = appState.macIPGatewayService.isRunning
-        let runningTime = appState.timeServerService.isRunning
-        let runningProxy = appState.retroProxyService.isAnyRunning
-        let runningRouter = appState.routerService.isRunning
-        var activeNames: [String] = []
-        if runningFile { activeNames.append("AppleShare") }
-        if runningPrint { activeNames.append("Virtual LaserWriter") }
-        if runningMacIP { activeNames.append("MacIP Gateway") }
-        if runningTime { activeNames.append("Network Time Server") }
-        if runningProxy { activeNames.append("Retro Proxy") }
-        if runningRouter { activeNames.append("AppleTalk Router") }
+        let activeNames = appState.activeBackgroundServiceNames
         let joined = activeNames.joined(separator: ", ")
         alert.messageText = "Stop \(joined) and quit AfterTalk?"
         alert.informativeText = "\(joined) \(activeNames.count == 1 ? "is" : "are") currently running. Quitting AfterTalk will stop active AppleTalk services and disconnect clients."

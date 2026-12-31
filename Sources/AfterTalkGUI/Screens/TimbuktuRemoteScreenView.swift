@@ -114,6 +114,12 @@ struct TimbuktuActionModals: Screen {
             SetNextItemWidth(modalW)
             InputTextWithHint("##tb_fn_body", hint: "Message text...", text: tb.$flashNoteDraft)
 
+            if !tb.flashNoteErrorText.isEmpty {
+                Spacing()
+                TextWrapped(tb.flashNoteErrorText)
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+            }
+
             let canSend = !tb.flashNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             DialogButtonBar(
                 trailing: [
@@ -126,6 +132,7 @@ struct TimbuktuActionModals: Screen {
                             tb.sendFlashNote(to: entry, message: tb.flashNoteDraft)
                         }
                         tb.flashNoteDraft = ""
+                        tb.flashNoteErrorText = ""
                         tb.showFlashNoteModal = false
                         CloseCurrentPopup.now()
                     },
@@ -266,10 +273,6 @@ struct TimbuktuRemoteScreenView: Screen {
             .onHover { [self] hovered in
                 handleMouseInput(hovered: hovered, origin: screenOrigin, displayW: displayW, displayH: displayH)
             }
-            .onDoubleTap { [self] in
-                let coords = mappedCoords(origin: screenOrigin, displayW: displayW, displayH: displayH)
-                tb.forwardDoubleClick(x: coords.x, y: coords.y, modifiers: currentModifiers(), to: window)
-            }
 
             OnWindowFocused { [self] in
                 handleKeyboardInput()
@@ -304,7 +307,9 @@ struct TimbuktuRemoteScreenView: Screen {
                         },
                         DialogButton("Send", minWidth: 84, isDefault: true) { [self] in
                             if let entry {
-                                tb.sendFlashNote(to: entry, message: window.flashNoteDraft)
+                                window.connectionErrorText = ""
+                                tb.sendFlashNote(to: entry, message: window.flashNoteDraft, window: window)
+                                window.flashNoteDraft = ""
                             }
                             window.showFlashNoteModal = false
                             CloseCurrentPopup.now()
@@ -329,16 +334,17 @@ struct TimbuktuRemoteScreenView: Screen {
 
     private func currentModifiers() -> TimbuktuModifiers {
         var flags: TimbuktuModifiers = []
-        let io = UI.io.pointee
-        if io.KeySuper { flags.insert(.command) }
-        if io.KeyShift { flags.insert(.shift) }
-        if io.KeyAlt { flags.insert(.option) }
-        if io.KeyCtrl { flags.insert(.control) }
+        let held = UI.heldModifiers
+        if held.contains(.command) { flags.insert(.command) }
+        if held.contains(.shift) { flags.insert(.shift) }
+        if held.contains(.alt) { flags.insert(.option) }
+        if held.contains(.ctrl) { flags.insert(.control) }
         return flags
     }
 
     private func handleMouseInput(hovered: Bool, origin: ImVec2, displayW: Float, displayH: Float) {
-        guard window.isControlMode, hovered else { return }
+        // A drag that leaves the view goes on along its edge, and its release is sent wherever it happens.
+        guard window.isControlMode, hovered || window.wasLeftMouseDown else { return }
         let coords = mappedCoords(origin: origin, displayW: displayW, displayH: displayH)
         let mods = currentModifiers()
         let isDown = UI.isMouseDown(0)
@@ -363,7 +369,7 @@ struct TimbuktuRemoteScreenView: Screen {
         guard !window.showFlashNoteModal else { return }
 
         let baseMods = currentModifiers()
-        let typed = UI.typedCharacters
+        let typed = UI.charactersToForward
         for scalar in typed.unicodeScalars {
             let (code, charByte, shiftMod) = TimbuktuADBKeyMap.lookup(scalar)
             let mods = baseMods.union(shiftMod)
@@ -378,8 +384,8 @@ struct TimbuktuRemoteScreenView: Screen {
             (ImGuiKey_Escape, 0x35, 0x1B),
             (ImGuiKey_LeftArrow, 0x7B, 0x1C),
             (ImGuiKey_RightArrow, 0x7C, 0x1D),
-            (ImGuiKey_DownArrow, 0x7D, 0x1E),
-            (ImGuiKey_UpArrow, 0x7E, 0x1F),
+            (ImGuiKey_DownArrow, 0x7D, 0x1F),
+            (ImGuiKey_UpArrow, 0x7E, 0x1E),
         ]
         for (imKey, adbCode, macChar) in specialKeys where UI.isKeyPressed(imKey, repeat: true) {
             tb.forwardInput(.key(adbKeyCode: adbCode, character: macChar, isKeyUp: false, modifiers: baseMods), to: window)

@@ -41,6 +41,8 @@ final class ANALabMachine: Identifiable {
     var sessionPassword: String = ""
     var activeSession: ANASession?
     var observeTask: Task<Void, Never>?
+    /// Waits for a copy, a shared screen or audio to end, to log out after the last window was closed.
+    var releaseTask: Task<Void, Never>?
 
     init(
         endpoint: ANAClientEndpoint,
@@ -131,6 +133,10 @@ final class ANARemoteScreenWindow: Identifiable {
     var lastPointerX: Int = -1
     var lastPointerY: Int = -1
     var wasLeftMouseDown: Bool = false
+    /// Observing has ended, because the window was closed or the connection was lost.
+    var isDisconnected: Bool = false
+    /// Type the clipboard as soon as the first picture is there.
+    var typesClipboardWhenReady: Bool = false
 
     /// Per-window modal state (Send Message, Lock Curtain, Inventory, Copy Items, Quit Apps).
     @State var showSendMessageModal: Bool = false
@@ -297,9 +303,11 @@ final class ANAService {
     @State var copyItemsCustomPathDraft: String = "Macintosh HD:"
     @State var copyItemsConflictMode: Int32 = 0
     @State var copyItemsUnwrapArchives: Bool = true
-    /// How many copies are running or waiting for their turn.
-    @State var copyItemsRunning: Int = 0
-    var copyItemsInProgress: Bool { copyItemsRunning > 0 }
+    /// The Mac to type the clipboard on once the user has logged in.
+    private var pendingTypingMachineID: String?
+    /// The Mac of each copy that is running or waiting for its turn.
+    @State var copyingMachineIDs: [String] = []
+    var copyItemsInProgress: Bool { !copyingMachineIDs.isEmpty }
     @State var copyItemsProgressFraction: Float = 0
     @State var copyItemsProgressLabel: String = ""
     @State var copyItemsErrorText: String = ""
@@ -573,6 +581,8 @@ final class ANAService {
         for machine in machines {
             machine.observeTask?.cancel()
             machine.observeTask = nil
+            machine.releaseTask?.cancel()
+            machine.releaseTask = nil
             if let session = machine.activeSession {
                 machine.activeSession = nil
                 Task { await session.disconnect() }
@@ -588,8 +598,26 @@ final class ANAService {
 
     // MARK: - Open Observe / Control Remote Screen Window
 
+    /// Opens a Control window, after a login if needed, and types the clipboard once the first picture is there.
+    func openRemoteScreenTypingClipboard(for machine: ANALabMachine, useHelper: Bool) {
+        openRemoteScreen(for: machine, controlMode: true, useHelper: useHelper)
+        guard let window = remoteWindows.first(where: { $0.machineID == machine.id && $0.isOpen }) else {
+            pendingTypingMachineID = machine.id
+            return
+        }
+        if isDemoMode {
+            typeClipboard(to: window)
+        } else {
+            window.typesClipboardWhenReady = true
+        }
+    }
+
     func openRemoteScreen(for machine: ANALabMachine, controlMode: Bool, useHelper: Bool) {
-        if let existing = remoteWindows.first(where: { $0.machineID == machine.id && $0.isOpen }) {
+        let open = remoteWindows.first { $0.machineID == machine.id && $0.isOpen }
+        // A window left over from a lost connection gets no more pictures, so a new one replaces it.
+        if let open, !isDemoMode, machine.activeSession == nil {
+            disconnectRemoteWindow(open)
+        } else if let existing = open {
             existing.isControlMode = controlMode
             existing.statusText = existing.isScreenLocked
                 ? "Screen Locked"
@@ -617,16 +645,64 @@ final class ANAService {
     }
 
     func handleClosedRemoteWindows(_ closed: [ANARemoteScreenWindow]) {
-        for win in closed {
-            win.capture.cancelRecording()
-            if let machine = machines.first(where: { $0.id == win.machineID }) {
-                machine.observeTask?.cancel()
-                machine.observeTask = nil
-                if let session = machine.activeSession {
-                    Task { try? await session.stopObserving() }
-                }
-            }
+        // Windows closed by a command were disconnected then, and may have a successor by now.
+        for win in closed where !win.isDisconnected {
+            disconnectRemoteWindow(win)
         }
+    }
+
+    // MARK: - Lost and Unused Sessions
+
+    /// Shows why a request failed. If the Mac no longer answers at all, its session is dropped, so that
+    /// the next action asks to log in again instead of failing for ever.
+    func requestFailed(_ error: any Error, session: ANASession, machine: ANALabMachine) {
+        errorMessage = PlatinumForm.friendlyError(error)
+        Task { @MainActor [weak self] in
+            if case ANAClientError.timeout = error {
+                // One lost answer proves nothing: every agent answers a status poll (0x14, 0x01).
+                guard (try? await session.pollStatus()) == nil else { return }
+            } else if await session.connected {
+                return
+            }
+            self?.dropSession(session, of: machine)
+        }
+    }
+
+    /// Forgets a session that is over, with everything that depends on it.
+    func dropSession(_ session: ANASession, of machine: ANALabMachine, status: String = "Available") {
+        guard machine.activeSession === session else { return }
+        if shareScreen.activeTargetMachineID == machine.id {
+            stopShareScreen()
+        }
+        for win in remoteWindows where win.machineID == machine.id {
+            win.statusText = "Disconnected"
+        }
+        releaseSession(of: machine)
+        machine.statusText = status
+    }
+
+    private func releaseSession(of machine: ANALabMachine) {
+        machine.observeTask?.cancel()
+        machine.observeTask = nil
+        machine.releaseTask?.cancel()
+        machine.releaseTask = nil
+        let io = activeIOs.removeValue(forKey: machine.id)
+        let session = machine.activeSession
+        machine.activeSession = nil
+        Task {
+            await session?.disconnect()
+            await io?.close()
+        }
+        if !isDemoMode {
+            machine.statusText = "Available"
+        }
+    }
+
+    /// Whether something without a window of its own is using the session: a copy, a shared screen or audio.
+    func hasBackgroundWork(for machineID: String) -> Bool {
+        copyingMachineIDs.contains(machineID)
+            || (shareScreen.isSharing && shareScreen.activeTargetMachineID == machineID)
+            || (audioController.isStreaming && audioController.targetMachineID == machineID)
     }
 
     // MARK: - Admin Actions
@@ -662,7 +738,7 @@ final class ANAService {
                         self.showInventoryModal = true
                     }
                 } catch {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    self.requestFailed(error, session: session, machine: machine)
                 }
             }
         } else {
@@ -694,7 +770,7 @@ final class ANAService {
                     _ = try await session.sendMessage(trimmed, from: Self.adminComputerName)
                     self.statusFeedback = "Sent message to \(machine.endpoint.name)."
                 } catch {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    self.requestFailed(error, session: session, machine: machine)
                 }
             }
         } else {
@@ -759,7 +835,7 @@ final class ANAService {
                         ? "Locked screen on \(machine.endpoint.name)."
                         : "Unlocked screen on \(machine.endpoint.name)."
                 } catch {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    self.requestFailed(error, session: session, machine: machine)
                 }
             }
         } else {
@@ -790,7 +866,7 @@ final class ANAService {
                     _ = try await session.openApplication(trimmed)
                     self.statusFeedback = "Opened \(trimmed) on \(machine.endpoint.name)."
                 } catch {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    self.requestFailed(error, session: session, machine: machine)
                 }
             }
         } else {
@@ -810,7 +886,7 @@ final class ANAService {
                     _ = try await session.emptyTrash()
                     self.statusFeedback = "Emptied Trash on \(machine.endpoint.name)."
                 } catch {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    self.requestFailed(error, session: session, machine: machine)
                 }
             }
         } else {
@@ -830,7 +906,7 @@ final class ANAService {
                     _ = try await session.logoutUser()
                     self.statusFeedback = "Logged out user on \(machine.endpoint.name)."
                 } catch {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    self.requestFailed(error, session: session, machine: machine)
                 }
             }
         } else {
@@ -850,10 +926,15 @@ final class ANAService {
                 guard let self else { return }
                 do {
                     _ = try await session.performPowerAction(action)
-                    machine.statusText = "\(action.description) sent"
+                    switch action {
+                    case .restart, .forceRestart, .shutDown, .forceShutDown:
+                        self.dropSession(session, of: machine, status: "\(action.description) sent")
+                    default:
+                        machine.statusText = "\(action.description) sent"
+                    }
                     self.statusFeedback = "Sent \(action.description) command to \(machine.endpoint.name)."
                 } catch {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    self.requestFailed(error, session: session, machine: machine)
                 }
             }
         } else {
@@ -1008,27 +1089,14 @@ final class ANAService {
     func disconnectRemoteWindow(_ window: ANARemoteScreenWindow) {
         window.capture.cancelRecording()
         window.isOpen = false
-        if let machine = machines.first(where: { $0.id == window.machineID }) {
-            machine.observeTask?.cancel()
-            machine.observeTask = nil
-            let hasActiveChat = chatWindows.contains { $0.machineID == machine.id && $0.isOpen && $0.isActive }
-            if hasActiveChat {
-                if let session = machine.activeSession {
-                    Task { try? await session.stopObserving() }
-                }
-            } else {
-                if let session = machine.activeSession {
-                    machine.activeSession = nil
-                    Task { await session.disconnect() }
-                }
-                if let io = activeIOs.removeValue(forKey: machine.id) {
-                    Task { await io.close() }
-                }
-                if !isDemoMode {
-                    machine.statusText = "Available"
-                }
-            }
+        window.isDisconnected = true
+        guard let machine = machines.first(where: { $0.id == window.machineID }) else { return }
+        machine.observeTask?.cancel()
+        machine.observeTask = nil
+        if let session = machine.activeSession {
+            Task { try? await session.stopObserving() }
         }
+        cleanupUnusedSessionIfNeeded(forMachineID: machine.id)
     }
 
     // MARK: - Real-Time Two-Way Text Chat (`0x0035` / `0x0036`)
@@ -1149,7 +1217,9 @@ final class ANAService {
                 guard !Task.isCancelled, let win else { return }
                 win.isActive = false
                 win.statusText = PlatinumForm.friendlyError(error)
-                self?.errorMessage = win.statusText
+                if let machine {
+                    self?.requestFailed(error, session: session, machine: machine)
+                }
             }
         }
     }
@@ -1202,22 +1272,31 @@ final class ANAService {
         }
     }
 
+    /// Logs out of a Mac without open windows, at once or as soon as its copy, shared screen or audio ends.
     private func cleanupUnusedSessionIfNeeded(forMachineID machineID: String) {
         guard let machine = machines.first(where: { $0.id == machineID }) else { return }
-        let hasRemote = remoteWindows.contains { $0.machineID == machineID && $0.isOpen }
-        let hasChat = chatWindows.contains { $0.machineID == machineID && $0.isOpen && $0.isActive }
-        if !hasRemote && !hasChat {
-            if let session = machine.activeSession {
-                machine.activeSession = nil
-                Task { await session.disconnect() }
-            }
-            if let io = activeIOs.removeValue(forKey: machineID) {
-                Task { await io.close() }
-            }
-            if !isDemoMode {
-                machine.statusText = "Available"
+        machine.releaseTask?.cancel()
+        machine.releaseTask = nil
+        guard !hasWindow(for: machineID) else { return }
+        guard hasBackgroundWork(for: machineID) else {
+            releaseSession(of: machine)
+            return
+        }
+        machine.releaseTask = Task { @MainActor [weak self, weak machine] in
+            while let self, let machine, !self.hasWindow(for: machineID) {
+                guard self.hasBackgroundWork(for: machineID) else {
+                    machine.releaseTask = nil
+                    self.releaseSession(of: machine)
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             }
         }
+    }
+
+    private func hasWindow(for machineID: String) -> Bool {
+        remoteWindows.contains { $0.machineID == machineID && $0.isOpen }
+            || chatWindows.contains { $0.machineID == machineID && $0.isOpen && $0.isActive }
     }
 
     // MARK: - Password Auth Prompt & Live Session Establishment
@@ -1260,6 +1339,7 @@ final class ANAService {
     }
 
     func promptPassword(for machine: ANALabMachine, action: PendingAuthAction) {
+        pendingTypingMachineID = nil
         pendingAuthMachineID = machine.id
         pendingAuthAction = action
         usernameDraft = machine.sessionUsername
@@ -1389,6 +1469,8 @@ final class ANAService {
     private func startLiveRemoteScreen(for machine: ANALabMachine, controlMode: Bool) {
         guard let session = machine.activeSession else { return }
         let win = ANARemoteScreenWindow(machine: machine, controlMode: controlMode)
+        win.typesClipboardWhenReady = controlMode && pendingTypingMachineID == machine.id
+        pendingTypingMachineID = nil
         remoteWindows.append(win)
         SetWindowFocus.now(win.windowID)
 
@@ -1407,10 +1489,14 @@ final class ANAService {
                         ? "Screen Locked"
                         : (win.isControlMode ? "Controlling" : "Observing")
                     machine.updateThumbnail(from: frame.framebuffer)
+                    if win.typesClipboardWhenReady {
+                        win.typesClipboardWhenReady = false
+                        self?.typeClipboard(to: win)
+                    }
                 }
             } catch {
-                guard !Task.isCancelled else { return }
-                self?.errorMessage = PlatinumForm.friendlyError(error)
+                guard !Task.isCancelled, let machine else { return }
+                self?.requestFailed(error, session: session, machine: machine)
             }
         }
     }

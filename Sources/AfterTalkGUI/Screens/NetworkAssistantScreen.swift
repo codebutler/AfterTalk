@@ -727,16 +727,17 @@ struct ANARemoteScreenView: Screen {
 
     private func currentModifiers() -> ANAModifierFlags {
         var flags: ANAModifierFlags = []
-        let io = UI.io.pointee
-        if io.KeySuper { flags.insert(.command) }
-        if io.KeyShift { flags.insert(.shift) }
-        if io.KeyAlt { flags.insert(.option) }
-        if io.KeyCtrl { flags.insert(.control) }
+        let held = UI.heldModifiers
+        if held.contains(.command) { flags.insert(.command) }
+        if held.contains(.shift) { flags.insert(.shift) }
+        if held.contains(.alt) { flags.insert(.option) }
+        if held.contains(.ctrl) { flags.insert(.control) }
         return flags
     }
 
     private func handleRemoteMouseInput(hovered: Bool, origin: ImVec2, displayW: Float, displayH: Float) {
-        guard window.isControlMode, !window.isScreenLocked, hovered else { return }
+        // A drag that leaves the view goes on along its edge, and its release is sent wherever it happens.
+        guard window.isControlMode, !window.isScreenLocked, hovered || window.wasLeftMouseDown else { return }
         let coords = mappedRemoteCoords(origin: origin, displayW: displayW, displayH: displayH)
         let mods = currentModifiers()
         let isDown = UI.isMouseDown(0)
@@ -784,7 +785,7 @@ struct ANARemoteScreenView: Screen {
         let mods = currentModifiers()
 
         // Forward printable typed characters mapped to Classic Mac ADB virtual keycodes.
-        let typed = UI.typedCharacters
+        let typed = UI.charactersToForward
         if !typed.isEmpty {
             let encoded = MacRomanCodec.encodeWithReplacement(typed)
             for byte in encoded {

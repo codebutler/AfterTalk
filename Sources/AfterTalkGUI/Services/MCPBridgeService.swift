@@ -52,8 +52,13 @@ final class MCPBridgeService {
     @State var approvedClients: [ApprovedMCPClient] = []
     @State var recentActivity: [MCPActivityEntry] = []
 
-    @State var selectedPendingIndex: Int32 = -1
-    @State var selectedApprovedIndex: Int32 = -1
+    /// The client selected in the list, by ID: requests expire and clients are sorted by last use, so
+    /// rows move by themselves.
+    @State var selectedPendingID: PendingMCPApproval.ID?
+    @State var selectedApprovedID: ApprovedMCPClient.ID?
+
+    var selectedPending: PendingMCPApproval? { pendingApprovals.first { $0.id == selectedPendingID } }
+    var selectedApproved: ApprovedMCPClient? { approvedClients.first { $0.id == selectedApprovedID } }
     @State var socketPathCopied: Bool = false
     @State var httpTokenCopied: Bool = false
     private(set) var startInvocationCount: Int = 0
@@ -134,6 +139,7 @@ final class MCPBridgeService {
             statusMessage = "MCP Server is off."
             return
         }
+        guard !isListening, !isStartRequested else { return }
         start(appState: appState)
     }
 
@@ -336,20 +342,13 @@ final class MCPBridgeService {
         pendingApprovals = snap.pendingApprovals
         approvedClients = snap.approvedClients
         recentActivity = snap.recentActivity
-        if Int(selectedPendingIndex) >= pendingApprovals.count {
-            selectedPendingIndex = pendingApprovals.isEmpty ? -1 : Int32(pendingApprovals.count - 1)
-        }
-        if Int(selectedApprovedIndex) >= approvedClients.count {
-            selectedApprovedIndex = approvedClients.isEmpty ? -1 : Int32(approvedClients.count - 1)
-        }
     }
 
     func approveSelectedPending() {
-        let idx = Int(selectedPendingIndex)
-        guard idx >= 0, idx < pendingApprovals.count else { return }
-        let item = pendingApprovals[idx]
+        guard let item = selectedPending else { return }
+        selectedPendingID = nil
         if isDemoSeeded {
-            pendingApprovals.remove(at: idx)
+            pendingApprovals.removeAll { $0.id == item.id }
             approvedClients.insert(
                 ApprovedMCPClient(
                     id: item.clientID,
@@ -360,7 +359,6 @@ final class MCPBridgeService {
                 ),
                 at: 0
             )
-            selectedPendingIndex = pendingApprovals.isEmpty ? -1 : 0
             return
         }
         Task {
@@ -370,12 +368,10 @@ final class MCPBridgeService {
     }
 
     func denySelectedPending() {
-        let idx = Int(selectedPendingIndex)
-        guard idx >= 0, idx < pendingApprovals.count else { return }
-        let item = pendingApprovals[idx]
+        guard let item = selectedPending else { return }
+        selectedPendingID = nil
         if isDemoSeeded {
-            pendingApprovals.remove(at: idx)
-            selectedPendingIndex = pendingApprovals.isEmpty ? -1 : 0
+            pendingApprovals.removeAll { $0.id == item.id }
             return
         }
         Task {
@@ -385,12 +381,10 @@ final class MCPBridgeService {
     }
 
     func revokeSelectedApproved() {
-        let idx = Int(selectedApprovedIndex)
-        guard idx >= 0, idx < approvedClients.count else { return }
-        let client = approvedClients[idx]
+        guard let client = selectedApproved else { return }
+        selectedApprovedID = nil
         if isDemoSeeded {
-            approvedClients.remove(at: idx)
-            selectedApprovedIndex = approvedClients.isEmpty ? -1 : 0
+            approvedClients.removeAll { $0.id == client.id }
             return
         }
         Task {

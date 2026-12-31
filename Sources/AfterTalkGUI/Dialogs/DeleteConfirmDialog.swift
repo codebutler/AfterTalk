@@ -11,6 +11,7 @@ struct DeleteConfirmDialog: Screen {
 
     @UIBuilder var body: Void {
         OpenPopupTrigger("Delete", trigger: session.$showDeleteDialog) { [self] in
+            session.dialogItems = session.selectedItems
             session.operationError = ""
             session.shouldCloseActiveModal = false
         }
@@ -26,7 +27,7 @@ struct DeleteConfirmDialog: Screen {
                 CloseCurrentPopup()
             }
 
-            let targets = session.selectedItems
+            let targets = session.dialogItems
 
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInPopup: true, allowInTextInput: true) { [self] in
                 session.operationError = ""

@@ -160,6 +160,8 @@ final class FileSharingService {
     let liveVolumeMeta = LiveVolumeMetaRegistry()
     var onServerStateChanged: ((AFPServerCore?) -> Void)?
     var p2pManagerProvider: (() -> P2PManager?)?
+    /// Called when the levels set for single peers have moved to a share's new name.
+    var onPeerOverridesMoved: (() -> Void)?
 
     init() {
         loadPersistedConfig()
@@ -396,7 +398,7 @@ final class FileSharingService {
     ) {
         guard let idx = volumes.firstIndex(where: { $0.id == id }) else { return }
         let sanitized = rawConfig.withoutSecrets()
-        volumes[idx].name = sanitized.effectiveDisplayName
+        let previousName = renameShare(at: idx, to: sanitized.effectiveDisplayName)
         volumes[idx].path = sanitized.formattedURL(includeCredentials: false)
         volumes[idx].kind = .remoteAFP
         volumes[idx].isReadOnly = sanitized.isReadOnly
@@ -417,16 +419,24 @@ final class FileSharingService {
         let updated = volumes[idx]
         persistConfig()
 
-        guard isRunning, let core = serverCore else { return }
+        guard isRunning, let core = serverCore else {
+            dropPeerOverrides(of: previousName)
+            return
+        }
         let effectiveRO = effectiveReadOnly(for: updated)
         let guestAllowed = allowGuest
         let oldVID = liveVolumeIDs.removeValue(forKey: id)
         Task { @MainActor [weak self] in
-            guard let self, self.serverCore != nil else { return }
+            guard let self else { return }
+            guard self.serverCore != nil else {
+                self.dropPeerOverrides(of: previousName)
+                return
+            }
             if let oldVID {
                 self.liveVolumeMeta.remove(volumeID: oldVID)
                 await core.removeVolume(volumeID: oldVID)
             }
+            self.dropPeerOverrides(of: previousName)
             await self.registerLiveVolume(updated, on: core, effectiveReadOnly: effectiveRO, guestAllowed: guestAllowed)
         }
     }
@@ -680,6 +690,48 @@ final class FileSharingService {
         return true
     }
 
+    /// Renames a share and takes along what is set for single peers, which is kept by share name.
+    /// A name that another share has is numbered.
+    ///
+    /// - Returns: The old name if it changed. Pass it to ``dropPeerOverrides(of:)`` once the running
+    ///   server uses the new name, so that no peer gets the share's default access in between.
+    private func renameShare(at index: Int, to wanted: String) -> String? {
+        let old = volumes[index].name
+        let base = wanted.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty, base != old else { return nil }
+        let taken = Set(volumes.indices.filter { $0 != index }.map { volumes[$0].name.lowercased() })
+        var name = base
+        var number = 2
+        while taken.contains(name.lowercased()) {
+            name = "\(base.prefix(24)) \(number)"
+            number += 1
+        }
+        guard name != old else { return nil }
+        p2pManagerProvider?()?.trustStore.copyShareOverrides(from: old, to: name)
+        volumes[index].name = name
+        return old
+    }
+
+    /// Removes what was set for single peers under a share name that is no longer used.
+    private func dropPeerOverrides(of name: String?) {
+        guard let name else { return }
+        if !volumes.contains(where: { $0.name == name }) {
+            p2pManagerProvider?()?.trustStore.removeShareOverrides(shareName: name)
+        }
+        onPeerOverridesMoved?()
+    }
+
+    /// The name typed in the Shared Folder dialog, until the field is left. Applying each keystroke
+    /// would rename the share, on the server too, to every name on the way.
+    @State var volumeNameDraft: (volumeID: UUID, name: String)?
+
+    func commitVolumeNameDraft() {
+        guard let draft = volumeNameDraft else { return }
+        volumeNameDraft = nil
+        guard let index = volumes.firstIndex(where: { $0.id == draft.volumeID }) else { return }
+        updateVolume(at: index, name: draft.name)
+    }
+
     /// Update a shared folder's name, per-folder read-only flag, guest access, P2P audience, Time Machine
     /// target toggle, and/or volume quota. Persists config and forwards the live update directly
     /// to the running `AFPServerCore`.
@@ -694,7 +746,7 @@ final class FileSharingService {
     ) {
         guard index >= 0, index < volumes.count else { return }
         let isImage = volumes[index].isDiskImage
-        if let name { volumes[index].name = name }
+        let previousName = name.flatMap { renameShare(at: index, to: $0) }
         if let isReadOnly { volumes[index].isReadOnly = isImage ? true : isReadOnly }
         if let p2pAudience { volumes[index].p2pAudience = p2pAudience }
         if let guestReadOnly { volumes[index].guestReadOnly = guestReadOnly }
@@ -704,6 +756,7 @@ final class FileSharingService {
         }
         let updated = volumes[index]
         persistConfig()
+        defer { dropPeerOverrides(of: previousName) }
 
         guard isRunning, let core = serverCore, let vid = liveVolumeIDs[updated.id] else { return }
         let trimmedName = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -755,10 +808,7 @@ final class FileSharingService {
         }()
         guard let idx = matchIndex else { return false }
         let isImage = volumes[idx].isDiskImage
-        if let newName {
-            let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { volumes[idx].name = trimmed }
-        }
+        let previousName = newName.flatMap { renameShare(at: idx, to: $0) }
         if let isReadOnly { volumes[idx].isReadOnly = isImage ? true : isReadOnly }
         if let p2pAudience { volumes[idx].p2pAudience = p2pAudience }
         if let guestReadOnly { volumes[idx].guestReadOnly = guestReadOnly }
@@ -770,6 +820,7 @@ final class FileSharingService {
         persistConfig()
 
         guard isRunning, let core = serverCore, let vid = liveVolumeIDs[updated.id] else {
+            dropPeerOverrides(of: previousName)
             return true
         }
         let effectiveRO = effectiveReadOnly(for: updated)
@@ -779,6 +830,7 @@ final class FileSharingService {
             defaultAudience: updated.p2pAudience,
             isReadOnly: effectiveRO
         )
+        dropPeerOverrides(of: previousName)
         let access = self.access(for: updated)
         let effectiveTM = updated.isTimeMachineTarget && !effectiveRO
         let quotaUpdate: UInt64?? = quotaMegabytes != nil ? .some(updated.quotaMegabytes) : nil
@@ -958,8 +1010,7 @@ final class FileSharingService {
         statusMessage = "AppleShare is off."
     }
 
-    /// Stops the server and starts it again with the options it was started with, which may differ from the
-    /// defaults when Claude's tools started it.
+    /// Stops the server and starts it again with the options it was started with.
     func restart(availableInterfaces: [String], useXPC: Bool = false) {
         stop(persistStop: false)
         start(

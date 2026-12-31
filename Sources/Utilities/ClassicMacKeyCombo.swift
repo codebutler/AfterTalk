@@ -134,8 +134,8 @@ public enum ClassicMacADBKeyCode {
     // Arrow keys
     public static let leftArrow: UInt8     = 0x7B // Left Arrow (char 0x1C)
     public static let rightArrow: UInt8    = 0x7C // Right Arrow (char 0x1D)
-    public static let downArrow: UInt8     = 0x7D // Down Arrow (char 0x1E)
-    public static let upArrow: UInt8       = 0x7E // Up Arrow (char 0x1F)
+    public static let downArrow: UInt8     = 0x7D // Down Arrow (char 0x1F)
+    public static let upArrow: UInt8       = 0x7E // Up Arrow (char 0x1E)
 
     // ADB Power / Programmer's Interrupt key (Apple Tech Note HW 01)
     public static let power: UInt8         = 0x7F // Power key (Cmd+Power -> MacsBug / MicroBug)

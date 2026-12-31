@@ -519,12 +519,12 @@ struct FileBrowserScreen: Screen {
            let targetIdx = session.listRows.firstIndex(where: { $0.item.nodeID == item.nodeID }) {
             let lo = min(anchorIdx, targetIdx)
             let hi = max(anchorIdx, targetIdx)
-            var ids: Set<UInt32> = io.pointee.KeySuper ? session.selectedNodeIDs : []
+            var ids: Set<UInt32> = UI.isMultiSelectKeyDown ? session.selectedNodeIDs : []
             for idx in lo...hi {
                 ids.insert(session.listRows[idx].item.nodeID)
             }
             session.selectedNodeIDs = ids
-        } else if io.pointee.KeySuper {
+        } else if UI.isMultiSelectKeyDown {
             if session.selectedNodeIDs.contains(item.nodeID) {
                 session.selectedNodeIDs.remove(item.nodeID)
             } else {
@@ -568,7 +568,7 @@ struct FileBrowserScreen: Screen {
             return base
         }()
         let statusText: String = if let volInfo = session.volumeInfo {
-            "\(itemText), \(Formatters.formatSize(Int64(volInfo.freeBytes))) available"
+            "\(itemText), \(Formatters.formatSize(Int64(clamping: volInfo.freeBytes))) available"
         } else {
             itemText
         }

@@ -409,7 +409,8 @@ extension SettingsScreen {
                             selected: .constant(isSelected),
                             flags: ImGuiSelectableFlags(
                                 ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue
+                                ImGuiSelectableFlags_AllowOverlap.rawValue |
+                                ImGuiSelectableFlags_NoAutoClosePopups.rawValue
                             )
                         ) {
                             netBoot.selectedReservationIndex = Int32(i)

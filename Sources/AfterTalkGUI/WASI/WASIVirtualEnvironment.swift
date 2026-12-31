@@ -660,6 +660,7 @@ final class WASIVirtualEnvironment {
         appState.fileSharingService.onServerStateChanged = { [weak appState] core in
             appState?.p2pService.attachAFPServer(core)
         }
+        appState.fileSharingService.onPeerOverridesMoved = { [weak appState] in appState?.p2pService.refreshSnapshot() }
         appState.fileSharingService.p2pManagerProvider = { [weak appState] in
             appState?.p2pService.manager
         }

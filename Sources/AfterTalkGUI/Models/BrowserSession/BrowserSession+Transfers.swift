@@ -330,13 +330,13 @@ extension BrowserSession {
             throw BrowserTransferError.fileTooLarge(Int64(max(file.dataFork.count, file.resourceFork.count)))
         }
 
-        try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: remoteName)
+        try await Self.createFile(client: client, volumeID: volumeID, directoryID: directoryID, name: remoteName)
         let chunkSize = max(1, await client.maximumWriteSize)
 
         do {
             for (isRes, forkData) in [(false, file.dataFork), (true, file.resourceFork)] where !forkData.isEmpty {
-                let forkRef = try await client.openFork(
-                    volumeID: volumeID,
+                let forkRef = try await openFork(
+                    client: client, volumeID: volumeID,
                     directoryID: directoryID,
                     path: remoteName,
                     resourceFork: isRes,
@@ -429,8 +429,8 @@ extension BrowserSession {
             listedLength = resourceFork ? current.resourceForkLength : current.dataForkLength
         }
         guard listedLength > 0 else { return }
-        let forkRef = try await client.openFork(
-            volumeID: volumeID,
+        let forkRef = try await openFork(
+            client: client, volumeID: volumeID,
             directoryID: directoryID,
             path: item.name,
             resourceFork: resourceFork,
@@ -462,6 +462,30 @@ extension BrowserSession {
             try? await client.closeFork(forkRef)
             throw error
         }
+    }
+
+    /// Creates a file. The request runs to its end even when the transfer is cancelled, so that a
+    /// file the server did create is always known and removed again.
+    nonisolated static func createFile(
+        client: AFPClient, volumeID: UInt16, directoryID: UInt32, name: String
+    ) async throws {
+        try await Task {
+            try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: name)
+        }.value
+    }
+
+    /// Opens a fork. Like ``createFile(client:volumeID:directoryID:name:)`` it runs to its end, so
+    /// that a fork the server did open is always closed again.
+    nonisolated static func openFork(
+        client: AFPClient, volumeID: UInt16, directoryID: UInt32, path: String,
+        resourceFork: Bool, accessMode: ForkAccessMode
+    ) async throws -> UInt16 {
+        try await Task {
+            try await client.openFork(
+                volumeID: volumeID, directoryID: directoryID, path: path,
+                resourceFork: resourceFork, accessMode: accessMode
+            )
+        }.value
     }
 
     /// Delete a file this app created but could not finish. Runs in its own task because the
@@ -612,10 +636,10 @@ extension BrowserSession {
         let fileHandle = try FileHandle(forReadingFrom: localURL)
         defer { try? fileHandle.close() }
 
-        try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: remoteFileName)
+        try await Self.createFile(client: client, volumeID: volumeID, directoryID: directoryID, name: remoteFileName)
         do {
-            let forkRef = try await client.openFork(
-                volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
+            let forkRef = try await openFork(
+                client: client, volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
                 resourceFork: false, accessMode: .write
             )
             do {
@@ -641,8 +665,8 @@ extension BrowserSession {
             }
 
             if let resData = resData, !resData.isEmpty {
-                let resForkRef = try await client.openFork(
-                    volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
+                let resForkRef = try await openFork(
+                    client: client, volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
                     resourceFork: true, accessMode: .write
                 )
                 do {

@@ -771,9 +771,7 @@ struct ChooserBodyView: Screen {
                 tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
             }
             MenuItem("Send FlashNote...") { [self] in
-                tb.flashNoteHostID = tbEntry.id
-                tb.flashNoteDraft = ""
-                tb.showFlashNoteModal = true
+                tb.promptFlashNote(to: tbEntry)
             }
         }
         if machine != nil, let tbEntry {
@@ -785,9 +783,7 @@ struct ChooserBodyView: Screen {
                 tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
             }
             MenuItem("Send FlashNote...") { [self] in
-                tb.flashNoteHostID = tbEntry.id
-                tb.flashNoteDraft = ""
-                tb.showFlashNoteModal = true
+                tb.promptFlashNote(to: tbEntry)
             }
         }
         if let ppcEP = host.programLinkingEndpoint {

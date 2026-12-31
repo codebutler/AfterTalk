@@ -507,7 +507,7 @@ public actor AFPSession {
             resourceFork: false,
             accessMode: .readOnly
         )
-        defer { Task { try? await client.closeFork(forkRef) } }
+        defer { try? await client.closeFork(forkRef) }
 
         return try await client.read(
             forkRefNum: forkRef,
@@ -546,7 +546,7 @@ public actor AFPSession {
             resourceFork: true,
             accessMode: .readOnly
         )
-        defer { Task { try? await client.closeFork(forkRef) } }
+        defer { try? await client.closeFork(forkRef) }
 
         return try await client.read(forkRefNum: forkRef, offset: offset, length: length)
     }
@@ -562,7 +562,7 @@ public actor AFPSession {
             resourceFork: true,
             accessMode: .readOnly
         )
-        defer { Task { try? await client.closeFork(forkRef) } }
+        defer { try? await client.closeFork(forkRef) }
 
         var results: [Data] = []
         for range in ranges {
@@ -975,9 +975,9 @@ public actor AFPSession {
             accessMode: .write
         )
 
-        defer {
-            Task { try? await client.closeFork(forkRef) }
-        }
+        // Closed before this returns: a caller that deletes the file after a failed upload would
+        // otherwise find it still open (`kFPFileBusy`, -5010).
+        defer { try? await client.closeFork(forkRef) }
 
         var offset = 0
         let chunkSize = max(1, min(AFPConstants.writeChunkSize, await client.maximumWriteSize))

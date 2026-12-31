@@ -2,6 +2,7 @@
 // Code that the native and the browser build share. The browser build has no test target of its own.
 
 @testable import AppleTalkP2P
+import AFPServer
 import Crypto
 import Foundation
 import Testing
@@ -42,5 +43,23 @@ struct P2PSharedCodeTests {
         for reference in codes + ["", "  ", "aft1", "aftertalk://", otherPrefix, String(identity.peerID.dropLast())] {
             #expect(throws: P2PIdentityError.self) { try NodeIdentity.parsePeerReference(reference) }
         }
+    }
+
+    @Test("A share that is renamed keeps its access levels, for peers and for unused invites")
+    func shareOverridesFollowTheName() {
+        let store = TrustStore(storageURL: nil)
+        let peer = String(repeating: "a", count: 64)
+        _ = store.recordIncomingRequest(
+            peerID: peer, displayName: "Ann", zoneName: "", note: "", inviteToken: nil, privacyPolicy: .directoryAndCodes
+        )
+        _ = store.approveIncoming(peerID: peer, shareOverrides: ["Tax": .hidden, "New": .readWrite, "Other": .readOnly])
+        _ = store.createOneTimeInvite(shareOverrides: ["New": .readWrite])
+
+        // "New" was the name of an earlier share. What was set for it must not open the renamed one.
+        store.copyShareOverrides(from: "Tax", to: "New")
+        #expect(store.trustedPeers[0].shareOverrides == ["Tax": .hidden, "New": .hidden, "Other": .readOnly])
+        #expect(store.activeInviteTokens[0].presetShareOverrides.isEmpty)
+        store.removeShareOverrides(shareName: "Tax")
+        #expect(store.trustedPeers[0].shareOverrides == ["New": .hidden, "Other": .readOnly])
     }
 }

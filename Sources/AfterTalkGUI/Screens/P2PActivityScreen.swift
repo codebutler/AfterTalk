@@ -208,7 +208,7 @@ struct P2PActivityScreen: Screen {
                     } else {
                         ForEachIndex(0..<rows.count) { i in
                             let row = rows[i]
-                            let isSel = (p2p.selectedTrustedIndex == Int32(i))
+                            let isSel = (p2p.selectedPeerID == row.peerID)
                             let textCol = UI.platinumRowTextColor(selected: isSel)
                             TableNextRow()
                             if isSel {
@@ -239,14 +239,14 @@ struct P2PActivityScreen: Screen {
                             }
                             SameLine(spacing: 5)
                             Selectable(
-                                "\(row.displayName)##p2p_act_peer_\(i)",
+                                "\(row.displayName)##p2p_act_peer_\(row.peerID)",
                                 selected: .constant(isSel),
                                 flags: ImGuiSelectableFlags(
                                     ImGuiSelectableFlags_SpanAllColumns.rawValue |
                                     ImGuiSelectableFlags_AllowOverlap.rawValue
                                 )
                             ) {
-                                p2p.selectedTrustedIndex = Int32(i)
+                                p2p.selectedPeerID = row.peerID
                             }
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
@@ -271,10 +271,7 @@ struct P2PActivityScreen: Screen {
 
             Spacing()
 
-            let selectedRow: ActivePeerRow? = {
-                let idx = Int(p2p.selectedTrustedIndex)
-                return (idx >= 0 && idx < rows.count) ? rows[idx] : nil
-            }()
+            let selectedRow = rows.first { $0.peerID == p2p.selectedPeerID }
             let onlineCount = rows.filter(\.state.isConnected).count
             let summary = "\(PlatinumForm.plural(onlineCount, "connected peer")), \(PlatinumForm.plural(rows.count, "peer")) total, Virtual Net \(snap.virtualNetwork)"
             let originX = UI.cursorPos.x

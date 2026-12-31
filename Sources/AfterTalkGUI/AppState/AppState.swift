@@ -54,6 +54,8 @@ final class AppState {
     @State var showAbout: Bool = false
     @State var showUpdateDialog: Bool = false
     var hasCompletedSetupWizard: Bool = false
+    /// Whether the saved services were not started at launch because the Setup Assistant opened first.
+    var servicesHeldForSetup = false
     /// Bypasses the active-services quit alert when restarting after moving into `/Applications`.
     var skipQuitConfirmationForRelaunch: Bool = false
     /// Set when the user chose Quit in the transfer alert, until the next `confirmQuit()`.
@@ -198,6 +200,8 @@ final class AppState {
     var clientContexts: [ObjectIdentifier: ClientConnectionContext] = [:]
     var clientNoticeStates: [ObjectIdentifier: ClientNoticeState] = [:]
     var clientEventTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    /// Windows the user closed that are still finishing, for example removing a half-copied file.
+    var closingSessions: [BrowserSession] = []
     var openVolumeTask: Task<Void, Never>?
     var openVolumeGeneration: UInt64 = 0
 
@@ -582,7 +586,15 @@ final class AppState {
         if case .setupWizard = _focusedWindow {
             _focusedWindow = nil
         }
+        startServicesHeldForSetup()
         openChooserWindow()
+    }
+
+    /// Starts the saved services that waited because the Setup Assistant opened at launch.
+    func startServicesHeldForSetup() {
+        guard servicesHeldForSetup else { return }
+        servicesHeldForSetup = false
+        startPersistedBackgroundServices()
     }
 
     /// Start every background service whose persisted `autoStart` / `isEnabled` state is true.
@@ -596,7 +608,6 @@ final class AppState {
         }
 
         // P2P, MCP & Scheduled Backups
-        backupService.attach(appState: self)
         p2pService.startIfEnabled()
         mcpService.startIfEnabled(appState: self)
 
@@ -724,6 +735,22 @@ final class AppState {
     }
 
     var hasActiveBackgroundServices: Bool {
-        fileSharingService.isRunning || printSharingService.isAnyRunning || macIPGatewayService.isRunning || timeServerService.isRunning || netBootService.isRunning || arapService.isRunning || routerService.isRunning || retroProxyService.isAnyRunning
+        !activeBackgroundServiceNames.isEmpty
+    }
+
+    /// The running services that stop when the app quits, as the user knows them.
+    var activeBackgroundServiceNames: [String] {
+        let services: [(name: String, isRunning: Bool)] = [
+            ("AppleShare", fileSharingService.isRunning),
+            ("Virtual Printers", printSharingService.isRunning),
+            ("AirPrint Bridge", printSharingService.isAirPrintRunning),
+            ("MacIP Gateway", macIPGatewayService.isRunning),
+            ("Network Time Server", timeServerService.isRunning),
+            ("NetBoot Server", netBootService.isRunning),
+            ("Dial-In Server", arapService.isRunning),
+            ("Retro Proxy", retroProxyService.isAnyRunning),
+            ("AppleTalk Router", routerService.isRunning),
+        ]
+        return services.filter(\.isRunning).map(\.name)
     }
 }
