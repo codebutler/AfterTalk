@@ -350,16 +350,22 @@ struct P2PAutoLANBridgeTests {
             id: 77,
             address: AppleTalkAddress(network: localMacAT.network, node: localMacAT.node, socket: 0x25)
         )
-        try await localMacService.sendDDP(
-            destination: AppleTalkAddress(network: routerAddr.network, node: routerAddr.node, socket: NBPConstants.nisSocket),
-            sourceSocket: 0x25,
-            protocolType: DDPConstants.protocolNBP,
-            payload: brRq
-        )
-
+        // Like a Mac, ask again until an answer comes (Inside AppleTalk, 2nd Ed., Ch. 7: a
+        // lookup "can be repeated several times" against lost packets). A machine that stalls for a second
+        // loses the answer: the responder's AARP requests for its router run out.
         var discoveredRemoteAddr: AppleTalkAddress?
+        var nextLookup = ContinuousClock.now
         let nbpDeadline = ContinuousClock.now + patience
         while ContinuousClock.now < nbpDeadline && discoveredRemoteAddr == nil {
+            if ContinuousClock.now >= nextLookup {
+                try await localMacService.sendDDP(
+                    destination: AppleTalkAddress(network: routerAddr.network, node: routerAddr.node, socket: NBPConstants.nisSocket),
+                    sourceSocket: 0x25,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: brRq
+                )
+                nextLookup = ContinuousClock.now + .seconds(2)
+            }
             let nextPkt = try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
                 group.addTask { try await localMacService.readDDP() }
                 group.addTask {
@@ -381,16 +387,19 @@ struct P2PAutoLANBridgeTests {
         // Exchange live AEP Echo (DDP protocol 4) between local Classic Mac and RemoteQuadra!
         let echoToken = Data("AUTO-LAN-BRIDGE-PING-399".utf8)
         let echoReq = Data([AEPConstants.echoRequest]) + echoToken
-        try await localMacService.sendDDP(
-            destination: AppleTalkAddress(network: remoteTarget.network, node: remoteTarget.node, socket: AEPConstants.echoerSocket),
-            sourceSocket: 0x25,
-            protocolType: AEPConstants.protocolType,
-            payload: echoReq
-        )
-
         var gotEchoReply = false
+        var nextEcho = ContinuousClock.now
         let echoDeadline = ContinuousClock.now + patience
         while ContinuousClock.now < echoDeadline && !gotEchoReply {
+            if ContinuousClock.now >= nextEcho {
+                try await localMacService.sendDDP(
+                    destination: AppleTalkAddress(network: remoteTarget.network, node: remoteTarget.node, socket: AEPConstants.echoerSocket),
+                    sourceSocket: 0x25,
+                    protocolType: AEPConstants.protocolType,
+                    payload: echoReq
+                )
+                nextEcho = ContinuousClock.now + .seconds(2)
+            }
             let nextPkt = try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
                 group.addTask { try await localMacService.readDDP() }
                 group.addTask {
