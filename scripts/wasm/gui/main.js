@@ -432,6 +432,9 @@ async function boot() {
       return 0;
     },
     aftertalk_serial_tx(_dataPtr, _dataLen) {},
+    aftertalk_serial_reopen(_baudRate, _hardwareFlowControl) {
+      return 0;
+    },
     aftertalk_serial_close() {},
     aftertalk_tashtalk_open(_baudRate) {
       return 0;

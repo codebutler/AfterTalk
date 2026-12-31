@@ -46,25 +46,31 @@ function createVirtualSerialPort({ usbVendorId = 0x0403, usbProductId = 0x6001, 
   let openedWith = null;
   let closedCount = 0;
 
-  const readable = new ReadableStream({
+  const makeReadable = () => new ReadableStream({
     start(controller) {
       rxController = controller;
     },
   });
 
-  const writable = new WritableStream({
+  const makeWritable = () => new WritableStream({
     write(chunk) {
       txChunks.push(new Uint8Array(chunk));
     },
   });
 
   const port = {
-    readable,
-    writable,
+    readable: makeReadable(),
+    writable: makeWritable(),
     getInfo() {
       return { usbVendorId, usbProductId };
     },
     async open(options) {
+      if (openedWith && closedCount === 0) throw new Error('The port is already open.');
+      // A port that is opened again has new streams (Web Serial API, §4.4 and §4.5).
+      if (closedCount > 0) {
+        port.readable = makeReadable();
+        port.writable = makeWritable();
+      }
       openedWith = options;
     },
     async close() {
@@ -245,6 +251,27 @@ test('ARAP modem handles abrupt USB disconnect event without throwing and releas
   assert.match(disconnectReasons[0], /disconnected/i);
   assert.equal(virtual.port.readable.locked, false);
   assert.equal(virtual.port.writable.locked, false);
+});
+
+test('the dial-in port opens again after a call without asking the user', async () => {
+  const virtual = createVirtualSerialPort({ usbVendorId: 0x067b, usbProductId: 0x2303 });
+  const provider = createMockSerialProvider([virtual.port]);
+  let asked = 0;
+  const { requestPort } = provider;
+  provider.requestPort = (...args) => { asked++; return requestPort.apply(provider, args); };
+  const ended = [];
+  const bridge = new WebSerialBridge({ serialProvider: provider, onArapDisconnect: (reason) => ended.push(reason) });
+  await assert.rejects(bridge.openArap({ again: true }), /No serial port/);
+
+  await bridge.openArap({ baudRate: 19_200 });
+  // The port is still closing when the next call is awaited.
+  void bridge.closeArap('Closed by AfterTalk', { quietly: true });
+  const opened = await bridge.openArap({ baudRate: 19_200, again: true });
+  assert.equal(asked, 1);
+  assert.deepEqual(ended, []);
+  assert.equal(opened.baudRate, 19_200);
+  assert.equal(bridge.getStatus().arapPortOpen, true);
+  await bridge.closeAll();
 });
 
 test('TashTalk SDLC CRC-16 FCS, bitmap encoding, and streaming 1-byte RX unescaping match spec', () => {

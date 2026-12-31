@@ -791,31 +791,45 @@ function createVfsXattrImports({ wasi, getMemory, readUTF8 }) {
   };
 }
 
+/** How long a tool may take: 30 seconds, and more when it sends a file, for servers on a LocalTalk cable (about 16 KB a second). */
+function mcpTimeout(args) {
+  const size = Object.values(args ?? {}).reduce((sum, v) => sum + (typeof v === 'string' ? v.length : 0), 0);
+  return 30_000 + size / 16;
+}
+
 function createWebSerialImports({ webSerial, getMemory, getExports, withWasmBytes }) {
+  const openSerial = (baudRate, hardwareFlowControl, again) => {
+    if (!webSerial || !webSerial.isSupported()) return 0;
+    const sendResult = (ok, text) => {
+      const exp = getExports();
+      if (typeof exp?.aftertalk_serial_open_result !== 'function') return;
+      const msgBytes = encoder.encode(String(text || ''));
+      withWasmBytes(msgBytes, (ptr, len) => {
+        exp.aftertalk_serial_open_result(ok ? 1 : 0, ptr, len);
+      });
+    };
+    // Invoke `openArap` immediately so `navigator.serial.requestPort()` executes
+    // within Chromium's transient user-gesture activation from the Start click.
+    Promise.resolve()
+      .then(() => webSerial.openArap({
+        baudRate: baudRate > 0 ? baudRate : 57600,
+        hardwareFlowControl: hardwareFlowControl !== 0,
+        again,
+      }))
+      .then((opened) => sendResult(true, opened?.label || `WebSerial (${baudRate} bps)`))
+      .catch((err) => sendResult(false, err?.message || 'WebSerial port selection cancelled.'));
+    return 1;
+  };
+
   return {
     aftertalk_serial_is_supported() {
       return (webSerial ? webSerial.isSupported() : isWebSerialSupported()) ? 1 : 0;
     },
     aftertalk_serial_open(baudRate, hardwareFlowControl) {
-      if (!webSerial || !webSerial.isSupported()) return 0;
-      const sendResult = (ok, text) => {
-        const exp = getExports();
-        if (typeof exp?.aftertalk_serial_open_result !== 'function') return;
-        const msgBytes = encoder.encode(String(text || ''));
-        withWasmBytes(msgBytes, (ptr, len) => {
-          exp.aftertalk_serial_open_result(ok ? 1 : 0, ptr, len);
-        });
-      };
-      // Invoke `openArap` immediately so `navigator.serial.requestPort()` executes
-      // within Chromium's transient user-gesture activation from the Start click.
-      Promise.resolve()
-        .then(() => webSerial.openArap({
-          baudRate: baudRate > 0 ? baudRate : 57600,
-          hardwareFlowControl: hardwareFlowControl !== 0,
-        }))
-        .then((opened) => sendResult(true, opened?.label || `WebSerial (${baudRate} bps)`))
-        .catch((err) => sendResult(false, err?.message || 'WebSerial port selection cancelled.'));
-      return 1;
+      return openSerial(baudRate, hardwareFlowControl, false);
+    },
+    aftertalk_serial_reopen(baudRate, hardwareFlowControl) {
+      return openSerial(baudRate, hardwareFlowControl, true);
     },
     aftertalk_serial_tx(dataPtr, dataLen) {
       if (!dataPtr || dataLen <= 0 || !webSerial) return;
@@ -827,7 +841,7 @@ function createWebSerialImports({ webSerial, getMemory, getExports, withWasmByte
     aftertalk_serial_close() {
       if (!webSerial) return;
       queueMicrotask(() => {
-        webSerial.closeArap('Closed by AfterTalk').catch(() => {});
+        webSerial.closeArap('Closed by AfterTalk', { quietly: true }).catch(() => {});
       });
     },
     aftertalk_tashtalk_open(baudRate) {
@@ -1576,7 +1590,7 @@ export async function startAfterTalkHost({
         );
       });
     },
-    callMCPTool(name, args = {}, { clientName = 'WebMCP', timeoutMs = 30000 } = {}) {
+    callMCPTool(name, args = {}, { clientName = 'WebMCP', timeoutMs = mcpTimeout(args) } = {}) {
       if (typeof exports.aftertalk_mcp_call_start !== 'function'
           || typeof exports.aftertalk_mcp_call_poll !== 'function') {
         return Promise.resolve({

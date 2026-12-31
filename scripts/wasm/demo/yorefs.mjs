@@ -585,6 +585,7 @@ export class YoreFS {
     this._mounts = new Map(); // normalized mountPath -> MountRecord
     this._mountCredentials = new Map(); // normalized mountPath -> { username, password, isGuest } (never serialized)
     this._listeners = new Set();
+    this._beforeUnmount = new Set();
     if (typeof onMountChange === 'function') {
       this._listeners.add(onMountChange);
     }
@@ -594,6 +595,15 @@ export class YoreFS {
     if (typeof fn !== 'function') return () => {};
     this._listeners.add(fn);
     return () => this._listeners.delete(fn);
+  }
+
+  /**
+   * Calls `fn(mountPath)` before a volume is unmounted. When it fails, the volume stays mounted.
+   * Returns a function that stops this.
+   */
+  onBeforeUnmount(fn) {
+    this._beforeUnmount.add(fn);
+    return () => this._beforeUnmount.delete(fn);
   }
 
   _notifyMounts() {
@@ -662,12 +672,17 @@ export class YoreFS {
   }
 
   /**
-   * Unmounts the backend at `mountPath`, invoking `backend.dispose?.()`.
+   * Unmounts the backend at `mountPath`, invoking `backend.dispose?.()`. Fails when something that was written
+   * to it can't be stored, unless `force`.
    */
-  async unmount(mountPath) {
+  async unmount(mountPath, { force = false } = {}) {
     const norm = normalizePath(mountPath);
     const rec = this._mounts.get(norm);
     if (!rec) return false;
+    if (!force) {
+      for (const fn of this._beforeUnmount) await fn(norm);
+      if (this._mounts.get(norm) !== rec) return false;
+    }
     this._mounts.delete(norm);
     this._mountCredentials.delete(norm);
     try {
@@ -679,7 +694,7 @@ export class YoreFS {
 
   async unmountAll() {
     for (const path of Array.from(this._mounts.keys())) {
-      await this.unmount(path);
+      await this.unmount(path, { force: true });
     }
   }
 

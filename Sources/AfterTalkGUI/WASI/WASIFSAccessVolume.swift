@@ -361,14 +361,18 @@ final class WASIFSAccessBridge: @unchecked Sendable {
         // Minimal deterministic JSON serializer (avoids Foundation Objective-C bridging overhead on WASI).
         func escape(_ s: String) -> String {
             var out = "\""
-            for ch in s {
+            // By scalar: "\r\n" is one Character, and JSON allows no control character in a string (RFC 8259, Section 7).
+            for ch in s.unicodeScalars {
                 switch ch {
                 case "\"": out += "\\\""
                 case "\\": out += "\\\\"
                 case "\n": out += "\\n"
                 case "\r": out += "\\r"
                 case "\t": out += "\\t"
-                default: out.append(ch)
+                case _ where ch.value < 0x20:
+                    let hex = String(ch.value, radix: 16)
+                    out += "\\u" + String(repeating: "0", count: 4 - hex.count) + hex
+                default: out.unicodeScalars.append(ch)
                 }
             }
             out += "\""
@@ -425,20 +429,24 @@ private final class WASIFSVolumeMetadataBox: @unchecked Sendable {
 actor WASIFSAccessForkHandle: ForkHandle {
     private let bridge: WASIFSAccessBridge
     private let handleID: String
-    private let relPath: String
+    /// Knows where the file is now. It can be renamed or moved, also by another Mac, while the fork is open.
+    private let volume: WASIFSAccessVolume
+    private let nodeID: UInt32
     private let readOnly: Bool
     private let isResourceFork: Bool
 
     init(
         bridge: WASIFSAccessBridge,
         handleID: String,
-        relPath: String,
+        volume: WASIFSAccessVolume,
+        nodeID: UInt32,
         readOnly: Bool,
         isResourceFork: Bool
     ) {
         self.bridge = bridge
         self.handleID = handleID
-        self.relPath = relPath
+        self.volume = volume
+        self.nodeID = nodeID
         self.readOnly = readOnly
         self.isResourceFork = isResourceFork
     }
@@ -446,6 +454,7 @@ actor WASIFSAccessForkHandle: ForkHandle {
     /// Reads up to `length` bytes starting at `offset` (`FPRead` / `FPReadExt`,
     /// *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-123–13-124). Returns empty `Data` at/past EOF.
     func read(offset: Int64, length: Int32) async throws -> Data {
+        let relPath = try await volume.path(ofOpenFile: nodeID)
         if isResourceFork {
             return try await bridge.readResourceFork(handleID: handleID, relPath: relPath, offset: offset, length: length)
         }
@@ -457,6 +466,7 @@ actor WASIFSAccessForkHandle: ForkHandle {
     func write(offset: Int64, data: Data) async throws -> Int64 {
         guard !readOnly else { throw AFPVolumeError.accessDenied }
         let end = try await newLength(offset: offset, adding: data.count)
+        let relPath = try await volume.path(ofOpenFile: nodeID)
         if isResourceFork {
             _ = try await bridge.writeResourceFork(
                 handleID: handleID,
@@ -494,7 +504,7 @@ actor WASIFSAccessForkHandle: ForkHandle {
 
     /// Queries the current fork length in bytes (`FPGetForkParms`, *Inside AppleTalk* p. 13-96).
     func getLength() async throws -> Int64 {
-        let st = try await bridge.stat(handleID: handleID, relPath: relPath)
+        let st = try await bridge.stat(handleID: handleID, relPath: await volume.path(ofOpenFile: nodeID))
         return isResourceFork ? (st.resourceForkSize ?? 0) : st.size
     }
 
@@ -503,6 +513,7 @@ actor WASIFSAccessForkHandle: ForkHandle {
     func setLength(_ length: Int64) async throws {
         guard !readOnly else { throw AFPVolumeError.accessDenied }
         let clamped = try await newLength(offset: length, adding: 0)
+        let relPath = try await volume.path(ofOpenFile: nodeID)
         if isResourceFork {
             _ = try await bridge.writeResourceFork(
                 handleID: handleID,
@@ -635,6 +646,8 @@ actor WASIFSAccessVolume: AFPServerVolume {
             info.name = name
             let rootKey = Self.foldedPathKey("")
             info.attributes = attributesCache[rootKey] ?? 0
+            // The Finder keeps the position and view of the volume's window here (`FinderInfo`, p. 13-17).
+            if let finderInfo = finderInfoCache[rootKey] { info.finderInfo = finderInfo }
             info.proDOSInfo = (proDOSInfoCache[rootKey] ?? AFPProDOSInfo.defaultDirectory).wireData
             info.creationDate = createdAtAFP
             info.modificationDate = rootStat.map { Self.afpTimestamp(fromUnixMs: $0.mtime) }
@@ -722,6 +735,8 @@ actor WASIFSAccessVolume: AFPServerVolume {
         }
 
         let newRelative = joinPath(parentPath, newHostLeaf)
+        // Clients were already told that these writes succeeded.
+        try await openForks.writePending()
         try await bridge.renameEntry(handleID: handleID, oldRelPath: relativePath, newRelPath: newRelative)
         relocateCachedSubtree(from: relativePath, to: newRelative)
     }
@@ -729,12 +744,20 @@ actor WASIFSAccessVolume: AFPServerVolume {
     /// Moves and optionally renames a file or directory (`FPMoveAndRename`, *Inside AppleTalk* pp. 13-112–13-114).
     func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        let newHostLeaf = try newName.map { try hostElement($0) }
         let relativePath = try await resolveExistingPath(directoryID: directoryID, path: path)
         guard !relativePath.isEmpty else { throw AFPVolumeError.objectNotFound }
         guard let destinationDir = nodeIDToPath[destinationID] else { throw AFPVolumeError.dirNotFound }
 
-        let leaf = newHostLeaf ?? leafName(of: relativePath)
+        let sourceMacName = Self.macName(leafName(of: relativePath))
+        // A Finder that drags an item with a mangled name sends that name along. It is not a new name.
+        let keepsName = AFPLongNameMangler.isMangledMoveWithoutRename(
+            sourceHostMacName: sourceMacName,
+            sourceNodeID: getOrCreateNodeID(for: relativePath),
+            clientSourceName: path,
+            clientNewName: newName
+        )
+        let targetMacName = keepsName ? sourceMacName : newName ?? sourceMacName
+        let leaf = keepsName ? leafName(of: relativePath) : try hostElement(targetMacName)
         let newPath = joinPath(destinationDir, leaf)
         // Prevent moving a directory into itself or any of its descendants.
         if destinationDir == relativePath || destinationDir.hasPrefix(relativePath + "/") {
@@ -742,11 +765,12 @@ actor WASIFSAccessVolume: AFPServerVolume {
         }
         if newPath == relativePath { return }
 
-        let targetMacName = newName ?? Self.macName(leafName(of: relativePath))
         if try await findMatchingChild(in: destinationDir, macName: targetMacName) != nil {
             throw AFPVolumeError.objectExists
         }
 
+        // Clients were already told that these writes succeeded.
+        try await openForks.writePending()
         try await bridge.renameEntry(handleID: handleID, oldRelPath: relativePath, newRelPath: newPath)
         relocateCachedSubtree(from: relativePath, to: newPath)
     }
@@ -839,12 +863,19 @@ actor WASIFSAccessVolume: AFPServerVolume {
         let fork = WASIFSAccessForkHandle(
             bridge: bridge,
             handleID: handleID,
-            relPath: relativePath,
+            volume: self,
+            nodeID: getOrCreateNodeID(for: relativePath),
             readOnly: forkReadOnly,
             isResourceFork: resourceFork
         )
         // The browser copies the whole file for each write, so small ones are joined first.
         return forkReadOnly ? fork : openForks.open(fork)
+    }
+
+    /// Where an open file is now.
+    fileprivate func path(ofOpenFile nodeID: UInt32) throws -> String {
+        guard let path = nodeIDToPath[nodeID] else { throw AFPVolumeError.objectNotFound }
+        return path
     }
 
     /// Writes out what open forks have collected (`FPFlush`, *Inside AppleTalk* p. 13-77).
@@ -922,7 +953,13 @@ actor WASIFSAccessVolume: AFPServerVolume {
         if let matched = try? await findMatchingChild(in: basePath, macName: path) {
             return joinPath(basePath, matched)
         }
-        return direct
+        // AFP 2.x clients get `name#ID.ext` for a name they can't show (`AFPLongNameMangler`).
+        let mangled = AFPLongNameMangler.nodeID(forMangledName: path) { nodeID in
+            guard let candidate = nodeIDToPath[nodeID], !candidate.isEmpty,
+                  parentDirectoryPath(of: candidate) == basePath else { return nil }
+            return Self.macName(leafName(of: candidate))
+        }
+        return mangled.flatMap { nodeIDToPath[$0] } ?? direct
     }
 
     private func getOrCreateNodeID(for path: String) -> UInt32 {

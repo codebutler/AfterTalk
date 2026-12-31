@@ -107,7 +107,7 @@ else
 
   echo "==> Assembling AfterTalk browser virtual AppleTalk LAN demo in $OUT..."
   cp "$GUI_DIST/AfterTalkGUI.wasm" "$OUT/AfterTalkGUI.wasm"
-  cp "$GUI_DIST/wasi-shim.js" "$GUI_DIST/webgl-imgui.js" "$GUI_DIST/keyboard.js" "$OUT/"
+  cp "$GUI_DIST/wasi-shim.js" "$GUI_DIST/webgl-imgui.js" scripts/wasm/gui/keyboard.js "$OUT/"
   cp scripts/wasm/gui/main.js "$OUT/gui-host.js"
   cp -R "$GUI_DIST/assets/." "$OUT/assets/"
 fi

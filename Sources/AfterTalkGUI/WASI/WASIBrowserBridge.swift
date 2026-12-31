@@ -1448,6 +1448,45 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
     case AfterTalkWindowID.printers:
         appState.showPrinters = false
         return true
+    case AfterTalkWindowID.laserWriterUtility:
+        appState.showLaserWriterUtility = false
+        return true
+    case AfterTalkWindowID.networkMapInspector:
+        appState.closeNetworkMapInspector()
+        return true
+    case AfterTalkWindowID.networkMapPrintDrop:
+        appState.cancelPendingNetworkMapPrint()
+        return true
+    case AfterTalkWindowID.networkMapVolumePicker:
+        appState.networkMapState.pendingVolumePicker = nil
+        return true
+    case AfterTalkWindowID.networkMapDiskImageDrop:
+        appState.networkMapState.pendingDiskImageDrop = nil
+        return true
+    case AfterTalkWindowID.networkMapArchiveDrop:
+        appState.networkMapState.pendingArchiveDrop = nil
+        return true
+    case AfterTalkWindowID.cleartextPassword:
+        appState.login.answerCleartextPasswordPrompt(false)
+        return true
+    case AfterTalkWindowID.closeDuringTransfer:
+        appState.answerCloseDuringTransferPrompt(false)
+        return true
+    case AfterTalkWindowID.hostSwitcher:
+        appState.remoteHost.showSwitcher = false
+        return true
+    case AfterTalkWindowID.addRemoteHost:
+        appState.remoteHost.showAddHost = false
+        return true
+    case AfterTalkWindowID.remoteFolderBrowser:
+        appState.remoteHost.folderBrowser.isOpen = false
+        return true
+    case AfterTalkWindowID.addAdminKey:
+        appState.remoteManagementService.showAddAdminKeyModal = false
+        return true
+    case AfterTalkWindowID.trustCertificate:
+        appState.remoteHost.cancelTrustPrompt()
+        return true
     case AfterTalkWindowID.mountedVolumes:
         appState.showMountedVolumes = false
         return true

@@ -799,12 +799,23 @@ export class BusyBoxShell {
     await this._vfsAdapter.sync().catch(() => {});
   }
 
+  /** Stores what programs wrote, and fails without losing it when that is not possible. */
+  async flushFiles() {
+    await this._vfsAdapter.flush();
+  }
+
   async _runCommand(ctx) {
     const cmd = ctx.argv[0];
     if (!cmd) return 0;
 
     // These use YoreFS directly, so what programs wrote before must be stored.
-    if (HOST_COMMANDS.includes(cmd)) await this.saveFiles();
+    if (HOST_COMMANDS.includes(cmd)) {
+      try {
+        await this.flushFiles();
+      } catch (err) {
+        ctx.stderr.write(enc.encode(`${cmd}: can't save '${err.path}': ${err.message}\n`));
+      }
+    }
 
     // 1. Live AfterTalk `aft` CLI
     if (cmd === 'aft') {
@@ -847,7 +858,13 @@ export class BusyBoxShell {
         return 1;
       }
       const norm = normalizePath(target, ctx.cwd, this.home);
-      const removed = await this.yorefs.unmount(norm);
+      let removed;
+      try {
+        removed = await this.yorefs.unmount(norm);
+      } catch (err) {
+        ctx.stderr.write(enc.encode(`umount: ${norm}: ${err.message}\n`));
+        return 1;
+      }
       if (!removed) {
         ctx.stderr.write(enc.encode(`umount: ${norm}: not mounted\n`));
         return 1;
@@ -1694,7 +1711,7 @@ export class BusyBoxShell {
     if (this._disposed) return;
     this._disposed = true;
     this._ashQueue.eof();
-    void this.saveFiles();
+    void this._vfsAdapter.dispose();
     for (const ac of Array.from(this._fgAborters)) {
       try { ac.abort(); } catch {}
     }

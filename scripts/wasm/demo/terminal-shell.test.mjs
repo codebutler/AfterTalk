@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createWasiShim } from '../gui/wasi-shim.js';
 import { YoreFS, createWasiVfsBackend, normalizePath } from './yorefs.mjs';
 import { BusyBoxShell, WELCOME_BANNER, shellQuote } from './busybox-shell.mjs';
+import { createYoreFSAdapter } from './sync-vfs-bridge.mjs';
 import {
   OP,
   createSab,
@@ -646,11 +647,49 @@ test('a file that the server refuses is reported', async () => {
     const copied = await run('cp a "/Volumes/AfterTalk Shared/full"');
     assert.notEqual(copied.exitCode, 0);
     assert.match(copied.stderr, /full/);
-    const echoed = await run('echo hi > "/Volumes/AfterTalk Shared/full2"');
-    assert.match(echoed.stderr, /full2/);
+    const echoed = await run('echo hi > "/Volumes/AfterTalk Shared/full2" && echo saved');
+    assert.match(echoed.stderr, /write error/);
+    assert.notEqual(echoed.exitCode, 0);
+    assert.doesNotMatch(echoed.stdout, /saved/);
   } finally {
     shell.dispose();
   }
+});
+
+test('a volume with changes that cannot be saved stays, and never lands on the local disk', async () => {
+  const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(createWasiShim()) });
+  const stored = [];
+  let refuse = true;
+  const backend = {
+    list: async () => [],
+    stat: async (p) => (p === '/' ? { type: 'dir', size: 0 } : p === '/log' ? { type: 'file', size: 0 } : null),
+    readFile: async () => new Uint8Array(0),
+    writeFile: async (p, bytes) => {
+      if (refuse) throw new Error('Disk full');
+      stored.push([p, dec.decode(bytes)]);
+    },
+  };
+  yorefs.mount('/Volumes/Studio', backend, { volume: 'Studio' });
+  const vfs = createYoreFSAdapter(yorefs);
+  await vfs.write('/Volumes/Studio/log', 0, enc.encode('one'));
+  await assert.rejects(yorefs.unmount('/Volumes/Studio'));
+  await assert.rejects(vfs.flush());
+  assert.equal(yorefs.listMounts().length, 1);
+
+  // Nothing was lost: it is stored as soon as the server takes it.
+  refuse = false;
+  assert.equal(await yorefs.unmount('/Volumes/Studio'), true);
+  assert.deepEqual(stored, [['/log', 'one']]);
+
+  // Unmounted by force: the write fails instead of making a local file.
+  yorefs.mount('/Volumes/Studio', backend, { volume: 'Studio' });
+  refuse = true;
+  await vfs.write('/Volumes/Studio/log', 0, enc.encode('two'));
+  await yorefs.unmount('/Volumes/Studio', { force: true });
+  refuse = false;
+  await assert.rejects(vfs.close('/Volumes/Studio/log'));
+  assert.equal(await yorefs.stat('/Volumes/Studio/log'), null);
+  await vfs.dispose();
 });
 
 test('aft afp cat shows the whole of a file over 512 KB', async () => {

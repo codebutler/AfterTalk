@@ -363,6 +363,8 @@ class SyncVfsFile {
     this.path = path;
     this.append = append;
     this.pos = append ? BigInt(vfs.stat(path)?.size ?? 0) : 0n;
+    /** Whether the file system took the first piece of data that the shell wrote. See `fd_write`. */
+    this.accepted = false;
     /** Whether there are changes that `store()` must store. */
     this.wrote = wrote;
   }
@@ -943,6 +945,13 @@ export function runWasi({
           off += iov.len;
         }
         const r = entry.fd_write(combined);
+        // The shell ignores errors when it closes what `>` opened, so that `echo a > full && b` would go on. A full or
+        // locked volume refuses the first data already, and `echo` does report a failed write.
+        if (argv[0] === 'sh' && entry instanceof SyncVfsFile && r.ret === 0 && !entry.accepted) {
+          const errno = entry.store();
+          if (errno !== 0) return errno;
+          entry.accepted = true;
+        }
         if (r.ret !== 0) return r.ret;
         totalWritten = r.nwritten;
       }
