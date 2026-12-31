@@ -246,8 +246,14 @@ public final class AppleTalkNode: @unchecked Sendable {
         await service.setRouter(router, expiresAfter: expiresAfter)
     }
 
+    /// How long a router is believed to exist after it was last heard from. Routers send RTMP Data every
+    /// 10 seconds (*Inside AppleTalk, 2nd Ed.*, Ch. 5), and a node forgets one after 50 seconds of
+    /// silence (`A-ROUTER` aging, Ch. 4 and 5).
+    static let routerLifetime: Duration = .seconds(50)
+
     /// Probe the local network for an AppleTalk router (ZIP `GetNetInfo` / RTMP) and zone list,
-    /// updating this node's `router` state if found.
+    /// updating this node's `router` state if found. The router's RTMP Data keeps that state; without
+    /// any it expires, so another router can take over.
     public func discoverRouterAndZones(
         preferredZone: String = "",
         probeTimeout: Duration = .milliseconds(450),
@@ -263,7 +269,7 @@ public final class AppleTalkNode: @unchecked Sendable {
         ) else {
             return .noRouter
         }
-        await setRouter(probed)
+        await setRouter(probed, expiresAfter: Self.routerLifetime)
         let result = await AppleTalkZoneDiscovery.fetchZones(
             from: probed,
             io: socket,
@@ -271,7 +277,7 @@ public final class AppleTalkNode: @unchecked Sendable {
             timeout: queryTimeout
         )
         if let finalRouter = result.router {
-            await setRouter(finalRouter)
+            await setRouter(finalRouter, expiresAfter: Self.routerLifetime)
         }
         return result
     }
@@ -590,13 +596,23 @@ public final class AppleTalkNode: @unchecked Sendable {
     // MARK: - Routing
 
     private func pump() async {
+        var failures = 0
         while !Task.isCancelled {
             do {
-                guard let datagram = try await service.readDDP() else { continue }
-                route(datagram, fromWire: true)
+                let datagram = try await service.readDDP()
+                failures = 0
+                if let datagram { route(datagram, fromWire: true) }
             } catch {
-                if !Task.isCancelled { logger.debug("node stopped reading: \(error)") }
-                return
+                if Task.isCancelled { return }
+                if let error = error as? AppleTalkIOError, error == .deviceClosed || error == .deviceNotOpen {
+                    logger.debug("node stopped reading: \(error)")
+                    return
+                }
+                // The sockets of this node would never receive anything again: try again, less often
+                // the longer it lasts, up to once a second.
+                if failures == 0 { logger.warning("node read error: \(error)") }
+                failures = min(failures + 1, 7)
+                try? await Task.sleep(for: .milliseconds(min(1000, 10 << failures)))
             }
         }
     }

@@ -97,12 +97,16 @@ public actor ASPServer: AFPServerTransport {
     private var nextSessionID: UInt8 = 2  // Start at 2 - Mac OS seems to expect this
     private var acceptingSessions = true
 
-    /// The Commands and Writes being carried out, and the replies kept for their repeats. A classic
-    /// Mac's ATP release timer is 30 s; replies are kept a little longer.
-    private var responder = ATPResponder(extraHold: .seconds(10))
+    /// For each session, the Commands and Writes being carried out and the replies kept for their
+    /// repeats. A classic Mac's ATP release timer is 30 s; replies are kept a little longer. A
+    /// workstation can have several sessions, and the end of one must not make the server carry out a
+    /// command of another a second time.
+    private var responders: [UInt8: ATPResponder] = [:]
     /// The same for OpenSess. Separate, because an OpenSess can come from anyone: it must never be
     /// answered with the reply to a session's command, or block one that has the same transaction ID.
     private var openResponder = ATPResponder(extraHold: .seconds(10))
+    /// The OpenSess that opened each session.
+    private var openRequests: [UInt8: ATPRequest.ID] = [:]
 
     /// Attention requests awaiting their AttentionReply, by transaction ID.
     private var attentionWaiters: [UInt16: (sessionID: UInt8, waiter: CheckedContinuation<Bool, Never>)] = [:]
@@ -325,13 +329,16 @@ public actor ASPServer: AFPServerTransport {
     // MARK: - Server Loop
 
     private func runServerLoop() async {
+        var failures = 0
         while isRunning && !Task.isCancelled {
             do {
-                if let datagram = try await io.readDDP() {
+                let received = try await io.readDDP()
+                failures = 0
+                if let datagram = received {
                     await handleDatagram(datagram)
                 }
             } catch {
-                if !Task.isCancelled {
+                if !Task.isCancelled, failures == 0 {
                     logger.error("Read error: \(error)")
                 }
                 // A closed IO fails every read: stop instead of spinning.
@@ -340,6 +347,10 @@ public actor ASPServer: AFPServerTransport {
                     sessionContinuation.finish()
                     return
                 }
+                // Another error can also last, for example while an interface is down: wait longer
+                // each time, up to a second, and log it once.
+                failures = min(failures + 1, 7)
+                try? await Task.sleep(for: .milliseconds(min(1000, 10 << failures)))
             }
         }
     }
@@ -356,7 +367,7 @@ public actor ASPServer: AFPServerTransport {
 
     func maintainSessions() async {
         let now = ContinuousClock.now
-        responder.removeExpired(now: now)
+        for sessionID in responders.keys { responders[sessionID]?.removeExpired(now: now) }
         openResponder.removeExpired(now: now)
         for (sessionID, session) in sessions.sorted(by: { $0.key < $1.key }) {
             let heard = lastHeard[sessionID] ?? now
@@ -398,8 +409,8 @@ public actor ASPServer: AFPServerTransport {
         guard let session = sessions.removeValue(forKey: sessionID) else { return nil }
         // A request cut off by the close never completes; left here, a later one with the same
         // transaction ID would be taken for its retransmission and dropped.
-        responder.forget(network: session.workstationSocket.network, node: session.workstationSocket.node)
-        openResponder.forget(network: session.workstationSocket.network, node: session.workstationSocket.node)
+        responders[sessionID] = nil
+        if let request = openRequests.removeValue(forKey: sessionID) { openResponder.forget(request) }
         if session.link != nil, let verifier = io as? any AppleTalkLinkVerifying {
             let workstation = session.workstationSocket
             await verifier.unpinBinding(AppleTalkAddress(network: workstation.network, node: workstation.node, socket: 0))
@@ -469,7 +480,7 @@ public actor ASPServer: AFPServerTransport {
             } else if controlType == ATPPacketBuilder.releaseControl {
                 heardFrom(datagram)
                 // TRel: the requester has the response; drop what was kept for it.
-                _ = responder.receive(datagram)
+                for sessionID in responders.keys { _ = responders[sessionID]?.receive(datagram) }
                 _ = openResponder.receive(datagram)
                 logger.trace("ATP TRel for tid=\(header.transactionID)")
             } else {
@@ -725,6 +736,8 @@ public actor ASPServer: AFPServerTransport {
             server: self
         )
         sessions[sessionID] = session
+        responders[sessionID] = ATPResponder(extraHold: .seconds(10))
+        openRequests[sessionID] = request.id
         lastHeard[sessionID] = .now
 
         // Send OpenSession response: SSS (byte 0), SessionID (byte 1), Error (bytes 2-3)
@@ -789,7 +802,7 @@ public actor ASPServer: AFPServerTransport {
         // ONLY check/populate the XO RspCB cache when the request's XO bit is set. An ALO (XO=0)
         // request sharing a colliding TID MUST execute freshly instead of returning a cached XO reply.
         let request: ATPRequest
-        switch responder.receive(
+        switch responders[sessionID, default: ATPResponder(extraHold: .seconds(10))].receive(
             ATPRequest(packet: header, requester: datagramSource(datagram), linkSource: datagram.linkSource)
         ) {
         case .request(let new):
@@ -827,7 +840,7 @@ public actor ASPServer: AFPServerTransport {
             request, sequence: sequence, payload: commandPayload, isWrite: isWrite
         )
         // Not taken: the Mac's next repeat must count as a new request.
-        if !queued { responder.abandon(request) }
+        if !queued { responders[sessionID]?.abandon(request) }
     }
 
     /// Handle an inbound workstation `SPTickle` (ASP function `5`, ATP ALO, `bitmap = 0x00`).
@@ -959,10 +972,8 @@ public actor ASPServer: AFPServerTransport {
         let transactionID = request.packet.transactionID
         let destination = request.requester
         logger.debug("Sending ASP response: tid=\(transactionID) error=\(errorCode) payloadLen=\(payload.count) to \(destination.network).\(destination.node):\(destination.socket)")
-        let packets = responder.reply(
-            to: request,
-            packets: Self.responsePackets(transactionID: transactionID, errorCode: errorCode, payload: payload)
-        )
+        let packets = Self.responsePackets(transactionID: transactionID, errorCode: errorCode, payload: payload)
+        responders[Self.sessionID(of: request)]?.reply(to: request, packets: packets)
         try await reply(to: destination, linkSource: request.linkSource, packets: packets)
         logger.trace("ASP response sent (\(packets.count) packet(s))")
     }
@@ -986,7 +997,12 @@ public actor ASPServer: AFPServerTransport {
 
     /// A session's command ended without a response (the session closed).
     func abandon(_ request: ATPRequest) {
-        responder.abandon(request)
+        responders[Self.sessionID(of: request)]?.abandon(request)
+    }
+
+    /// The session that a Command or Write names in its second user byte (Ch. 11 Figs. 11-12 and 11-13).
+    private static func sessionID(of request: ATPRequest) -> UInt8 {
+        UInt8((request.packet.userBytes >> 16) & 0xFF)
     }
 
     /// The ATP bitmap asking for enough response packets to carry `bytes`.

@@ -677,19 +677,20 @@ public enum DaemonServiceConfigParser {
         let outputMode: PrintOutputMode
         switch modeStr {
         case "cups":
-            if let cups = cupsName, !cups.isEmpty {
-                outputMode = .cupsPrinter(name: cups)
-            } else {
-                outputMode = .savePDF(directory: outDir)
+            guard let cups = cupsName, !cups.isEmpty else {
+                throw DaemonError.invalidArgument("output_mode 'cups' requires 'cups_printer', the name of the printer.")
             }
+            outputMode = .cupsPrinter(name: cups)
         case "png":
             outputMode = .savePNG(directory: outDir)
         case "raw":
             outputMode = .saveRaw(directory: outDir)
         case "postscript", "ps":
             outputMode = .savePostScript(directory: outDir)
-        default:
+        case "pdf":
             outputMode = .savePDF(directory: outDir)
+        default:
+            throw DaemonError.invalidArgument("Invalid output_mode '\(modeStr)'. Expected 'pdf', 'png', 'raw', 'ps', or 'cups'.")
         }
 
         return ParsedPrintServerConfig(

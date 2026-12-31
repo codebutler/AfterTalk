@@ -288,11 +288,16 @@ public actor TimeLordServer {
                 await socket.close()
                 throw CancellationError()
             }
-            try socket.registerNBPName(
-                object: primaryName,
-                type: TimeLordConstants.nbpType,
-                zone: configuration.zone
-            )
+            do {
+                try socket.registerNBPName(
+                    object: primaryName,
+                    type: TimeLordConstants.nbpType,
+                    zone: configuration.zone
+                )
+            } catch {
+                await socket.close()
+                throw error
+            }
             self.serverIO = socket
             self.serverAddress = socket.address
             self.interfaceName = "node"
@@ -309,24 +314,29 @@ public actor TimeLordServer {
                 throw CancellationError()
             }
             let acquired: AppleTalkAddress
-            if let preferred = preferredAddress {
-                try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-                acquired = preferred
-            } else if let selfAddressing = io as? any AppleTalkSelfAddressingIO,
-                      let assigned = await selfAddressing.acquiredLocalAddress(), assigned.network != 0 {
-                // The transport already owns an address (LToUDP, TashTalk). Without a network
-                // number it is not complete: the discovery below keeps it and asks a router.
-                acquired = assigned
-            } else {
-                let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: interface,
-                    io: io,
-                    replySocket: bindSocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-                acquired = addr
-                self.learnedLocalZone = discovery.myZone
+            do {
+                if let preferred = preferredAddress {
+                    try await io.setLocalAddress(network: preferred.network, node: preferred.node)
+                    acquired = preferred
+                } else if let selfAddressing = io as? any AppleTalkSelfAddressingIO,
+                          let assigned = await selfAddressing.acquiredLocalAddress(), assigned.network != 0 {
+                    // The transport already owns an address (LToUDP, TashTalk). Without a network
+                    // number it is not complete: the discovery below keeps it and asks a router.
+                    acquired = assigned
+                } else {
+                    let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                        interface: interface,
+                        io: io,
+                        replySocket: bindSocket,
+                        fetchZoneList: false,
+                        probeTimeout: .milliseconds(350)
+                    )
+                    acquired = addr
+                    self.learnedLocalZone = discovery.myZone
+                }
+            } catch {
+                if ownsIO { await io.close() }
+                throw error
             }
             guard lifecycleGeneration == gen else {
                 if ownsIO { await io.close() }

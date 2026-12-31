@@ -323,22 +323,27 @@ public actor AppleTalkDatagramMultiplexer {
         }
 
         let acquired: AppleTalkAddress
-        if let preferred = preferredAddress {
-            try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-            acquired = preferred
-        } else if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-                  let resolved = await selfAddr.acquiredLocalAddress() {
-            acquired = resolved
-        } else {
-            let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: io,
-                replySocket: 0x21,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(350)
-            )
-            acquired = addr
-            self.learnedLocalZone = discovery.myZone
+        do {
+            if let preferred = preferredAddress {
+                try await io.setLocalAddress(network: preferred.network, node: preferred.node)
+                acquired = preferred
+            } else if let selfAddr = io as? any AppleTalkSelfAddressingIO,
+                      let resolved = await selfAddr.acquiredLocalAddress() {
+                acquired = resolved
+            } else {
+                let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: interface,
+                    io: io,
+                    replySocket: 0x21,
+                    fetchZoneList: false,
+                    probeTimeout: .milliseconds(350)
+                )
+                acquired = addr
+                self.learnedLocalZone = discovery.myZone
+            }
+        } catch {
+            if ownsIO { await io.close() }
+            throw error
         }
         guard lifecycleGeneration == gen else {
             if ownsIO { await io.close() }
@@ -639,8 +644,13 @@ public actor A2BootServer {
                 await socket.close()
                 throw CancellationError()
             }
-            for nbpType in typesToRegister {
-                try socket.registerNBPName(object: primaryName, type: nbpType, zone: nbpZone)
+            do {
+                for nbpType in typesToRegister {
+                    try socket.registerNBPName(object: primaryName, type: nbpType, zone: nbpZone)
+                }
+            } catch {
+                await socket.close()
+                throw error
             }
             self.serverIO = socket
             self.serverAddress = socket.address
@@ -669,22 +679,27 @@ public actor A2BootServer {
                     throw CancellationError()
                 }
                 let acquired: AppleTalkAddress
-                if let preferred = preferredAddress {
-                    try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-                    acquired = preferred
-                } else if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-                          let resolved = await selfAddr.acquiredLocalAddress() {
-                    acquired = resolved
-                } else {
-                    let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: interface,
-                        io: io,
-                        replySocket: bindSocket,
-                        fetchZoneList: false,
-                        probeTimeout: .milliseconds(350)
-                    )
-                    acquired = addr
-                    self.learnedLocalZone = discovery.myZone
+                do {
+                    if let preferred = preferredAddress {
+                        try await io.setLocalAddress(network: preferred.network, node: preferred.node)
+                        acquired = preferred
+                    } else if let selfAddr = io as? any AppleTalkSelfAddressingIO,
+                              let resolved = await selfAddr.acquiredLocalAddress() {
+                        acquired = resolved
+                    } else {
+                        let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                            interface: interface,
+                            io: io,
+                            replySocket: bindSocket,
+                            fetchZoneList: false,
+                            probeTimeout: .milliseconds(350)
+                        )
+                        acquired = addr
+                        self.learnedLocalZone = discovery.myZone
+                    }
+                } catch {
+                    if ownsIO { await io.close() }
+                    throw error
                 }
                 guard lifecycleGeneration == gen else {
                     if ownsIO { await io.close() }

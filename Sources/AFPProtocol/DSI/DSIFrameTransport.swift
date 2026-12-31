@@ -23,7 +23,8 @@ public protocol DSIFrameTransport: Sendable {
     func send(_ frame: Data) async throws
 
     /// Receive the next complete DSI frame (16-byte header + payload)
-    /// Blocks until a frame is available.
+    /// Blocks until a frame is available. Throws once the connection is closed, also for a call that is
+    /// already waiting: ``DSISession`` waits for that before it connects again.
     func recv() async throws -> Data
 
     /// Disconnect and close the connection

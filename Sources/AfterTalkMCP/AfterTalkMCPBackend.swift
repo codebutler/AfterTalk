@@ -234,6 +234,7 @@ public protocol AfterTalkMCPBackend: Sendable {
         source: FileTarget,
         destination: FileTarget,
         preserveMetadata: Bool,
+        overwrite: Bool,
         createParents: Bool,
         clearHasBeenInited: Bool,
         progress: MCPProgressReporter?
@@ -270,7 +271,8 @@ public protocol AfterTalkMCPBackend: Sendable {
         source: FileTarget,
         outputLocalPath: String,
         format: String,
-        macBinaryVersion: Int?
+        macBinaryVersion: Int?,
+        overwrite: Bool
     ) async throws -> Value
     func unpackArchive(
         source: FileTarget,

@@ -4,6 +4,7 @@
 // Bounded, thread-safe in-memory cache for AFP items (files and directories)
 
 import Foundation
+import AFPProtocol
 
 /// Thread-safe, bounded cache for AFP items
 final class AFPItemCache: @unchecked Sendable {
@@ -37,7 +38,39 @@ final class AFPItemCache: @unchecked Sendable {
         }
     }
 
+    /// The item FSKit holds for each node, also after the cache dropped it. Open forks are kept by node
+    /// ID, so two items for one node would close or miss each other's.
+    private struct WeakItem {
+        weak var item: AFPItem?
+    }
+    private var live: [UInt32: WeakItem] = [:]
+
     // MARK: - Cache Operations
+
+    /// The one item for the node `info` describes, brought up to date and cached. With `keepingLength`,
+    /// the length the item has already is newer than the one in `info`.
+    func item(for info: AFPFileInfo, volumeID: UInt16, keepingLength: Bool) -> AFPItem {
+        let known = withLock { () -> AFPItem? in
+            guard let item = live[info.nodeID]?.item, item.volumeID == volumeID,
+                  item.isDirectory == info.isDirectory else { return nil }
+            return item
+        }
+        let item: AFPItem
+        if let known {
+            known.update(from: info, keepingLength: keepingLength)
+            known.place(name: info.name, parentDirectoryID: info.parentDirectoryID)
+            item = known
+        } else {
+            item = AFPItem(info: info, volumeID: volumeID)
+        }
+        update(item)
+        return item
+    }
+
+    /// Whether `item` is the one this volume hands out for its node now.
+    func isCurrent(_ item: AFPItem) -> Bool {
+        withLock { live[item.nodeID].map { $0.item === item } ?? true }
+    }
 
     func cache(_ item: AFPItem) {
         update(item)
@@ -83,6 +116,7 @@ final class AFPItemCache: @unchecked Sendable {
         withLock {
             byNodeID.removeAll()
             byParentAndName.removeAll()
+            live.removeAll()
         }
     }
 
@@ -94,6 +128,10 @@ final class AFPItemCache: @unchecked Sendable {
         let snapParent = item.parentDirectoryID
         let snapName = item.name
         withLock {
+            live[item.nodeID] = WeakItem(item: item)
+            if live.count > 2 * Self.maxEntries, live.count > 2 * byNodeID.count {
+                live = live.filter { $0.value.item != nil }
+            }
             if let existing = byNodeID[item.nodeID] {
                 let oldKey = CacheKey(parentID: existing.parentID, name: existing.name)
                 let newKey = CacheKey(parentID: snapParent, name: snapName)

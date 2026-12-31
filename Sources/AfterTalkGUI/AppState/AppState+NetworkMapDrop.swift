@@ -675,8 +675,11 @@ extension AppState {
                 stageInAppSingleFile(item: item, from: payload.source) { [weak self] result in
                     guard let self else { return }
                     if case .success(let staged) = result {
-                        self.openLocalDiskImage(url: staged.url)
-                        StagedItem.remove(at: staged.url)
+                        let opening = self.openLocalDiskImage(url: staged.url)
+                        Task {
+                            await opening.value
+                            StagedItem.remove(at: staged.url)
+                        }
                     }
                 }
             }

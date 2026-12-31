@@ -235,9 +235,16 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
         }
 
         if parsed.isAppleTalk {
-            // EtherTalk only carries Long DDP headers
-            guard let ddp = DDPHelper.parse(parsed.payload) else {
+            // EtherTalk only carries Long DDP headers (Inside AppleTalk, 2nd Ed., Ch. 4, p. 4-15)
+            guard let ddp = DDPHelper.parse(parsed.payload, lapType: 2) else {
                 logger.warning("DDPHelper.parse failed, payload=\(parsed.payload.prefix(20).map { $0.hex(2) }.joined(separator: " "))")
+                return nil
+            }
+
+            // A datagram whose nonzero checksum is wrong was damaged on the way (p. 4-17), and one from node
+            // 0 or 255 names no sender that could have sent it. Neither may reach a file or the AARP table.
+            guard DDPHelper.verifyChecksum(ddp), DDPWireDoctor.isValidSource(ddp) else {
+                logger.trace("Dropped a DDP datagram with a wrong checksum or source")
                 return nil
             }
 

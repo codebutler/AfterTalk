@@ -49,6 +49,11 @@ extension AppState: LoginHost {
     }
 
     func loginWillBegin(for selection: ServerSelection) {
+        // Files dropped on one Mac in the Network Map must not go to another.
+        if let pending = networkMapState.pendingAFPDropAfterConnect,
+           pending.serverName.lowercased() != selection.name.lowercased() {
+            networkMapState.pendingAFPDropAfterConnect = nil
+        }
         pauseDiscoveryIfLinkIsExclusive(for: selection)
     }
 
@@ -294,7 +299,13 @@ extension AppState: LoginHost {
             if activeDrag?.sourceSession === session {
                 activeDrag = nil
             }
+            // Other windows may be copying from this volume. The connection stays open until they are done.
+            let copies = browserSessions.filter {
+                $0 !== session && $0.isOpen && $0.transferSource?.client === session.client
+                    && $0.transferSource?.volumeID == session.volumeID
+            }.compactMap(\.transferTask)
             Task { @MainActor in
+                for copy in copies { await copy.value }
                 await session.close(closeVolume: !stillOpenSameVolume)
                 self.syncReadOnlyFlag(of: session.client)
                 self.releaseClientIfUnused(session.client)

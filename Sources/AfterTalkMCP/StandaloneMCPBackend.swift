@@ -170,7 +170,7 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
             "supported_file_targets": .array(["afp", "local", "disk_image", "archive"].map { .string($0) }),
             "supported_service_kinds": .array([
                 "packet_monitor", "afp_server", "backup", "print_server", "router", "macip",
-                "time_server", "netboot", "retro_proxy", "arap", "adsp_bridge"
+                "time_server", "netboot", "retro_proxy", "arap"
             ].map { .string($0) }),
             "default_interface": configuration.defaultInterface.map { .string($0) } ?? .string(NetworkInterfaces.defaultEthernetInterface()),
             "use_xpc": .bool(configuration.useXPC),

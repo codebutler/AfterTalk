@@ -193,7 +193,7 @@ extension WASIMCPBridge {
                 "volume": .string(stats.name.isEmpty ? (vol ?? managed.openedVolumes.first ?? "") : stats.name),
                 "total_bytes": .int(Int(clamping: stats.totalBytes)),
                 "free_bytes": .int(Int(clamping: stats.freeBytes)),
-                "block_size": .int(Int(stats.blockSize)),
+                "block_size": .number(stats.blockSize),
                 "read_only": .bool(stats.attributes.contains(.readOnly)),
             ]))
 
@@ -213,8 +213,8 @@ extension WASIMCPBridge {
 
         let includeHidden = args["include_hidden"]?.boolValue ?? false
         let normalizedPath = Self.normalizeAFPPath(path)
-        let relPath = Self.afpRelativePath(normalizedPath)
-        let listing = try await managed.session.listDirectory(relPath.isEmpty ? nil : relPath)
+        let (folder, name) = try await managed.session.locate(AFPPath("/" + normalizedPath))
+        let listing = try await managed.session.listDirectory(name, in: folder)
         let filtered = listing.items.filter { item in
             if includeHidden { return true }
             return !item.isSystemFolder && !(item.finderInfo?.finderFlags.contains(.isInvisible) ?? false)
@@ -225,7 +225,7 @@ extension WASIMCPBridge {
             "server_name": .string(managed.serverName),
             "volume": .string(volume),
             "path": .string(normalizedPath.isEmpty ? "/" : normalizedPath),
-            "directory_id": .int(Int(listing.directoryID)),
+            "directory_id": .number(listing.directoryID),
             "count": .int(filtered.count),
             "entries": .array(filtered.map(Self.encodeAFPFileInfo)),
         ]))
@@ -241,8 +241,8 @@ extension WASIMCPBridge {
         }
 
         let normalizedPath = Self.normalizeAFPPath(path)
-        let relPath = Self.afpRelativePath(normalizedPath)
-        let info = try await managed.session.getFileInfo(relPath)
+        let (folder, name) = try await managed.session.locate(AFPPath("/" + normalizedPath))
+        let info = try await managed.session.getFileInfo(name, in: folder)
         return .successJSON(.object([
             "session_id": ephemeral ? .null : .string(managed.id),
             "server_name": .string(managed.serverName),
@@ -262,8 +262,8 @@ extension WASIMCPBridge {
         }
 
         let normalizedPath = Self.normalizeAFPPath(path)
-        let relPath = Self.afpRelativePath(normalizedPath)
-        guard !relPath.isEmpty else {
+        let (folder, name) = try await managed.session.locate(AFPPath("/" + normalizedPath))
+        guard !name.isEmpty else {
             throw WASIMCPError.invalidArgument("Provide a file path to read.")
         }
 
@@ -272,12 +272,12 @@ extension WASIMCPBridge {
         let offset = max(0, args["offset"]?.intValue ?? 0)
         let requestedLen = args["length"]?.intValue
 
-        let info = try await managed.session.getFileInfo(relPath)
+        let info = try await managed.session.getFileInfo(name, in: folder)
         let rawBytes: Data
         if fork == "resource" {
-            rawBytes = try await managed.session.downloadResourceFork(relPath)
+            rawBytes = try await managed.session.downloadResourceFork(name, in: folder)
         } else {
-            let downloaded = try await managed.session.download(relPath)
+            let downloaded = try await managed.session.download(name, in: folder)
             rawBytes = downloaded.dataFork
         }
 
@@ -357,24 +357,30 @@ extension WASIMCPBridge {
             payloadData = MacRomanCodec.encodeWithReplacement(macText)
         }
 
+        let session = managed.session
+        let location = AFPPath("/" + path)
         if createParents {
-            let comps = path.split(separator: "/").map(String.init)
-            if comps.count > 1 {
-                var accum = ""
-                for dir in comps.dropLast() {
-                    accum += "/\(dir)"
-                    try? await managed.session.createDirectory(accum)
+            var parent = AFPPath("/")
+            for component in location.parent.components {
+                let (folder, _) = try await session.locate(AFPPath(components: parent.components + [component], isAbsolute: true))
+                if (try? await session.getFileInfo(component, in: folder)) == nil {
+                    try await session.createDirectory(component, in: folder)
                 }
+                parent = AFPPath(components: parent.components + [component], isAbsolute: true)
             }
         }
 
-        if overwrite {
-            try? await managed.session.delete(path)
+        let (folder, name) = try await session.locate(location)
+        guard !name.isEmpty else {
+            throw WASIMCPError.invalidArgument("The path must specify a file name.")
         }
-
-        try await managed.session.upload(payloadData, to: path)
+        if overwrite {
+            try await session.replaceFile(name, in: folder) { try await session.upload(payloadData, to: $0, in: folder) }
+        } else {
+            try await session.upload(payloadData, to: name, in: folder)
+        }
         if let ft = fileType, ft.count == 4, let cr = creator, cr.count == 4 {
-            try? await managed.session.setTypeCreator(path, type: ft, creator: cr)
+            try await session.setTypeCreator(name, in: folder, type: ft, creator: cr)
         }
 
         return .successJSON(.object([
@@ -400,16 +406,23 @@ extension WASIMCPBridge {
             try await ensureVolumeOpen(vol, sessionID: sid)
         }
 
+        let (folder, name) = try await managed.session.locate(AFPPath("/" + path))
+        guard !name.isEmpty else {
+            throw WASIMCPError.invalidArgument("The path must specify a file or folder name.")
+        }
+
         switch action {
         case "mkdir":
-            try await managed.session.createDirectory(path)
+            try await managed.session.createDirectory(name, in: folder)
             return .successJSON(.object(["session_id": .string(sid), "action": "mkdir", "path": .string(path), "ok": true]))
         case "rename":
             let dst = try reqString(args, "destination")
-            try await managed.session.rename(from: path, to: dst)
+            // One new name, not a path, so "/" is part of it. ":" stands for "/" too, as in paths.
+            let newName = dst.replacingOccurrences(of: ":", with: "/")
+            try await managed.session.rename(from: name, to: newName, in: folder)
             return .successJSON(.object(["session_id": .string(sid), "action": "rename", "path": .string(path), "destination": .string(dst), "ok": true]))
         case "delete":
-            try await managed.session.delete(path)
+            try await managed.session.delete(name, in: folder)
             return .successJSON(.object(["session_id": .string(sid), "action": "delete", "path": .string(path), "ok": true]))
         default:
             throw WASIMCPError.invalidArgument("Unsupported afp_manage_entry action '\(action)'. Expected mkdir, rename, or delete.")

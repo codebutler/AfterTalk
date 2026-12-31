@@ -131,6 +131,11 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
                 if err == EAGAIN || err == EWOULDBLOCK {
                     break  // No more data available
                 }
+                // Reported once when the interface goes down (packet(7), ERRORS). The socket goes on
+                // working when the interface is up again, so reception must not end here.
+                if err == ENETDOWN {
+                    break
+                }
                 if !frames.isEmpty {
                     break
                 }

@@ -361,6 +361,35 @@ final class QuickLookController {
         }
     }
 
+    /// Decoding a large archive or sound takes long enough to hold up drawing, so it runs off the main actor.
+    private nonisolated static func inBackground<Result: Sendable>(_ work: @escaping @Sendable () -> Result) async -> Result {
+        await Task.detached(priority: .userInitiated, operation: work).value
+    }
+
+    private nonisolated static func inspectArchive(
+        _ data: Data, filename: String, formatHint: ClassicMacArchiveFormat?
+    ) async -> (summary: QuickLookArchiveSummary, volume: HFSVolume?)? {
+        await inBackground {
+            QuickLookClassifier.inspectArchiveSummary(data: data, filename: filename, formatHint: formatHint)
+        }
+    }
+
+    /// The playable `snd ` resources of a resource fork, by ID.
+    private nonisolated static func soundEntries(inResourceFork fork: Data) -> [QuickLookSoundEntry] {
+        (ResourceFork.parse(fork) ?? [])
+            .filter { $0.type.stringValue == "snd " }
+            .sorted { $0.id < $1.id }
+            .compactMap { resource in
+                guard let decoded = MacSoundDecoder.decode(resource.data) else { return nil }
+                let name = resource.name.flatMap { $0.isEmpty ? nil : $0 } ?? "Sound #\(resource.id)"
+                return soundEntry(id: resource.id, name: name, decoded: decoded)
+            }
+    }
+
+    private nonisolated static func soundEntry(id: Int16, name: String, decoded: DecodedMacSound) -> QuickLookSoundEntry {
+        QuickLookSoundEntry(id: id, name: name, decoded: decoded, peaks: decoded.waveformPeaks(bucketCount: 160))
+    }
+
     private func decodeAndPopulate(
         item: AFPFileInfo,
         category: QuickLookPreviewCategory,
@@ -374,33 +403,16 @@ final class QuickLookController {
             var soundEntries: [QuickLookSoundEntry] = []
             if item.resourceForkLength > 0,
                let rsrcData = await reader.readResourceFork(item, 4 * 1024 * 1024),
-               !Task.isCancelled, gen == loadGeneration,
-               let parsed = ResourceFork.parse(rsrcData) {
-                let sndResources = parsed
-                    .filter { $0.type.stringValue == "snd " }
-                    .sorted { $0.id < $1.id }
-                for res in sndResources {
-                    if let decoded = MacSoundDecoder.decode(res.data) {
-                        let name = (res.name?.isEmpty == false) ? res.name! : "Sound #\(res.id)"
-                        soundEntries.append(QuickLookSoundEntry(
-                            id: res.id,
-                            name: name,
-                            decoded: decoded,
-                            peaks: decoded.waveformPeaks(bucketCount: 160)
-                        ))
-                    }
-                }
+               !Task.isCancelled, gen == loadGeneration {
+                soundEntries = await Self.inBackground { Self.soundEntries(inResourceFork: rsrcData) }
             }
             if soundEntries.isEmpty, item.dataForkLength > 0,
                let data = await reader.readDataFork(item, 4 * 1024 * 1024),
-               !Task.isCancelled, gen == loadGeneration,
-               let decoded = MacSoundDecoder.decode(data) {
-                soundEntries.append(QuickLookSoundEntry(
-                    id: 128,
-                    name: item.name,
-                    decoded: decoded,
-                    peaks: decoded.waveformPeaks(bucketCount: 160)
-                ))
+               !Task.isCancelled, gen == loadGeneration {
+                let name = item.name
+                soundEntries = await Self.inBackground {
+                    MacSoundDecoder.decode(data).map { [Self.soundEntry(id: 128, name: name, decoded: $0)] } ?? []
+                }
             }
             guard !Task.isCancelled, gen == loadGeneration else { return }
             if !soundEntries.isEmpty {
@@ -448,11 +460,9 @@ final class QuickLookController {
 
         // 3. Archives & Disk Images
         if case .archive(let fmt) = category {
-            if let inspected = QuickLookClassifier.inspectArchiveSummary(
-                data: data,
-                filename: item.name,
-                formatHint: fmt
-            ) {
+            let inspected = await Self.inspectArchive(data, filename: item.name, formatHint: fmt)
+            guard !Task.isCancelled, gen == loadGeneration else { return }
+            if let inspected {
                 content = .archive(QuickLookArchivePreview(
                     summary: inspected.summary,
                     parsedVolume: inspected.volume,
@@ -464,11 +474,9 @@ final class QuickLookController {
             return
         }
         if category == .diskImage {
-            if let inspected = QuickLookClassifier.inspectArchiveSummary(
-                data: data,
-                filename: item.name,
-                formatHint: .diskImage
-            ) {
+            let inspected = await Self.inspectArchive(data, filename: item.name, formatHint: .diskImage)
+            guard !Task.isCancelled, gen == loadGeneration else { return }
+            if let inspected {
                 content = .archive(QuickLookArchivePreview(
                     summary: inspected.summary,
                     parsedVolume: inspected.volume,
@@ -558,11 +566,8 @@ final class QuickLookController {
 
         // 6. Content-sniffed archive on untyped files
         if category == .binaryFallback,
-           let sniffedArchive = QuickLookClassifier.inspectArchiveSummary(
-               data: data,
-               filename: item.name,
-               formatHint: nil
-           ) {
+           let sniffedArchive = await Self.inspectArchive(data, filename: item.name, formatHint: nil),
+           !Task.isCancelled, gen == loadGeneration {
             content = .archive(QuickLookArchivePreview(
                 summary: sniffedArchive.summary,
                 parsedVolume: sniffedArchive.volume,
@@ -570,6 +575,8 @@ final class QuickLookController {
             ))
             return
         }
+
+        guard !Task.isCancelled, gen == loadGeneration else { return }
 
         // 7. Plain Text & SimpleText ('TEXT' + 'styl') — only if explicitly text or passes plain-text heuristic
         let shouldShowText = (category == .plainText || category == .styledText)
@@ -610,21 +617,9 @@ final class QuickLookController {
         // 8. Check if an untyped empty-data-fork file carries a playable 'snd ' resource
         if data.isEmpty && item.resourceForkLength > 0,
            let rsrcData = await reader.readResourceFork(item, 4 * 1024 * 1024),
-           !Task.isCancelled, gen == loadGeneration,
-           let parsed = ResourceFork.parse(rsrcData) {
-            let sndEntries: [QuickLookSoundEntry] = parsed
-                .filter { $0.type.stringValue == "snd " }
-                .sorted { $0.id < $1.id }
-                .compactMap { res in
-                    guard let decoded = MacSoundDecoder.decode(res.data) else { return nil }
-                    let name = (res.name?.isEmpty == false) ? res.name! : "Sound #\(res.id)"
-                    return QuickLookSoundEntry(
-                        id: res.id,
-                        name: name,
-                        decoded: decoded,
-                        peaks: decoded.waveformPeaks(bucketCount: 160)
-                    )
-                }
+           !Task.isCancelled, gen == loadGeneration {
+            let sndEntries = await Self.inBackground { Self.soundEntries(inResourceFork: rsrcData) }
+            guard !Task.isCancelled, gen == loadGeneration else { return }
             if !sndEntries.isEmpty {
                 content = .sound(QuickLookSoundPreview(
                     entries: sndEntries,

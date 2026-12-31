@@ -529,13 +529,13 @@ struct AfterTalkMCPTests {
 
         // Re-encode to BinHex 4.0 (.hqx)
         let hqxPath = tempDir.appendingPathComponent("RetroApp.hqx").path
-        let encRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: hqxPath, format: "binhex", macBinaryVersion: nil)
+        let encRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: hqxPath, format: "binhex", macBinaryVersion: nil, overwrite: false)
         #expect((encRes.objectValue?["bytes_written"]?.intValue ?? 0) > 0)
         #expect(FileManager.default.fileExists(atPath: hqxPath))
 
         // Re-encode to lossless macOS .zip (__MACOSX AppleDouble)
         let zipPath = tempDir.appendingPathComponent("RetroApp.zip").path
-        let zipRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: zipPath, format: "maczip", macBinaryVersion: nil)
+        let zipRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: zipPath, format: "maczip", macBinaryVersion: nil, overwrite: false)
         #expect((zipRes.objectValue?["bytes_written"]?.intValue ?? 0) > 0)
         let zipData = try Data(contentsOf: URL(fileURLWithPath: zipPath))
         let parsedZip = try MacZipArchive.parse(zipData)
@@ -1479,6 +1479,22 @@ struct AfterTalkMCPTests {
         #expect(xferText.contains("\"transfer_id\" : \"xfer_1\""))
         #expect(try Data(contentsOf: dstURL) == payload)
 
+        // An existing file is only replaced on request.
+        try Data("keep".utf8).write(to: dstURL)
+        await #expect(throws: AfterTalkMCPError.self) {
+            _ = try await backend.transferFile(
+                source: .local(path: srcURL.path), destination: .local(path: dstURL.path),
+                preserveMetadata: true, overwrite: false, createParents: true, clearHasBeenInited: true
+            )
+        }
+        await #expect(throws: AfterTalkMCPError.self) {
+            _ = try await backend.encodeArchive(
+                source: .local(path: srcURL.path), outputLocalPath: dstURL.path,
+                format: "macbinary", macBinaryVersion: nil, overwrite: false
+            )
+        }
+        #expect(try Data(contentsOf: dstURL) == Data("keep".utf8))
+
         // Wait for async progress notification delivery
         let progressDeadline = ContinuousClock.now + .seconds(3)
         var received = await progressBox.all()
@@ -1829,13 +1845,13 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func statFile(target: FileTarget, includeRecursiveSize: Bool) async throws -> Value { .object([:]) }
     func readFile(target: FileTarget, fork: String, encoding: String, offset: Int?, length: Int?) async throws -> Value { .object([:]) }
     func writeFile(sessionID: String, volume: String?, path: String, content: String, encoding: String, fileType: String?, creator: String?, overwrite: Bool, createParents: Bool) async throws -> Value { .object([:]) }
-    func transferFile(source: FileTarget, destination: FileTarget, preserveMetadata: Bool, createParents: Bool, clearHasBeenInited: Bool, progress: MCPProgressReporter?) async throws -> Value { .object([:]) }
+    func transferFile(source: FileTarget, destination: FileTarget, preserveMetadata: Bool, overwrite: Bool, createParents: Bool, clearHasBeenInited: Bool, progress: MCPProgressReporter?) async throws -> Value { .object([:]) }
     func manageEntry(sessionID: String, action: String, path: String, destination: String?, volume: String?, recursive: Bool) async throws -> Value { .object([:]) }
     func macMetadata(action: String, target: FileTarget, fileType: String?, creator: String?) async throws -> Value { .object([:]) }
     func listResources(target: FileTarget, resourceType: String?) async throws -> Value { .object([:]) }
     func readResource(target: FileTarget, resourceType: String, resourceID: Int16, format: String) async throws -> (payload: Value, mediaContent: [Tool.Content]) { (.object([:]), []) }
     func getIcon(target: FileTarget?, sessionID: String?, creator: String?, fileType: String?, size: Int) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
-    func encodeArchive(source: FileTarget, outputLocalPath: String, format: String, macBinaryVersion: Int?) async throws -> Value { .object([:]) }
+    func encodeArchive(source: FileTarget, outputLocalPath: String, format: String, macBinaryVersion: Int?, overwrite: Bool) async throws -> Value { .object([:]) }
     func unpackArchive(source: FileTarget, destination: FileTarget?, maxDepth: Int, maxTotalBytes: Int64, maxFileCount: Int, unpackDiskImages: Bool, unpackZip: Bool, strictDepth: Bool, dryRun: Bool, wrapMultipleRoots: Bool, clearHasBeenInited: Bool, createParents: Bool) async throws -> Value { .object([:]) }
     func queryTime(protocolMode: String, target: String?, transport: TransportSpec?, zone: String?, port: UInt16?, ntpVersion: UInt8?, localTime: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func queryPrinters(printer: String?, transport: TransportSpec?, zone: String?, printerTypes: [String]?, queryStatus: Bool) async throws -> Value { .object([:]) }

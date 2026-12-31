@@ -109,7 +109,13 @@ public actor TashTalkSerialLink {
         nodeIDs = TashTalkNodeBitmap()
         if let active = stream {
             stream = nil
+            // An adapter that has stopped taking data blocks the write until the port is closed.
+            let limit = Task {
+                try await Task.sleep(for: .seconds(1))
+                await active.close()
+            }
             try? await active.write(TashTalkFrameCodec.encodeSetNodeIDs(TashTalkNodeBitmap()))
+            limit.cancel()
             await active.close()
         }
     }

@@ -1259,19 +1259,24 @@ public actor GrayShareServer {
                 throw CancellationError()
             }
             let acquired: AppleTalkAddress
-            if let preferred = preferredAddress {
-                try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-                acquired = preferred
-            } else {
-                let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: interface,
-                    io: io,
-                    replySocket: configuration.listenerSocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-                acquired = addr
-                self.learnedLocalZone = discovery.myZone
+            do {
+                if let preferred = preferredAddress {
+                    try await io.setLocalAddress(network: preferred.network, node: preferred.node)
+                    acquired = preferred
+                } else {
+                    let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                        interface: interface,
+                        io: io,
+                        replySocket: configuration.listenerSocket,
+                        fetchZoneList: false,
+                        probeTimeout: .milliseconds(350)
+                    )
+                    acquired = addr
+                    self.learnedLocalZone = discovery.myZone
+                }
+            } catch {
+                if ownsIO { await io.close() }
+                throw error
             }
             guard lifecycleGeneration == gen else {
                 if ownsIO { await io.close() }

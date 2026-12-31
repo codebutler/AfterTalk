@@ -132,6 +132,11 @@ extension BrowserSession {
 
         Task { @MainActor [weak self, weak sourceSession] in
             guard let self else { return }
+            // Also after an error, because some items may have been moved.
+            defer {
+                self.refresh()
+                if let sourceSession, sourceSession !== self { sourceSession.refresh() }
+            }
             do {
                 for item in filtered {
                     try await self.client.moveAndRename(
@@ -142,10 +147,6 @@ extension BrowserSession {
                         destPath: "",
                         newName: item.name
                     )
-                }
-                self.refresh()
-                if let src = sourceSession, src !== self {
-                    src.refresh()
                 }
             } catch {
                 self.onError?(error.localizedDescription)
@@ -180,9 +181,11 @@ extension BrowserSession {
         let dstClient = self.client
         let dstVolID = self.volumeID
         let itemsToCopy = clipboard.items
+        transferSource = (client: srcClient, volumeID: srcVolID)
 
         startTransfer(destDirID == nil ? "Duplicating..." : "Copying...", fileName: clipboard.items.first?.name ?? "", totalBytes: totalBytes, refreshWhenCancelled: true) { [weak self] onProgress in
             var completedBytes: Int64 = 0
+            var unsaved: [String] = []
             let longNames = await dstClient.afpVersion >= .afp30
             let sameVolume = ObjectIdentifier(srcClient) == ObjectIdentifier(dstClient) && srcVolID == dstVolID
             if sameVolume, let destDirID, itemsToCopy.contains(where: \.isDirectory) {
@@ -212,12 +215,15 @@ extension BrowserSession {
                     srcClient: srcClient, srcVolID: srcVolID, srcDirID: item.parentDirectoryID,
                     dstClient: dstClient, dstVolID: dstVolID, dstDirID: targetDirID,
                     item: item, destName: destName, longNames: longNames, depth: 0,
-                    completedBytes: &completedBytes, totalBytes: totalBytes,
+                    completedBytes: &completedBytes, unsaved: &unsaved, totalBytes: totalBytes,
                     onProgress: onProgress
                 )
             }
             await MainActor.run { [weak self] in
                 self?.refresh()
+            }
+            if let first = unsaved.first {
+                throw BrowserTransferError.finderInfoNotCopied(first, others: unsaved.count - 1)
             }
         }
     }
@@ -242,7 +248,7 @@ extension BrowserSession {
         srcClient: AFPClient, srcVolID: UInt16, srcDirID: UInt32,
         dstClient: AFPClient, dstVolID: UInt16, dstDirID: UInt32,
         item: AFPFileInfo, destName: String, longNames: Bool, depth: Int,
-        completedBytes: inout Int64, totalBytes: Int64,
+        completedBytes: inout Int64, unsaved: inout [String], totalBytes: Int64,
         onProgress: @Sendable (String, Int64, Int64) -> Void
     ) async throws {
         guard depth < maxRecursionDepth else {
@@ -266,12 +272,17 @@ extension BrowserSession {
                     item: child,
                     destName: RemoteNaming.transferName(base: child.name, used: &used, longNames: longNames),
                     longNames: longNames, depth: depth + 1,
-                    completedBytes: &completedBytes, totalBytes: totalBytes,
+                    completedBytes: &completedBytes, unsaved: &unsaved, totalBytes: totalBytes,
                     onProgress: onProgress
                 )
             }
+            // Last, because each new item changes the folder's modification date.
+            await copyFinderInfo(of: item, to: destName, client: dstClient, volumeID: dstVolID, directoryID: dstDirID, unsaved: &unsaved)
             return
         }
+
+        // The folder may have been listed while another Mac was still saving this file.
+        let item = try await srcClient.getFileDirParams(volumeID: srcVolID, directoryID: srcDirID, path: item.name)
 
         guard item.dataForkLength >= 0, item.dataForkLength <= Int64(Int32.max),
               item.resourceForkLength >= 0, item.resourceForkLength <= Int64(Int32.max) else {
@@ -308,10 +319,23 @@ extension BrowserSession {
             throw error
         }
 
-        if let fi = item.finderInfo {
-            try? await dstClient.setFileDirParams(
-                volumeID: dstVolID, directoryID: dstDirID, path: destName, finderInfo: fi
+        await copyFinderInfo(of: item, to: destName, client: dstClient, volumeID: dstVolID, directoryID: dstDirID, unsaved: &unsaved)
+    }
+
+    /// Gives a copy the type, creator, icon position, label and dates of the original. Adds its name to
+    /// `unsaved` when the server refuses them.
+    nonisolated private static func copyFinderInfo(
+        of item: AFPFileInfo, to name: String, client: AFPClient, volumeID: UInt16, directoryID: UInt32,
+        unsaved: inout [String]
+    ) async {
+        guard item.finderInfo != nil || item.creationDate != nil || item.modificationDate != nil else { return }
+        do {
+            try await client.setFileDirParams(
+                volumeID: volumeID, directoryID: directoryID, path: name, finderInfo: item.finderInfo,
+                creationDate: item.creationDate, modificationDate: item.modificationDate
             )
+        } catch {
+            unsaved.append(name)
         }
     }
 

@@ -72,8 +72,6 @@ public struct PortForwardingPolicy: Equatable, Codable, Sendable {
     public var allowPrinting: Bool
     /// Whether this port belongs to an untrusted Public Guest peer.
     public var isPublicGuest: Bool
-    /// Optional zone allowlist exported to / reachable from this port (case-insensitive).
-    public var allowedZones: [String]?
 
     public static let unrestricted = PortForwardingPolicy()
 
@@ -81,50 +79,39 @@ public struct PortForwardingPolicy: Equatable, Codable, Sendable {
         allowLocalLANBridge: Bool = true,
         allowAppleShare: Bool = true,
         allowPrinting: Bool = true,
-        isPublicGuest: Bool = false,
-        allowedZones: [String]? = nil
+        isPublicGuest: Bool = false
     ) {
         self.allowLocalLANBridge = allowLocalLANBridge
         self.allowAppleShare = allowAppleShare
         self.allowPrinting = allowPrinting
         self.isPublicGuest = isPublicGuest
-        self.allowedZones = allowedZones
     }
 
     /// Policy for a Trusted Peer (strictly pairwise-isolated from all other exterior ports).
     public static func trustedPeer(
         allowAppleShare: Bool = true,
         allowPrinting: Bool = false,
-        allowLocalLANBridge: Bool = false,
-        allowedZones: [String]? = nil
+        allowLocalLANBridge: Bool = false
     ) -> PortForwardingPolicy {
         PortForwardingPolicy(
             allowLocalLANBridge: allowLocalLANBridge,
             allowAppleShare: allowAppleShare,
             allowPrinting: allowPrinting,
-            isPublicGuest: false,
-            allowedZones: allowedZones
+            isPublicGuest: false
         )
     }
 
     /// Restricted policy for an untrusted Public Guest peer.
     public static func publicGuest(
         allowAppleShare: Bool = true,
-        allowPrinting: Bool = false,
-        allowedZones: [String]? = nil
+        allowPrinting: Bool = false
     ) -> PortForwardingPolicy {
         PortForwardingPolicy(
             allowLocalLANBridge: false,
             allowAppleShare: allowAppleShare,
             allowPrinting: allowPrinting,
-            isPublicGuest: true,
-            allowedZones: allowedZones
+            isPublicGuest: true
         )
-    }
-
-    public func allowsZone(_ zone: String) -> Bool {
-        guard let allowedZones else { return true }
-        return allowedZones.contains { AppleTalkNameCodec.equalsCaseInsensitive($0, zone) }
     }
 }
 

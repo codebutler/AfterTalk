@@ -55,7 +55,7 @@ extension BrowserSession {
             } catch {
                 failure = error.localizedDescription
             }
-            await self?.finishTransfer(failure: failure, refresh: cancelled && refreshWhenCancelled)
+            await self?.finishTransfer(failure: failure, refresh: (cancelled || failure != nil) && refreshWhenCancelled)
         }
     }
 
@@ -68,5 +68,6 @@ extension BrowserSession {
         isTransferring = false
         transferDetailText = ""
         transferTask = nil
+        transferSource = nil
     }
 }

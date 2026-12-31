@@ -351,6 +351,37 @@ struct TashTalkSerialLinkTests {
         #expect(await socket.adapters.count == 1)
     }
 
+    /// Takes no more data once `isStuck`, until it is closed.
+    private actor StuckStream: SerialByteStream {
+        nonisolated let deviceDescription = "stuck"
+        var isStuck = false
+        private(set) var isOpen = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func stick() { isStuck = true }
+        func open() { isOpen = true }
+        func incomingBytes() -> AsyncStream<Data> { AsyncStream { _ in } }
+        func write(_ data: Data) async throws {
+            if isStuck, isOpen { await withCheckedContinuation { waiting.append($0) } }
+            guard isOpen else { throw AppleTalkIOError.deviceClosed }
+        }
+        func close() {
+            isOpen = false
+            for writer in waiting { writer.resume() }
+            waiting = []
+        }
+    }
+
+    @Test("An adapter that takes no more data does not keep the link from closing", .timeLimit(.minutes(1)))
+    func closeWithStuckAdapter() async throws {
+        let stream = StuckStream()
+        let link = TashTalkSerialLink(name: "test", configuration: .tashTalk, hotplugPolicy: Self.policy, serialStream: stream)
+        try await link.open(device: "/virtual") { _ in }
+        await stream.stick()
+        await link.close()
+        #expect(await !stream.isOpen)
+    }
+
     /// Fails its `failingWrite`th write, as an adapter that is pulled out during setup.
     private actor FailingStream: SerialByteStream {
         nonisolated let deviceDescription = "failing"

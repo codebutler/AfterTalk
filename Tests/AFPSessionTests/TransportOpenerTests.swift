@@ -117,6 +117,7 @@ struct TransportOpenerTests {
         #expect(throws: ServiceFactoryError.self) {
             try AppleTalkDatagramOpener.resolveTransport(ltoudpGroup: "239.1.2.3:2000", ltoudpPort: 2001)
         }
+        #expect(throws: ServiceFactoryError.self) { try AppleTalkDatagramOpener.resolveTransport(ltoudpPort: 0) }
         // The interface belongs to another network than the one asked for.
         #expect(throws: ServiceFactoryError.self) {
             try AppleTalkDatagramOpener.resolveTransport(interface: "aurp://router.example", ltoudp: true)

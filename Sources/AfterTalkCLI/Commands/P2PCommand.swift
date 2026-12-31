@@ -706,17 +706,18 @@ struct P2PCommand: AsyncParsableCommand {
                 )
                 await manager.attachAFPServer(server)
                 let failure = FirstError()
-                Task {
+                let run = Task {
                     do {
                         try await server.start()
                     } catch {
                         failure.record(error)
-                        // Also ends the wait below.
                         await server.stop()
                     }
                 }
-                await server.waitUntilListening()
-                if let error = failure.error { throw error }
+                guard await server.waitUntilListening() else {
+                    await run.value
+                    throw failure.error ?? CancellationError()
+                }
                 afpServer = server
             }
             await manager.start()

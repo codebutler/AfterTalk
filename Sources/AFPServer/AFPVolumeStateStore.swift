@@ -683,8 +683,8 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
     }
 
     private static func isPlainRelativePath(_ path: String) -> Bool {
-        !path.utf8.contains(0) && path.split(separator: "/", omittingEmptySubsequences: false)
-            .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+        !path.utf8.contains(0) && path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+            .allSatisfy { !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8) }
     }
 
     /// FNV-1a, 64 bit: finds torn and damaged files. It is not a defence against someone who can

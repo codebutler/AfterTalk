@@ -142,6 +142,15 @@ public actor DSISession: AFPTransport {
         #endif
         logger.info("Connecting via frame transport")
 
+        // The loop of the previous connection may still be about to ask the transport for a frame. It would
+        // take the first reply of this connection, so wait until it has seen that its connection is closed.
+        if let previous = recvTask {
+            recvTask = nil
+            previous.cancel()
+            await previous.value
+            guard connectionGeneration == gen else { throw DSIError.connectionClosed }
+        }
+
         try await frameTransport.connect()
         guard connectionGeneration == gen else {
             await frameTransport.disconnect()
@@ -199,8 +208,7 @@ public actor DSISession: AFPTransport {
         // Cancel background tasks first
         tickleTask?.cancel()
         tickleTask = nil
-        recvTask?.cancel()
-        recvTask = nil
+        recvTask?.cancel()  // `connect()` waits for its end.
 
         // Fail pending requests immediately so callers do not stall during teardown
         failAllPendingRequests(with: DSIError.connectionClosed)

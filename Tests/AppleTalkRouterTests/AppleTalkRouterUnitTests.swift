@@ -8,7 +8,7 @@
 import Foundation
 import Testing
 import AppleTalkCore
-import AppleTalkRouter
+@testable import AppleTalkRouter
 
 @Suite("AppleTalk Router Unit Tests")
 struct AppleTalkRouterUnitTests {
@@ -496,6 +496,24 @@ struct AppleTalkRouterUnitTests {
                 "AIR 3.0.1 CODE 2 actChkNet (0x10da) sends RDR 0x02 rather than bare RTMP Request 0x01")
     }
 
+    @Test("The table of stations is limited, forgets old ones, and keeps those in use")
+    func stationTable() {
+        let mac = MacAddress(bytes: [2, 0, 0, 0, 0, 1])
+        var table = StationTable<UInt32>()
+        let start = ContinuousClock.now
+        for station in 0..<UInt32(10_000) {
+            table.learn(station, at: mac, now: start)
+            table.learn(7, at: mac, now: start)
+        }
+        #expect(table.count <= 2 * StationTable<UInt32>.capacity)
+        #expect(table.address(of: 7) == mac)
+        #expect(table.address(of: 100) == nil)
+        table.learn(8, at: mac, now: start + .seconds(301))
+        table.learn(8, at: mac, now: start + .seconds(602))
+        #expect(table.address(of: 7) == nil)
+        #expect(table.count == 1)
+    }
+
     @Test("PortForwardingPolicy ignores legacy allowPeerToPeerTransit JSON key for Codable backwards compatibility")
     func portForwardingPolicyLegacyJSONDecodesCleanly() throws {
         let legacyTrueJSON = Data("""
@@ -504,8 +522,7 @@ struct AppleTalkRouterUnitTests {
             "allowLocalLANBridge": true,
             "allowAppleShare": true,
             "allowPrinting": false,
-            "isPublicGuest": false,
-            "allowedZones": ["Engineering"]
+            "isPublicGuest": false
         }
         """.utf8)
         let decodedTrue = try JSONDecoder().decode(PortForwardingPolicy.self, from: legacyTrueJSON)
@@ -513,7 +530,6 @@ struct AppleTalkRouterUnitTests {
         #expect(decodedTrue.allowAppleShare == true)
         #expect(decodedTrue.allowPrinting == false)
         #expect(decodedTrue.isPublicGuest == false)
-        #expect(decodedTrue.allowedZones == ["Engineering"])
 
         let legacyFalseJSON = Data("""
         {

@@ -323,7 +323,7 @@ extension StandaloneMCPBackend {
             let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
             try await self.withRemoteParent(session: session, slashPath: normPath, createParents: createParents) { leaf in
                 if overwrite {
-                    try await self.replaceRemoteFile(session: session, name: leaf) { name in
+                    try await session.replaceFile(leaf) { name in
                         try await session.upload(bytes, resourceFork: Data(), finderInfo: resolvedFinderInfo, to: name)
                     }
                 } else {
@@ -340,10 +340,18 @@ extension StandaloneMCPBackend {
         }
     }
 
+    /// Refuses a local destination that already holds a file, for tools called without `overwrite`.
+    static func requireAbsent(_ path: String) throws {
+        guard !FileManager.default.fileExists(atPath: path) else {
+            throw AfterTalkMCPError.invalidArgument("'\(path)' already exists. Pass overwrite=true to replace it.")
+        }
+    }
+
     public func transferFile(
         source: FileTarget,
         destination: FileTarget,
         preserveMetadata: Bool,
+        overwrite: Bool,
         createParents: Bool,
         clearHasBeenInited: Bool,
         progress: MCPProgressReporter? = nil
@@ -354,6 +362,10 @@ extension StandaloneMCPBackend {
         case .local: directionLabel = "to_local"
         case .diskImage, .archive:
             throw AfterTalkMCPError.invalidArgument("Destination must be 'afp' or 'local'. Use mac_encode_archive to write .bin/.hqx.")
+        }
+
+        if case .local(let rawPath) = destination, !overwrite {
+            try Self.requireAbsent(try resolveLocalPath(rawPath))
         }
 
         let transferID = await transferTracker.begin(
@@ -420,7 +432,7 @@ extension StandaloneMCPBackend {
                     let components = normPath == "/" ? [classicFile.filename] : Self.components(of: normPath)
                     let finalPath = MCPPathNormalizer.slashPath(components: components)
                     try await self.withRemoteParent(session: session, components: components, createParents: createParents) { leaf in
-                        try await self.replaceRemoteFile(session: session, name: leaf) { name in
+                        let upload: @Sendable (String) async throws -> Void = { name in
                             try await session.upload(
                                 classicFile.dataFork,
                                 resourceFork: rsrcToWrite,
@@ -428,6 +440,11 @@ extension StandaloneMCPBackend {
                                 to: name,
                                 progress: uploadBridge
                             )
+                        }
+                        if overwrite {
+                            try await session.replaceFile(leaf, upload: upload)
+                        } else {
+                            try await upload(leaf)
                         }
                     }
                     return .object([
@@ -461,7 +478,13 @@ extension StandaloneMCPBackend {
                 if createParents {
                     try FileManager.default.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 }
-                try classicFile.dataFork.write(to: dstURL, options: .atomic)
+                if overwrite {
+                    try classicFile.dataFork.write(to: dstURL, options: .atomic)
+                } else {
+                    // Checked again: the file may have appeared during the transfer.
+                    try Self.requireAbsent(expanded)
+                    try classicFile.dataFork.write(to: dstURL, options: .withoutOverwriting)
+                }
                 if preserveMetadata {
                     #if os(macOS)
                     if !classicFile.resourceFork.isEmpty {
@@ -763,49 +786,6 @@ extension StandaloneMCPBackend {
     /// The exact names in a path made by ``MCPPathNormalizer/slashPath(components:)``.
     static func components(of slashPath: String) -> [String] {
         AFPPath.names(inTyped: slashPath)
-    }
-
-    /// Creates `name` in the current remote folder with `upload`, replacing an existing file only once
-    /// the new one is complete.
-    ///
-    /// The new file is written under a temporary name in the same folder. The original is then renamed
-    /// aside, the new file takes its name, and the original is deleted, so a dropped connection or a
-    /// full volume never costs the only copy.
-    private func replaceRemoteFile(
-        session: AFPSession,
-        name: String,
-        upload: (String) async throws -> Void
-    ) async throws {
-        guard let existing = try? await session.getFileInfo(name) else {
-            try await upload(name)
-            return
-        }
-        guard !existing.isDirectory else {
-            throw AfterTalkMCPError.invalidArgument("'\(name)' is a folder and cannot be replaced by a file.")
-        }
-        // Short enough for the 31-character limit of AFP long names.
-        let token = UUID().uuidString.prefix(8)
-        let temporaryName = "AfterTalk new \(token)"
-        let backupName = "AfterTalk old \(token)"
-        do {
-            try await upload(temporaryName)
-            try await session.rename(from: name, to: backupName)
-        } catch {
-            try? await session.delete(temporaryName)
-            throw error
-        }
-        do {
-            try await session.rename(from: temporaryName, to: name)
-        } catch {
-            try? await session.rename(from: backupName, to: name)
-            try? await session.delete(temporaryName)
-            throw error
-        }
-        do {
-            try await session.delete(backupName)
-        } catch {
-            logger.warning("Replaced '\(name)' but could not delete the previous copy '\(backupName)': \(error.localizedDescription)")
-        }
     }
 
     private func describeFileTarget(_ target: FileTarget) -> String {

@@ -694,12 +694,17 @@ public actor PAPServer {
             }
             let fittedName = NBPNameMatcher.fitted(configuration.printerName)
             // Inside AppleTalk Ch. 10 p. 10-20 (`PAPRegName`): register canonical NBP type and any aliases.
-            for nbpType in configuration.allAdvertisedNBPTypes {
-                try socket.registerNBPName(
-                    object: fittedName,
-                    type: nbpType,
-                    zone: configuration.zone
-                )
+            do {
+                for nbpType in configuration.allAdvertisedNBPTypes {
+                    try socket.registerNBPName(
+                        object: fittedName,
+                        type: nbpType,
+                        zone: configuration.zone
+                    )
+                }
+            } catch {
+                await socket.close()
+                throw error
             }
             self.slsIO = socket
             self.slsAddress = socket.address
@@ -713,19 +718,24 @@ public actor PAPServer {
                 throw CancellationError()
             }
             let acquired: AppleTalkAddress
-            if let preferred = preferredAddress {
-                try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-                acquired = preferred
-            } else {
-                let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: interface,
-                    io: io,
-                    replySocket: configuration.slsSocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(1000)
-                )
-                acquired = addr
-                self.learnedLocalZone = discovery.myZone
+            do {
+                if let preferred = preferredAddress {
+                    try await io.setLocalAddress(network: preferred.network, node: preferred.node)
+                    acquired = preferred
+                } else {
+                    let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                        interface: interface,
+                        io: io,
+                        replySocket: configuration.slsSocket,
+                        fetchZoneList: false,
+                        probeTimeout: .milliseconds(1000)
+                    )
+                    acquired = addr
+                    self.learnedLocalZone = discovery.myZone
+                }
+            } catch {
+                if ownsIO { await io.close() }
+                throw error
             }
             guard lifecycleGeneration == gen else {
                 if ownsIO { await io.close() }

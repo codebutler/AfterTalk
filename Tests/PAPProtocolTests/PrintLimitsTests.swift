@@ -280,11 +280,14 @@ struct PrintLimitsTests {
 
     @Test("The shared server budget limits connections and bytes")
     func serverBudget() {
-        let budget = ServerResourceBudget(maxConnections: 1, maxBytes: 100)
-        #expect(budget.openConnection())
-        #expect(!budget.openConnection())
-        budget.closeConnection()
-        #expect(budget.openConnection())
+        let budget = ServerResourceBudget(maxConnections: 4, maxBytes: 100)
+        #expect(budget.openConnection(from: "a") && budget.openConnection(from: "a"))
+        // One client gets half of the slots.
+        #expect(!budget.openConnection(from: "a"))
+        #expect(budget.openConnection(from: "b") && budget.openConnection(from: "c"))
+        #expect(!budget.openConnection(from: "d"))
+        budget.closeConnection(from: "a")
+        #expect(budget.openConnection(from: "d"))
         #expect(budget.reserve(60))
         #expect(!budget.reserve(60))
         budget.release(60)

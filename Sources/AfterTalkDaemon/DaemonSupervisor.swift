@@ -194,7 +194,6 @@ public actor DaemonSupervisor {
         case netboot(coordinator: NetBootServerCoordinator)
         case retroProxy(http: RetroHTTPProxyServer?, tls: RetroTLSBridgeServer?, logBuffer: RetroProxyLogBuffer)
         case arap(server: ARAPServer)
-        case adspBridge(task: Task<Void, Never>, summary: DaemonValue)
         case backup(manager: AFPBackupManager)
         case p2p(manager: P2PManager)
     }
@@ -555,6 +554,10 @@ public actor DaemonSupervisor {
         let lowerKind = kind.lowercased()
         switch lowerKind {
         case "packet_monitor":
+            // Its packets go to one buffer, so a second one would take over the first one's.
+            if let running = services.values.first(where: { $0.kind == .packetMonitor }) {
+                throw DaemonError.operationFailed("A packet monitor is already running ('\(running.id)'). Stop it first.")
+            }
             let txSpec = try DaemonTransportSpec.decodeChecked(from: cfg["transport"])
             let tx = try resolveAppleTalkTransport(txSpec)
             let opened = try await openDatagramIO(transport: tx, replySocket: 0x20)
@@ -669,10 +672,9 @@ public actor DaemonSupervisor {
                     await server.stop()
                 }
             }
-            await server.waitUntilListening()
-            if let err = startErrorBox.error {
-                task.cancel()
-                throw err
+            guard await server.waitUntilListening() else {
+                await task.value
+                throw startErrorBox.error ?? CancellationError()
             }
             let actualTCPPort = await server.boundTCPPort ?? parsed.config.tcpPort
             let proxySummaries: [DaemonValue] = volumes.compactMap { vol in
@@ -1004,23 +1006,6 @@ public actor DaemonSupervisor {
                 handle: .arap(server: arap)
             )
 
-        case "adsp_bridge":
-            let summary: DaemonValue = .object(cfg)
-            let task = Task {
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(60))
-                }
-            }
-            services[sid] = ManagedServiceEntry(
-                id: sid,
-                kind: .adspBridge,
-                startedAt: Date(),
-                restartCount: 0,
-                lastError: nil,
-                rawConfig: cfg,
-                handle: .adspBridge(task: task, summary: summary)
-            )
-
         case "backup":
             let configURL: URL? = {
                 if let raw = cfg["config_path"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
@@ -1140,8 +1125,6 @@ public actor DaemonSupervisor {
             if let tls { await tls.stop() }
         case .arap(let arap):
             await arap.stop()
-        case .adspBridge(let task, _):
-            task.cancel()
         case .backup(let manager):
             await manager.stopScheduler()
         case .p2p(let manager):
@@ -1161,7 +1144,15 @@ public actor DaemonSupervisor {
         let rawConfig = entry.rawConfig
         let nextRestartCount = entry.restartCount + 1
         _ = try await stopService(serviceID: serviceID)
-        let status = try await startService(kind: kind, config: rawConfig, serviceID: serviceID)
+        let status: DaemonValue
+        do {
+            status = try await startService(kind: kind, config: rawConfig, serviceID: serviceID)
+            failedServices[serviceID] = nil
+        } catch {
+            // It is stopped now. Without this entry it would be gone from the list.
+            failedServices[serviceID] = (kind: entry.kind, error: error.localizedDescription)
+            throw error
+        }
         if var restarted = services[serviceID] {
             restarted.restartCount = nextRestartCount
             services[serviceID] = restarted
@@ -1267,8 +1258,6 @@ public actor DaemonSupervisor {
             return await DaemonServiceSnapshots.encodeRetroProxySnapshot(http: http, tls: tls, logBuffer: logBuffer, serviceID: serviceID)
         case .arap(let arap):
             return DaemonServiceSnapshots.encodeARAPSnapshot(await arap.snapshot(), serviceID: serviceID)
-        case .adspBridge(_, let summary):
-            return .object(["service_id": .string(serviceID), "kind": .string("adsp_bridge"), "config": DaemonSecretRedactor.redact(summary)])
         case .backup(let manager):
             let snap = await manager.snapshot()
             return .object([

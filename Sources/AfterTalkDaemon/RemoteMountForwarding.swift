@@ -56,25 +56,29 @@ public actor RemoteAFPMountForwarder {
         let targetHost = remoteHost
         let targetPort = remotePort
 
-        let ch = try await ServerBootstrap(group: elg)
-            .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer { child in
-                let (rxStream, rxCont) = AsyncStream.makeStream(of: Data.self)
-                let handler = LoopbackMountInboundHandler(continuation: rxCont)
-                return child.pipeline.addHandler(handler).map {
-                    Task {
-                        await Self.bridgeAcceptedClient(
-                            tcpChannel: child,
-                            inboundBytes: rxStream,
-                            mux: capturedMux,
-                            remoteHost: targetHost,
-                            remotePort: targetPort
-                        )
+        let ch: any Channel
+        do {
+            ch = try await ServerBootstrap(group: elg)
+                .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
+                .childChannelInitializer { child in
+                    child.eventLoop.makeCompletedFuture {
+                        let connection = try TunnelTCPBridge.TCPConnection(wrappingChannelSynchronously: child)
+                        Task {
+                            await Self.bridgeAcceptedClient(
+                                connection,
+                                mux: capturedMux,
+                                remoteHost: targetHost,
+                                remotePort: targetPort
+                            )
+                        }
                     }
                 }
-            }
-            .bind(host: bindHost, port: Int(requestedLocalPort))
-            .get()
+                .bind(host: bindHost, port: Int(requestedLocalPort))
+                .get()
+        } catch {
+            try? await elg.shutdownGracefully()
+            throw error
+        }
 
         let actualPort = UInt16(ch.localAddress?.port ?? Int(requestedLocalPort))
         self.group = elg
@@ -107,8 +111,7 @@ public actor RemoteAFPMountForwarder {
     }
 
     private static func bridgeAcceptedClient(
-        tcpChannel: any Channel,
-        inboundBytes: AsyncStream<Data>,
+        _ connection: TunnelTCPBridge.TCPConnection,
         mux: BinaryTunnelMultiplexer,
         remoteHost: String,
         remotePort: UInt16
@@ -122,60 +125,11 @@ public actor RemoteAFPMountForwarder {
                     "port": .int(Int(remotePort)),
                 ]
             )
-
-            let remoteToLocal = Task {
-                for await bytes in tunnelChannel.incoming {
-                    var buf = tcpChannel.allocator.buffer(capacity: bytes.count)
-                    buf.writeBytes(bytes)
-                    do {
-                        try await tcpChannel.writeAndFlush(buf).get()
-                    } catch {
-                        break
-                    }
-                }
-                try? await tcpChannel.close().get()
-            }
-
-            for await outBytes in inboundBytes {
-                do {
-                    try await tunnelChannel.send(outBytes)
-                } catch {
-                    break
-                }
-            }
-
-            try? await tunnelChannel.sendEOF()
-            remoteToLocal.cancel()
+            await TunnelTCPBridge.run(connection, tunnel: tunnelChannel, endsWithTCP: true)
             await tunnelChannel.close()
         } catch {
-            try? await tcpChannel.close().get()
+            try? await connection.executeThenClose { _, _ in }
         }
-    }
-}
-
-private final class LoopbackMountInboundHandler: ChannelInboundHandler, @unchecked Sendable {
-    typealias InboundIn = ByteBuffer
-    private let continuation: AsyncStream<Data>.Continuation
-
-    init(continuation: AsyncStream<Data>.Continuation) {
-        self.continuation = continuation
-    }
-
-    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        var buf = unwrapInboundIn(data)
-        if let bytes = buf.readBytes(length: buf.readableBytes), !bytes.isEmpty {
-            continuation.yield(Data(bytes))
-        }
-    }
-
-    func channelInactive(context: ChannelHandlerContext) {
-        continuation.finish()
-        context.fireChannelInactive()
-    }
-
-    func errorCaught(context: ChannelHandlerContext, error: any Error) {
-        continuation.finish()
-        context.close(promise: nil)
     }
 }
 

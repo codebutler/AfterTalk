@@ -66,9 +66,15 @@ private actor ReconnectTransport: DSIFrameTransport {
 
     init(holdsFirstSend: Bool) { self.holdsFirstSend = holdsFirstSend }
 
-    func connect() async throws { inbox.removeAll() }
+    private var isConnected = false
+
+    func connect() async throws {
+        inbox.removeAll()
+        isConnected = true
+    }
 
     func disconnect() async {
+        isConnected = false
         receiver?.resume(throwing: DSIError.connectionClosed)
         receiver = nil
     }
@@ -86,6 +92,7 @@ private actor ReconnectTransport: DSIFrameTransport {
     }
 
     func recv() async throws -> Data {
+        guard isConnected else { throw DSIError.notConnected }
         if !inbox.isEmpty { return inbox.removeFirst() }
         return try await withCheckedThrowingContinuation { receiver = $0 }
     }

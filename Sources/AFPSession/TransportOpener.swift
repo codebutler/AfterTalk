@@ -114,6 +114,9 @@ public enum AppleTalkDatagramOpener {
                 let address = String(name.prefix { $0 != ":" })
                 return named == "ltoudp" || LToUDPConstants.parseSpec(address) != nil ? name : nil
             }
+            guard ltoudpPort != 0 else {
+                throw ServiceFactoryError.transportCreationFailed("The LToUDP port must be between 1 and 65535.")
+            }
             guard let rawSpec = ltoudpGroup ?? interfaceGroup else {
                 return .ltoUDP(port: ltoudpPort ?? LToUDPConstants.defaultPort)
             }

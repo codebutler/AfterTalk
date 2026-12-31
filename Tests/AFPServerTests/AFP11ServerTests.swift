@@ -666,6 +666,31 @@ struct AFP11ServerTests {
         #expect(goodDirSet.errorCode == 0)
     }
 
+    @Test("FPGetForkParms finds the file of an open fork after it was renamed and replaced")
+    func forkParametersAfterRename() async throws {
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+        let volume = LocalFilesystemVolume(name: "V", volumeID: 1, rootPath: rootDir)
+        let session = StubSession(supportsAFP3: false)
+        let handler = AFPSessionHandler(session: session, serverName: "S", volumes: [volume], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
+        #expect(await send(buildLogin(version: "AFPVersion 2.0", uam: "No User Authent"), to: handler, session: session).errorCode == 0)
+        #expect(await send(buildOpenVol(bitmap: 0x0021, name: "V"), to: handler, session: session).errorCode == 0)
+        try await volume.createFile(directoryID: 2, name: "a")
+        let fileID = try await volume.getFileDirParams(directoryID: 2, path: "a").nodeID
+        let opened = await send(buildOpenFork(volID: 1, dirID: 2, bitmap: 0, accessMode: 1, path: "a"), to: handler, session: session)
+        let forkRef = opened.payload.readUInt16(at: 2)
+
+        try await volume.rename(directoryID: 2, oldPath: "a", newName: "b")
+        for _ in 0..<2 {
+            // File number, bit 8.
+            let answer = await send(buildGetForkParms(forkRef: forkRef, bitmap: 0x0100), to: handler, session: session)
+            #expect(answer.errorCode == 0)
+            #expect(answer.payload.count >= 6 && answer.payload.readUInt32(at: 2) == fileID)
+            // The second time, another file has the old name.
+            try? await volume.createFile(directoryID: 2, name: "a")
+        }
+    }
+
     // MARK: - 7. Fork I/O, FPGetForkParms Read Rule, FPRead NewlineMask, & FPByteRangeLock under AFP 1.1
 
     @Test("AFP 1.1 enforces FPGetForkParms read-access rule, FPRead NewlineMask ($00/$FF only), and full fork + lock lifecycle")
