@@ -211,6 +211,10 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     private var readSource: (any DispatchSourceRead)?
     private var streamContinuation: AsyncStream<Data>.Continuation?
     private var incomingStream: AsyncStream<Data>?
+    /// Descriptors that are open, including one that is still being closed on the queues.
+    private var openDescriptors = 0
+    private var closeWaiters: [UInt64: CheckedContinuation<Void, Never>] = [:]
+    private var nextCloseWaiter: UInt64 = 0
 
     /// macOS `IOSSIOSPEED` ioctl request code (`_IOW('T', 2, speed_t)` from `<IOKit/serial/ioss.h>`).
     #if os(macOS)
@@ -298,16 +302,18 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         source.setEventHandler { [weak self] in
             self?.drainReadableBytes()
         }
-        source.setCancelHandler {
+        source.setCancelHandler { [weak self] in
             #if canImport(Darwin)
             _ = Darwin.close(rawFD)
             #else
             _ = Glibc.close(rawFD)
             #endif
+            self?.descriptorDidClose()
         }
 
         lock.withLock {
             self.fd = rawFD
+            self.openDescriptors += 1
             self.readSource = source
             self.streamContinuation = capturedCont
             self.incomingStream = stream
@@ -345,8 +351,39 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         }
     }
 
+    /// Closes the port. On return another `open(2)` can have the device.
+    ///
+    /// The port is opened with `TIOCEXCL`, so until the descriptor is really closed, which happens
+    /// on the queues, a new `open(2)` fails with `EBUSY` (`tty_ioctl(4)`). A driver may hold up
+    /// `close(2)` to send what it still has, so the wait ends after one second.
     public func close() async {
         closeSync()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let waiter: UInt64? = lock.withLock {
+                guard openDescriptors > 0 else { return nil }
+                nextCloseWaiter += 1
+                closeWaiters[nextCloseWaiter] = continuation
+                return nextCloseWaiter
+            }
+            guard let waiter else {
+                continuation.resume()
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1) { [self] in
+                lock.withLock { closeWaiters.removeValue(forKey: waiter) }?.resume()
+            }
+        }
+    }
+
+    private func descriptorDidClose() {
+        let waiters = lock.withLock {
+            openDescriptors -= 1
+            guard openDescriptors == 0 else { return [CheckedContinuation<Void, Never>]() }
+            let waiters = Array(closeWaiters.values)
+            closeWaiters = [:]
+            return waiters
+        }
+        for waiter in waiters { waiter.resume() }
     }
 
     /// Uniquely-owned transfer box for cancelling a detached `DispatchSourceRead` on `txQueue`.

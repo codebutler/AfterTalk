@@ -92,6 +92,8 @@ public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
             nextWaiterID += 1
             return nextWaiterID
         }
+        // A wait that was already woken can still be cancelled before it returns.
+        defer { lock.withLock { _ = cancelledBeforePark.remove(id) } }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, any Error>) in
                 let outcome: FrameWaitOutcome = lock.withLock {

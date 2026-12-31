@@ -20,6 +20,7 @@
 #if !os(WASI)
 
 public import Foundation
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOPosix
 import Logging
@@ -161,6 +162,8 @@ public actor LPRServer {
     private var serverChannel: (any Channel)?
     private var activeChannels: [ObjectIdentifier: any Channel] = [:]
     fileprivate let deliveries = PrintJobDeliveries()
+    /// Connections that are sending a job, for the queue status.
+    fileprivate let connectionsSendingJobs = NIOLockedValueBox(0)
 
     /// Create an LPR server actor with the given configuration and optional job delivery callback.
     public init(
@@ -276,7 +279,7 @@ public actor LPRServer {
 
     // MARK: - Internal Connection Coordination
 
-    /// Track an active client channel for clean shutdown and queue-status job counting.
+    /// Track an active client channel for clean shutdown.
     func registerChannel(_ channel: any Channel) {
         activeChannels[ObjectIdentifier(channel)] = channel
     }
@@ -288,13 +291,11 @@ public actor LPRServer {
 
     /// Format an RFC 1179 §5.3 (short) or §5.4 (long) queue status reply using live server state.
     func formatQueueStatus(queue: String, long: Bool) -> String {
-        // Subtract the status-query connection itself so an idle printer reports 0 active jobs.
-        let activeJobs = max(0, activeChannels.count - 1)
         return LPRSessionStateMachine.formatQueueStatus(
             printerName: configuration.printerName,
             queue: queue,
             long: long,
-            activeJobCount: activeJobs
+            activeJobCount: connectionsSendingJobs.withLockedValue { $0 }
         )
     }
 
@@ -358,6 +359,8 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
     private let budget: ServerResourceBudget
     /// True while this connection holds a slot of `budget`.
     private var holdsConnectionSlot = false
+    /// True while this connection counts in `connectionsSendingJobs`.
+    private var countsAsJob = false
     /// Bytes reserved from `budget` for data received on this connection.
     private var reservedBytes = 0
     /// Jobs emitted but not yet handled; their bytes stay reserved until then.
@@ -417,6 +420,10 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
         }
         reservedBytes += bytes.count
         let actions = stateMachine.feed(Data(bytes))
+        if stateMachine.hasBegunJob, !countsAsJob {
+            countsAsJob = true
+            server.connectionsSendingJobs.withLockedValue { $0 += 1 }
+        }
         execute(actions)
         armShortfallTimerIfNeeded()
     }
@@ -440,6 +447,10 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
         idleTimer = nil
         guard holdsConnectionSlot else { return }
         holdsConnectionSlot = false
+        if countsAsJob {
+            countsAsJob = false
+            server.connectionsSendingJobs.withLockedValue { $0 -= 1 }
+        }
         // A client that finished in order was handled as `.inputClosed`. Here the connection was reset, or this side
         // closed it. Files that arrived completely still print.
         let actions = stateMachine.finishEOF(isCutOff: true)

@@ -1289,4 +1289,107 @@ struct MacIPGatewayLinkTests {
         await gateway.stop()
         await mac.close()
     }
+
+    @Test("An address whose lease ran out goes to another Mac last")
+    func expiredAddresses() throws {
+        var leases = MacIPLeaseManager(
+            subnet: try #require(IPv4Subnet(cidr: "192.168.199.0/24")),
+            poolRange: IPv4Address(192, 168, 199, 10)...IPv4Address(192, 168, 199, 11)
+        )
+        let start = Date(), later = start + 3601
+        func mac(_ node: UInt8) -> AppleTalkAddress { AppleTalkAddress(network: 1, node: node, socket: 72) }
+        #expect(leases.assignDynamic(for: mac(10), now: start)?.ipAddress == IPv4Address(192, 168, 199, 10))
+
+        // An unused address first, without asking anybody.
+        #expect(leases.addressToVerify(for: mac(11), now: later) == nil)
+        #expect(leases.assignDynamic(for: mac(11), now: later)?.ipAddress == IPv4Address(192, 168, 199, 11))
+        // Then the old one, to be checked unless its Mac itself returns.
+        #expect(leases.addressToVerify(for: mac(10), now: later) == nil)
+        #expect(leases.addressToVerify(for: mac(12), now: later) == IPv4Address(192, 168, 199, 10))
+        leases.confirmUnused(IPv4Address(192, 168, 199, 10))
+        #expect(leases.addressToVerify(for: mac(12), now: later) == nil)
+        #expect(leases.assignDynamic(for: mac(12), now: later)?.ipAddress == IPv4Address(192, 168, 199, 10))
+    }
+
+    @Test("A pool of millions of addresses is not searched for every Mac", .timeLimit(.minutes(1)))
+    func largePool() throws {
+        var leases = MacIPLeaseManager(
+            subnet: try #require(IPv4Subnet(cidr: "10.0.0.0/8")),
+            poolRange: IPv4Address(10, 0, 0, 2)...IPv4Address(10, 255, 255, 254)
+        )
+        let start = ContinuousClock.now
+        for node in UInt8(1)...100 {
+            let mac = AppleTalkAddress(network: 1, node: node, socket: 72)
+            #expect(leases.addressToVerify(for: mac) == nil)
+            #expect(leases.assignDynamic(for: mac)?.ipAddress == IPv4Address(10, 0, 0, 1 + node))
+        }
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
+    @Test("An idle Mac keeps its address as long as it answers for it", arguments: [true, false])
+    func idleMacKeepsAddress(answers: Bool) async throws {
+        let bus = LToUDPPacketBus()
+        func station(_ node: UInt8, isServer: Bool = false) -> LToUDPService {
+            LToUDPService(isServerNode: isServer, preferredNode: node, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+        }
+        let address = IPv4Address(192, 168, 199, 10)
+        let gateway = MacIPGateway(
+            io: station(203, isServer: true), interface: "ltoudp://test", ownsIO: true,
+            configuration: MacIPGatewayConfiguration(
+                gatewayName: "GW", subnet: try #require(IPv4Subnet(cidr: "192.168.199.0/24")),
+                poolRange: address...address, enableICMPProxy: false
+            )
+        )
+        let gatewayAddress = try await gateway.start()
+        let idle = station(43), new = station(44)
+        try await idle.open(interface: "ltoudp://test", promiscuous: true)
+        try await new.open(interface: "ltoudp://test", promiscuous: true)
+        let idleNode = try #require(await idle.acquiredLocalAddress())
+
+        func requestAddress(_ mac: LToUDPService) async throws -> KIPControlMessage? {
+            try await mac.sendDDP(
+                destination: gatewayAddress, sourceSocket: 72, protocolType: DDPConstants.protocolATP,
+                payload: ATPPacketBuilder.requestPacket(
+                    transactionID: 1, userBytes: MacIPConstants.atpUserBytes,
+                    payload: KIPControlMessage.encodeRequest(opcode: .ipAssign, ipAddress: .zero, hostname: ""),
+                    exactlyOnce: true, bitmap: 1
+                )
+            )
+            let deadline = ContinuousClock.now + .seconds(20)
+            while ContinuousClock.now < deadline {
+                if let datagram = try await mac.readDDP(), datagram.protocolType == DDPConstants.protocolATP,
+                   let packet = ATPHeader(data: datagram.payload) {
+                    return KIPControlMessage.parse(packet.payload)
+                }
+            }
+            return nil
+        }
+        #expect(try await requestAddress(idle)?.ipAddress == address)
+        await gateway.expireLeases(asOf: Date() + 7200)
+
+        let answering = Task {
+            while answers, !Task.isCancelled {
+                // Only what is sent to this Mac itself, as if it were behind a router.
+                guard let datagram = try await idle.readDDP(), datagram.protocolType == DDPConstants.protocolNBP,
+                      datagram.destinationNode == idleNode.node,
+                      let lookup = NBPParser.parseLookupRequest(datagram.payload), lookup.tuple.object == address.description
+                else { continue }
+                try await idle.sendDDP(
+                    destination: AppleTalkAddress(network: lookup.tuple.network, node: lookup.tuple.node, socket: lookup.tuple.socket),
+                    sourceSocket: NBPConstants.nisSocket, protocolType: DDPConstants.protocolNBP,
+                    payload: NBPBuilder.lookupReplyPacket(id: lookup.id, tuples: [NBPTuple(
+                        network: idleNode.network, node: idleNode.node, socket: 72, enumerator: 1,
+                        object: address.description, type: "IPADDRESS", zone: "*"
+                    )])
+                )
+            }
+        }
+        let reply = try #require(try await requestAddress(new))
+        #expect(reply.knownOpcode == (answers ? .ipError : .ipAssign))
+        #expect(await gateway.snapshot().leases.map(\.appleTalkAddress.node) == [answers ? idleNode.node : 44])
+        answering.cancel()
+        await gateway.stop()
+        await idle.close()
+        await new.close()
+    }
 }

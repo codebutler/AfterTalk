@@ -166,6 +166,25 @@ struct AURPPeerSessionTests {
         #expect(b.session.routes.keys.sorted() == [100])
     }
 
+    @Test("A peer that lost only one connection gets a new one, and the other stays")
+    func oneConnectionLost() throws {
+        let now = ContinuousClock.now
+        var a = Peer(1, to: 2, networks: 100...100, now: now)
+        var b = Peer(2, to: 1, networks: 200...200, now: now)
+        // A takes a stranger's request for B's, so B's own finds the connection taken.
+        let stray = AURPPacket.routing(
+            destinationDI: .ipv4(10, 0, 0, 1), sourceDI: .ipv4(10, 0, 0, 2),
+            connectionID: 0x7777, sequenceNumber: 0, flags: .allSUI,
+            command: .openReq(version: AURPConstants.aurpVersion, options: [])
+        )
+        _ = a.receive(stray, now: now)
+        exchange(&a, &b, aToB: a.absorb(a.session.start(now: now)), bToA: b.absorb(b.session.start(now: now)), now: now)
+        runTimers(&a, &b, until: now + .seconds(120))
+        #expect(a.session.routes.keys.sorted() == [200])
+        #expect(b.session.routes.keys.sorted() == [100])
+        #expect(!(a.events + b.events).contains(.receiverLost))
+    }
+
     @Test("A side whose peer starts minutes later connects as soon as the peer calls")
     func peerStartsLater() {
         let now = ContinuousClock.now
@@ -212,7 +231,9 @@ struct AURPPeerSessionTests {
     private final class LoopbackPeer {
         let descriptor: Int32
 
-        init() throws {
+        private(set) var port: UInt16 = 0
+
+        init(address: String = "127.0.0.1") throws {
             #if canImport(Glibc)
             descriptor = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), 0)
             #else
@@ -220,6 +241,17 @@ struct AURPPeerSessionTests {
             #endif
             _ = try #require(descriptor >= 0 ? descriptor : nil)
             _ = fcntl(descriptor, F_SETFL, O_NONBLOCK)
+            var local = sockaddr_in()
+            local.sin_family = sa_family_t(AF_INET)
+            inet_pton(AF_INET, address, &local.sin_addr)
+            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let status = withUnsafeMutablePointer(to: &local) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(descriptor, $0, length) == 0 ? getsockname(descriptor, $0, &length) : -1
+                }
+            }
+            try #require(status == 0)
+            port = UInt16(bigEndian: local.sin_port)
         }
 
         deinit { close(descriptor) }
@@ -295,6 +327,82 @@ struct AURPPeerSessionTests {
         #expect(await packets.next() == open)
         await link.close()
         continuation.finish()
+    }
+
+    /// macOS has only 127.0.0.1 on its loopback interface.
+    #if os(Linux)
+    private static let secondPeerAddresses = ["127.0.0.1", "127.0.0.2"]
+    #else
+    private static let secondPeerAddresses = ["127.0.0.1"]
+    #endif
+
+    @Test("Several peers share the one local port", arguments: secondPeerAddresses)
+    func severalPeersOnOnePort(secondAddress: String) async throws {
+        let port = try Self.freeUDPPort()
+        let peers = try [LoopbackPeer(), LoopbackPeer(address: secondAddress)]
+        let first = AURPUDPWireLink(peerHost: "127.0.0.1", peerPort: peers[0].port, localPort: port)
+        let second = AURPUDPWireLink(peerHost: secondAddress, peerPort: peers[1].port, localPort: port)
+        let (toFirst, firstContinuation) = AsyncStream<Data>.makeStream()
+        let (toSecond, secondContinuation) = AsyncStream<Data>.makeStream()
+        _ = try await first.open { firstContinuation.yield($0) }
+        _ = try await second.open { secondContinuation.yield($0) }
+
+        for index in UInt8(0)..<3 {
+            peers[0].send(Data([1, index]), to: port)
+            peers[1].send(Data([2, index]), to: port)
+        }
+        var atFirst = toFirst.makeAsyncIterator(), atSecond = toSecond.makeAsyncIterator()
+        for index in UInt8(0)..<3 {
+            #expect(await atFirst.next() == Data([1, index]))
+            #expect(await atSecond.next() == Data([2, index]))
+        }
+        try await first.send(Data([9]))
+        #expect(try await peers[0].receive(within: .seconds(5)) == Data([9]))
+
+        // One link's end leaves the port to the other, and the last one's end frees it.
+        await first.close()
+        peers[1].send(Data([3]), to: port)
+        #expect(await atSecond.next() == Data([3]))
+        await second.close()
+        let next = AURPUDPWireLink(peerHost: "127.0.0.1", peerPort: peers[0].port, localPort: port)
+        _ = try await next.open { firstContinuation.yield($0) }
+        peers[0].send(Data([4]), to: port)
+        #expect(await atFirst.next() == Data([4]))
+        await next.close()
+    }
+
+    @Test("A passive link keeps its peer when another link is configured for the same address")
+    func passiveAndConfiguredPeer() async throws {
+        let port = try Self.freeUDPPort()
+        let peers = try [LoopbackPeer(), LoopbackPeer()]
+        let passive = AURPUDPWireLink(peerHost: "*", localPort: port)
+        let configured = AURPUDPWireLink(peerHost: "127.0.0.1", peerPort: peers[1].port, localPort: port)
+        let (toPassive, passiveContinuation) = AsyncStream<Data>.makeStream()
+        let (toConfigured, configuredContinuation) = AsyncStream<Data>.makeStream()
+        _ = try await passive.open { passiveContinuation.yield($0) }
+        let request = AURPPacket.routing(
+            destinationDI: .null, sourceDI: .ipv4(127, 0, 0, 1),
+            connectionID: 7, sequenceNumber: 0, flags: .allSUI,
+            command: .openReq(version: AURPConstants.aurpVersion, options: [])
+        ).encode()
+        peers[0].send(request, to: port)
+        var atPassive = toPassive.makeAsyncIterator(), atConfigured = toConfigured.makeAsyncIterator()
+        #expect(await atPassive.next() == request)
+
+        _ = try await configured.open { configuredContinuation.yield($0) }
+        peers[0].send(Data([1]), to: port)
+        peers[1].send(Data([2]), to: port)
+        #expect(await atPassive.next() == Data([1]))
+        #expect(await atConfigured.next() == Data([2]))
+        await passive.close()
+        await configured.close()
+    }
+
+    @Test("A port that another program uses is not taken from it")
+    func portOfAnotherProgram() async throws {
+        let other = try LoopbackPeer(address: "0.0.0.0")
+        let link = AURPUDPWireLink(peerHost: "127.0.0.1", localPort: other.port)
+        await #expect(throws: AURPError.self) { _ = try await link.open { _ in } }
     }
 }
 
