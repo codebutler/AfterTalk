@@ -176,7 +176,9 @@ chore: prune stale screenshot fixtures
    - Covers host GUI crashes/glitches (`AfterTalkGUI` / `AfterTalk`) as well as Classic Mac VM interop crashes and bugs (e.g. Mac OS bomb / Bus Error dialogs, mangled IE rendering, stalled PrintMonitor / Chooser dialogs, broken icons — capture via `scripts/vm-lab/aft-vm-lab screenshot` / QMP `screendump`, `AFTERTALK_CAPTURE_DIR`, or screen recording).
    - Clearly label **Before** and **After** (for example, `### Before` / `### After` or a side-by-side Markdown table) so reviewers can immediately verify the fix.
    - If a bug fix is strictly headless/protocol-only with no GUI or Classic Mac visual symptom, explicitly state why visual media does not apply (`Screenshots / Media: N/A (headless protocol/test-only fix with no visual symptom)`) and include concise before/after terminal or test output instead.
-3. **Upload & embed directly in GitHub**: **MUST** upload and embed the actual images/videos directly in the GitHub PR description using `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit <num> --attach '<path>#<alt text>'`) — do NOT leave text-only notes, unattached filenames, or local `/tmp/...` paths.
+3. **Embed directly in GitHub**: **MUST** show the actual images/videos in the PR description — do NOT leave text-only notes, unattached filenames, or local `/tmp/...` paths.
+   - **On a Mac**: `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit <num> --attach '<path>#<alt text>'`).
+   - **In a Claude cloud session**, where `--attach` does not work: follow "Pictures in pull requests from a cloud session" in `docs/testing/SCREENSHOTS.md`. In short: commit the pictures to `pr-media/`, remove them in the next commit, and embed them by commit SHA. Keep the whole address **under 140 characters**, because longer picture links are turned into plain text. Read the description back afterwards.
 4. **Purely non-UI, non-bug-fix PRs** (e.g., docs-only, CI config, internal refactors): must explicitly note `Screenshots / Media: N/A (no UI changes or visual bug fix)` in the PR description.
 
 ### Documentation & Screenshots — Keep In Sync

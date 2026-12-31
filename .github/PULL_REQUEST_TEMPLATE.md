@@ -10,6 +10,7 @@ REQUIRED for:
    Include clearly labeled **Before** and **After** image(s) and/or video/GIF showing the crash/bug reproducing before the fix and the fixed working behavior after the fix (e.g., via `scripts/vm-lab/aft-vm-lab screenshot`, `AFTERTALK_CAPTURE_DIR`, or screen recording).
 
 Embed files directly via `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit --attach`).
+From a Claude cloud session, see "Pictures in pull requests from a cloud session" in docs/testing/SCREENSHOTS.md.
 For purely non-UI / headless PRs with no visual symptom, write:
 Screenshots / Media: N/A (no UI changes or visual bug fix).
 -->
