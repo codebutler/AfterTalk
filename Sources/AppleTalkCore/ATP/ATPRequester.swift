@@ -43,7 +43,7 @@ extension AppleTalkDatagramIO {
         timeout: Duration
     ) async throws -> ATPHeader {
         guard let sent = ATPHeader(data: request), sent.isRequest else { throw ATPRequesterError.notARequest }
-        func send(_ packet: Data) async throws {
+        @Sendable func send(_ packet: Data) async throws {
             try await sendDDP(
                 destination: server, sourceSocket: localSocket, protocolType: DDPConstants.protocolATP, payload: packet
             )
@@ -51,41 +51,56 @@ extension AppleTalkDatagramIO {
 
         try await send(request)
         let deadline = ContinuousClock.now + timeout
-        var retryAt = ContinuousClock.now + retryInterval
-        while true {
-            try Task.checkCancellation()
-            let now = ContinuousClock.now
-            guard now < deadline else { throw ATPRequesterError.timeout }
-            if now >= retryAt {
-                // A retry that can't be sent is like one that got lost.
-                try? await send(request)
-                retryAt = now + retryInterval
+        let response = try await withThrowingTaskGroup(of: Void.self) { group in
+            // Beside the read, not between two reads: some transports can't break off a read, and
+            // would hold up the retry or lose what the read returns.
+            group.addTask {
+                while true {
+                    try await Task.sleep(for: retryInterval)
+                    // A retry that can't be sent is like one that got lost.
+                    try? await send(request)
+                }
             }
-            guard let datagram = try await nextDatagram(before: min(deadline, retryAt)) else {
-                // Some transports answer "nothing yet" at once.
-                try await Task.sleep(for: .milliseconds(2))
-                continue
+            defer { group.cancelAll() }
+            while ContinuousClock.now < deadline {
+                try Task.checkCancellation()
+                guard let datagram = try await nextDatagram(before: deadline) else {
+                    // Some transports answer "nothing yet" at once.
+                    try await Task.sleep(for: .milliseconds(2))
+                    continue
+                }
+                if let response = Self.atpResponse(in: datagram, to: sent, from: server, at: localSocket) {
+                    return response
+                }
             }
-            guard datagram.protocolType == DDPConstants.protocolATP,
-                  // 0: the transport did not say.
-                  datagram.destinationSocket == localSocket || datagram.destinationSocket == 0,
-                  datagram.sourceNode == server.node, datagram.sourceSocket == server.socket,
-                  // Network 0 means "this network" (Ch. 4 p. 4-7).
-                  datagram.sourceNet == server.network || datagram.sourceNet == 0 || server.network == 0,
-                  let response = ATPHeader(data: datagram.payload), response.isResponse,
-                  response.transactionID == sent.transactionID,
-                  response.bitmapOrSeq == 0
-            else { continue }
-
-            if sent.isExactlyOnce {
-                try? await send(ATPPacketBuilder.releasePacket(transactionID: sent.transactionID))
-            }
-            return response
+            throw ATPRequesterError.timeout
         }
+        if sent.isExactlyOnce {
+            try? await send(ATPPacketBuilder.releasePacket(transactionID: sent.transactionID))
+        }
+        return response
+    }
+
+    /// The answer to a request, if that is what the datagram holds.
+    private static func atpResponse(
+        in datagram: AppleTalkDatagram, to request: ATPHeader, from server: AppleTalkAddress, at localSocket: UInt8
+    ) -> ATPHeader? {
+        guard datagram.protocolType == DDPConstants.protocolATP,
+              // 0: the transport did not say.
+              datagram.destinationSocket == localSocket || datagram.destinationSocket == 0,
+              datagram.sourceNode == server.node, datagram.sourceSocket == server.socket,
+              // Network 0 means "this network" (Ch. 4 p. 4-7).
+              datagram.sourceNet == server.network || datagram.sourceNet == 0 || server.network == 0,
+              let response = ATPHeader(data: datagram.payload), response.isResponse,
+              response.transactionID == request.transactionID,
+              response.bitmapOrSeq == 0
+        else { return nil }
+        return response
     }
 
     /// The next datagram, or `nil` if none arrives before the deadline. Also for transports whose
-    /// `readDDP()` waits as long as it takes.
+    /// `readDDP()` waits as long as it takes. If that read can't be broken off, the deadline passes and
+    /// what the read returns is still delivered.
     public func nextDatagram(before deadline: ContinuousClock.Instant) async throws -> AppleTalkDatagram? {
         if let local = self as? LocalAppleTalkService {
             return try await local.readDDP(until: deadline)
@@ -93,11 +108,15 @@ extension AppleTalkDatagramIO {
         return try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
             group.addTask { try await self.readDDP() }
             group.addTask {
-                try await Task.sleep(until: deadline, clock: .continuous)
+                try? await Task.sleep(until: deadline, clock: .continuous)
                 return nil
             }
             defer { group.cancelAll() }
-            return try await group.next() ?? nil
+            let first: AppleTalkDatagram? = try await group.next() ?? nil
+            if let first { return first }
+            group.cancelAll()
+            // The read may have taken a datagram at the last moment: it must not get lost.
+            return (try? await group.next() ?? nil) ?? nil
         }
     }
 }

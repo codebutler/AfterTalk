@@ -97,9 +97,12 @@ public actor ASPServer: AFPServerTransport {
     private var nextSessionID: UInt8 = 2  // Start at 2 - Mac OS seems to expect this
     private var acceptingSessions = true
 
-    /// The exactly-once requests (OpenSess, Command and Write) being carried out, and the replies kept
-    /// for their repeats. A classic Mac's ATP release timer is 30 s; replies are kept a little longer.
+    /// The Commands and Writes being carried out, and the replies kept for their repeats. A classic
+    /// Mac's ATP release timer is 30 s; replies are kept a little longer.
     private var responder = ATPResponder(extraHold: .seconds(10))
+    /// The same for OpenSess. Separate, because an OpenSess can come from anyone: it must never be
+    /// answered with the reply to a session's command, or block one that has the same transaction ID.
+    private var openResponder = ATPResponder(extraHold: .seconds(10))
 
     /// Attention requests awaiting their AttentionReply, by transaction ID.
     private var attentionWaiters: [UInt16: (sessionID: UInt8, waiter: CheckedContinuation<Bool, Never>)] = [:]
@@ -354,6 +357,7 @@ public actor ASPServer: AFPServerTransport {
     func maintainSessions() async {
         let now = ContinuousClock.now
         responder.removeExpired(now: now)
+        openResponder.removeExpired(now: now)
         for (sessionID, session) in sessions.sorted(by: { $0.key < $1.key }) {
             let heard = lastHeard[sessionID] ?? now
             if now - heard > timing.maintenanceTimeout {
@@ -395,6 +399,7 @@ public actor ASPServer: AFPServerTransport {
         // A request cut off by the close never completes; left here, a later one with the same
         // transaction ID would be taken for its retransmission and dropped.
         responder.forget(network: session.workstationSocket.network, node: session.workstationSocket.node)
+        openResponder.forget(network: session.workstationSocket.network, node: session.workstationSocket.node)
         if session.link != nil, let verifier = io as? any AppleTalkLinkVerifying {
             let workstation = session.workstationSocket
             await verifier.unpinBinding(AppleTalkAddress(network: workstation.network, node: workstation.node, socket: 0))
@@ -465,6 +470,7 @@ public actor ASPServer: AFPServerTransport {
                 heardFrom(datagram)
                 // TRel: the requester has the response; drop what was kept for it.
                 _ = responder.receive(datagram)
+                _ = openResponder.receive(datagram)
                 logger.trace("ATP TRel for tid=\(header.transactionID)")
             } else {
                 logger.debug("Unknown ATP control: 0x\(header.control.hex(2)) tid=\(header.transactionID)")
@@ -576,7 +582,7 @@ public actor ASPServer: AFPServerTransport {
             linkSource: datagram.linkSource
         )
         let request: ATPRequest
-        switch responder.receive(incoming) {
+        switch openResponder.receive(incoming) {
         case .request(let new):
             request = new
         case .repeated(_, let packets):
@@ -590,7 +596,7 @@ public actor ASPServer: AFPServerTransport {
 
         guard acceptingSessions else {
             // aspServerBusy: the server is going away.
-            responder.abandon(request)
+            openResponder.abandon(request)
             await sendOpenSessionError(transactionID: header.transactionID, to: datagram, errorCode: -1071)
             return
         }
@@ -603,7 +609,7 @@ public actor ASPServer: AFPServerTransport {
             // pending gets no new slot. The Mac asks again.
             guard !runningVerifications.contains(link), verificationQueue[link] == nil else {
                 verificationsDropped += 1
-                responder.abandon(request)
+                openResponder.abandon(request)
                 return
             }
             let requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: 0)
@@ -613,13 +619,13 @@ public actor ASPServer: AFPServerTransport {
                 return
             }
             guard !runningVerifications.contains(link), verificationQueue[link] == nil else {
-                responder.abandon(request)
+                openResponder.abandon(request)
                 return
             }
             if verificationQueue.count >= Self.maxQueuedVerifications, let oldest = verificationOrder.first {
                 verificationOrder.removeFirst()
                 if let evicted = verificationQueue.removeValue(forKey: oldest) {
-                    responder.abandon(evicted.request)
+                    openResponder.abandon(evicted.request)
                 }
                 verificationsDropped += 1
             }
@@ -655,7 +661,7 @@ public actor ASPServer: AFPServerTransport {
         let header = request.packet
         // Only an opened session is kept for repeats. A Mac that was refused may ask again with the
         // same transaction ID. (Without effect once the reply is kept.)
-        defer { responder.abandon(request) }
+        defer { openResponder.abandon(request) }
         let wssSocket = UInt8((header.userBytes >> 16) & 0xFF)
         guard verified else {
             refusedOpenSessions += 1
@@ -726,7 +732,7 @@ public actor ASPServer: AFPServerTransport {
 
         logger.debug("OpenSession response: SSS=\(slsSocket) sessionID=\(sessionID) tid=\(header.transactionID) -> \(clientAddress.network).\(clientAddress.node)")
 
-        let packets = responder.reply(to: request, userBytes: responseUserBytes, payload: Data())
+        let packets = openResponder.reply(to: request, userBytes: responseUserBytes, payload: Data())
 
         do {
             try await reply(to: datagram, packets: packets)

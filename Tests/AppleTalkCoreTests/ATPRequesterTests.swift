@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import Testing
 
@@ -27,6 +28,33 @@ private actor ScriptedIO: AppleTalkDatagramIO {
     func readDDP() async throws -> AppleTalkDatagram? {
         while parks && incoming.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
         return incoming.isEmpty ? nil : incoming.removeFirst()
+    }
+}
+
+/// Its one read ignores cancellation, like a call to the macOS helper.
+private actor StubbornIO: AppleTalkDatagramIO {
+    private(set) var sendCount = 0
+    private var answer: AppleTalkDatagram?
+    private let delay: DispatchTimeInterval
+
+    init(answer: AppleTalkDatagram, after delay: DispatchTimeInterval) {
+        self.answer = answer
+        self.delay = delay
+    }
+
+    func open(interface: String, promiscuous: Bool) async throws {}
+    func close() async {}
+    func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
+        sendCount += 1
+    }
+    func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
+    func readDDP() async throws -> AppleTalkDatagram? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().asyncAfter(deadline: .now() + delay) { continuation.resume() }
+        }
+        defer { answer = nil }
+        return answer
     }
 }
 
@@ -76,6 +104,21 @@ struct ATPRequesterTests {
             request, to: Self.server, from: 130, retryInterval: .milliseconds(10), timeout: .seconds(30)
         )
         #expect(await io.sent == [request, request, request, ATPPacketBuilder.releasePacket(transactionID: 77)])
+    }
+
+    @Test("a read that can't be broken off neither holds up the retry nor loses the answer")
+    func stubbornRead() async throws {
+        // The answer to the first request arrives after the retry interval.
+        let io = StubbornIO(answer: Self.response(1), after: .milliseconds(200))
+        let answer = try await io.atpRequest(
+            Self.request(), to: Self.server, from: 130, retryInterval: .milliseconds(20), timeout: .seconds(30)
+        )
+        #expect(answer.userBytes == 1)
+        #expect(await io.sendCount > 1)
+
+        // Also when the deadline has passed before the read returns.
+        let late = StubbornIO(answer: Self.response(1), after: .milliseconds(100))
+        #expect(try await late.nextDatagram(before: .now + .milliseconds(10)) != nil)
     }
 
     @Test("no answer is a timeout, also on a transport that waits as long as it takes", arguments: [false, true])

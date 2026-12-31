@@ -363,6 +363,41 @@ struct ASPProtocolAuditTests {
         await server.stopListening()
     }
 
+    @Test("An OpenSess never gets the kept reply of a command with the same transaction ID")
+    func openSessionDoesNotGetCommandReply() async throws {
+        let io = AuditASPIO()
+        let server = try await ASPServer(name: "AuditASP", interface: "ltoudp", localNode: 1, network: 100, ioFactory: { io })
+        let sessionTask = Task<(any AFPServerSession)?, Never> {
+            for await s in server.incomingSessions { return s }
+            return nil
+        }
+        try await server.startListening()
+        defer { Task { await server.stopListening() } }
+        func inject(id: UInt16, userBytes: UInt32) async {
+            await io.inject(AppleTalkDatagram(
+                sourceNet: 100, sourceNode: 42, sourceSocket: 130,
+                destinationNet: 100, destinationNode: 1, destinationSocket: 250,
+                protocolType: DDPConstants.protocolATP,
+                payload: ATPPacketBuilder.requestPacket(
+                    transactionID: id, userBytes: userBytes, payload: Data([1]), exactlyOnce: true, bitmap: 1
+                )
+            ))
+        }
+        let open = ATPHeader.userBytes(ASPConstants.functionOpen, 130, 1, 0)
+        await inject(id: 1, userBytes: open)
+        let session = try #require(await sessionTask.value)
+        await inject(id: 2, userBytes: ATPHeader.userBytes(ASPConstants.functionCommand, session.sessionID, 0, 1))
+        _ = try await session.receiveCommand()
+        try await session.sendResponse(.success(Data("SECRET".utf8)))
+        try #require(await io.waitForSent(count: 2))
+
+        await inject(id: 2, userBytes: open)
+        try #require(await io.waitForSent(count: 3))
+        let reply = try #require(ATPHeader(data: await io.sent[2].payload))
+        #expect(reply.payload.isEmpty)
+        await server.stopListening()
+    }
+
     @Test("ASPServer WriteContinue honors STS immediate retransmit and sends TRel to TResp.source (Ch. 9 p. 9-23)")
     func writeContinueSTSandTRelSourceRouting() async throws {
         let io = AuditASPIO()
