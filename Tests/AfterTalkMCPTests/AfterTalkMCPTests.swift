@@ -1524,7 +1524,6 @@ struct AfterTalkMCPTests {
         let alice = try NodeIdentity()
         let peer = TrustedPeerRecord(
             peerID: alice.peerID,
-            encryptionPublicKeyHex: alice.encryptionPublicKey.p2pHexString,
             displayName: "Alice",
             zoneName: "AliceLab",
             note: "",

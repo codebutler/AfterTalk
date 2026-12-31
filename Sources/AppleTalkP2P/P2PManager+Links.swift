@@ -8,6 +8,7 @@ import AFPServer
 import AppleTalkCore
 import AppleTalkRouter
 import Foundation
+import HybridCrypto
 import Logging
 
 extension P2PManager {
@@ -89,7 +90,6 @@ extension P2PManager {
         p2pLogger.info("Link to \(key.prefix(12)) is not up; offering again (attempt \(failure.attempts))")
         await replaceLink(
             peerID: key,
-            encryptionPublicKeyHex: peer.encryptionPublicKeyHex,
             displayName: peer.displayName,
             isPublicGuest: false
         )
@@ -98,7 +98,6 @@ extension P2PManager {
     /// Discards a peer's link and sends a fresh offer.
     func replaceLink(
         peerID key: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         isPublicGuest: Bool
     ) async {
@@ -110,7 +109,6 @@ extension P2PManager {
         }
         await launchPeerConnection(
             peerID: key,
-            encryptionPublicKeyHex: encryptionPublicKeyHex,
             displayName: displayName,
             isPublicGuest: isPublicGuest
         )
@@ -122,14 +120,12 @@ extension P2PManager {
     /// its own task and does not hold up the caller, usually the signaling loop.
     func launchPeerConnection(
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         isPublicGuest: Bool
     ) async {
         let connect: @Sendable () async -> Void = { [weak self] in
             await self?.initiatePeerConnection(
                 peerID: peerID,
-                encryptionPublicKeyHex: encryptionPublicKeyHex,
                 displayName: displayName,
                 isPublicGuest: isPublicGuest
             )
@@ -159,7 +155,6 @@ extension P2PManager {
 
     func initiatePeerConnection(
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         isPublicGuest: Bool
     ) async {
@@ -169,21 +164,23 @@ extension P2PManager {
             await endGuestSession(peerID: key)
         }
         guard isRunning, activeSessions[key] == nil else { return }
+        guard let keys = publicKeys(of: key) else {
+            // The link is opened once they arrive.
+            await requestKeys(of: key)
+            return
+        }
 
         if inMemoryPeerNetwork != nil {
             let nonce = "mem-\(TrysteroTopics.pairwiseTopicHash(identity.peerID, key).prefix(12))"
             await establishInMemorySession(
                 peerID: key,
-                encryptionPublicKeyHex: encryptionPublicKeyHex,
                 displayName: displayName,
                 isPublicGuest: isPublicGuest,
                 sessionNonce: nonce
             )
             // Also emit pairwise offer signal so the counterpart opens its side
             await publishSignal(
-                PairwiseSignalMessage(kind: .offer, fromPeerID: identity.peerID, sessionNonce: nonce),
-                to: key,
-                encryptionPublicKeyHex: encryptionPublicKeyHex
+                PairwiseSignal(kind: .offer, sessionNonce: nonce), to: key
             )
             return
         }
@@ -202,7 +199,6 @@ extension P2PManager {
             nonce: sessionNonce,
             transport: transport,
             isOfferer: true,
-            localOfferSDP: nil,
             answered: false
         )
 
@@ -213,7 +209,12 @@ extension P2PManager {
                 await transport.close()
                 return
             }
-            cur.localOfferSDP = offerSDP
+            let offerKey = try XWingPrivateKey()
+            let offer = try PairwiseSignal(
+                kind: .offer, sessionNonce: sessionNonce, sdp: offerSDP, keyExchange: offerKey.publicKey
+            ).signed(by: identity, to: keys)
+            cur.offer = offer
+            cur.offerKey = offerKey
             pendingWebRTCTransports[key] = cur
             // Publishing without a relay succeeds silently; `recoverLinks` sends a new offer once
             // one is connected.
@@ -226,17 +227,10 @@ extension P2PManager {
                 return
             }
 
-            await publishSignal(
-                PairwiseSignalMessage(
-                    kind: .offer, fromPeerID: identity.peerID, sessionNonce: sessionNonce, sdp: offerSDP
-                ),
-                to: key,
-                encryptionPublicKeyHex: encryptionPublicKeyHex
-            )
+            await publishSignal(offer, to: key)
 
             await activateSession(
                 peerID: key,
-                encryptionPublicKeyHex: encryptionPublicKeyHex,
                 displayName: displayName,
                 isPublicGuest: isPublicGuest,
                 sessionNonce: sessionNonce,
@@ -253,7 +247,6 @@ extension P2PManager {
 
     func establishInMemorySession(
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         isPublicGuest: Bool,
         sessionNonce: String
@@ -268,7 +261,6 @@ extension P2PManager {
         let link = await net.connect(localPeerID: identity.peerID, remotePeerID: key)
         await activateSession(
             peerID: key,
-            encryptionPublicKeyHex: encryptionPublicKeyHex,
             displayName: displayName,
             isPublicGuest: isPublicGuest,
             sessionNonce: sessionNonce,
@@ -297,7 +289,6 @@ extension P2PManager {
     /// Makes `link` the session of a peer: attaches it to the service and, if allowed, the router.
     func activateSession(
         peerID: String,
-        encryptionPublicKeyHex: String,
         displayName: String,
         isPublicGuest: Bool,
         sessionNonce: String,
@@ -357,7 +348,6 @@ extension P2PManager {
         var session = PeerSession(
             peerID: key,
             displayName: displayName,
-            encryptionPublicKeyHex: encryptionPublicKeyHex,
             isPublicGuest: isPublicGuest,
             sessionNonce: sessionNonce,
             linkFanout: fanout,

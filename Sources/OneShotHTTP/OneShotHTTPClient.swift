@@ -14,6 +14,7 @@ import NIOCore
 import NIOHTTP1
 import NIOPosix
 import NIOSSL
+import HybridCrypto
 
 /// Sends single HTTP(S) requests, each on a connection of its own. Does not follow redirects.
 public enum OneShotHTTPClient {
@@ -93,7 +94,7 @@ public enum OneShotHTTPClient {
 
         do {
             let sslContext = target.usesTLS
-                ? try NIOSSLContext(configuration: TLSConfiguration.makeClientConfiguration())
+                ? try NIOSSLContext(configuration: TLSConfiguration.makeHybridClientConfiguration())
                 : nil
             let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
                 .connectTimeout(timeout)

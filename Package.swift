@@ -40,10 +40,28 @@ var packageTargets: [Target] = [
         path: "Sources/CLinuxCapabilities"
     ),
 
+    // ML-DSA-65 and ML-KEM-768 from swift-nio-ssl's BoringSSL, for macOS versions before 26 too
+    .target(
+        name: "CPostQuantum",
+        dependencies: [.product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI))],
+        path: "Sources/CPostQuantum"
+    ),
+
+    // Hybrid (post-quantum and classical) keys, signatures and encrypted records
+    .target(
+        name: "HybridCrypto",
+        dependencies: [
+            .target(name: "CPostQuantum", condition: .when(platforms: nonWASI)),
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
+        ]
+    ),
+
     // One HTTP(S) request per connection over SwiftNIO, for telemetry, crash reports and update checks
     .target(
         name: "OneShotHTTP",
         dependencies: [
+            .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -128,6 +146,7 @@ var packageTargets: [Target] = [
             "AppleTalkRouter",
             "AFPServer",
             "Utilities",
+            .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             .product(name: "Logging", package: "swift-log"),
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -244,6 +263,7 @@ var packageTargets: [Target] = [
     .target(
         name: "RetroProxy",
         dependencies: [
+            .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "SwiftSoup", package: "SwiftSoup", condition: .when(platforms: nonWASI)),
@@ -313,6 +333,7 @@ var packageTargets: [Target] = [
     .target(
         name: "AfterTalkClient",
         dependencies: [
+            .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             "AFPProtocol",
             "AFPSession",
             "AppleTalkCore",
@@ -352,11 +373,13 @@ var packageTargets: [Target] = [
             "ARAPServer",
             "NetBootServer",
             "RetroProxy",
+            .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             "Utilities",
             "Shared",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOConcurrencyHelpers", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOWebSocket", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -635,9 +658,18 @@ var packageTargets: [Target] = [
         ]
     ),
     .testTarget(
+        name: "HybridCryptoTests",
+        dependencies: [
+            "HybridCrypto",
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
+        ],
+        resources: [.copy("Vectors")]
+    ),
+    .testTarget(
         name: "AppleTalkP2PTests",
         dependencies: [
             "TestSupport",
+            "HybridCrypto",
             "AppleTalkP2P", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
@@ -681,6 +713,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "TestSupport",
             "AfterTalkDaemon",
+            "HybridCrypto",
             "AfterTalkClient",
             "AFPProtocol",
             "AFPServer",
@@ -700,6 +733,7 @@ var packageTargets: [Target] = [
             .product(name: "NIOEmbedded", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOTLS", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
             .product(name: "Logging", package: "swift-log"),
         ]

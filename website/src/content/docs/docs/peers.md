@@ -5,7 +5,7 @@ description: Link your vintage Mac network directly to a friend’s over the int
 
 Link your vintage Mac network directly to a friend’s over the internet with a single invite code — no port forwarding, VPN, or central server required. Their Macs show up right in your Chooser so you can share files, print across town, or play classic LAN games like [Marathon](https://macintoshgarden.org/games/marathon) and [Bolo](https://macintoshgarden.org/games/bolo).
 
-Connections are end-to-end encrypted and isolated per peer. Friends who connect to you can’t reach one another through your computer, and you control which folders, printers, and local Macs each person can access. When local AppleTalk network linking is enabled, AfterTalk only shares directly connected local segments and never leaks remote networks learned from external routers such as Apple Internet Router or GlobalTalk.
+Connections are end-to-end encrypted, also against future quantum computers, and isolated per peer. Friends who connect to you can’t reach one another through your computer, and you control which folders, printers, and local Macs each person can access. When local AppleTalk network linking is enabled, AfterTalk only shares directly connected local segments and never leaks remote networks learned from external routers such as Apple Internet Router or GlobalTalk.
 
 ## Link with a friend
 
@@ -20,6 +20,8 @@ Connections are end-to-end encrypted and isolated per peer. Friends who connect 
 **Settings → Peers → Directory** lists people who are online now. Double-click one whose **Access** is **Public** and click **Connect** to visit as a guest, with no approval needed. The **Status** column changes to **Connecting…** and then **Connected**; double-click the peer again and click **Open in Chooser** to browse the folders it shares with everyone.
 
 Both sides need matching versions of AfterTalk. A peer whose **Status** is **Incompatible** cannot be reached until one side updates; double-click it to see which one. If yours is the outdated side, update AfterTalk, or reload the page if you use it in a browser.
+
+A request to a peer code shows **Not sent** in **Requests** until AfterTalk has received that peer’s public keys. It goes out by itself as soon as they arrive, which can take until your friend is online for the first time.
 
 If the peer doesn’t answer within about a minute, AfterTalk tells you. The peer may have just gone offline or be behind a firewall.
 
@@ -62,6 +64,14 @@ Classic AppleTalk lockstep games like **Marathon** and **Bolo** rely on unbatche
 ![Peers Activity window in AfterTalk showing connected direct and relayed peers, AppleTalk network aliases, and Open in Chooser](/AfterTalk/gui/dark/peers-activity.png)
 
 *Peers Activity showing direct and relayed connections*
+
+## How connections are protected
+
+Every key exchange and every signature combines a well-tested elliptic-curve algorithm with a new post-quantum one: X25519 with ML-KEM-768, and Ed25519 with ML-DSA-65. An attacker would have to break both. Someone who records your traffic today can’t decrypt it later with a quantum computer.
+
+Your peer code is a fingerprint of your public keys. Since a code only fits the keys it was made from, nobody on the relays can put other keys in their place. AfterTalk encrypts files, print jobs and game traffic itself, on top of the encryption that WebRTC adds.
+
+This arrived with protocol version 4, which replaced all earlier keys. Peers from older versions have to update, exchange new peer codes and approve each other again. The [protocol specification](https://github.com/codebutler/AfterTalk/blob/main/docs/P2P_PROTOCOL.md) has every detail.
 
 ## Manage peers from Terminal
 

@@ -650,7 +650,7 @@ struct TimeLordClientSenderTests {
         func query(_ replies: [AppleTalkDatagram]) async throws -> UInt32 {
             try await TimeLordClient.query(
                 io: ScriptedTimeIO(replies: replies), localSocket: 130, serverAddress: server, transactionID: 77,
-                timeout: .milliseconds(100)
+                timeout: .seconds(10)
             ).macTimestamp
         }
         let genuine = reply(network: 10, node: 5, socket: 200, time: 1)

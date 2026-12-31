@@ -10,7 +10,9 @@
 
 #if !os(WASI)
 
+import Crypto
 import Foundation
+import HybridCrypto
 import Testing
 import AppleTalkP2P
 @testable import AfterTalkDaemon
@@ -59,7 +61,7 @@ struct Phase1ControlPlaneTests {
         #expect(try AdminWireFraming.decodeControl(ackFrame) == ack)
     }
 
-    @Test("Single-use aftadmin1... pairing verifies HMAC+Ed25519 and burns immediately on use")
+    @Test("Single-use aftadmin1... pairing verifies its HMAC proof and burns immediately on use")
     func singleUseAdminPairingAndBurn() throws {
         let daemonID = try NodeIdentity()
         let clientID = try NodeIdentity()
@@ -76,7 +78,7 @@ struct Phase1ControlPlaneTests {
         // Key parses cleanly both as raw aftadmin1... and as aftertalk://admin/... URI.
         let parsedFromKey = try AdminPairingKey.parse(created.adminKey)
         let parsedFromURI = try AdminPairingKey.parse(created.adminURI)
-        #expect(parsedFromKey.daemonPublicKeyBytes == pairingKey.daemonPublicKeyBytes)
+        #expect(parsedFromKey.daemonID == daemonID.keys.publicKeys.id)
         #expect(parsedFromKey.oneTimeSecret == pairingKey.oneTimeSecret)
         #expect(parsedFromURI == pairingKey)
         #expect(parsedFromURI.hostNameHint == "Studio Pi")
@@ -85,16 +87,22 @@ struct Phase1ControlPlaneTests {
         #expect(pendingInvite.secretHashHex == AdminPairingAuthority.sha256Hex(pairingKey.oneTimeSecret))
 
         // First use succeeds, burns the invite, and records client in authorizedAdmins.
-        let req = try AdminPairingAuthority.makePairingRequest(
-            clientIdentity: clientID,
-            clientLabel: "Eric's MacBook",
-            pairingKey: parsedFromKey
+        let transcriptHash = Data(repeating: 5, count: 32)
+        let proof = AdminPairingAuthority.pairingProof(
+            secretHash: Data(SHA256.hash(data: parsedFromKey.oneTimeSecret)), clientID: clientID.keys.publicKeys.id,
+            daemonID: parsedFromKey.daemonID, transcriptHash: transcriptHash
         )
-        let result = try AdminPairingAuthority.verifyAndConsumePairing(
-            request: req,
-            daemonIdentity: daemonID,
-            config: &cfg
-        )
+        func pair(as client: NodeIdentity, transcriptHash: Data) throws -> AdminPairingResult {
+            try AdminPairingAuthority.verifyAndConsumePairing(
+                clientID: client.keys.publicKeys.id, clientLabel: "Test MacBook", pairingProof: proof,
+                transcriptHash: transcriptHash, daemonIdentity: daemonID, config: &cfg
+            )
+        }
+        // The proof is for one client and one connection.
+        #expect(throws: DaemonError.self) { try pair(as: NodeIdentity(), transcriptHash: transcriptHash) }
+        #expect(throws: DaemonError.self) { try pair(as: clientID, transcriptHash: Data(count: 32)) }
+        #expect(cfg.remoteManagement.pendingInvites.count == 1)
+        let result = try pair(as: clientID, transcriptHash: transcriptHash)
         #expect(result.role == .admin)
         #expect(cfg.remoteManagement.pendingInvites.isEmpty)
         #expect(cfg.remoteManagement.authorizedAdmins.count == 1)
@@ -102,11 +110,7 @@ struct Phase1ControlPlaneTests {
 
         // Second use (replay) MUST fail because the single-use key was burned.
         #expect(throws: DaemonError.self) {
-            _ = try AdminPairingAuthority.verifyAndConsumePairing(
-                request: req,
-                daemonIdentity: daemonID,
-                config: &cfg
-            )
+            _ = try pair(as: clientID, transcriptHash: transcriptHash)
         }
     }
 
@@ -174,6 +178,10 @@ struct Phase1ControlPlaneTests {
             enableSTUN: false,
             bindAddress: "127.0.0.1"
         )
+
+        let secrets = SessionSecrets(sharedSecret: SymmetricKey(size: .bits256), transcriptHash: Data())
+        await offerer.secure(with: secrets, as: .initiator)
+        await answerer.secure(with: secrets, as: .responder)
 
         let cfg = DaemonConfig(hostName: "WebRTC Studio Pi")
         let supervisor = DaemonSupervisor(config: cfg)

@@ -5,13 +5,13 @@
 //   `admin-crypto.mjs`, `admin-webrtc.mjs`) at `/admin/`.
 // - Verifies 0 console errors, 0 uncaught page errors, 0 WebGL errors, and 0 custom HTML
 //   form/table elements (100% real Swift/ImGui WebGL2 canvas rendering!).
-// - Verifies persistent Ed25519 identity created and retained across page reload in IndexedDB.
+// - Verifies that a persistent identity is created and retained across page reload in IndexedDB.
 // - Captures paired Light & Dark 2x Retina WebGL2 screenshots of:
 //     1. Default pure-P2P single-box 3-line `Connect to Remote Host` (`browser-admin-pair-{light,dark}.png`)
 //     2. Connected `AfterTalk — <Host>` (`browser-admin-connected-{light,dark}.png`)
 // - When `LIVE_WS_URL` + `LIVE_ADMIN_KEY` are supplied (real compiled `aft daemon --listen`),
 //   connects LIVE over real TLS `wss://` with CBOR pairing + `getStatus`, verifies single-use
-//   burn replay rejection, AND verifies subsequent Ed25519 mutual-auth reconnect without an invite key!
+//   burn replay rejection, AND verifies the next sign-in without an invite key!
 // - When `LIVE_AFT_BIN` (a compiled `aft`) is supplied, starts `aft daemon run` with a relay on this
 //   computer and signs in over WebRTC: with an admin key, after a reload without it, and with keys
 //   that name another daemon, which must fail before the page has sent any proof.
@@ -25,7 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { bech32Encode, parseAdminPairingKey } from './admin-crypto.mjs';
+import { makeAdminPairingKey, parseAdminPairingKey } from './admin-crypto.mjs';
 import { startLocalNostrRelay } from '../demo/test-nostr-relay.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -132,10 +132,10 @@ async function startDaemon() {
   return { adminKey, invite, stop };
 }
 
-/** Same key with another daemon's public key in it. */
+/** Same key with another daemon's ID in it. */
 function keyForAnotherDaemon(adminKey) {
   const { oneTimeSecret } = parseAdminPairingKey(adminKey);
-  return bech32Encode('aftadmin', new Uint8Array([1, ...crypto.getRandomValues(new Uint8Array(32)), ...oneTimeSecret]));
+  return makeAdminPairingKey(crypto.getRandomValues(new Uint8Array(32)), oneTimeSecret);
 }
 
 const waitForSession = (page) => page.waitForFunction(
@@ -147,15 +147,31 @@ const waitForSession = (page) => page.waitForFunction(
   { timeout: 40_000 },
 ).then(() => page.evaluate(() => window.__AFTERTALK_ADMIN_LIVE_SESSION__));
 
-/** Top-level field names of the CBOR frames that the page sent on `"admin"` channels. */
+/** What the page sent on `"admin"` channels: `hello`, which is readable, or `other`. */
 const sentFrames = (page) => page.evaluate(async () => {
   const { cborDecode } = await import('./admin-cbor.mjs');
   return window.__SENT_ADMIN_FRAMES__.map((bytes) => {
-    // Frames after the handshake have another format.
-    try { return Object.keys(cborDecode(new Uint8Array(bytes))); } catch { return ['other']; }
+    try {
+      const names = Object.keys(cborDecode(new Uint8Array(bytes)) ?? {}).sort().join();
+      return names === 'handshake_version,key_exchange' ? 'hello' : 'other';
+    } catch {
+      return 'other';
+    }
   });
 });
-const sentProof = (frames) => frames.some((keys) => keys.includes('pair') || keys.includes('auth'));
+
+/** Everything after the hello is encrypted: the name of the page and its requests must not show. */
+async function verifyFramesAreEncrypted(page) {
+  const frames = await sentFrames(page);
+  if (frames[0] !== 'hello' || frames.length < 3 || frames.slice(1).includes('hello')) {
+    throw new Error(`Unexpected handshake: ${JSON.stringify(frames)}`);
+  }
+  const readable = await page.evaluate(() => window.__SENT_ADMIN_FRAMES__.some((bytes) => {
+    const text = new TextDecoder('latin1').decode(new Uint8Array(bytes));
+    return ['Browser Admin', 'client_keys', 'request', 'getStatus'].some((word) => text.includes(word));
+  }));
+  if (readable) throw new Error('The page sent readable frames after the hello.');
+}
 
 async function verifyWebRTCSignIn(page, daemon) {
   // 1. First sign-in with the single-use key, typed into the app.
@@ -164,7 +180,7 @@ async function verifyWebRTCSignIn(page, daemon) {
   if (!paired.pairedFresh || paired.transport !== 'p2p_direct' || paired.hostName !== 'Browser Test Host') {
     throw new Error(`Unexpected first session: ${JSON.stringify(paired)}`);
   }
-  if (!sentProof(await sentFrames(page))) throw new Error('The recorder missed the proof of the first sign-in.');
+  await verifyFramesAreEncrypted(page);
   for (const scheme of ['light', 'dark']) {
     await page.evaluate((m) => window.afterTalkGUI.setAppearanceMode(m), scheme);
     await page.waitForTimeout(350);
@@ -175,14 +191,11 @@ async function verifyWebRTCSignIn(page, daemon) {
   // 2. After a reload the page signs in by itself with its saved identity.
   await page.reload({ waitUntil: 'domcontentloaded' });
   const reconnected = await waitForSession(page);
-  const reconnectFrames = await sentFrames(page);
-  if (reconnected.pairedFresh || !reconnectFrames.some((keys) => keys.includes('auth')) || reconnectFrames.some((keys) => keys.includes('pair'))) {
-    throw new Error(`Expected a reconnect without the key, got: ${JSON.stringify({ reconnected, reconnectFrames })}`);
-  }
+  if (reconnected.pairedFresh) throw new Error(`Expected a reconnect without the key, got: ${JSON.stringify(reconnected)}`);
+  await verifyFramesAreEncrypted(page);
   console.log('LIVE_WEBRTC_RECONNECTED_WITHOUT_KEY');
 
-  // 3. A key that names another daemon. The real daemon sees the offer on its own topic but does
-  //    not answer, because the signed offer is not for it.
+  // 3. A key that names another daemon. The relay has no keys for that ID, so nothing is offered.
   await page.evaluate(() => { window.afterTalkGUI.adminDisconnect(); window.__SENT_ADMIN_FRAMES__.length = 0; });
   const wrongKey = keyForAnotherDaemon(daemon.invite());
   await page.evaluate((k) => window.afterTalkGUI.adminConnectKey(k), wrongKey);
@@ -192,13 +205,13 @@ async function verifyWebRTCSignIn(page, daemon) {
   console.log('LIVE_WEBRTC_WRONG_KEY_UNANSWERED:', await page.evaluate(() => window.__AFTERTALK_ADMIN_LAST_ERROR__));
 
   // 4. The same with a channel that does reach a daemon, but not the one of the key: signaling uses
-  //    the real daemon's key and the handshake expects the other one.
+  //    the real daemon's ID and the handshake expects the other one.
   const refusal = await page.evaluate(async ({ realKey, otherKey }) => {
     const { loadOrCreateBrowserIdentity, parseAdminPairingKey: parse } = await import('./admin-crypto.mjs');
     const transport = new window.__AFTERTALK_ADMIN_TRANSPORT_CLASS__();
     const authenticate = transport._authenticate.bind(transport);
     transport._authenticate = (options) => authenticate({
-      ...options, credential: { ...options.credential, daemonPub: parse(otherKey).daemonPubKey },
+      ...options, credential: { ...options.credential, daemonPeerID: parse(otherKey).daemonPeerID },
     });
     try {
       await transport.connectAndHandshakeP2P({
@@ -210,7 +223,7 @@ async function verifyWebRTCSignIn(page, daemon) {
     }
   }, { realKey: daemon.invite(), otherKey: wrongKey });
   frames = await sentFrames(page);
-  if (!refusal?.includes('signature does not match') || frames.length !== 1 || sentProof(frames)) {
+  if (!refusal?.includes('is not the paired host') || frames.join() !== 'hello') {
     throw new Error(`Expected a refusal after the hello, got: ${JSON.stringify({ refusal, frames })}`);
   }
   console.log('LIVE_WEBRTC_WRONG_DAEMON_REFUSED:', refusal);
@@ -234,8 +247,8 @@ const errors = [];
 let daemon = null;
 
 try {
-  // Use one persistent context when testing live single-use burn + Ed25519 reconnect so IndexedDB
-  // retains the paired browser Ed25519 key across Light/Dark & reload checks.
+  // Use one persistent context when testing live single-use burn + reconnect so IndexedDB
+  // retains the paired browser identity across Light/Dark & reload checks.
   const context = await browser.newContext({
     viewport: { width: 920, height: 640 },
     deviceScaleFactor: 2,
@@ -280,7 +293,7 @@ try {
     throw new Error(`Expected aft1... peer code, got ${firstID.peerCode}`);
   }
 
-  // Reload and verify IndexedDB persists the exact same Ed25519 identity
+  // Reload and verify IndexedDB persists the exact same identity
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(
     () => Boolean(window.__AFTERTALK_ADMIN_READY__ && window.afterTalkGUI?.isReady && window.afterTalkGUI.getStats().frameCount >= 10),
@@ -301,10 +314,8 @@ try {
     await page.screenshot({ path: path.join(outDir, `browser-admin-pair-${scheme}.png`) });
   }
 
-  const samplePayload = new Uint8Array(65);
-  samplePayload[0] = 0x01;
-  for (let i = 1; i < 65; i++) samplePayload[i] = (i * 13) & 0xff;
-  const sampleKey = liveAdminKey || bech32Encode('aftadmin', samplePayload);
+  const sampleBytes = (first) => Uint8Array.from({ length: 32 }, (_, i) => ((first + i) * 13) & 0xff);
+  const sampleKey = liveAdminKey || makeAdminPairingKey(sampleBytes(1), sampleBytes(33));
 
   if (liveAftBin) {
     daemon = await startDaemon();
@@ -354,7 +365,7 @@ try {
       throw new Error(`Expected burned-key rejection, got: ${replayErr}`);
     }
 
-    // Verify mutual Ed25519 reconnect WITHOUT an invite key (using persisted IndexedDB identity!)
+    // Verify the reconnect WITHOUT an invite key (using persisted IndexedDB identity!)
     await page.evaluate(({ ws, fp }) => {
       window.afterTalkGUI.setAdminPrefillKey('');
       window.afterTalkGUI.setAdminLANDraft(ws, fp);
@@ -365,9 +376,9 @@ try {
       { timeout: 15000 }
     );
     const reconnected = await page.evaluate(() => window.__AFTERTALK_ADMIN_LIVE_SESSION__);
-    console.log('LIVE_WASM_WSS_ED25519_RECONNECTED:', JSON.stringify(reconnected));
+    console.log('LIVE_WASM_WSS_RECONNECTED:', JSON.stringify(reconnected));
     if (reconnected.pairedFresh) {
-      throw new Error('Expected mutual Ed25519 auth reconnect (pairedFresh=false)');
+      throw new Error('Expected a reconnect with the saved identity (pairedFresh=false)');
     }
     console.log('LIVE_BROWSER_PEER_CODE:', secondID.peerCode);
   } else {

@@ -1,17 +1,15 @@
 // P2PIdentity.swift
 // AppleTalkP2P
 //
-// Persistent Ed25519/X25519 node identity, Bech32 `aft1...` peer codes,
-// short fingerprints (A7F2-91C4), passphrase-protected Export/Import,
-// pure-Swift BIP-340 secp256k1 Nostr relay event signing, and NIP-13 PoW.
+// The persistent identity of a node (its keys are `NodeKeys` in HybridCrypto), Bech32 `aft1...`
+// peer codes, passphrase-protected Export/Import, and pure-Swift BIP-340 secp256k1 signing of Nostr
+// relay events.
 
 #if !os(WASI)
 
 public import Foundation
-public import Crypto
-#if canImport(CommonCrypto)
-import CommonCrypto
-#endif
+import Crypto
+public import HybridCrypto
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -39,6 +37,8 @@ public enum P2PIdentityError: Error, LocalizedError, Sendable {
     case invalidBackupFormat
     case wrongBackupPassphrase
     case signatureFailed
+    /// A peer's public keys have not been found yet.
+    case missingPeerKeys
     /// An identity file exists but cannot be read or decoded; it is left untouched.
     case unreadableIdentityFile(String)
     case unavailableOnWASI(String)
@@ -50,9 +50,10 @@ public enum P2PIdentityError: Error, LocalizedError, Sendable {
         case .invalidPeerCode(let s): return "Invalid AfterTalk peer code: '\(s)'"
         case .unreadablePeerReference: return "This is not a valid AfterTalk peer code or invite link."
         case .unreadablePairingCode: return "This is not a valid AfterTalk pairing code."
-        case .invalidKeyLength: return "Expected a 32-byte Ed25519 key."
+        case .invalidKeyLength: return "Expected a 32-byte seed."
         case .invalidBackupFormat: return "Corrupted or unsupported identity backup file."
         case .wrongBackupPassphrase: return "Incorrect passphrase for identity backup."
+        case .missingPeerKeys: return "The keys of this peer have not been found yet."
         case .signatureFailed: return "Cryptographic signature operation failed."
         case .unreadableIdentityFile(let path):
             return "The P2P identity file '\(path)' cannot be read or is damaged. Restore it from a backup, or move it away to start with a new peer code."
@@ -150,27 +151,18 @@ public enum Bech32 {
 // MARK: - Parsed Peer Code / Invite URI
 
 public struct ParsedPeerReference: Equatable, Sendable {
-    /// Lowercase 64-char hex Ed25519 public key (canonical Peer ID).
+    /// Canonical peer ID, 64 lowercase hex digits.
     public let peerID: String
-    /// Raw 32-byte Ed25519 public key.
-    public let signingPublicKey: Data
-    /// Raw 32-byte X25519 encryption public key (included in full peer codes & invite URIs).
-    public let encryptionPublicKey: Data?
+    /// False for a bare peer ID, which is how entries of the public Directory are named.
+    public let isPeerCode: Bool
     /// Optional single-use auto-approve invite token.
     public let inviteToken: String?
     /// Optional friendly display name hint carried in URI.
     public let displayNameHint: String?
 
-    public init(
-        peerID: String,
-        signingPublicKey: Data,
-        encryptionPublicKey: Data? = nil,
-        inviteToken: String? = nil,
-        displayNameHint: String? = nil
-    ) {
+    public init(peerID: String, isPeerCode: Bool, inviteToken: String? = nil, displayNameHint: String? = nil) {
         self.peerID = peerID
-        self.signingPublicKey = signingPublicKey
-        self.encryptionPublicKey = encryptionPublicKey
+        self.isPeerCode = isPeerCode
         self.inviteToken = inviteToken
         self.displayNameHint = displayNameHint
     }
@@ -180,130 +172,35 @@ public struct ParsedPeerReference: Equatable, Sendable {
 
 // MARK: - NodeIdentity
 
-/// Persistent cryptographic identity for an AfterTalk P2P node.
-/// Stores a single 32-byte Ed25519 seed and deterministically derives the companion
-/// X25519 encryption key via HKDF-SHA256 so backup/restore is a single key.
+/// The persistent identity of an AfterTalk node: one 32-byte seed, from which all its keys follow
+/// (`NodeKeys`), so that a backup holds a single secret.
 public struct NodeIdentity: Sendable, Equatable {
-    /// 32-byte raw Ed25519 private seed.
     public let seed: Data
-    /// 32-byte Ed25519 public key.
-    public let signingPublicKey: Data
-    /// 32-byte X25519 public key (for sealed Trust Inbox & pairwise signaling ECDH).
-    public let encryptionPublicKey: Data
-
-    /// Canonical lowercase hex peer ID (64 chars = Ed25519 public key hex).
-    public var peerID: String { signingPublicKey.p2pHexString }
+    public let keys: NodeKeys
+    /// The hash of the public keys, as 64 lowercase hex digits (`docs/P2P_PROTOCOL.md` §2.1).
+    public let peerID: String
 
     /// Human-verifiable short fingerprint (e.g., `"A7F2-91C4"`).
-    public var fingerprint: String { Self.fingerprint(for: signingPublicKey) }
+    public var fingerprint: String { Self.fingerprint(for: keys.publicKeys.id) }
+    /// Compact Bech32 peer code (`aft1...`), which holds the peer ID.
+    public var peerCode: String { Self.peerCode(for: keys.publicKeys.id) }
+    /// Deterministic collision-resistant virtual AppleTalk network (10000...64999) for a node that
+    /// is not bridged.
+    public var defaultVirtualNetwork: UInt16 { Self.defaultVirtualNetwork(for: keys.publicKeys.id) }
+    /// Deterministic virtual AppleTalk node ID (1...253).
+    public var defaultVirtualNode: UInt8 { Self.defaultVirtualNode(for: keys.publicKeys.id) }
 
-    /// Compact Bech32 peer code (`aft1...`) encoding both 32-byte Ed25519 + 32-byte X25519 pubkeys.
-    public var peerCode: String {
-        var payload = Data()
-        payload.append(signingPublicKey)
-        payload.append(encryptionPublicKey)
-        return Bech32.encode(hrp: "aft", data: payload)
-    }
-
-    /// Deterministic collision-resistant virtual AppleTalk network (10000...64999)
-    /// derived from `SHA-256(signingPublicKey)` for non-bridged P2P nodes.
-    public var defaultVirtualNetwork: UInt16 {
-        Self.defaultVirtualNetwork(for: signingPublicKey)
-    }
-
-    /// Deterministic virtual AppleTalk node ID (1...253) derived from `SHA-256(signingPublicKey)`.
-    public var defaultVirtualNode: UInt8 {
-        Self.defaultVirtualNode(for: signingPublicKey)
-    }
-
+    /// - Parameter seed: Nil for a new random identity.
     public init(seed: Data? = nil) throws {
-        let rawSeed: Data
-        if let seed {
-            guard seed.count == 32 else { throw P2PIdentityError.invalidKeyLength }
-            rawSeed = seed
-        } else {
-            let key = Curve25519.Signing.PrivateKey()
-            rawSeed = key.rawRepresentation
-        }
-        let signing = try Curve25519.Signing.PrivateKey(rawRepresentation: rawSeed)
-        let x25519Seed = Self.deriveEncryptionSeed(from: rawSeed)
-        let agreement = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: x25519Seed)
-        self.seed = rawSeed
-        self.signingPublicKey = signing.publicKey.rawRepresentation
-        self.encryptionPublicKey = agreement.publicKey.rawRepresentation
+        let seed = seed ?? SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        guard seed.count == 32 else { throw P2PIdentityError.invalidKeyLength }
+        self.seed = seed
+        keys = try NodeKeys(seed: seed)
+        peerID = keys.publicKeys.peerID
     }
 
-    public func signingPrivateKey() throws -> Curve25519.Signing.PrivateKey {
-        try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
-    }
-
-    public func encryptionPrivateKey() throws -> Curve25519.KeyAgreement.PrivateKey {
-        try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Self.deriveEncryptionSeed(from: seed))
-    }
-
-    public func sign(_ message: Data) throws -> Data {
-        let key = try signingPrivateKey()
-        return try key.signature(for: message)
-    }
-
-    public static func verify(signature: Data, for message: Data, publicKey: Data) -> Bool {
-        guard let key = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey) else {
-            return false
-        }
-        return key.isValidSignature(signature, for: message)
-    }
-
-    /// Derive shared 32-byte pairwise symmetric key `K_AB = HKDF-SHA256(X25519(myPriv, peerEncPub), info)`.
-    public func derivePairwiseKey(peerEncryptionPublicKey: Data, info: String = "aftertalk.pair.v1") throws -> SymmetricKey {
-        let myKey = try encryptionPrivateKey()
-        let theirKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peerEncryptionPublicKey)
-        let secret = try myKey.sharedSecretFromKeyAgreement(with: theirKey)
-        return secret.hkdfDerivedSymmetricKey(
-            using: SHA256.self,
-            salt: Data("aftertalk.p2p.salt.v1".utf8),
-            sharedInfo: Data(info.utf8),
-            outputByteCount: 32
-        )
-    }
-
-    /// X25519 ephemeral sealed box encryption (sender uses ephemeral keypair so relays
-    /// cannot link sender identity; authenticated inner Ed25519 signature verifies sender).
-    /// Wire format: `[32B ephemeral X25519 pub][12B nonce][ciphertext][16B GCM tag]`.
-    public static func seal(plaintext: Data, toRecipientEncryptionKey recipientPub: Data) throws -> Data {
-        let eph = Curve25519.KeyAgreement.PrivateKey()
-        let theirPub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: recipientPub)
-        let shared = try eph.sharedSecretFromKeyAgreement(with: theirPub)
-        let sym = shared.hkdfDerivedSymmetricKey(
-            using: SHA256.self,
-            salt: eph.publicKey.rawRepresentation + recipientPub,
-            sharedInfo: Data("aftertalk.inbox.v1".utf8),
-            outputByteCount: 32
-        )
-        let sealed = try AES.GCM.seal(plaintext, using: sym)
-        var out = Data()
-        out.append(eph.publicKey.rawRepresentation)
-        out.append(sealed.combined!)
-        return out
-    }
-
-    /// Decrypt an ephemeral X25519 sealed box produced by `seal(...)`.
-    public func unseal(_ ciphertext: Data) throws -> Data {
-        guard ciphertext.count > 32 + 12 + 16 else {
-            throw P2PIdentityError.invalidBackupFormat
-        }
-        let ephPubData = Data(ciphertext.prefix(32))
-        let combined = Data(ciphertext.dropFirst(32))
-        let ephPub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: ephPubData)
-        let myKey = try encryptionPrivateKey()
-        let shared = try myKey.sharedSecretFromKeyAgreement(with: ephPub)
-        let sym = shared.hkdfDerivedSymmetricKey(
-            using: SHA256.self,
-            salt: ephPubData + encryptionPublicKey,
-            sharedInfo: Data("aftertalk.inbox.v1".utf8),
-            outputByteCount: 32
-        )
-        let box = try AES.GCM.SealedBox(combined: combined)
-        return try AES.GCM.open(box, using: sym)
+    public static func == (lhs: NodeIdentity, rhs: NodeIdentity) -> Bool {
+        lhs.peerID == rhs.peerID
     }
 
     // MARK: - Passphrase-Protected Export / Import (PBKDF2-HMAC-SHA256 + AES-256-GCM)
@@ -320,8 +217,8 @@ public struct NodeIdentity: Sendable, Equatable {
     public func exportEncryptedBackup(passphrase: String) throws -> Data {
         let salt = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
         let iterations = 100_000
-        let key = Self.pbkdf2HMACSHA256(password: Data(passphrase.utf8), salt: salt, iterations: iterations, keyByteCount: 32)
-        let sealed = try AES.GCM.seal(seed, using: SymmetricKey(data: key))
+        let key = PBKDF2.sha256Key(password: Data(passphrase.utf8), salt: salt, iterations: iterations)
+        let sealed = try AES.GCM.seal(seed, using: key)
         let backup = EncryptedIdentityBackup(
             version: 1,
             kdf: "pbkdf2-hmac-sha256",
@@ -342,15 +239,12 @@ public struct NodeIdentity: Sendable, Equatable {
               let combined = Data(p2pHexString: backup.ciphertextHex) else {
             throw P2PIdentityError.invalidBackupFormat
         }
-        let key = pbkdf2HMACSHA256(
-            password: Data(passphrase.utf8),
-            salt: salt,
-            iterations: max(1, min(backup.iterations, 1_000_000)),
-            keyByteCount: 32
+        let key = PBKDF2.sha256Key(
+            password: Data(passphrase.utf8), salt: salt, iterations: max(1, min(backup.iterations, 1_000_000))
         )
         do {
             let box = try AES.GCM.SealedBox(combined: combined)
-            let seed = try AES.GCM.open(box, using: SymmetricKey(data: key))
+            let seed = try AES.GCM.open(box, using: key)
             return try NodeIdentity(seed: seed)
         } catch {
             throw P2PIdentityError.wrongBackupPassphrase
@@ -396,134 +290,6 @@ public struct NodeIdentity: Sendable, Equatable {
         let stored = StoredIdentityFile(version: StoredIdentityFile.currentVersion, seedHex: seed.p2pHexString)
         let data = try JSONEncoder().encode(stored)
         try PrivateFile.write(data, to: url)
-    }
-
-    // MARK: - Helpers
-
-    private static func deriveEncryptionSeed(from ed25519Seed: Data) -> Data {
-        let key = HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: SymmetricKey(data: ed25519Seed),
-            salt: Data("aftertalk.x25519.v1".utf8),
-            info: Data("encryption-key".utf8),
-            outputByteCount: 32
-        )
-        return key.withUnsafeBytes { Data($0) }
-    }
-
-    /// RFC 2898 §5.2 / NIST SP 800-132 PBKDF2-HMAC-SHA256 key derivation.
-    ///
-    /// Uses Apple's hardware-accelerated `CCKeyDerivationPBKDF` on Darwin so 100,000-iteration
-    /// backup export/import completes in ~15 ms even in unoptimized Debug builds instead of
-    /// pinning a Swift cooperative thread for ~800 ms. Falls back to a zero-allocation
-    /// SwiftCrypto HMAC-SHA256 implementation on Linux.
-    public static func pbkdf2HMACSHA256(password: Data, salt: Data, iterations: Int, keyByteCount: Int) -> Data {
-        guard iterations > 0, keyByteCount > 0 else { return Data() }
-        #if canImport(CommonCrypto)
-        var derivedBytes = [UInt8](repeating: 0, count: keyByteCount)
-        let passwordBytes = [UInt8](password)
-        let saltBytes = [UInt8](salt)
-        let status: Int32 = passwordBytes.withUnsafeBytes { pwBuf in
-            saltBytes.withUnsafeBytes { saltBuf in
-                derivedBytes.withUnsafeMutableBytes { outBuf in
-                    let pwPtr = pwBuf.bindMemory(to: Int8.self).baseAddress
-                    let saltPtr = saltBuf.bindMemory(to: UInt8.self).baseAddress
-                    let outPtr = outBuf.bindMemory(to: UInt8.self).baseAddress
-                    return CCKeyDerivationPBKDF(
-                        CCPBKDFAlgorithm(kCCPBKDF2),
-                        pwPtr,
-                        passwordBytes.count,
-                        saltPtr,
-                        saltBytes.count,
-                        CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
-                        UInt32(iterations),
-                        outPtr,
-                        keyByteCount
-                    )
-                }
-            }
-        }
-        if status == kCCSuccess {
-            return Data(derivedBytes)
-        }
-        #endif
-
-        let hashLen = 32
-        let blocks = (keyByteCount + hashLen - 1) / hashLen
-        let hmacKey = SymmetricKey(data: password)
-        var derived = [UInt8]()
-        derived.reserveCapacity(blocks * hashLen)
-        var uBuf = [UInt8](repeating: 0, count: hashLen)
-        var tBuf = [UInt8](repeating: 0, count: hashLen)
-
-        for blockIndex in 1...blocks {
-            var blockSalt = [UInt8](salt)
-            let be = UInt32(blockIndex).bigEndian
-            withUnsafeBytes(of: be) { blockSalt.append(contentsOf: $0) }
-            let mac1 = HMAC<SHA256>.authenticationCode(for: blockSalt, using: hmacKey)
-            mac1.withUnsafeBytes { raw in
-                for i in 0..<hashLen {
-                    let b = raw[i]
-                    uBuf[i] = b
-                    tBuf[i] = b
-                }
-            }
-            if iterations > 1 {
-                for _ in 2...iterations {
-                    let mac = HMAC<SHA256>.authenticationCode(for: uBuf, using: hmacKey)
-                    mac.withUnsafeBytes { raw in
-                        for i in 0..<hashLen {
-                            let b = raw[i]
-                            uBuf[i] = b
-                            tBuf[i] ^= b
-                        }
-                    }
-                }
-            }
-            derived.append(contentsOf: tBuf)
-        }
-        return Data(derived.prefix(keyByteCount))
-    }
-}
-
-// MARK: - NIP-13 Proof of Work (Anti-Spam for Directory & Trust Requests)
-
-public enum NIP13PoW {
-    /// Count leading zero bits in a 32-byte SHA-256 digest.
-    public static func leadingZeroBits(in digest: Data) -> Int {
-        var bits = 0
-        for byte in digest {
-            if byte == 0 {
-                bits += 8
-            } else {
-                bits += byte.leadingZeroBitCount
-                break
-            }
-        }
-        return bits
-    }
-
-    /// Mine a lightweight nonce so `SHA256(payload + ":" + nonce)` has at least `difficulty` leading zero bits.
-    /// At `difficulty = 12` (~4K hashes), takes < 5ms on modern CPUs; at `16` (~65K hashes), ~35ms.
-    public static func mine(payload: Data, difficulty: Int) -> UInt64 {
-        guard difficulty > 0 else { return 0 }
-        var nonce: UInt64 = 0
-        while true {
-            var buf = payload
-            buf.append(contentsOf: ":\(nonce)".utf8)
-            let digest = Data(SHA256.hash(data: buf))
-            if leadingZeroBits(in: digest) >= difficulty {
-                return nonce
-            }
-            nonce &+= 1
-        }
-    }
-
-    public static func verify(payload: Data, nonce: UInt64, difficulty: Int) -> Bool {
-        guard difficulty > 0 else { return true }
-        var buf = payload
-        buf.append(contentsOf: ":\(nonce)".utf8)
-        let digest = Data(SHA256.hash(data: buf))
-        return leadingZeroBits(in: digest) >= difficulty
     }
 }
 
@@ -939,149 +705,32 @@ public enum Secp256k1Schnorr {
 
 #else
 
+/// The identity of the browser build. The page's JavaScript (`p2p-crypto.mjs`) keeps the keys; Swift
+/// knows only the peer ID and what follows from it.
 public struct NodeIdentity: Sendable, Equatable {
-    private struct PersistedWASIIdentity: Codable {
-        static let currentVersion = 2
-
-        var version: Int = Self.currentVersion
-        /// Nil for an identity that the host did not supply.
-        var seedHex: String?
-        var peerID: String
-        var encryptionPublicKeyHex: String
-        var peerCode: String
-        var fingerprint: String
-        var defaultVirtualNetwork: UInt16
-    }
-
-    private static var wasiStorageURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config", isDirectory: true)
-            .appendingPathComponent("aftertalk", isDirectory: true)
-            .appendingPathComponent("p2p_identity_wasi.json")
-    }
-
-    /// Real Ed25519 + X25519 identity injected by `aftertalk-host.mjs` (`p2p-crypto.mjs`)
-    /// before `wasi_gui_init` so WASI displays the exact real cryptographic peer identity.
+    /// Set by `aftertalk-host.mjs` before `wasi_gui_init`.
     public nonisolated(unsafe) static var hostInjectedIdentity: NodeIdentity?
 
-    public let seedHex: String
     public let peerID: String
-    public let encryptionPublicKeyHex: String
-    public let peerCode: String
-    public let fingerprint: String
-    public let defaultVirtualNetwork: UInt16
 
-    /// Deterministic virtual AppleTalk node ID (`1...253`) derived from `SHA-256("aftertalk.node.v1:" + pubkey)`
-    /// (`docs/P2P_PROTOCOL.md` §2.1, matching native `NodeIdentity` and `p2p-crypto.mjs` byte-for-byte).
-    public var defaultVirtualNode: UInt8 {
-        if let pub = Data(p2pHexString: peerID), pub.count == 32 {
-            return Self.defaultVirtualNode(for: pub)
-        }
-        return 1
-    }
+    /// The bytes of the peer ID. A page without P2P support shows an ID of zeros.
+    private var id: Data { Data(canonicalPeerID: peerID) ?? Data(count: 32) }
+    public var fingerprint: String { Self.fingerprint(for: id) }
+    public var peerCode: String { Self.peerCode(for: id) }
+    public var defaultVirtualNetwork: UInt16 { Self.defaultVirtualNetwork(for: id) }
+    public var defaultVirtualNode: UInt8 { Self.defaultVirtualNode(for: id) }
 
-    public init(
-        seedHex: String = "",
-        peerID: String = "a7f291c4e1b08843f1c2d3e4a5b6c7d8e9f00112233445566778899aabbccdde",
-        encryptionPublicKeyHex: String? = nil,
-        peerCode: String? = nil,
-        fingerprint: String? = nil,
-        defaultVirtualNetwork: UInt16? = nil
-    ) {
-        let normalized = peerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let normalizedEnc = (encryptionPublicKeyHex ?? normalized).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        self.seedHex = seedHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        self.peerID = normalized
-        self.encryptionPublicKeyHex = normalizedEnc
-        if let peerCode, !peerCode.isEmpty {
-            self.peerCode = peerCode
-        } else if let pub = Data(p2pHexString: normalized), pub.count == 32,
-                  let enc = Data(p2pHexString: normalizedEnc), enc.count == 32 {
-            var payload = Data()
-            payload.append(pub)
-            payload.append(enc)
-            self.peerCode = Bech32.encode(hrp: "aft", data: payload)
-        } else {
-            self.peerCode = "aft1\(normalized.prefix(32))"
-        }
-        if let fingerprint, !fingerprint.isEmpty {
-            self.fingerprint = fingerprint
-        } else {
-            self.fingerprint = Self.fingerprint(forPeerID: normalized)
-        }
-        if let defaultVirtualNetwork, defaultVirtualNetwork >= 10000 {
-            self.defaultVirtualNetwork = defaultVirtualNetwork
-        } else if let pub = Data(p2pHexString: normalized), pub.count == 32 {
-            self.defaultVirtualNetwork = Self.defaultVirtualNetwork(for: pub)
-        } else {
-            self.defaultVirtualNetwork = 24810
-        }
-    }
-
-    public static func configureHostIdentity(
-        seedHex: String,
-        peerID: String,
-        encryptionPublicKeyHex: String,
-        peerCode: String,
-        fingerprint: String,
-        defaultVirtualNetwork: UInt16
-    ) {
-        let id = NodeIdentity(
-            seedHex: seedHex,
-            peerID: peerID,
-            encryptionPublicKeyHex: encryptionPublicKeyHex,
-            peerCode: peerCode,
-            fingerprint: fingerprint,
-            defaultVirtualNetwork: defaultVirtualNetwork
-        )
-        hostInjectedIdentity = id
-        try? id.save()
+    public init(peerID: String) {
+        self.peerID = peerID.lowercased()
     }
 
     public static func loadOrCreate() throws -> NodeIdentity {
-        if let injected = hostInjectedIdentity {
-            try? injected.save()
-            return injected
-        }
-        if let data = try? Data(contentsOf: wasiStorageURL),
-           let decoded = try? JSONDecoder().decode(PersistedWASIIdentity.self, from: data),
-           decoded.version == PersistedWASIIdentity.currentVersion, decoded.peerID.count == 64 {
-            return NodeIdentity(
-                seedHex: decoded.seedHex ?? "",
-                peerID: decoded.peerID,
-                encryptionPublicKeyHex: decoded.encryptionPublicKeyHex,
-                peerCode: decoded.peerCode,
-                fingerprint: decoded.fingerprint,
-                defaultVirtualNetwork: decoded.defaultVirtualNetwork
-            )
-        }
-        var bytes = [UInt8](repeating: 0, count: 32)
-        for i in 0..<bytes.count { bytes[i] = UInt8.random(in: 0...255) }
-        let hex = Data(bytes).p2pHexString
-        let identity = NodeIdentity(peerID: hex)
-        try? identity.save()
-        return identity
+        hostInjectedIdentity ?? NodeIdentity(peerID: Data((0..<32).map { _ in UInt8.random(in: 0...255) }).p2pHexString)
     }
 
+    /// The page's JavaScript keeps the keys, so there is nothing Swift could store.
     public func save() throws {
-        let url = Self.wasiStorageURL
-        try? FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let stored = PersistedWASIIdentity(
-            seedHex: seedHex.isEmpty ? nil : seedHex,
-            peerID: peerID,
-            encryptionPublicKeyHex: encryptionPublicKeyHex,
-            peerCode: peerCode,
-            fingerprint: fingerprint,
-            defaultVirtualNetwork: defaultVirtualNetwork
-        )
-        if let data = try? encoder.encode(stored) {
-            try data.write(to: url)
-        }
+        throw P2PIdentityError.unavailableOnWASI("Saving a P2P identity requires the native desktop app.")
     }
 
     public func exportEncryptedBackup(passphrase: String) throws -> Data {

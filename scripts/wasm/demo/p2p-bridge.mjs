@@ -2,13 +2,13 @@
 // Browser-native AppleTalk P2P fabric for AfterTalk `/demo/`, 100% wire-compatible
 // with native Swift `Sources/AppleTalkP2P/` (ZERO Wisp dependency!):
 //
-// 1. Real Nostr Signaling (`NostrRelayPool` over browser `WebSocket`, ZERO Wisp):
-//    - Public Directory (`aftertalk.directory.v1`): Ed25519 + NIP-13 PoW `SignedDirectoryCard`
-//    - X25519-Sealed Trust Inbox (`aftertalk.inbox.v1:<peerID>`): `trust_request`,
-//      `trust_accepted`, `trust_revoked`, `public_hello`
-//    - Pairwise ECDH-Encrypted WebRTC SDP Signaling (`aftertalk.pair.v1:<lo>:<hi>`):
-//      automatic `RTCPeerConnection` DataChannel negotiation (`ddp` unordered +
-//      `ctrl` ordered) with STUN + TURN — zero copy/paste, zero Wisp!
+// 1. Signaling over Nostr relays, without Wisp (docs/P2P_PROTOCOL.md section 3):
+//    - Key cards: the public keys of a peer known only by its peer code
+//    - Public Directory: signed presence cards with proof of work
+//    - Trust Inbox: `trust_request`, `trust_accepted`, `trust_revoked`, `public_hello`, each signed
+//      and sealed to its recipient
+//    - Pairwise signals: WebRTC offers and answers, which also agree on the keys that encrypt the
+//      `ddp` (unordered) and `ctrl` (ordered) DataChannels
 // 2. EtherTalk Phase 2 <-> Raw DDP Adaptation on WebRTC `"ddp"` DataChannel:
 //    - Bridges raw long-header DDP packets directly between browser `L2EthernetSwitch`
 //      (IEEE 802.3 + LLC/SNAP `08:00:07:809B` + proxy AARP responses) and native Swift
@@ -21,30 +21,35 @@ import {
   DIRECTORY_TOPIC_HASH,
   INBOX_RETENTION_SECONDS,
   SIGNAL_MAX_AGE_SECONDS,
+  P2P_PROTOCOL_VERSION,
+  VERSION_NOTICE_KIND,
   base64ToBytes,
-  createSignedDirectoryCard,
-  createSignedInboxMessage,
-  createVersionNotice,
-  decryptPairwiseSignal,
+  bytesToBase64,
+  bytesToHex,
+  connectionSecrets,
+  createDirectoryCard,
+  createInboxMessage,
   defaultBrowserDisplayName,
   defaultVirtualNetwork,
   defaultVirtualNode,
   deriveNodeIdentity,
-  derivePairwiseKey,
-  encryptPairwiseSignal,
   hexToBytes,
   inboxTag,
   isInitiator,
+  isStoredKind,
+  keyCardTag,
+  openDirectoryCard,
+  openInboxMessage,
+  openPairingCode,
+  openPairwiseSignal,
   pairwiseTopicHash,
   randomBytes,
-  sealSignedInboxMessage,
+  sealPairwiseSignal,
   sha256,
-  unsealSignedInboxMessage,
-  verifySignedDirectoryCard,
-  P2P_PROTOCOL_VERSION,
-  VERSION_NOTICE_KIND,
-  bytesToHex,
+  signPairingCode,
+  signPairwiseSignal,
 } from './p2p-crypto.mjs';
+import { NodePublicKeys, SecureChannel, equalBytes, newSessionKeyPair, openKeyCard, sealKeyCard, xwing } from './crypto/hybrid.mjs';
 import { NostrRelayPool } from './p2p-nostr.mjs';
 
 const textEncoder = new TextEncoder();
@@ -78,9 +83,14 @@ export const ANSWER_PREFIX = 'aftertalk-answer:';
 const ETHERTALK_MULTICAST_MAC = new Uint8Array([0x09, 0x00, 0x07, 0xff, 0xff, 0xff]);
 const SNAP_DDP_HEADER = new Uint8Array([0xaa, 0xaa, 0x03, 0x08, 0x00, 0x07, 0x80, 0x9b]);
 const SNAP_AARP_HEADER = new Uint8Array([0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00, 0x80, 0xf3]);
-const DIRECTORY_TTL_MS = 180_000;
+const DIRECTORY_TTL_MS = 540_000;
 const DIRECTORY_MAX_ENTRIES = 500;
-const DIRECTORY_PUBLISH_INTERVAL_MS = 60_000;
+const DIRECTORY_PUBLISH_INTERVAL_MS = 180_000;
+const KEY_CARD_INTERVAL_MS = 3_600_000;
+/** Public keys kept in memory, about 3 KB each. Those of trusted peers are also stored. */
+const MAX_KNOWN_KEYS = 1000;
+/** Sent by hand, so large enough for keys, signature and session description, but bounded. */
+const MAX_PAIRING_CODE_CHARS = 200_000;
 // Same limits as native `P2PManager` (`docs/P2P_PROTOCOL.md` §2.4, §3.5, §4.1).
 const MAX_INBOUND_GUESTS = 16;
 const GUEST_CONNECT_TIMEOUT_MS = 60_000;
@@ -113,31 +123,24 @@ function fromBase64Url(str) {
   return out;
 }
 
-export function encodeSignalCode(prefix, payload) {
-  const json = JSON.stringify(payload);
+/**
+ * Writes a pairing code (section 3.6): JSON with the version and the peer ID, which every version
+ * keeps, and the signed message.
+ */
+export function encodeSignalCode(prefix, peerId, frame) {
+  const json = JSON.stringify({ version: P2P_PROTOCOL_VERSION, peerId, message: bytesToBase64(frame) });
   return prefix + toBase64Url(textEncoder.encode(json));
 }
 
+/** Splits a pairing code without checking its signature. */
 export function decodeSignalCode(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  let kind = null;
-  let body = null;
-  if (trimmed.startsWith(OFFER_PREFIX)) {
-    kind = 'offer';
-    body = trimmed.slice(OFFER_PREFIX.length);
-  } else if (trimmed.startsWith(ANSWER_PREFIX)) {
-    kind = 'answer';
-    body = trimmed.slice(ANSWER_PREFIX.length);
-  } else {
-    return null;
-  }
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  const prefix = [OFFER_PREFIX, ANSWER_PREFIX].find((candidate) => text.startsWith(candidate));
+  if (!prefix || text.length > MAX_PAIRING_CODE_CHARS) return null;
   try {
-    const parsed = JSON.parse(textDecoder.decode(fromBase64Url(body)));
-    if (!parsed || typeof parsed.sdp !== 'string' || typeof parsed.peerId !== 'string') {
-      return null;
-    }
-    return { kind, ...parsed };
+    const { version, peerId, message } = JSON.parse(textDecoder.decode(fromBase64Url(text.slice(prefix.length))));
+    if (typeof peerId !== 'string') return null;
+    return { kind: prefix === OFFER_PREFIX ? 'offer' : 'answer', version, peerId, frame: base64ToBytes(message) };
   } catch {
     return null;
   }
@@ -261,8 +264,8 @@ function buildAARPResponseFrame(sourceMac, sourceProto, targetMac, targetProto) 
 
 /**
  * Browser P2P fabric uniting:
- * - Real Nostr NIP-01 relay pool (Directory + Sealed Trust Inbox + Pairwise ECDH SDP)
- * - Standard WebRTC DataChannel (`ddp` + `ctrl`, STUN/TURN, ZERO Wisp!)
+ * - Nostr NIP-01 relay pool (key cards, Directory, sealed Trust Inbox and pairwise signals)
+ * - WebRTC DataChannels (`ddp` + `ctrl`, STUN/TURN), encrypted once more with hybrid keys
  * - Optional same-browser `BroadcastChannel` multi-tab L2 peering
  */
 export class BrowserP2PBridge {
@@ -327,12 +330,9 @@ export class BrowserP2PBridge {
       relays: opts.relays && opts.relays.length > 0 ? opts.relays : DEFAULT_NOSTR_RELAYS,
       disabled: nostrDisabled,
       WebSocketImpl: opts.WebSocketImpl,
-      onEvent: (ev) => { void this._handleNostrEvent(ev); },
+      onEvent: (ev) => { this._handleNostrEvent(ev).catch(() => {}); },
       onStatusChange: () => {
-        if (this.running && this.nostrPool.connectedRelayCount() > 0 && !this._initialPresencePublished) {
-          this._initialPresencePublished = true;
-          this.publishPresenceIfVisible();
-        }
+        this._relaysChanged();
         this._emitEvent({ type: 'relay_status', snapshot: this.snapshot() });
       },
     });
@@ -348,9 +348,9 @@ export class BrowserP2PBridge {
 
     /** @type {Map<string, object>} peerId -> active peer record */
     this.peers = new Map();
-    /** @type {Map<string, object>} peerId -> verified SignedDirectoryCard (+ seenAtMs) */
+    /** @type {Map<string, object>} peerId -> verified Directory card (+ seenAtMs) */
     this.directoryPeers = new Map();
-    /** @type {Map<string, { peerID: string, encryptionPublicKeyHex: string, displayName: string, isPublicGuest: boolean }>} */
+    /** @type {Map<string, { peerID: string, displayName: string, isPublicGuest: boolean }>} */
     this._pairwisePeers = new Map();
     /** @type {Map<string, object>} peerId -> active Nostr WebRTC negotiation */
     this._webrtcSessions = new Map();
@@ -359,8 +359,18 @@ export class BrowserP2PBridge {
     /** @type {Map<string, Map<string, number>>} peerId -> digest of a handled signal -> expiry (ms) */
     this._handledSignals = new Map();
     this._storage = opts.storage !== undefined ? opts.storage : defaultStorage();
+    /** @type {Map<string, NodePublicKeys>} peerId -> its keys, oldest first */
+    this._knownKeys = new Map();
+    /** @type {Map<string, string>} topic of a key card that was asked for -> peerId */
+    this._keyRequests = new Map();
+    /** @type {Map<string, object>} peerId -> action that waits for the peer's keys or for a relay */
+    this._waitingActions = new Map();
+    this._keyCardRelayCount = 0;
+    this._keyCardPublishedAt = -Infinity;
+    this._peerKeysKey = `aftertalk.p2p.peer-keys.${this.identity.peerID}`;
+    this._loadPeerKeys();
     this._inboxMarksKey = `aftertalk.p2p.inbox-marks.${this.identity.peerID}`;
-    /** @type {Map<string, { timestamp: number, signatures: string[] }>} newest inbox message per sender */
+    /** @type {Map<string, { timestamp: number, digests: string[] }>} newest inbox message per sender */
     this._inboxMarks = this._loadInboxMarks();
     /** @type {Map<string, object>} offerId -> manual copy/paste WebRTC session */
     this._pendingWebRTC = new Map();
@@ -455,9 +465,7 @@ export class BrowserP2PBridge {
 
     if (Array.isArray(cfg.trustedPeers)) {
       for (const tp of cfg.trustedPeers) {
-        if (tp?.peerID && tp?.encryptionPublicKeyHex) {
-          this._registerPairwisePeer(tp.peerID, tp.encryptionPublicKeyHex, tp.displayName || '', false);
-        }
+        if (tp?.peerID) this._registerPairwisePeer(tp.peerID, tp.displayName || '', false);
       }
     }
 
@@ -485,15 +493,12 @@ export class BrowserP2PBridge {
     // 2. Real Nostr Relay Pool (ZERO Wisp!)
     const nowSec = Math.floor(Date.now() / 1000);
     this.nostrPool.subscribe(inboxTag(this.identity.peerID), nowSec - 7 * 24 * 3600);
-    this.nostrPool.subscribe(DIRECTORY_TOPIC_HASH, nowSec - 180);
+    this.nostrPool.subscribe(DIRECTORY_TOPIC_HASH, nowSec - DIRECTORY_TTL_MS / 1000);
     for (const [pid] of this._pairwisePeers.entries()) {
       this.nostrPool.subscribe(pairwiseTopicHash(this.identity.peerID, pid), null);
     }
     this.nostrPool.start();
-    if (this.nostrPool.connectedRelayCount() > 0) {
-      this._initialPresencePublished = true;
-      this.publishPresenceIfVisible();
-    }
+    this._relaysChanged();
 
     this._directoryPublishTimer = setInterval(() => {
       if (this.running) this.publishPresenceIfVisible();
@@ -505,6 +510,8 @@ export class BrowserP2PBridge {
       this._pruneStaleDirectoryPeers();
       this._pruneUnconnectedGuests();
       this._pruneHandledSignals();
+      this._relaysChanged();
+      this._replaceUnansweredOffers();
     }, 5000);
     this._pruneTimer.unref?.();
 
@@ -562,12 +569,13 @@ export class BrowserP2PBridge {
     this._webrtcSessions.clear();
     for (const { timer } of this._reconnects.values()) clearTimeout(timer);
     this._reconnects.clear();
-    for (const entry of this._pendingWebRTC.values()) {
-      try { entry.dc?.close(); } catch {}
-      try { entry.pc?.close(); } catch {}
-    }
+    for (const session of this._pendingWebRTC.values()) this._closeWebRTCSession(session);
     this._pendingWebRTC.clear();
     this.directoryPeers.clear();
+    this._waitingActions.clear();
+    for (const topic of this._keyRequests.keys()) this.nostrPool.unsubscribe(topic);
+    this._keyRequests.clear();
+    this._keyCardRelayCount = 0;
 
     this._emitEvent({ type: 'stopped', snapshot: this.snapshot() });
   }
@@ -576,48 +584,157 @@ export class BrowserP2PBridge {
   // Nostr Directory Presence, Sealed Trust Inbox, and User Actions
   // -------------------------------------------------------------------------
 
+  /** Publishes and retries what had to wait for a relay. Also called now and then. */
+  _relaysChanged() {
+    if (!this.running) return;
+    const count = this.nostrPool.connectedRelayCount();
+    const hasNewRelay = count > this._keyCardRelayCount;
+    this._keyCardRelayCount = count;
+    if (count === 0) return;
+    // Relays may not have the key card, or forget it.
+    if (hasNewRelay || Date.now() - this._keyCardPublishedAt >= KEY_CARD_INTERVAL_MS) {
+      this._keyCardPublishedAt = Date.now();
+      this._publishKeyCard().catch(() => {});
+    }
+    if (!this._initialPresencePublished) {
+      this._initialPresencePublished = true;
+      this.publishPresenceIfVisible();
+    }
+    for (const [peerID, action] of Array.from(this._waitingActions)) {
+      if (this._knownKeys.has(peerID)) this.handleAction(action).catch(() => {});
+    }
+  }
+
   /**
-   * Publishes a signed `SignedDirectoryCard` on `aftertalk.directory.v1` when
-   * visibility is `'discoverable'` or `'public'`. Strictly publishes NOTHING
-   * when visibility is `'unlisted'`.
+   * Publishes a signed Directory card when visibility is `'discoverable'` or `'public'`. Strictly
+   * publishes NOTHING when visibility is `'unlisted'`.
    */
-  publishPresenceIfVisible() {
+  async publishPresenceIfVisible() {
     if (!this.running || this.nostrPool.disabled) return null;
     if (this.visibility !== 'discoverable' && this.visibility !== 'public') return null;
-    const accessMode = this.visibility === 'public' ? 'public' : 'approval';
     this._lastPresencePublishAt = Date.now();
-    const card = createSignedDirectoryCard({
+    const content = await createDirectoryCard({
       identity: this.identity,
       displayName: this.displayName,
       zoneName: this.zoneName,
       note: this.note,
-      accessMode,
+      accessMode: this.visibility === 'public' ? 'public' : 'approval',
       services: this.services,
       powDifficulty: this.powDifficulty,
     });
-    return this.nostrPool.publish(DIRECTORY_TOPIC_HASH, JSON.stringify(card), true);
+    return this.running ? this.nostrPool.publish(DIRECTORY_TOPIC_HASH, content, true) : null;
+  }
+
+  // -------------------------------------------------------------------------
+  // Public keys of peers (`docs/P2P_PROTOCOL.md` section 3.2.1)
+  // -------------------------------------------------------------------------
+
+  /** Publishes this node's keys, readable for those who know its ID. */
+  async _publishKeyCard() {
+    const content = await sealKeyCard(this.identity.keys.publicKeys);
+    this.nostrPool.publishReplacing(keyCardTag(this.identity.peerID), content, this.identity.keyCardNostrSecret);
+  }
+
+  /** Looks for a peer's keys. Relays store them, and also deliver them once the peer publishes them later. */
+  _requestKeys(peerID) {
+    const topic = keyCardTag(peerID);
+    if (this._keyRequests.has(topic)) return;
+    this._keyRequests.set(topic, peerID);
+    this.nostrPool.subscribe(topic, null);
+  }
+
+  /** @returns {boolean} whether the keys had been asked for */
+  _stopRequestingKeys(peerID) {
+    const topic = keyCardTag(peerID);
+    if (!this._keyRequests.delete(topic)) return false;
+    this.nostrPool.unsubscribe(topic);
+    return true;
+  }
+
+  async _handleKeyCard(peerID, content) {
+    // Anybody can publish to the topic, but only the right keys have the peer's ID.
+    const keys = await openKeyCard(content, peerID);
+    if (!keys || !this._keyRequests.has(keyCardTag(peerID))) return;
+    this._rememberKeys(keys);
+  }
+
+  /** Does what had to wait for a peer's keys. */
+  async _continueWithKeys(peerID) {
+    const waiting = this._waitingActions.get(peerID);
+    if (waiting) {
+      await this.handleAction(waiting);
+      return;
+    }
+    const info = this._pairwisePeers.get(peerID);
+    if (info) await this.initiateWebRTCConnection(peerID, info.displayName, info.isPublicGuest);
   }
 
   /**
-   * Sends a signed, X25519-sealed `SignedInboxMessage` to `peerID`'s Nostr inbox.
+   * Keeps the keys of a peer, which must have been checked against its ID. They can come from a key
+   * card, a Directory card or an inbox message.
    */
-  async sendSealedInboxMessage({ kind, toPeerID, recipientEncPubHex, note = '', inviteToken = null, viaDirectory = false }) {
-    const targetId = String(toPeerID).toLowerCase();
-    const msg = createSignedInboxMessage({
+  _rememberKeys(keys) {
+    const isNew = !this._knownKeys.delete(keys.peerID);
+    this._knownKeys.set(keys.peerID, keys);
+    if (this._knownKeys.size > MAX_KNOWN_KEYS) {
+      const oldest = Array.from(this._knownKeys.keys()).find((peerID) => !this._pairwisePeers.has(peerID));
+      if (oldest) this._knownKeys.delete(oldest);
+    }
+    if (isNew) this._savePeerKeys();
+    if (this._stopRequestingKeys(keys.peerID)) this._continueWithKeys(keys.peerID).catch(() => {});
+  }
+
+  _loadPeerKeys() {
+    try {
+      for (const bundle of JSON.parse(this._storage?.getItem(this._peerKeysKey) || '[]')) {
+        const keys = new NodePublicKeys(base64ToBytes(bundle));
+        this._knownKeys.set(keys.peerID, keys);
+      }
+    } catch {}
+  }
+
+  /** Stores the keys of trusted peers, so that a restart can reach them without a key card. */
+  _savePeerKeys() {
+    const bundles = Array.from(this._pairwisePeers.values())
+      .filter((info) => !info.isPublicGuest && this._knownKeys.has(info.peerID))
+      .map((info) => bytesToBase64(this._knownKeys.get(info.peerID).bundle));
+    try {
+      this._storage?.setItem(this._peerKeysKey, JSON.stringify(bundles));
+    } catch {}
+  }
+
+  // -------------------------------------------------------------------------
+  // User actions
+  // -------------------------------------------------------------------------
+
+  /** Signs and seals a Trust Inbox message to a peer whose keys are known. */
+  async _sendInboxMessage(kind, peerID, fields = {}) {
+    const recipient = this._knownKeys.get(peerID);
+    if (!recipient) return 0;
+    const content = await createInboxMessage({
       kind,
       identity: this.identity,
-      recipientPeerID: targetId,
+      recipient,
       displayName: this.displayName,
       zoneName: this.zoneName,
-      note,
-      inviteToken,
-      viaDirectory,
       powDifficulty: this.powDifficulty,
+      ...fields,
     });
-    const sealedBase64 = await sealSignedInboxMessage(msg, recipientEncPubHex);
-    const ephemeral = kind === 'public_hello';
-    this.nostrPool.publish(inboxTag(targetId), sealedBase64, ephemeral);
-    return msg;
+    return this.nostrPool.publish(inboxTag(peerID), content, !isStoredKind(kind)).sentCount;
+  }
+
+  /**
+   * Whether an inbox message can go to the peer now. If not, `action` runs again once the peer's
+   * keys are known and a relay is connected.
+   */
+  _canSendNow(peerID, action) {
+    if (this._knownKeys.has(peerID) && this.nostrPool.connectedRelayCount() > 0) {
+      this._waitingActions.delete(peerID);
+      return true;
+    }
+    this._waitingActions.set(peerID, action);
+    if (!this._knownKeys.has(peerID)) this._requestKeys(peerID);
+    return false;
   }
 
   /**
@@ -626,94 +743,74 @@ export class BrowserP2PBridge {
   async handleAction(actionObj) {
     if (!actionObj || typeof actionObj.action !== 'string') return;
     const peerID = String(actionObj.peerID || '').toLowerCase();
-    const dirCard = peerID ? this.directoryPeers.get(peerID) : null;
-    const encHex = String(actionObj.encryptionPublicKeyHex || dirCard?.encryptionPublicKeyHex || '').toLowerCase();
-    const displayName = String(actionObj.displayName || dirCard?.displayName || '');
+    if (!hexToBytes(peerID) || peerID.length !== 64) return;
+    const displayName = String(actionObj.displayName || this.directoryPeers.get(peerID)?.displayName || '');
 
     switch (actionObj.action) {
       case 'send_trust_request': {
-        if (!peerID || !encHex) return;
-        this._registerPairwisePeer(peerID, encHex, displayName, false);
-        await this.sendSealedInboxMessage({
-          kind: 'trust_request',
-          toPeerID: peerID,
-          recipientEncPubHex: encHex,
+        // The peer may connect only after it has accepted, when `connect_trusted` registers it.
+        if (!this._canSendNow(peerID, actionObj)) return;
+        const sentCount = await this._sendInboxMessage('trust_request', peerID, {
           note: actionObj.note || '',
           inviteToken: actionObj.inviteToken || null,
           viaDirectory: String(actionObj.viaDirectory) === 'true',
         });
+        if (sentCount > 0) this._deliverInboxMessage({ kind: 'trust_request_sent', fromPeerID: peerID });
+        else this._waitingActions.set(peerID, actionObj);
+        break;
+      }
+      case 'cancel_request': {
+        if (this._waitingActions.get(peerID)?.action !== 'send_trust_request') break;
+        this._waitingActions.delete(peerID);
+        if (!this._pairwisePeers.has(peerID)) this._stopRequestingKeys(peerID);
         break;
       }
       case 'connect_public_guest': {
-        if (!peerID || !encHex) return;
-        this._registerPairwisePeer(peerID, encHex, displayName, true);
-        await this.sendSealedInboxMessage({
-          kind: 'public_hello',
-          toPeerID: peerID,
-          recipientEncPubHex: encHex,
-          note: '',
-          inviteToken: null,
-        });
-        await this.initiateWebRTCConnection(peerID, encHex, displayName, true);
+        this._registerPairwisePeer(peerID, displayName, true);
+        if (!this._canSendNow(peerID, actionObj)) return;
+        await this._sendInboxMessage('public_hello', peerID);
+        await this.initiateWebRTCConnection(peerID, displayName, true);
         break;
       }
       case 'accept_public_guest': {
-        if (!peerID || !encHex || this.visibility !== 'public') return;
+        if (!this._knownKeys.has(peerID) || this.visibility !== 'public') return;
         const known = this._pairwisePeers.get(peerID);
         // A trusted peer is never downgraded to a guest.
         if (known && !known.isPublicGuest) {
-          await this.initiateWebRTCConnection(peerID, known.encryptionPublicKeyHex, known.displayName, false);
+          await this.initiateWebRTCConnection(peerID, known.displayName, false);
           break;
         }
         const guests = Array.from(this._pairwisePeers.values()).filter((p) => p.isInbound).length;
         if (!known && guests >= MAX_INBOUND_GUESTS) return;
-        this._registerPairwisePeer(peerID, encHex, displayName, true);
+        this._registerPairwisePeer(peerID, displayName, true);
         this._pairwisePeers.get(peerID).isInbound = true;
-        await this.initiateWebRTCConnection(peerID, encHex, displayName, true);
+        await this.initiateWebRTCConnection(peerID, displayName, true);
         break;
       }
       case 'approve_request': {
-        if (!peerID || !encHex) return;
-        this._registerPairwisePeer(peerID, encHex, displayName, false);
-        await this.sendSealedInboxMessage({
-          kind: 'trust_accepted',
-          toPeerID: peerID,
-          recipientEncPubHex: encHex,
-          note: '',
-          inviteToken: null,
-        });
-        await this.initiateWebRTCConnection(peerID, encHex, displayName, false);
+        this._registerPairwisePeer(peerID, displayName, false);
+        if (!this._canSendNow(peerID, actionObj)) return;
+        await this._sendInboxMessage('trust_accepted', peerID);
+        await this.initiateWebRTCConnection(peerID, displayName, false);
         break;
       }
       case 'connect_trusted': {
-        if (!peerID || !encHex) return;
-        this._registerPairwisePeer(peerID, encHex, displayName, false);
-        await this.initiateWebRTCConnection(peerID, encHex, displayName, false);
+        this._registerPairwisePeer(peerID, displayName, false);
+        await this.initiateWebRTCConnection(peerID, displayName, false);
         break;
       }
       case 'revoke_peer': {
-        if (!peerID) return;
+        this._waitingActions.delete(peerID);
         this.disconnectWebRTCPeer(peerID, true);
-        if (encHex && encHex.length === 64) {
-          await this.sendSealedInboxMessage({
-            kind: 'trust_revoked',
-            toPeerID: peerID,
-            recipientEncPubHex: encHex,
-            note: '',
-            inviteToken: null,
-          });
-        }
+        if (String(actionObj.notify) === 'true') await this._sendInboxMessage('trust_revoked', peerID);
         this._unregisterPairwisePeer(peerID);
         break;
       }
       case 'send_version_notice': {
-        if (!peerID || !encHex) return;
-        const notice = createVersionNotice({ identity: this.identity, recipientPeerID: peerID });
-        this.nostrPool.publish(inboxTag(peerID), await sealSignedInboxMessage(notice, encHex), true);
+        await this._sendInboxMessage(VERSION_NOTICE_KIND, peerID, { displayName: '', zoneName: '' });
         break;
       }
       case 'disconnect_peer': {
-        if (!peerID) return;
         // Tell the peer this is deliberate; it would otherwise try to reconnect.
         this.disconnectWebRTCPeer(peerID, this._webrtcSessions.has(peerID));
         break;
@@ -723,17 +820,17 @@ export class BrowserP2PBridge {
     }
   }
 
-  _registerPairwisePeer(peerID, encryptionPublicKeyHex, displayName, isPublicGuest) {
+  _registerPairwisePeer(peerID, displayName, isPublicGuest) {
     const key = String(peerID).toLowerCase();
     const existing = this._pairwisePeers.get(key);
     this._pairwisePeers.set(key, {
       peerID: key,
-      encryptionPublicKeyHex: String(encryptionPublicKeyHex || existing?.encryptionPublicKeyHex || '').toLowerCase(),
       displayName: displayName || existing?.displayName || key.slice(0, 8),
       isPublicGuest: Boolean(isPublicGuest),
       isInbound: Boolean(isPublicGuest && existing?.isInbound),
       registeredAtMs: existing?.registeredAtMs ?? Date.now(),
     });
+    if (!isPublicGuest && (!existing || existing.isPublicGuest)) this._savePeerKeys();
     if (this.running) {
       this.nostrPool.subscribe(pairwiseTopicHash(this.identity.peerID, key), null);
     }
@@ -741,7 +838,9 @@ export class BrowserP2PBridge {
 
   _unregisterPairwisePeer(peerID) {
     const key = String(peerID).toLowerCase();
-    this._pairwisePeers.delete(key);
+    if (this._pairwisePeers.delete(key)) this._savePeerKeys();
+    this._waitingActions.delete(key);
+    this._stopRequestingKeys(key);
     if (this.running) {
       this.nostrPool.unsubscribe(pairwiseTopicHash(this.identity.peerID, key));
     }
@@ -776,7 +875,7 @@ export class BrowserP2PBridge {
   _loadInboxMarks() {
     try {
       const entries = JSON.parse(this._storage?.getItem(this._inboxMarksKey) || '[]');
-      return new Map(entries.filter(([, mark]) => Number.isSafeInteger(mark?.timestamp) && Array.isArray(mark.signatures)));
+      return new Map(entries.filter(([, mark]) => Number.isSafeInteger(mark?.timestamp) && Array.isArray(mark.digests)));
     } catch {
       return new Map();
     }
@@ -787,23 +886,24 @@ export class BrowserP2PBridge {
    * an old `trust_revoked` must not undo a later approval.
    * @returns {boolean} false if it was handled before or is older than the last one handled
    */
-  _markInboxMessageHandled(msg) {
-    const signature = String(msg.signatureHex).toLowerCase();
+  _markInboxMessageHandled(msg, digest) {
     const mark = this._inboxMarks.get(msg.fromPeerID);
     if (mark && msg.timestamp <= mark.timestamp) {
-      if (msg.timestamp < mark.timestamp || mark.signatures.includes(signature) || mark.signatures.length >= 16) {
+      if (msg.timestamp < mark.timestamp || mark.digests.includes(digest) || mark.digests.length >= 16) {
         return false;
       }
-      mark.signatures.push(signature);
+      mark.digests.push(digest);
     } else {
-      this._inboxMarks.set(msg.fromPeerID, { timestamp: msg.timestamp, signatures: [signature] });
+      this._inboxMarks.set(msg.fromPeerID, { timestamp: msg.timestamp, digests: [digest] });
     }
     if (this._inboxMarks.size > MAX_INBOX_MARKS) {
-      // Marks older than the relays' retention protect nothing any more; then the oldest goes.
+      // Marks older than the relays' retention protect nothing any more; then the oldest goes, but
+      // that of a trusted peer last: strangers can send as many messages as they like.
+      const isTrusted = (peerID) => this._pairwisePeers.get(peerID)?.isPublicGuest === false;
       const expired = Math.floor(Date.now() / 1000) - INBOX_RETENTION_SECONDS;
       const byAge = Array.from(this._inboxMarks.entries())
         .filter(([peerID]) => peerID !== msg.fromPeerID)
-        .sort((a, b) => a[1].timestamp - b[1].timestamp);
+        .sort((a, b) => isTrusted(a[0]) - isTrusted(b[0]) || a[1].timestamp - b[1].timestamp);
       byAge.forEach(([peerID, { timestamp }], i) => {
         if (i === 0 || timestamp < expired) this._inboxMarks.delete(peerID);
       });
@@ -814,18 +914,17 @@ export class BrowserP2PBridge {
     return true;
   }
 
-  /** Records a sealed pairwise signal. Returns false if the same ciphertext came before. */
-  _markSignalHandled(peerID, sealedBytes) {
+  /** Records the digest of a message that relays do not store. Returns false if it came before. */
+  _markSignalHandled(peerID, digest) {
     let handled = this._handledSignals.get(peerID);
     if (!handled) {
       handled = new Map();
       this._handledSignals.set(peerID, handled);
     }
     const now = Date.now();
-    for (const [digest, expiry] of handled) {
-      if (expiry <= now) handled.delete(digest);
+    for (const [handledDigest, expiry] of handled) {
+      if (expiry <= now) handled.delete(handledDigest);
     }
-    const digest = bytesToHex(sha256(sealedBytes));
     if (handled.has(digest) || handled.size >= MAX_HANDLED_SIGNALS_PER_PEER) return false;
     // A signal dated up to the tolerance ahead stays acceptable for twice the tolerance.
     handled.set(digest, now + 2 * SIGNAL_MAX_AGE_SECONDS * 1000);
@@ -852,13 +951,20 @@ export class BrowserP2PBridge {
       return;
     }
 
-    // 2. Personal X25519-sealed Trust Inbox
+    // 2. Personal sealed Trust Inbox
     if (ev.topicTag === inboxTag(this.identity.peerID)) {
       await this._handleInboxEvent(ev.content);
       return;
     }
 
-    // 3. Pairwise ECDH-encrypted WebRTC signaling
+    // 3. The keys of a peer that was asked for
+    const keyCardPeer = this._keyRequests.get(ev.topicTag);
+    if (keyCardPeer) {
+      await this._handleKeyCard(keyCardPeer, ev.content);
+      return;
+    }
+
+    // 4. Pairwise WebRTC signaling
     for (const [pid, info] of this._pairwisePeers.entries()) {
       if (ev.topicTag === pairwiseTopicHash(this.identity.peerID, pid)) {
         await this._handlePairwiseEvent(info, ev.content);
@@ -868,30 +974,13 @@ export class BrowserP2PBridge {
   }
 
   _handleDirectoryCardEvent(content) {
-    let card;
-    try {
-      card = JSON.parse(content);
-    } catch {
-      return;
-    }
-    if (!card || String(card.peerID || '').toLowerCase() === this.identity.peerID) return;
-    if (!verifySignedDirectoryCard(card, { minPowDifficulty: Math.min(this.powDifficulty, 8), maxAgeSeconds: 300 })) {
-      return;
-    }
-    const key = card.peerID.toLowerCase();
+    const opened = openDirectoryCard(content, { minPowDifficulty: Math.min(this.powDifficulty, 8) });
+    if (!opened || opened.sender.peerID === this.identity.peerID) return;
+    const key = opened.sender.peerID;
+    this._rememberKeys(opened.sender);
     const isNewPeer = !this.directoryPeers.has(key);
-    this.directoryPeers.set(key, {
-      peerID: key,
-      encryptionPublicKeyHex: card.encryptionPublicKeyHex.toLowerCase(),
-      displayName: card.displayName || '',
-      zoneName: card.zoneName || '',
-      note: card.note || '',
-      accessMode: card.accessMode || 'approval',
-      services: Array.isArray(card.services) ? card.services : [],
-      protocolVersion: card.version,
-      timestamp: card.timestamp,
-      seenAtMs: Date.now(),
-    });
+    const { version, ...card } = opened.card;
+    this.directoryPeers.set(key, { peerID: key, ...card, protocolVersion: version, seenAtMs: Date.now() });
     if (this.directoryPeers.size > DIRECTORY_MAX_ENTRIES) {
       const oldest = Array.from(this.directoryPeers.entries())
         .sort((a, b) => a[1].seenAtMs - b[1].seenAtMs)
@@ -914,99 +1003,70 @@ export class BrowserP2PBridge {
   }
 
   async _handleInboxEvent(content) {
-    const msg = await unsealSignedInboxMessage(content, this.identity, {
-      minRequestPowDifficulty: Math.min(this.powDifficulty, 8),
+    const opened = await openInboxMessage(content, this.identity, {
+      minPowDifficulty: Math.min(this.powDifficulty, 8),
     });
-    if (!msg || msg.fromPeerID === this.identity.peerID) return;
-    // A relay may deliver a notice again; it must not end a later visit.
-    if (msg.kind === VERSION_NOTICE_KIND
-        && !this._markSignalHandled(msg.fromPeerID, textEncoder.encode(msg.signatureHex.toLowerCase()))) return;
-    if (msg.kind === VERSION_NOTICE_KIND || msg.kind === 'other_version') {
-      this._reportOtherVersion(msg.kind, msg.fromPeerID, msg.fromEncryptionPublicKeyHex, msg.version, false);
-      return;
+    if (!this.running || !opened || opened.message.fromPeerID === this.identity.peerID) return;
+    const { message, sender, digest } = opened;
+    if (message.kind === VERSION_NOTICE_KIND || message.kind === 'other_version') {
+      // An unknown kind, or nonsense.
+      if (message.protocolVersion === P2P_PROTOCOL_VERSION) return;
     }
-    if (!this._markInboxMessageHandled(msg)) return;
-
-    // Deliver into WASI `P2PManager` (or JS test listener)
-    try {
-      this.onInboxMessage?.(msg);
-    } catch {}
-    this._emitEvent({ type: 'inbox_message', message: msg, snapshot: this.snapshot() });
+    if (message.kind === VERSION_NOTICE_KIND) {
+      // A relay may deliver a notice again; it must not end a later visit.
+      if (!this._markSignalHandled(message.fromPeerID, digest)) return;
+    } else if (message.kind !== 'other_version') {
+      const isNew = isStoredKind(message.kind)
+        ? this._markInboxMessageHandled(message, digest)
+        : this._markSignalHandled(message.fromPeerID, digest);
+      if (!isNew) return;
+    }
+    // Before Swift sees the message, because it may answer.
+    this._rememberKeys(sender);
+    this._deliverInboxMessage(message);
   }
 
-  /**
-   * Hands contact with a peer on another protocol version (§3.0) to WASI `P2PManager`, which knows
-   * whom the user wants to reach, tells them, and decides whether to answer.
-   */
-  _reportOtherVersion(kind, fromPeerID, encryptionPublicKeyHex, version, isAuthenticated) {
-    if (version === P2P_PROTOCOL_VERSION) return;
-    const message = {
-      kind,
-      fromPeerID,
-      fromEncryptionPublicKeyHex: encryptionPublicKeyHex ?? '',
-      protocolVersion: version,
-      isAuthenticated,
-    };
+  /** Hands a message to WASI `P2PManager`, or to a JS test listener. */
+  _deliverInboxMessage(message) {
     try {
       this.onInboxMessage?.(message);
     } catch {}
-    this._emitEvent({ type: 'other_version', message, snapshot: this.snapshot() });
+    this._emitEvent({ type: 'inbox_message', message, snapshot: this.snapshot() });
   }
 
   // -------------------------------------------------------------------------
   // Automatic Nostr WebRTC DataChannel Negotiation (`ddp` + `ctrl`, ZERO Wisp!)
   // -------------------------------------------------------------------------
 
-  async initiateWebRTCConnection(peerID, encryptionPublicKeyHex, displayName, isPublicGuest = false) {
+  /**
+   * Offers a peer a connection. If its keys are not known yet, they are looked for, and the offer
+   * follows when they arrive.
+   */
+  async initiateWebRTCConnection(peerID, displayName, isPublicGuest = false) {
     if (!this.running || !this._RTCPeerConnection) return;
     const key = String(peerID).toLowerCase();
     if (this._webrtcSessions.has(key) || this.peers.get(key)?.transport === 'webrtc') return;
+    this._registerPairwisePeer(key, displayName, isPublicGuest);
+    if (!this._knownKeys.has(key)) {
+      this._requestKeys(key);
+      return;
+    }
 
-    this._registerPairwisePeer(key, encryptionPublicKeyHex, displayName, isPublicGuest);
-    const sessionNonce = generateRandomHex(8);
-    const pc = new this._RTCPeerConnection({ iceServers: this.iceServers });
-    const ddpDc = pc.createDataChannel('ddp', { ordered: false, maxRetransmits: 0 });
-    ddpDc.binaryType = 'arraybuffer';
-    const ctrlDc = pc.createDataChannel('ctrl', { ordered: true });
-    ctrlDc.binaryType = 'arraybuffer';
-
-    const session = {
-      peerID: key,
-      encryptionPublicKeyHex: String(encryptionPublicKeyHex).toLowerCase(),
-      displayName: displayName || key.slice(0, 8),
-      zoneName: this.directoryPeers.get(key)?.zoneName || 'AfterTalk',
-      isPublicGuest,
-      sessionNonce,
-      isOfferer: true,
-      createdAtMs: Date.now(),
-      answered: false,
-      localOfferSDP: null,
-      pc,
-      ddpDc,
-      ctrlDc,
-    };
+    const session = this._makeSession({ peerID: key, displayName, isPublicGuest, isOfferer: true });
     this._webrtcSessions.set(key, session);
-    this._wireNostrWebRTCSession(session);
-    this._attachDataChannel(session, ddpDc, 'ddp');
-    this._attachDataChannel(session, ctrlDc, 'ctrl');
-
     try {
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      await this._waitForIceGathering(pc, this.iceServers.length > 0 ? 2500 : 800, session);
+      this._openDataChannels(session);
+      const sdp = await this._createLocalDescription(session, 'offer');
+      session.offerKey = newSessionKeyPair();
+      const offer = await signPairwiseSignal({
+        kind: 'offer', sessionNonce: session.sessionNonce, sdp, keyExchange: session.offerKey.publicKey,
+      }, this.identity, this._knownKeys.get(key));
       // Verify session wasn't superseded while gathering ICE
-      if (this._webrtcSessions.get(key)?.sessionNonce !== sessionNonce) return;
-      const sdp = pc.localDescription?.sdp || offer.sdp;
-      session.localOfferSDP = sdp;
-      await this._publishPairwiseSignal(key, encryptionPublicKeyHex, {
-        kind: 'offer',
-        fromPeerID: this.identity.peerID,
-        sessionNonce,
-        sdp,
-        timestamp: Math.floor(Date.now() / 1000),
-      });
+      if (this._webrtcSessions.get(key) !== session) return;
+      session.offer = offer;
+      session.offerReachedRelay = await this._publishSignal(key, offer);
     } catch (err) {
-      if (this._webrtcSessions.get(key)?.sessionNonce === sessionNonce) {
+      if (this._webrtcSessions.get(key) === session) {
         this._webrtcSessions.delete(key);
         this._closeWebRTCSession(session);
       }
@@ -1014,180 +1074,231 @@ export class BrowserP2PBridge {
     }
   }
 
-  async _handlePairwiseEvent(peerInfo, content) {
-    if (!this._RTCPeerConnection || !peerInfo.encryptionPublicKeyHex) return;
-    let pairKey;
-    try {
-      pairKey = derivePairwiseKey(this.identity, peerInfo.encryptionPublicKeyHex);
-    } catch {
+  /** A connection that is being made or in use. Not registered yet. */
+  _makeSession({ peerID, displayName, zoneName, isPublicGuest, isOfferer, sessionNonce, transport = 'webrtc' }) {
+    const session = {
+      peerID,
+      displayName: displayName || this.directoryPeers.get(peerID)?.displayName || peerID?.slice(0, 8),
+      zoneName: zoneName || this.directoryPeers.get(peerID)?.zoneName || 'AfterTalk',
+      isPublicGuest: Boolean(isPublicGuest),
+      sessionNonce: sessionNonce || generateRandomHex(8),
+      transport,
+      isOfferer,
+      createdAtMs: Date.now(),
+      answered: !isOfferer,
+      /** The signed offer of this side, and the one-time key pair it announced. */
+      offer: null,
+      offerKey: null,
+      offerReachedRelay: false,
+      /** One `SecureChannel` for each DataChannel, once both sides have agreed on the keys. */
+      secure: null,
+      pc: new this._RTCPeerConnection({ iceServers: this.iceServers }),
+      ddpDc: null,
+      ctrlDc: null,
+      pendingDdp: [],
+      pendingCtrl: [],
+      isClosed: false,
+    };
+    session.pc.onconnectionstatechange = () => {
+      if (session.pc.connectionState === 'failed' || session.pc.connectionState === 'closed') this._linkLost(session);
+    };
+    return session;
+  }
+
+  /** Creates the DataChannels of the offering side. */
+  _openDataChannels(session) {
+    session.ddpDc = session.pc.createDataChannel('ddp', { ordered: false, maxRetransmits: 0 });
+    session.ctrlDc = session.pc.createDataChannel('ctrl', { ordered: true });
+    this._attachDataChannel(session, session.ddpDc, 'ddp');
+    this._attachDataChannel(session, session.ctrlDc, 'ctrl');
+  }
+
+  /** Accepts the DataChannels `ddp` and `ctrl` of the offering side, and no others. */
+  _acceptDataChannels(session) {
+    session.pc.ondatachannel = ({ channel }) => {
+      const kind = String(channel.label || '').toLowerCase();
+      if (kind !== 'ddp' && kind !== 'ctrl') return;
+      session[`${kind}Dc`] = channel;
+      this._attachDataChannel(session, channel, kind);
+    };
+  }
+
+  /** Makes the local offer or answer, and waits for its ICE candidates. */
+  async _createLocalDescription(session, kind, iceTimeoutMs = this.iceServers.length > 0 ? 2500 : 800) {
+    const { pc } = session;
+    const description = kind === 'offer' ? await pc.createOffer() : await pc.createAnswer();
+    await pc.setLocalDescription(description);
+    await this._waitForIceGathering(pc, iceTimeoutMs, session);
+    return pc.localDescription?.sdp || description.sdp;
+  }
+
+  /**
+   * Encrypts the DataChannels of a session (`docs/P2P_PROTOCOL.md` section 4.4). Must run before the
+   * other side can send, so before the answer goes out or is applied.
+   */
+  _secureSession(session, secrets) {
+    const secureChannel = (name, isStrict, receive) => new SecureChannel({
+      secrets,
+      name,
+      role: session.isOfferer ? 'initiator' : 'responder',
+      isStrict,
+      send: (record) => {
+        const dc = session[`${name}Dc`];
+        if (dc?.readyState === 'open') dc.send(record);
+      },
+      receive,
+      fail: () => this._linkLost(session),
+    });
+    session.secure = {
+      ddp: secureChannel('ddp', false, (message) => this._receiveDDP(session, message)),
+      ctrl: secureChannel('ctrl', true, (message) => this._receiveControl(session, message)),
+    };
+  }
+
+  async _handlePairwiseEvent({ peerID: key }, content) {
+    const keys = this._knownKeys.get(key);
+    if (!this._RTCPeerConnection) return;
+    if (!keys) {
+      // Once they arrive, this side offers a connection.
+      this._requestKeys(key);
       return;
     }
-    const signal = await decryptPairwiseSignal(content, pairKey);
-    if (!signal || String(signal.fromPeerID || '').toLowerCase() !== peerInfo.peerID) return;
-    if (!Number.isSafeInteger(signal.timestamp)
-        || Math.abs(Math.floor(Date.now() / 1000) - signal.timestamp) > SIGNAL_MAX_AGE_SECONDS) return;
-    // Every signal is sealed with a new AES-GCM nonce, so the same ciphertext twice is a replay.
-    if (!this._markSignalHandled(peerInfo.peerID, base64ToBytes(content))) return;
-    // Peers from before the shared version number send none.
-    const version = Number.isSafeInteger(signal.version) ? signal.version : 1;
-    if (version !== P2P_PROTOCOL_VERSION) {
-      this._reportOtherVersion('other_version', peerInfo.peerID, peerInfo.encryptionPublicKeyHex, version, true);
+    const opened = await openPairwiseSignal(content, this.identity, keys);
+    const peerInfo = this._pairwisePeers.get(key);
+    if (!opened || !this.running || !peerInfo) return;
+    const { signal, hash } = opened;
+    // Every signal is sealed anew, so the same ciphertext twice is a replay.
+    if (!this._markSignalHandled(key, bytesToHex(sha256(base64ToBytes(content))))) return;
+    if (signal.version !== P2P_PROTOCOL_VERSION) {
+      this._deliverInboxMessage({
+        kind: 'other_version', fromPeerID: key, protocolVersion: signal.version, isFresh: true,
+      });
       return;
     }
 
+    const existing = this._webrtcSessions.get(key);
+    switch (signal.kind) {
+      case 'offer':
+        await this._handleOffer(peerInfo, signal, hash, existing);
+        break;
+      case 'answer': {
+        if (!signal.sdp || !existing || existing.sessionNonce !== signal.sessionNonce
+            || !existing.isOfferer || existing.answered || !existing.offer) return;
+        await this._applyAnswer(existing, signal, hash);
+        break;
+      }
+      case 'bye': {
+        // Only for the session it was sent in; a late one must not end its successor.
+        const current = existing?.sessionNonce ?? this._reconnects.get(key)?.sessionNonce;
+        if (current && signal.sessionNonce === current) this.disconnectWebRTCPeer(key, false);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  async _handleOffer(peerInfo, signal, offerHash, existing) {
     const key = peerInfo.peerID;
-    const kind = signal.kind;
-
-    if (kind === 'bye') {
-      // Only for the session it was sent in; a late one must not end its successor.
-      const current = this._webrtcSessions.get(key)?.sessionNonce ?? this._reconnects.get(key)?.sessionNonce;
-      if (!current || signal.sessionNonce !== current) return;
-      this.disconnectWebRTCPeer(key, false);
-      return;
-    }
-
-    if (kind === 'offer' || kind === 'ice_restart') {
-      if (typeof signal.sdp !== 'string' || !signal.sdp) return;
-      const existing = this._webrtcSessions.get(key);
-      if (existing) {
-        if (existing.sessionNonce === signal.sessionNonce && existing.answered) return;
-        // The peer gave this offer up when it answered ours; relays do not keep the order (NIP-01).
-        // Both times are from the peer's clock.
-        if (signal.timestamp <= existing.answerTimestamp) return;
-        if (existing.isOfferer && !existing.answered) {
-          const iAmInitiator = isInitiator(this.identity.peerID, key);
-          if (iAmInitiator && Date.now() - existing.createdAtMs > OFFER_LIFETIME_MS) {
-            // The peer was offline when this offer was made; its ICE candidates are stale.
-            this._closeWebRTCSession(existing);
-            this._webrtcSessions.delete(key);
-            await this.initiateWebRTCConnection(
-              key, peerInfo.encryptionPublicKeyHex, peerInfo.displayName, peerInfo.isPublicGuest,
-            );
-            return;
-          }
-          if (iAmInitiator) {
-            // Impolite initiator wins glare: re-send our offer if ready, or let our in-flight
-            // ICE gather publish it without closing our active RTCPeerConnection!
-            if (existing.localOfferSDP) {
-              await this._publishPairwiseSignal(key, peerInfo.encryptionPublicKeyHex, {
-                kind: 'offer',
-                fromPeerID: this.identity.peerID,
-                sessionNonce: existing.sessionNonce,
-                sdp: existing.localOfferSDP,
-                timestamp: Math.floor(Date.now() / 1000),
-              });
-            }
-            return;
-          }
-        }
-        // Polite peer yields (or replacing stale session)
-        this._closeWebRTCSession(existing);
-        this._webrtcSessions.delete(key);
-        if (this.peers.get(key)?.transport === 'webrtc') {
-          this._removePeer(key);
-        }
-      }
-
-      const pc = new this._RTCPeerConnection({ iceServers: this.iceServers });
-      const session = {
-        peerID: key,
-        encryptionPublicKeyHex: peerInfo.encryptionPublicKeyHex,
-        displayName: peerInfo.displayName || this.directoryPeers.get(key)?.displayName || key.slice(0, 8),
-        zoneName: this.directoryPeers.get(key)?.zoneName || 'AfterTalk',
-        isPublicGuest: peerInfo.isPublicGuest,
-        sessionNonce: signal.sessionNonce,
-        isOfferer: false,
-        answered: true,
-        localOfferSDP: null,
-        pc,
-        ddpDc: null,
-        ctrlDc: null,
-      };
-      this._webrtcSessions.set(key, session);
-      this._wireNostrWebRTCSession(session);
-
-      pc.ondatachannel = (ev) => {
-        const ch = ev.channel;
-        ch.binaryType = 'arraybuffer';
-        const label = String(ch.label || '').toLowerCase();
-        if (label === 'ddp') {
-          session.ddpDc = ch;
-          this._attachDataChannel(session, ch, 'ddp');
-        } else if (label === 'ctrl') {
-          session.ctrlDc = ch;
-          this._attachDataChannel(session, ch, 'ctrl');
-        }
-      };
-
-      try {
-        await pc.setRemoteDescription({ type: 'offer', sdp: signal.sdp });
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        await this._waitForIceGathering(pc, this.iceServers.length > 0 ? 2500 : 800);
-        if (this._webrtcSessions.get(key)?.sessionNonce !== signal.sessionNonce) return;
-        const answerSdp = pc.localDescription?.sdp || answer.sdp;
-        await this._publishPairwiseSignal(key, peerInfo.encryptionPublicKeyHex, {
-          kind: 'answer',
-          fromPeerID: this.identity.peerID,
-          sessionNonce: signal.sessionNonce,
-          sdp: answerSdp,
-          timestamp: Math.floor(Date.now() / 1000),
-        });
-      } catch {
-        if (this._webrtcSessions.get(key)?.sessionNonce === signal.sessionNonce) {
+    if (!signal.sdp || !signal.keyExchange) return;
+    if (existing) {
+      if (existing.sessionNonce === signal.sessionNonce && existing.answered) return;
+      // The peer gave this offer up when it answered ours; relays do not keep the order (NIP-01).
+      // Both times are from the peer's clock.
+      if (signal.timestamp <= existing.answerTimestamp) return;
+      if (existing.isOfferer && !existing.answered && isInitiator(this.identity.peerID, key)) {
+        if (Date.now() - existing.createdAtMs > OFFER_LIFETIME_MS) {
+          // The peer was offline when this offer was made; its ICE candidates are stale.
           this._webrtcSessions.delete(key);
-          this._closeWebRTCSession(session);
+          this._closeWebRTCSession(existing);
+          await this.initiateWebRTCConnection(key, peerInfo.displayName, peerInfo.isPublicGuest);
+        } else if (existing.offer) {
+          // Impolite initiator wins glare: re-send our offer if ready, or let our in-flight
+          // ICE gather publish it without closing our active RTCPeerConnection!
+          await this._publishSignal(key, existing.offer);
         }
-      }
-      return;
-    }
-
-    if (kind === 'answer') {
-      if (typeof signal.sdp !== 'string' || !signal.sdp) return;
-      const existing = this._webrtcSessions.get(key);
-      if (!existing || existing.sessionNonce !== signal.sessionNonce || !existing.isOfferer || existing.answered) {
         return;
       }
-      existing.answered = true;
-      existing.answerTimestamp = signal.timestamp;
-      try {
-        await existing.pc.setRemoteDescription({ type: 'answer', sdp: signal.sdp });
-      } catch {}
-      return;
+      // Polite peer yields (or replacing stale session)
+      this._webrtcSessions.delete(key);
+      this._closeWebRTCSession(existing);
+      if (this.peers.get(key)?.transport === 'webrtc') this._removePeer(key);
     }
 
-    if (kind === 'candidate' && signal.candidate) {
-      const existing = this._webrtcSessions.get(key);
-      if (!existing || existing.sessionNonce !== signal.sessionNonce) return;
-      try {
-        await existing.pc.addIceCandidate?.({
-          candidate: signal.candidate,
-          sdpMid: signal.mid ?? '0',
-        });
-      } catch {}
-    }
-  }
-
-  async _publishPairwiseSignal(peerID, peerEncPubHex, signalObj) {
-    const pairKey = derivePairwiseKey(this.identity, peerEncPubHex);
-    const enc = await encryptPairwiseSignal({ version: P2P_PROTOCOL_VERSION, ...signalObj }, pairKey);
-    this.nostrPool.publish(pairwiseTopicHash(this.identity.peerID, peerID), enc, true);
-  }
-
-  _wireNostrWebRTCSession(session) {
-    const pc = session.pc;
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-        if (this._webrtcSessions.get(session.peerID)?.sessionNonce === session.sessionNonce) {
-          this._webrtcSessions.delete(session.peerID);
-          if (this.peers.get(session.peerID)?.transport === 'webrtc') {
-            this._removePeer(session.peerID);
-          }
-          this._closeWebRTCSession(session);
-          this._scheduleReconnect(session);
-        }
+    const session = this._makeSession({ ...peerInfo, isOfferer: false, sessionNonce: signal.sessionNonce });
+    this._webrtcSessions.set(key, session);
+    this._acceptDataChannels(session);
+    try {
+      await session.pc.setRemoteDescription({ type: 'offer', sdp: signal.sdp });
+      const sdp = await this._createLocalDescription(session, 'answer');
+      const { cipherText, sharedSecret } = xwing.encapsulate(signal.keyExchange);
+      const answer = await signPairwiseSignal({
+        kind: 'answer', sessionNonce: signal.sessionNonce, sdp, keyExchange: cipherText, offerHash,
+      }, this.identity, this._knownKeys.get(key));
+      if (this._webrtcSessions.get(key) !== session) return;
+      this._secureSession(session, connectionSecrets(sharedSecret, offerHash, answer.hash));
+      await this._publishSignal(key, answer);
+    } catch {
+      if (this._webrtcSessions.get(key) === session) {
+        this._webrtcSessions.delete(key);
+        this._closeWebRTCSession(session);
       }
-    };
+    }
+  }
+
+  /** Completes a session that this side offered. Ignores an answer to any other offer. */
+  async _applyAnswer(session, { sdp, keyExchange, offerHash, timestamp }, answerHash) {
+    if (!keyExchange || !offerHash || !equalBytes(offerHash, session.offer.hash)) return false;
+    let sharedSecret;
+    try {
+      sharedSecret = xwing.decapsulate(keyExchange, session.offerKey.secretKey);
+    } catch {
+      return false;
+    }
+    session.answered = true;
+    session.answerTimestamp = timestamp;
+    session.offerKey = null;
+    this._secureSession(session, connectionSecrets(sharedSecret, session.offer.hash, answerHash));
+    try {
+      await session.pc.setRemoteDescription({ type: 'answer', sdp });
+    } catch {
+      this._linkLost(session);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Makes a new offer to trusted peers that did not answer the last one: at once when no relay got
+   * it, and otherwise when it is too old, with growing pauses. Relays do not store offers.
+   */
+  _replaceUnansweredOffers() {
+    if (this.nostrPool.connectedRelayCount() === 0) return;
+    for (const session of Array.from(this._webrtcSessions.values())) {
+      if (!session.isOfferer || session.answered || !session.offer || session.isPublicGuest) continue;
+      if (!session.offerReachedRelay) {
+        this._webrtcSessions.delete(session.peerID);
+        this._closeWebRTCSession(session);
+        this.initiateWebRTCConnection(session.peerID, session.displayName, false).catch(() => {});
+      } else if (Date.now() - session.createdAtMs > OFFER_LIFETIME_MS) {
+        this._linkLost(session);
+      }
+    }
+  }
+
+  /** Seals a signed signal and publishes it. Resolves with whether a relay got it. */
+  async _publishSignal(peerID, signed) {
+    const content = await sealPairwiseSignal(signed, this._knownKeys.get(peerID));
+    return this.nostrPool.publish(pairwiseTopicHash(this.identity.peerID, peerID), content, true).sentCount > 0;
+  }
+
+  /** Ends a session whose connection failed or was tampered with. Trusted links are offered again. */
+  _linkLost(session) {
+    if (this.peers.get(session.peerID)?._sessionNonce === session.sessionNonce) this._removePeer(session.peerID);
+    const isCurrent = this._webrtcSessions.get(session.peerID) === session;
+    if (isCurrent) this._webrtcSessions.delete(session.peerID);
+    this._closeWebRTCSession(session);
+    if (isCurrent) this._scheduleReconnect(session);
   }
 
   /** Offers a lost link again after 10 s, 20 s, 40 s ... up to 5 minutes. Guests are forgotten. */
@@ -1205,7 +1316,7 @@ export class BrowserP2PBridge {
     const timer = setTimeout(() => {
       const current = this._pairwisePeers.get(key);
       if (!this.running || !current || current.isPublicGuest) return;
-      this.initiateWebRTCConnection(key, current.encryptionPublicKeyHex, current.displayName, false).catch(() => {});
+      this.initiateWebRTCConnection(key, current.displayName, false).catch(() => {});
     }, delay);
     timer.unref?.();
     this._reconnects.set(key, { timer, attempts, sessionNonce: session.sessionNonce });
@@ -1217,35 +1328,30 @@ export class BrowserP2PBridge {
   }
 
   _attachDataChannel(session, dc, channelKind) {
-    if (!session.pendingDdp) session.pendingDdp = [];
-    if (!session.pendingCtrl) session.pendingCtrl = [];
+    dc.binaryType = 'arraybuffer';
     let handledOpen = false;
     const handleOpen = () => {
-      if (handledOpen || dc.readyState !== 'open') return;
+      // A channel opens only after the answer, which brings the keys.
+      if (handledOpen || dc.readyState !== 'open' || !session.secure) return;
       handledOpen = true;
+      const secure = session.secure[channelKind];
       if (channelKind === 'ctrl') {
         if (this.routedLinkMode) {
           // Flush any control frames (`hello`, `routesSync`) queued by WASI `P2PRouterPort`
           // while `"ctrl"` was finishing DCEP OPEN; WASI owns the control protocol.
-          const queued = session.pendingCtrl.splice(0, session.pendingCtrl.length);
-          for (const msg of queued) {
-            try { dc.send(msg); } catch {}
-          }
+          for (const message of session.pendingCtrl.splice(0)) secure.send(message);
           return;
         }
         // Standalone JS mode: send standard `P2PControlMessage.hello` JSON so native `P2PRouterPort` learns our virtual net
-        try {
-          const hello = JSON.stringify({
-            hello: {
-              peerID: this.identity.peerID,
-              displayName: this.displayName,
-              zoneName: this.zoneName,
-              virtualNetwork: this.identity.defaultVirtualNetwork,
-              localNode: this.identity.defaultVirtualNode,
-            },
-          });
-          dc.send(textEncoder.encode(hello));
-        } catch {}
+        secure.send(textEncoder.encode(JSON.stringify({
+          hello: {
+            peerID: this.identity.peerID,
+            displayName: this.displayName,
+            zoneName: this.zoneName,
+            virtualNetwork: this.identity.defaultVirtualNetwork,
+            localNode: this.identity.defaultVirtualNode,
+          },
+        })));
         return;
       }
 
@@ -1266,15 +1372,14 @@ export class BrowserP2PBridge {
 
       const sendRawDDP = (rawDdp) => {
         if (dc.readyState === 'open') {
-          dc.send(rawDdp);
+          secure.send(rawDdp);
         } else if (session.pendingDdp.length < 64) {
           session.pendingDdp.push(rawDdp.slice());
         }
       };
       const sendCtrlBytes = (ctrlBytes) => {
-        const ctrlCh = session.ctrlDc;
-        if (ctrlCh && ctrlCh.readyState === 'open') {
-          ctrlCh.send(ctrlBytes);
+        if (session.ctrlDc?.readyState === 'open') {
+          session.secure.ctrl.send(ctrlBytes);
         } else if (session.pendingCtrl.length < 64) {
           session.pendingCtrl.push(ctrlBytes.slice());
         }
@@ -1282,10 +1387,9 @@ export class BrowserP2PBridge {
 
       const peer = this._ensurePeer({
         peerId: session.peerID,
-        encryptionPublicKeyHex: session.encryptionPublicKeyHex,
         displayName: session.displayName,
         zoneName: session.zoneName,
-        transport: 'webrtc',
+        transport: session.transport,
         rawDdpMode: true,
         virtualMac: vMac,
         remoteKnownAddrs,
@@ -1313,87 +1417,28 @@ export class BrowserP2PBridge {
           if (srcNode !== 0 && srcNode !== 0xff) {
             this._localAppleTalkMacs.set(`${srcNet}.${srcNode}`, ethFrame.subarray(6, 12).slice());
           }
-          dc.send(rawDdp);
+          secure.send(rawDdp);
         },
         close: () => {
           this._closeWebRTCSession(session);
         },
       });
-      if (this.routedLinkMode && session.pendingDdp.length > 0) {
-        const queued = session.pendingDdp.splice(0, session.pendingDdp.length);
-        for (const pkt of queued) {
-          try { dc.send(pkt); } catch {}
-        }
+      if (this.routedLinkMode) {
+        for (const packet of session.pendingDdp.splice(0)) secure.send(packet);
       }
+      if (this._pendingWebRTC.get(session.sessionNonce) === session) this._pendingWebRTC.delete(session.sessionNonce);
       this._emitEvent({ type: 'peer_connected', peer: this._serializePeer(peer), snapshot: this.snapshot() });
     };
 
     dc.onopen = handleOpen;
 
-    dc.onmessage = (ev) => {
-      if (channelKind === 'ctrl') {
-        try {
-          const bytes = ev.data instanceof Uint8Array
-            ? ev.data
-            : (ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : textEncoder.encode(String(ev.data)));
-          if (this.routedLinkMode) {
-            this.onPeerControl?.(session.peerID, bytes);
-          }
-          const ctrl = JSON.parse(textDecoder.decode(bytes));
-          const hello = ctrl?.hello;
-          if (hello && typeof hello.virtualNetwork === 'number' && typeof hello.localNode === 'number') {
-            const peer = this.peers.get(session.peerID);
-            if (peer) {
-              peer.remoteKnownAddrs?.add(`${hello.virtualNetwork}.${hello.localNode}`);
-              if (hello.displayName) peer.displayName = hello.displayName;
-              if (hello.zoneName) peer.zoneName = hello.zoneName;
-            }
-          }
-        } catch {}
-        return;
-      }
-
-      if (typeof ev.data === 'string') return;
-      const bytes = ev.data instanceof Uint8Array ? ev.data : new Uint8Array(ev.data);
-      if (bytes.byteLength < 13) return;
-      const peer = this.peers.get(session.peerID);
-      if (!peer) return;
-
-      if (this.routedLinkMode) {
-        peer.lastSeen = Date.now();
-        peer.rxFrames++;
-        peer.rxBytes += bytes.byteLength;
-        this.stats.rxFrames++;
-        this.stats.rxBytes += bytes.byteLength;
-        this.onPeerDDP?.(session.peerID, bytes);
-        return;
-      }
-
-      // Learn remote (srcNet, srcNode) from raw long-header DDP bytes 6..7 and 9
-      const srcNet = (bytes[6] << 8) | bytes[7];
-      const srcNode = bytes[9];
-      if (srcNode !== 0 && srcNode !== 0xff) {
-        peer.remoteKnownAddrs?.add(`${srcNet}.${srcNode}`);
-      }
-      const dstNet = (bytes[4] << 8) | bytes[5];
-      const dstNode = bytes[8];
-      const dstMac = dstNode === 0xff
-        ? ETHERTALK_MULTICAST_MAC
-        : (this._localAppleTalkMacs.get(`${dstNet}.${dstNode}`) || ETHERTALK_MULTICAST_MAC);
-      const ethFrame = wrapRawDDPInEtherTalkFrame(bytes, dstMac, peer.virtualMac);
-      this._deliverRemoteFrame(session.peerID, ethFrame);
+    dc.onmessage = ({ data }) => {
+      if (typeof data === 'string') return;
+      session.secure?.[channelKind].handleRecord(data instanceof Uint8Array ? data : new Uint8Array(data));
     };
 
     dc.onclose = () => {
-      if (channelKind !== 'ddp') return;
-      if (this.peers.get(session.peerID)?.transport === 'webrtc') {
-        this._removePeer(session.peerID);
-      }
-      if (this._webrtcSessions.get(session.peerID) === session) {
-        this._webrtcSessions.delete(session.peerID);
-        this._closeWebRTCSession(session);
-        this._scheduleReconnect(session);
-      }
+      if (channelKind === 'ddp') this._linkLost(session);
     };
 
     if (dc.readyState === 'open') {
@@ -1401,17 +1446,60 @@ export class BrowserP2PBridge {
     }
   }
 
+  /** Takes a decrypted message of the `ctrl` channel. */
+  _receiveControl(session, bytes) {
+    if (this.routedLinkMode) this.onPeerControl?.(session.peerID, bytes);
+    let hello;
+    try {
+      hello = JSON.parse(textDecoder.decode(bytes))?.hello;
+    } catch {
+      return;
+    }
+    const peer = this.peers.get(session.peerID);
+    if (!peer || typeof hello?.virtualNetwork !== 'number' || typeof hello.localNode !== 'number') return;
+    peer.remoteKnownAddrs?.add(`${hello.virtualNetwork}.${hello.localNode}`);
+    if (hello.displayName) peer.displayName = hello.displayName;
+    if (hello.zoneName) peer.zoneName = hello.zoneName;
+  }
+
+  /** Takes a decrypted datagram of the `ddp` channel. */
+  _receiveDDP(session, bytes) {
+    if (bytes.byteLength < 13) return;
+    const peer = this.peers.get(session.peerID);
+    if (!peer) return;
+
+    if (this.routedLinkMode) {
+      peer.lastSeen = Date.now();
+      peer.rxFrames++;
+      peer.rxBytes += bytes.byteLength;
+      this.stats.rxFrames++;
+      this.stats.rxBytes += bytes.byteLength;
+      this.onPeerDDP?.(session.peerID, bytes);
+      return;
+    }
+
+    // Learn remote (srcNet, srcNode) from raw long-header DDP bytes 6..7 and 9
+    const srcNet = (bytes[6] << 8) | bytes[7];
+    const srcNode = bytes[9];
+    if (srcNode !== 0 && srcNode !== 0xff) {
+      peer.remoteKnownAddrs?.add(`${srcNet}.${srcNode}`);
+    }
+    const dstNet = (bytes[4] << 8) | bytes[5];
+    const dstNode = bytes[8];
+    const dstMac = dstNode === 0xff
+      ? ETHERTALK_MULTICAST_MAC
+      : (this._localAppleTalkMacs.get(`${dstNet}.${dstNode}`) || ETHERTALK_MULTICAST_MAC);
+    this._deliverRemoteFrame(session.peerID, wrapRawDDPInEtherTalkFrame(bytes, dstMac, peer.virtualMac));
+  }
+
   disconnectWebRTCPeer(peerID, sendBye = false) {
     const key = String(peerID).toLowerCase();
-    const info = this._pairwisePeers.get(key);
     const session = this._webrtcSessions.get(key);
-    if (sendBye && info?.encryptionPublicKeyHex && this.running) {
-      void this._publishPairwiseSignal(key, info.encryptionPublicKeyHex, {
-        kind: 'bye',
-        fromPeerID: this.identity.peerID,
-        sessionNonce: session?.sessionNonce || '',
-        timestamp: Math.floor(Date.now() / 1000),
-      }).catch(() => {});
+    const keys = this._knownKeys.get(key);
+    if (sendBye && keys && this.running) {
+      signPairwiseSignal({ kind: 'bye', sessionNonce: session?.sessionNonce || '' }, this.identity, keys)
+        .then((signed) => this._publishSignal(key, signed))
+        .catch(() => {});
     }
     this._cancelReconnect(key);
     if (session) {
@@ -1424,6 +1512,8 @@ export class BrowserP2PBridge {
   }
 
   _closeWebRTCSession(session) {
+    if (session.isClosed) return;
+    session.isClosed = true;
     try { session._abortIceGathering?.(); } catch {}
     try { session.ddpDc?.close(); } catch {}
     try { session.ctrlDc?.close(); } catch {}
@@ -1440,47 +1530,19 @@ export class BrowserP2PBridge {
     }
     if (!this.running) this.start();
 
-    const offerId = generateRandomHex(8);
-    const pc = new this._RTCPeerConnection({ iceServers: this.iceServers });
-    if (this.routedLinkMode) {
-      const ddpDc = pc.createDataChannel('ddp', { ordered: false, maxRetransmits: 0 });
-      ddpDc.binaryType = 'arraybuffer';
-      const ctrlDc = pc.createDataChannel('ctrl', { ordered: true });
-      ctrlDc.binaryType = 'arraybuffer';
-      const pending = {
-        id: offerId,
-        pc,
-        dc: ddpDc,
-        ddpDc,
-        ctrlDc,
-        pendingDdp: [],
-        pendingCtrl: [],
-        remotePeerId: null,
-        createdAt: Date.now(),
-      };
-      this._pendingWebRTC.set(offerId, pending);
-      this._wireManualRoutedChannel(pending, ddpDc, 'ddp');
-      this._wireManualRoutedChannel(pending, ctrlDc, 'ctrl');
-    } else {
-      const dc = pc.createDataChannel('aftertalk-l2', { ordered: false, maxRetransmits: 0 });
-      dc.binaryType = 'arraybuffer';
-      const pending = { id: offerId, pc, dc, remotePeerId: null, createdAt: Date.now() };
-      this._pendingWebRTC.set(offerId, pending);
-      this._wireManualDataChannel(pending, dc);
-    }
-
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    await this._waitForIceGathering(pc, iceTimeoutMs);
-
-    const code = encodeSignalCode(OFFER_PREFIX, {
-      version: P2P_PROTOCOL_VERSION,
-      offerId,
-      peerId: this.peerId,
+    const session = this._makeSession({ isOfferer: true, displayName: 'WebRTC Peer', transport: 'webrtc-manual' });
+    this._pendingWebRTC.set(session.sessionNonce, session);
+    this._openDataChannels(session);
+    const sdp = await this._createLocalDescription(session, 'offer', iceTimeoutMs);
+    session.offerKey = newSessionKeyPair();
+    session.offer = await signPairingCode({
+      sessionNonce: session.sessionNonce,
       displayName: this.displayName,
       zoneName: this.zoneName,
-      sdp: pc.localDescription?.sdp || offer.sdp,
-    });
+      sdp,
+      keyExchange: session.offerKey.publicKey,
+    }, this.identity);
+    const code = encodeSignalCode(OFFER_PREFIX, this.identity.peerID, session.offer.frame);
     this._lastOfferCode = code;
     this._emitEvent({ type: 'offer_created', code, snapshot: this.snapshot() });
     return code;
@@ -1490,206 +1552,65 @@ export class BrowserP2PBridge {
     if (!this._RTCPeerConnection) {
       throw new Error('WebRTC RTCPeerConnection is unavailable in this environment');
     }
-    const decoded = decodeSignalCode(signalCode);
-    if (!decoded) {
+    const code = decodeSignalCode(signalCode);
+    if (!code) {
       throw new Error('Invalid AfterTalk WebRTC offer/answer code');
     }
-    if (decoded.version !== P2P_PROTOCOL_VERSION) {
+    if (code.version !== P2P_PROTOCOL_VERSION) {
       throw new Error('This code is from another version of AfterTalk. Both sides need the same version.');
     }
+    const { kind } = code;
+    const opened = openPairingCode(code.frame, kind === 'answer' ? this.identity.keys.publicKeys : null);
+    if (!opened || opened.sender.peerID !== code.peerId || !opened.fields.sessionNonce) {
+      throw new Error('This code is damaged or made for somebody else.');
+    }
+    const { fields, sender, hash } = opened;
+    const { peerID } = sender;
     if (!this.running) this.start();
 
-    if (decoded.kind === 'offer') {
-      const pc = new this._RTCPeerConnection({ iceServers: this.iceServers });
-      const pending = {
-        id: decoded.offerId || generateRandomHex(8),
-        pc,
-        dc: null,
-        ddpDc: null,
-        ctrlDc: null,
-        pendingDdp: [],
-        pendingCtrl: [],
-        remotePeerId: decoded.peerId,
-        remoteDisplayName: decoded.displayName || 'Remote Peer',
-        remoteZoneName: decoded.zoneName || 'AfterTalk',
-        createdAt: Date.now(),
-      };
-      this._pendingWebRTC.set(pending.id, pending);
-      pc.ondatachannel = (ev) => {
-        const ch = ev.channel;
-        ch.binaryType = 'arraybuffer';
-        const label = String(ch.label || '').toLowerCase();
-        if (this.routedLinkMode && (label === 'ddp' || label === 'ctrl')) {
-          if (label === 'ddp') pending.ddpDc = ch;
-          else pending.ctrlDc = ch;
-          this._wireManualRoutedChannel(pending, ch, label);
-        } else {
-          pending.dc = ch;
-          this._wireManualDataChannel(pending, ch);
-        }
-      };
-
-      await pc.setRemoteDescription({ type: 'offer', sdp: decoded.sdp });
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      await this._waitForIceGathering(pc, iceTimeoutMs);
-
-      const answerCode = encodeSignalCode(ANSWER_PREFIX, {
-        version: P2P_PROTOCOL_VERSION,
-        offerId: pending.id,
-        peerId: this.peerId,
-        displayName: this.displayName,
-        zoneName: this.zoneName,
-        sdp: pc.localDescription?.sdp || answer.sdp,
+    if (kind === 'answer') {
+      const session = this._pendingWebRTC.get(fields.sessionNonce);
+      if (!session?.offer || session.answered) {
+        throw new Error('No matching pending WebRTC offer found for this answer code');
+      }
+      Object.assign(session, {
+        peerID,
+        displayName: String(fields.displayName || 'Remote Peer'),
+        zoneName: String(fields.zoneName || 'AfterTalk'),
       });
-      this._lastAnswerCode = answerCode;
-      this._emitEvent({ type: 'answer_created', code: answerCode, peerId: decoded.peerId, snapshot: this.snapshot() });
-      return { kind: 'answer', answerCode, peerId: decoded.peerId };
+      if (!await this._applyAnswer(session, fields, hash)) {
+        throw new Error('This answer code belongs to another offer.');
+      }
+      this._emitEvent({ type: 'answer_accepted', peerId: peerID, snapshot: this.snapshot() });
+      return { kind: 'connected', peerId: peerID };
     }
 
-    const pending =
-      (decoded.offerId && this._pendingWebRTC.get(decoded.offerId)) ||
-      Array.from(this._pendingWebRTC.values()).find((p) => p.pc.signalingState === 'have-local-offer');
-    if (!pending) {
-      throw new Error('No matching pending WebRTC offer found for this answer code');
-    }
-    pending.remotePeerId = decoded.peerId;
-    pending.remoteDisplayName = decoded.displayName || 'Remote Peer';
-    pending.remoteZoneName = decoded.zoneName || 'AfterTalk';
-    await pending.pc.setRemoteDescription({ type: 'answer', sdp: decoded.sdp });
-    this._emitEvent({ type: 'answer_accepted', peerId: decoded.peerId, snapshot: this.snapshot() });
-    return { kind: 'connected', peerId: decoded.peerId };
-  }
-
-  _wireManualRoutedChannel(pending, dc, kind) {
-    let handledOpen = false;
-    const handleOpen = () => {
-      if (handledOpen || dc.readyState !== 'open') return;
-      handledOpen = true;
-      if (kind === 'ctrl') {
-        const queued = pending.pendingCtrl.splice(0, pending.pendingCtrl.length);
-        for (const msg of queued) {
-          try { dc.send(msg); } catch {}
-        }
-        return;
-      }
-      const remoteId = (pending.remotePeerId || `rtc-${pending.id.slice(0, 8)}`).toLowerCase();
-      const peer = this._ensurePeer({
-        peerId: remoteId,
-        displayName: pending.remoteDisplayName || 'WebRTC Peer',
-        zoneName: pending.remoteZoneName || 'AfterTalk',
-        transport: 'webrtc-manual',
-        rawDdpMode: true,
-        sendDDP: (rawDdp) => {
-          if (dc.readyState === 'open') dc.send(rawDdp);
-          else if (pending.pendingDdp.length < 64) pending.pendingDdp.push(rawDdp.slice());
-        },
-        sendControl: (ctrlBytes) => {
-          if (pending.ctrlDc && pending.ctrlDc.readyState === 'open') pending.ctrlDc.send(ctrlBytes);
-          else if (pending.pendingCtrl.length < 64) pending.pendingCtrl.push(ctrlBytes.slice());
-        },
-        sendFrame: () => {},
-        close: () => {
-          try { pending.ddpDc?.close(); } catch {}
-          try { pending.ctrlDc?.close(); } catch {}
-          try { pending.pc.close(); } catch {}
-        },
-      });
-      if (pending.pendingDdp.length > 0) {
-        const queued = pending.pendingDdp.splice(0, pending.pendingDdp.length);
-        for (const pkt of queued) {
-          try { dc.send(pkt); } catch {}
-        }
-      }
-      this._pendingWebRTC.delete(pending.id);
-      this._emitEvent({ type: 'peer_connected', peer: this._serializePeer(peer), snapshot: this.snapshot() });
-    };
-    dc.onopen = handleOpen;
-    dc.onmessage = (ev) => {
-      const remoteId = (pending.remotePeerId || `rtc-${pending.id.slice(0, 8)}`).toLowerCase();
-      const bytes = ev.data instanceof Uint8Array
-        ? ev.data
-        : (ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : textEncoder.encode(String(ev.data)));
-      if (kind === 'ctrl') {
-        this.onPeerControl?.(remoteId, bytes);
-        return;
-      }
-      if (bytes.byteLength < 13) return;
-      const peer = this.peers.get(remoteId);
-      if (peer) {
-        peer.lastSeen = Date.now();
-        peer.rxFrames++;
-        peer.rxBytes += bytes.byteLength;
-        this.stats.rxFrames++;
-        this.stats.rxBytes += bytes.byteLength;
-      }
-      this.onPeerDDP?.(remoteId, bytes);
-    };
-    dc.onclose = () => {
-      const remoteId = (pending.remotePeerId || `rtc-${pending.id.slice(0, 8)}`).toLowerCase();
-      if (kind === 'ddp' && this.peers.get(remoteId)?.transport === 'webrtc-manual') {
-        this._removePeer(remoteId);
-      }
-    };
-    if (dc.readyState === 'open') queueMicrotask(handleOpen);
-  }
-
-  _wireManualDataChannel(pending, dc) {
-    dc.onopen = () => {
-      const remoteId = pending.remotePeerId || `rtc-${pending.id.slice(0, 8)}`;
-      const peer = this._ensurePeer({
-        peerId: remoteId,
-        displayName: pending.remoteDisplayName || 'WebRTC Peer',
-        zoneName: pending.remoteZoneName || 'AfterTalk',
-        transport: 'webrtc',
-        sendFrame: (frame) => {
-          if (dc.readyState === 'open') dc.send(frame);
-        },
-        close: () => {
-          try { dc.close(); } catch {}
-          try { pending.pc.close(); } catch {}
-        },
-      });
-      try {
-        dc.send(JSON.stringify({
-          type: 'hello',
-          peerId: this.peerId,
-          displayName: this.displayName,
-          zoneName: this.zoneName,
-        }));
-      } catch {}
-      this._pendingWebRTC.delete(pending.id);
-      this._emitEvent({ type: 'peer_connected', peer: this._serializePeer(peer), snapshot: this.snapshot() });
-    };
-
-    dc.onmessage = (ev) => {
-      const remoteId = pending.remotePeerId || `rtc-${pending.id.slice(0, 8)}`;
-      if (typeof ev.data === 'string') {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.type === 'hello' && msg.peerId) {
-            const peer = this.peers.get(remoteId);
-            if (peer) {
-              peer.displayName = msg.displayName || peer.displayName;
-              peer.zoneName = msg.zoneName || peer.zoneName;
-              peer.lastSeen = Date.now();
-              this._emitEvent({ type: 'peer_updated', peer: this._serializePeer(peer), snapshot: this.snapshot() });
-            }
-          }
-        } catch {}
-        return;
-      }
-      const bytes = ev.data instanceof Uint8Array ? ev.data : new Uint8Array(ev.data);
-      this._deliverRemoteFrame(remoteId, bytes);
-    };
-
-    dc.onclose = () => {
-      const remoteId = pending.remotePeerId || `rtc-${pending.id.slice(0, 8)}`;
-      const peer = this.peers.get(remoteId);
-      if (peer && peer.transport === 'webrtc') {
-        this._removePeer(remoteId);
-      }
-    };
+    const session = this._makeSession({
+      peerID,
+      displayName: String(fields.displayName || 'Remote Peer'),
+      zoneName: String(fields.zoneName || ''),
+      sessionNonce: String(fields.sessionNonce),
+      isOfferer: false,
+      transport: 'webrtc-manual',
+    });
+    this._pendingWebRTC.set(session.sessionNonce, session);
+    this._acceptDataChannels(session);
+    await session.pc.setRemoteDescription({ type: 'offer', sdp: fields.sdp });
+    const sdp = await this._createLocalDescription(session, 'answer', iceTimeoutMs);
+    const { cipherText, sharedSecret } = xwing.encapsulate(fields.keyExchange);
+    const answer = await signPairingCode({
+      sessionNonce: session.sessionNonce,
+      displayName: this.displayName,
+      zoneName: this.zoneName,
+      sdp,
+      keyExchange: cipherText,
+      offerHash: hash,
+    }, this.identity, sender);
+    this._secureSession(session, connectionSecrets(sharedSecret, hash, answer.hash));
+    const answerCode = encodeSignalCode(ANSWER_PREFIX, this.identity.peerID, answer.frame);
+    this._lastAnswerCode = answerCode;
+    this._emitEvent({ type: 'answer_created', code: answerCode, peerId: peerID, snapshot: this.snapshot() });
+    return { kind: 'answer', answerCode, peerId: peerID };
   }
 
   _waitForIceGathering(pc, timeoutMs, session = null) {
@@ -1725,7 +1646,6 @@ export class BrowserP2PBridge {
       this._channel.postMessage({
         type: 'hello',
         peerId: this.peerId,
-        encryptionPublicKeyHex: this.identity.encryptionPublicKeyHex,
         displayName: this.displayName,
         zoneName: this.zoneName,
         initial: Boolean(initial),
@@ -1739,7 +1659,6 @@ export class BrowserP2PBridge {
 
     const makeBroadcastPeer = (info) => this._ensurePeer({
       peerId: info.peerId,
-      encryptionPublicKeyHex: info.encryptionPublicKeyHex || '',
       displayName: info.displayName || 'Browser Tab Peer',
       zoneName: info.zoneName || 'AfterTalk',
       transport: 'broadcast-channel',
@@ -1786,7 +1705,6 @@ export class BrowserP2PBridge {
           this._channel.postMessage({
             type: 'hello-ack',
             peerId: this.peerId,
-            encryptionPublicKeyHex: this.identity.encryptionPublicKeyHex,
             displayName: this.displayName,
             zoneName: this.zoneName,
             ts: Date.now(),
@@ -1867,7 +1785,6 @@ export class BrowserP2PBridge {
 
   _ensurePeer({
     peerId,
-    encryptionPublicKeyHex = '',
     displayName,
     zoneName,
     transport,
@@ -1888,7 +1805,6 @@ export class BrowserP2PBridge {
     const portId = `p2p:${peerId}`;
     const peer = {
       peerId,
-      encryptionPublicKeyHex,
       portId,
       displayName,
       zoneName,
@@ -1961,7 +1877,6 @@ export class BrowserP2PBridge {
   _serializePeer(peer) {
     return {
       peerId: peer.peerId,
-      encryptionPublicKeyHex: peer.encryptionPublicKeyHex || '',
       displayName: peer.displayName,
       zoneName: peer.zoneName,
       transport: peer.transport,
@@ -1991,7 +1906,6 @@ export class BrowserP2PBridge {
       peerId: this.peerId,
       peerCode: this.identity.peerCode,
       fingerprint: this.identity.fingerprint,
-      encryptionPublicKeyHex: this.identity.encryptionPublicKeyHex,
       defaultVirtualNetwork: this.identity.defaultVirtualNetwork,
       displayName: this.displayName,
       zoneName: this.zoneName,

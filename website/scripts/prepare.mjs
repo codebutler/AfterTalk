@@ -1,4 +1,5 @@
 import { cpSync, rmSync } from 'node:fs';
+import { basename } from 'node:path';
 
 // Serve the same dashboard and evidence files in development and on Pages.
 const dest = 'public/test-matrix';
@@ -15,3 +16,12 @@ for (const theme of ['light', 'dark']) {
     );
   }
 }
+
+// The admin page and the cryptography it shares with the browser demo.
+const admin = 'public/admin';
+rmSync(admin, { recursive: true, force: true });
+cpSync('../scripts/wasm/admin', admin, {
+  recursive: true,
+  dereference: true,
+  filter: (source) => !['verify-', 'make-', 'build-', 'noble-entry'].some((prefix) => basename(source).startsWith(prefix)),
+});

@@ -1,8 +1,8 @@
 // RemoteAdminSecurityTests.swift
 // AfterTalkDaemonTests
 //
-// Regression tests for the remote admin channel: handshake version 2, revocation, file transfer
-// sandbox, signed HTTP requests, tunnel roles and flow control.
+// Regression tests for the remote admin channel: handshake version 3, encrypted records, revocation,
+// file transfer sandbox, tunnel roles and flow control.
 
 #if !os(WASI)
 
@@ -11,6 +11,7 @@ import AppleTalkCore
 import AppleTalkP2P
 import Crypto
 import Foundation
+import HybridCrypto
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -56,14 +57,36 @@ struct RemoteAdminValueTests {
     }
 }
 
+@Suite("Remote admin: handshake vectors")
+struct AdminHandshakeVectorTests {
+    /// The same values as in `scripts/wasm/demo/admin-signin.test.mjs`, computed apart from both.
+    @Test("The handshake hashes the same bytes as the browser")
+    func hashes() {
+        func filled(_ count: Int, _ value: UInt8) -> Data { Data(repeating: value, count: count) }
+        let transcriptHash = AdminHandshakeCrypto.transcriptHash(hello: filled(3, 1), challenge: filled(4, 2))
+        #expect(transcriptHash.p2pHexString == "828ed49193e64e895d9a7f3c242fd420d3e105ea56602e061c693edd643fe6e6")
+        #expect(AdminPairingAuthority.pairingProof(
+            secretHash: Data(SHA256.hash(data: filled(32, 5))), clientID: filled(32, 3), daemonID: filled(32, 4),
+            transcriptHash: transcriptHash
+        ).p2pHexString == "89fe002406ae54fe0c7a5944eeb6996524bfb729e6e71de8b98a3781674c233a")
+        #expect(AdminPairingAuthority.offerProof(
+            secretHash: Data(SHA256.hash(data: filled(32, 5))), clientID: filled(32, 3), daemonID: filled(32, 4), sdp: "v=0"
+        ).p2pHexString == "97f2147d5f4d8f5ba7074e0a487effc2ad10834fd6d3e7c65b394869934b3ce8")
+        #expect(P2PAdminSignalingConfig.topicTag(daemonPeerIDHex: String(repeating: "ab", count: 32))
+            == "c6fbfef32a221bd138dca757f7b8686ea5c27b66bacdfd8085dabbfd3a0e57fc")
+    }
+}
+
 /// Two connected in-memory transports. `sent` records what the first one sent.
 private struct TransportPair {
     let client: StreamBackedAdminTransport
     let daemon: StreamBackedAdminTransport
     let sent: FrameLog
 
-    /// - Parameter limit: largest frame the daemon can send, as on a WebRTC data channel.
-    init(limit: Int = .max) {
+    /// - Parameters:
+    ///   - limit: largest frame the daemon can send, as on a WebRTC data channel.
+    ///   - tamper: What somebody in the middle makes of each frame of the client, by its number.
+    init(limit: Int = .max, tamper: @escaping @Sendable (Int, Data) -> [Data] = { [$1] }) {
         let (toDaemon, daemonIn) = AsyncStream.makeStream(of: Data.self)
         let (toClient, clientIn) = AsyncStream.makeStream(of: Data.self)
         let log = FrameLog()
@@ -75,28 +98,33 @@ private struct TransportPair {
         client = StreamBackedAdminTransport(
             incomingFrames: toClient,
             send: { frame in
-                await log.append(frame)
-                daemonIn.yield(frame)
+                let number = await log.append(frame)
+                for changed in tamper(number, frame) { daemonIn.yield(changed) }
             },
             closeHandler: close
         )
         daemon = StreamBackedAdminTransport(
             incomingFrames: toDaemon,
             send: { frame in
-                guard frame.count <= limit else { throw DaemonError.operationFailed("Message too large") }
                 clientIn.yield(frame)
             },
-            closeHandler: close
+            closeHandler: close,
+            maximumFrameByteCount: limit
         )
     }
 }
 
 private actor FrameLog {
     private(set) var frames: [Data] = []
-    func append(_ frame: Data) { frames.append(frame) }
+    /// Returns the number of the frame, from 0.
+    @discardableResult
+    func append(_ frame: Data) -> Int {
+        frames.append(frame)
+        return frames.count - 1
+    }
 }
 
-@Suite("Remote admin handshake v2", .serialized)
+@Suite("Remote admin handshake v3", .serialized)
 struct RemoteAdminHandshakeTests {
     private struct Rig {
         let daemonID: NodeIdentity
@@ -117,33 +145,55 @@ struct RemoteAdminHandshakeTests {
             )
         }
 
-        func serve(_ transport: StreamBackedAdminTransport, binding: String = AdminChannelBinding.none, as identity: NodeIdentity? = nil) -> Task<Void, Never> {
+        func serve(_ transport: StreamBackedAdminTransport, requiring clientID: String? = nil) -> Task<Void, Never> {
             Task { [dispatcher, daemonID] in
                 await LocalAdminControlServer.runAdminSession(
-                    transport: transport, dispatcher: dispatcher, daemonIdentity: identity ?? daemonID,
-                    channelBinding: binding, handshakeTimeout: .seconds(5), onOpenTunnelChannel: nil
+                    transport: transport, dispatcher: dispatcher, daemonIdentity: daemonID,
+                    requiredClientID: clientID, handshakeTimeout: .seconds(5), onOpenTunnelChannel: nil
                 )
             }
         }
     }
 
-    /// The stored record that a real pairing makes.
+    /// The stored record that a pairing makes.
     static func authorizedKey(for client: NodeIdentity, role: AdminRole) throws -> AuthorizedAdminKey {
-        let daemon = try NodeIdentity()
-        var config = DaemonConfig(hostName: "Pairing")
-        let (key, pending, _) = try AdminPairingAuthority.generateInvite(daemonIdentity: daemon, hostName: "Pairing", role: role)
-        config.remoteManagement.pendingInvites = [pending]
-        let request = try AdminPairingAuthority.makePairingRequest(clientIdentity: client, clientLabel: "Test", pairingKey: key)
-        return try AdminPairingAuthority.verifyAndConsumePairing(request: request, daemonIdentity: daemon, config: &config).authorizedKey
+        AuthorizedAdminKey(peerID: client.peerCode, fingerprint: client.fingerprint, label: "Test", role: role)
     }
 
     private func connect(
-        _ pair: TransportPair, as client: NodeIdentity, to daemonKey: Data, expecting binding: String = AdminChannelBinding.none
-    ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
+        _ pair: TransportPair, as client: NodeIdentity, to daemon: NodeIdentity,
+        credential: AdminClientHandshake.Credential = .pairedIdentity
+    ) async throws -> (client: RemoteAdminClient, ack: AdminHandshakeAck) {
         try await AdminClientHandshake.establish(
-            over: pair.client, clientIdentity: client, daemonPublicKey: daemonKey,
-            credential: .pairedIdentity, timeout: .seconds(5), isExpectedBinding: { $0 == binding }
+            over: pair.client, clientIdentity: client, daemonID: daemon.keys.publicKeys.id, credential: credential,
+            timeout: .seconds(5)
         )
+    }
+
+    /// Runs frames 1 to 4 like a client that sends whatever `proof` makes of the transcript.
+    private func handshake(
+        over pair: TransportPair, proof: (Data) throws -> AdminHandshakeProof
+    ) async throws -> AdminHandshakeAck {
+        let oneTimeKey = try XWingPrivateKey()
+        let hello = try CBORCodableEncoder().encode(AdminHandshakeHello(version: 3, keyExchange: oneTimeKey.publicKey))
+        try await pair.client.sendFrame(hello)
+        var frames = pair.client.incomingFrames.makeAsyncIterator()
+        let challengeFrame = try #require(await frames.next())
+        let challenge = try CBORCodableDecoder().decode(AdminHandshakeChallenge.self, from: challengeFrame)
+        let transcriptHash = AdminHandshakeCrypto.transcriptHash(hello: hello, challenge: challengeFrame)
+        let keys = AdminHandshakeCrypto.keys(
+            sharedSecret: try oneTimeKey.decapsulate(challenge.keyExchange), transcriptHash: transcriptHash, sender: .initiator
+        )
+        var sealer = RecordSealer(key: keys.send)
+        var opener = RecordOpener(key: keys.receive, order: .strict)
+        try await pair.client.sendFrame(sealer.seal(CBORCodableEncoder().encode(proof(transcriptHash))))
+        let answer = try #require(await frames.next())
+        return try CBORCodableDecoder().decode(AdminHandshakeAck.self, from: opener.open(answer))
+    }
+
+    private func isRejected(_ ack: AdminHandshakeAck) -> Bool {
+        if case .rejected = ack { return true }
+        return false
     }
 
     @Test("A paired key connects with its stored role")
@@ -152,7 +202,7 @@ struct RemoteAdminHandshakeTests {
         let rig = try Rig(authorized: [(client, .readOnly)])
         let pair = TransportPair()
         let session = rig.serve(pair.daemon)
-        let (rpc, ack) = try await connect(pair, as: client, to: rig.daemonID.signingPublicKey)
+        let (rpc, ack) = try await connect(pair, as: client, to: rig.daemonID)
         guard case .accepted(_, _, _, let role, _) = ack else {
             Issue.record("Not accepted: \(ack)")
             return
@@ -181,12 +231,13 @@ struct RemoteAdminHandshakeTests {
         #expect(frame.count <= 262_144)
 
         let client = try NodeIdentity()
-        // The configuration lists every admin, so with these it is larger than a frame may be.
-        let others = try (0..<20).map { _ in (try NodeIdentity(), AdminRole.readOnly) }
+        // The configuration lists every admin, so with these it is larger than a frame may be. The
+        // handshake needs 8 KB.
+        let others = try (0..<60).map { _ in (try NodeIdentity(), AdminRole.readOnly) }
         let rig = try Rig(authorized: [(client, .admin)] + others)
-        let pair = TransportPair(limit: 1200)
+        let pair = TransportPair(limit: 8192)
         let session = rig.serve(pair.daemon)
-        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID.signingPublicKey)
+        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID)
         let answer = try await rpc.call(.ping(nonce: 1))
         guard case .pong = answer else {
             Issue.record("Unexpected answer: \(answer)")
@@ -209,39 +260,33 @@ struct RemoteAdminHandshakeTests {
         await rpc.close()
     }
 
-    @Test("A client that names a paired admin but signs with its own key is refused")
-    func claimedPeerIDGivesNoRole() async throws {
-        let admin = try NodeIdentity()
-        let attacker = try NodeIdentity()
+    @Test("A client that shows a paired admin's keys but cannot sign with them is refused")
+    func foreignKeysGiveNoRole() async throws {
+        let admin = try NodeIdentity(), attacker = try NodeIdentity()
         let rig = try Rig(authorized: [(admin, .admin)])
-        let pair = TransportPair()
-        let session = rig.serve(pair.daemon)
-
-        let nonce = AdminHandshakeCrypto.randomNonce()
-        try await pair.client.sendFrame(CBORCodableEncoder().encode(AdminHandshakeHello(
-            version: AdminHandshakeHello.currentVersion, clientPublicKeyHex: attacker.peerID, clientNonce: nonce
-        )))
-        var frames = pair.client.incomingFrames.makeAsyncIterator()
-        let challengeFrame = try #require(await frames.next())
-        let challenge = try CBORCodableDecoder().decode(AdminHandshakeChallenge.self, from: challengeFrame)
-        let transcript = AdminHandshakeCrypto.transcript(
-            clientPublicKey: attacker.signingPublicKey, daemonPublicKey: rig.daemonID.signingPublicKey,
-            clientNonce: nonce, daemonNonce: challenge.daemonNonce, channelBinding: challenge.channelBinding
-        )
-        try await pair.client.sendFrame(CBORCodableEncoder().encode(AdminDirectHandshake.auth(
-            clientPeerID: admin.peerCode, clientPublicKeyHex: attacker.peerID, nonce: nonce,
-            signature: attacker.sign(AdminHandshakeCrypto.authMessage(transcript))
-        )))
-        let answerFrame = try #require(await frames.next())
-        let answer = try CBORCodableDecoder().decode(AdminDirectHandshakeAck.self, from: answerFrame)
-        guard case .rejected = answer else {
-            Issue.record("Accepted: \(answer)")
-            return
+        func attempt(_ proof: (Data) throws -> AdminHandshakeProof) async throws -> AdminHandshakeAck {
+            let pair = TransportPair()
+            let session = rig.serve(pair.daemon)
+            let ack = try await handshake(over: pair, proof: proof)
+            await pair.client.close()
+            _ = await session.value
+            return ack
         }
-        _ = await session.value
+        func proof(of keys: NodeIdentity, signedBy signer: NodeIdentity, _ message: Data, context: String = AdminHandshakeCrypto.clientLabel) throws -> AdminHandshakeProof {
+            AdminHandshakeProof(
+                clientKeys: keys.keys.publicKeys.bundle, clientLabel: "", pairingProof: nil,
+                signature: try signer.keys.sign(message, context: context)
+            )
+        }
+        #expect(isRejected(try await attempt { try proof(of: admin, signedBy: attacker, $0) }))
+        #expect(isRejected(try await attempt { try proof(of: attacker, signedBy: attacker, $0) }))
+        // The admin's signature for another connection, or for another purpose.
+        #expect(isRejected(try await attempt { _ in try proof(of: admin, signedBy: admin, Data(count: 32)) }))
+        #expect(isRejected(try await attempt { try proof(of: admin, signedBy: admin, $0, context: AdminHandshakeCrypto.daemonLabel) }))
+        #expect(!isRejected(try await attempt { try proof(of: admin, signedBy: admin, $0) }))
     }
 
-    @Test("A daemon with another key gets no credential from the client")
+    @Test("A host with other keys learns nothing from the client")
     func wrongDaemonKeyStopsClient() async throws {
         let expected = try NodeIdentity()
         let rig = try Rig()
@@ -249,50 +294,115 @@ struct RemoteAdminHandshakeTests {
         let pair = TransportPair()
         let session = rig.serve(pair.daemon)
         await #expect(throws: DaemonError.self) {
-            _ = try await AdminClientHandshake.establish(
-                over: pair.client, clientIdentity: try NodeIdentity(), daemonPublicKey: key.daemonPublicKeyBytes,
-                credential: .pairingKey(key, clientLabel: "Test"), timeout: .seconds(5), isExpectedBinding: { _ in true }
-            )
+            _ = try await connect(pair, as: NodeIdentity(), to: expected, credential: .pairingKey(key, clientLabel: "Test"))
         }
-        // Only the hello went out, so an impostor learns nothing about the invite.
+        // Only the hello went out, so an impostor learns nothing about the client or the invite.
         #expect(await pair.sent.frames.count == 1)
         _ = await session.value
     }
 
-    @Test("A relayed handshake fails because the two channels have different names")
-    func relayedChannelIsRefused() async throws {
-        let client = try NodeIdentity()
-        let rig = try Rig(authorized: [(client, .admin)])
+    @Test("A host that shows the daemon's keys but cannot sign with them is refused")
+    func forgedChallenge() async throws {
+        let daemon = try NodeIdentity(), impostor = try NodeIdentity()
         let pair = TransportPair()
-        // The daemon sees the attacker's channel, the client sees another one.
-        let session = rig.serve(pair.daemon, binding: AdminChannelBinding.webRTC(offerSDP: "attacker", answerSDP: "daemon"))
-        await #expect(throws: DaemonError.self) {
-            _ = try await connect(
-                pair, as: client, to: rig.daemonID.signingPublicKey,
-                expecting: AdminChannelBinding.webRTC(offerSDP: "client", answerSDP: "attacker")
+        let host = Task {
+            var frames = pair.daemon.incomingFrames.makeAsyncIterator()
+            let hello = try #require(await frames.next())
+            let request = try CBORCodableDecoder().decode(AdminHandshakeHello.self, from: hello)
+            let (ciphertext, _) = try XWing.encapsulate(to: request.keyExchange)
+            let message = AdminHandshakeCrypto.challengeMessage(
+                hello: hello, daemonID: daemon.keys.publicKeys.id, keyExchange: ciphertext
             )
+            try await pair.daemon.sendFrame(CBORCodableEncoder().encode(AdminHandshakeChallenge(
+                version: 3, daemonKeys: daemon.keys.publicKeys.bundle, keyExchange: ciphertext,
+                signature: impostor.keys.sign(message, context: AdminHandshakeCrypto.daemonLabel)
+            )))
         }
+        await #expect(throws: DaemonError.self) { _ = try await connect(pair, as: NodeIdentity(), to: daemon) }
         #expect(await pair.sent.frames.count == 1)
-        _ = await session.value
+        try await host.value
     }
 
-    @Test("The older handshake without a challenge is refused")
-    func unsignedHandshakeIsRefused() async throws {
+    @Test("Everything after the first two frames is encrypted, and names the client nowhere")
+    func framesAreEncrypted() async throws {
         let client = try NodeIdentity()
         let rig = try Rig(authorized: [(client, .admin)])
         let pair = TransportPair()
         let session = rig.serve(pair.daemon)
-        let nonce = AdminHandshakeCrypto.randomNonce()
-        try await pair.client.sendFrame(CBORCodableEncoder().encode(AdminDirectHandshake.auth(
-            clientPeerID: client.peerCode, clientPublicKeyHex: client.peerID, nonce: nonce, signature: client.sign(nonce)
-        )))
-        var frames = pair.client.incomingFrames.makeAsyncIterator()
-        let answerFrame = try #require(await frames.next())
-        let answer = try CBORCodableDecoder().decode(AdminDirectHandshakeAck.self, from: answerFrame)
-        guard case .rejected = answer else {
-            Issue.record("Accepted: \(answer)")
+        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID)
+        let request = DaemonRequest.browseHostPath(path: "/a-path-that-stands-out")
+        _ = try await rpc.call(request)
+        await rpc.close()
+        _ = await session.value
+        for frame in await pair.sent.frames {
+            #expect(frame.range(of: client.keys.publicKeys.signingKey.prefix(32)) == nil)
+            #expect(frame.range(of: Data("stands-out".utf8)) == nil)
+        }
+    }
+
+    /// Frames 0 and 1 are the handshake; 2 and later are requests.
+    @Test("An altered, repeated or removed frame ends the session", arguments: [
+        { [$1.dropLast() + [$1.last! ^ 1]] }, { [$1, $1] }, { _, _ in [] },
+    ] as [@Sendable (Int, Data) -> [Data]])
+    func tamperedRecords(change: @escaping @Sendable (Int, Data) -> [Data]) async throws {
+        let client = try NodeIdentity()
+        let rig = try Rig(authorized: [(client, .admin)])
+        let pair = TransportPair { number, frame in number == 3 ? change(number, frame) : [frame] }
+        let session = rig.serve(pair.daemon)
+        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID)
+        guard case .pong = try await rpc.call(.ping(nonce: 1)) else {
+            Issue.record("No answer")
             return
         }
+        // At the latest, the request after the changed one is refused.
+        _ = try? await rpc.call(.ping(nonce: 2), timeout: .milliseconds(300))
+        await #expect(throws: (any Error).self) { _ = try await rpc.call(.ping(nonce: 3), timeout: .milliseconds(300)) }
+        // Returns only when the daemon ends the session.
+        _ = await session.value
+        await rpc.close()
+    }
+
+    @Test("A client other than the one that signed the offer, and another handshake version, are refused")
+    func otherClientsAreRefused() async throws {
+        let client = try NodeIdentity()
+        let rig = try Rig(authorized: [(client, .admin)])
+        let pair = TransportPair()
+        let session = rig.serve(pair.daemon, requiring: try NodeIdentity().peerID)
+        await #expect(throws: DaemonError.self) { _ = try await connect(pair, as: client, to: rig.daemonID) }
+        _ = await session.value
+
+        for hello in [
+            AdminHandshakeHello(version: 2, keyExchange: try XWingPrivateKey().publicKey),
+            AdminHandshakeHello(version: 3, keyExchange: Data(count: 32)),
+        ] {
+            let old = TransportPair()
+            let refused = rig.serve(old.daemon)
+            try await old.client.sendFrame(CBORCodableEncoder().encode(hello))
+            var frames = old.client.incomingFrames.makeAsyncIterator()
+            let answer = try #require(await frames.next())
+            #expect(isRejected(try CBORCodableDecoder().decode(AdminHandshakeAck.self, from: answer)))
+            _ = await refused.value
+        }
+    }
+
+    @Test("Many tasks can send at once, and their frames arrive in the order of their numbers")
+    func concurrentSends() async throws {
+        let client = try NodeIdentity()
+        let rig = try Rig(authorized: [(client, .admin)])
+        let pair = TransportPair()
+        let session = rig.serve(pair.daemon)
+        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID)
+        let answered = try await withThrowingTaskGroup(of: UInt64?.self) { group in
+            for nonce in 0..<200 {
+                group.addTask {
+                    guard case .pong(let echoed, _) = try await rpc.call(.ping(nonce: UInt64(nonce))) else { return nil }
+                    return echoed
+                }
+            }
+            return try await group.reduce(into: Set<UInt64>()) { if let nonce = $1 { $0.insert(nonce) } }
+        }
+        #expect(answered.count == 200)
+        await rpc.close()
         _ = await session.value
     }
 
@@ -303,11 +413,8 @@ struct RemoteAdminHandshakeTests {
         let key = try AdminPairingKey.parse(invite.adminKey)
         let pair = TransportPair()
         let session = rig.serve(pair.daemon)
-        let (rpc, _) = try await AdminClientHandshake.establish(
-            over: pair.client, clientIdentity: try NodeIdentity(), daemonPublicKey: key.daemonPublicKeyBytes,
-            credential: .pairingKey(key, clientLabel: "Test"), timeout: .seconds(5),
-            isExpectedBinding: { $0 == AdminChannelBinding.none }
-        )
+        let client = try NodeIdentity()
+        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID, credential: .pairingKey(key, clientLabel: "Test"))
         for frame in await pair.sent.frames {
             #expect(frame.range(of: key.oneTimeSecret) == nil)
             #expect(frame.range(of: Data(key.oneTimeSecret.p2pHexString.utf8)) == nil)
@@ -315,6 +422,15 @@ struct RemoteAdminHandshakeTests {
         }
         await rpc.close()
         _ = await session.value
+
+        // The invite works once; from now on the client's keys do.
+        let again = TransportPair()
+        let refused = rig.serve(again.daemon)
+        await #expect(throws: DaemonError.self) {
+            _ = try await connect(again, as: NodeIdentity(), to: rig.daemonID, credential: .pairingKey(key, clientLabel: "Test"))
+        }
+        _ = await refused.value
+        #expect(await rig.dispatcher.roleForPeer(client.peerID) == .admin)
     }
 
     @Test("Revoking a key in daemon.json ends its open session", .timeLimit(.minutes(1)))
@@ -326,7 +442,7 @@ struct RemoteAdminHandshakeTests {
         let rig = try Rig(authorized: [(client, .admin)], configURL: configURL)
         let pair = TransportPair()
         let session = rig.serve(pair.daemon)
-        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID.signingPublicKey)
+        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID)
         _ = try await rpc.call(.getStatus)
 
         try await DaemonConfigStore.update(at: configURL) { $0.remoteManagement.authorizedAdmins = [] }
@@ -345,7 +461,7 @@ struct RemoteAdminHandshakeTests {
         let rig = try Rig(authorized: [(client, .admin)], configURL: configURL)
         let pair = TransportPair()
         let session = rig.serve(pair.daemon)
-        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID.signingPublicKey)
+        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID)
         _ = try await rpc.call(.getStatus)
 
         try await DaemonConfigStore.update(at: configURL) { $0.remoteManagement.enabled = false }
@@ -355,7 +471,7 @@ struct RemoteAdminHandshakeTests {
         let second = TransportPair()
         let refused = rig.serve(second.daemon)
         await #expect(throws: (any Error).self) {
-            _ = try await connect(second, as: client, to: rig.daemonID.signingPublicKey)
+            _ = try await connect(second, as: client, to: rig.daemonID)
         }
         await second.client.close()
         _ = await refused.value
@@ -376,27 +492,62 @@ struct RemoteAdminHandshakeTests {
         #expect(stored.remoteManagement.pendingInvites.count == 1)
     }
 
-    @Test("An SDP answer is authentic only with the sender's signature and the right offer")
-    func signalSignature() throws {
-        let daemon = try NodeIdentity()
-        let client = try NodeIdentity()
-        let answer = try P2PAdminSignalMessage(
-            kind: "admin_answer", sessionID: "s1", identity: daemon, toPeerID: client.peerID,
-            sdp: "v=0\r\na=fingerprint:sha-256 AA", answeredOfferSDP: "offer"
-        )
-        #expect(answer.isAuthentic)
+    @Test("An offer or answer counts only from its sender, to its recipient, and for five minutes")
+    func signalChecks() throws {
+        let daemon = try NodeIdentity(), client = try NodeIdentity(), eve = try NodeIdentity()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let offer = try AdminSignal(kind: .offer, sdp: "v=0", now: now).content(from: client, to: daemon.keys.publicKeys)
+        let opened = try #require(AdminSignal.open(offer.content, recipient: daemon, now: now))
+        #expect(opened.sender.peerID == client.peerID)
+        #expect(opened.hash == offer.hash)
+        #expect(AdminSignal.open(offer.content, recipient: eve, now: now) == nil)
+        #expect(AdminSignal.open(offer.content, recipient: daemon, now: now + 301) == nil)
+        #expect(AdminSignal.open(offer.content, recipient: daemon, now: now - 301) == nil)
 
-        var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(answer)) as? [String: Any])
-        for (key, value) in [("sdp", "v=0\r\na=fingerprint:sha-256 BB"), ("from_peer_id", client.peerID), ("signature", ""), ("offer_sha256", "00")] {
-            let original = fields[key]
-            fields[key] = value
-            let forged = try JSONDecoder().decode(P2PAdminSignalMessage.self, from: JSONSerialization.data(withJSONObject: fields))
-            #expect(!forged.isAuthentic, "changed \(key)")
-            fields[key] = original
+        // The answer comes without keys, because the client knows the daemon's.
+        let answer = try AdminSignal(kind: .answer, sdp: "v=0", offerHash: offer.hash, now: now)
+            .content(from: daemon, to: client.keys.publicKeys).content
+        let read = try #require(AdminSignal.open(answer, recipient: client, sender: daemon.keys.publicKeys, now: now))
+        #expect(read.signal.offerHash == offer.hash)
+        #expect(AdminSignal.open(answer, recipient: client, sender: eve.keys.publicKeys, now: now) == nil)
+        #expect(AdminSignal.open(answer, recipient: client, now: now) == nil)
+        let huge = try AdminSignal(kind: .offer, sdp: String(repeating: "x", count: 70_000), now: now)
+            .content(from: client, to: daemon.keys.publicKeys).content
+        #expect(AdminSignal.open(huge, recipient: daemon, now: now) == nil)
+    }
+
+    @Test("An unknown client has to show that it holds an open invite")
+    func offerProof() throws {
+        let daemon = try NodeIdentity(), client = Data(repeating: 3, count: 32)
+        let daemonID = daemon.keys.publicKeys.id
+        var config = DaemonConfig(hostName: "Pi")
+        let (key, invite, _) = try AdminPairingAuthority.generateInvite(daemonIdentity: daemon, hostName: "Pi")
+        func isAccepted(_ secret: Data, client signer: Data = client, sdp: String = "v=0", now: Date = Date()) -> Bool {
+            AdminPairingAuthority.isOfferProof(
+                AdminPairingAuthority.offerProof(
+                    secretHash: Data(SHA256.hash(data: secret)), clientID: signer, daemonID: daemonID, sdp: sdp
+                ), clientID: client, daemonID: daemonID, sdp: "v=0", in: config, now: now
+            )
         }
-        fields["v"] = 1
-        let old = try JSONDecoder().decode(P2PAdminSignalMessage.self, from: JSONSerialization.data(withJSONObject: fields))
-        #expect(!old.isAuthentic)
+        #expect(!isAccepted(key.oneTimeSecret))
+        config.remoteManagement.pendingInvites = [invite]
+        #expect(isAccepted(key.oneTimeSecret))
+        #expect(!isAccepted(Data(count: 32)))
+        #expect(!isAccepted(key.oneTimeSecret, client: Data(count: 32)))
+        #expect(!isAccepted(key.oneTimeSecret, sdp: "v=1"))
+        #expect(!isAccepted(key.oneTimeSecret, now: invite.expiresAt + 1))
+        config.remoteManagement.enabled = false
+        #expect(!isAccepted(key.oneTimeSecret))
+    }
+
+    @Test("An offer counts once")
+    func offerLog() {
+        var log = AdminOfferLog()
+        let start = ContinuousClock.now
+        let results = [(1, 0), (1, 600), (2, 600), (1, 602)].map { offer, seconds in
+            log.record(Data([UInt8(offer)]), now: start + .seconds(seconds))
+        }
+        #expect(results == [true, false, true, true])
     }
 }
 
@@ -473,10 +624,10 @@ struct RemoteAdminFileAccessTests {
     }
 }
 
-@Suite("Signed admin HTTP requests")
-struct SignedAdminHTTPTests {
-    @Test("The server stops cleanly while it still reads a refused upload", .timeLimit(.minutes(1)))
-    func stopDuringUpload() async throws {
+@Suite("Admin HTTP server")
+struct AdminHTTPTests {
+    @Test("The server stops cleanly while it still waits for a request", .timeLimit(.minutes(1)))
+    func stopDuringRequest() async throws {
         let daemonID = try NodeIdentity()
         let config = DaemonConfig(hostName: "Stop Pi")
         for _ in 0..<10 {
@@ -491,70 +642,13 @@ struct SignedAdminHTTPTests {
             let client = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
                 .connect(host: "127.0.0.1", port: Int(info.port)).get()
             // The body never comes, so the server is still waiting for it when it stops.
-            let request = "PUT /api/v1/transfers/1?path=/x HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n"
+            let request = "PUT /x HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n"
             try await client.writeAndFlush(ByteBuffer(string: request))
             try await Task.sleep(for: .microseconds(Int.random(in: 0...400)))
             await server.stop()
             // The server closes its connections when it stops.
             try await client.closeFuture.get()
         }
-    }
-
-    @Test("Uploads need a signature by an admin, for this daemon, used once")
-    func uploadAuthorization() async throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let admin = try NodeIdentity()
-        let reader = try NodeIdentity()
-        let daemonID = try NodeIdentity()
-        var config = DaemonConfig(hostName: "HTTP Pi")
-        config.remoteManagement.allowedBrowseRoots = [dir.path]
-        config.remoteManagement.authorizedAdmins = [
-            try RemoteAdminHandshakeTests.authorizedKey(for: admin, role: .admin),
-            try RemoteAdminHandshakeTests.authorizedKey(for: reader, role: .readOnly),
-        ]
-        let supervisor = DaemonSupervisor(config: config)
-        let server = LANWebSocketServer(
-            dispatcher: RemoteAdminDispatcher(supervisor: supervisor, daemonIdentity: daemonID, config: config),
-            daemonIdentity: daemonID,
-            config: RemoteLANFallbackConfig(enabled: true, bindHost: "127.0.0.1", port: 0, tlsMode: .behindReverseProxy, serveBrowserAdminGUI: false),
-            tlsDirectory: dir
-        )
-        let info = try await server.start()
-        let target = dir.appendingPathComponent("up.bin")
-        let body = Data("payload".utf8)
-        let digest = AdminPairingAuthority.sha256Hex(body)
-        let uri = "/api/v1/transfers/t1?path=\(target.path)"
-
-        func put(_ headers: [(String, String)], body: Data) async throws -> Int {
-            var request = URLRequest(url: try #require(URL(string: info.httpBaseURL + uri)))
-            request.httpMethod = "PUT"
-            request.httpBody = body
-            for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-            let (_, response) = try await URLSession.shared.data(for: request)
-            return (response as? HTTPURLResponse)?.statusCode ?? 0
-        }
-        func sign(_ client: NodeIdentity, for daemon: NodeIdentity) throws -> [(String, String)] {
-            try LANHTTPAuth.makeHeaders(
-                method: "PUT", uri: uri, clientIdentity: client, daemonPeerID: daemon.peerCode, bodySHA256Hex: digest
-            )
-        }
-
-        #expect(try await put([], body: body) == 401)
-        #expect(try await put(sign(reader, for: daemonID), body: body) == 403)
-        #expect(try await put(sign(admin, for: NodeIdentity()), body: body) == 401)
-        #expect(try await put(sign(admin, for: daemonID), body: Data("changed".utf8)) == 400)
-        #expect(!FileManager.default.fileExists(atPath: target.path))
-
-        let headers = try sign(admin, for: daemonID)
-        #expect(try await put(headers, body: body) == 200)
-        #expect(try Data(contentsOf: target) == body)
-        try FileManager.default.removeItem(at: target)
-        #expect(try await put(headers, body: body) == 401)
-        #expect(!FileManager.default.fileExists(atPath: target.path))
-
-        await server.stop()
-        await supervisor.shutdown()
     }
 
     @Test("Frames beyond the limit are not queued")
@@ -697,6 +791,35 @@ struct RemoteAdminAssetTests {
         for path in ["/admin/missing.js", "/admin/", "/admin/%2e%2e/admin-private/secret.txt"] {
             #expect(try await get(path).1.statusCode == 404, "\(path)")
         }
+        await server.stop()
+    }
+
+    @Test("A client that has not signed in cannot make the daemon collect a large WebSocket frame")
+    func largeUnauthenticatedFrame() async throws {
+        let config = DaemonConfig(hostName: "Frames")
+        let identity = try NodeIdentity()
+        let server = LANWebSocketServer(
+            dispatcher: RemoteAdminDispatcher(
+                supervisor: DaemonSupervisor(config: config), daemonIdentity: identity, config: config
+            ),
+            daemonIdentity: identity,
+            config: RemoteLANFallbackConfig(enabled: true, bindHost: "127.0.0.1", port: 0, tlsMode: .behindReverseProxy)
+        )
+        let info = try await server.start()
+        let port = try #require(URL(string: info.httpBaseURL)?.port)
+        let client = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .connect(host: "127.0.0.1", port: port).get()
+        try await client.writeAndFlush(ByteBuffer(string: "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))
+        // RFC 6455 section 5.2: a final binary frame of 8 MiB with a mask of zeros, never completed.
+        var frame = ByteBuffer(bytes: [0x82, 0xFF])
+        frame.writeInteger(UInt64(8 << 20))
+        frame.writeInteger(UInt32(0))
+        frame.writeRepeatingByte(0, count: 200_000)
+        try? await client.writeAndFlush(frame)
+        // The time limit of the handshake would end the connection only after 15 seconds.
+        let start = ContinuousClock.now
+        try await client.closeFuture.get()
+        #expect(ContinuousClock.now - start < .seconds(10))
         await server.stop()
     }
 

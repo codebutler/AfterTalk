@@ -55,8 +55,7 @@ struct NetworkMapCollectorTests {
             isRunning: true,
             trustedPeers: ["desk", "away"].map {
                 TrustedPeerRecord(
-                    peerID: $0, encryptionPublicKeyHex: String(repeating: "a", count: 64),
-                    displayName: $0.capitalized, zoneName: "Home"
+                    peerID: $0, displayName: $0.capitalized, zoneName: "Home"
                 )
             },
             connectionStates: ["desk": .connectedRelayed(latencyMs: 9)],
