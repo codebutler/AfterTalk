@@ -196,11 +196,14 @@ struct RetroProxyAccessControlTests {
             let bytes = Data(unwrapInboundIn(data).readableBytesView)
             log.append(bytes)
             let request = String(decoding: bytes, as: UTF8.self).lowercased()
-            let type = request.hasPrefix("get /file.bin") ? "application/octet-stream" : "text/html"
-            let part = page.suffix(6)
+            let type = request.hasPrefix("get /file.zip") ? "application/zip" : "text/html"
+            // Any other range asks for the end of the page.
+            let isStart = request.contains("range: bytes=0-")
+            let part = isStart ? page[...] : page.suffix(6)
+            let typeLine = request.hasPrefix("get /untyped") ? "" : "Content-Type: \(type)\r\n"
             let reply = greeting.isEmpty && request.contains("\r\nrange:")
-                ? "HTTP/1.1 206 Partial Content\r\nContent-Type: \(type)\r\nAccept-Ranges: bytes\r\nContent-Range: bytes \(page.utf8.count - 6)-\(page.utf8.count - 1)/\(page.utf8.count)\r\nContent-Length: 6\r\n\r\n\(part)"
-                : greeting.isEmpty ? "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\n\r\n\(page)" : "echo:" + String(decoding: bytes, as: UTF8.self)
+                ? "HTTP/1.1 206 Partial Content\r\n\(typeLine)Accept-Ranges: bytes\r\nContent-Range: bytes \(page.utf8.count - part.utf8.count)-\(page.utf8.count - 1)/\(page.utf8.count)\r\nContent-Length: \(part.utf8.count)\r\n\r\n\(part)"
+                : greeting.isEmpty ? "HTTP/1.1 200 OK\r\n\(typeLine)Content-Length: \(page.utf8.count)\r\n\r\n\(page)" : "echo:" + String(decoding: bytes, as: UTF8.self)
             let channel = context.channel
             context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: reply))).whenComplete { _ in channel.close(promise: nil) }
         }
@@ -265,10 +268,13 @@ struct RetroProxyAccessControlTests {
             func resume(_ path: String) async throws -> String {
                 try await send("GET http://127.0.0.1:\(originPort)/\(path) HTTP/1.0\r\nRange: bytes=44-\r\n\r\n")
             }
-            let page = try await resume("page.html")
-            #expect(page.contains(" 200 ") && page.contains("start of the page"))
-            #expect(!page.lowercased().contains("content-range") && !page.lowercased().contains("accept-ranges: bytes"))
-            let file = try await resume("file.bin")
+            // Without a type the proxy has to look at the start of the file.
+            for path in ["page.html", "untyped"] {
+                let page = try await resume(path)
+                #expect(page.contains(" 200 ") && page.contains("start of the page"), "\(path)")
+                #expect(!page.lowercased().contains("content-range") && !page.lowercased().contains("accept-ranges: bytes"))
+            }
+            let file = try await resume("file.zip")
             #expect(file.contains(" 206 ") && file.hasSuffix("\r\n\r\n/html>"))
         }
     }

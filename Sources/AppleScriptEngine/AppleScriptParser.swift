@@ -1209,7 +1209,7 @@ public struct AppleScriptParser: Sendable {
                 baseExpr = try parsePrimary()
                 if case .identifier(let word, _) = baseExpr { propertyName = word }
             }
-            if let propertyName, matchWord("of") {
+            if let propertyName, matchWord("of") || (!inNamesParameter && matchWord("in")) {
                 let containerExpr = try nested {
                     try $0.parseObjectSpecifierChain(
                         stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions, isContainer: isContainer
@@ -1687,6 +1687,6 @@ public struct AppleScriptParser: Sendable {
         "of", "in", "to", "whose", "where", "then", "else", "end",
         "and", "or", "is", "equals", "equal", "contains", "contain",
         "starts", "begins", "ends", "comes", "as", "by", "from", "times",
-        "saving", "at", "with", "without", "using", "replacing",
+        "saving", "at", "with", "without", "using", "replacing", "exists", "does",
     ]
 }

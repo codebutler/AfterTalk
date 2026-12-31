@@ -67,10 +67,12 @@ public enum RetroImageTranscoder {
 
     /// Parses the media-type portion of an HTTP `Content-Type` header (stripping optional
     /// `; parameter=value` suffixes per RFC 9110 §8.3.1) and returns `true` if it belongs
-    /// to ``modernImageContentTypes``.
+    /// to ``modernImageContentTypes`` and this platform can convert it: SVG everywhere, the rest only
+    /// where ``isPlatformTranscodingAvailable``.
     public static func shouldTranscode(contentType: String?) -> Bool {
         let mediaType = normalizedMediaType(from: contentType)
         return modernImageContentTypes.contains(mediaType)
+            && (isPlatformTranscodingAvailable || mediaType.hasPrefix("image/svg"))
     }
 
     /// Sniffs modern image formats from magic bytes per WHATWG MIME Sniffing Standard §6

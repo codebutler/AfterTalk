@@ -421,6 +421,7 @@ struct RewriterTests {
         """.utf8)
 
         #expect(RetroImageTranscoder.shouldTranscode(contentType: "image/svg+xml"))
+        #expect(RetroImageTranscoder.shouldTranscode(contentType: "image/png") == RetroImageTranscoder.isPlatformTranscodingAvailable)
         #expect(RetroImageTranscoder.shouldTranscode(contentType: "image/svg+xml; charset=utf-8"))
 
         let result = RetroImageTranscoder.transcodeIfNeeded(

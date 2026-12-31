@@ -541,8 +541,28 @@ public actor RetroHTTPProxyServer {
             // The browser resumes an interrupted page, but its offset counts bytes of the rewritten page, and a part
             // cannot be rewritten by itself. Answer with the whole page, as a server without range support does
             // (RFC 9110 §14.2). Downloads, which are not rewritten, still resume.
-            if isRepeatable, upstreamResponse.statusCode == 206,
-               Self.rewriting(of: upstreamResponse, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg) != nil {
+            var isRewrittenPart = false
+            if isRepeatable, upstreamResponse.statusCode == 206 {
+                isRewrittenPart = Self.rewriting(
+                    of: upstreamResponse, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg
+                ) != nil
+                if !isRewrittenPart, !upstreamResponse.body.isEmpty,
+                   !Self.namesMediaType(upstreamResponse.headerValue(named: "Content-Type")) {
+                    // Without a type the first bytes tell what the file is, and this part may not have them.
+                    var startRequest = request
+                    startRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
+                    startRequest.headers.append((name: "Range", value: "bytes=0-1023"))
+                    // If the start can't be read, the browser gets the part it asked for.
+                    if let start = try? await fetch(
+                        startRequest, from: currentEndpoint, stripCredentials: strippedCredentials
+                    ), (200..<300).contains(start.statusCode) {
+                        isRewrittenPart = Self.rewriting(
+                            of: start, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg
+                        ) != nil
+                    }
+                }
+            }
+            if isRewrittenPart {
                 var wholePageRequest = request
                 wholePageRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
                 upstreamResponse = try await fetch(
@@ -837,6 +857,16 @@ public actor RetroHTTPProxyServer {
         return nil
     }
 
+    /// Whether a `Content-Type` tells what a file is; `application/octet-stream` says only that it has bytes.
+    private static func namesMediaType(_ contentType: String?) -> Bool {
+        let mediaType = (contentType ?? "")
+            .split(separator: ";", maxSplits: 1)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        return !["", "application/octet-stream", "binary/octet-stream"].contains(mediaType)
+    }
+
     /// Resolves the effective MIME `Content-Type` for transformation, honoring explicit
     /// origin declarations while falling back to WHATWG MIME Sniffing §6 magic-byte
     /// detection (PNG, WebP, AVIF, HEIC, SVG, HTML) when an origin omits `Content-Type`
@@ -846,18 +876,7 @@ public actor RetroHTTPProxyServer {
         body: Data,
         pathAndQuery: String
     ) -> String? {
-        if let declared {
-            let mediaType = declared
-                .split(separator: ";", maxSplits: 1)
-                .first?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased() ?? ""
-            if !mediaType.isEmpty &&
-               mediaType != "application/octet-stream" &&
-               mediaType != "binary/octet-stream" {
-                return declared
-            }
-        }
+        if namesMediaType(declared) { return declared }
 
         if let sniffedImage = RetroImageTranscoder.sniffModernImageContentType(
             data: body,

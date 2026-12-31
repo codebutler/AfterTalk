@@ -1623,8 +1623,12 @@ private final class ExecutionContext {
     }
 
     /// The lines of `text`, which end with a return, a linefeed, or both (Swift reads the pair as one character).
+    ///
+    /// An empty line is a paragraph too, also the one after a return at the end (*AppleScript Language Guide*,
+    /// "Paragraph").
     private static func paragraphs(of text: String) -> [Substring] {
-        text.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
+        if text.isEmpty { return [] }
+        return text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
     }
 
     /// How many elements of a class a local value has, or `nil` if values of its kind have no such elements.

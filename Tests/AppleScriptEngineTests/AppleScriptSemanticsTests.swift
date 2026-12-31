@@ -73,6 +73,9 @@ struct AppleScriptSemanticsTests {
         (#"count words of "one two three""#, "3"),
         (#"words 1 thru 2 of "a b c""#, #"{"a", "b"}"#),
         (#"paragraphs 2 thru -1 of ("a" & return & "b" & return & "c")"#, #"{"b", "c"}"#),
+        // An empty line is a paragraph too.
+        (#"paragraphs 2 thru 3 of ("a" & return & return & "c")"#, #"{"", "c"}"#),
+        (#"count paragraphs of ("a" & return)"#, "2"),
         // Ranges that count from the end
         ("items 2 thru -1 of {1, 2, 3}", "{2, 3}"),
         ("items -2 thru -1 of {1, 2, 3}", "{2, 3}"),
@@ -163,6 +166,9 @@ struct AppleScriptSemanticsTests {
         (#"open (file "x")"#, #"odoc «class file» "x""#),
         (#"if file "x" exists then beep"#, #"doex «class file» "x""#),
         (#"get file "x" does not exist"#, #"doex «class file» "x""#),
+        ("if files exists then beep", #"doex every «class file»"#),
+        ("get files does not exist", #"doex every «class file»"#),
+        (#"get name in file "Report""#, #"getd property «pnam» of «class file» "Report""#),
     ])
     func commandObjects(body: String, expected: String) async throws {
         let transport = RecordingTransport()
