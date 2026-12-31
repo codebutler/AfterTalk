@@ -51,7 +51,7 @@ jobs:
       # Only main saves it, for pull requests that change the tests but not aft. The test jobs
       # get it as an artifact, also when only they are started again.
       - name: Save aft
-        if: steps.aft.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.aft.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: aft-bin
@@ -104,9 +104,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: desktop 1
+            id: desktop-1
+            run: live_tests.py --shard 1/2 --print-screenshots
+          - name: desktop 2
+            id: desktop-2
+            run: live_tests.py --shard 2/2 --print-screenshots
           - name: chat
             id: chat
-            run: live_tests.py --print-screenshots chat-7.5.5
+            run: live_tests.py chat-7.5.5 --print-screenshots
+          - name: start from the network
+            id: netboot
+            run: live_netboot_test.py --print-screenshots
+          - name: Apple IIgs and Linux mount
+            id: apple2
+            fuse: true
+            run: live_apple2_test.py --print-screenshots
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 

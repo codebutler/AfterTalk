@@ -1188,7 +1188,7 @@ def host_chat(mac: Mac, name: str) -> None:
     mac.key("alt+q")
     time.sleep(4)
     open_chat(mac)
-    mac.choose_menu((131, 10), (150, 28), "new-room")
+    mac.choose_menu((175, 10), (195, 28), "new-room")  # Host, New Room...
     time.sleep(3)
     mac.click(224, 114)  # Room name
     mac.key("alt+a")
@@ -1266,6 +1266,8 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "arap-9.0.4": (test_arap, MAC_OS_904),
     "chat-7.5.5": (test_chat, SYSTEM_755),
 }
+# Three Macs at once slow down the other tests, so these only run when they are named.
+RUN_ALONE = {"chat-7.5.5"}
 
 
 def run_test(name: str, index: int, args: argparse.Namespace) -> bool:
@@ -1296,7 +1298,7 @@ def run_test(name: str, index: int, args: argparse.Namespace) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("tests", nargs="*", metavar="test", help=f"tests to run (default: all): {', '.join(TESTS)}")
+    parser.add_argument("tests", nargs="*", metavar="test", help=f"tests to run (default: all but {', '.join(sorted(RUN_ALONE))}): {', '.join(TESTS)}")
     parser.add_argument("--aft", type=Path, required=True, help="the aft binary to test")
     parser.add_argument("--work", type=Path, default=ROOT / "work", help="scratch directory")
     parser.add_argument("--cache", type=Path, default=ROOT / "assets", help="downloaded ROMs and disk images")
@@ -1307,7 +1309,7 @@ def main() -> int:
     shard, _, shards = args.shard.partition("/")
     if not (shard.isdecimal() and shards.isdecimal() and 1 <= int(shard) <= int(shards)):
         parser.error(f"--shard must look like 1/2, not '{args.shard}'")
-    names = (args.tests or list(TESTS))[int(shard) - 1 :: int(shards)]
+    names = (args.tests or [name for name in TESTS if name not in RUN_ALONE])[int(shard) - 1 :: int(shards)]
     for name in names:
         if name not in TESTS:
             parser.error(f"unknown test '{name}'")

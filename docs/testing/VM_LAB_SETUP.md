@@ -222,7 +222,7 @@ python3 -m http.server -d docs/test-matrix 8080
 
 ## 7. Automated Live Tests (Linux, No Local Media)
 
-`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and SheepShaver and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve`, `aft p2p run`, `aft router start`, `aft macip start`, `aft talk dialin` and `aft ana` processes. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`, split over several machines.
+`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and SheepShaver and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve`, `aft p2p run`, `aft router start`, `aft macip start`, `aft talk dialin` `aft ana` and `aft chat serve` processes. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`, split over several machines.
 
 | Test | What it proves | System 7.5.5 | Mac OS 8.1 |
 | :--- | :--- | :--- | :--- |
@@ -245,7 +245,7 @@ To run it on Linux (x86_64, root needed for network interfaces):
 sudo apt-get install -y basilisk2 hfsutils xvfb xdotool imagemagick ghostscript nodejs socat
 sudo apt-get install -y gpsim-dev gputils g++ pkg-config libglib2.0-dev  # for the tashtalk test
 swift build --product aft
-sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft              # all tests, two per processor at a time
+sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft              # all tests but chat-7.5.5, two per processor at a time
 sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft copy-7.5.5   # one test
 sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft --shard 1/2  # every other test, as each CI machine does
 ```
