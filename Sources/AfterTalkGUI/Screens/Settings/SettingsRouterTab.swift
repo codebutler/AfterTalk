@@ -243,12 +243,9 @@ extension SettingsScreen {
         let canEdit = !router.isRunning && !router.isStarting
         let aurpIndices = router.aurpPortIndices
 
-        Caption("Connect to remote Apple Internet Router, jrouter, or GlobalTalk peers over UDP (port 387).", wrapped: true)
-        Spacing()
-
         ContentRegion { [self] rem in
             let errorReserve: Float = router.errorMessage.isEmpty ? 0 : 24
-            // Spacing (8) + Button row (26) + Classic Mac software footer (Spacing 4 + Geneva 13 = 17)
+            // Spacing (8) + Button row (26) + peer links footer (Spacing 4 + Geneva 13 = 17)
             let tableH = max(140, (rem.y - 51 - errorReserve).rounded(.down))
 
             ListFontScope { [self] in
@@ -349,10 +346,14 @@ extension SettingsScreen {
             renderPaneError(router.errorMessage)
 
             renderBottomSoftwareLinks(
-                prefix: "Classic Mac software:",
+                prefix: "Connect to remote",
                 links: [
                     ExternalLinkItem(label: "Apple Internet Router 3", url: "https://macintoshgarden.org/apps/apple-internet-router"),
-                ]
+                    ExternalLinkItem(label: "jrouter", url: "https://gitea.drjosh.dev/josh/jrouter"),
+                    ExternalLinkItem(label: "GlobalTalk", url: "https://marchintosh.com/globaltalk.html"),
+                ],
+                conjunction: "or",
+                suffix: "peers."
             )
         }
     }

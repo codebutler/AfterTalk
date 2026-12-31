@@ -583,7 +583,12 @@ struct SettingsScreen: Screen {
     }
 
     /// Anchors a `ClassicSoftwareLinks` footer consistently at the very bottom of any Settings pane or tab.
-    @UIBuilder func renderBottomSoftwareLinks(prefix: String, links: [ExternalLinkItem]) -> Void {
+    @UIBuilder func renderBottomSoftwareLinks(
+        prefix: String,
+        links: [ExternalLinkItem],
+        conjunction: String? = nil,
+        suffix: String? = nil
+    ) -> Void {
         let itemGap = UI.itemSpacing.y
         let linkRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 1
         let pad = UI.contentRegionAvail.y - linkRowH
@@ -592,7 +597,7 @@ struct SettingsScreen: Screen {
         } else {
             Spacing()
         }
-        ClassicSoftwareLinks(prefix: prefix, links: links)
+        ClassicSoftwareLinks(prefix: prefix, links: links, conjunction: conjunction, suffix: suffix)
     }
 
     /// Consistent wrapped error text footer for any Settings pane.
