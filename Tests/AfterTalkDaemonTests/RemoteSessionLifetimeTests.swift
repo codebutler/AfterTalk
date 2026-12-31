@@ -143,12 +143,12 @@ struct RemoteSessionLifetimeTests {
         let (channel, _) = try await mux.openChannel(kind: .packetMonitor)
         let log = ChannelLog()
         let task = log.follow(channel)
-        for _ in 1...50 { await daemon.supervisor.appendBufferedPacket(packet(daemon.supervisor.allocatePacketID())) }
+        for _ in 1...50 { await daemon.supervisor.appendBufferedPacket(packet(daemon.supervisor.packets.allocateID())) }
         #expect(await eventually { await log.bytes > 0 })
         try await Task.sleep(for: .milliseconds(700))
         let before = await log.bytes
-        await daemon.supervisor.clearPacketBuffer()
-        for _ in 1...50 { await daemon.supervisor.appendBufferedPacket(packet(daemon.supervisor.allocatePacketID())) }
+        await daemon.supervisor.packets.clear()
+        for _ in 1...50 { await daemon.supervisor.appendBufferedPacket(packet(daemon.supervisor.packets.allocateID())) }
         #expect(await eventually { await log.bytes > before })
         task.cancel()
         await mux.closeAll()
