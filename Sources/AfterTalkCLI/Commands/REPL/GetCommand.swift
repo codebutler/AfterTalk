@@ -51,10 +51,17 @@ struct Get: AsyncParsableCommand {
         let state = REPLCommands.state
 
         // Normalize path (strips trailing slashes, etc.)
-        let afpPath = AFPPath(remotePath)
+        let afpPath = await state.withoutParentRefs(AFPPath(remotePath))
 
         // Convert Mac filename to local filesystem name
-        let localName = afpPath.localName
+        var localName = afpPath.localName
+        if afpPath.isEmpty, localPath == nil {
+            // The whole volume. The server chose this name, so it must not lead to another folder.
+            guard let name = await sanitizeLocalComponent(state.session.currentVolumeName ?? "") else {
+                throw ValidationError("The volume's name cannot be used on this computer. Add a local path.")
+            }
+            localName = name
+        }
         let targetPath = localPath ?? (zip ? "\(localName).zip" : localName)
 
         // Check if it's a directory
@@ -66,7 +73,9 @@ struct Get: AsyncParsableCommand {
         }
 
         if info.isDirectory {
-            try await getDirectoryWithScan(state: state, remotePath: afpPath, localPath: targetPath)
+            try await state.inParent(of: afpPath) { folder in
+                try await getDirectoryWithScan(state: state, remotePath: folder, localPath: targetPath)
+            }
         } else {
             try await getSingleFile(state: state, remotePath: afpPath, localPath: targetPath)
         }
@@ -182,7 +191,7 @@ struct Get: AsyncParsableCommand {
                 guard depth < 64 else { return }
                 let children = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
                 for child in children {
-                    guard let safeComp = sanitizeLocalComponent(AFPPath(child.name).localName) else { continue }
+                    guard let safeComp = sanitizeLocalComponent(AFPPath(components: [child.name]).localName) else { continue }
                     let components = prefix + [safeComp]
                     if child.isDirectory {
                         guard visited.insert(child.nodeID).inserted else { continue }
@@ -382,7 +391,7 @@ struct Get: AsyncParsableCommand {
                 var navigationFailed = false
                 for component in file.dirPath {
                     do {
-                        try await state.changeDirectory(AFPPath(component))
+                        try await state.changeDirectory(AFPPath(components: [component]))
                         currentDirPath.append(component)
                     } catch {
                         // Navigation failed - go back to root and skip this directory tree
@@ -429,7 +438,7 @@ struct Get: AsyncParsableCommand {
                 let result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?)
 
                 if isInteractive && file.totalSize >= TerminalProgress.progressBarThreshold {
-                    result = try await state.downloadFileWithProgress(AFPPath(file.fileName)) { current, _, isResourceFork in
+                    result = try await state.downloadFileWithProgress(AFPPath(components: [file.fileName])) { current, _, isResourceFork in
                         let combinedCurrent = isResourceFork ? file.dataSize + current : current
 
                         // Update display with overall speed
@@ -443,7 +452,7 @@ struct Get: AsyncParsableCommand {
                         )
                     }
                 } else {
-                    result = try await state.downloadFile(AFPPath(file.fileName))
+                    result = try await state.downloadFile(AFPPath(components: [file.fileName]))
                 }
 
                 // Write file
@@ -551,7 +560,7 @@ struct Get: AsyncParsableCommand {
             let result = try await state.listDirectory()
 
             for item in result.items {
-                guard let safeLocalName = sanitizeLocalComponent(AFPPath(item.name).localName) else {
+                guard let safeLocalName = sanitizeLocalComponent(AFPPath(components: [item.name]).localName) else {
                     scan.skippedDirs.append((currentDirPath + [item.name.sanitizedForDisplay()]).joined(separator: "/"))
                     continue
                 }
@@ -567,7 +576,7 @@ struct Get: AsyncParsableCommand {
                     do {
                         try await scanDirectory(
                             state: state,
-                            remotePath: AFPPath(item.name),
+                            remotePath: AFPPath(components: [item.name]),
                             localPath: localItemPath,
                             rootDestinationPath: rootDestinationPath,
                             currentDirPath: currentDirPath + [item.name],

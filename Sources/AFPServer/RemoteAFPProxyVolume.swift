@@ -611,6 +611,9 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
 
     private var connectEpoch: UInt64 = 0
 
+    /// What each open fork's file is, by the ID its ``RemoteAFPForkHandle`` holds.
+    private var openFiles: [UUID: RemoteFileIdentity] = [:]
+
     /// Return an active `(AFPClient, upstreamVolumeID, sessionGeneration)` tuple, establishing
     /// and authenticating the upstream TCP/DSI session lazily if not yet connected.
     private func ensureConnected() async throws -> (client: AFPClient, volumeID: UInt16, generation: UInt64) {
@@ -947,6 +950,11 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             : nil
         let hasCommonParams = finderInfo != nil || creationDate != nil || modificationDate != nil || backupDate != nil
         let hasAttributes = (params.bitmap & SettableFileDirParams.attributesBit) != 0
+        // A Mac copying a file sets its dates while the file is open. It is still the same file, so
+        // the forks open on it have to expect the new date. Forks of a file that was replaced under
+        // the same name and ID keep the old one.
+        let before = creationDate != nil && !openFiles.isEmpty
+            ? try? await identity(directoryID: directoryID, path: path) : nil
 
         try await withUpstream { client, volID in
             let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
@@ -976,6 +984,9 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             }
         }
         catalogMutationCount &+= 1
+        if let before, let after = try? await identity(directoryID: directoryID, path: path), after.nodeID == before.nodeID {
+            for (fileID, file) in openFiles where file.matches(before) { openFiles[fileID] = after }
+        }
     }
 
     /// Open a data or resource fork on the upstream server (`FPOpenFork`, `0x1A`;
@@ -1029,16 +1040,20 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             }
         }()
 
+        let file = try await identity(directoryID: directoryID, path: path)
+        let fileID = UUID()
+        openFiles[fileID] = file
+
         return RemoteAFPForkHandle(
             proxy: self,
+            fileID: fileID,
             upstreamForkRef: opened.forkRef,
             sessionGeneration: opened.generation,
             directoryID: directoryID,
             path: path,
             isResourceFork: resourceFork,
             accessMode: upstreamMode,
-            isReadOnly: forkReadOnly,
-            identity: try await identity(directoryID: directoryID, path: path)
+            isReadOnly: forkReadOnly
         )
     }
 
@@ -1069,14 +1084,14 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         path: String,
         isResourceFork: Bool,
         accessMode: ForkAccessMode,
-        identity: RemoteFileIdentity
+        fileID: UUID
     ) async throws -> (client: AFPClient, forkRef: UInt16, generation: UInt64) {
         if let client = upstreamClient, upstreamVolumeID != nil, sessionGeneration == generation {
             return (client, currentForkRef, generation)
         }
         let session = try await ensureConnected()
         let upDir = try await resolveUpstreamDirID(directoryID, client: session.client, upstreamVolID: session.volumeID)
-        try await verify(identity, client: session.client, volumeID: session.volumeID, directoryID: upDir, path: path)
+        try await verify(fileID, client: session.client, volumeID: session.volumeID, directoryID: upDir, path: path)
         let newRef = try await session.client.openFork(
             volumeID: session.volumeID,
             directoryID: upDir,
@@ -1096,14 +1111,15 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         }
     }
 
-    /// Refuse to go on with an open fork whose file was replaced or renamed while the upstream
-    /// connection was down: the data would go into another file.
+    /// Refuse to go on with an open fork unless its name still means the file that was opened. If
+    /// that is not certain, an I/O error is better than data in the wrong file.
     private func verify(
-        _ identity: RemoteFileIdentity, client: AFPClient, volumeID: UInt16, directoryID: UInt32, path: String
+        _ fileID: UUID, client: AFPClient, volumeID: UInt16, directoryID: UInt32, path: String
     ) async throws {
         let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: directoryID, path: path)
-        guard identity.matches(RemoteFileIdentity(nodeID: info.nodeID, creationDate: info.creationDate)) else {
-            throw AFPVolumeError(.miscErr, "the remote file was replaced while disconnected")
+        let found = RemoteFileIdentity(nodeID: info.nodeID, creationDate: info.creationDate)
+        guard let opened = openFiles[fileID], opened.matches(found) else {
+            throw AFPVolumeError(.miscErr, "the remote file may have been replaced while disconnected")
         }
     }
 
@@ -1115,12 +1131,12 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         path: String,
         isResourceFork: Bool,
         accessMode: ForkAccessMode,
-        identity: RemoteFileIdentity
+        fileID: UUID
     ) async throws -> (client: AFPClient, forkRef: UInt16, generation: UInt64) {
         let recovered = try await reconnectAfterFailure(expectedGeneration: failedGeneration)
         do {
             let upDir = try await resolveUpstreamDirID(directoryID, client: recovered.client, upstreamVolID: recovered.volumeID)
-            try await verify(identity, client: recovered.client, volumeID: recovered.volumeID, directoryID: upDir, path: path)
+            try await verify(fileID, client: recovered.client, volumeID: recovered.volumeID, directoryID: upDir, path: path)
             let newRef = try await recovered.client.openFork(
                 volumeID: recovered.volumeID,
                 directoryID: upDir,
@@ -1135,7 +1151,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     }
 
     /// Close an upstream fork reference if it still belongs to the active upstream session.
-    fileprivate func closeUpstreamFork(_ forkRef: UInt16, generation: UInt64) async throws {
+    fileprivate func closeUpstreamFork(_ forkRef: UInt16, generation: UInt64, fileID: UUID) async throws {
+        openFiles[fileID] = nil
         guard let client = upstreamClient, sessionGeneration == generation else {
             return
         }
@@ -1234,13 +1251,18 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
 // MARK: - Remote AFP Fork Handle
 
 /// Which upstream file an open fork belongs to.
+///
+/// *Inside AppleTalk, 2nd Ed.* Ch. 13 (pp. 13-15 to 13-22): a file number identifies a file within its
+/// volume, and the creation date is set when the file is created. Neither is enough here: some
+/// servers give a file put in another's place the same number, and a copy can keep the date.
 struct RemoteFileIdentity: Sendable {
     let nodeID: UInt32
     let creationDate: Date?
 
-    /// The same node ID, or (a restarted server may number its files anew) the same creation date.
+    /// Both the node ID and the creation date are known and the same. A server that numbers its files
+    /// anew when it restarts fails this, and its open files have to be opened again.
     func matches(_ other: RemoteFileIdentity) -> Bool {
-        nodeID == other.nodeID || (creationDate != nil && creationDate == other.creationDate)
+        nodeID == other.nodeID && creationDate != nil && creationDate == other.creationDate
     }
 }
 
@@ -1258,22 +1280,22 @@ public actor RemoteAFPForkHandle: ForkHandle {
     private let isResourceFork: Bool
     private let accessMode: ForkAccessMode
     private let isReadOnly: Bool
-    /// The file opened, checked again whenever the fork is reopened.
-    private let identity: RemoteFileIdentity
+    /// The opened file's entry in the proxy, checked again whenever the fork is reopened.
+    private let fileID: UUID
     private var isClosed: Bool = false
 
     init(
         proxy: RemoteAFPProxyVolume,
+        fileID: UUID,
         upstreamForkRef: UInt16,
         sessionGeneration: UInt64,
         directoryID: UInt32,
         path: String,
         isResourceFork: Bool,
         accessMode: ForkAccessMode,
-        isReadOnly: Bool,
-        identity: RemoteFileIdentity
+        isReadOnly: Bool
     ) {
-        self.identity = identity
+        self.fileID = fileID
         self.proxy = proxy
         self.upstreamForkRef = upstreamForkRef
         self.sessionGeneration = sessionGeneration
@@ -1299,7 +1321,7 @@ public actor RemoteAFPForkHandle: ForkHandle {
             path: path,
             isResourceFork: isResourceFork,
             accessMode: accessMode,
-            identity: identity
+            fileID: fileID
         )
         upstreamForkRef = active.forkRef
         sessionGeneration = active.generation
@@ -1316,7 +1338,7 @@ public actor RemoteAFPForkHandle: ForkHandle {
                 path: path,
                 isResourceFork: isResourceFork,
                 accessMode: accessMode,
-                identity: identity
+                fileID: fileID
             )
             upstreamForkRef = reopened.forkRef
             sessionGeneration = reopened.generation
@@ -1389,7 +1411,7 @@ public actor RemoteAFPForkHandle: ForkHandle {
         guard !isClosed else { return }
         isClosed = true
         do {
-            try await proxy.closeUpstreamFork(upstreamForkRef, generation: sessionGeneration)
+            try await proxy.closeUpstreamFork(upstreamForkRef, generation: sessionGeneration, fileID: fileID)
         } catch {
             if reason == .client {
                 throw RemoteAFPProxyVolume.mapUpstreamError(error)

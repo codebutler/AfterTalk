@@ -31,7 +31,7 @@ extension StandaloneMCPBackend {
                 return (volName, normPath, result)
             }
             let filtered = includeHidden ? result.items : result.items.filter { !($0.finderInfo?.finderFlags.contains(FinderFlags(rawValue: 0x4000)) ?? false) && !$0.name.hasPrefix(".") }
-            let baseComps = MCPPathNormalizer.normalizeComponents(normPath, volumeName: volName)
+            let baseComps = Self.components(of: normPath)
             return .object([
                 "kind": .string("afp"),
                 "session_id": .string(sid),
@@ -100,15 +100,11 @@ extension StandaloneMCPBackend {
         case .archive(let source, let innerPath):
             let archiveData = try await loadRawDataFork(target: source)
             if let sit = try? StuffItArchive.parse(archiveData) {
-                let prefix = innerPath.map { MCPPathNormalizer.slashPath($0) }
-                let matching = sit.entries.filter { entry in
-                    guard let p = prefix, p != "/" else { return true }
-                    let entryPath = entry.pathComponents.joined(separator: "/")
-                    return entryPath.hasPrefix(p)
-                }
+                let folder = innerPath.map { MCPPathNormalizer.normalizeComponents($0) } ?? []
+                let matching = sit.entries.filter { $0.pathComponents.starts(with: folder) }
                 var entries: [Value] = []
                 for e in matching {
-                    let entryPath = e.pathComponents.joined(separator: "/")
+                    let entryPath = MCPPathNormalizer.slashPath(components: e.pathComponents)
                     entries.append(.object([
                         "path": .string(entryPath),
                         "display_name": .string(e.name),
@@ -162,7 +158,7 @@ extension StandaloneMCPBackend {
                     : nil
                 return (volName, normPath, info, total)
             }
-            let comps = MCPPathNormalizer.normalizeComponents(normPath, volumeName: volName)
+            let comps = Self.components(of: normPath)
             var dict = Self.encodeAFPFileInfo(info, volumeName: volName, parentComponents: Array(comps.dropLast())).objectValue ?? [:]
             if let recursiveTotal {
                 dict["recursive_total_bytes"] = .int(Int(recursiveTotal))
@@ -422,7 +418,7 @@ extension StandaloneMCPBackend {
                     // A file name may itself contain "/", so the source's own name stays one component.
                     let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
                     let components = normPath == "/" ? [classicFile.filename] : Self.components(of: normPath)
-                    let finalPath = components.joined(separator: "/")
+                    let finalPath = MCPPathNormalizer.slashPath(components: components)
                     try await self.withRemoteParent(session: session, components: components, createParents: createParents) { leaf in
                         try await self.replaceRemoteFile(session: session, name: leaf) { name in
                             try await session.upload(
@@ -524,8 +520,8 @@ extension StandaloneMCPBackend {
                     throw AfterTalkMCPError.invalidArgument("'destination' is required for \(action).")
                 }
                 let normDest = MCPPathNormalizer.slashPath(dest, volumeName: volName)
-                let srcComps = normPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-                let dstComps = normDest.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+                let srcComps = Self.components(of: normPath)
+                let dstComps = Self.components(of: normDest)
                 if srcComps.dropLast() == dstComps.dropLast(), let sLeaf = srcComps.last, let dLeaf = dstComps.last {
                     try await self.withRemoteParent(session: session, slashPath: normPath) { _ in
                         try await session.rename(from: sLeaf, to: dLeaf)
@@ -655,11 +651,10 @@ extension StandaloneMCPBackend {
             if let sit = try? StuffItArchive.parse(archData) {
                 let entry: StuffItEntry?
                 if let p = innerPath, !p.isEmpty, p != "/" {
-                    let norm = MCPPathNormalizer.slashPath(p)
+                    let names = MCPPathNormalizer.normalizeComponents(p)
                     entry = sit.entries.first { e in
                         guard !e.isDirectory else { return false }
-                        let ePath = e.pathComponents.joined(separator: "/")
-                        return ePath == norm || e.name == norm
+                        return e.pathComponents == names || [e.name] == names
                     }
                 } else {
                     entry = sit.entries.first { !$0.isDirectory }
@@ -690,7 +685,7 @@ extension StandaloneMCPBackend {
     ) async throws -> T {
         try await session.changeDirectory("/")
         for comp in comps {
-            try await session.changeDirectory(comp)
+            try await session.changeDirectory(named: comp)
         }
         do {
             let value = try await body()
@@ -729,11 +724,11 @@ extension StandaloneMCPBackend {
         try await session.changeDirectory("/")
         for comp in comps.dropLast() {
             do {
-                try await session.changeDirectory(comp)
+                try await session.changeDirectory(named: comp)
             } catch {
                 if createParents {
                     try await session.createDirectory(comp)
-                    try await session.changeDirectory(comp)
+                    try await session.changeDirectory(named: comp)
                 } else {
                     try? await session.changeDirectory("/")
                     throw error
@@ -750,8 +745,9 @@ extension StandaloneMCPBackend {
         }
     }
 
-    private static func components(of slashPath: String) -> [String] {
-        slashPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+    /// The exact names in a path made by ``MCPPathNormalizer/slashPath(components:)``.
+    static func components(of slashPath: String) -> [String] {
+        AFPPath.names(inTyped: slashPath)
     }
 
     /// Creates `name` in the current remote folder with `upload`, replacing an existing file only once
@@ -886,7 +882,7 @@ extension StandaloneMCPBackend {
         let comps = parentComponents + [info.name]
         return .object([
             "display_name": .string(info.name),
-            "raw_path": .string(comps.joined(separator: "/")),
+            "raw_path": .string(MCPPathNormalizer.slashPath(components: comps, volumeName: volumeName)),
             "hfs_path": .string(MCPPathNormalizer.hfsPath(volumeName: volumeName, components: comps, isDirectory: info.isDirectory)),
             "node_id": .int(Int(info.nodeID)),
             "is_directory": .bool(info.isDirectory),

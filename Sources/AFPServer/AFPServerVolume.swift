@@ -683,6 +683,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// Where the IDs, attributes, dates, ProDOS info and Desktop database are saved; nil
     /// keeps them in memory only.
     private var stateStore: AFPVolumeStateStore?
+    /// Set when the store directory lies inside this folder.
+    private var storeGuard: AFPStoreGuard?
     /// A save is scheduled (``stateChanged()``).
     private var savePending = false
     /// The pause between a change and saving it, so a burst of changes is written once. Grows
@@ -781,6 +783,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// numbered from a random place for the same reason.
     public func openStateStore(in directory: URL) async {
         guard stateStore == nil else { return }
+        // Also when this folder's own store cannot be used: those of other folders are there too.
+        defer { storeGuard = AFPStoreGuard(root: rootPath, directory: directory) }
         let store: AFPVolumeStateStore, contents: AFPVolumeStateStore.Contents
         do {
             (store, contents) = try AFPVolumeStateStore.open(root: rootPath, directory: directory)
@@ -1161,6 +1165,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let relativePath = try resolveExistingPath(directoryID: directoryID, path: path)
         guard !relativePath.isEmpty else { throw AFPVolumeError.accessDenied }
         let fullPath = try contained(relativePath)
+        try refuseMovingStore(fullPath)
 
         // Check if path exists and whether it is a non-empty directory
         var isDir: ObjCBool = false
@@ -1244,6 +1249,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         guard !relativePath.isEmpty else { throw AFPVolumeError(.cantRename) }
         let parentRelativePath = Self.parentPath(relativePath)
         let srcPath = try contained(relativePath)
+        try refuseMovingStore(srcPath)
         let dstPath = try contained(join(parentRelativePath, newHostLeaf))
 
         guard FileManager.default.fileExists(atPath: srcPath.path) else {
@@ -1287,6 +1293,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectNotFound
         }
         guard let destinationDir = nodeIDToPath[destinationID] else { throw AFPVolumeError.objectNotFound }
+        try refuseMovingStore(contained(relativePath))
 
         // Netatalk #3574: On AFP 2.x drag-moves of a >31-char host file or folder, Classic Finder
         // sends `FPMoveAndRename` with `newName` equal to the CNID-mangled `foo#CNID.ext` name
@@ -1620,7 +1627,17 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         guard resolved.standardizedFileURL.pathComponents.starts(with: root.pathComponents) else {
             throw AFPVolumeError(.accessDenied, "outside the volume")
         }
+        if let storeGuard, storeGuard.hides(resolved, below: root) {
+            throw AFPVolumeError(.accessDenied, "AfterTalk's own data")
+        }
         return url
+    }
+
+    /// The folders around the store directory stay where they are (``AFPStoreGuard``).
+    private func refuseMovingStore(_ url: URL) throws {
+        if let storeGuard, storeGuard.needs(url) {
+            throw AFPVolumeError(.accessDenied, "holds AfterTalk's own data")
+        }
     }
 
     /// The AppleDouble resource fork beside a file, contained like the file.
@@ -1813,7 +1830,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         if let created = creationDateCache[foldedPathKey(relativePath)] {
             info.creationDate = created
-        } else if let created = resourceValues.creationDate {
+        } else if let created = Self.creationDate(of: resolvedURL) ?? resourceValues.creationDate {
             info.creationDate = afpTimestamp(from: created)
         }
         if let modified = resourceValues.contentModificationDate {
@@ -1914,6 +1931,18 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         return info
     }
 
+    /// When the file was created, on Linux, where Foundation gives the time of the last change
+    /// instead. A creation date must not move with every write (*Inside AppleTalk, 2nd Ed.* Ch. 13
+    /// p. 13-22). Nil elsewhere, and when the file system does not record it.
+    private static func creationDate(of url: URL) -> Date? {
+        #if os(Linux)
+        guard let created = AFPHostIdentity(path: url.path)?.created, created > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(created) / 1_000_000_000)
+        #else
+        return nil
+        #endif
+    }
+
     /// Offspring Count (directory bitmap bit 9): the files and directories directly inside a
     /// directory, leaving out what ``enumerate(directoryID:path:)`` leaves out: dot files, and
     /// links that dangle or lead out of the share
@@ -1927,9 +1956,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         return UInt16(clamping: contents.count { item in
             let name = item.lastPathComponent
             if name.hasPrefix(".") { return false }
-            // Only a link can lead out, and checking every file would slow down large folders.
+            // Only a link can lead out, only one name can be the hidden store, and checking every file would slow down large folders.
             let isLink = (try? item.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? true
-            return !isLink || (try? contained(join(relativePath, name))) != nil
+            return !(isLink || name == storeGuard?.name) || (try? contained(join(relativePath, name))) != nil
         })
     }
 

@@ -339,18 +339,15 @@ struct AFPUnpackCommand: AsyncParsableCommand {
             }
 
             // Navigate to or create destination remote directory path segments.
-            let cleanedRemote = (remoteDir ?? "/")
-                .split(whereSeparator: { $0 == "/" || $0 == ":" })
-                .map(String.init)
-                .filter { !$0.isEmpty && $0 != "." }
+            let destination = AFPPath("/" + (remoteDir ?? ""))
 
             try await session.changeDirectory("/")
-            for seg in cleanedRemote {
+            for seg in destination.components {
                 do {
-                    try await session.changeDirectory(seg)
+                    try await session.changeDirectory(named: seg)
                 } catch {
                     try await session.createDirectory(seg)
-                    try await session.changeDirectory(seg)
+                    try await session.changeDirectory(named: seg)
                 }
             }
 
@@ -365,7 +362,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
                 clearHasBeenInitedOnAPPL: clearHasBeenInited
             )
 
-            let destLabel = cleanedRemote.isEmpty ? "/\(selectedVolume)" : "/\(selectedVolume)/\(cleanedRemote.joined(separator: "/"))"
+            let destLabel = destination.isEmpty ? "/\(selectedVolume)" : "/\(selectedVolume)\(destination.string)"
             print("Uploaded \(summary.filesWritten) file\(summary.filesWritten == 1 ? "" : "s"), \(summary.directoriesCreated) folder\(summary.directoriesCreated == 1 ? "" : "s") (\(SizeFormatter.formatLong(summary.totalBytes))) to \(destLabel.sanitizedForDisplay())")
             if !summary.rootNames.isEmpty {
                 print("Created:       \(summary.rootNames.joined(separator: ", ").sanitizedForDisplay())")

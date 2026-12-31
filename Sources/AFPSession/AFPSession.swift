@@ -27,7 +27,7 @@ public actor AFPSession {
     private var _isLoggedIn = false
     private var _loggedInUsername: String?
     private var openVolumes: [String: OpenVolume] = [:]
-    private var currentVolumeName: String?
+    public private(set) var currentVolumeName: String?
     private var currentPath: [String] = []
     private var currentDirectoryID: UInt32 = 2  // Root
     private var lifecycleGeneration: UInt64 = 0
@@ -319,7 +319,7 @@ public actor AFPSession {
 
     // MARK: - Navigation
 
-    /// Get the current working path
+    /// Get the current working path, in the form a path is typed (``AFPPath/names(inTyped:)``)
     public func getCurrentPath() -> String {
         guard let volumeName = currentVolumeName else {
             return "/"
@@ -327,17 +327,29 @@ public actor AFPSession {
         if currentPath.isEmpty {
             return "/\(volumeName)"
         }
-        return "/\(volumeName)/\(currentPath.joined(separator: "/"))"
+        return "/\(volumeName)/\(currentPath.map(AFPPath.typed).joined(separator: "/"))"
     }
 
-    /// Change to a directory
+    /// The current directory, seen from the volume root.
+    public var directoryPath: AFPPath { AFPPath(components: currentPath, isAbsolute: true) }
+
+    /// Change to the directory at a typed path (``AFPPath/names(inTyped:)``).
     public func changeDirectory(_ path: String) async throws {
+        try await changeDirectory(AFPPath.names(inTyped: path), fromRoot: path.isEmpty || path.hasPrefix("/"))
+    }
+
+    /// Change to the directory `name` in the current one. The name is exact: "/" is part of it.
+    public func changeDirectory(named name: String) async throws {
+        try await changeDirectory([name], fromRoot: false)
+    }
+
+    private func changeDirectory(_ names: [String], fromRoot: Bool) async throws {
         guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
             throw AFPSessionError.noVolumeOpen
         }
 
         // Handle root
-        if path == "/" || path.isEmpty {
+        if fromRoot && names.isEmpty {
             navigationGeneration &+= 1
             currentPath = []
             currentDirectoryID = 2
@@ -347,7 +359,7 @@ public actor AFPSession {
         let startLifecycleGen = lifecycleGeneration
         let startNavGen = navigationGeneration
 
-        let (newPath, dirID) = try await resolveDirectory(path, volumeID: volume.volumeID)
+        let (newPath, dirID) = try await resolveDirectory(names, fromRoot: fromRoot, volumeID: volume.volumeID)
 
         // Re-verify session, active volume, and navigation epoch after `await` so a concurrent
         // volume switch, close, disconnect, or newer `changeDirectory` is never clobbered.
@@ -363,20 +375,34 @@ public actor AFPSession {
         currentDirectoryID = dirID
     }
 
-    /// The ID of the directory at `path`, without changing the current directory.
+    /// The ID of the directory at the typed `path`, without changing the current directory.
     func directoryID(atPath path: String) async throws -> UInt32 {
         let (volume, _) = try requireVolume()
-        return try await resolveDirectory(path, volumeID: volume.volumeID).directoryID
+        return try await resolveDirectory(
+            AFPPath.names(inTyped: path), fromRoot: path.hasPrefix("/"), volumeID: volume.volumeID
+        ).directoryID
     }
 
-    /// Walks `path` one component at a time, from the volume root (directory ID 2, *Inside
-    /// AppleTalk, 2nd Ed.*, Ch. 13, "Directory IDs") or from the current directory.
+    /// Where the item at `path` is: the ID of its folder, and its exact name in there. The name is
+    /// empty when the path means a folder itself ("..", "/" or the current one).
+    public func locate(_ path: AFPPath) async throws -> (directoryID: UInt32, name: String) {
+        let (volume, _) = try requireVolume()
+        let isItem = !path.isEmpty && path.filename != ".."
+        let folder = isItem ? path.parent : path
+        if folder.isEmpty && !folder.isAbsolute { return (currentDirectoryID, path.filename) }
+        let directoryID = try await resolveDirectory(
+            folder.components, fromRoot: folder.isAbsolute, volumeID: volume.volumeID
+        ).directoryID
+        return (directoryID, isItem ? path.filename : "")
+    }
+
+    /// Walks down `components`, which are exact names, one at a time, from the volume root (directory
+    /// ID 2, *Inside AppleTalk, 2nd Ed.*, Ch. 13, "Directory IDs") or from the current directory.
     private func resolveDirectory(
-        _ path: String, volumeID: UInt16
+        _ components: [String], fromRoot: Bool, volumeID: UInt16
     ) async throws -> (path: [String], directoryID: UInt32) {
-        let components = parsePath(path)
-        var dirID: UInt32 = path.hasPrefix("/") ? 2 : currentDirectoryID
-        var newPath = path.hasPrefix("/") ? [] : currentPath
+        var dirID: UInt32 = fromRoot ? 2 : currentDirectoryID
+        var newPath = fromRoot ? [] : currentPath
 
         for component in components {
             if component == ".." {
@@ -413,22 +439,25 @@ public actor AFPSession {
     }
 
     /// List contents of the current directory or specified path
-    public func listDirectory(_ path: String? = nil) async throws -> ListDirectoryResult {
+    ///
+    /// `path` is the exact name of an item in the folder `directoryID`, by default the current one.
+    public func listDirectory(_ path: String? = nil, in directoryID: UInt32? = nil) async throws -> ListDirectoryResult {
         let (volume, _) = try requireVolume()
 
-        var dirID = currentDirectoryID
+        let parentID = directoryID ?? currentDirectoryID
+        var dirID = parentID
 
         if let p = path, !p.isEmpty {
             let info = try await client.getFileDirParams(
                 volumeID: volume.volumeID,
-                directoryID: currentDirectoryID,
+                directoryID: parentID,
                 path: p
             )
             if info.isDirectory {
                 dirID = info.nodeID
             } else {
                 // Single file - return just that file's info
-                return ListDirectoryResult(items: [info], directoryID: currentDirectoryID, isSingleFile: true)
+                return ListDirectoryResult(items: [info], directoryID: parentID, isSingleFile: true)
             }
         }
 
@@ -438,7 +467,7 @@ public actor AFPSession {
 
     /// List a directory by ID, without changing the current directory.
     ///
-    /// A Mac name may contain "/", which ``changeDirectory(_:)`` treats as a separator. The ID
+    /// A Mac name may contain "/", which ``changeDirectory(_:)`` takes as a separator. The ID
     /// from the parent's listing has no such ambiguity.
     func listDirectory(directoryID: UInt32) async throws -> [AFPFileInfo] {
         let (volume, _) = try requireVolume()
@@ -447,30 +476,33 @@ public actor AFPSession {
 
     // MARK: - File Information
 
+    // Below, `path` is the exact name of an item in the folder `directoryID`, by default the current
+    // one. For a path someone typed, `locate(_:)` gives both.
+
     /// Get info about a file or directory
-    public func getFileInfo(_ path: String) async throws -> AFPFileInfo {
+    public func getFileInfo(_ path: String, in directoryID: UInt32? = nil) async throws -> AFPFileInfo {
         let (volume, _) = try requireVolume()
 
         return try await client.getFileDirParams(
             volumeID: volume.volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID ?? currentDirectoryID,
             path: path
         )
     }
 
     /// Get fork sizes for a file without downloading it
-    public func getFileSizes(_ path: String) async throws -> (dataFork: Int64, resourceFork: Int64) {
-        let info = try await getFileInfo(path)
+    public func getFileSizes(_ path: String, in directoryID: UInt32? = nil) async throws -> (dataFork: Int64, resourceFork: Int64) {
+        let info = try await getFileInfo(path, in: directoryID)
         return (dataFork: info.dataForkLength, resourceFork: info.resourceForkLength)
     }
 
     /// Read the beginning of a file's data fork (e.g., for type detection)
-    public func readFileHead(_ path: String, length: Int) async throws -> Data {
+    public func readFileHead(_ path: String, in directoryID: UInt32? = nil, length: Int) async throws -> Data {
         let (volume, _) = try requireVolume()
 
         let forkRef = try await client.openFork(
             volumeID: volume.volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID ?? currentDirectoryID,
             path: path,
             resourceFork: false,
             accessMode: .readOnly
@@ -485,14 +517,15 @@ public actor AFPSession {
     }
 
     /// Download only the resource fork of a file
-    public func downloadResourceFork(_ path: String) async throws -> Data {
+    public func downloadResourceFork(_ path: String, in directoryID: UInt32? = nil) async throws -> Data {
         let (volume, _) = try requireVolume()
 
-        let info = try await getFileInfo(path)
+        let info = try await getFileInfo(path, in: directoryID)
         guard info.resourceForkLength > 0 else { return Data() }
 
         return try await downloadFork(
             volumeID: volume.volumeID,
+            directoryID: directoryID,
             path: path,
             resourceFork: true,
             size: info.resourceForkLength,
@@ -503,12 +536,12 @@ public actor AFPSession {
     }
 
     /// Read a specific byte range from a file's resource fork
-    public func readResourceForkRange(_ path: String, offset: Int32, length: Int32) async throws -> Data {
+    public func readResourceForkRange(_ path: String, in directoryID: UInt32? = nil, offset: Int32, length: Int32) async throws -> Data {
         let (volume, _) = try requireVolume()
 
         let forkRef = try await client.openFork(
             volumeID: volume.volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID ?? currentDirectoryID,
             path: path,
             resourceFork: true,
             accessMode: .readOnly
@@ -519,12 +552,12 @@ public actor AFPSession {
     }
 
     /// Read multiple byte ranges from a file's resource fork (single open/close)
-    public func readResourceForkRanges(_ path: String, ranges: [(offset: Int32, length: Int32)]) async throws -> [Data] {
+    public func readResourceForkRanges(_ path: String, in directoryID: UInt32? = nil, ranges: [(offset: Int32, length: Int32)]) async throws -> [Data] {
         let (volume, _) = try requireVolume()
 
         let forkRef = try await client.openFork(
             volumeID: volume.volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID ?? currentDirectoryID,
             path: path,
             resourceFork: true,
             accessMode: .readOnly
@@ -544,6 +577,7 @@ public actor AFPSession {
     /// Download a file
     public func download(
         _ remotePath: String,
+        in directoryID: UInt32? = nil,
         progress: (any ProgressHandler)? = nil
     ) async throws -> DownloadedFile {
         guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
@@ -553,7 +587,7 @@ public actor AFPSession {
         // Get file info
         let fileInfo = try await client.getFileDirParams(
             volumeID: volume.volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID ?? currentDirectoryID,
             path: remotePath
         )
 
@@ -568,6 +602,7 @@ public actor AFPSession {
         if fileInfo.dataForkLength > 0 {
             dataFork = try await downloadFork(
                 volumeID: volume.volumeID,
+                directoryID: directoryID,
                 path: remotePath,
                 resourceFork: false,
                 size: fileInfo.dataForkLength,
@@ -582,6 +617,7 @@ public actor AFPSession {
         if fileInfo.resourceForkLength > 0 {
             resourceFork = try await downloadFork(
                 volumeID: volume.volumeID,
+                directoryID: directoryID,
                 path: remotePath,
                 resourceFork: true,
                 size: fileInfo.resourceForkLength,
@@ -688,47 +724,47 @@ public actor AFPSession {
     // MARK: - File Operations
 
     /// Delete a file or directory
-    public func delete(_ path: String) async throws {
+    public func delete(_ path: String, in directoryID: UInt32? = nil) async throws {
         guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
             throw AFPSessionError.noVolumeOpen
         }
 
         try await client.delete(
             volumeID: volume.volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID ?? currentDirectoryID,
             path: path
         )
     }
 
     /// Create a directory
-    public func createDirectory(_ path: String) async throws {
+    public func createDirectory(_ path: String, in directoryID: UInt32? = nil) async throws {
         guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
             throw AFPSessionError.noVolumeOpen
         }
 
         _ = try await client.createDirectory(
             volumeID: volume.volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID ?? currentDirectoryID,
             name: path
         )
     }
 
     /// Rename a file or directory
-    public func rename(from oldPath: String, to newName: String) async throws {
+    public func rename(from oldPath: String, to newName: String, in directoryID: UInt32? = nil) async throws {
         guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
             throw AFPSessionError.noVolumeOpen
         }
 
         try await client.rename(
             volumeID: volume.volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID ?? currentDirectoryID,
             oldPath: oldPath,
             newName: newName
         )
     }
 
     /// Set file type and creator codes
-    public func setTypeCreator(_ path: String, type: String, creator: String) async throws {
+    public func setTypeCreator(_ path: String, in directoryID: UInt32? = nil, type: String, creator: String) async throws {
         guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
             throw AFPSessionError.noVolumeOpen
         }
@@ -739,7 +775,7 @@ public actor AFPSession {
 
         try await client.setFileDirParams(
             volumeID: volume.volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID ?? currentDirectoryID,
             path: path,
             finderInfo: info
         )
@@ -784,12 +820,9 @@ public actor AFPSession {
         return (volume, name)
     }
 
-    private func parsePath(_ path: String) -> [String] {
-        path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-    }
-
     private func downloadFork(
         volumeID: UInt16,
+        directoryID: UInt32?,
         path: String,
         resourceFork: Bool,
         size: Int64,
@@ -801,7 +834,7 @@ public actor AFPSession {
 
         let forkRef = try await client.openFork(
             volumeID: volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID ?? currentDirectoryID,
             path: path,
             resourceFork: resourceFork,
             accessMode: .readOnly

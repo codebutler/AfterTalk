@@ -72,7 +72,11 @@ APP_DST="/Applications/$APP_NAME"
 LEGACY_HOST_APP="/Applications/AfterTalkFSKitHost.app"
 HELPER_SRC="$APP_PATH/Contents/MacOS/AfterTalkHelper"
 HELPER_INSTALLED="$APP_DST/Contents/MacOS/AfterTalkHelper"
-HELPER_DST="/Library/PrivilegedHelperTools/com.codebutler.aftertalk.helper"
+# Laid out like the app: the helper looks for its frameworks in ../Frameworks.
+HELPER_DIR="/Library/PrivilegedHelperTools/AfterTalk"
+HELPER_DST="$HELPER_DIR/MacOS/AfterTalkHelper"
+# Where earlier versions of this script put the helper, without its frameworks.
+LEGACY_HELPER="/Library/PrivilegedHelperTools/com.codebutler.aftertalk.helper"
 PLIST_DST="/Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist"
 
 if [[ ! -d "$APP_PATH" ]]; then
@@ -114,9 +118,19 @@ sudo launchctl bootout system/com.codebutler.aftertalk.helper 2>/dev/null || tru
 # Run a root-owned copy. Members of the admin group can replace an app in /Applications, and
 # launchd would then start their file as root.
 codesign --verify --strict "$HELPER_INSTALLED"
-sudo install -d -o root -g wheel -m 0755 "$(dirname "$HELPER_DST")"
+sudo rm -rf "$HELPER_DIR" "$LEGACY_HELPER"
+sudo install -d -o root -g wheel -m 0755 "$HELPER_DIR" "$HELPER_DIR/MacOS" "$HELPER_DIR/Frameworks"
 sudo install -o root -g wheel -m 0755 "$HELPER_INSTALLED" "$HELPER_DST"
 codesign --verify --strict "$HELPER_DST"
+# The frameworks it links, such as Sentry's, have to come along, or launchd cannot start it.
+otool -L "$HELPER_INSTALLED" | sed -n 's|^[[:space:]]*@rpath/\([^/]*\.framework\)/.*|\1|p' | sort -u |
+while IFS= read -r framework; do
+    sudo cp -R "$APP_DST/Contents/Frameworks/$framework" "$HELPER_DIR/Frameworks/"
+    codesign --verify --strict "$HELPER_DIR/Frameworks/$framework"
+    echo "Installed $HELPER_DIR/Frameworks/$framework"
+done
+sudo chown -R root:wheel "$HELPER_DIR"
+sudo chmod -R go-w "$HELPER_DIR"
 
 # Install launchd daemon plist pointing to the root-owned helper copy
 echo

@@ -26,15 +26,21 @@ struct Put: AsyncParsableCommand {
             throw CLIError.fileNotFound(localPath)
         }
 
+        // Without a remote path, the local name: on disk ":" stands for "/", as in a typed path.
+        let target = remotePath.map { AFPPath($0) }
         if unzip {
-            try await uploadMacZip(state: state, localURL: url, remoteRootName: remotePath)
+            try await state.inParent(of: target ?? AFPPath("")) { root in
+                try await uploadMacZip(state: state, localURL: url, remoteRootName: root.filename)
+            }
             return
         }
+        try await state.inParent(of: target ?? AFPPath(url.lastPathComponent)) { name in
+            try await uploadFile(state: state, url: url, targetName: name.filename)
+        }
+    }
 
-        // Convert local filename to Mac: replace : with / (macOS swaps these)
-        let remoteName = url.lastPathComponent.replacingOccurrences(of: ":", with: "/")
-        let targetName = remotePath ?? remoteName
-
+    /// Upload one file into the current directory as `targetName`.
+    private func uploadFile(state: CLIState, url: URL, targetName: String) async throws {
         // Read data fork
         let data = try Data(contentsOf: url)
 
@@ -113,7 +119,7 @@ struct Put: AsyncParsableCommand {
 
     /// Unpack a lossless macOS `.zip` (`__MACOSX` AppleDouble) archive directly onto the AFP volume,
     /// restoring data forks, resource forks, 32-byte FinderInfo, folder structure, and timestamps.
-    private func uploadMacZip(state: CLIState, localURL: URL, remoteRootName: String?) async throws {
+    private func uploadMacZip(state: CLIState, localURL: URL, remoteRootName: String) async throws {
         let rawData = try Data(contentsOf: localURL)
         let archive = try MacZipArchive.parse(rawData)
         guard !archive.entries.isEmpty else {
@@ -129,7 +135,8 @@ struct Put: AsyncParsableCommand {
 
         // If the user provided an explicit remote folder name, create/use it as the unpack target.
         let baseDirID: UInt32
-        if let rootName = remoteRootName?.trimmingCharacters(in: .whitespacesAndNewlines), !rootName.isEmpty {
+        let rootName = remoteRootName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rootName.isEmpty {
             let existing = try? await client.getFileDirParams(volumeID: volumeID, directoryID: startDirID, path: rootName)
             if let existing, existing.isDirectory {
                 baseDirID = existing.nodeID
