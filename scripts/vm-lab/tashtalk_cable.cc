@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pty.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -67,7 +68,8 @@ void plug_in(Adapter &adapter, const char *library, const char *firmware, const 
     cfmakeraw(&settings);
     tcsetattr(host, TCSANOW, &settings);
     fcntl(adapter.terminal, F_SETFL, O_NONBLOCK);
-    unlink(path);
+    struct stat existing;
+    if (!lstat(path, &existing) && S_ISLNK(existing.st_mode)) unlink(path);  // Left from an earlier run
     if (symlink(name, path)) fail(std::string("Can't create ") + path);
 
     running = &adapter;
