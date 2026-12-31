@@ -72,6 +72,7 @@ extension BrowserSession {
                     isDirectory: false
                 )
                 try DiskImageSession.writeClassicMacFileLocally(decoded, to: outURL)
+                outURL.markAsDownloaded()
                 PlatformBridge.finalizeExportDirectory(at: localDir)
             }
         }
@@ -242,6 +243,7 @@ extension BrowserSession {
                     } else {
                         let extracted = try archive.extract(entry)
                         try DiskImageSession.writeClassicMacFileLocally(extracted, to: url)
+                        url.markAsDownloaded()
                         doneExtract += Int64(extracted.dataFork.count + extracted.resourceFork.count)
                         onStatus(extracted.filename, doneExtract, max(1, totalExtractBytes))
                     }
@@ -581,6 +583,7 @@ extension BrowserSession {
             } else {
                 let macFile = entry.toClassicMacFile()
                 try DiskImageSession.writeClassicMacFileLocally(macFile, to: url)
+                url.markAsDownloaded()
                 doneExtract += Int64(macFile.dataFork.count + macFile.resourceFork.count)
                 onStatus(macFile.filename, doneExtract, totalBytes)
             }
@@ -1032,6 +1035,7 @@ extension BrowserSession {
                     isDirectory: false
                 )
                 try DiskImageSession.writeClassicMacFileLocally(macFile, to: fileURL)
+                fileURL.markAsDownloaded()
                 filesWritten += 1
                 doneBytes += Int64(macFile.dataFork.count + macFile.resourceFork.count)
                 onStatus(macFile.filename, doneBytes, totalBytes)

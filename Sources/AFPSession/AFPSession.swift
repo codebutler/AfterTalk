@@ -818,6 +818,7 @@ public actor AFPSession {
         // Someone may change the current folder during the upload.
         let directoryID = directoryID ?? currentDirectoryID
         guard let existing = try? await getFileInfo(name, in: directoryID) else {
+            try Task.checkCancellation()
             try await upload(name)
             return
         }

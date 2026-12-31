@@ -705,6 +705,16 @@ struct AFPVolumeStateStoreTests {
         await third.closeStateStore()
     }
 
+    @Test("A name with a separator and an accent after it is refused")
+    func separatorWithAccent() async throws {
+        let fixture = try Fixture()
+        let volume = await fixture.volume()
+        let folder = try await volume.createDirectory(directoryID: 2, name: "Folder")
+        await #expect(throws: AFPVolumeError.self) { try await volume.createFile(directoryID: folder, name: "..:\u{301}x") }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.share.path).filter { !$0.hasPrefix(".") } == ["Folder"])
+        await volume.closeStateStore()
+    }
+
     // MARK: - Guest Access
 
     @Test("Guests cannot write unless a share says so")

@@ -473,6 +473,7 @@ final class AFPServerSharedState: @unchecked Sendable {
     private var disconnectSessionHandler: (@Sendable (UInt32) async -> Void)?
     let byteRangeLocks = AFPByteRangeLockTable()
     let loginThrottle = AFPLoginThrottle()
+    let catalogs = AFPCatalogCache()
 
     init(
         users: [AFPServerUser]? = nil,
@@ -656,7 +657,8 @@ final class AFPServerSharedState: @unchecked Sendable {
             }
             let removed = liveVolumes.remove(at: idx)
             desktops.removeValue(forKey: volumeID)
-            catalogGenerations.removeValue(forKey: volumeID)
+            // Counted on, not reset: the next volume with this ID is not the one a kept catalog is from.
+            catalogGenerations[volumeID, default: 0] &+= 1
             return removed
         }
     }

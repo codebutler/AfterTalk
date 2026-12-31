@@ -140,23 +140,17 @@ extension AFPSessionHandler {
 
         logger.debug("CatSearch(\(isExtended ? "Ext" : "2.1")): vol=\(request.volumeID) reqMatches=\(request.requestedMatches) fresh=\(request.isFreshSearch) fBmp=0x\(request.fileResultBitmap.hex(4)) dBmp=0x\(request.dirResultBitmap.hex(4)) reqBmp=0x\(request.requestBitmap.hex(8))")
 
-        // Build deterministic breadth-first catalog snapshot and compute the 64-bit catalog stamp
-        // combining server-level AFP mutations, volume-level mutation count, and tree contents.
-        let catalog: [ServerFileInfo]
+        // The volume's tree in a fixed order, and the 64-bit stamp that ties a CatPosition to it.
+        let snapshot: AFPCatalogSnapshot
         do {
-            catalog = try await collectDeterministicCatalog(for: entry.volume)
+            snapshot = try await shared.catalogs.snapshot(of: entry.volume, encoding: config.macEncoding) { [shared] in
+                shared.catalogGeneration(for: entry.volumeID)
+            }
         } catch {
             logger.error("CatSearch: catalog traversal failed: \(error)")
             return failure(error, default: .miscErr)
         }
-
-        let sharedGen = shared.catalogGeneration(for: entry.volumeID)
-        let volumeStamp = await entry.volume.catalogModificationStamp()
-        let catalogStamp = Self.computeCatalogStamp(
-            sharedGeneration: sharedGen,
-            volumeStamp: volumeStamp,
-            catalog: catalog
-        )
+        let catalog = snapshot.items, catalogStamp = snapshot.stamp
 
         // Resolve start index from CatPosition (0 for fresh search; validate cursor for continuation).
         let startIndex: Int
@@ -196,6 +190,8 @@ extension AFPSessionHandler {
         var paused = false
 
         while idx < catalog.count {
+            // A search without matches looks at everything; other sessions need this thread too.
+            if idx % 1_000 == 999 { await Task.yield() }
             let item = catalog[idx]
             if matchesCatSearchCriteria(item: item, request: request) {
                 guard let record = buildCatSearchResultRecord(
@@ -252,116 +248,6 @@ extension AFPSessionHandler {
             return .success(reply)
         }
         return AFPServerResponse(errorCode: AFPResultCode.eofErr.rawValue, payload: reply)
-    }
-
-    // MARK: - Deterministic Catalog Traversal & Digest
-
-    /// Traverses the volume catalog breadth-first from root (`dirID = 2`) in a deterministic order
-    /// (children sorted by folded MacRoman name, exact name, then `nodeID`).
-    ///
-    /// Per *AFP Version 2.1* p. 23, unreadable subdirectories (`kFPAccessDenied`) are skipped
-    /// rather than aborting the search.
-    private func collectDeterministicCatalog(for volume: any AFPServerVolume) async throws -> [ServerFileInfo] {
-        var result: [ServerFileInfo] = []
-        var queue: [UInt32] = [2]
-        var visitedDirs: Set<UInt32> = [2]
-        var head = 0
-
-        while head < queue.count {
-            let dirID = queue[head]
-            head += 1
-
-            let children: [ServerFileInfo]
-            do {
-                children = try await volume.enumerate(directoryID: dirID, path: "")
-            } catch let error as AFPVolumeError
-                where error.resultCode == AFPResultCode.accessDenied.rawValue
-                || error.resultCode == AFPResultCode.dirNotFound.rawValue
-                || error.resultCode == AFPResultCode.objectNotFound.rawValue {
-                // Skip inaccessible or concurrently vanished subdirectories (AFP 2.1 p. 23).
-                continue
-            }
-
-            let sorted = children.sorted { lhs, rhs in
-                let lhsFold = config.macEncoding.foldKey(lhs.name)
-                let rhsFold = config.macEncoding.foldKey(rhs.name)
-                if lhsFold != rhsFold {
-                    return lhsFold.lexicographicallyPrecedes(rhsFold)
-                }
-                if lhs.name != rhs.name {
-                    return lhs.name < rhs.name
-                }
-                return lhs.nodeID < rhs.nodeID
-            }
-
-            for item in sorted {
-                result.append(item)
-                // A linked folder is in the share under its own path too, so searching it there
-                // is enough. Following links could go around a loop of them without end.
-                if item.isDirectory && !item.isLink && visitedDirs.insert(item.nodeID).inserted {
-                    queue.append(item.nodeID)
-                }
-            }
-        }
-
-        return result
-    }
-
-    /// Computes a 64-bit FNV-1a catalog stamp combining server/volume mutation counters with a
-    /// structural + metadata digest of `catalog`, detecting both AFP-originated mutations and
-    /// external host-filesystem mutations between paginated `FPCatSearch` calls.
-    private static func computeCatalogStamp(
-        sharedGeneration: UInt64,
-        volumeStamp: UInt64,
-        catalog: [ServerFileInfo]
-    ) -> UInt64 {
-        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
-        let prime: UInt64 = 0x0000_0100_0000_01B3
-
-        @inline(__always)
-        func mixByte(_ b: UInt8) {
-            hash ^= UInt64(b)
-            hash &*= prime
-        }
-        @inline(__always)
-        func mixUInt64(_ v: UInt64) {
-            for shift in stride(from: 56, through: 0, by: -8) {
-                mixByte(UInt8(truncatingIfNeeded: v >> shift))
-            }
-        }
-        @inline(__always)
-        func mixUInt32(_ v: UInt32) {
-            for shift in stride(from: 24, through: 0, by: -8) {
-                mixByte(UInt8(truncatingIfNeeded: v >> shift))
-            }
-        }
-        @inline(__always)
-        func mixUInt16(_ v: UInt16) {
-            mixByte(UInt8(truncatingIfNeeded: v >> 8))
-            mixByte(UInt8(truncatingIfNeeded: v))
-        }
-
-        mixUInt64(sharedGeneration)
-        mixUInt64(volumeStamp)
-        mixUInt64(UInt64(catalog.count))
-
-        for item in catalog {
-            mixUInt32(item.parentDirectoryID)
-            mixUInt32(item.nodeID)
-            mixByte(item.isDirectory ? 1 : 0)
-            mixUInt16(item.attributes)
-            mixUInt32(item.creationDate)
-            mixUInt32(item.modificationDate)
-            mixUInt32(item.backupDate)
-            mixUInt64(UInt64(bitPattern: item.dataForkLength))
-            mixUInt64(UInt64(bitPattern: item.resourceForkLength))
-            mixUInt16(item.offspringCount)
-            for b in item.name.utf8 { mixByte(b) }
-            mixByte(0xFF)
-            for b in item.finderInfo.prefix(32) { mixByte(b) }
-        }
-
-        return hash
     }
 
     // MARK: - Search Criteria Evaluation

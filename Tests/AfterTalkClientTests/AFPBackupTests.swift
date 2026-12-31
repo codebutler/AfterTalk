@@ -592,6 +592,9 @@ struct AFPBackupTests {
 
         // Path traversal and manifest filename remain safely rejected.
         #expect(AFPBackupEngine.sanitizeLocalComponent("..", fallback: "_file") == "_file")
+        // An accent after a separator does not hide it.
+        let accented = AFPBackupEngine.sanitizeLocalComponent("..:\u{301}a/\u{301}b\\\u{301}c", fallback: "_file")
+        #expect(!accented.utf8.contains { $0 == UInt8(ascii: "/") || $0 == UInt8(ascii: "\\") })
         #expect(AFPBackupEngine.sanitizeLocalComponent(".", fallback: "_file") == "_file")
         #expect(AFPBackupEngine.sanitizeLocalComponent("manifest.json", fallback: "_file") == "_file")
     }

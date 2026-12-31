@@ -100,7 +100,8 @@ struct AFPServerMessageSessionTests {
                 try await Task.sleep(for: .microseconds(step * 250))
                 replacing.cancel()
                 let isDone = (try? await replacing.value) != nil
-                #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).filter { !$0.hasPrefix(".") } == ["Report"], "step \(step)")
+                let names = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { !$0.hasPrefix(".") }
+                #expect(names == ["Report"], "step \(step)")
                 let text = try String(contentsOf: root.appendingPathComponent("Report"), encoding: .utf8)
                 #expect(isDone ? text == "new" : text == "old", "step \(step)")
             }

@@ -1682,7 +1682,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// (POSIX path syntax here, and refused rather than given a meaning)
     /// is ParamErr.
     private func hostElement(_ macName: String) throws -> String {
-        guard !macName.isEmpty, macName != ".", macName != "..", !macName.contains(":"), !macName.contains("\0") else {
+        guard !macName.isEmpty, macName != ".", macName != "..", !macName.containsASCII(anyOf: ":\0") else {
             throw AFPVolumeError(.paramErr, "bad name")
         }
         let normalized = unicodeNormalization.normalize(macName)
@@ -1691,7 +1691,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     /// Mac name → host file name (`/` ↔ `:`).
     static func hostName(_ macName: String) -> String {
-        String(String.UnicodeScalarView(macName.unicodeScalars.map { $0 == "/" ? ":" : $0 == ":" ? "/" : $0 }))
+        macName.replacingScalars { $0 == "/" ? ":" : $0 == ":" ? "/" : $0 }
     }
 
     /// Host file name → Mac name (`:` ↔ `/`).

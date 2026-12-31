@@ -8,6 +8,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
+import Utilities
 
 /// Represents a normalized AFP file path for user input.
 ///
@@ -55,7 +56,7 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     /// Ch. 1, "Names"), so ":" is free to stand for it. macOS shows such names in Terminal the
     /// same way, and downloaded files get them on disk (``localName``).
     public static func names(inTyped path: String) -> [String] {
-        path.split(separator: "/", omittingEmptySubsequences: true).map { swapSeparators(String($0)) }
+        path.splitScalars(separator: "/").map(swapSeparators)
     }
 
     /// The exact names in a path that is written either way: with "/" as in ``names(inTyped:)``, or as an
@@ -64,10 +65,10 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     /// A path is an HFS path when it starts with the volume's name and ":", or has a ":" but no "/".
     /// Spaces and "." are kept, because both can be part of a Mac name.
     public static func names(inSlashOrColonPath path: String, volumeName: String? = nil) -> [String] {
-        let colonParts = path.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        let colonParts = path.splitScalars(separator: ":", omittingEmptySubsequences: false)
         guard colonParts.count > 1 else { return names(inTyped: path) }
         let startsWithVolume = volumeName.map { isSameName(colonParts[0], $0) } ?? false
-        guard startsWithVolume || !path.contains("/") else { return names(inTyped: path) }
+        guard startsWithVolume || !path.containsASCII(anyOf: "/") else { return names(inTyped: path) }
         return colonParts.dropFirst(startsWithVolume ? 1 : 0).filter { !$0.isEmpty }
     }
 
@@ -79,7 +80,7 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     public static func typed(_ name: String) -> String { swapSeparators(name) }
 
     private static func swapSeparators(_ name: String) -> String {
-        String(name.map { $0 == "/" ? ":" : $0 == ":" ? "/" : $0 })
+        name.replacingScalars { $0 == "/" ? ":" : $0 == ":" ? "/" : $0 }
     }
 
     /// Initialize from the exact names (applies normalization)

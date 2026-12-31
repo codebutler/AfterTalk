@@ -6,6 +6,7 @@
 // macOS and Linux so GUI screens stay consistent across platforms.
 
 public import Foundation
+import Utilities
 
 /// Host desktop mount integration backend.
 public enum MountPlatformKind: String, Sendable, Equatable {
@@ -337,8 +338,7 @@ public enum LinuxFuseMountBaseDirectory {
     /// Sanitizes an AFP volume name into a safe single directory component.
     public static func sanitizedVolumeDirectoryName(_ raw: String) -> String {
         let filtered = raw
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "\0", with: "")
+            .replacingScalars { $0 == "/" ? "_" : $0 == "\0" ? nil : $0 }
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if filtered.isEmpty || filtered == "." || filtered == ".." {
             return "AFPVolume"

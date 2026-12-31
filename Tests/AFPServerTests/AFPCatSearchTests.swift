@@ -38,8 +38,12 @@ struct AFPCatSearchTests {
 
         private var items: [ServerFileInfo]
         private var mutationCount: UInt64 = 0
+        /// How often the root folder was read, and how long each read takes.
+        private(set) var walks = 0
+        private let delay: Duration
 
-        init(name: String = "SearchVol", volumeID: UInt16 = 1, items: [ServerFileInfo]) {
+        init(name: String = "SearchVol", volumeID: UInt16 = 1, items: [ServerFileInfo], delay: Duration = .zero) {
+            self.delay = delay
             self.name = name
             self.volumeID = volumeID
             self.items = items
@@ -58,7 +62,9 @@ struct AFPCatSearchTests {
         }
 
         func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
-            items.filter { $0.parentDirectoryID == directoryID }
+            if directoryID == 2 { walks += 1 }
+            if delay > .zero { try await Task.sleep(for: delay) }
+            return items.filter { $0.parentDirectoryID == directoryID }
         }
 
         func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
@@ -1065,6 +1071,41 @@ struct AFPCatSearchTests {
         )
         #expect(page2Resp.errorCode == AFPResultCode.catalogChanged.rawValue)
         #expect(page2Resp.payload.isEmpty)
+    }
+
+    @Test("Searches that run together share one walk of the volume, and a slow one is kept until something changes")
+    func sharedWalk() async throws {
+        var file = ServerFileInfo()
+        file.name = "Report"
+        file.nodeID = 16
+        file.parentDirectoryID = 2
+        let volume = SyntheticCatalogVolume(items: [file], delay: .milliseconds(100))
+        let cache = AFPCatalogCache(keepingThreshold: .milliseconds(50))
+        func snapshot(generation: UInt64 = 0) async throws -> AFPCatalogSnapshot {
+            try await cache.snapshot(of: volume, encoding: .macRoman) { generation }
+        }
+
+        let stamps = try await withThrowingTaskGroup(of: UInt64.self) { group in
+            for _ in 0..<12 { group.addTask { try await snapshot().stamp } }
+            return try await group.reduce(into: Set<UInt64>()) { $0.insert($1) }
+        }
+        #expect(stamps.count == 1)
+        #expect(await volume.walks == 1)
+
+        // A change made through AFP is seen at once, whoever counts it.
+        #expect(try await snapshot(generation: 1).stamp != stamps.first)
+        #expect(await volume.walks == 2)
+        try await volume.createFile(directoryID: 2, name: "New")
+        #expect(try await snapshot(generation: 1).items.count == 2)
+        #expect(await volume.walks == 3)
+    }
+
+    @Test("A volume that is quick to read is read for every page")
+    func quickWalkIsNotKept() async throws {
+        let volume = SyntheticCatalogVolume(items: [])
+        let cache = AFPCatalogCache(keepingThreshold: .seconds(30))
+        for _ in 0..<2 { _ = try await cache.snapshot(of: volume, encoding: .macRoman) { 0 } }
+        #expect(await volume.walks == 2)
     }
 
     // MARK: - 8. PacketDecoder+AFP Dissection

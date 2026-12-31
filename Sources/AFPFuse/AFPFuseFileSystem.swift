@@ -1565,11 +1565,11 @@ public actor AFPFuseFileSystem {
     /// Classic Mac AFP names allow `/` (path separator is `:`), whereas POSIX uses `/`.
     /// Map `/` <-> `:` symmetrically at the FUSE boundary just like macOS HFS+/FSKit.
     public func afpNameToPosix(_ name: String) -> String {
-        name.replacingOccurrences(of: "/", with: ":")
+        name.replacingScalars { $0 == "/" ? ":" : $0 }
     }
 
     public func posixNameToAFP(_ name: String) -> String {
-        name.replacingOccurrences(of: ":", with: "/")
+        name.replacingScalars { $0 == ":" ? "/" : $0 }
     }
 
     /// Encodes the failure of a call that names an item `name`.
