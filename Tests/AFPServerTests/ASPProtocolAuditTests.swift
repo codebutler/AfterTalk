@@ -314,6 +314,55 @@ struct ASPProtocolAuditTests {
         await server.stopListening()
     }
 
+    @Test("A command dropped because too many wait is taken when the Mac repeats it, and a repeated OpenSess gets the same session")
+    func droppedCommandIsTakenLater() async throws {
+        let io = AuditASPIO()
+        let server = try await ASPServer(name: "AuditASP", interface: "ltoudp", localNode: 1, network: 100, ioFactory: { io })
+        let sessionTask = Task<(any AFPServerSession)?, Never> {
+            for await s in server.incomingSessions { return s }
+            return nil
+        }
+        try await server.startListening()
+        defer { Task { await server.stopListening() } }
+        func inject(_ payload: Data) async {
+            await io.inject(AppleTalkDatagram(
+                sourceNet: 100, sourceNode: 42, sourceSocket: 130,
+                destinationNet: 100, destinationNode: 1, destinationSocket: 250,
+                protocolType: DDPConstants.protocolATP, payload: payload
+            ))
+        }
+        let open = ATPPacketBuilder.requestPacket(
+            transactionID: 0x0040, userBytes: ATPHeader.userBytes(ASPConstants.functionOpen, 130, 1, 0),
+            payload: Data(), exactlyOnce: true, bitmap: 1
+        )
+        await inject(open)
+        let session = try #require(await sessionTask.value)
+        try #require(await io.waitForSent(count: 1))
+
+        func command(_ number: UInt8) -> Data {
+            ATPPacketBuilder.requestPacket(
+                transactionID: 0x5000 + UInt16(number),
+                userBytes: ATPHeader.userBytes(ASPConstants.functionCommand, session.sessionID, 0, number),
+                payload: Data([number]), exactlyOnce: true, bitmap: 1
+            )
+        }
+        // 64 commands may wait; the 65th is dropped.
+        for number in 1...65 as ClosedRange<UInt8> { await inject(command(number)) }
+        // The repeated OpenSess is answered after all of them were taken.
+        await inject(open)
+        try #require(await io.waitForSent(count: 2))
+        let sent = await io.sent
+        #expect(sent[1].payload == sent[0].payload)
+
+        for number in 1...64 as ClosedRange<UInt8> {
+            #expect(try await session.receiveCommand().commandCode == number)
+            try await session.sendResponse(.success(Data()))
+        }
+        await inject(command(65))
+        #expect(try await session.receiveCommand().commandCode == 65)
+        await server.stopListening()
+    }
+
     @Test("ASPServer WriteContinue honors STS immediate retransmit and sends TRel to TResp.source (Ch. 9 p. 9-23)")
     func writeContinueSTSandTRelSourceRouting() async throws {
         let io = AuditASPIO()
