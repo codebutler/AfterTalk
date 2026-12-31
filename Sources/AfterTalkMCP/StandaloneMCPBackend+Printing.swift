@@ -45,8 +45,6 @@ extension StandaloneMCPBackend {
         }
 
         return try await withClient(transport: transport, replySocket: 0x22) { client in
-            let pap = PAPClient(io: client.io, localSocket: client.socket)
-
             if let target = printer, !target.isEmpty {
                 let resolved = try await PAPPrinterResolver.resolve(
                     target: target,
@@ -59,8 +57,8 @@ extension StandaloneMCPBackend {
                 )
                 let family = ClassicPrinterType.from(nbpType: resolved.nbpType)
                 let status: String?
-                if queryStatus && family?.transport != .adspGrayShare {
-                    status = try? await pap.getStatus(at: resolved.address)
+                if queryStatus, let driver = try? PrinterDrivers.driver(forPrinter: resolved.nbpType) {
+                    status = try? await driver.status(of: resolved.address, over: PrinterLink(client)).text
                 } else {
                     status = nil
                 }
@@ -92,8 +90,8 @@ extension StandaloneMCPBackend {
                     let sls = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
                     let family = ClassicPrinterType.from(nbpType: tuple.type)
                     let status: String?
-                    if queryStatus && family?.transport != .adspGrayShare {
-                        status = try? await pap.getStatus(at: sls)
+                    if queryStatus, let driver = try? PrinterDrivers.driver(forPrinter: tuple.type) {
+                        status = try? await driver.status(of: sls, over: PrinterLink(client)).text
                     } else {
                         status = nil
                     }
@@ -132,6 +130,7 @@ extension StandaloneMCPBackend {
 
     /// Converts `source` to the language that printers of `family` understand.
     static func preparePrintJob(_ source: PrintJobSource, for family: ClassicPrinterType, color: Bool) async throws -> Data {
+        let driver = try PrinterDrivers.driver(for: family)
         switch source {
         case .postScript(let program):
             guard family == .laserWriter else {
@@ -144,11 +143,9 @@ extension StandaloneMCPBackend {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-mcp-\(UUID().uuidString).txt")
             try Data(text.utf8).write(to: file)
             defer { try? FileManager.default.removeItem(at: file) }
-            return try await PrintOutputBackend.prepareJobAsync(from: file, for: family, colorMode: color)
+            return try await driver.makeJob(from: file, for: family, color: color)
         case .file(let path):
-            return try await PrintOutputBackend.prepareJobAsync(
-                from: URL(fileURLWithPath: path), for: family, colorMode: color
-            )
+            return try await driver.makeJob(from: URL(fileURLWithPath: path), for: family, color: color)
         }
     }
 
@@ -165,7 +162,7 @@ extension StandaloneMCPBackend {
         let requestedFamily = try printerType.map { token in
             guard let family = ClassicPrinterType.from(cliToken: token) else {
                 throw AfterTalkMCPError.invalidArgument(
-                    "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, or stylewriter."
+                    "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, or deskwriter."
                 )
             }
             return family
@@ -196,8 +193,9 @@ extension StandaloneMCPBackend {
             // Each family has its own printer language, so the job can only be made once the printer is known.
             let targetFamily = requestedFamily ?? ClassicPrinterType.from(nbpType: resolved.nbpType) ?? .laserWriter
             let payload = try await Self.preparePrintJob(source, for: targetFamily, color: color)
-            let pap = PAPClient(io: client.io, localSocket: client.socket)
-            try await pap.sendJob(payload, to: resolved.address)
+            try await PrinterDrivers.driver(for: targetFamily).send(
+                payload, to: resolved.address, over: PrinterLink(client), status: nil, progress: nil
+            )
             return .object([
                 "printer": .string(resolved.name),
                 "printer_type": .string(targetFamily.rawValue),
