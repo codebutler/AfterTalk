@@ -12,9 +12,12 @@ import {
   DEFAULT_NOSTR_RELAYS,
   buildSignedNostrEvent,
   randomBytes,
+  verifyNostrEvent,
 } from './p2p-crypto.mjs';
 
 const MAX_SEEN_IDS = 4096;
+/** Largest relay message handled, as in native `NostrWSHandler`. */
+const MAX_MESSAGE_CHARS = 1 << 20;
 const RECONNECT_BASE_MS = 2000;
 const RECONNECT_MAX_MS = 15000;
 
@@ -56,6 +59,7 @@ export function parseNostrEventFrame(text) {
     createdAt,
     kind: obj.kind,
     pubkey: obj.pubkey,
+    event: obj,
   };
 }
 
@@ -302,13 +306,18 @@ export class NostrRelayPool {
     ws.onmessage = (ev) => {
       if (!this.running || slot.ws !== ws) return;
       const text = typeof ev?.data === 'string' ? ev.data : '';
-      if (!text) return;
+      if (!text || text.length > MAX_MESSAGE_CHARS) return;
       const parsed = parseNostrEventFrame(text);
       if (!parsed) return;
       slot.eventsReceived++;
-      if (!this._recordSeen(parsed.id)) return;
+      if (this._seenIds.has(parsed.id)) return;
+      // Remember an id only for an event that really has it: a relay could otherwise suppress a
+      // real event by sending garbage under its id first (NIP-01).
+      const { event, ...fields } = parsed;
+      if (!verifyNostrEvent(event)) return;
+      this._recordSeen(parsed.id);
       try {
-        this.onEvent?.({ ...parsed, relayUrl: slot.url });
+        this.onEvent?.({ ...fields, relayUrl: slot.url });
       } catch {}
     };
 

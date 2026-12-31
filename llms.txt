@@ -20,7 +20,7 @@
 - [Program Linking & AppleScript](https://codebutler.github.io/AfterTalk/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
 - [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/docs/retro-proxy/): Browse modern HTTPS websites in Netscape, Internet Explorer, or Classilla and connect classic email, IRC, and Usenet apps to TLS 1.3 and STARTTLS servers.
 - [Internet Peering](https://codebutler.github.io/AfterTalk/docs/peers/): Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
-- [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/docs/remote-daemon/): Run AfterTalk headlessly on a Raspberry Pi, Linux server, or headless Mac and control it securely from the native AfterTalk desktop app, Browser Admin GUI, or AI assistants.
+- [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/docs/remote-daemon/): Run AfterTalk headlessly on a Raspberry Pi, Linux server, or headless Mac and control it securely from the Browser Admin GUI, the command line, or AI assistants.
 - [AppleTalk Router](https://codebutler.github.io/AfterTalk/docs/routing/): Route AppleTalk between Phase 1 and Phase 2 local networks and tunnel AppleTalk over IP with AURP and GlobalTalk.
 - [Dial-In & MacIP](https://codebutler.github.io/AfterTalk/docs/dial-in/): Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
 - [Time Server](https://codebutler.github.io/AfterTalk/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.

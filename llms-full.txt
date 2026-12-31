@@ -20,7 +20,7 @@
 - [Program Linking & AppleScript](https://codebutler.github.io/AfterTalk/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
 - [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/docs/retro-proxy/): Browse modern HTTPS websites in Netscape, Internet Explorer, or Classilla and connect classic email, IRC, and Usenet apps to TLS 1.3 and STARTTLS servers.
 - [Internet Peering](https://codebutler.github.io/AfterTalk/docs/peers/): Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
-- [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/docs/remote-daemon/): Run AfterTalk headlessly on a Raspberry Pi, Linux server, or headless Mac and control it securely from the native AfterTalk desktop app, Browser Admin GUI, or AI assistants.
+- [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/docs/remote-daemon/): Run AfterTalk headlessly on a Raspberry Pi, Linux server, or headless Mac and control it securely from the Browser Admin GUI, the command line, or AI assistants.
 - [AppleTalk Router](https://codebutler.github.io/AfterTalk/docs/routing/): Route AppleTalk between Phase 1 and Phase 2 local networks and tunnel AppleTalk over IP with AURP and GlobalTalk.
 - [Dial-In & MacIP](https://codebutler.github.io/AfterTalk/docs/dial-in/): Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
 - [Time Server](https://codebutler.github.io/AfterTalk/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
@@ -188,7 +188,7 @@ Direct downloads for macOS (`.dmg`) and Linux (`.deb`, AppImage, and `.tar.gz` a
 
 ### Build from source
 
-Requires **Swift 6.2 or later** on macOS 15+ or Linux:
+Requires **Swift 6.4 or later** on macOS 15+ or Linux:
 
 ```bash
 git clone https://github.com/codebutler/AfterTalk.git
@@ -599,7 +599,7 @@ Share local folders and classic Mac disk images as AppleShare volumes for System
 2. Set **Server Name** (for example `AfterTalk`) and choose the transport(s) under **Share on**.
 3. Under **Shared Volumes**, click **Add…** to add a local **Folder…**, a read-only classic **Disk Image…** (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, or Disk Copy 6.x NDIF — or drag and drop a disk image onto the window), or a bridged **Remote AFP Server…** (picking a compatible TCP saved server or choosing **Add New Server…** for Mac OS X 10.6+, Netatalk, or NAS — with zero host OS mounting, Keychain password storage, and lossless dual-fork and FinderInfo preservation).
 4. Double-click any shared volume (or click **Edit…**) to customize its **Volume Name**, read-only flag, peer access rules, optional **Max Size (GB)** cap, or **Time Machine Target** (advertises `_adisk._tcp` via Bonjour for Mac OS X 10.5–10.7 Time Machine backups when TCP/IP and Bonjour are enabled on a read-write folder).
-5. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests** for open read/write or read-only shares), then click **Start**.
+5. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests**; guests can open and copy files, but change them only on volumes where you turn on **Guests can change files** in **Edit…**), then click **Start**. An account needs a password: sharing does not start while one is empty. Passwords are kept in the Keychain on macOS and in an encrypted file on Linux, and restored at launch.
 6. For TCP/IP clients (Mac OS 7.5+ with [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372)+ and Mac OS X), enable **Enable TCP/IP** (port `548`), **Advertise via SLP** (Mac OS 8.5–9 Network Browser), and **Advertise via Bonjour** (Mac OS X Finder & Time Machine `_adisk._tcp`).
 
 ![AppleShare settings in AfterTalk sharing folders and classic Mac disk images as live read-only AFP volumes over AppleTalk and TCP/IP](https://codebutler.github.io/AfterTalk/gui/light/appleshare.png)
@@ -631,8 +631,8 @@ aft afp serve --interface en0 --tcp --name AfterTalk \
   --image "$HOME/Images/MacOS922.iso:Mac OS 9.2.2 Install"
 
 # Bridge an AFP-over-TCP-only server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs over AppleTalk
-aft afp serve --interface en0 --name "Snow Leopard Bridge" \
-  --proxy-volume "afp://alex:secret@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD"
+AFTERTALK_PROXY_PASSWORD="secret" aft afp serve --interface en0 --name "Snow Leopard Bridge" \
+  --proxy-volume "afp://alex@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD"
 ```
 
 - **AppleTalk-to-TCP AFP proxy volumes (`--proxy-volume` / Add… → Remote AFP Server…):** Bridge AFP-over-TCP-only servers (such as Mac OS X 10.6+ Snow Leopard or Netatalk TCP / NAS boxes) directly to System 6–Mac OS 9, Apple IIgs, and P2P friends with **zero host OS mounting**. Both data and resource forks, 32-byte FinderInfo, timestamps, and node IDs pass through losslessly over AFP with automatic upstream UAM negotiation (`DHX2`, `DHCAST128`, Randnum, Cleartext, or Guest) and transparent upstream TCP reconnect recovery.
@@ -641,7 +641,9 @@ aft afp serve --interface en0 --name "Snow Leopard Bridge" \
 For real vintage hardware deployments, `aft afp serve` also includes built-in classic AFP compatibility guards:
 
 - **Legacy free-space caps (`--legacy-volume-cap 2gb|4gb`):** Cap reported volume capacity for System 7 (`2gb`) or System 7.5–Mac OS 9 / AppleShare 3.7.4 (`4gb`), alongside automatic AppleShare 3.7.4 single-packet ASP `FPGetSrvrInfo` (`<= 578B`) and `ICN#` icon safety.
-- **Per-transport UAM policies (`--uam-policy strict-tcp`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest, Cleartext, or 2-Way Randnum on LocalTalk/EtherTalk while requiring `DHX2` on TCP/IP.
+- **Per-transport UAM policies (`--uam-policy strict-tcp`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest, Cleartext, or 2-Way Randnum on LocalTalk/EtherTalk while requiring `DHX2` on TCP/IP. By default, unencrypted passwords are not accepted over TCP/IP; `--uam-policy all` accepts them.
+- **Aliases, comments and locked files:** AfterTalk remembers file IDs, Finder comments, locks, backup dates and application icons of a shared folder when it restarts, so aliases on your Macs keep working. It cannot when you share a folder that contains AfterTalk's own data, such as your whole home folder: share a folder inside it instead.
+- **Guest access:** Guests can open and copy files but not change them. To let them write, turn on **Guests can change files** for the volume (**Settings → AppleShare**, select it, **Edit…**), or add `--guest-write` to `aft afp serve`.
 - **Long names, scripts & Fix-a-Fork (`--mac-encoding shift-jis`, `--unicode-normalization nfc|nfd|preserve`, `--fix-a-fork`):** Preserve host filenames longer than 31 characters across AFP 2.x Finder drag-moves via CNID mangling, support MacRoman and Shift-JIS encodings with NFC/NFD normalization, and optionally restore missing HFS Type/Creator codes automatically without overwriting existing Finder metadata.
 
 See [`aft afp serve`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-afp-serve) for every authentication, guest, disk image, Time Machine, quirk-guard, and transport flag.
@@ -652,7 +654,7 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 
 1. Enable File Sharing on the vintage Mac and grant access to the disk or folder.
 2. Click the Mac on the **Network Map**, select it under **Chooser → AppleShare**, or press **⌘K** (**Connect to Server…**) to enter a TCP/IP hostname/IP or AppleTalk `net.node.socket` address directly.
-3. Authenticate as a **Registered User** (supports Guest, Cleartext, Randnum, 2-Way Randnum, DHCAST128, and DHX2) or **Guest**.
+3. Authenticate as a **Registered User** (supports Guest, Cleartext, Randnum, 2-Way Randnum, DHCAST128, and DHX2) or **Guest**. If the server accepts passwords only unencrypted, AfterTalk warns you and asks before sending yours. Saved passwords are kept separately for each account on a server.
 4. Select a volume and choose **AfterTalk** under **Open with** to open it in AfterTalk’s built-in Platinum file browser — or choose **macOS Finder** / **File Manager (FUSE)** to [mount it natively in your OS](https://codebutler.github.io/AfterTalk/docs/file-sharing/#mounting-shared-disks).
 
 ![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](https://codebutler.github.io/AfterTalk/gui/light/chooser.png)
@@ -668,6 +670,7 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 - **Drag-and-drop across windows & Network Map:** Drag files or folders from your OS directly onto a Mac or Hub node on the [Network Map](https://codebutler.github.io/AfterTalk/docs/network-map/#drag-and-drop-onto-map-nodes) to upload or share them, or drag selected items (Icon or List view) between open AFP File Browser windows, Disk Image Browser windows, and Network Map nodes for server-to-server copy or printing.
 - **Carrying classic apps across non-Mac filesystems:** Right-click any item and choose **Export as MacBinary (.bin)…** or **Export as Mac .zip…** (lossless `__MACOSX` AppleDouble `.zip` for single files or entire folder trees) to preserve both forks and Finder metadata (see [Archives and disk images](https://codebutler.github.io/AfterTalk/docs/file-sharing/#archives-and-disk-images)).
 - **Previewing files & resources in place:** Press **Space** for Quick Look, double-click files, or choose **View Resources** — see [File and resource viewers](https://codebutler.github.io/AfterTalk/docs/file-sharing/#file-and-resource-viewers).
+- **Closing a window during a transfer:** AfterTalk asks first, because closing the window stops the transfer.
 - **Headless CLI:** For interactive or scripted transfers, use [`aft afp connect`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-afp-connect).
 
 ## Scheduled incremental backups
@@ -679,6 +682,8 @@ Aging vintage Mac SCSI drives fail regularly. AfterTalk can automatically pull i
 3. Click **Activity…** (or **Network → Backup Activity…**) to inspect overdue warnings, watch live incremental transfers, trigger **Back Up Now**, and click **Reveal Snapshot** on any historical snapshot.
 
 Each snapshot compares AFP modification dates, data/resource fork lengths, and 32-byte FinderInfo against the previous snapshot’s `manifest.json`. Unchanged files are hard-linked from the previous snapshot (along with companion `._*` AppleDouble sidecars on Linux), so every timestamped snapshot folder is completely browseable while staying fast and space-efficient.
+
+Several Macs can share one snapshot folder: the number of snapshots to keep counts for each target on its own. If the connection breaks during a backup, that run is marked as failed, keeps the earlier copies of the files it did not reach, and never replaces a complete snapshot.
 
 ![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](https://codebutler.github.io/AfterTalk/gui/light/settings-backups.png)
 ![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](https://codebutler.github.io/AfterTalk/gui/dark/settings-backups.png)
@@ -1276,6 +1281,8 @@ Point the Mac’s web proxy at the computer running AfterTalk on port `1984`:
 - **MacIP:** Gateway address (`192.168.199.1` by default).
 - **Dial-In PPP:** Gateway address (`192.168.200.1` by default).
 
+Over MacIP and Dial-In, keep Retro Proxy and TLS Bridge on their standard ports. The gateway address refuses other ports on your computer.
+
 In **Mac OS 8.5 through 9**, set it system-wide in the **Internet** control panel under **Advanced → Firewalls** (**Web Proxy** + port `1984`):
 
 ![The Mac OS 9.2.2 Internet control panel under Advanced Firewalls with Web Proxy enabled for 192.168.1.42 on port 1984](https://codebutler.github.io/AfterTalk/classic/internet-proxy.png)
@@ -1292,6 +1299,15 @@ Or configure per browser:
 *Internet Explorer 5 on Mac OS 9.2.2 loading Hacker News through Retro Proxy*
 
 Pages that depend on modern client-side JavaScript may still render blank.
+
+### What the proxy refuses
+
+- **Clients outside your network:** Only computers with a private address, or on a network your computer is directly connected to, can use the proxy.
+- **Your own computer:** The proxy does not open pages served by the computer it runs on, or link-local addresses. Other servers on your LAN work.
+- **Unusual tunnels:** Browsers that open their own secure connections (`CONNECT`) can reach ports 443, 563, and 8443.
+- **Falling back to plain HTTP:** Once a site has worked over HTTPS, the proxy does not request it unencrypted. If the connection fails, you see an error page.
+
+To check that the proxy is reachable, open its address, such as `http://192.168.1.42:1984/`, in the Mac’s browser. It answers with a short status page.
 
 ## Retro TLS Bridge
 
@@ -1420,11 +1436,12 @@ Run AfterTalk as a single always-on headless daemon (`aft daemon`) on a Raspberr
 
 AfterTalk’s remote control plane rides directly over the same encrypted, NAT-traversing WebRTC stack used by [Internet Peering](https://codebutler.github.io/AfterTalk/docs/peers/), adding an ordered, reliable **`"admin"`** DataChannel alongside the existing `"ddp"` and `"ctrl"` channels:
 
-- **Single-key pairing (`aftadmin1…`):** Generate a one-time Bech32 invite key on the headless daemon. The daemon stores only `SHA256(oneTimeSecret)` on disk, verifies an HMAC-SHA256 + Ed25519 proof over Nostr signaling, burns the key immediately on first use, and records your client’s persistent Ed25519 `aft1…` key in `authorized_admins`.
+- **Single-key pairing (`aftadmin1…`):** Generate a one-time Bech32 invite key on the headless daemon. The daemon stores only `SHA256(oneTimeSecret)` on disk, verifies an HMAC-SHA256 + Ed25519 proof, burns the key immediately on first use, and records your client’s persistent Ed25519 `aft1…` key in `authorized_admins`. The one-time secret itself is never sent.
+- **Both sides prove who they are:** The daemon signs the start of every connection with its own Ed25519 key, over the WebRTC or TLS channel in use, before the client sends any proof. An intermediary on the relay or the network cannot take a client's place. There is no fallback to the older unsigned handshake, so client and daemon must both be up to date.
 - **Two binary wire planes (zero base64 overhead):**
   - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed RPCs (`DaemonRequest` / `DaemonResponse` / `DaemonEvent`) for status, service start/stop/reload, remote folder browsing, and configuration edits.
   - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 channelID][u8 opcode][payload]`) carrying MCP JSON-RPC, streaming file uploads/downloads with incremental SHA-256 verification, AFP, AppleTalk DDP, Timbuktu Pro, Program Linking (`eppc://`), Apple Network Assistant UDP, and batched live Packet Monitor frames.
-- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only browsing.
+- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only browsing. A `read_only` key can browse AFP volumes and call read-only MCP tools; it cannot open raw AFP (`mount-proxy`), AppleTalk DDP, Timbuktu, Program Linking or Network Assistant tunnels, and it can download files only from folders listed in `allowed_browse_roots`. Revoking a key also ends its open sessions, within about five seconds.
 - **Direct LAN HTTPS/WSS connections:** On local networks without P2P signaling, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) and streaming HTTP transfers (`/api/v1/transfers/{id}`) with an auto-generated persistent self-signed X.509 P-256 certificate and SHA-256 fingerprint pinning.
 
 ***
@@ -1462,6 +1479,8 @@ aft daemon run
 sudo ./deploy/raspberry-pi/install-pi-daemon.sh --host-name "Studio Pi" --interface eth0
 ```
 
+**Safe defaults:** Guests can only read. Set `"guest_write": true` on the server, or on one volume, to let them change files. A user without a password, or whose `auth_pass_secret` or `auth_pass_env` has no value, is a configuration error, and the service does not start. So is a port or other number outside its range. For a bridged AFP server that accepts only unencrypted passwords, set `"allow_cleartext_password": true` on that volume.
+
 Reference templates for Linux (`systemd`), macOS (`launchd`), Docker (`Dockerfile` & `docker-compose.yml`), and Debian `.deb` appliance builds live in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy).
 
 ### 3. Generate a single-use pairing key
@@ -1479,11 +1498,14 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 ***
 
-## Control from the native AfterTalk app
+## Allow and use remote control
 
 1. On a desktop host you want to manage remotely, open **Settings → Remote Management**, toggle remote management on, review **Allow Remote Management over P2P**, **Allow MCP Tunneling**, and **Allow Direct LAN Connections**, switch between the **Authorized Keys** and **Allowed Folders** tabs, and click **Add…** to pair a client or allow a folder.
-2. On your client Mac or Linux desktop, choose **Connect to a remote host** right in the first-run **Setup Assistant** (or open **AfterTalk → Switch Host…**, click **Add…**, or click an `aftertalk://admin/…` invite link). Paste the key into the 3-line wrapping **Admin Key** box and click **Connect** (optional direct LAN WebSocket URL entry stays tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure, using Trust-On-First-Use certificate pinning with **View Certificate…** inspection so you never have to type SHA-256 fingerprints manually).
-3. While connected to a remote host, AfterTalk displays unmistakable Classic Platinum remote indicators — the window title bar appends the host name (`AfterTalk — Studio Pi`), a Platinum CDEF 21 connection banner sits directly beneath the title bar above the toolbar (`Connected to Studio Pi` with transport and role subtitle plus **Switch Host…** and **Disconnect**), and folder pickers open the sandboxed **Choose Folder on Studio Pi** remote path browser.
+2. Control the host from its Browser Admin page, `aft daemon remote`, or a tunnelled MCP assistant.
+
+:::caution\[Not available yet in the desktop app]
+The AfterTalk desktop app cannot control a remote host yet. **Switch Host…** and the Setup Assistant's **Connect to a remote host** step check the key or address you enter and then say so, instead of appearing connected while their controls still act on the local computer. The pictures below show the same screens as they look in the Browser Admin page.
+:::
 
 ![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](https://codebutler.github.io/AfterTalk/gui/light/wizard-remote-host.png)
 ![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](https://codebutler.github.io/AfterTalk/gui/dark/wizard-remote-host.png)
@@ -1600,7 +1622,7 @@ Supported `--tls-mode` values:
 
 - `auto` *(default)* — generates and persists a self-signed X.509 v3 ECDSA P-256 certificate (`lan-tls-cert.pem` / `0600` `lan-tls-key.pem`) next to `daemon.json` and reports its SHA-256 fingerprint in `daemon-status.json` and `/healthz`.
 - `custom` — uses your own PEM files via `--tls-cert` and `--tls-key`.
-- `proxy` — serves plain HTTP/WS behind an existing TLS-terminating reverse proxy (such as Caddy or Nginx).
+- `proxy` — serves plain HTTP/WS behind an existing TLS-terminating reverse proxy (such as Caddy or Nginx). Without that proxy the connection is authenticated but not encrypted.
 
 # AppleTalk Router
 
@@ -1697,8 +1719,8 @@ AfterTalk answers calls from a vintage Mac’s modem or serial port. A Mac conne
 
 1. Open **Settings → Dial-In** and choose **Auto (ARAP & PPP)** under **Protocol** to accept both.
 2. For a physical cable, connect the Mac to a USB serial adapter with a null-modem cable, select **Enable Async Serial / Modem Port**, pick the **Serial Port**, and match the Mac’s **Baud Rate**. Select **Answer Real Modem (ATA)** only for a real modem answering phone calls.
-3. For an emulator or WiModem232, select **Enable TCP Listener (WiModem232 / Emulators)** (default port `2323`).
-4. Set a **Username** and **Password** (clear **Allow Guest Dial-In Access** unless needed). Choose a **PPP Subnet** distinct from your LAN (`192.168.200.0/24` by default), and verify the ARAP **Network** number and **Zone**.
+3. For an emulator or WiModem232, select **Enable TCP Listener (WiModem232 / Emulators)** (default port `2323`). The listener accepts connections from this computer only. To let a WiModem232 or another computer connect, select **Allow connections from other computers** (`--tcp-host 0.0.0.0` on the command line, `tcp_bind_host` in the MCP and daemon configuration), and set up a user account first.
+4. Set a **Username** and **Password** (**Allow Guest Dial-In Access** is off in a new installation; the server does not start with neither an account nor guest access). With an account, PPP callers are asked to log in; a caller without a password continues as a guest only if guest access is on. Dial-in does not start while an account's password is empty. Choose a **PPP Subnet** distinct from your LAN (`192.168.200.0/24` by default), and verify the ARAP **Network** number and **Zone**.
 5. Click **Start**, then **Activity…** to monitor live calls.
 
 ![Dial-In settings in AfterTalk configured for Auto ARAP and PPP on a USB serial port and TCP port 2323](https://codebutler.github.io/AfterTalk/gui/light/dial-in.png)
@@ -1723,6 +1745,9 @@ Connect with [FreePPP](https://macintoshgarden.org/apps/freeppp-262) or [Open Tr
 # List serial ports, then start an Auto ARAP/PPP dial-in server
 aft talk dialin --list-serial-ports
 aft talk dialin --tcp-port 2323 --user alex --password-stdin
+
+# Accept callers from other computers, such as a WiModem232
+aft talk dialin --tcp-port 2323 --tcp-host 0.0.0.0 --user alex --password-stdin
 ```
 
 See [`aft talk dialin`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--dial-in) in the [CLI reference](https://codebutler.github.io/AfterTalk/docs/cli/) for all serial, modem, ARAP, and PPP options.
@@ -1735,7 +1760,7 @@ See [`aft talk dialin`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-tal
 
 1. Open **Settings → MacIP**.
 2. Set **Gateway Name**, choose the **Interface** connected to the Mac (Ethernet, TashTalk LocalTalk, or LocalTalk over UDP), keep **Subnet** at `192.168.199.0/24` (or another unused private range), and set a **DNS** server (such as `1.1.1.1`).
-3. Click **Start**. The gateway address is `192.168.199.1` by default — use that address for [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/docs/retro-proxy/) or TCP/IP AppleShare from the vintage Mac.
+3. Click **Start**. The gateway address is `192.168.199.1` by default — use that address for [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/docs/retro-proxy/) or TCP/IP AppleShare from the vintage Mac. Only AfterTalk’s own services are reachable there (their standard ports, and the ports set in Settings when the gateway starts), not other services on your computer. Under `aft daemon`, the ports of its own file sharing, printing, and Retro Proxy services count, and `"additional_host_ports": [8080]` in the `macip` or `arap` (dial-in) service adds others.
 
 ![MacIP settings in AfterTalk with the gateway running](https://codebutler.github.io/AfterTalk/gui/light/06-macip.png)
 ![MacIP settings in AfterTalk with the gateway running](https://codebutler.github.io/AfterTalk/gui/dark/06-macip.png)
@@ -1807,7 +1832,7 @@ AfterTalk can start compatible **New World PowerPC Macs** (via ProxyDHCP BSDP, T
 
 ## PowerPC Macs (BSDP / TFTP / AFP)
 
-AfterTalk keeps each booting Mac’s changes in a separate per-client shadow file, so the shared system image itself stays unchanged.
+AfterTalk keeps each booting Mac’s changes in a separate per-client shadow file, so the shared system image itself stays unchanged. The server keeps shadow files for up to 256 Macs and never deletes one that has been written to or whose folder holds other files; delete old `client-…` folders yourself to make room.
 
 1. Connect the Mac and the computer running AfterTalk to the same Ethernet network. For a standard NetBoot setup, leave your network’s DHCP server running to assign addresses.
 2. On the host, put a compatible `.nbi` bundle or a matching `Mac OS ROM` file and `.img` system disk image in your NetBoot images folder.
@@ -1835,7 +1860,7 @@ AfterTalk implements the Apple II Workstation Card and Apple IIgs ROM 01/03 disk
    - `ProDOS16 Boot Blocks` — advertised as NBP `Apple //gs` (Apple IIgs Stage 0/1)
    - `Apple //e Boot Blocks` (or Netatalk’s `Apple :2f:2fe Boot Blocks`) — advertised as NBP `Apple //e Boot` (Apple IIe Workstation Card / Mac LC //e Card)
    - `ProDOS16 Image` — advertised as NBP `ProDOS16 Image` (Apple IIgs Stage 2 “Fizzy”)
-2. Place your ProDOS 8 or GS/OS startup files in an `A2FILES` subfolder (or choose a custom **Volume Folder**).
+2. Place your ProDOS 8 or GS/OS startup files in an `A2FILES` subfolder (or choose a custom **Volume Folder**). Without either, the boot folder itself is shared read-only.
 3. Open **Settings → NetBoot → Apple IIgs / IIe**, select **Enable Apple IIgs / Apple IIe NetBoot (a2boot over AppleTalk ATP)**, pick your **Boot Folder** and AppleTalk **Interface**, and click **Rescan** to verify the Stage 0–2 boot files.
 4. Keep **Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)** checked, click **Start**, and in the Apple IIgs Control Panel → **Slots** set **Slot 1** (or **Slot 2**) to **AppleTalk**, **Slot 7** to **AppleTalk**, and **StartUp** to **AppleTalk**.
 
@@ -2046,15 +2071,18 @@ Every `aft` command accepts these global options:
 | `-m, --mode <mode>`        | `standalone` | Network runtime mode: `standalone` (direct socket/BPF access) or `xpc` (via macOS AfterTalk Helper).                  |
 | `--recv-interface <iface>` | —            | Optional separate capture interface in standalone mode (for example `pktap`).                                         |
 
-Avoid passing passwords directly on the command line (where they appear in process listings). Prefer `--password-stdin` or these environment variables:
+Passwords are never command-line options, because every user of the computer can read those in process listings. `aft` also refuses URLs that contain one. Use `--password-stdin`, the prompt, or these environment variables:
 
-| Environment variable        | Used by                                                                                                                                           |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AFTERTALK_PASSWORD`        | `aft afp connect`, `aft afp unpack`, `aft afp backup`, `aft afp mount`, `aft afp passwd` (current password), `aft ana`, `aft timbuktu`, `aft ppc` |
-| `AFTERTALK_VOLUME_PASSWORD` | `aft afp backup` (password-protected AFP volumes)                                                                                                 |
-| `AFTERTALK_NEW_PASSWORD`    | `aft afp passwd` (new password)                                                                                                                   |
-| `AFTERTALK_SERVER_PASSWORD` | `aft afp serve --auth-user`                                                                                                                       |
-| `AFTERTALK_ARAP_PASSWORD`   | `aft talk arap` and `aft talk dialin`                                                                                                             |
+| Environment variable              | Used by                                                                                                                                           |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AFTERTALK_PASSWORD`              | `aft afp connect`, `aft afp unpack`, `aft afp backup`, `aft afp mount`, `aft afp passwd` (current password), `aft ana`, `aft timbuktu`, `aft ppc` |
+| `AFTERTALK_VOLUME_PASSWORD`       | `aft afp connect`, `aft afp mount`, `aft afp unpack`, `aft afp backup` (password-protected AFP volumes)                                           |
+| `AFTERTALK_NEW_PASSWORD`          | `aft afp passwd` (new password)                                                                                                                   |
+| `AFTERTALK_SERVER_PASSWORD`       | `aft afp serve --auth-user`                                                                                                                       |
+| `AFTERTALK_ARAP_PASSWORD`         | `aft talk arap` and `aft talk dialin`                                                                                                             |
+| `AFTERTALK_PROXY_PASSWORD`        | `aft afp serve --proxy-volume` (first volume; `AFTERTALK_PROXY_PASSWORD_2` for the second, and so on)                                             |
+| `AFTERTALK_PROXY_VOLUME_PASSWORD` | Volume password for `--proxy-volume`, numbered the same way                                                                                       |
+| `AFTERTALK_P2P_PASSPHRASE`        | `aft p2p export` and `aft p2p import`                                                                                                             |
 
 ## Common AppleTalk transport options
 
@@ -2076,16 +2104,16 @@ Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share
 
 Discover zones and services, resolve addresses, send AEP echo pings, inspect live frames, or answer serial/modem dial-in calls.
 
-| Subcommand                          | Description                                                                                                                    | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft talk discover`                 | Discover NBP entities (`AFPServer` by default), LAN game lobbies, SLP, or Bonjour servers                                      | `--zone <zone>`, `--name <pattern>`, `--type <type>`, `--all`, `--games`, `--ping`, `--slp`, `--include-slp`, `--slp-scope <scope>`, `--bonjour`, `--include-bonjour`, `--timeout <sec>`, `--watch`                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `aft talk zones`                    | Query AppleTalk routers and list zones via RTMP/ZIP                                                                            | `--local-only`, `--timeout <sec>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `aft talk resolve <target>`         | Resolve an NBP name or `net.node` address to its MAC address via AARP                                                          | `--local-node <1-254>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `aft talk ping <target>`            | Send AppleTalk Echo Protocol (AEP) echo requests                                                                               | `-c, --count <n>` (`0` = unlimited), `--interval <sec>`, `-s, --size <0-585>`, `-t, --timeout <sec>`, `--local-node <1-254>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `aft talk info <target>`            | Multi-protocol Remote Computer / Printer Get Info probe (NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, PPC, PAP, optional Finder AE) | `--zone <zone>`, `--tcp`, `--port <port>`, `--ping-count <n>`, `--timeout <sec>`, `--deep`, `-u, --user <name>`, `--password-stdin`, `--json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `aft talk sniff`                    | Live AppleTalk packet dissector                                                                                                | `--filter <aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp>`, `-c, --count <n>`, `--hex`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `aft talk tashtalk`                 | Probe attached USB serial ports via TashTalk v2 Self-ID (`0x04`)                                                               | `--device <path>`, `--timeout-ms <400>`, `--json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `aft talk dialin` *(alias: `arap`)* | Run unified ARAP 1.0/2.0 & PPP dial-in server over serial or TCP                                                               | `--protocol <auto\|arap\|ppp>`, `--ppp`, `--serial <dev>`, `--list-serial-ports`, `--baud <rate>`, `--no-flow-control`, `--tcp-port <port>`, `--tcp-host <ip>`, `--modem-answer`, `--modem-init <AT>`, `--guest`, `--user <name>`, `--password <pass>`, `--password-stdin`, `--zone <zone>`, `--network <net>`, `--server-name <name>`, `--banner <text>`, `--max-connect-time <sec>`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip\|none>`, `--ppp-auth <auto\|pap\|chap\|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, `--bridge-port <spec>` |
+| Subcommand                          | Description                                                                                                                    | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft talk discover`                 | Discover NBP entities (`AFPServer` by default), LAN game lobbies, SLP, or Bonjour servers                                      | `--zone <zone>`, `--name <pattern>`, `--type <type>`, `--all`, `--games`, `--ping`, `--slp`, `--include-slp`, `--slp-scope <scope>`, `--bonjour`, `--include-bonjour`, `--timeout <sec>`, `--watch`                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `aft talk zones`                    | Query AppleTalk routers and list zones via RTMP/ZIP                                                                            | `--local-only`, `--timeout <sec>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `aft talk resolve <target>`         | Resolve an NBP name or `net.node` address to its MAC address via AARP                                                          | `--local-node <1-254>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `aft talk ping <target>`            | Send AppleTalk Echo Protocol (AEP) echo requests                                                                               | `-c, --count <n>` (`0` = unlimited), `--interval <sec>`, `-s, --size <0-585>`, `-t, --timeout <sec>`, `--local-node <1-254>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `aft talk info <target>`            | Multi-protocol Remote Computer / Printer Get Info probe (NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, PPC, PAP, optional Finder AE) | `--zone <zone>`, `--tcp`, `--port <port>`, `--ping-count <n>`, `--timeout <sec>`, `--deep`, `-u, --user <name>`, `--password-stdin`, `--json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `aft talk sniff`                    | Live AppleTalk packet dissector                                                                                                | `--filter <aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp>`, `-c, --count <n>`, `--hex`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `aft talk tashtalk`                 | Probe attached USB serial ports via TashTalk v2 Self-ID (`0x04`)                                                               | `--device <path>`, `--timeout-ms <400>`, `--json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `aft talk dialin` *(alias: `arap`)* | Run unified ARAP 1.0/2.0 & PPP dial-in server over serial or TCP                                                               | `--protocol <auto\|arap\|ppp>`, `--ppp`, `--serial <dev>`, `--list-serial-ports`, `--baud <rate>`, `--no-flow-control`, `--tcp-port <port>`, `--tcp-host <ip>`, `--modem-answer`, `--modem-init <AT>`, `--guest`, `--user <name>`, `--password <pass>`, `--password-stdin`, `--zone <zone>`, `--network <net>`, `--server-name <name>`, `--banner <text>`, `--max-connect-time <sec>`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip\|none>`, `--ppp-auth <auto\|pap\|chap\|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable), `--bridge-port <spec>` |
 
 ```bash
 # Discover every AppleTalk entity across all zones on en0
@@ -2120,8 +2148,8 @@ Connect to classic AFP 1.1–3.2 servers, share local folders, change AFP user p
 Open an interactive AFP prompt or execute a single command and exit.
 
 - **Connection:** `-H, --host <host|net.node.socket>` (required), `-p, --port <548>`, `--transport`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <239.192.76.84>`, `--ltoudp-port <1954>`, `--serial-device`, `--aurp`, `--local-node`
-- **Authentication:** `-u, --user <name>`, `--password-stdin` (or `AFTERTALK_PASSWORD`, `-P/--pass`), `-g, --guest`, `--uam <guest|cleartext|randnum|2way|dhcast128|dhx2>`
-- **Volume & execution:** `-v, --volume <name>`, `--volume-password <pass>`, `--list-volumes`, `-c, --command <cmd>`, `--read-only`
+- **Authentication:** `-u, --user <name>`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `-g, --guest`, `--uam <guest|cleartext|randnum|2way|dhcast128|dhx2>`. If a server accepts passwords only unencrypted, `aft` does not send yours unless you pass `--uam cleartext`.
+- **Volume & execution:** `-v, --volume <name>`, `--list-volumes`, `-c, --command <cmd>`, `--read-only`
 
 ```bash
 # Interactive session over TCP/IP
@@ -2167,19 +2195,19 @@ Run a headless AppleShare / AFP 1.1–3.2 server over EtherTalk, LToUDP, TashTal
 - **Volumes (at least one `--volume`, `--image`, or `--proxy-volume` required):**
   - `-v, --volume <local_path:VolumeName>` (repeatable) — share a local directory
   - `--image <path[:VolumeName]>` (repeatable) — serve a classic Mac disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2 / NDIF) as a live read-only AFP volume
-  - `--proxy-volume <afp://[user[:pass]@]host[:port]/VolumeName[?name=DisplayName&ro=1]>` (repeatable) — bridge a remote AFP-over-TCP server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs with zero host mounting
-- **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|tcp>`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <239.192.76.84>`, `--ltoudp-port <1954>`, `--serial-device`, `--local-node`, `--network <65280>`, `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>` (`--port`), `--no-bonjour`, `--no-slp`
+  - `--proxy-volume <afp://[user@]host[:port]/VolumeName[?name=DisplayName&ro=1]>` (repeatable) — bridge a remote AFP-over-TCP server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs with zero host mounting
+- **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|tcp>`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <239.192.76.84>`, `--ltoudp-port <1954>`, `--serial-device`, `--local-node`, `--network <65280>`, `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>`, `--no-bonjour`, `--no-slp`
 - **Time Machine & quotas:** `--time-machine` (advertise writable `--volume` shares as native Time Machine `_adisk._tcp` targets via Bonjour; enables TCP/DSI automatically and cannot be combined with `--read-only`), `--quota-mb <MB>` (optional per-volume maximum capacity reported in `FPGetVolParms` and enforced on writes)
-- **Access & policies:** `--read-only`, `--auth-user <user>`, `--auth-pass <pass>` (or `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
-- **Real-hardware quirk guards:** `--legacy-volume-cap <none|2gb|4gb>`, `--uam-policy <uniform|strict-tcp|modern-tcp>`, `--appletalk-uams <list>`, `--tcp-uams <list>`, `--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`
+- **Access & policies:** `--read-only`, `--auth-user <user>` (password in `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--guest-write` (guests may otherwise only read), `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
+- **Real-hardware quirk guards:** `--legacy-volume-cap <none|2gb|4gb>`, `--uam-policy <uniform|all|strict-tcp|modern-tcp>` (`uniform`, the default, leaves Cleartext out on TCP/IP), `--appletalk-uams <list>`, `--tcp-uams <list>`, `--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`
 
 ```bash
-AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
+AFTERTALK_SERVER_PASSWORD="secret" AFTERTALK_PROXY_PASSWORD="secret2" aft afp serve \
   --interface en0 --tcp --name "Archive Server" \
   --auth-user alex --no-guest \
   --volume "$HOME/VintageApps:Vintage Apps" \
   --image "$HOME/Images/MacOS922.iso:Mac OS 9.2.2 Install" \
-  --proxy-volume "afp://alex:secret@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD&ro=1"
+  --proxy-volume "afp://alex@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD&ro=1"
 ```
 
 ### `aft afp unpack`
@@ -2187,9 +2215,9 @@ AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
 Recursively peel nested Classic Mac archives (`.hqx` → `.bin` → `.sit` → `.zip` → `.dsk`/`.img`/`.smi`) on the host CPU and inspect them locally, extract them to a local directory, or upload the ready-to-run Classic Mac files and folders straight onto a remote AFP volume preserving both forks, 32-byte FinderInfo, lock flags, and timestamps.
 
 - **Arguments:** `<archive>` (local path, required), `[<remote-dir>]` (AFP destination directory; omit with `--dry-run` or `--output-dir`)
-- **Local modes:** `--dry-run` *(alias: `--inspect`)*, `-o, --output-dir <dir>`
+- **Local modes:** `--dry-run`, `-o, --output-dir <dir>`
 - **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>`, `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`, `--clear-has-been-inited`
-- **AFP connection & auth:** Same host, transport, authentication, and volume flags as [`aft afp connect`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-afp-connect) (`-H/--host`, `-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `-u/--user`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`, `--volume-password`)
+- **AFP connection & auth:** Same host, transport, authentication, and volume flags as [`aft afp connect`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-afp-connect) (`-H/--host`, `-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `-u/--user`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`)
 
 ```bash
 # Inspect all nested layers and file tree locally without connecting or writing
@@ -2205,8 +2233,8 @@ AFTERTALK_PASSWORD="secret" aft afp unpack ~/Downloads/Marathon.img.sit.hqx "/Ga
 
 ### `aft afp passwd` & `aft afp mount`
 
-- **`aft afp passwd`** changes an account password on a remote AFP server (`-H/--host`, `-u/--user`, `--old-password` / `AFTERTALK_PASSWORD`, `--new-password` / `AFTERTALK_NEW_PASSWORD`, `--uam`, plus transport flags).
-- **`aft afp mount <mount-point>`** mounts a remote AFP volume via **FUSE 3** on Linux (accepts the same host/auth/transport/volume flags as `connect` except `--uam`, plus `--read-only` and `--allow-other`). On macOS 26+, use `mount -F -t aft` as shown in [Mounting shared disks](https://codebutler.github.io/AfterTalk/docs/file-sharing/#mounting-shared-disks).
+- **`aft afp passwd`** changes an account password on a remote AFP server (`-H/--host`, `-u/--user`, current password in `AFTERTALK_PASSWORD`, new one in `AFTERTALK_NEW_PASSWORD`, or both at the prompt, `--uam`, `--allow-cleartext-password` for a server that accepts passwords only unencrypted, plus transport flags).
+- **`aft afp mount <mount-point>`** mounts a remote AFP volume via **FUSE 3** on Linux (accepts the same host/auth/transport/volume flags as `connect` except `--uam`, plus `--allow-cleartext-password`, `--read-only` and `--allow-other`, which lets other local users read the volume but not write to it). On macOS 26+, use `mount -F -t aft` as shown in [Mounting shared disks](https://codebutler.github.io/AfterTalk/docs/file-sharing/#mounting-shared-disks).
 
 ```bash
 mkdir -p "$HOME/MacShare"
@@ -2219,7 +2247,7 @@ aft afp mount "$HOME/MacShare" --host 192.168.1.50 \
 Run one-shot or continuously scheduled incremental AFP pull-backups from a vintage Mac into timestamped local snapshot directories (`<dest>/<YYYY-MM-DD_HHMMSS>/<VolumeName>/` plus `manifest.json`). Preserves data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates while hard-linking unchanged files from the previous snapshot.
 
 - **Required:** `-d, --dest <dir>` (plus `-H, --host <host|net.node.socket>` unless `--list-snapshots` is set)
-- **Connection & auth:** same transport/auth flags as `aft afp connect` (`-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--ltoudp-group`, `--ltoudp-port`, `--serial-device`, `--aurp`, `--aurp-local-port`, `--local-node`, `-u/--user`, `-P/--pass`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`, `--volume-password`, `--path <subpath>`)
+- **Connection & auth:** same transport/auth flags as `aft afp connect` (`-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--ltoudp-group`, `--ltoudp-port`, `--serial-device`, `--aurp`, `--aurp-local-port`, `--local-node`, `-u/--user`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`, `--path <subpath>`)
 - **Backup & scheduling:** `--dry-run`, `--list-snapshots`, `--schedule <hourly|daily|weekly>`, `--keep <n>`, `--overdue-hours <hours>`, `--include-system-folders`, `--name <label>`, `--json`
 
 ```bash
@@ -2290,7 +2318,7 @@ Remote screen observation, keyboard/mouse control, screen projection, file push,
 ### `aft ana` — Apple Network Assistant 3.6–4.0 & ARD 1.0–1.2
 
 Shared transport flags: `--transport <ethertalk|udp>`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `--zone`, `--port <3283>`, `--timeout <3.0>`.
-Shared auth flags: `-u/--user` (OS X ARD 1.x), `--password-stdin` (or `AFTERTALK_PASSWORD`), `--admin-name`.
+Shared auth flags: `-u/--user` (OS X ARD 1.x), `--password-stdin` (or `AFTERTALK_PASSWORD`), `--admin-name`. Leave out `--user` for classic Macs, which have no user names. Over UDP, `aft` never falls back to the weak classic sign-in when a user name is given.
 
 | Category                     | Subcommands                                                                                                                      | Notable flags                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2354,11 +2382,11 @@ aft ppc clipboard get --interface en0 "Power Mac G4" --user alex --password-stdi
 
 Run the Retro HTTP Proxy (default port `1984`), the Retro TLS Bridge (`stunnel`-style plaintext-to-TLS/STARTTLS forwarder), or both together.
 
-| Subcommand        | Description                                 | Key flags                                                                                                                                                                                                                                                                                                   |
-| ----------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft proxy http`  | Run the Retro HTTP Proxy standalone         | `--host` / `--bind <0.0.0.0>`, `-p/--port <1984>`, `--transform <passthrough\|retro\|wayback>`, `--wayback-date <YYYYMMDD>`, `--wayback-base-url <url>`, `--no-https-upgrade`, `--no-image-transcode`, `--max-image-width <640>`, `--max-body-bytes <n>`, `--connect-timeout <sec>`, `--allow-insecure-tls` |
-| `aft proxy tls`   | Run the Retro TLS Bridge standalone         | `--list-presets`, `--tls-bind-host <0.0.0.0>`, `--preset <irc\|imaps\|pop3s\|smtps\|smtp-starttls\|nntps>` (repeatable), `-f/--forward <localPort:host:port[:none\|smtp\|imap\|pop3]>` (repeatable), `--allow-insecure-tls`                                                                                 |
-| `aft proxy serve` | Run both HTTP Proxy and TLS Bridge together | *(combines all `http` and `tls` options)*                                                                                                                                                                                                                                                                   |
+| Subcommand        | Description                                 | Key flags                                                                                                                                                                                                                                                                                        |
+| ----------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `aft proxy http`  | Run the Retro HTTP Proxy standalone         | `--host <0.0.0.0>`, `-p/--port <1984>`, `--transform <passthrough\|retro\|wayback>`, `--wayback-date <YYYYMMDD>`, `--wayback-base-url <url>`, `--no-https-upgrade`, `--no-image-transcode`, `--max-image-width <640>`, `--max-body-bytes <n>`, `--connect-timeout <sec>`, `--allow-insecure-tls` |
+| `aft proxy tls`   | Run the Retro TLS Bridge standalone         | `--list-presets`, `--tls-bind-host <0.0.0.0>`, `--preset <irc\|imaps\|pop3s\|smtps\|smtp-starttls\|nntps>` (repeatable), `-f/--forward <localPort:host:port[:none\|smtp\|imap\|pop3]>` (repeatable), `--allow-insecure-tls`                                                                      |
+| `aft proxy serve` | Run both HTTP Proxy and TLS Bridge together | *(combines all `http` and `tls` options)*                                                                                                                                                                                                                                                        |
 
 ```bash
 aft proxy serve --port 1984 --transform retro \
@@ -2372,7 +2400,7 @@ aft proxy serve --port 1984 --transform retro \
 
 Give LocalTalk or AppleTalk-only Macs IPv4 internet access using zero-root userspace NAT.
 
-- **`aft macip start`**: `-i/--interface <iface|ltoudp|tashtalk:///dev/...>`, `--subnet <192.168.199.0/24>`, `--gateway-ip <ip>`, `--pool-start <ip>`, `--pool-end <ip>`, `--dns <ip>`, `--secondary-dns <ip>`, `--name <AfterTalk MacIP>`, `--zone <*>`, `--socket <72>`, `--mtu <576>`, `--lease-duration <3600>`, `--no-icmp-proxy`.
+- **`aft macip start`**: `-i/--interface <iface|ltoudp|tashtalk:///dev/...>`, `--subnet <192.168.199.0/24>`, `--gateway-ip <ip>`, `--pool-start <ip>`, `--pool-end <ip>`, `--dns <ip>`, `--secondary-dns <ip>`, `--name <AfterTalk MacIP>`, `--zone <*>`, `--socket <72>`, `--mtu <576>`, `--lease-duration <3600>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable, 1-65535; lets clients reach a service on a non-standard port of this computer).
 
 ```bash
 aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
@@ -2415,7 +2443,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft p2p revoke <peer>` / `block <peer>` / `unblock <peer>` | Revoke trust or manage blocked peers                                                                          | `<peer>`                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `aft p2p directory`                                         | Browse peers advertising on the public directory                                                              | `--wait <4>`                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `aft p2p status`                                            | Show local identity, trusted peers, pending requests, and blocks                                              | —                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `aft p2p export` / `import <file>`                          | Back up or restore your encrypted peer identity                                                               | `export`: `--out <file> --passphrase <pw>`; `import`: `--passphrase <pw>`                                                                                                                                                                                                                                                                                                                                                          |
+| `aft p2p export` / `import <file>`                          | Back up or restore your encrypted peer identity                                                               | `export`: `--out <file>`; both: `--passphrase-stdin` (or `AFTERTALK_P2P_PASSPHRASE`, or the prompt)                                                                                                                                                                                                                                                                                                                                |
 | `aft p2p run`                                               | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve`, `--trust <aft1...>` (repeatable), `--status-json` |
 
 ***
@@ -2467,7 +2495,8 @@ Inspect, encode, decode, and extract Classic Mac files locally without a network
 
 Expose AfterTalk tools to AI assistants via `stdio` (auto-bridging to the running AfterTalk desktop app when available) or Streamable HTTP. See [Connect an assistant with MCP](https://codebutler.github.io/AfterTalk/docs/mcp/).
 
-- **Key flags:** `--profile <all|core|services|p2p|mounts|remote|gui>`, `--read-only`, `--standalone`, `--require-gui`, `--socket <path>`, `--default-interface <iface>`, `--default-transport <kind>`, `--transport <stdio|http>`, `--bind <127.0.0.1>`, `--port <8748>`, `--auth-token-env <VAR>`, `--allow-remote-http`, `--pacing-ms <0>`.
+- **Key flags:** `--profile <all|core|services|p2p|mounts|remote|gui>`, `--read-only`, `--standalone`, `--require-gui`, `--socket <path>`, `--default-interface <iface>`, `--default-transport <kind>`, `--transport <stdio|http>`, `--bind <127.0.0.1>`, `--port <8748>`, `--auth-token-env <VAR>`, `--allow-remote-http`, `--pacing-ms <0>`. `--read-only` and `--profile` always run standalone, because the desktop app has its own settings for both, and cannot be combined with `--require-gui`. `--auth-token-env` must name a variable that is set and not empty.
+- **HTTP token:** `--transport http` answers only requests with the header `Authorization: Bearer <token>`. Without `--auth-token-env`, a new token is generated and printed to standard error at each start. A non-loopback `--bind` address needs `--allow-remote-http` and `--auth-token-env`.
 
 ```bash
 # Headless read-only MCP server over stdio
@@ -2560,7 +2589,7 @@ Run a single supervised multi-service headless daemon (`daemon.json` + `0600` en
 | `aft daemon run`    | Run the multi-service daemon supervisor in the foreground (`SIGHUP` hot-reload, `SIGTERM` clean shutdown)                                                                                                          | `--config <path>`, `--status-file <path>`, `--interface <iface>`, `--admin-port <port>`, `--admin-bind <host>`, `--listen <host:port>`, `--tls-mode <auto\|custom\|proxy>`, `--tls-cert <pem>`, `--tls-key <pem>`, `--admin-assets-dir <dir>`, `--auto-init` |
 | `aft daemon status` | Inspect live running daemon PID, supervised services, peer ID, and LAN endpoint                                                                                                                                    | `--config <path>`, `--status-file <path>`, `--json`                                                                                                                                                                                                          |
 | `aft daemon config` | Inspect, validate, edit supervised services, and store/read encrypted vault secrets (`path`, `show`, `validate`, `add-service`, `remove-service`, `enable-service`, `disable-service`, `set-secret`, `get-secret`) | `--config <path>`, `--config-json <json>`, `--value-stdin`                                                                                                                                                                                                   |
-| `aft daemon invite` | Generate a single-use `aftadmin1…` pairing key (persists only `SHA256(secret)`, burned on first use)                                                                                                               | `--config <path>`, `--role <admin\|read_only>`, `--label <name>`, `--ttl-minutes <n>`, `--json`                                                                                                                                                              |
+| `aft daemon invite` | Generate a single-use `aftadmin1…` pairing key (persists only `SHA256(secret)`, burned on first use)                                                                                                               | `--config <path>`, `--role <admin\|read_only>`, `--label <name>`, `--ttl <seconds>`, `--json`                                                                                                                                                                |
 | `aft daemon keys`   | List or revoke paired remote administrator Ed25519 keys (`list`, `revoke <peer-or-fp>`)                                                                                                                            | `--config <path>`, `--json`                                                                                                                                                                                                                                  |
 | `aft daemon remote` | Pair and operate against a remote daemon (`pair`, `status`, `browse`, `upload`, `download`, `afp-check`, `ws-status`, `mount-proxy`)                                                                               | `--peer <aft1…>`, `--endpoint <host:port\|wss://…>`, `--tls-fingerprint <sha256>`, `--identity-path <json>`                                                                                                                                                  |
 
@@ -2592,7 +2621,7 @@ AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.
 1. Open **Settings → MCP**, choose whether to enable **Read-Only Mode**, and click **Start** if the server is off.
 2. Configure your assistant using one of the setups below — or click **Agent Instructions…** in **Settings → MCP** to copy pre-filled snippets with your exact `aft` executable path.
 3. Restart or reload your assistant. The first time it connects, select it in AfterTalk’s **Clients** list and click **Approve**.
-4. Click **Activity…** to audit every tool call, or select a client and click **Revoke** to withdraw access.
+4. Click **Activity…** to audit every tool call, or select a client and click **Revoke** to withdraw access and end its open sessions.
 
 To require the desktop app’s approval and access policies (failing instead of falling back to standalone mode when the app is closed), add `"--require-gui"` to the `args` array (for example `["mcp", "--require-gui"]`).
 
@@ -2601,8 +2630,8 @@ To require the desktop app’s approval and access policies (failing instead of 
 
 *MCP settings and client approval in AfterTalk*
 
-![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP URL](https://codebutler.github.io/AfterTalk/gui/light/mcp-agent-instructions.png)
-![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP URL](https://codebutler.github.io/AfterTalk/gui/dark/mcp-agent-instructions.png)
+![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP configuration](https://codebutler.github.io/AfterTalk/gui/light/mcp-agent-instructions.png)
+![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP configuration](https://codebutler.github.io/AfterTalk/gui/dark/mcp-agent-instructions.png)
 
 *Agent Setup Instructions in AfterTalk*
 
@@ -2715,9 +2744,29 @@ For clients that connect over Streamable HTTP, turn on **Local HTTP Endpoint** i
 http://127.0.0.1:8748/mcp
 ```
 
+Every HTTP request must carry the token shown in **Settings → MCP**, because other programs and user accounts on this computer can also reach the port. Click **Copy** next to **HTTP Token**, or copy a ready-made configuration from **Agent Instructions… → Other**:
+
+```json
+{
+  "mcpServers": {
+    "aftertalk": {
+      "type": "http",
+      "url": "http://127.0.0.1:8748/mcp",
+      "headers": {
+        "Authorization": "Bearer <HTTP Token>"
+      }
+    }
+  }
+}
+```
+
+Requests without the right token get `401 Unauthorized`. AfterTalk creates the token the first time you turn the endpoint on and keeps it in the Keychain on macOS or in an encrypted file on Linux. **Regenerate** replaces it, and clients that use the old one can no longer connect.
+
+`aft mcp --transport http` prints a new token at each start. To use your own, put it in an environment variable and name that variable with `--auth-token-env`.
+
 ## Available tools, profiles & resources
 
-Pass `--profile <all|core|services|p2p|mounts|remote|gui>` to restrict which tool groups are exposed (defaults to `all`). Adding `--read-only` disables all mutating operations across every profile.
+Pass `--profile <all|core|services|p2p|mounts|remote|gui>` to restrict which tool groups are exposed (defaults to `all`). Adding `--read-only` disables all mutating operations across every profile. Both flags run a standalone server even while the desktop app is open; for the app’s own server, use **Settings → MCP**.
 
 ### Tool profiles (65 native tools)
 
@@ -2816,7 +2865,12 @@ When managing services and transports through MCP tools (`talk_list_interfaces`,
 
 - **Zero-root UDP Ethernet (QEMU) router ports (`router`):** Pass string specs (`"udp-eth://127.0.0.1:15000:110-115:QEMU Lab"` or `"udp://127.0.0.1:15000:nonseed"`) or structured port objects (`{kind: "udp-eth", interface: "127.0.0.1:15000", seed_mode: "seed", network_range: "110-115", zones: ["QEMU Lab"]}`) in `service_start(kind: "router")` to bridge QEMU `-netdev dgram` Classic Mac VMs to P2P, EtherTalk, LToUDP, TashTalk, ARAP, and AURP without elevated privileges.
 - **TashTalk v2 Self-ID & hotplug:** Pass `probe_tashtalk: true` to `talk_list_interfaces` to probe USB serial bridges via Self-ID (`0x04`), omit `serial_device` (or pass `"auto"`) on `type: "tashtalk"` transports, and configure `tashtalk@auto:<net>:<zone>` plus optional `tashtalk_hotplug: false` on `router` services (whose `service_status` counters include `bogus_source_drops`).
-- **Classic AFP server quirk guards & bridged TCP proxy volumes (`afp_server` / `file_sharing`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` / `auto_restore_type_creator` (boolean, server-wide or per-volume), `uam_policy` (`"uniform"`, `"strict-tcp"`, `"modern-tcp"`), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Bridge upstream AFP-over-TCP servers directly without host mounting by passing `proxy_volumes: [{ host, port?, volume, display_name?, username?, password?, password_env?, guest?, read_only? }]` (or `afp://...` URLs) in `service_start` or live via `service_action(action: "add_volume", params: { kind: "remote_afp", ... })`; `service_status` and `list_volumes` report bridged volume metadata with passwords redacted. Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
+- **Passwords from the environment (`password_env` and the other `…_env` arguments):** The variable's name must begin with `AFTERTALK_`, so an assistant cannot send any other secret of this computer to a server. `credentials.mode: "env"` without `password_env` uses `AFTERTALK_PASSWORD`; nothing is taken from the environment unless a call asks for it. For AFP servers that accept passwords only unencrypted, pass `uam: "cleartext"` where the tool has it, or `allow_cleartext_password: true` in `credentials`.
+- **Saved servers:** With `saved_server`, the server signs in with the user name and password that the AfterTalk desktop app saved for that entry, on macOS and on Linux. If you give another `username`, it uses the password saved for that user. On macOS, the Keychain may ask you to allow access.
+- **Read-only clients and stored passwords:** A read-only client chooses which server it signs in to, so it cannot use passwords that this computer holds: `password_env` and the other `…_env` arguments, `credentials.mode` `env`, `saved` or `keychain`, and saved servers with a password. The call fails with "Read-only clients cannot use passwords stored on this computer". Such a client can sign in as guest or with a `password` it was given. This also applies to every client of a server started with `--read-only`.
+- **Saved servers:** Pass either `saved_server` or `transport`. A saved password is only sent to the saved address.
+- **Ports that dial-in and MacIP clients may reach (`arap`, `macip`):** Clients reach the standard ports of AfterTalk's services on this computer. List others in `additional_host_ports` (for example `[8080]`).
+- **Classic AFP server quirk guards & bridged TCP proxy volumes (`afp_server` / `file_sharing`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` (boolean, server-wide or per-volume), `guest_write` (boolean, default `false`, server-wide or per-volume: lets guests change files), `uam_policy` (`"uniform"`, `"all"`, `"strict-tcp"`, `"modern-tcp"`; only `"all"` or an explicit list offers Cleartext on TCP/IP), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Bridge upstream AFP-over-TCP servers directly without host mounting by passing `proxy_volumes: [{ host, port?, volume, display_name?, username?, password?, password_env?, guest?, read_only?, guest_write?, allow_cleartext_password? }]` (or `afp://...` URLs) in `service_start` or live via `service_action(action: "add_volume", params: { kind: "remote_afp", ... })`; `service_status` and `list_volumes` report bridged volume metadata with passwords redacted. Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
 
 # WebAssembly
 
@@ -2828,7 +2882,7 @@ https://codebutler.github.io/AfterTalk/docs/embed/
 
 - **Classic Mac emulators in the browser.** An emulator such as [Infinite Mac](https://infinitemac.org/) can connect its virtual Ethernet port to the module. The emulated Mac then sees an AppleShare server in its Chooser, backed by storage that the web page provides.
 - **Web apps that browse Mac disks.** A page can list the AppleTalk file servers it can reach and copy files to and from their shared disks.
-- **Browser-to-browser networks & Web Demo `wasm0` peering:** With the [sample web client](https://github.com/codebutler/AfterTalk/tree/main/scripts/wasm/web) or the interactive [Web Demo](https://codebutler.github.io/AfterTalk/demo/) (which bridges its booted System 6.0.8 / System 7.5.5 virtual Macs on `wasm0` directly across WebRTC and `BroadcastChannel` tabs with deterministic `AfterTalk-<4HEX>` display names), two browsers — or a browser and native AfterTalk — connect over WebRTC as [Trusted Peers](https://codebutler.github.io/AfterTalk/docs/peers/). JavaScript handles discovery and the connection, and the module handles AppleTalk and file sharing.
+- **Browser-to-browser networks & Web Demo `wasm0` peering:** With the interactive [Web Demo](https://codebutler.github.io/AfterTalk/demo/) (which bridges its booted System 6.0.8 / System 7.5.5 virtual Macs on `wasm0` directly across WebRTC and `BroadcastChannel` tabs with deterministic `AfterTalk-<4HEX>` display names), two browsers — or a browser and native AfterTalk — connect over WebRTC as [Trusted Peers](https://codebutler.github.io/AfterTalk/docs/peers/). JavaScript handles discovery and the connection, and the module handles AppleTalk and file sharing.
 - **Resizable Classic Mac windows:** In the [Web Demo](https://codebutler.github.io/AfterTalk/demo/), drag the grow box in the bottom-right corner of any Classic Mac window to scale its screen. The aspect ratio stays locked, and the size snaps to 1x and 2x for sharp pixels. The zoom box returns the window to actual size (click again for your previous size), and the collapse box rolls it up to its title bar.
 
 The web page supplies the network connection and the storage. The module doesn’t open network connections of its own.
@@ -2905,7 +2959,7 @@ export async function openStation(channel, mac, wasi) {
 }
 ```
 
-The sample web client's `ddp` channel carries only AppleTalk datagrams. Its `window.afterTalkWasmStation.deliverDDP` hook needs a router that converts between datagrams and Ethernet frames before calling `at_receive_frame`. Keep control messages on the separate `ctrl` channel.
+The `ddp` channel of an AfterTalk peer carries only AppleTalk datagrams. Your page needs a router that converts between datagrams and Ethernet frames before calling `at_receive_frame`. Keep control messages on the separate `ctrl` channel.
 
 ## Browse or share a disk
 
@@ -2920,7 +2974,7 @@ See the [JavaScript test host](https://github.com/codebutler/AfterTalk/blob/main
 
 https://codebutler.github.io/AfterTalk/docs/contributing/
 
-AfterTalk is written in Swift 6.2+ as a modular SwiftPM package so the desktop app, the `aft` CLI, the MCP server, and the WebAssembly module share the same protocol and codec libraries without duplicating logic.
+AfterTalk is written in Swift 6.4+ as a modular SwiftPM package so the desktop app, the `aft` CLI, the MCP server, and the WebAssembly module share the same protocol and codec libraries without duplicating logic.
 
 ## Project layout
 
@@ -2938,7 +2992,7 @@ For example, tracing `aft afp connect --list-volumes` starts in [`AFPConnectComm
 
 ## Build & test locally
 
-Building requires **Swift 6.2 or later** on macOS 15+ or Linux:
+Building requires **Swift 6.4 or later** on macOS 15+ or Linux:
 
 ```bash
 git clone https://github.com/codebutler/AfterTalk.git

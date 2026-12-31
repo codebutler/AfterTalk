@@ -12,7 +12,7 @@
 //   automatic `./` fallback when served standalone from a single folder).
 
 import { loadOrCreateBrowserIdentity, loadSavedHosts, saveRemoteHost } from './admin-crypto.mjs';
-import { BrowserAdminTransport, DEFAULT_NOSTR_RELAYS } from './admin-webrtc.mjs';
+import { BrowserAdminTransport, configuredNostrRelays } from './admin-webrtc.mjs';
 
 function extractHashKey() {
   const rawHash = window.location.hash.replace(/^#/, '');
@@ -22,19 +22,6 @@ function extractHashKey() {
   }
   const params = new URLSearchParams(rawHash);
   return params.get('key') || '';
-}
-
-function resolveConfiguredRelays() {
-  if (Array.isArray(window.__AFTERTALK_NOSTR_RELAYS__) && window.__AFTERTALK_NOSTR_RELAYS__.length > 0) {
-    return window.__AFTERTALK_NOSTR_RELAYS__;
-  }
-  const params = new URLSearchParams(window.location.search);
-  const raw = params.get('relays') || '';
-  if (raw.trim()) {
-    const parsed = raw.split(',').map((s) => s.trim()).filter(Boolean);
-    if (parsed.length > 0) return parsed;
-  }
-  return DEFAULT_NOSTR_RELAYS;
 }
 
 async function resolveAssetBase() {
@@ -65,7 +52,7 @@ async function startAdminApp() {
   const identity = await loadOrCreateBrowserIdentity();
   const assetBase = await resolveAssetBase();
   const initialAdminKey = extractHashKey();
-  const nostrRelays = resolveConfiguredRelays();
+  const nostrRelays = configuredNostrRelays(window);
 
   let activeTransport = null;
   let guiHandle = null;
