@@ -33,7 +33,7 @@ function createMockAFPMCP(initialVolumes = {}) {
     for (const [p, entry] of Object.entries(tree)) {
       const norm = normalizePath(p);
       if (entry.type === 'dir') {
-        map.set(norm, { type: 'dir', mtime: entry.mtime || 1700000000 });
+        map.set(norm, { type: 'dir', finderInfo: entry.finderInfo || null, mtime: entry.mtime || 1700000000 });
       } else {
         const bytes = typeof entry.data === 'string'
           ? enc.encode(entry.data)
@@ -216,7 +216,11 @@ function createMockAFPMCP(initialVolumes = {}) {
       if (sess.readOnly) return wrapErr('Read-only session');
       const p = normalizePath(args.path);
       if (args.action === 'mkdir') {
-        store.set(p, { type: 'dir', mtime: 1700000100 });
+        store.set(p, {
+          type: 'dir',
+          finderInfo: args.finder_info ? new Uint8Array(Buffer.from(args.finder_info, 'base64')) : null,
+          mtime: 1700000100,
+        });
         return wrapOK({ ok: true });
       }
       if (args.action === 'delete') {
@@ -498,4 +502,18 @@ test('a move over an existing AFP file replaces it, and keeps it when the move f
   await vfs.move('/Volumes/V/new.txt', '/Volumes/V/D/old.txt');
   assert.equal(dec.decode(store.get('/D/old.txt').data), 'new');
   assert.deepEqual([...store.keys()].sort(), ['/', '/D', '/D/old.txt']);
+});
+
+test('a folder moved between volumes keeps its label and stays invisible', async () => {
+  const finderInfo = new Uint8Array(32);
+  finderInfo.set([0x40, 0x06], 8); // isInvisible and a label
+  const { mock, wasi, yorefs } = await mountedMock({
+    A: { '/Tree': { type: 'dir' }, '/Tree/Icon folder': { type: 'dir', finderInfo } },
+  });
+  const store = mock.volumes.get('A');
+  await yorefs.mv('/Volumes/A/Tree', '/home/aftertalk/Tree');
+  assert.deepEqual(wasi.getXattr('/home/aftertalk/Tree/Icon folder', 'com.apple.FinderInfo'), finderInfo);
+  assert.equal(store.has('/Tree'), false);
+  await yorefs.mv('/home/aftertalk/Tree', '/Volumes/A/Back');
+  assert.deepEqual(store.get('/Back/Icon folder').finderInfo, finderInfo);
 });

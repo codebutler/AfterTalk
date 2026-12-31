@@ -69,6 +69,8 @@ final class WASIMCPBridge {
 
     /// AFP sessions that a tool call is using now, with the calls that wait for their turn.
     private var busyAFPSessions: [String: [CheckedContinuation<Void, Never>]] = [:]
+    /// Running calls whose caller has given up, see ``abandonCall(id:)``.
+    private var abandonedCalls: Set<Int32> = []
 
     var nextANASessionNum: Int = 1
     var anaSessions: [String: ManagedANASession] = [:]
@@ -113,8 +115,14 @@ final class WASIMCPBridge {
             let result = await self.executeTool(
                 name: toolName,
                 argsJSON: argsJSON,
-                clientName: effectiveClient
+                clientName: effectiveClient,
+                callID: callID
             )
+            // Nobody will ask for this result.
+            guard self.abandonedCalls.remove(callID) == nil else {
+                self.calls[callID] = nil
+                return
+            }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let data = (try? encoder.encode(result))
@@ -144,9 +152,20 @@ final class WASIMCPBridge {
         return data
     }
 
+    /// The caller has given up on this call. If it still waits for its AFP session it never starts, so
+    /// that nothing changes on the server after the caller was told that the call failed. A call that has
+    /// started runs to its end, because stopping halfway could leave half a file.
+    func abandonCall(id: Int32) {
+        switch calls[id] {
+        case .pending: abandonedCalls.insert(id)
+        case .completed: calls[id] = nil
+        case nil: break
+        }
+    }
+
     // MARK: - Core Tool Dispatcher
 
-    func executeTool(name: String, argsJSON: String, clientName: String) async -> WASIMCPCallResult {
+    func executeTool(name: String, argsJSON: String, clientName: String, callID: Int32? = nil) async -> WASIMCPCallResult {
         let parsedArgs: [String: WASIJSONValue]
         if argsJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             parsedArgs = [:]
@@ -181,6 +200,7 @@ final class WASIMCPBridge {
             if let sessionID = Self.exclusiveSessionID(tool: name, args: parsedArgs) {
                 await acquireAFPSession(sessionID)
                 defer { releaseAFPSession(sessionID) }
+                if let callID, abandonedCalls.contains(callID) { throw CancellationError() }
                 result = try await dispatch(name: name, args: parsedArgs)
             } else {
                 result = try await dispatch(name: name, args: parsedArgs)

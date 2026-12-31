@@ -42,6 +42,18 @@ extension WASIMCPBridge {
         return data
     }
 
+    /// Decodes the optional `finder_info` of a copied file or folder.
+    static func optionalFinderInfo(_ args: [String: WASIJSONValue]) throws -> FinderInfo? {
+        guard let raw = try optionalBase64(args, "finder_info") else { return nil }
+        guard var info = FinderInfo(parsing: raw) else {
+            throw WASIMCPError.invalidArgument("'finder_info' must hold 32 bytes.")
+        }
+        // The Finder of the receiving Mac has not seen this copy yet (*Inside Macintosh: Macintosh
+        // Toolbox Essentials*, p. 7-49, `hasBeenInited`).
+        info.finderFlags.remove(.hasBeenInited)
+        return info
+    }
+
     static func normalizeAFPPath(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || trimmed == "/" || trimmed == ":" {

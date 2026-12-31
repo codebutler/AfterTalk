@@ -206,6 +206,7 @@ extension WASIMCPBridge {
                     "volume": ["type": "string"],
                     "path": ["type": "string"],
                     "destination": ["type": "string", "description": "New name for action='rename', or full new path for action='move'."],
+                    "finder_info": ["type": "string", "description": "Optional 32-byte Finder information as base64 for action='mkdir', as afp_stat returns it."],
                 ],
                 required: ["session_id", "action", "path"]
             ),

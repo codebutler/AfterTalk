@@ -205,6 +205,9 @@ export function createWasiVfsBackend(wasi) {
     async mkdir(subPath, opts = {}) {
       const norm = normalizePath(subPath);
       wasi.mkdir(norm, opts);
+      if (opts.finderInfo?.byteLength > 0 && !wasi.setXattr(norm, FINDER_INFO_XATTR, opts.finderInfo)) {
+        throw makeFsError('EIO', `Failed to set '${FINDER_INFO_XATTR}' on '${norm}'`);
+      }
     },
     async remove(subPath, opts = {}) {
       const norm = normalizePath(subPath);
@@ -488,7 +491,7 @@ export async function createAFPMountBackend({
       parseMCPResult(await invoke('afp_write_file', args), 'afp_write_file');
     },
 
-    async mkdir(subPath) {
+    async mkdir(subPath, opts = {}) {
       assertWritable();
       const norm = normalizePath(subPath);
       parseMCPResult(
@@ -497,6 +500,7 @@ export async function createAFPMountBackend({
           volume: resolvedVolume,
           action: 'mkdir',
           path: norm,
+          ...(opts.finderInfo?.byteLength > 0 ? { finder_info: bytesToBase64(opts.finderInfo) } : {}),
         }),
         'afp_manage_entry(mkdir)',
       );
@@ -1075,10 +1079,23 @@ export class YoreFS {
     await backend.remove(aside, { recursive: false });
   }
 
-  /** Copies `src` to exactly `dst`, folders with their contents. */
+  /** Copies `src` to exactly `dst`, folders with their contents, label and visibility. */
   async _copyTree(src, dst, srcStat) {
     if (srcStat.type !== 'dir') return this._copyFile(src, dst);
-    await this.mkdir(dst, { recursive: true });
+    const to = this.resolveMount(dst);
+    if (await this.stat(dst) || to.mount?.path === dst) {
+      await this.mkdir(dst, { recursive: true }); // Merge into it, as `cp -r` does.
+    } else {
+      const from = this.resolveMount(src);
+      const { finderInfo } = await from.backend.readMacMetadata?.(from.subPath) ?? {};
+      const hasFinderInfo = Boolean(finderInfo?.some((byte) => byte !== 0));
+      if (hasFinderInfo && typeof to.backend.readMacMetadata !== 'function') {
+        throw makeFsError('ENOTSUP', `'${dst}' can't hold the Finder information of '${src}'.`);
+      }
+      if (!await this.stat(dirname(dst))) await this.mkdir(dirname(dst), { recursive: true });
+      if (to.mount?.meta?.readOnly || to.backend.readOnly) throw makeFsError('EROFS', `Read-only filesystem: ${dst}`);
+      await to.backend.mkdir(to.subPath, hasFinderInfo ? { finderInfo } : {});
+    }
     for (const child of await this.readdir(src, '/', { includeHidden: true })) {
       await this._copyTree(joinPath(src, child.name), joinPath(dst, child.name), child);
     }

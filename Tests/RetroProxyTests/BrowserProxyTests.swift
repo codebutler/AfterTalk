@@ -29,6 +29,16 @@ struct RetroPageSimplifierTests {
         #expect(clean("a<svg><p>kept, since it never ends</p>") == "a<p>kept, since it never ends</p>")
     }
 
+    @Test("A self-closing script ends at once in XHTML, and only there")
+    func selfClosingScript() {
+        let page = Data(#"<script src="one.js" /><p>Install notes</p><script>init()</script>"#.utf8)
+        func clean(isXHTML: Bool) -> String {
+            String(decoding: RetroPageSimplifier.simplify(page, stripModernMarkup: true, isXHTML: isXHTML), as: UTF8.self)
+        }
+        #expect(clean(isXHTML: true) == doctype + "<p>Install notes</p>")
+        #expect(clean(isXHTML: false) == doctype)
+    }
+
     @Test("Comments, declarations and old doctypes are removed, plain text is kept")
     func commentsAndText() {
         #expect(clean("<!doctype html><?xml version='1.0'?>a<!-- <b>x</b> > -->b<!-->c<!--->d") == "abcd")
@@ -117,5 +127,20 @@ struct BrowserProxyExchangeTests {
         let unpacked = try BrowserProxyExchange.clientResponse(compressed, mode: .passthrough)
         #expect(unpacked.headerValue(named: "Content-Encoding") == nil)
         #expect(String(decoding: unpacked.body, as: UTF8.self) == "<p>http://a.example/</p>")
+    }
+
+    @Test("A server that redirects to HTTPS is recognized when the old browser asks for it again")
+    func secureAuthorities() throws {
+        func parse(_ url: String) throws -> HTTPTargetEndpoint { try #require(HTTPTargetEndpoint.parse(absoluteURL: url)) }
+        let redirect = HTTPResponse(statusCode: 302, headers: [("Location", "https://Login.example/a")], body: Data())
+        #expect(BrowserProxyExchange.secureRedirectAuthority(of: redirect)
+            == BrowserProxyExchange.authority(of: try parse("http://login.example/b")))
+        let otherPort = HTTPResponse(statusCode: 302, headers: [("Location", "https://a.example:8443/")], body: Data())
+        #expect(BrowserProxyExchange.secureRedirectAuthority(of: otherPort) == "a.example:8443")
+        let plain = HTTPResponse(statusCode: 302, headers: [("Location", "http://a.example/")], body: Data())
+        #expect(BrowserProxyExchange.secureRedirectAuthority(of: plain) == nil)
+        #expect(BrowserProxyExchange.secureEquivalent(of: try parse("http://a.example/x")).absoluteURLString == "https://a.example/x")
+        #expect(BrowserProxyExchange.secureEquivalent(of: try parse("http://a.example:8443/x")).absoluteURLString
+            == "https://a.example:8443/x")
     }
 }

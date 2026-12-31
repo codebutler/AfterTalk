@@ -44,6 +44,25 @@ public enum BrowserProxyExchange {
         return requestedAs == endpoint.port ? target : nil
     }
 
+    /// Names the server that an `http://` address of the old browser leads to.
+    public static func authority(of endpoint: HTTPTargetEndpoint) -> String {
+        "\(endpoint.host.lowercased()):\(endpoint.port)"
+    }
+
+    /// The ``authority(of:)`` under which the old browser will ask for the `https://` address that
+    /// `response` redirects to. The default port is the default port again after the change to `http://`.
+    public static func secureRedirectAuthority(of response: HTTPResponse) -> String? {
+        guard [301, 302, 303, 307, 308].contains(response.statusCode),
+              let location = response.headerValue(named: "Location"),
+              let target = HTTPTargetEndpoint.parse(absoluteURL: location), target.scheme == "https" else { return nil }
+        return "\(target.host.lowercased()):\(target.port == 443 ? 80 : target.port)"
+    }
+
+    /// The `https://` address behind an `http://` one of a server that is known to use HTTPS.
+    public static func secureEquivalent(of endpoint: HTTPTargetEndpoint) -> HTTPTargetEndpoint {
+        endpoint.withScheme("https", port: endpoint.port == 80 ? 443 : endpoint.port)
+    }
+
     /// Undoes compression and makes a response usable for a browser that has no TLS: links and
     /// redirects lead to `http://`, and cookies are not marked `Secure` (RFC 6265 §4.1.2.5).
     public static func clientResponse(
@@ -73,7 +92,10 @@ public enum BrowserProxyExchange {
         }
         let contentType = response.headerValue(named: "Content-Type")?.lowercased() ?? ""
         if contentType.hasPrefix("text/html") || contentType.hasPrefix("application/xhtml+xml") {
-            response.body = RetroPageSimplifier.simplify(response.body, stripModernMarkup: mode == .retro)
+            response.body = RetroPageSimplifier.simplify(
+                response.body, stripModernMarkup: mode == .retro,
+                isXHTML: contentType.hasPrefix("application/xhtml+xml")
+            )
         }
         return response
     }

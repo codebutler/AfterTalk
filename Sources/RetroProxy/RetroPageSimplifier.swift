@@ -23,14 +23,15 @@ public enum RetroPageSimplifier {
     /// Changes `https://` to `http://`, so that links lead back through the proxy.
     /// - Parameter stripModernMarkup: Also remove scripts, styles, comments and other elements that
     ///   old browsers show as text or fail on, and declare the page as HTML 4.01.
-    public static func simplify(_ page: Data, stripModernMarkup: Bool) -> Data {
+    /// - Parameter isXHTML: The page was served as XHTML, where `<script src="..." />` is complete (XML 1.0 §3.1).
+    public static func simplify(_ page: Data, stripModernMarkup: Bool, isXHTML: Bool = false) -> Data {
         let bytes = [UInt8](page)
         // UTF-16 (byte order mark, WHATWG Encoding §6) is not ASCII-based. No browser of the time
         // gets one of these pages by accident, so leave it alone.
         if bytes.starts(with: [0xFE, 0xFF]) || bytes.starts(with: [0xFF, 0xFE]) { return page }
         let downgraded = downgradeLinks(bytes)
         guard stripModernMarkup else { return Data(downgraded) }
-        var scanner = Scanner(bytes: downgraded)
+        var scanner = Scanner(bytes: downgraded, isXHTML: isXHTML)
         scanner.run()
         return Data(Array("<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">\r\n".utf8) + scanner.output)
     }
@@ -82,11 +83,13 @@ public enum RetroPageSimplifier {
 
     private struct Scanner {
         let bytes: [UInt8]
+        let isXHTML: Bool
         var output: [UInt8] = []
         /// Elements that have no end tag in the rest of the page, so that it is searched only once.
         private var neverClosed: Set<String> = []
 
-        init(bytes: [UInt8]) {
+        init(bytes: [UInt8], isXHTML: Bool) {
+            self.isXHTML = isXHTML
             self.bytes = bytes
             output.reserveCapacity(bytes.count)
         }
@@ -126,12 +129,12 @@ public enum RetroPageSimplifier {
             guard let tag = tag(at: start) else { return nil }
 
             if rawTextElements.contains(tag.name) {
-                guard !tag.isEnd else { return tag.end }
+                guard !tag.isEnd, !(isXHTML && tag.isSelfClosing) else { return tag.end }
                 if !neverClosed.contains(tag.name) {
                     if let end = rawTextEnd(tag.name, from: tag.end) { return end }
                     neverClosed.insert(tag.name)
                 }
-                // XHTML pages write `<script src="..." />`. HTML ignores that slash, but with no end
+                // XHTML pages served as HTML write `<script src="..." />`. HTML ignores that slash, but with no end
                 // tag at all it is what the page meant.
                 return tag.isSelfClosing ? tag.end : bytes.count
             }

@@ -805,6 +805,9 @@ actor WASIRetroHTTPProxy {
     private var activeConnections = 0
     private var totalRequests: UInt64 = 0
     private var totalBytes: UInt64 = 0
+    /// Hosts (`BrowserProxyExchange.authority`) that are known to use HTTPS. The old browser asks for
+    /// them with `http://`, but its cookies, passwords and forms never go to them in the clear.
+    private var secureAuthorities: Set<String> = []
 
     init(
         configuration: RetroHTTPProxyConfiguration,
@@ -910,7 +913,7 @@ actor WASIRetroHTTPProxy {
             return Self.noticePage(status: 403, title: "Forbidden", detail: message)
         }
         do {
-            let upstream = try await Self.fetchUpstream(request, endpoint: endpoint, config: config)
+            let upstream = try await fetchUpstream(request, endpoint: endpoint)
             return try BrowserProxyExchange.clientResponse(
                 upstream, mode: config.transformMode, isHead: request.method == "HEAD"
             )
@@ -957,25 +960,32 @@ actor WASIRetroHTTPProxy {
     /// Most sites forbid other pages to read them with `fetch()` (CORS), so `http://` goes over the
     /// relay first, also when "Upgrade HTTP to HTTPS" is on. Sites that want `https://` say so with a
     /// redirect, which is followed here.
-    private static func fetchUpstream(
-        _ request: HTTPRequest, endpoint: HTTPTargetEndpoint, config: RetroHTTPProxyConfiguration
-    ) async throws -> HTTPResponse {
+    private func fetchUpstream(_ request: HTTPRequest, endpoint: HTTPTargetEndpoint) async throws -> HTTPResponse {
+        let config = self.config
         if config.transformMode == .wayback {
             guard let archived = WaybackURLRewriter.archiveEndpoint(
                 for: endpoint, datePin: config.waybackDate, waybackBaseURL: config.waybackBaseURL
             ) else { throw UpstreamError(message: "The Wayback Machine date is not valid.") }
             // No cookies or forms for the archive, which is not the site they are meant for.
-            return try await fetchWithBrowser(HTTPRequest(method: request.method, target: request.target), url: archived)
+            return try await Self.fetchWithBrowser(HTTPRequest(method: request.method, target: request.target), url: archived)
         }
 
         let canRepeat = request.method == "GET" || request.method == "HEAD"
+        let authority = BrowserProxyExchange.authority(of: endpoint)
+        if endpoint.scheme == "http", secureAuthorities.contains(authority) {
+            return try await Self.fetchWithBrowser(request, url: BrowserProxyExchange.secureEquivalent(of: endpoint))
+        }
         if endpoint.scheme == "http" {
             do {
-                if let response = try await exchangeOverTCP(request, endpoint: endpoint) {
+                if let response = try await Self.exchangeOverTCP(request, endpoint: endpoint) {
+                    // Every `https://` address the old browser gets becomes `http://`, so remember it.
+                    if let target = BrowserProxyExchange.secureRedirectAuthority(of: response) {
+                        secureAuthorities.insert(target)
+                    }
                     guard canRepeat, let secure = BrowserProxyExchange.secureAddress(
                         redirectedToBy: response, from: endpoint
                     ) else { return response }
-                    return try await fetchWithBrowser(request, url: secure)
+                    return try await Self.fetchWithBrowser(request, url: secure)
                 }
             } catch let error as UpstreamError {
                 throw error
@@ -989,7 +999,9 @@ actor WASIRetroHTTPProxy {
         let isPublic = !HTTPTargetEndpoint.isLocalOrPrivateHost(endpoint.host)
             && !endpoint.host.lowercased().hasSuffix(".internal")
         let upgrade = config.upgradeHTTPToHTTPS && isPublic && endpoint.scheme == "http" && endpoint.port == 80
-        return try await fetchWithBrowser(request, url: upgrade ? endpoint.withScheme("https") : endpoint)
+        let response = try await Self.fetchWithBrowser(request, url: upgrade ? endpoint.withScheme("https") : endpoint)
+        if upgrade { secureAuthorities.insert(authority) }
+        return response
     }
 
     private static func fetchWithBrowser(_ request: HTTPRequest, url: HTTPTargetEndpoint) async throws -> HTTPResponse {

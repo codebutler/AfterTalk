@@ -560,7 +560,7 @@ function createVNetImports({ vnetRouter, getMemory, getExports, readUTF8, withWa
         try {
           const res = await fetch(url, init);
           const ct = res.headers.get('content-type') || 'text/html; charset=utf-8';
-          const body = new Uint8Array(await res.arrayBuffer());
+          const body = await readBodyUpTo(res, MAX_FETCH_BODY_BYTES);
           const ctBytes = encoder.encode(ct);
           const errBytes = new Uint8Array(0);
           withWasmBytes(ctBytes, (cPtr, cLen) => {
@@ -586,6 +586,34 @@ function createVNetImports({ vnetRouter, getMemory, getExports, readUTF8, withWa
       return 0;
     },
   };
+}
+
+/** Same limit as `BrowserProxyExchange.maxBodyBytes`. */
+export const MAX_FETCH_BODY_BYTES = 16 * 1024 * 1024;
+
+/** Reads the body of a `Response`, and stops the download when it has more than `limit` bytes. */
+export async function readBodyUpTo(response, limit) {
+  if (!response.body) return new Uint8Array(0);
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      reader.cancel().catch(() => {});
+      throw new Error(`The page or file is larger than ${Math.floor(limit / (1024 * 1024))} MB.`);
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
 }
 
 function createP2PImports({ p2pBridge, getMemory, readUTF8 }) {
@@ -1637,6 +1665,7 @@ export async function startAfterTalkHost({
             return;
           }
           if (performance.now() >= deadline) {
+            exports.aftertalk_mcp_call_abandon?.(callId);
             resolve({
               content: [{ type: 'text', text: JSON.stringify({ error: `MCP tool '${name}' timed out after ${timeoutMs}ms.` }) }],
               isError: true,
@@ -1687,12 +1716,18 @@ export async function startAfterTalkHost({
         exports.wasi_gui_free(ptr);
       }
     },
-    dropFile(name, bytes) {
+    /** `point` is where on the page the file was dropped, to find the window there. */
+    dropFile(name, bytes, point = null) {
       const nameBytes = encoder.encode(name);
       const dataBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
       withWasmBytes(nameBytes, (nPtr, nLen) => {
         withWasmBytes(dataBytes, (dPtr, dLen) => {
-          exports.wasi_gui_drop_file(nPtr, nLen, dPtr, dLen);
+          if (point && typeof exports.wasi_gui_drop_file_at === 'function') {
+            const rect = canvas.getBoundingClientRect();
+            exports.wasi_gui_drop_file_at(nPtr, nLen, dPtr, dLen, point.x - rect.left, point.y - rect.top);
+          } else {
+            exports.wasi_gui_drop_file(nPtr, nLen, dPtr, dLen);
+          }
         });
       });
     },

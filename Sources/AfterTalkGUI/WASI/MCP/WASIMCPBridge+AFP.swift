@@ -322,21 +322,15 @@ extension WASIMCPBridge {
     func handleAFPWriteFile(args: [String: WASIJSONValue]) async throws -> WASIMCPCallResult {
         let sid = try reqString(args, "session_id")
         let path = Self.normalizeAFPPath(try reqString(args, "path"))
-        let content = try reqString(args, "content")
+        // An empty data fork is normal for a Classic Mac application, which is all resource fork.
+        guard let content = args["content"]?.stringValue else {
+            throw WASIMCPError.invalidArgument("Missing required string parameter 'content'.")
+        }
         let encoding = (args["encoding"]?.stringValue ?? "macroman").lowercased()
         let fileType = args["file_type"]?.stringValue
         let creator = args["creator"]?.stringValue
         let resourceFork = try Self.optionalBase64(args, "resource_fork") ?? Data()
-        var finderInfo: FinderInfo?
-        if let raw = try Self.optionalBase64(args, "finder_info") {
-            guard let parsed = FinderInfo(parsing: raw) else {
-                throw WASIMCPError.invalidArgument("'finder_info' must hold 32 bytes.")
-            }
-            finderInfo = parsed
-            // The Finder of the receiving Mac has not seen this copy yet (*Inside Macintosh: Macintosh
-            // Toolbox Essentials*, p. 7-49, `hasBeenInited`).
-            finderInfo?.finderFlags.remove(.hasBeenInited)
-        }
+        let finderInfo = try Self.optionalFinderInfo(args)
         let overwrite = args["overwrite"]?.boolValue ?? false
         let createParents = args["create_parents"]?.boolValue ?? false
 
@@ -424,7 +418,13 @@ extension WASIMCPBridge {
 
         switch action {
         case "mkdir":
+            let finderInfo = try Self.optionalFinderInfo(args)
             try await managed.session.createDirectory(name, in: folder)
+            if let finderInfo, let volumeID = await managed.session.currentVolumeID {
+                try await managed.session.afpClient.setFileDirParams(
+                    volumeID: volumeID, directoryID: folder, path: name, finderInfo: finderInfo
+                )
+            }
             return .successJSON(.object(["session_id": .string(sid), "action": "mkdir", "path": .string(path), "ok": true]))
         case "rename":
             let dst = try reqString(args, "destination")

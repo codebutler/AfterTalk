@@ -1117,10 +1117,11 @@ final class WASIVirtualEnvironment {
     }
 
     /// Handles a file dragged & dropped onto the browser canvas (or selected via Upload button).
-    func handleDroppedFile(name: String, data: Data, appState: AppState) {
+    /// - Parameter target: The window the file was dropped on, if there is one under the pointer.
+    func handleDroppedFile(name: String, data: Data, onto target: BrowserSession? = nil, appState: AppState) {
         let format = ClassicMacArchiveFormat.detect(data: data, filename: name)
-        // Upload straight into the focused browser session (or primary Macintosh HD)
-        let targetSession = appState.focusedSession ?? appState.browserSessions.first
+        // Without a window under the pointer, upload into the front one (or the first)
+        let targetSession = target ?? appState.focusedSession ?? appState.browserSessions.first
 
         // Recursively unpack nested Classic Mac archives (.hqx, .bin, .sit, .dsk/.img/.smi,
         // or Mac .zip / .sit.zip) directly onto the target writable AFP session.
