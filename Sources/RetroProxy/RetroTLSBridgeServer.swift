@@ -133,17 +133,15 @@ public actor RetroTLSBridgeServer {
             }
         }
 
+        // Belongs to this start until every listener is open: SwiftNIO never finishes a bind whose
+        // event loops are shut down in the meantime, so `stop()` must not see it before.
         let elg = MultiThreadedEventLoopGroup(numberOfThreads: max(2, min(4, System.coreCount)))
-        self.group = elg
 
         let bridgeRef = self
-        var bound: [UUID: UInt16] = [:]
+        var opened: [UUID: (rule: TLSBridgeForwardRule, channel: any Channel, boundPort: UInt16)] = [:]
 
         do {
             for rule in enabledRules {
-                guard lifecycleGeneration == gen else {
-                    throw CancellationError()
-                }
                 let bootstrap = ServerBootstrap(group: elg)
                     .serverChannelOption(ChannelOptions.backlog, value: 128)
                     .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
@@ -162,21 +160,18 @@ public actor RetroTLSBridgeServer {
 
                 let ch = try await bootstrap.bind(host: rule.localHost, port: Int(rule.localPort)).get()
                 guard lifecycleGeneration == gen else {
-                    try? await ch.close().get()
                     throw CancellationError()
                 }
                 let actualPort = UInt16(ch.localAddress?.port ?? Int(rule.localPort))
-                listeners[rule.id] = (rule: rule, channel: ch, boundPort: actualPort)
-                bound[rule.id] = actualPort
+                opened[rule.id] = (rule: rule, channel: ch, boundPort: actualPort)
                 tlsBridgeLogger.info("TLS Bridge [\(rule.name)] listening on \(rule.localHost):\(actualPort) -> \(rule.remoteHost):\(rule.remotePort) (\(rule.startTLS.displayLabel))")
             }
-            return bound
+            group = elg
+            listeners = opened
+            return opened.mapValues(\.boundPort)
         } catch {
-            if lifecycleGeneration == gen {
-                await stop()
-            } else {
-                try? await elg.shutdownGracefully()
-            }
+            // Also closes the listeners that did open.
+            try? await elg.shutdownGracefully()
             throw error
         }
     }

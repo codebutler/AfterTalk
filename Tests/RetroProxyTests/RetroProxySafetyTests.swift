@@ -494,6 +494,23 @@ struct RetroProxyAccessControlTests {
         try await server.close().get()
     }
 
+    @Test("A TLS bridge that is stopped while it starts does not hang", .timeLimit(.minutes(1)))
+    func tlsBridgeStoppedWhileStarting() async {
+        let rule = TLSBridgeForwardRule(
+            name: "Test", localPort: 0, remoteHost: "127.0.0.1", remotePort: 9, startTLS: .none
+        )
+        for attempt in 0..<300 {
+            let bridge = RetroTLSBridgeServer()
+            let start = Task { try await bridge.start(rules: [rule, rule]) }
+            try? await Task.sleep(for: .microseconds(attempt % 30 * 20))
+            await bridge.stop()
+            _ = await start.result
+            // The start can also come after the stop.
+            await bridge.stop()
+            #expect(await !bridge.isRunning)
+        }
+    }
+
     @Test("Rewriting a large page does not hold up the proxy")
     func transformationOffActor() async throws {
         let page = "<html><body>" + String(repeating: "<p><a href=\"https://example.test/\">x</a></p>", count: 40_000) + "</body></html>"
