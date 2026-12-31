@@ -386,13 +386,9 @@ final class FSKitMountService {
         // Every step up to the final move must succeed. Only clearing the quarantine flag may fail.
         let shellCmd = "{ ditto \(src) \(tmp) && rm -rf \(dst) && mv \(tmp) \(dst); } || { rm -rf \(tmp); exit 1; }; "
             + "xattr -dr com.apple.quarantine \(dst) 2>/dev/null || true"
-        let escapedForAppleScript = shellCmd
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let script = "do shell script \"\(escapedForAppleScript)\" with administrator privileges"
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", script]
+        proc.arguments = AppleScriptCommand.administratorShell(shellCmd)
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         do {
@@ -409,13 +405,9 @@ final class FSKitMountService {
         let dst = shellSingleQuoted(symlinkPath)
         let parent = shellSingleQuoted(URL(fileURLWithPath: symlinkPath).deletingLastPathComponent().path)
         let shellCmd = "mkdir -p \(parent) && ln -sf \(src) \(dst)"
-        let escapedForAppleScript = shellCmd
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let script = "do shell script \"\(escapedForAppleScript)\" with administrator privileges"
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", script]
+        proc.arguments = AppleScriptCommand.administratorShell(shellCmd)
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         do {
