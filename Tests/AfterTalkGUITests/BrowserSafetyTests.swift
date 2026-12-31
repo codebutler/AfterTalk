@@ -78,6 +78,10 @@ struct BrowserSafetyTests {
         )
         #expect(LocalNaming.uniqueName(for: "link", in: folder) == "link 2")
         #expect(LocalNaming.uniqueName(for: "free", in: folder) == "free")
+
+        // A companion copied before its main file leaves the main file's name free.
+        try Data().write(to: folder.appendingPathComponent("._App"))
+        #expect(LocalNaming.uniqueName(for: "App", in: folder) == "App")
     }
 
     @Test("Sharing accounts without a password are found")

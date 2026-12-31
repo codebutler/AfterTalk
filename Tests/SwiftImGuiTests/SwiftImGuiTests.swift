@@ -2327,3 +2327,35 @@ struct KeyboardNavigationTests {
         }
     }
 }
+
+// MARK: - Overlapping Window Tests
+
+@Suite("SwiftImGui Overlapping Windows", .serialized)
+@MainActor
+struct OverlappingWindowTests {
+    @Test("Only the front window is under the pointer")
+    func pointerIgnoresCoveredWindows() {
+        withHeadlessImGuiContext {
+            ImGui.GetIO().pointee.MousePos = ImVec2(200, 200)
+            for frame in 0..<4 {
+                var backPointer: ImVec2?
+                var frontPointer: ImVec2?
+                runHeadlessFrame {
+                    Window("Back###back", size: ImVec2(400, 300), position: ImVec2(50, 50)) {
+                        let _ = backPointer = UI.pointerPositionInCurrentWindow()
+                        Text("Back")
+                    }
+                    Window("Front###front", size: ImVec2(400, 300), position: ImVec2(100, 100)) {
+                        let _ = frontPointer = UI.pointerPositionInCurrentWindow()
+                        Text("Front")
+                    }
+                }
+                guard frame > 1 else { continue }
+                #expect(UI.isPointerOverWindow(key: "###front"))
+                #expect(!UI.isPointerOverWindow(key: "###back"))
+                #expect(frontPointer != nil)
+                #expect(backPointer == nil)
+            }
+        }
+    }
+}

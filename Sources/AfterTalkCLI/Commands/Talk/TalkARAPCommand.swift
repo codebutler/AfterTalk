@@ -321,7 +321,7 @@ struct DialInCLIOptions: ParsableArguments {
         if !extraPorts.isEmpty {
             print("  Bridged LAN : \(extraPorts.map(\.id).joined(separator: ", "))")
         }
-        try? FileHandle.standardOutput.synchronize()
+        fflush(nil)
 
         let monitorTask = Task {
             var lastClientIDs: [String: ARAPSessionPhase] = [:]
@@ -337,7 +337,7 @@ struct DialInCLIOptions: ParsableArguments {
                     for (oldID, _) in lastClientIDs where current[oldID] == nil {
                         print("  [Disconnected] session \(oldID.prefix(8))")
                     }
-                    try? FileHandle.standardOutput.synchronize()
+                    fflush(nil)
                     lastClientIDs = current
                 }
             }

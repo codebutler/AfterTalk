@@ -335,8 +335,12 @@ extension AFPSessionHandler {
             return r(.paramErr)
         }
 
-        // ATP can send kATPMaxPacketsPerTransaction packets x kATPMaxPayloadSize bytes max
-        let maxReadSize: Int32 = Int32(kATPMaxTransactionPayload)
+        // A reply over ASP is one ATP transaction of 4,624 bytes; over DSI it can be as large as
+        // the 128 KiB quantum the server offers in DSIOpenSession. The limit has to be the
+        // transport's own: AppleShare 3.7.4 on Mac OS 8.1 asks for 128 KiB at a time over TCP
+        // and does not notice a shorter answer without kFPEOFErr, so the rest of each block
+        // on the Mac's disk was left as it was.
+        let maxReadSize = Int32(session.maxReplyQuantum)
         let actualCount = min(reqCount, maxReadSize)
 
         logger.debug("Read: ref=\(forkRef) offset=\(offset) count=\(reqCount) (limited to \(actualCount)) nlMask=0x\(newlineMask.hex(2))")

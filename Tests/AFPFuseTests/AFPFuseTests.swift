@@ -741,6 +741,25 @@ struct AFPFuseEndToEndTests {
         #expect(crHdr.error == -FuseErrno.erofs.rawValue)
     }
 
+    @Test("Names over the AFP 2.x limit of 31 characters fail with ENAMETOOLONG")
+    func longNames() async throws {
+        let rig = try await TestFuseRig.create()
+        let name = String(repeating: "n", count: 32)
+        let (lookup, _) = try decodeReply(await rig.fs.handleRequest(
+            makeRequest(opcode: .lookup, unique: 90, nodeid: 1, payload: cStringPayload(name))
+        ))
+        #expect(lookup.error == -FuseErrno.enametoolong.rawValue)
+
+        var folder = Data()
+        folder.appendLE32(0o755)
+        folder.appendLE32(0o022)
+        folder.append(cStringPayload(name))
+        let (mkdir, _) = try decodeReply(await rig.fs.handleRequest(
+            makeRequest(opcode: .mkdir, unique: 91, nodeid: 1, payload: folder)
+        ))
+        #expect(mkdir.error == -FuseErrno.enametoolong.rawValue)
+    }
+
     #if os(Linux)
     @Test("Live Linux kernel /dev/fuse mount via fusermount3 exercises real VFS file/dir/xattr syscalls")
     func liveLinuxKernelFuseMount() async throws {
@@ -834,4 +853,32 @@ struct AFPFuseEndToEndTests {
         await rig.tearDown()
     }
     #endif
+}
+
+// MARK: - Served forks when descriptors run out
+
+/// Here and not in AFPServerTests: a process being started briefly holds copies of the parent's
+/// open files, and with them the locks that the volume store tests there take and release.
+@Suite("Served forks without file descriptors")
+struct LocalForkDescriptorTests {
+    @Test("A resource fork that does not exist reads as empty without a file descriptor to spare")
+    func missingResourceForkWithoutDescriptors() async throws {
+        // The limit applies to the whole process, so the body runs in a child.
+        await #expect(processExitsWith: .success) {
+            let fork = LocalForkHandle(
+                url: URL(fileURLWithPath: "/tmp/aftertalk-no-such-file-\(UUID().uuidString)"), readOnly: true, isResourceFork: true
+            )
+            var limit = rlimit(rlim_cur: 0, rlim_max: 0)
+            #if canImport(Glibc)
+            let resource = __rlimit_resource_t(RLIMIT_NOFILE.rawValue)
+            #else
+            let resource = RLIMIT_NOFILE
+            #endif
+            guard getrlimit(resource, &limit) == 0 else { exit(2) }
+            limit.rlim_cur = 0
+            guard setrlimit(resource, &limit) == 0, open("/dev/null", O_RDONLY) < 0 else { exit(3) }
+            try await fork.openNow()
+            guard try await fork.read(offset: 0, length: 16).isEmpty, try await fork.getLength() == 0 else { exit(4) }
+        }
+    }
 }

@@ -315,7 +315,8 @@ public enum MCPAgentSetupInstructions {
     /// Claude Desktop config file location for the given platform.
     public static func claudeDesktopConfigPath(platform: MountPlatformKind) -> String {
         switch platform {
-        case .macOS: return "~/Library/Application Support/Claude/claude_desktop_config.json"
+        // A browser cannot tell which host OS runs Claude Desktop, so it shows the macOS path.
+        case .macOS, .web: return "~/Library/Application Support/Claude/claude_desktop_config.json"
         case .linux: return "~/.config/Claude/claude_desktop_config.json"
         }
     }

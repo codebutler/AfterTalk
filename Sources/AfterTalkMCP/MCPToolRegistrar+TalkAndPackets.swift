@@ -156,7 +156,7 @@ extension MCPToolRegistrar {
                 "max_packets": ["type": "integer", "description": "Maximum packets to capture (default 50, max 500)."],
                 "duration_seconds": ["type": "number", "description": "Capture duration in seconds (default 5, max 30)."],
                 "include_hex": ["type": "boolean", "description": "Include redacted hex/ASCII dumps (default false)."],
-                "redact_credentials": ["type": "boolean", "description": "Mask AFP password/auth bytes (default true)."],
+                "redact_credentials": ["type": "boolean", "description": "Mask AFP password/auth bytes (default true). Always on for read-only clients."],
             ]),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
@@ -166,7 +166,7 @@ extension MCPToolRegistrar {
                 maxPackets: min(500, max(1, args["max_packets"]?.intValue ?? 50)),
                 durationSeconds: min(30.0, max(0.2, MCPArgument.boundedSeconds(args["duration_seconds"]?.numericDoubleValue ?? 5.0))),
                 includeHex: args["include_hex"]?.boolValue ?? false,
-                redactCredentials: args["redact_credentials"]?.boolValue ?? true
+                redactCredentials: redactsCredentials(args)
             )
             return MCPValueCodec.result(val)
         }
@@ -184,7 +184,7 @@ extension MCPToolRegistrar {
                 "limit": ["type": "integer", "description": "Max packet summaries to return (default 50, max 500)."],
                 "include_details": ["type": "boolean", "description": "Include structured decoded field list (default true for single packet, false for lists)."],
                 "include_hex": ["type": "boolean", "description": "Include redacted hex/ASCII dump (default true for single packet, false for lists)."],
-                "redact_credentials": ["type": "boolean", "description": "Mask AFP credentials (default true)."],
+                "redact_credentials": ["type": "boolean", "description": "Mask AFP credentials (default true). Always on for read-only clients."],
             ]),
             annotations: [.readOnly, .idempotent, .closedWorld]
         )) { args, _ in
@@ -207,7 +207,7 @@ extension MCPToolRegistrar {
                 limit: min(500, max(1, args["limit"]?.intValue ?? 50)),
                 includeDetails: args["include_details"]?.boolValue ?? isSingle,
                 includeHex: args["include_hex"]?.boolValue ?? isSingle,
-                redactCredentials: args["redact_credentials"]?.boolValue ?? true
+                redactCredentials: redactsCredentials(args)
             )
             return MCPValueCodec.result(val)
         }
@@ -250,6 +250,12 @@ extension MCPToolRegistrar {
             )
             return MCPValueCodec.result(val)
         }
+    }
+
+    /// Whether packets for the current call have their credentials masked. Turning that off shows
+    /// passwords typed on other computers, which a read-only client may not see.
+    static func redactsCredentials(_ args: [String: Value]) -> Bool {
+        (args["redact_credentials"]?.boolValue ?? true) || !MCPStoredSecrets.areAllowed
     }
 }
 #endif

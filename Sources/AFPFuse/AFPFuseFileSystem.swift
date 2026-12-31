@@ -521,7 +521,7 @@ public actor AFPFuseFileSystem {
             if !AFPFuseReconnect.isConnectionLossError(error) && !(error is AFPFuseReconnectError) {
                 cache.remove(parentAFPDirID: parentAFPDirID, name: afpName)
             }
-            return encodeAFPError(error, unique: header.unique)
+            return encodeAFPError(error, unique: header.unique, name: afpName)
         }
     }
 
@@ -922,7 +922,7 @@ public actor AFPFuseFileSystem {
             body.append(FuseOpenOut(fh: fh).encode())
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: body)
         } catch {
-            return encodeAFPError(error, unique: header.unique)
+            return encodeAFPError(error, unique: header.unique, name: afpName)
         }
     }
 
@@ -1067,7 +1067,7 @@ public actor AFPFuseFileSystem {
             cache.upsert(item)
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: makeEntryOut(for: item).encode())
         } catch {
-            return encodeAFPError(error, unique: header.unique)
+            return encodeAFPError(error, unique: header.unique, name: afpName)
         }
     }
 
@@ -1164,7 +1164,7 @@ public actor AFPFuseFileSystem {
 
             return FuseOutHeader.encodeSuccess(unique: header.unique)
         } catch {
-            return encodeAFPError(error, unique: header.unique)
+            return encodeAFPError(error, unique: header.unique, name: dstAFPName)
         }
     }
 
@@ -1563,6 +1563,18 @@ public actor AFPFuseFileSystem {
 
     public func posixNameToAFP(_ name: String) -> String {
         name.replacingOccurrences(of: ":", with: "/")
+    }
+
+    /// Encodes the failure of a call that names an item `name`.
+    ///
+    /// AFP 2.x has no error for a name over 31 characters and answers `kFPParamErr` (*Inside
+    /// AppleTalk*, "Catalog Node Names", ch. 13), where POSIX programs expect `ENAMETOOLONG`.
+    private func encodeAFPError(_ error: any Error, unique: UInt64, name: String) -> Data {
+        if case .afpError(let code, _)? = error as? AFPError, AFPResultCode(rawValue: code) == .paramErr,
+           name.precomposedStringWithCanonicalMapping.unicodeScalars.count > 31 {
+            return FuseOutHeader.encodeError(unique: unique, errno: .enametoolong)
+        }
+        return encodeAFPError(error, unique: unique)
     }
 
     private func encodeAFPError(_ error: any Error, unique: UInt64) -> Data {

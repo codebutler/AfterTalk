@@ -145,11 +145,23 @@ enum LocalNaming {
     }
 
     /// `uniqueName(for:exists:)` against the contents of `directory`, broken links included.
-    static func uniqueName(for name: String, in directory: URL) -> String {
-        uniqueName(for: name) { candidate in
-            let path = directory.appendingPathComponent(candidate).path
-            return (try? FileManager.default.attributesOfItem(atPath: path)) != nil
-                || FileManager.default.fileExists(atPath: path)
+    ///
+    /// Pass `withMetadata` when the caller then stores Mac metadata with the file. Off macOS that
+    /// writes an AppleDouble companion (`._<name>`, RFC 1740 Appendix B), so a name whose companion
+    /// exists is taken too. A plain copy must not ask for this: a companion copied just before its
+    /// main file would push that file to another name.
+    static func uniqueName(for name: String, in directory: URL, withMetadata: Bool = false) -> String {
+        func exists(_ url: URL) -> Bool {
+            (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
+                || FileManager.default.fileExists(atPath: url.path)
+        }
+        return uniqueName(for: name) { candidate in
+            let url = directory.appendingPathComponent(candidate)
+            #if os(macOS)
+            return exists(url)
+            #else
+            return exists(url) || (withMetadata && exists(DiskImageSession.appleDoubleURL(for: url)))
+            #endif
         }
     }
 }

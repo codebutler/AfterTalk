@@ -661,13 +661,39 @@ final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unc
     private let onText: @Sendable (String) -> Void
     private let onClose: @Sendable () -> Void
     private var accumulated = ByteBuffer()
+    /// Idle periods in a row without anything from the relay, not even a pong.
+    private var silentPeriods = 0
+    /// The connection is closed when this many periods passed in silence, all but the first after a ping.
+    private static let maxSilentPeriods = 3
 
     init(onText: @escaping @Sendable (String) -> Void, onClose: @escaping @Sendable () -> Void) {
         self.onText = onText
         self.onClose = onClose
     }
 
+    /// Pings a relay that has been quiet, and gives up on one that does not answer.
+    ///
+    /// A relay legitimately says nothing for hours, and a node that only waits for offers sends
+    /// nothing either. If a router drops the mapping or the host's address changes, neither end
+    /// then learns that the connection is gone, and offers never arrive. RFC 6455 §5.5.2 gives Ping
+    /// for this purpose, and §5.5.3 obliges the relay to answer.
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        guard let idle = event as? IdleStateHandler.IdleStateEvent, idle == .read else {
+            context.fireUserInboundEventTriggered(event)
+            return
+        }
+        silentPeriods += 1
+        guard silentPeriods < Self.maxSilentPeriods else {
+            sigLogger.warning("Closing Nostr relay connection: no answer to pings")
+            context.close(promise: nil)
+            return
+        }
+        let ping = WebSocketFrame(fin: true, opcode: .ping, maskKey: Self.randomMaskKey(), data: ByteBuffer())
+        context.writeAndFlush(wrapOutboundOut(ping), promise: nil)
+    }
+
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        silentPeriods = 0
         let frame = unwrapInboundIn(data)
         switch frame.opcode {
         case .text, .continuation:
@@ -743,6 +769,7 @@ private final class NostrHTTPUpgradeHandler: ChannelInboundHandler, RemovableCha
 /// Cross-platform (macOS + Linux) Nostr WebSocket relay pool using SwiftNIO + NIOSSL.
 public actor NostrRelayPool: SignalingTransport {
     private let relayURLs: [String]
+    private let pingInterval: TimeAmount
     private let group: MultiThreadedEventLoopGroup
     private let ephemeralNostrSecret: Data
 
@@ -757,8 +784,11 @@ public actor NostrRelayPool: SignalingTransport {
     public nonisolated let events: AsyncStream<SignalingEvent>
     private let continuation: AsyncStream<SignalingEvent>.Continuation
 
-    public init(relayURLs: [String] = TrysteroTopics.defaultRelays) {
+    /// - Parameter pingInterval: Silence after which a relay is pinged. After three times that
+    ///   without an answer the connection is closed and made again.
+    public init(relayURLs: [String] = TrysteroTopics.defaultRelays, pingInterval: Duration = .seconds(30)) {
         self.relayURLs = relayURLs.isEmpty ? TrysteroTopics.defaultRelays : relayURLs
+        self.pingInterval = TimeAmount(pingInterval)
         // Use SwiftNIO's shared singleton event-loop group so `deinit` never has to call
         // blocking `syncShutdownGracefully()` on a Swift cooperative thread.
         self.group = MultiThreadedEventLoopGroup.singleton
@@ -936,6 +966,7 @@ public actor NostrRelayPool: SignalingTransport {
                 sslContext = nil
             }
 
+            let pingInterval = pingInterval
             let bootstrap = ClientBootstrap(group: group)
                 .connectTimeout(.seconds(6))
                 .channelInitializer { [weak self] channel in
@@ -954,7 +985,10 @@ public actor NostrRelayPool: SignalingTransport {
                                 Task { await pool?.handleRelayClosed(urlString) }
                             }
                         )
-                        return ch.pipeline.addHandler(handler).map {
+                        return ch.eventLoop.makeCompletedFuture {
+                            try ch.pipeline.syncOperations.addHandlers([
+                                IdleStateHandler(readTimeout: pingInterval), handler
+                            ])
                             wsPromise.succeed(ch)
                         }
                     }

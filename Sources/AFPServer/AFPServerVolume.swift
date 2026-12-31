@@ -2004,7 +2004,7 @@ actor LocalForkHandle: ForkHandle {
 
     /// Open the file now (creating a writable resource fork's sidecar).
     func openNow() throws {
-        _ = try getHandle(forWriting: !readOnly)
+        if readOnly { _ = try readingHandle() } else { _ = try writingHandle() }
     }
 
     func read(offset: Int64, length: Int32) async throws -> Data {
@@ -2012,7 +2012,7 @@ actor LocalForkHandle: ForkHandle {
         guard offset >= 0, length >= 0 else {
             throw AFPVolumeError(.paramErr, "Negative read offset or length")
         }
-        let handle = try getHandle(forWriting: false)
+        guard let handle = try readingHandle() else { return Data() }
         // The throwing calls: `readData(ofLength:)` ends the process on any I/O error.
         var count = Int(length)
         var base: UInt64 = 0
@@ -2041,7 +2041,7 @@ actor LocalForkHandle: ForkHandle {
             throw AFPVolumeError(.paramErr, "Write offset + length overflows Int64")
         }
 
-        let handle = try getHandle(forWriting: true)
+        let handle = try writingHandle()
         let currentLength = try currentFileLength(handle)
         let growthBytes: UInt64 = newEnd > currentLength ? UInt64(newEnd - currentLength) : 0
 
@@ -2074,7 +2074,7 @@ actor LocalForkHandle: ForkHandle {
     }
 
     func getLength() async throws -> Int64 {
-        let handle = try getHandle(forWriting: false)
+        guard let handle = try readingHandle() else { return 0 }
         return try currentFileLength(handle)
     }
 
@@ -2083,7 +2083,7 @@ actor LocalForkHandle: ForkHandle {
             throw AFPVolumeError.accessDenied
         }
 
-        let handle = try getHandle(forWriting: true)
+        let handle = try writingHandle()
         let currentLength = try currentFileLength(handle)
         let growthBytes: UInt64 = length > currentLength ? UInt64(length - currentLength) : 0
         let shrinkBytes: UInt64 = length < currentLength ? UInt64(currentLength - length) : 0
@@ -2187,28 +2187,30 @@ actor LocalForkHandle: ForkHandle {
         return false
     }
 
-    private func getHandle(forWriting: Bool) throws -> FileHandle {
-        if let existing = fileHandle {
-            return existing
-        }
+    /// The open file, or nil for a resource fork that does not exist, which reads as empty
+    /// (*Inside AppleTalk* Ch. 13 p. 13-22, "File forks": either fork of a file can be empty).
+    ///
+    /// Opening can fail on any call: the process may be out of file descriptors.
+    private func readingHandle() throws -> FileHandle? {
+        if let fileHandle { return fileHandle }
+        if isResourceFork && !FileManager.default.fileExists(atPath: url.path) { return nil }
+        let handle = try FileHandle(forReadingFrom: url)
+        fileHandle = handle
+        return handle
+    }
 
-        if forWriting && !readOnly {
-            if isSidecar { try AppleDoubleSidecar.makeWritable(at: url) }
-            // On macOS a file without a resource fork has no `..namedfork/rsrc`, and only `O_CREAT`
-            // makes one: `FileManager.createFile` fails there. The descriptor is kept because an
-            // empty fork need not outlive it.
-            let descriptor = unsafe open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o666)
-            guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            fileHandle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        } else {
-            // For reading: if resource fork doesn't exist, return empty handle
-            if isResourceFork && !FileManager.default.fileExists(atPath: url.path) {
-                return FileHandle(forReadingAtPath: "/dev/null")!
-            }
-            fileHandle = try FileHandle(forReadingFrom: url)
-        }
-
-        return fileHandle!
+    /// The open file, created if needed. Callers refuse read-only forks first.
+    private func writingHandle() throws -> FileHandle {
+        if let fileHandle { return fileHandle }
+        if isSidecar { try AppleDoubleSidecar.makeWritable(at: url) }
+        // On macOS a file without a resource fork has no `..namedfork/rsrc`, and only `O_CREAT`
+        // makes one: `FileManager.createFile` fails there. The descriptor is kept because an
+        // empty fork need not outlive it.
+        let descriptor = unsafe open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o666)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        fileHandle = handle
+        return handle
     }
 }
 #endif // !os(WASI)

@@ -561,7 +561,8 @@ private extension ASPClient {
                     var sendAgain = true
                     while sendAgain {
                         sendAgain = false
-                        let wcBeforeWait = await state.currentProgressCount()
+                        // WriteContinue exchanges already counted; each one buys one more wait.
+                        var progressSeen = await state.currentProgressCount()
                         try await self.atpClient.sendExistingTransactionRequest(
                             destination: serverSSS,
                             transactionID: transactionID,
@@ -586,10 +587,24 @@ private extension ASPClient {
                                 sendAgain = true
                                 break waitLoop
                             case .resendRequested, .timedOut:
-                                // If WriteContinue exchanges progressed during this wait window, keep
-                                // waiting without re-sending TReq or burning an initial retry attempt.
-                                let wcAfterWait = await state.currentProgressCount()
-                                if wcAfterWait > wcBeforeWait {
+                                // The dispatcher stopped or dropped the transaction: no reply can
+                                // come, and `waitForTransaction` would return at once forever.
+                                guard await self.dispatcher.isTransactionPending(transactionID) else {
+                                    throw AFPError.notConnected
+                                }
+                                // The caller gave up. Cancellation also ended the WriteContinue
+                                // stream, so the write cannot finish.
+                                try Task.checkCancellation()
+                                // If WriteContinue exchanges progressed since the last look, the server
+                                // is alive: keep waiting without re-sending the TReq, and give the reply
+                                // a full set of retries once they stop. Without new progress the reply
+                                // may be lost, so re-send the TReq with the same TID; the server's XO
+                                // transaction list then repeats it (Inside AppleTalk, 2nd Ed., Ch. 9
+                                // pp. 9-12-9-15).
+                                let progressNow = await state.currentProgressCount()
+                                if progressNow > progressSeen {
+                                    progressSeen = progressNow
+                                    retryState.reset()
                                     break
                                 }
                                 break waitLoop
@@ -602,10 +617,12 @@ private extension ASPClient {
                     await self.dispatcher.deliveryFailed(to: serverSSS)
                 }
 
-                return nil
+                // Thrown, not returned: the WriteContinue task is still waiting on its stream,
+                // which ends only after this flow does.
+                throw ATPResponseTimeout(attempts: retryPolicy.totalAttempts)
             }
 
-            // Wait for the first non-nil result (the final response)
+            // Wait for the final response. The retry task ends the flow by returning it or throwing.
             do {
                 for try await result in group {
                     if let response = result {
@@ -619,7 +636,7 @@ private extension ASPClient {
                 throw error
             }
 
-            // No final response after exhausting all ATP retries.
+            // Unreachable while the retry task either returns a response or throws.
             group.cancelAll()
             await self.dispatcher.endTransaction(transactionID)
             throw ATPResponseTimeout(attempts: retryPolicy.totalAttempts)

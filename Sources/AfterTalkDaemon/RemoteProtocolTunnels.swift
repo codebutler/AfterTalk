@@ -723,6 +723,7 @@ public struct TunneledPacketBatchItem: Codable, Equatable, Sendable {
     public var destinationMAC: String?
     public var length: Int
     public var summary: String
+    /// Frame bytes, with credentials zeroed (``DecodedAppleTalkPacket/redactedPayload``).
     public var rawPayload: Data
 
     enum CodingKeys: String, CodingKey {
@@ -747,7 +748,8 @@ public struct TunneledPacketBatchItem: Codable, Equatable, Sendable {
         self.destinationMAC = packet.destinationMAC
         self.length = packet.length
         self.summary = packet.summary
-        self.rawPayload = packet.rawPayload
+        // Credentials are masked here as in the local Packet Monitor.
+        self.rawPayload = packet.redactedPayload
     }
 }
 

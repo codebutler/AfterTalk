@@ -240,12 +240,7 @@ public enum PrintOutputBackend {
         switch mode {
         case .savePostScript(let directory), .saveRaw(let directory):
             try ensureDirectory(directory)
-            let psURL = uniqueFileURL(in: directory, baseName: baseName, ext: "ps")
-            do {
-                try data.write(to: psURL, options: .atomic)
-            } catch {
-                throw PrintBackendError.writeFailed(error.localizedDescription)
-            }
+            let psURL = try saveUnique(data, in: directory, baseName: baseName, ext: "ps")
             return PrintOutputResult(
                 outputURL: psURL,
                 format: "PostScript",
@@ -254,12 +249,7 @@ public enum PrintOutputBackend {
 
         case .savePNG(let directory):
             try ensureDirectory(directory)
-            let psURL = uniqueFileURL(in: directory, baseName: baseName, ext: "ps")
-            do {
-                try data.write(to: psURL, options: .atomic)
-            } catch {
-                throw PrintBackendError.writeFailed(error.localizedDescription)
-            }
+            let psURL = try saveUnique(data, in: directory, baseName: baseName, ext: "ps")
             let pngURLs = convertPostScriptToPNG(inputPS: psURL, directory: directory, baseName: baseName)
             if let firstURL = pngURLs.first {
                 var detail = pngURLs.count == 1
@@ -284,13 +274,8 @@ public enum PrintOutputBackend {
 
         case .savePDF(let directory):
             try ensureDirectory(directory)
-            let psURL = uniqueFileURL(in: directory, baseName: baseName, ext: "ps")
-            let pdfURL = uniqueFileURL(in: directory, baseName: baseName, ext: "pdf")
-            do {
-                try data.write(to: psURL, options: .atomic)
-            } catch {
-                throw PrintBackendError.writeFailed(error.localizedDescription)
-            }
+            let psURL = try saveUnique(data, in: directory, baseName: baseName, ext: "ps")
+            let pdfURL = try reserveFileURL(in: directory, baseName: baseName, ext: "pdf")
 
             // Convert staged .ps -> .pdf; remove staging .ps on success, or fall back to keeping .ps.
             if convertPostScriptToPDF(inputPS: psURL, outputPDF: pdfURL) {
@@ -359,12 +344,9 @@ public enum PrintOutputBackend {
                 pdfWriter.append(page)
                 return
             }
-            let pngURL = uniqueFileURL(in: directory, baseName: "\(baseName)-p\(pageCount)", ext: "png")
-            do {
-                try RasterPageEncoder.encodePNG(page).write(to: pngURL, options: .atomic)
-            } catch {
-                throw PrintBackendError.writeFailed(error.localizedDescription)
-            }
+            let pngURL = try saveUnique(
+                RasterPageEncoder.encodePNG(page), in: directory, baseName: "\(baseName)-p\(pageCount)", ext: "png"
+            )
             if firstPNG == nil {
                 firstPNG = pngURL
             }
@@ -428,12 +410,9 @@ public enum PrintOutputBackend {
         switch mode {
         case .savePDF(let directory):
             try ensureDirectory(directory)
-            let pdfURL = uniqueFileURL(in: directory, baseName: baseName, ext: "pdf")
-            do {
-                try pdfWriter.finish(title: effectiveTitle).write(to: pdfURL, options: .atomic)
-            } catch {
-                throw PrintBackendError.writeFailed(error.localizedDescription)
-            }
+            let pdfURL = try saveUnique(
+                pdfWriter.finish(title: effectiveTitle), in: directory, baseName: baseName, ext: "pdf"
+            )
             let pageSuffix = pageCount > 1 ? " (\(pageCount) pages)" : ""
             return PrintOutputResult(
                 outputURL: pdfURL,
@@ -444,8 +423,7 @@ public enum PrintOutputBackend {
         case .savePNG(let directory):
             // A single-page job is named after the job alone, without a page suffix.
             if pageCount == 1, let url = firstPNG {
-                let plainURL = uniqueFileURL(in: directory, baseName: baseName, ext: "png")
-                if (try? FileManager.default.moveItem(at: url, to: plainURL)) != nil {
+                if let plainURL = try? moveToUnique(url, in: directory, baseName: baseName, ext: "png") {
                     firstPNG = plainURL
                 }
             }
@@ -488,12 +466,7 @@ public enum PrintOutputBackend {
         formatLabel: String
     ) throws -> PrintOutputResult {
         try ensureDirectory(directory)
-        let url = uniqueFileURL(in: directory, baseName: baseName, ext: ext)
-        do {
-            try data.write(to: url, options: .atomic)
-        } catch {
-            throw PrintBackendError.writeFailed(error.localizedDescription)
-        }
+        let url = try saveUnique(data, in: directory, baseName: baseName, ext: ext)
         return PrintOutputResult(
             outputURL: url,
             format: formatLabel,
@@ -896,15 +869,54 @@ public enum PrintOutputBackend {
         return "\(stem)-\(stamp)"
     }
 
-    /// Return a non-colliding file URL in `directory`, appending `-2`, `-3`, ... if needed.
-    private static func uniqueFileURL(in directory: URL, baseName: String, ext: String) -> URL {
+    /// Create an empty file with a name no other job has, appending `-2`, `-3`, ... if needed.
+    ///
+    /// Jobs are processed in parallel, and the time in `baseName` counts whole seconds, so two jobs
+    /// with one title often want the same name. `.withoutOverwriting` opens with `O_EXCL`: checking
+    /// for the name and taking it are one step, and the loser moves on to the next name.
+    private static func reserveFileURL(in directory: URL, baseName: String, ext: String) throws -> URL {
         var candidate = directory.appendingPathComponent("\(baseName).\(ext)")
         var counter = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = directory.appendingPathComponent("\(baseName)-\(counter).\(ext)")
-            counter += 1
+        while true {
+            do {
+                try Data().write(to: candidate, options: .withoutOverwriting)
+                return candidate
+            } catch CocoaError.fileWriteFileExists {
+                candidate = directory.appendingPathComponent("\(baseName)-\(counter).\(ext)")
+                counter += 1
+            } catch {
+                throw PrintBackendError.writeFailed(error.localizedDescription)
+            }
         }
-        return candidate
+    }
+
+    /// Write `data` to a new file named by ``reserveFileURL(in:baseName:ext:)``.
+    private static func saveUnique(_ data: Data, in directory: URL, baseName: String, ext: String) throws -> URL {
+        let url = try reserveFileURL(in: directory, baseName: baseName, ext: ext)
+        do {
+            // Replaces the empty file that holds the name.
+            try data.write(to: url, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw PrintBackendError.writeFailed(error.localizedDescription)
+        }
+        return url
+    }
+
+    /// Move `source` to a new file named by ``reserveFileURL(in:baseName:ext:)``.
+    ///
+    /// Copies the bytes: `FileManager.moveItem` refuses the reserved name, and `source` may be on
+    /// another file system.
+    private static func moveToUnique(_ source: URL, in directory: URL, baseName: String, ext: String) throws -> URL {
+        let url = try saveUnique(Data(contentsOf: source), in: directory, baseName: baseName, ext: ext)
+        try? FileManager.default.removeItem(at: source)
+        return url
+    }
+
+    /// Whether a converter left a document in `url`, which exists from the start as an empty file.
+    private static func hasContent(_ url: URL) -> Bool {
+        let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
+        return (size?.intValue ?? 0) > 0
     }
 
     /// Convert a PostScript file to PDF using the first available host converter:
@@ -923,7 +935,7 @@ public enum PrintOutputBackend {
                 outputPath: outputPDF.path
             )
             if result.stopReason != nil { return false }
-            if result.succeeded, FileManager.default.fileExists(atPath: outputPDF.path) {
+            if result.succeeded, hasContent(outputPDF) {
                 return true
             }
         }
@@ -941,7 +953,7 @@ public enum PrintOutputBackend {
                 outputPath: outputPDF.path
             )
             if result.stopReason != nil { return false }
-            if result.succeeded, FileManager.default.fileExists(atPath: outputPDF.path) {
+            if result.succeeded, hasContent(outputPDF) {
                 return true
             }
         }
@@ -994,14 +1006,12 @@ public enum PrintOutputBackend {
         var outputs: [URL] = []
         for (index, name) in pages.enumerated() {
             let stem = pages.count == 1 ? baseName : "\(baseName)-p\(index + 1)"
-            let target = uniqueFileURL(in: directory, baseName: stem, ext: "png")
             do {
-                try FileManager.default.moveItem(at: workDir.appendingPathComponent(name), to: target)
+                outputs.append(try moveToUnique(workDir.appendingPathComponent(name), in: directory, baseName: stem, ext: "png"))
             } catch {
                 for url in outputs { try? FileManager.default.removeItem(at: url) }
                 return []
             }
-            outputs.append(target)
         }
         return outputs
     }

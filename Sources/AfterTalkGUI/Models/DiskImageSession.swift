@@ -497,7 +497,7 @@ final class DiskImageSession: Identifiable {
         guard depth < 64 else {
             throw BrowserTransferError.maxDepthExceeded
         }
-        let safeName = LocalNaming.uniqueName(for: safeLocalName(item.name), in: parentDir)
+        let safeName = LocalNaming.uniqueName(for: safeLocalName(item.name), in: parentDir, withMetadata: true)
         let targetURL = try Self.resolveSafeExtractionURL(
             canonicalRootPath: canonicalRoot,
             parentURL: parentDir,

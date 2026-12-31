@@ -893,7 +893,8 @@ private struct _CBORDecoder: Decoder {
             case .unsigned(let ts):
                 return Date(timeIntervalSince1970: Double(ts)) as! T
             case .negative(let n):
-                return Date(timeIntervalSince1970: Double(-1 - Int64(n))) as! T
+                // `n` may be any UInt64 (RFC 8949 §3.1), beyond what Int64 holds.
+                return Date(timeIntervalSince1970: -1.0 - Double(n)) as! T
             case .textString(let iso):
                 if let parsed = try? Date(iso, strategy: .iso8601) {
                     return parsed as! T
