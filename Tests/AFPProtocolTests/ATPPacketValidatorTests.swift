@@ -6,6 +6,7 @@
 import Testing
 import Foundation
 @testable import AFPProtocol
+import AppleTalkCore
 
 @Suite("ATP Packet Validator Tests")
 struct ATPPacketValidatorTests {

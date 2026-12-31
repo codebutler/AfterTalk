@@ -1,5 +1,5 @@
 // ATPPacketBuilder.swift
-// AfterTalk
+// AppleTalkCore
 //
 // Pure functions for building ATP (AppleTalk Transaction Protocol) packets
 // These functions are network-independent and fully testable
@@ -21,6 +21,9 @@ public enum ATPPacketBuilder {
 
     /// Maximum user data per ATP packet
     public static let maxUserData = 578
+
+    /// Most packets in one response, numbered 0 to 7 (*Inside AppleTalk*, 2nd Ed., Ch. 9 p. 9-10).
+    public static let maxResponsePackets = 8
 
     /// Control byte for transaction request
     public static let requestControl: UInt8 = 0x40

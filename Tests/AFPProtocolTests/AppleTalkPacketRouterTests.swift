@@ -43,7 +43,7 @@ struct AppleTalkPacketFilterTests {
             destinationNet: 0,
             destinationNode: 100,
             destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: Data()
         )
         #expect(AppleTalkPacketFilter.isSelfEcho(datagram: datagram, localNode: 42))
@@ -58,7 +58,7 @@ struct AppleTalkPacketFilterTests {
             destinationNet: 0,
             destinationNode: 100,
             destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: Data()
         )
         #expect(!AppleTalkPacketFilter.isSelfEcho(datagram: datagram, localNode: 100))
@@ -134,7 +134,7 @@ struct ATPResponseRouterTests {
         let datagram = AppleTalkDatagram(
             sourceNet: 0, sourceNode: 1, sourceSocket: 1,
             destinationNet: 0, destinationNode: 2, destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: atpPayload
         )
         #expect(ATPResponseRouter.isATPResponse(datagram: datagram))
@@ -153,7 +153,7 @@ struct ATPResponseRouterTests {
         let datagram = AppleTalkDatagram(
             sourceNet: 0, sourceNode: 1, sourceSocket: 1,
             destinationNet: 0, destinationNode: 2, destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: atpPayload
         )
         #expect(ATPResponseRouter.isATPRequest(datagram: datagram))
@@ -189,7 +189,7 @@ struct ATPHeaderExtractorTests {
         let datagram = AppleTalkDatagram(
             sourceNet: 0, sourceNode: 1, sourceSocket: 1,
             destinationNet: 0, destinationNode: 2, destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: atpPayload
         )
 
@@ -208,7 +208,7 @@ struct ATPHeaderExtractorTests {
         let datagram = AppleTalkDatagram(
             sourceNet: 0, sourceNode: 1, sourceSocket: 1,
             destinationNet: 0, destinationNode: 2, destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: atpPayload
         )
 
@@ -228,7 +228,7 @@ struct ATPHeaderExtractorTests {
         let datagram = AppleTalkDatagram(
             sourceNet: 0, sourceNode: 1, sourceSocket: 1,
             destinationNet: 0, destinationNode: 2, destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: atpPayload
         )
 
@@ -248,7 +248,7 @@ struct ATPHeaderExtractorTests {
         let datagram = AppleTalkDatagram(
             sourceNet: 0, sourceNode: 1, sourceSocket: 1,
             destinationNet: 0, destinationNode: 2, destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: atpPayload
         )
 
@@ -267,7 +267,7 @@ struct ATPHeaderExtractorTests {
         let datagram = AppleTalkDatagram(
             sourceNet: 0, sourceNode: 1, sourceSocket: 1,
             destinationNet: 0, destinationNode: 2, destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: atpPayload
         )
 
@@ -287,7 +287,7 @@ struct ATPHeaderExtractorTests {
         let datagram = AppleTalkDatagram(
             sourceNet: 0, sourceNode: 1, sourceSocket: 1,
             destinationNet: 0, destinationNode: 2, destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: atpPayload
         )
 
@@ -315,7 +315,7 @@ struct ATPHeaderExtractorTests {
         let datagram = AppleTalkDatagram(
             sourceNet: 0, sourceNode: 1, sourceSocket: 1,
             destinationNet: 0, destinationNode: 2, destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: Data([0x01, 0x02])  // Too short for full header
         )
 
@@ -331,7 +331,7 @@ struct ATPHeaderExtractorTests {
         let atpDatagram = AppleTalkDatagram(
             sourceNet: 0, sourceNode: 1, sourceSocket: 1,
             destinationNet: 0, destinationNode: 2, destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: Data()
         )
         let nbpDatagram = AppleTalkDatagram(

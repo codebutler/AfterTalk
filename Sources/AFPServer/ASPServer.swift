@@ -22,29 +22,6 @@ enum ASPServerError: Error {
     case timeout
 }
 
-// MARK: - ATP Constants
-
-enum ATPConstants {
-    static let protocolType: UInt8 = 0x03
-    static let headerSize = 8
-    static let requestControl: UInt8 = 0x40
-    static let responseControl: UInt8 = 0x80
-    static let releaseControl: UInt8 = 0xC0
-    static let controlMask: UInt8 = 0xC0
-    static let exactlyOnceBit: UInt8 = 0x20
-    static let endOfMessageBit: UInt8 = 0x10
-    /// ATP Send Transmission Status (`STS`, bit 3 = `0x08`) — *Inside AppleTalk, 2nd Ed.*,
-    /// Ch. 9 p. 9-12 & Fig. 9-4 (p. 9-19): responder requests an immediate `TReq` resend with
-    /// the requester's updated bitmap so buffer-constrained responders do not wait for timeout.
-    static let sendTransmissionStatusBit: UInt8 = 0x08
-    static let bitmapNone: UInt8 = 0x00
-    static let bitmapSingle: UInt8 = 0x01
-
-    static func requestControl(exactlyOnce: Bool) -> UInt8 {
-        requestControl | (exactlyOnce ? exactlyOnceBit : 0)
-    }
-}
-
 // MARK: - ASP Constants
 
 enum ASPConstants {
@@ -59,16 +36,6 @@ enum ASPConstants {
     static let version: UInt16 = 0x0100
 }
 
-// MARK: - ATP Header
-
-struct ATPHeader {
-    let control: UInt8
-    let bitmapOrSeq: UInt8
-    let transactionID: UInt16
-    let userBytes: UInt32
-    let payload: Data
-}
-
 // MARK: - Helper Functions
 
 /// Maximum ATP payload size per packet (after 8-byte ATP header)
@@ -81,26 +48,6 @@ public let kATPMaxPacketsPerTransaction = 8
 
 /// Maximum total payload per ATP transaction (8 packets x 578 bytes)
 public let kATPMaxTransactionPayload = kATPMaxPacketsPerTransaction * kATPMaxPayloadSize  // 4624
-
-/// Build an ATP response packet with sequence number
-func buildATPResponse(transactionID: UInt16, userBytes: UInt32, payload: Data, sequence: UInt8, endOfMessage: Bool) -> Data {
-    var control = ATPConstants.responseControl
-    if endOfMessage {
-        control |= ATPConstants.endOfMessageBit
-    }
-
-    var header = Data(capacity: ATPConstants.headerSize + payload.count)
-    header.append(control)
-    header.append(sequence)
-    header.append(UInt8((transactionID >> 8) & 0xFF))
-    header.append(UInt8(transactionID & 0xFF))
-    header.append(UInt8((userBytes >> 24) & 0xFF))
-    header.append(UInt8((userBytes >> 16) & 0xFF))
-    header.append(UInt8((userBytes >> 8) & 0xFF))
-    header.append(UInt8(userBytes & 0xFF))
-    header.append(payload)
-    return header
-}
 
 // MARK: - OpenSession Cache Types (for ATP retransmission deduplication)
 
@@ -526,24 +473,24 @@ public actor ASPServer: AFPServerTransport {
         logger.trace("Datagram: type=\(datagram.protocolType) to socket=\(datagram.destinationSocket) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
         // Only handle ATP packets to our SLS socket
-        guard datagram.protocolType == ATPConstants.protocolType, datagram.destinationSocket == slsSocket else {
-            if datagram.protocolType == ATPConstants.protocolType {
+        guard datagram.protocolType == DDPConstants.protocolATP, datagram.destinationSocket == slsSocket else {
+            if datagram.protocolType == DDPConstants.protocolATP {
                 logger.debug("ATP packet to wrong socket: dest=\(datagram.destinationSocket), expected=\(slsSocket)")
             }
             return
         }
 
-        guard let header = parseATPHeader(datagram.payload) else {
+        guard let header = ATPHeader(data: datagram.payload) else {
             logger.warning("Failed to parse ATP header from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
             return
         }
 
-        let controlType = header.control & ATPConstants.controlMask
+        let controlType = header.control & ATPPacketBuilder.controlMask
 
         // Check if it's a request
-        guard controlType == ATPConstants.requestControl else {
+        guard controlType == ATPPacketBuilder.requestControl else {
             if isForeign(datagram) { return }
-            if controlType == ATPConstants.responseControl {
+            if controlType == ATPPacketBuilder.responseControl {
                 heardFrom(datagram)
                 if let entry = attentionWaiters[header.transactionID],
                    let session = sessions[entry.sessionID], session.isOnSession(datagram) {
@@ -552,7 +499,7 @@ public actor ASPServer: AFPServerTransport {
                     return
                 }
                 await handleWriteContinueResponse(header: header, from: datagram)
-            } else if controlType == ATPConstants.releaseControl {
+            } else if controlType == ATPPacketBuilder.releaseControl {
                 heardFrom(datagram)
                 // TRel: the requester has the response; drop what was kept for it.
                 let key = XOKey(
@@ -607,7 +554,7 @@ public actor ASPServer: AFPServerTransport {
     private func reply(to destination: AppleTalkAddress, linkSource: [UInt8]?, packets: [Data]) async throws {
         if let direct = io as? any AppleTalkDirectReplying {
             try await direct.sendDDPReplies(
-                destination: destination, protocolType: ATPConstants.protocolType, payloads: packets,
+                destination: destination, protocolType: DDPConstants.protocolATP, payloads: packets,
                 replyingTo: linkSource
             )
         } else {
@@ -679,11 +626,11 @@ public actor ASPServer: AFPServerTransport {
             // Retransmission - send the same response without allocating a new session
             logger.debug("OpenSession retransmission detected (tid=\(header.transactionID)), resending cached response for session \(cached.sessionID)")
 
-            let response = buildATPResponse(
+            let response = ATPPacketBuilder.responsePacket(
                 transactionID: header.transactionID,
+                sequenceNumber: 0,
                 userBytes: cached.responseUserBytes,
                 payload: Data(),
-                sequence: 0,
                 endOfMessage: true
             )
 
@@ -837,11 +784,11 @@ public actor ASPServer: AFPServerTransport {
 
         logger.debug("OpenSession response: SSS=\(slsSocket) sessionID=\(sessionID) tid=\(header.transactionID) -> \(clientAddress.network).\(clientAddress.node)")
 
-        let response = buildATPResponse(
+        let response = ATPPacketBuilder.responsePacket(
             transactionID: header.transactionID,
+            sequenceNumber: 0,
             userBytes: responseUserBytes,
             payload: Data(),
-            sequence: 0,
             endOfMessage: true
         )
 
@@ -869,11 +816,11 @@ public actor ASPServer: AFPServerTransport {
 
     private func sendOpenSessionError(transactionID: UInt16, to datagram: AppleTalkDatagram, errorCode: Int16) async {
         let responseUserBytes: UInt32 = UInt32(UInt16(bitPattern: errorCode))
-        let response = buildATPResponse(
+        let response = ATPPacketBuilder.responsePacket(
             transactionID: transactionID,
+            sequenceNumber: 0,
             userBytes: responseUserBytes,
             payload: Data(),
-            sequence: 0,
             endOfMessage: true
         )
         try? await reply(to: datagram, packets: [response])
@@ -890,11 +837,12 @@ public actor ASPServer: AFPServerTransport {
         guard let session = sessions[sessionID], session.isOnSession(datagram) else {
             logger.warning("Command for unknown session \(sessionID) (or not from its workstation), active sessions: \(Array(sessions.keys))")
             // Send aspSessClosed error (-1077) so client knows to reconnect
-            let errorResponse = buildATPResponse(
+            // aspSessClosed (-1077)
+            let errorResponse = ATPPacketBuilder.responsePacket(
                 transactionID: header.transactionID,
-                userBytes: UInt32(bitPattern: -1077),  // aspSessClosed
+                sequenceNumber: 0,
+                userBytes: UInt32(bitPattern: -1077),
                 payload: Data(),
-                sequence: 0,
                 endOfMessage: true
             )
             try? await reply(to: datagram, packets: [errorResponse])
@@ -905,7 +853,7 @@ public actor ASPServer: AFPServerTransport {
         // Inside AppleTalk, 2nd Ed., Ch. 9 p. 9-25 ("Event: TReq packet received from DDP", Step 1):
         // ONLY check/populate the XO RspCB cache when the request's XO bit is set. An ALO (XO=0)
         // request sharing a colliding TID MUST execute freshly instead of returning a cached XO reply.
-        let isXO = (header.control & ATPConstants.exactlyOnceBit) != 0
+        let isXO = (header.control & ATPPacketBuilder.exactlyOnceBit) != 0
         let key = XOKey(
             network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket,
             transactionID: header.transactionID
@@ -1000,11 +948,11 @@ public actor ASPServer: AFPServerTransport {
             return
         }
 
-        let response = buildATPResponse(
+        let response = ATPPacketBuilder.responsePacket(
             transactionID: header.transactionID,
+            sequenceNumber: 0,
             userBytes: 0,
             payload: Data(),
-            sequence: 0,
             endOfMessage: true
         )
 
@@ -1023,8 +971,8 @@ public actor ASPServer: AFPServerTransport {
     /// so `TRel` is always addressed to `TResp.source` (*Inside AppleTalk, 2nd Ed.*, Ch. 9 p. 9-23).
     private func handleWriteContinueResponse(header: ATPHeader, from datagram: AppleTalkDatagram) async {
         let responder = datagramSource(datagram)
-        let hasEOM = (header.control & ATPConstants.endOfMessageBit) != 0
-        let hasSTS = (header.control & ATPConstants.sendTransmissionStatusBit) != 0
+        let hasEOM = (header.control & ATPPacketBuilder.endOfMessageBit) != 0
+        let hasSTS = (header.control & ATPPacketBuilder.sendTransmissionStatusBit) != 0
         // Find the session that's waiting for this response
         for (_, session) in sessions where session.isOnSession(datagram) {
             if await session.handleWriteContinueResponse(
@@ -1116,20 +1064,23 @@ public actor ASPServer: AFPServerTransport {
     static func responsePackets(transactionID: UInt16, errorCode: Int32, payload: Data) -> [Data] {
         let packetCount = max(1, (payload.count + kATPMaxPayloadSize - 1) / kATPMaxPayloadSize)
         guard packetCount <= kATPMaxPacketsPerTransaction else {
-            return [buildATPResponse(
-                transactionID: transactionID, userBytes: UInt32(bitPattern: Int32(-5014)), payload: Data(),
-                sequence: 0, endOfMessage: true
+            return [ATPPacketBuilder.responsePacket(
+                transactionID: transactionID,
+                sequenceNumber: 0,
+                userBytes: UInt32(bitPattern: Int32(-5014)),
+                payload: Data(),
+                endOfMessage: true
             )]
         }
         let cmdResultUserBytes = UInt32(bitPattern: errorCode)
         return (0..<packetCount).map { seq in
             let start = payload.startIndex + seq * kATPMaxPayloadSize
             let end = min(start + kATPMaxPayloadSize, payload.endIndex)
-            return buildATPResponse(
+            return ATPPacketBuilder.responsePacket(
                 transactionID: transactionID,
+                sequenceNumber: UInt8(seq),
                 userBytes: seq == 0 ? cmdResultUserBytes : 0,
                 payload: payload.subdata(in: start..<end),
-                sequence: UInt8(seq),
                 endOfMessage: seq == packetCount - 1
             )
         }
@@ -1178,35 +1129,27 @@ public actor ASPServer: AFPServerTransport {
         payload.append(UInt8(bufferSize & 0xFF))
 
         let transactionID = existing ?? UInt16.random(in: 1...65535)
-        let packet = Self.requestPacket(
-            transactionID: transactionID, userBytes: userBytes, exactlyOnce: true,
-            bitmap: bitmap ?? Self.packetBitmap(forBytes: bufferSize), payload: payload
+        let packet = ATPPacketBuilder.requestPacket(
+            transactionID: transactionID,
+            userBytes: userBytes,
+            payload: payload,
+            exactlyOnce: true,
+            bitmap: bitmap ?? Self.packetBitmap(forBytes: bufferSize)
         )
         try await reply(to: destination, linkSource: link, packets: [packet])
 
         return transactionID
     }
 
-    static func requestPacket(transactionID: UInt16, userBytes: UInt32, exactlyOnce: Bool, bitmap: UInt8, payload: Data = Data()) -> Data {
-        var packet = Data()
-        packet.append(ATPConstants.requestControl(exactlyOnce: exactlyOnce))
-        packet.append(bitmap)
-        packet.append(UInt8((transactionID >> 8) & 0xFF))
-        packet.append(UInt8(transactionID & 0xFF))
-        packet.append(UInt8((userBytes >> 24) & 0xFF))
-        packet.append(UInt8((userBytes >> 16) & 0xFF))
-        packet.append(UInt8((userBytes >> 8) & 0xFF))
-        packet.append(UInt8(userBytes & 0xFF))
-        packet.append(payload)
-        return packet
-    }
-
     /// CloseSess request (ATP ALO) from the server to a workstation.
     private func sendCloseSession(sessionID: UInt8, to session: ASPServerSessionImpl) async {
         let userBytes = UInt32(ASPConstants.functionClose) << 24 | UInt32(sessionID) << 16
-        let packet = Self.requestPacket(
-            transactionID: UInt16.random(in: 1...65535), userBytes: userBytes, exactlyOnce: false,
-            bitmap: ATPConstants.bitmapSingle
+        let packet = ATPPacketBuilder.requestPacket(
+            transactionID: UInt16.random(in: 1...65535),
+            userBytes: userBytes,
+            payload: Data(),
+            exactlyOnce: false,
+            bitmap: ATPPacketBuilder.bitmapSingle
         )
         do {
             try await send(to: session, packets: [packet])
@@ -1222,9 +1165,12 @@ public actor ASPServer: AFPServerTransport {
     /// MUST carry `bitmap = 0x00` (`numOfBuffs = 0`) because no `TResp` is ever expected.
     private func sendTickle(sessionID: UInt8, to session: ASPServerSessionImpl) async {
         let userBytes = UInt32(ASPConstants.functionTickle) << 24 | UInt32(sessionID) << 16
-        let packet = Self.requestPacket(
-            transactionID: UInt16.random(in: 1...65535), userBytes: userBytes, exactlyOnce: false,
-            bitmap: ATPConstants.bitmapNone
+        let packet = ATPPacketBuilder.requestPacket(
+            transactionID: UInt16.random(in: 1...65535),
+            userBytes: userBytes,
+            payload: Data(),
+            exactlyOnce: false,
+            bitmap: ATPPacketBuilder.bitmapNone
         )
         do {
             try await send(to: session, packets: [packet])
@@ -1243,8 +1189,12 @@ public actor ASPServer: AFPServerTransport {
         guard code != 0, let session = sessions[sessionID] else { return false }
         let userBytes = UInt32(ASPConstants.functionAttention) << 24 | UInt32(sessionID) << 16 | UInt32(code)
         let transactionID = UInt16.random(in: 1...65535)
-        let packet = Self.requestPacket(
-            transactionID: transactionID, userBytes: userBytes, exactlyOnce: false, bitmap: ATPConstants.bitmapSingle
+        let packet = ATPPacketBuilder.requestPacket(
+            transactionID: transactionID,
+            userBytes: userBytes,
+            payload: Data(),
+            exactlyOnce: false,
+            bitmap: ATPPacketBuilder.bitmapSingle
         )
         for _ in 0..<max(1, attempts) {
             guard sessions[sessionID] != nil, isRunning else { return false }
@@ -1278,10 +1228,7 @@ public actor ASPServer: AFPServerTransport {
     /// its response arrived, so it can drop it instead of holding it until
     /// its release timer (30 seconds on a classic Mac) runs out.
     func sendRelease(to destination: AppleTalkAddress, link: [UInt8]? = nil, transactionID: UInt16) async throws {
-        var packet = Data([ATPConstants.releaseControl, 0])
-        packet.append(UInt8((transactionID >> 8) & 0xFF))
-        packet.append(UInt8(transactionID & 0xFF))
-        packet.append(contentsOf: [0, 0, 0, 0])
+        let packet = ATPPacketBuilder.releasePacket(transactionID: transactionID)
         try await reply(to: destination, linkSource: link, packets: [packet])
     }
 
@@ -1291,7 +1238,7 @@ public actor ASPServer: AFPServerTransport {
         try await io.sendDDP(
             destination: destination,
             sourceSocket: slsSocket,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: payload
         )
     }
@@ -1300,7 +1247,7 @@ public actor ASPServer: AFPServerTransport {
         try await io.sendDDPBatch(
             destination: destination,
             sourceSocket: slsSocket,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payloads: payloads
         )
     }
@@ -1318,17 +1265,6 @@ public actor ASPServer: AFPServerTransport {
         } while nextSessionID != startID
 
         return 0  // No available IDs
-    }
-
-    private func parseATPHeader(_ data: Data) -> ATPHeader? {
-        guard data.count >= ATPConstants.headerSize else { return nil }
-        let base = data.startIndex
-        let control = data[base]
-        let bitmapOrSeq = data[base + 1]
-        let tid = UInt16(data[base + 2]) << 8 | UInt16(data[base + 3])
-        let userBytes = UInt32(data[base + 4]) << 24 | UInt32(data[base + 5]) << 16 | UInt32(data[base + 6]) << 8 | UInt32(data[base + 7])
-        let payload = data.subdata(in: (base + 8)..<data.endIndex)
-        return ATPHeader(control: control, bitmapOrSeq: bitmapOrSeq, transactionID: tid, userBytes: userBytes, payload: payload)
     }
 }
 

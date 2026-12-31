@@ -183,11 +183,11 @@ struct ASPProtocolAuditTests {
 
         // Open session from workstation 100.42:130 with WSS = 130
         let openUB: UInt32 = (UInt32(ASPConstants.functionOpen) << 24) | (UInt32(130) << 16) | UInt32(ASPConstants.version)
-        let openReq = ASPServer.requestPacket(transactionID: 0x0010, userBytes: openUB, exactlyOnce: true, bitmap: 0x01)
+        let openReq = ATPPacketBuilder.requestPacket(transactionID: 0x0010, userBytes: openUB, payload: Data(), exactlyOnce: true, bitmap: 0x01)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 130,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: openReq
+            protocolType: DDPConstants.protocolATP, payload: openReq
         ))
 
         let opened = await io.waitForSent(count: 1)
@@ -200,11 +200,11 @@ struct ASPProtocolAuditTests {
 
         // Inject workstation SPTickle (func 5, ALO 0x40, bitmap 0x00)
         let tickleUB: UInt32 = (UInt32(ASPConstants.functionTickle) << 24) | (UInt32(sessionID) << 16)
-        let tickleReq = ASPServer.requestPacket(transactionID: 0x0011, userBytes: tickleUB, exactlyOnce: false, bitmap: 0x00)
+        let tickleReq = ATPPacketBuilder.requestPacket(transactionID: 0x0011, userBytes: tickleUB, payload: Data(), exactlyOnce: false, bitmap: 0x00)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 131,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: tickleReq
+            protocolType: DDPConstants.protocolATP, payload: tickleReq
         ))
 
         try await Task.sleep(for: .milliseconds(100))
@@ -234,11 +234,11 @@ struct ASPProtocolAuditTests {
         defer { Task { await server.stopListening() } }
 
         let openUB: UInt32 = (UInt32(ASPConstants.functionOpen) << 24) | (UInt32(130) << 16) | UInt32(ASPConstants.version)
-        let openReq = ASPServer.requestPacket(transactionID: 0x0020, userBytes: openUB, exactlyOnce: true, bitmap: 0x01)
+        let openReq = ATPPacketBuilder.requestPacket(transactionID: 0x0020, userBytes: openUB, payload: Data(), exactlyOnce: true, bitmap: 0x01)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 130,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: openReq
+            protocolType: DDPConstants.protocolATP, payload: openReq
         ))
         try #require(await io.waitForSent(count: 1))
         _ = await sessionTask.value
@@ -273,22 +273,22 @@ struct ASPProtocolAuditTests {
         defer { Task { await server.stopListening() } }
 
         let openUB: UInt32 = (UInt32(ASPConstants.functionOpen) << 24) | (UInt32(130) << 16) | UInt32(ASPConstants.version)
-        let openReq = ASPServer.requestPacket(transactionID: 0x0030, userBytes: openUB, exactlyOnce: true, bitmap: 0x01)
+        let openReq = ATPPacketBuilder.requestPacket(transactionID: 0x0030, userBytes: openUB, payload: Data(), exactlyOnce: true, bitmap: 0x01)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 130,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: openReq
+            protocolType: DDPConstants.protocolATP, payload: openReq
         ))
         let session = try #require(await sessionTask.value)
         let sessionID = session.sessionID
 
         // 1. Send XO command with TID 0x5555 and reply with "FIRST"
         let cmdUB1: UInt32 = (UInt32(ASPConstants.functionCommand) << 24) | (UInt32(sessionID) << 16) | 1
-        let xoReq = ASPServer.requestPacket(transactionID: 0x5555, userBytes: cmdUB1, exactlyOnce: true, bitmap: 0x01, payload: Data([0x10]))
+        let xoReq = ATPPacketBuilder.requestPacket(transactionID: 0x5555, userBytes: cmdUB1, payload: Data([0x10]), exactlyOnce: true, bitmap: 0x01)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 130,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: xoReq
+            protocolType: DDPConstants.protocolATP, payload: xoReq
         ))
         let cmd1 = try await session.receiveCommand()
         #expect(cmd1.commandCode == 0x10)
@@ -297,11 +297,11 @@ struct ASPProtocolAuditTests {
 
         // 2. Send ALO (XO=0) command with the SAME TID 0x5555 -> MUST NOT return cached "FIRST"
         let cmdUB2: UInt32 = (UInt32(ASPConstants.functionCommand) << 24) | (UInt32(sessionID) << 16) | 2
-        let aloReq = ASPServer.requestPacket(transactionID: 0x5555, userBytes: cmdUB2, exactlyOnce: false, bitmap: 0x01, payload: Data([0x11]))
+        let aloReq = ATPPacketBuilder.requestPacket(transactionID: 0x5555, userBytes: cmdUB2, payload: Data([0x11]), exactlyOnce: false, bitmap: 0x01)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 130,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: aloReq
+            protocolType: DDPConstants.protocolATP, payload: aloReq
         ))
         let cmd2 = try await session.receiveCommand()
         #expect(cmd2.commandCode == 0x11)
@@ -335,8 +335,8 @@ struct ASPProtocolAuditTests {
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 130,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType,
-            payload: ASPServer.requestPacket(transactionID: 0x0040, userBytes: openUB, exactlyOnce: true, bitmap: 0x01)
+            protocolType: DDPConstants.protocolATP,
+            payload: ATPPacketBuilder.requestPacket(transactionID: 0x0040, userBytes: openUB, payload: Data(), exactlyOnce: true, bitmap: 0x01)
         ))
         let session = try #require(await sessionTask.value)
         let sessionID = session.sessionID
@@ -352,8 +352,8 @@ struct ASPProtocolAuditTests {
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 140,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType,
-            payload: ASPServer.requestPacket(transactionID: 0x0041, userBytes: writeUB, exactlyOnce: true, bitmap: 0x01, payload: writePayload)
+            protocolType: DDPConstants.protocolATP,
+            payload: ATPPacketBuilder.requestPacket(transactionID: 0x0041, userBytes: writeUB, payload: writePayload, exactlyOnce: true, bitmap: 0x01)
         ))
 
         let receiveTask = Task { try await session.receiveCommand() }
@@ -367,12 +367,12 @@ struct ASPProtocolAuditTests {
 
         // Responder replies from a distinct ATP responding socket (155) with packet 0 + STS bit (0x88)!
         let part0 = Data(repeating: 0x41, count: kATPMaxPayloadSize)
-        var resp0 = Data([0x80 | ATPConstants.sendTransmissionStatusBit, 0, UInt8(wcTID >> 8), UInt8(wcTID & 0xFF), 0, 0, 0, 0])
+        var resp0 = Data([0x80 | ATPPacketBuilder.sendTransmissionStatusBit, 0, UInt8(wcTID >> 8), UInt8(wcTID & 0xFF), 0, 0, 0, 0])
         resp0.append(part0)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 155,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: resp0
+            protocolType: DDPConstants.protocolATP, payload: resp0
         ))
 
         // STS triggers an immediate second WriteContinue with bitmap 0x02 (use generous event-driven
@@ -386,12 +386,12 @@ struct ASPProtocolAuditTests {
 
         // Send final packet 1 with EOM from responder socket 155
         let part1 = Data(repeating: 0x42, count: 600 - kATPMaxPayloadSize)
-        var resp1 = Data([0x80 | ATPConstants.endOfMessageBit, 1, UInt8(wcTID >> 8), UInt8(wcTID & 0xFF), 0, 0, 0, 0])
+        var resp1 = Data([0x80 | ATPPacketBuilder.endOfMessageBit, 1, UInt8(wcTID >> 8), UInt8(wcTID & 0xFF), 0, 0, 0, 0])
         resp1.append(part1)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 155,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: resp1
+            protocolType: DDPConstants.protocolATP, payload: resp1
         ))
 
         let cmd = try await receiveTask.value
@@ -403,7 +403,7 @@ struct ASPProtocolAuditTests {
         try #require(sentAfterEOM.count >= 3)
         let trel = sentAfterEOM[2]
         try #require(trel.payload.count >= 1)
-        #expect(trel.payload[0] == ATPConstants.releaseControl)
+        #expect(trel.payload[0] == ATPPacketBuilder.releaseControl)
         #expect(trel.destination == AppleTalkAddress(network: 100, node: 42, socket: 155))
 
         await server.stopListening()

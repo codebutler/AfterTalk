@@ -920,7 +920,7 @@ public actor A2BootServer {
 
     /// Handle an incoming ATP `TReq` or `TRel` packet for Apple II boot-block delivery.
     private func handleATPDatagram(_ datagram: AppleTalkDatagram) async {
-        guard let atp = A2BootATPHeader.parse(datagram.payload) else { return }
+        guard let atp = ATPHeader(data: datagram.payload) else { return }
         let requester = AppleTalkAddress(
             network: datagram.sourceNet,
             node: datagram.sourceNode,
@@ -942,14 +942,14 @@ public actor A2BootServer {
 
         // Inside AppleTalk Ch. 9 pp. 9-6–9-7, 9-24–9-25: replay cached XO TResp on duplicate TReq.
         let xoKey = XOKey(requester: requester, transactionID: atp.transactionID)
-        if atp.isXO, var cached = xoCache[xoKey] {
+        if atp.isExactlyOnce, var cached = xoCache[xoKey] {
             cached.lastActivityAt = now
             xoCache[xoKey] = cached
             await sendReply(cached.payload, to: requester, replyingTo: datagram.linkSource)
             return
         }
 
-        let request = A2BootRequest(userBytes: atp.userBytes)
+        let request = A2BootRequest(atp: atp)
         let response = store.handle(request: request)
         let clientAddrStr = "\(requester.network).\(requester.node).\(requester.socket)"
 
@@ -1047,7 +1047,7 @@ public actor A2BootServer {
         // Single-packet 512B ATP TResp with seq=0 and EOM=1 (Inside AppleTalk Ch. 9 pp. 9-10, 9-15;
         // Netatalk `a2boot.c`: `atp_sresiovcnt = 1`, `iov_len = 4 + 512`).
         let replyPayload = response.encodeATPPacket(transactionID: atp.transactionID, sequence: 0, endOfMessage: true)
-        if atp.isXO {
+        if atp.isExactlyOnce {
             // Requester addresses are unauthenticated, so bound the RspCBs that lost or missing
             // TRels leave behind. Losing one is harmless: every request here is read-only.
             if xoCache.count >= Self.maxCachedReplies,
@@ -1057,7 +1057,7 @@ public actor A2BootServer {
             xoCache[xoKey] = CachedXOReply(
                 payload: replyPayload,
                 lastActivityAt: now,
-                releaseTimeout: atp.trelTimeoutSeconds
+                releaseTimeout: TimeInterval(atp.releaseTimeout.seconds)
             )
         }
         await sendReply(replyPayload, to: requester, replyingTo: datagram.linkSource)
@@ -1132,7 +1132,7 @@ public enum A2BootClient {
         transactionID: UInt16,
         exactlyOnce: Bool = false,
         timeout: Duration = .seconds(2)
-    ) async throws -> (isEOF: Bool, data: Data, header: A2BootATPHeader) {
+    ) async throws -> (isEOF: Bool, data: Data, header: ATPHeader) {
         let req = A2BootRequest(kind: kind, blockNumber: blockNumber)
         let pkt = req.encodeATPPacket(transactionID: transactionID, exactlyOnce: exactlyOnce, bitmap: 0x01)
         try await io.sendDDP(
@@ -1154,13 +1154,7 @@ public enum A2BootClient {
                parsed.header.transactionID == transactionID {
                 if exactlyOnce {
                     // Send ATP TRel (0xC0) to immediately release server RspCB (Inside AppleTalk Ch. 9 p. 9-6).
-                    let trel = A2BootATPHeader(
-                        controlInfo: A2BootATPHeader.funcTRel,
-                        bitmapOrSeq: 0,
-                        transactionID: transactionID,
-                        userBytes: (0, 0, 0, 0),
-                        data: Data()
-                    ).encode()
+                    let trel = ATPPacketBuilder.releasePacket(transactionID: transactionID)
                     try? await io.sendDDP(
                         destination: server,
                         sourceSocket: localSocket,

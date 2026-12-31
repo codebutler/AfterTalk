@@ -47,6 +47,7 @@
 // 8..519  512   ATP Data payload (512-byte ProDOS block; zero-padded on EOF; Pascal error on bad request)
 // ```
 
+public import AppleTalkCore
 public import Foundation
 
 // MARK: - Protocol Constants
@@ -207,141 +208,6 @@ public struct A2BootFileInfo: Sendable, Equatable, Identifiable, Codable {
     }
 }
 
-// MARK: - ATP Header Codec (Inside AppleTalk Ch. 9 Fig. 9-7)
-
-/// Exact 8-byte ATP header + payload parser/builder for `a2boot` transactions per
-/// *Inside AppleTalk, Second Edition*, Chapter 9 (**Figure 9-7** *ATP packet format*, p. 9-14)
-/// and Appendix C (*ATP parameters*, p. C-10).
-///
-/// Wire layout inside DDP protocol type `3`:
-/// ```
-/// Byte 0:    Control Information [Func:2][XO:1][EOM:1][STS:1][TRelTimeout:3]
-/// Byte 1:    Bitmap (TReq) / Sequence Number 0..7 (TResp) / Unused (TRel)
-/// Byte 2..3: Transaction ID (TID, 16-bit unsigned big-endian)
-/// Byte 4..7: User Bytes (4 opaque client bytes; carries a2boot command+block or status)
-/// Byte 8..N: ATP Data (0..578 bytes; 512-byte ProDOS block in a2boot TResp)
-/// ```
-public struct A2BootATPHeader: Sendable, Equatable {
-    /// Fixed ATP header length in bytes (Ch. 9 Fig. 9-7 p. 9-14).
-    public static let headerSize = 8
-    /// Maximum ATP data payload per packet (`586` DDP max − `8` ATP header = `578`, Ch. 9 p. 9-9).
-    public static let maxDataSize = 578
-    /// Control Information bits 7–6 mask isolating the ATP function code (`0xC0`, Ch. 9 p. 9-15).
-    public static let funcMask: UInt8 = 0xC0
-    /// ATP Function Code `01` (`0x40`): Transaction Request (`TReq`, Ch. 9 p. 9-15).
-    public static let funcTReq: UInt8 = 0x40
-    /// ATP Function Code `10` (`0x80`): Transaction Response (`TResp`, Ch. 9 p. 9-15).
-    public static let funcTResp: UInt8 = 0x80
-    /// ATP Function Code `11` (`0xC0`): Transaction Release (`TRel`, Ch. 9 p. 9-15).
-    public static let funcTRel: UInt8 = 0xC0
-    /// Control Information bit 5 (`0x20`): Exactly-Once (`XO`) transaction mode (Ch. 9 pp. 9-6, 9-15).
-    public static let flagXO: UInt8 = 0x20
-    /// Control Information bit 4 (`0x10`): End-of-Message (`EOM`, valid only in `TResp`, Ch. 9 pp. 9-10, 9-15).
-    public static let flagEOM: UInt8 = 0x10
-    /// Control Information bit 3 (`0x08`): Send Transaction Status (`STS`, Ch. 9 pp. 9-12–9-13, 9-15).
-    public static let flagSTS: UInt8 = 0x08
-    /// Control Information bits 2–0 mask (`0x07`): XO `TRel` release-timer code (Ch. 9 p. 9-15).
-    public static let trelTimeoutMask: UInt8 = 0x07
-
-    /// Raw Control Information byte (byte 0).
-    public let controlInfo: UInt8
-    /// Bitmap (`TReq`) or Sequence Number `0...7` (`TResp`) (byte 1).
-    public let bitmapOrSeq: UInt8
-    /// 16-bit big-endian Transaction ID (bytes 2–3).
-    public let transactionID: UInt16
-    /// Four opaque ATP user bytes (bytes 4–7).
-    public let userBytes: (UInt8, UInt8, UInt8, UInt8)
-    /// ATP payload following the 8-byte header (bytes 8..N).
-    public let data: Data
-
-    public init(
-        controlInfo: UInt8,
-        bitmapOrSeq: UInt8,
-        transactionID: UInt16,
-        userBytes: (UInt8, UInt8, UInt8, UInt8),
-        data: Data = Data()
-    ) {
-        self.controlInfo = controlInfo
-        self.bitmapOrSeq = bitmapOrSeq
-        self.transactionID = transactionID
-        self.userBytes = userBytes
-        self.data = data
-    }
-
-    public static func == (lhs: A2BootATPHeader, rhs: A2BootATPHeader) -> Bool {
-        lhs.controlInfo == rhs.controlInfo
-            && lhs.bitmapOrSeq == rhs.bitmapOrSeq
-            && lhs.transactionID == rhs.transactionID
-            && lhs.userBytes.0 == rhs.userBytes.0
-            && lhs.userBytes.1 == rhs.userBytes.1
-            && lhs.userBytes.2 == rhs.userBytes.2
-            && lhs.userBytes.3 == rhs.userBytes.3
-            && lhs.data == rhs.data
-    }
-
-    /// Masked ATP function code (`funcTReq`, `funcTResp`, or `funcTRel`).
-    public var function: UInt8 { controlInfo & Self.funcMask }
-    /// `true` if this packet is an ATP `TReq` (`0x40`).
-    public var isRequest: Bool { function == Self.funcTReq }
-    /// `true` if this packet is an ATP `TResp` (`0x80`).
-    public var isResponse: Bool { function == Self.funcTResp }
-    /// `true` if this packet is an ATP `TRel` (`0xC0`).
-    public var isRelease: Bool { function == Self.funcTRel }
-    /// `true` if Exactly-Once (`XO`, bit 5) is set (Ch. 9 pp. 9-6, 9-15).
-    public var isXO: Bool { (controlInfo & Self.flagXO) != 0 }
-    /// `true` if End-of-Message (`EOM`, bit 4) is set (Ch. 9 pp. 9-10, 9-15).
-    public var isEOM: Bool { (controlInfo & Self.flagEOM) != 0 }
-
-    /// Decoded XO `TRel` release-timer duration in seconds per *Inside AppleTalk, 2nd Ed.* Ch. 9 p. 9-15:
-    /// `000` = 30 s, `001` = 1 min, `010` = 2 min, `011` = 4 min, `100` = 8 min (`101..111` reserved -> 30 s).
-    public var trelTimeoutSeconds: TimeInterval {
-        switch controlInfo & Self.trelTimeoutMask {
-        case 0b000: return 30.0
-        case 0b001: return 60.0
-        case 0b010: return 120.0
-        case 0b011: return 240.0
-        case 0b100: return 480.0
-        default:    return 30.0
-        }
-    }
-
-    /// Parse an ATP packet from DDP payload bytes (DDP protocol type 3).
-    /// Returns `nil` if the buffer is shorter than the 8-byte ATP header.
-    public static func parse(_ ddpPayload: Data) -> A2BootATPHeader? {
-        guard ddpPayload.count >= headerSize else { return nil }
-        let b = ddpPayload.startIndex
-        let ctrl = ddpPayload[b]
-        let bmap = ddpPayload[b + 1]
-        let tid = (UInt16(ddpPayload[b + 2]) << 8) | UInt16(ddpPayload[b + 3])
-        let ub = (ddpPayload[b + 4], ddpPayload[b + 5], ddpPayload[b + 6], ddpPayload[b + 7])
-        let payload = ddpPayload.count > headerSize
-            ? Data(ddpPayload[(b + headerSize)..<ddpPayload.endIndex])
-            : Data()
-        return A2BootATPHeader(
-            controlInfo: ctrl,
-            bitmapOrSeq: bmap,
-            transactionID: tid,
-            userBytes: ub,
-            data: payload
-        )
-    }
-
-    /// Serialize this ATP header and payload to raw bytes suitable for DDP protocol type 3.
-    public func encode() -> Data {
-        var out = Data(capacity: Self.headerSize + data.count)
-        out.append(controlInfo)
-        out.append(bitmapOrSeq)
-        out.append(UInt8((transactionID >> 8) & 0xFF))
-        out.append(UInt8(transactionID & 0xFF))
-        out.append(userBytes.0)
-        out.append(userBytes.1)
-        out.append(userBytes.2)
-        out.append(userBytes.3)
-        out.append(data)
-        return out
-    }
-}
-
 // MARK: - a2boot Request & Response Wire Codec
 
 /// Decoded `a2boot` ATP `TReq` boot-block request.
@@ -372,15 +238,15 @@ public struct A2BootRequest: Sendable, Equatable {
         self.reservedByte = reservedByte
     }
 
-    /// Create an `a2boot` request from raw ATP `TReq` user bytes `(b0, b1, b2, b3)`.
-    public init(userBytes: (UInt8, UInt8, UInt8, UInt8)) {
-        self.rawKindByte = userBytes.0
-        self.kind = A2BootFileKind(rawValue: userBytes.0)
+    /// Create an `a2boot` request from the user bytes of an ATP `TReq`.
+    public init(atp: ATPHeader) {
+        self.rawKindByte = atp.userByte(0)
+        self.kind = A2BootFileKind(rawValue: atp.userByte(0))
         // Little-endian 6502/65816 16-bit block number in userBytes[1] (low) and userBytes[2] (high).
         // Matches Netatalk `a2boot.c`: `fileoff = ((req & 0x00ff0000) >> 7) | ((req & 0x0000ff00) << 9)`
         // and `NetBoot_LC.s`: `BlkNum: .word $0000`.
-        self.blockNumber = UInt16(userBytes.1) | (UInt16(userBytes.2) << 8)
-        self.reservedByte = userBytes.3
+        self.blockNumber = UInt16(atp.userByte(1)) | (UInt16(atp.userByte(2)) << 8)
+        self.reservedByte = atp.userByte(3)
     }
 
     /// Byte offset into the target boot file (`UInt64(blockNumber) * 512`).
@@ -388,9 +254,9 @@ public struct A2BootRequest: Sendable, Equatable {
         UInt64(blockNumber) * UInt64(A2BootConstants.blockSize)
     }
 
-    /// Encode this request into the 4-byte ATP `TReq` User Bytes tuple.
-    public var userBytes: (UInt8, UInt8, UInt8, UInt8) {
-        (
+    /// Encode this request into the 4-byte ATP `TReq` User Bytes.
+    public var userBytes: UInt32 {
+        ATPHeader.userBytes(
             rawKindByte,
             UInt8(blockNumber & 0xFF),
             UInt8((blockNumber >> 8) & 0xFF),
@@ -407,15 +273,13 @@ public struct A2BootRequest: Sendable, Equatable {
         exactlyOnce: Bool = false,
         bitmap: UInt8 = 0x01
     ) -> Data {
-        let ctrl = A2BootATPHeader.funcTReq | (exactlyOnce ? A2BootATPHeader.flagXO : 0x00)
-        let header = A2BootATPHeader(
-            controlInfo: ctrl,
-            bitmapOrSeq: bitmap,
+        ATPPacketBuilder.requestPacket(
             transactionID: transactionID,
             userBytes: userBytes,
-            data: Data()
+            payload: Data(),
+            exactlyOnce: exactlyOnce,
+            bitmap: bitmap
         )
-        return header.encode()
     }
 }
 
@@ -443,9 +307,9 @@ public enum A2BootResponse: Sendable, Equatable {
         }
     }
 
-    /// 4-byte ATP `TResp` User Bytes tuple (`(statusByte, 0, 0, 0)`).
-    public var userBytes: (UInt8, UInt8, UInt8, UInt8) {
-        (statusByte, 0x00, 0x00, 0x00)
+    /// 4-byte ATP `TResp` User Bytes (`statusByte, 0, 0, 0`).
+    public var userBytes: UInt32 {
+        ATPHeader.userBytes(statusByte, 0x00, 0x00, 0x00)
     }
 
     /// Exact 512-byte ATP data payload for this response.
@@ -476,25 +340,23 @@ public enum A2BootResponse: Sendable, Equatable {
         sequence: UInt8 = 0,
         endOfMessage: Bool = true
     ) -> Data {
-        let ctrl = A2BootATPHeader.funcTResp | (endOfMessage ? A2BootATPHeader.flagEOM : 0x00)
-        let header = A2BootATPHeader(
-            controlInfo: ctrl,
-            bitmapOrSeq: sequence,
+        ATPPacketBuilder.responsePacket(
             transactionID: transactionID,
+            sequenceNumber: sequence,
             userBytes: userBytes,
-            data: wirePayload512
+            payload: wirePayload512,
+            endOfMessage: endOfMessage
         )
-        return header.encode()
     }
 
     /// Decode an incoming ATP `TResp` packet into `(isEOF, blockData)` for client & test consumers.
-    public static func parse(atpPacket: Data) -> (header: A2BootATPHeader, isEOF: Bool, payload: Data)? {
-        guard let header = A2BootATPHeader.parse(atpPacket), header.isResponse else {
+    public static func parse(atpPacket: Data) -> (header: ATPHeader, isEOF: Bool, payload: Data)? {
+        guard let header = ATPHeader(data: atpPacket), header.isResponse else {
             return nil
         }
         // Apple //e Workstation Card (`NetBoot_LC.s`: `lda Status`) tests byte 0 of returned user bytes.
-        let isEOF = header.userBytes.0 != A2BootConstants.statusOK
-        return (header, isEOF, header.data)
+        let isEOF = header.userByte(0) != A2BootConstants.statusOK
+        return (header, isEOF, header.payload)
     }
 }
 

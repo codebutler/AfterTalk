@@ -10,6 +10,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+public import AppleTalkCore
 
 /// Pure functions for validating ATP packets
 public enum ATPPacketValidator {

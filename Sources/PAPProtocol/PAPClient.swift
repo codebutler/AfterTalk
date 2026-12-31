@@ -160,8 +160,8 @@ public actor PAPConnection {
         self.connID = connID
         self.localSocket = localSocket
         self.peerAddress = peerAddress
-        self.localFlowQuantum = PAPATPControl.clampFlowQuantum(localFlowQuantum)
-        self.peerFlowQuantum = PAPATPControl.clampFlowQuantum(peerFlowQuantum)
+        self.localFlowQuantum = PAPFlowQuantum.clamp(localFlowQuantum)
+        self.peerFlowQuantum = PAPFlowQuantum.clamp(peerFlowQuantum)
         self.timing = timing
     }
 
@@ -588,7 +588,7 @@ public actor PAPConnection {
         if datagram.destinationSocket != 0, datagram.destinationSocket != localSocket {
             return
         }
-        guard let header = PAPATPHeader.parse(datagram.payload) else { return }
+        guard let header = ATPHeader(data: datagram.payload) else { return }
 
         let sender = AppleTalkAddress(
             network: datagram.sourceNet,
@@ -655,7 +655,7 @@ public actor PAPConnection {
 
     private func handleSendData(
         _ req: PAPSendDataRequest,
-        header: PAPATPHeader,
+        header: ATPHeader,
         sender: AppleTalkAddress,
         linkSource: [UInt8]?
     ) async {
@@ -871,7 +871,7 @@ public actor PAPClient {
                     && (datagram.sourceNet == sls.network || datagram.sourceNet == 0 || sls.network == 0)
                 if matchesSocket, matchesPeer,
                    datagram.protocolType == PAPConstants.ddpProtocolType,
-                   let header = PAPATPHeader.parse(datagram.payload),
+                   let header = ATPHeader(data: datagram.payload),
                    header.transactionID == tid,
                    let statusReply = PAPWire.parseStatus(header) {
                     return statusReply
@@ -909,7 +909,7 @@ public actor PAPClient {
             }
         }
 
-        let clampedQuantum = PAPATPControl.clampFlowQuantum(flowQuantum)
+        let clampedQuantum = PAPFlowQuantum.clamp(flowQuantum)
         let (io, localSocket, ownsSocket) = try await acquireSocket()
         let connID = allocateConnID()
         let startInstant = ContinuousClock.now
@@ -947,7 +947,7 @@ public actor PAPClient {
                                 && (datagram.sourceNet == sls.network || datagram.sourceNet == 0 || sls.network == 0)
                             if matchesSocket, matchesPeer,
                                datagram.protocolType == PAPConstants.ddpProtocolType,
-                               let header = PAPATPHeader.parse(datagram.payload),
+                               let header = ATPHeader(data: datagram.payload),
                                header.transactionID == tid,
                                header.connID == connID,
                                let parsed = PAPWire.parseOpenConnReply(header) {

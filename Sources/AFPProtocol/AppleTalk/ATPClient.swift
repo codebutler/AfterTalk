@@ -1,4 +1,3 @@
-public import BinaryParsing
 #if os(WASI)
 public import FoundationEssentials
 #else
@@ -92,7 +91,7 @@ actor ATPClient {
                     try await dispatcher.sendDDP(
                         destination: destination,
                         sourceSocket: sourceSocket,
-                        protocolType: ATPConstants.protocolType,
+                        protocolType: DDPConstants.protocolATP,
                         payload: packet
                     )
                 } catch {
@@ -171,7 +170,7 @@ actor ATPClient {
         try await dispatcher.sendDDP(
             destination: destination,
             sourceSocket: sourceSocket,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: packet
         )
     }
@@ -206,7 +205,7 @@ actor ATPClient {
             try await dispatcher.sendDDP(
                 destination: destination,
                 sourceSocket: sourceSocket,
-                protocolType: ATPConstants.protocolType,
+                protocolType: DDPConstants.protocolATP,
                 payload: packet
             )
         } catch {
@@ -236,10 +235,10 @@ actor ATPClient {
     ) async throws {
         let size = ATPPacketBuilder.maxUserData
         let count = max(1, (payload.count + size - 1) / size)
-        guard count <= ATPConstants.maxResponsePackets else {
+        guard count <= ATPPacketBuilder.maxResponsePackets else {
             throw AFPError.protocolError(
                 "an ATP response of \(payload.count) bytes needs \(count) packets, "
-                    + "more than the \(ATPConstants.maxResponsePackets) the protocol allows"
+                    + "more than the \(ATPPacketBuilder.maxResponsePackets) the protocol allows"
             )
         }
         // Per Inside AppleTalk Ch. 9 p. 9-13, a zero bitmap means the requester still expects
@@ -282,7 +281,7 @@ actor ATPClient {
         try await dispatcher.sendDDP(
             destination: destination,
             sourceSocket: sourceSocket,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: packet
         )
     }
@@ -300,7 +299,7 @@ actor ATPClient {
         try await dispatcher.sendDDP(
             destination: destination,
             sourceSocket: sourceSocket,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: packet
         )
     }
@@ -316,13 +315,6 @@ public struct ATPResponseTimeout: Error, CustomStringConvertible, Sendable {
     public var description: String { "no ATP response after \(attempts) attempts" }
 }
 
-/// DDP protocol type for ATP - not in ATPPacketBuilder since it's a DDP layer concept
-enum ATPConstants {
-    static let protocolType: UInt8 = 0x03
-    /// Inside AppleTalk, Chapter 9: a TResp message is limited to 8 packets (seq 0-7).
-    static let maxResponsePackets = 8
-}
-
 // Note: AEPConstants is now defined in AEPPacketBuilder.swift
 
 struct ATPParsedResponse {
@@ -330,42 +322,4 @@ struct ATPParsedResponse {
     let userBytes: UInt32
     let payload: Data
     let isEndOfMessage: Bool
-}
-
-public struct ATPHeader: Sendable {
-    public let control: UInt8
-    public let bitmapOrSeq: UInt8
-    public let transactionID: UInt16
-    public let userBytes: UInt32
-    public let payload: Data
-
-    public init(control: UInt8, bitmapOrSeq: UInt8, transactionID: UInt16, userBytes: UInt32, payload: Data) {
-        self.control = control
-        self.bitmapOrSeq = bitmapOrSeq
-        self.transactionID = transactionID
-        self.userBytes = userBytes
-        self.payload = payload
-    }
-
-    /// Parse an ATP header from raw data using BinaryParsing
-    public init?(data: Data) {
-        guard data.count >= ATPPacketBuilder.headerSize else { return nil }
-        do {
-            self = try data.withParserSpan { span in
-                try ATPHeader(parsing: &span)
-            }
-        } catch {
-            return nil
-        }
-    }
-
-    /// Parse from a ParserSpan (swift-binary-parsing)
-    public init(parsing input: inout ParserSpan) throws {
-        self.control = try UInt8(parsing: &input)
-        self.bitmapOrSeq = try UInt8(parsing: &input)
-        self.transactionID = try UInt16(parsingBigEndian: &input)
-        self.userBytes = try UInt32(parsingBigEndian: &input)
-        // Payload is the remaining data after the 8-byte header
-        self.payload = try Data(parsing: &input, byteCount: input.count)
-    }
 }

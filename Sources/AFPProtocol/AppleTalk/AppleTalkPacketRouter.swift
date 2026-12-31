@@ -77,7 +77,7 @@ public enum ATPResponseRouter {
     /// - Parameter datagram: The datagram to check
     /// - Returns: true if this is an ATP response
     public static func isATPResponse(datagram: AppleTalkDatagram) -> Bool {
-        guard datagram.protocolType == ATPConstants.protocolType,
+        guard datagram.protocolType == DDPConstants.protocolATP,
               datagram.payload.count >= ATPPacketBuilder.headerSize else {
             return false
         }
@@ -90,7 +90,7 @@ public enum ATPResponseRouter {
     /// - Parameter datagram: The datagram to check
     /// - Returns: true if this is an ATP request
     public static func isATPRequest(datagram: AppleTalkDatagram) -> Bool {
-        guard datagram.protocolType == ATPConstants.protocolType,
+        guard datagram.protocolType == DDPConstants.protocolATP,
               datagram.payload.count >= ATPPacketBuilder.headerSize else {
             return false
         }
@@ -109,7 +109,7 @@ public enum ATPHeaderExtractor {
     /// - Parameter datagram: DDP datagram containing ATP payload
     /// - Returns: Control byte, or nil if not ATP or too short
     public static func controlByte(from datagram: AppleTalkDatagram) -> UInt8? {
-        guard datagram.protocolType == ATPConstants.protocolType,
+        guard datagram.protocolType == DDPConstants.protocolATP,
               datagram.payload.count >= 1 else {
             return nil
         }
@@ -120,7 +120,7 @@ public enum ATPHeaderExtractor {
     /// - Parameter datagram: DDP datagram containing ATP payload
     /// - Returns: Transaction ID, or nil if not ATP or too short
     public static func transactionID(from datagram: AppleTalkDatagram) -> UInt16? {
-        guard datagram.protocolType == ATPConstants.protocolType,
+        guard datagram.protocolType == DDPConstants.protocolATP,
               datagram.payload.count >= 4 else {
             return nil
         }
@@ -132,7 +132,7 @@ public enum ATPHeaderExtractor {
     /// - Parameter datagram: DDP datagram containing ATP payload
     /// - Returns: Bitmap (for requests) or sequence number (for responses), or nil if not ATP
     public static func bitmapOrSequence(from datagram: AppleTalkDatagram) -> UInt8? {
-        guard datagram.protocolType == ATPConstants.protocolType,
+        guard datagram.protocolType == DDPConstants.protocolATP,
               datagram.payload.count >= 2 else {
             return nil
         }
@@ -143,7 +143,7 @@ public enum ATPHeaderExtractor {
     /// - Parameter datagram: DDP datagram containing ATP payload
     /// - Returns: 4-byte user bytes value, or nil if not ATP or too short
     public static func userBytes(from datagram: AppleTalkDatagram) -> UInt32? {
-        guard datagram.protocolType == ATPConstants.protocolType,
+        guard datagram.protocolType == DDPConstants.protocolATP,
               datagram.payload.count >= ATPPacketBuilder.headerSize else {
             return nil
         }
@@ -158,7 +158,7 @@ public enum ATPHeaderExtractor {
     /// - Parameter datagram: DDP datagram containing ATP payload
     /// - Returns: Payload data after ATP header, or nil if not ATP
     public static func payload(from datagram: AppleTalkDatagram) -> Data? {
-        guard datagram.protocolType == ATPConstants.protocolType,
+        guard datagram.protocolType == DDPConstants.protocolATP,
               datagram.payload.count >= ATPPacketBuilder.headerSize else {
             return nil
         }
@@ -169,7 +169,7 @@ public enum ATPHeaderExtractor {
     /// - Parameter datagram: The datagram to check
     /// - Returns: true if this is an ATP packet
     public static func isATP(_ datagram: AppleTalkDatagram) -> Bool {
-        return datagram.protocolType == ATPConstants.protocolType
+        return datagram.protocolType == DDPConstants.protocolATP
     }
 }
 

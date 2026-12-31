@@ -9,6 +9,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
+import AppleTalkCore
 
 /// Pure functions for validating and parsing ASP requests
 public enum ASPRequestValidator {

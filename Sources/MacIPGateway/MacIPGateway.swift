@@ -751,7 +751,7 @@ public actor MacIPGateway {
     // MARK: - KIP / MacIPGP ATP Control Plane
 
     private func handleKIPATPDatagram(_ datagram: AppleTalkDatagram) async {
-        guard let atp = KIPATPHeader.parse(datagram.payload) else { return }
+        guard let atp = ATPHeader(data: datagram.payload) else { return }
         let requester = AppleTalkAddress(
             network: datagram.sourceNet,
             node: datagram.sourceNode,
@@ -774,7 +774,7 @@ public actor MacIPGateway {
 
         // If XO duplicate TReq, re-send cached reply without re-executing!
         let xoKey = XOKey(requester: requester, transactionID: atp.transactionID)
-        if atp.isXO, var cached = xoCache[xoKey] {
+        if atp.isExactlyOnce, var cached = xoCache[xoKey] {
             // Ch. 9 pp. 9-24 to 9-25: each retransmission restarts the release timer.
             cached.lastActivityAt = now
             xoCache[xoKey] = cached
@@ -787,7 +787,7 @@ public actor MacIPGateway {
             return
         }
 
-        guard let request = KIPControlMessage.parse(atp.data) else { return }
+        guard let request = KIPControlMessage.parse(atp.payload) else { return }
         if request.knownOpcode == .ipName {
             // A resolver may take many seconds to give up, and the receive loop carries all IP
             // traffic. Repeats of a request being answered, and ones past the limit, are dropped:
@@ -805,7 +805,7 @@ public actor MacIPGateway {
 
     private func answerNameRequest(
         _ request: KIPControlMessage,
-        atp: KIPATPHeader,
+        atp: ATPHeader,
         key: XOKey,
         linkSource: [UInt8]?,
         generation: UInt64
@@ -818,19 +818,18 @@ public actor MacIPGateway {
 
     private func sendKIPReply(
         _ responseMessage: KIPControlMessage,
-        to atp: KIPATPHeader,
+        to atp: ATPHeader,
         key: XOKey,
         linkSource: [UInt8]?
     ) async {
-        let atpReply = KIPATPHeader.buildResponse(
+        let atpReply = ATPPacketBuilder.responsePacket(
             transactionID: atp.transactionID,
             sequenceNumber: 0,
-            eom: true,
-            userBytes: (0x00, 0x01, 0x00, 0x00),
-            data: responseMessage.encode()
+            userBytes: MacIPConstants.atpUserBytes,
+            payload: responseMessage.encode()
         )
 
-        if atp.isXO {
+        if atp.isExactlyOnce {
             if xoCache.count >= Self.maxCachedReplies,
                let oldest = xoCache.min(by: { $0.value.lastActivityAt < $1.value.lastActivityAt }) {
                 xoCache.removeValue(forKey: oldest.key)
@@ -838,7 +837,7 @@ public actor MacIPGateway {
             xoCache[key] = CachedXOReply(
                 payload: atpReply,
                 lastActivityAt: Date(),
-                releaseTimeout: atp.releaseTimeoutSeconds
+                releaseTimeout: TimeInterval(atp.releaseTimeout.seconds)
             )
         }
 

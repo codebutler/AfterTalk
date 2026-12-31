@@ -487,7 +487,7 @@ public actor TimeLordServer {
     /// Process a single ATP packet (`TReq` or `TRel`) for TimeLord per *Inside AppleTalk, 2nd Ed.*,
     /// Ch. 9 (pp. 9-5–9-8, 9-15, 9-24–9-25) and Netatalk `timelord.c`.
     private func handleATPDatagram(_ datagram: AppleTalkDatagram) async {
-        guard let atp = TimeLordATPHeader.parse(datagram.payload) else { return }
+        guard let atp = ATPHeader(data: datagram.payload) else { return }
         let requester = AppleTalkAddress(
             network: datagram.sourceNet,
             node: datagram.sourceNode,
@@ -512,7 +512,7 @@ public actor TimeLordServer {
         // Ch. 9 pp. 9-6–9-7, 9-24–9-25: if an XO TReq matches an active RspCB, retransmit the
         // cached TResp without re-executing the command and reset the RspCB release timer.
         let xoKey = XOKey(requester: requester, transactionID: atp.transactionID)
-        if atp.isXO, var cached = xoCache[xoKey] {
+        if atp.isExactlyOnce, var cached = xoCache[xoKey] {
             cached.lastActivityAt = now
             xoCache[xoKey] = cached
             await sendReply(cached.payload, to: requester, replyingTo: datagram.linkSource)
@@ -556,7 +556,7 @@ public actor TimeLordServer {
         }
 
         let replyPayload = response.encodeATPResponse(transactionID: atp.transactionID)
-        if atp.isXO {
+        if atp.isExactlyOnce {
             // Requester addresses are unauthenticated, so bound the RspCBs that lost or missing
             // TRels leave behind. Losing one is harmless: every request here is read-only.
             if xoCache.count >= Self.maxCachedReplies,
@@ -567,7 +567,7 @@ public actor TimeLordServer {
             xoCache[xoKey] = CachedXOReply(
                 payload: replyPayload,
                 lastActivityAt: now,
-                releaseTimeout: atp.trelTimeoutSeconds
+                releaseTimeout: TimeInterval(atp.releaseTimeout.seconds)
             )
         }
 
@@ -695,14 +695,14 @@ public enum TimeLordClient {
                 guard datagram.protocolType == DDPConstants.protocolATP,
                       datagram.destinationSocket == localSocket,
                       isFromServer(datagram, serverAddress),
-                      let atp = TimeLordATPHeader.parse(datagram.payload),
+                      let atp = ATPHeader(data: datagram.payload),
                       atp.isResponse,
                       atp.transactionID == transactionID else {
                     continue
                 }
                 if xo {
                     // Ch. 9 pp. 9-6, 9-23: release responder's XO RspCB once all response packets arrive.
-                    let trel = TimeLordATPHeader.buildRelease(transactionID: transactionID)
+                    let trel = ATPPacketBuilder.releasePacket(transactionID: transactionID)
                     try? await io.sendDDP(
                         destination: serverAddress,
                         sourceSocket: localSocket,

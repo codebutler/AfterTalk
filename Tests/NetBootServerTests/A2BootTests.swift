@@ -47,10 +47,7 @@ struct A2BootWireTests {
     func testRequestUserBytesAndATPFraming() throws {
         // Block 258 (0x0102) -> userBytes = [0x03, 0x02, 0x01, 0x00], offset = 258 * 512 = 132,096
         let req = A2BootRequest(kind: .proDOS16Image, blockNumber: 0x0102)
-        #expect(req.userBytes.0 == 0x03)
-        #expect(req.userBytes.1 == 0x02) // low byte
-        #expect(req.userBytes.2 == 0x01) // high byte
-        #expect(req.userBytes.3 == 0x00)
+        #expect(req.userBytes == 0x0302_0100) // kind, block low byte, block high byte, 0
         #expect(req.fileOffset == 132_096)
 
         // ALO TReq (matches NetBoot_LC.s ATP flags = $00)
@@ -66,12 +63,12 @@ struct A2BootWireTests {
         let xoPkt = req.encodeATPPacket(transactionID: 0xABCD, exactlyOnce: true, bitmap: 0x01)
         #expect(xoPkt[0] == 0x60)
 
-        let parsedHeader = try #require(A2BootATPHeader.parse(xoPkt))
+        let parsedHeader = try #require(ATPHeader(data: xoPkt))
         #expect(parsedHeader.isRequest)
-        #expect(parsedHeader.isXO)
-        #expect(!parsedHeader.isEOM)
+        #expect(parsedHeader.isExactlyOnce)
+        #expect(!parsedHeader.isEndOfMessage)
         #expect(parsedHeader.transactionID == 0xABCD)
-        let roundTripped = A2BootRequest(userBytes: parsedHeader.userBytes)
+        let roundTripped = A2BootRequest(atp: parsedHeader)
         #expect(roundTripped == req)
     }
 
@@ -146,7 +143,7 @@ struct A2BootWireTests {
         #expect(store.handle(request: A2BootRequest(kind: .appleIIeBootBlocks, blockNumber: 2)) == .eof(partialData: iieBlocks.subdata(in: 1024..<1200)))
 
         // Unknown boot kind 0x09 returns badRequest
-        let badReq = A2BootRequest(userBytes: (0x09, 0x00, 0x00, 0x00))
+        let badReq = A2BootRequest(atp: ATPHeader(control: ATPPacketBuilder.requestControl, bitmapOrSeq: 1, transactionID: 1, userBytes: 0x0900_0000))
         #expect(store.handle(request: badReq) == .badRequest(message: A2BootConstants.badRequestMessage))
     }
 }
@@ -300,12 +297,7 @@ struct A2BootLoopbackTests {
             #expect(gotReply)
         }
         // Send TRel to free server RspCB
-        let trel = A2BootATPHeader(
-            controlInfo: A2BootATPHeader.funcTRel,
-            bitmapOrSeq: 0,
-            transactionID: dupTID,
-            userBytes: (0, 0, 0, 0)
-        ).encode()
+        let trel = ATPPacketBuilder.releasePacket(transactionID: dupTID)
         try await clientIO.sendDDP(
             destination: srvAddr,
             sourceSocket: clientSocket,

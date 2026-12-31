@@ -85,19 +85,11 @@ public protocol TimbuktuTransportProvider: Sendable {
     func openStream(port: UInt16, timeout: Duration) async throws -> any TimbuktuStreamTransport
 }
 
-// MARK: - Minimal ATP Header Codec (Inside AppleTalk Ch. 9 Fig. 9-7)
+// MARK: - Timbuktu over ATP
 
-/// Single-packet AppleTalk Transaction Protocol (ATP, DDP type `3`) header codec used by
-/// `TimbuktuAppleTalkTransportProvider` for `0x0023` / `0x0020` transactions
+/// How Timbuktu puts its `0x0023` / `0x0020` messages into single-packet ATP transactions
 /// (*Inside AppleTalk, Second Edition*, Ch. 9 Fig. 9-7 p. 9-14).
 internal enum TimbuktuATP {
-    static let ddpTypeATP: UInt8 = 3
-    static let headerSize = 8
-    static let funcMask: UInt8 = 0xC0
-    static let funcTReq: UInt8 = 0x40
-    static let funcTResp: UInt8 = 0x80
-    static let flagEOM: UInt8 = 0x10
-
     /// Encodes a single-response ALO ATP `TReq` carrying a Timbuktu request `payload` (up to 508 B).
     ///
     /// **Verified Wire Layout (`AppleTalk_Transport_DropIn.pef` `FUN_1000b3f4`/`FUN_1000b0c4` +
@@ -107,43 +99,15 @@ internal enum TimbuktuATP {
     /// (`ddp[21...]`), while `OTSndUReply` (`FUN_1000ac24`) prepends 4 zero bytes so replies
     /// place `00 00 00 00` in `TResp.userBytes` and the full Timbuktu reply in `TResp.data`!
     static func encodeTReq(tid: UInt16, payload: Data) -> Data {
-        let userByteCount = min(4, payload.count)
-        let dataTail = payload.dropFirst(userByteCount)
-        var out = Data(capacity: headerSize + dataTail.count)
-        // Control byte: Func=01 (TReq = 0x40), XO=0 (ALO), EOM=0, STS=0, TRel=0
-        out.append(funcTReq)
-        // Bitmap: bit 0 set -> request up to 1 response packet (seqNum 0)
-        out.append(0x01)
-        // Transaction ID (big-endian)
-        out.append(UInt8((tid >> 8) & 0xFF))
-        out.append(UInt8(tid & 0xFF))
-        // ATP userBytes (bytes 4..7): first 4 bytes of Timbuktu request (zero-padded if < 4 B)
-        for i in 0..<4 {
-            if i < userByteCount {
-                out.append(payload[payload.startIndex + i])
-            } else {
-                out.append(0x00)
-            }
-        }
-        // ATP data (bytes 8..): remaining Timbuktu request bytes
-        out.append(dataTail)
-        return out
-    }
-
-    /// Decodes an ATP `TResp` packet, returning `(tid, seqNum, userBytes, data)` if valid.
-    static func decodeTResp(_ raw: Data) -> (tid: UInt16, seqNum: UInt8, userBytes: UInt32, data: Data)? {
-        guard raw.count >= headerSize else { return nil }
-        let base = raw.startIndex
-        let control = raw[base]
-        guard (control & funcMask) == funcTResp else { return nil }
-        let seqNum = raw[base + 1]
-        let tid = (UInt16(raw[base + 2]) << 8) | UInt16(raw[base + 3])
-        let userBytes = (UInt32(raw[base + 4]) << 24)
-            | (UInt32(raw[base + 5]) << 16)
-            | (UInt32(raw[base + 6]) << 8)
-            | UInt32(raw[base + 7])
-        let payload = Data(raw[(base + headerSize)..<raw.endIndex])
-        return (tid, seqNum, userBytes, payload)
+        // The first 4 bytes of the Timbuktu request, zero-padded if there are fewer.
+        let start = [UInt8](payload.prefix(4)) + [0, 0, 0, 0]
+        return ATPPacketBuilder.requestPacket(
+            transactionID: tid,
+            userBytes: ATPHeader.userBytes(start[0], start[1], start[2], start[3]),
+            payload: Data(payload.dropFirst(4)),
+            exactlyOnce: false,
+            bitmap: ATPPacketBuilder.bitmapSingle
+        )
     }
 
     /// Normalizes a raw ATP `TResp` payload to handle the Open Transport ATP 4-byte reply quirk
@@ -220,7 +184,7 @@ public final class TimbuktuAppleTalkTransportProvider: TimbuktuTransportProvider
             try await socket.sendDDP(
                 destination: hostAddress,
                 sourceSocket: socket.number,
-                protocolType: TimbuktuATP.ddpTypeATP,
+                protocolType: DDPConstants.protocolATP,
                 payload: treq
             )
             let attemptDeadline = min(deadline, ContinuousClock.now.advanced(by: perAttempt))
@@ -245,7 +209,7 @@ public final class TimbuktuAppleTalkTransportProvider: TimbuktuTransportProvider
                     try await Task.sleep(for: .milliseconds(2))
                     continue
                 }
-                guard dgram.protocolType == TimbuktuATP.ddpTypeATP,
+                guard dgram.protocolType == DDPConstants.protocolATP,
                       dgram.destinationSocket == socket.number,
                       dgram.sourceNode == hostAddress.node else {
                     continue
@@ -253,13 +217,13 @@ public final class TimbuktuAppleTalkTransportProvider: TimbuktuTransportProvider
                 if hostAddress.network != 0 && dgram.sourceNet != 0 && dgram.sourceNet != hostAddress.network {
                     continue
                 }
-                guard let tresp = TimbuktuATP.decodeTResp(dgram.payload),
-                      tresp.tid == tid,
-                      tresp.seqNum == 0 else {
+                guard let response = ATPHeader(data: dgram.payload), response.isResponse,
+                      response.transactionID == tid,
+                      response.bitmapOrSeq == 0 else {
                     continue
                 }
-                transportLogger.debug("ATP TResp tid=\(tid) userBytes=0x\(String(tresp.userBytes, radix: 16)) dataLen=\(tresp.data.count)")
-                return TimbuktuATP.normalizeATPReplyPayload(tresp.data)
+                transportLogger.debug("ATP TResp tid=\(tid) userBytes=0x\(String(response.userBytes, radix: 16)) dataLen=\(response.payload.count)")
+                return TimbuktuATP.normalizeATPReplyPayload(response.payload)
             }
             if attempt == attempts - 1 {
                 throw TimbuktuError.timeout("ATP transaction to \(endpointDescription)")
@@ -343,7 +307,7 @@ public final class TimbuktuAppleTalkIOTransportProvider: TimbuktuTransportProvid
             try await io.sendDDP(
                 destination: hostAddress,
                 sourceSocket: localSocket,
-                protocolType: TimbuktuATP.ddpTypeATP,
+                protocolType: DDPConstants.protocolATP,
                 payload: treq
             )
             let attemptDeadline = min(deadline, ContinuousClock.now.advanced(by: perAttempt))
@@ -368,7 +332,7 @@ public final class TimbuktuAppleTalkIOTransportProvider: TimbuktuTransportProvid
                     try await Task.sleep(for: .milliseconds(2))
                     continue
                 }
-                guard dgram.protocolType == TimbuktuATP.ddpTypeATP,
+                guard dgram.protocolType == DDPConstants.protocolATP,
                       dgram.destinationSocket == localSocket,
                       dgram.sourceNode == hostAddress.node else {
                     continue
@@ -376,12 +340,12 @@ public final class TimbuktuAppleTalkIOTransportProvider: TimbuktuTransportProvid
                 if hostAddress.network != 0 && dgram.sourceNet != 0 && dgram.sourceNet != hostAddress.network {
                     continue
                 }
-                guard let tresp = TimbuktuATP.decodeTResp(dgram.payload),
-                      tresp.tid == tid,
-                      tresp.seqNum == 0 else {
+                guard let response = ATPHeader(data: dgram.payload), response.isResponse,
+                      response.transactionID == tid,
+                      response.bitmapOrSeq == 0 else {
                     continue
                 }
-                return TimbuktuATP.normalizeATPReplyPayload(tresp.data)
+                return TimbuktuATP.normalizeATPReplyPayload(response.payload)
             }
             if attempt == attempts - 1 {
                 throw TimbuktuError.timeout("ATP transaction to \(endpointDescription)")

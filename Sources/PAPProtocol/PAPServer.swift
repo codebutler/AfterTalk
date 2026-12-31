@@ -72,7 +72,7 @@ public struct PAPServerConfiguration: Sendable, Equatable {
         self.nbpType = nbpType ?? printerType.nbpType
         self.additionalNBPTypes = additionalNBPTypes ?? printerType.aliasNBPTypes
         self.zone = zone
-        self.flowQuantum = PAPATPControl.clampFlowQuantum(flowQuantum)
+        self.flowQuantum = PAPFlowQuantum.clamp(flowQuantum)
         self.maxConcurrentJobs = max(1, maxConcurrentJobs)
         self.idleStatus = idleStatus ?? printerType.defaultIdleStatus
         self.busyStatus = busyStatus ?? printerType.defaultBusyStatus
@@ -859,7 +859,7 @@ public actor PAPServer {
         }
 
         guard datagram.protocolType == PAPConstants.ddpProtocolType else { return }
-        guard let header = PAPATPHeader.parse(datagram.payload) else { return }
+        guard let header = ATPHeader(data: datagram.payload) else { return }
 
         // On single-socket-bound transports (`XPCDDPDatagramIO`), active PAP connections share
         // `SLS` as their `Rs` socket; route non-SLS session packets (`SendData`, `Data`, `Tickle`,
@@ -885,7 +885,7 @@ public actor PAPServer {
 
         switch function {
         case .sendStatus:
-            guard header.userByte0 == 0 else { return }
+            guard header.userByte(0) == 0 else { return }
             papServerLogger.debug("PAPServer '\(configuration.printerName)' RX SendStatus from \(requester) tid=\(header.transactionID) replyStatusLen=\(currentStatusBytes.count)")
             let reply = PAPWire.buildStatus(transactionID: header.transactionID, statusBytes: currentStatusBytes)
             await sendSLSPacket(reply, to: requester, replyingTo: datagram.linkSource)
