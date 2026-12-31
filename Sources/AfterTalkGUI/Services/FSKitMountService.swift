@@ -299,7 +299,7 @@ final class FSKitMountService {
             try service.register()
             refreshHelperStatus()
             statusMessage = helperStatus == .requiresApproval
-                ? "Helper registered — approve it in System Settings → Login Items & Extensions."
+                ? "Helper registered — approve it in System Settings > Login Items & Extensions."
                 : "AfterTalk Helper enabled."
         } catch {
             helperStatus = .error(error.localizedDescription)

@@ -18,6 +18,7 @@
 #if !os(WASI)
 
 import Testing
+import TestSupport
 import Foundation
 @testable import AFPServer
 @testable import AFPProtocol
@@ -25,13 +26,6 @@ import Utilities
 
 @Suite("Workstream 06 AFP/AppleShare RE Fixes (Server & Loopback)")
 struct AFPServerREFixesTests {
-
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-re06-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     // MARK: - Server-Side DHCAST128 UAM
 

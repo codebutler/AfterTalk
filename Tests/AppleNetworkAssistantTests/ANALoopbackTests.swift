@@ -12,44 +12,18 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleNetworkAssistant
 import AppleTalkCore
-
-/// In-memory virtual Ethernet switch interconnecting `AppleTalkNode` instances.
-private final class ANATestSwitch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ports: [(mac: [UInt8], device: QueuedFrameDevice)] = []
-
-    func makeNode(_ id: UInt8) -> AppleTalkNode {
-        let mac: [UInt8] = [0x02, 0xAA, 0x4E, 0x41, 0x00, id]
-        let device = QueuedFrameDevice { [weak self] frame in
-            self?.forward(frame, from: mac)
-        }
-        lock.withLock { ports.append((mac, device)) }
-        return AppleTalkNode(device: device, mac: mac)
-    }
-
-    private func forward(_ frame: Data, from source: [UInt8]) {
-        guard frame.count >= 14 else { return }
-        let dst = Array(frame.prefix(6))
-        let isMulticast = (dst[0] & 0x01) != 0
-        let targets = lock.withLock {
-            ports.filter { $0.mac != source && (isMulticast || $0.mac == dst) }
-        }
-        for port in targets {
-            port.device.deliver(frame)
-        }
-    }
-}
 
 @Suite("Authentic NetCommander End-to-End DDP & UDP Loopback", .timeLimit(.minutes(1)))
 struct ANALoopbackTests {
 
     @Test func classicANA4AppleTalkDDPSocket0x27AndMLS20Loopback() async throws {
-        let lan = ANATestSwitch()
-        let adminNode = lan.makeNode(1)
-        let mac1Node = lan.makeNode(2)
-        let mac2Node = lan.makeNode(3)
+        let lan = VirtualEthernet()
+        let adminNode = lan.node(1)
+        let mac1Node = lan.node(2)
+        let mac2Node = lan.node(3)
         defer {
             adminNode.close()
             mac1Node.close()
@@ -228,9 +202,9 @@ struct ANALoopbackTests {
     }
 
     @Test func classicANA3FallbackAndLegacyCLUTRectStreamingOverDDP() async throws {
-        let lan = ANATestSwitch()
-        let adminNode = lan.makeNode(10)
-        let macNode = lan.makeNode(11)
+        let lan = VirtualEthernet()
+        let adminNode = lan.node(10)
+        let macNode = lan.node(11)
         defer { adminNode.close(); macNode.close() }
 
         _ = try await adminNode.start()

@@ -17,6 +17,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleTalkCore
 @testable import AppleTalkRouter
 @testable import AppleTalkP2P
@@ -25,42 +26,6 @@ import AFPServer
 /// How long to wait for a step that normally takes milliseconds. GitHub's macOS runners have stopped
 /// the whole test process for more than 20 seconds, during which the clock goes on.
 private let patience = Duration.seconds(60)
-
-/// Deterministic in-memory L2 Ethernet switch connecting `QueuedFrameDevice` ports for
-/// zero-root end-to-end EtherTalk + AppleTalkRouter + P2PManager tests.
-private final class AutoBridgeTestSwitch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ports: [(mac: [UInt8], deliver: @Sendable (Data) -> Void)] = []
-    private var taps: [@Sendable (Data, [UInt8]) -> Void] = []
-
-    func tap(_ observe: @escaping @Sendable (Data, [UInt8]) -> Void) {
-        lock.withLock { taps.append(observe) }
-    }
-
-    func attachDevice(mac: [UInt8]) -> QueuedFrameDevice {
-        let dev = QueuedFrameDevice { [weak self] frame in
-            self?.forward(frame, from: mac)
-        }
-        lock.withLock {
-            ports.append((mac: mac, deliver: { dev.deliver($0) }))
-        }
-        return dev
-    }
-
-    func forward(_ frame: Data, from source: [UInt8]) {
-        guard frame.count >= 14 else { return }
-        let dst = Array(frame.prefix(6))
-        let isMulticast = (dst[0] & 0x01) != 0
-        let (targets, observers) = lock.withLock {
-            (
-                ports.filter { $0.mac != source && (isMulticast || $0.mac == dst) },
-                taps
-            )
-        }
-        for obs in observers { obs(frame, source) }
-        for port in targets { port.deliver(frame) }
-    }
-}
 
 private enum MockInterfaceOpenError: Error, LocalizedError {
     case bpfPermissionDenied(String)
@@ -143,12 +108,12 @@ struct P2PAutoLANBridgeTests {
 
     @Test("Auto-started soft-seed LAN bridge lets a local Classic Mac discover and exchange NBP + AEP DDP with a remote P2P peer")
     func autoStartSoftSeedBridgeEndToEndDiscoveryAndDDP() async throws {
-        let lanSwitchA = AutoBridgeTestSwitch()
+        let lanSwitchA = VirtualEthernet()
         let hubAMac: [UInt8] = [0x02, 0x39, 0x90, 0x00, 0x00, 0x01]
         let classicMacAddr: [UInt8] = [0x02, 0x39, 0x90, 0x00, 0x00, 0x10]
 
-        let hubADev = lanSwitchA.attachDevice(mac: hubAMac)
-        let classicMacDev = lanSwitchA.attachDevice(mac: classicMacAddr)
+        let hubADev = lanSwitchA.attach(mac: hubAMac)
+        let classicMacDev = lanSwitchA.attach(mac: classicMacAddr)
         defer {
             hubADev.close()
             classicMacDev.close()
@@ -156,11 +121,11 @@ struct P2PAutoLANBridgeTests {
 
         // Peer B also runs an in-memory local switch so Peer B hosts a real responder Classic Mac
         // in "PeerBZone" (Net 220-220) bridged through Peer B's own auto-started soft-seed router!
-        let lanSwitchB = AutoBridgeTestSwitch()
+        let lanSwitchB = VirtualEthernet()
         let hubBMac: [UInt8] = [0x02, 0x39, 0x91, 0x00, 0x00, 0x01]
         let remoteMacAddr: [UInt8] = [0x02, 0x39, 0x91, 0x00, 0x00, 0x20]
-        let hubBDev = lanSwitchB.attachDevice(mac: hubBMac)
-        let remoteMacDev = lanSwitchB.attachDevice(mac: remoteMacAddr)
+        let hubBDev = lanSwitchB.attach(mac: hubBMac)
+        let remoteMacDev = lanSwitchB.attach(mac: remoteMacAddr)
         defer {
             hubBDev.close()
             remoteMacDev.close()
@@ -449,11 +414,11 @@ struct P2PAutoLANBridgeTests {
 
     @Test("Auto-bridge joins existing LAN seed router non-seed with zero conflicting seed frames and blocks GlobalTalk 5000 from P2P")
     func existingLANRouterJoinedNonSeedAndBlocksGlobalTalk() async throws {
-        let lanSwitch = AutoBridgeTestSwitch()
+        let lanSwitch = VirtualEthernet()
         let airMac: [UInt8] = [0x02, 0xAA, 0x30, 0x00, 0x00, 0x42]
         let hostAMac: [UInt8] = [0x02, 0xAA, 0x30, 0x00, 0x00, 0x01]
-        let airDev = lanSwitch.attachDevice(mac: airMac)
-        let hostADev = lanSwitch.attachDevice(mac: hostAMac)
+        let airDev = lanSwitch.attach(mac: airMac)
+        let hostADev = lanSwitch.attach(mac: hostAMac)
         defer {
             airDev.close()
             hostADev.close()
@@ -462,9 +427,9 @@ struct P2PAutoLANBridgeTests {
         // Pre-existing Apple Internet Router on the LAN:
         // - Authoritatively seeds `300-305` ("HomeLAN") on en0
         // - Also routes external GlobalTalk net `5000-5000` ("GlobalTalk") on a second port!
-        let globalTalkSwitch = AutoBridgeTestSwitch()
+        let globalTalkSwitch = VirtualEthernet()
         let airGlobalMac: [UInt8] = [0x02, 0xAA, 0x50, 0x00, 0x00, 0x42]
-        let airGlobalDev = globalTalkSwitch.attachDevice(mac: airGlobalMac)
+        let airGlobalDev = globalTalkSwitch.attach(mac: airGlobalMac)
         defer { airGlobalDev.close() }
 
         let airHomeCfg = RouterPortConfig(
@@ -502,8 +467,8 @@ struct P2PAutoLANBridgeTests {
         // seed traffic (AARP, RTMP, or ZIP claiming fallback range 100-105 or "FallbackZone")!
         let conflictLock = NSLock()
         nonisolated(unsafe) var hostAConflictViolations: [String] = []
-        lanSwitch.tap { frame, srcMac in
-            guard srcMac == hostAMac, let parsed = EtherTalkFramer.parse(frame) else { return }
+        lanSwitch.tap { frame in
+            guard Array(frame.dropFirst(6).prefix(6)) == hostAMac, let parsed = EtherTalkFramer.parse(frame) else { return }
             if !parsed.isAppleTalk, let aarp = AARPHelper.parse(parsed.payload) {
                 let srcNet = (UInt16(aarp.sourceProto[1]) << 8) | UInt16(aarp.sourceProto[2])
                 let tgtNet = (UInt16(aarp.targetProto[1]) << 8) | UInt16(aarp.targetProto[2])
@@ -564,9 +529,9 @@ struct P2PAutoLANBridgeTests {
         )
 
         // Peer B runs an in-memory router so we can inspect the exact routes/zones Host A exports to Peer B!
-        let peerBSwitch = AutoBridgeTestSwitch()
+        let peerBSwitch = VirtualEthernet()
         let peerBMac: [UInt8] = [0x02, 0xBB, 0x40, 0x00, 0x00, 0x01]
-        let peerBDev = peerBSwitch.attachDevice(mac: peerBMac)
+        let peerBDev = peerBSwitch.attach(mac: peerBMac)
         defer { peerBDev.close() }
 
         let managerA = P2PManager(
@@ -696,9 +661,9 @@ struct P2PAutoLANBridgeTests {
 
     @Test("User-managed AppleTalkRouter takes precedence and is NOT stopped when P2P disconnects or stops")
     func userManagedRouterTakesPrecedenceAndSurvivesP2PDisconnect() async throws {
-        let userSwitch = AutoBridgeTestSwitch()
+        let userSwitch = VirtualEthernet()
         let userMac: [UInt8] = [0x02, 0xCC, 0x10, 0x00, 0x00, 0x01]
-        let userDev = userSwitch.attachDevice(mac: userMac)
+        let userDev = userSwitch.attach(mac: userMac)
         defer { userDev.close() }
 
         let userPortCfg = RouterPortConfig(
@@ -816,9 +781,9 @@ struct P2PAutoLANBridgeTests {
 
     @Test("Rapid start/disconnect/stop races never leave a lingering P2PRouterPort on a user router")
     func rapidTeardownNeverLeavesLingeringP2PRouterPort() async throws {
-        let lanSwitch = AutoBridgeTestSwitch()
+        let lanSwitch = VirtualEthernet()
         let userMac: [UInt8] = [0x02, 0xCC, 0x10, 0x00, 0x00, 0x02]
-        let userDev = lanSwitch.attachDevice(mac: userMac)
+        let userDev = lanSwitch.attach(mac: userMac)
         defer { userDev.close() }
 
         let userPortCfg = RouterPortConfig(
@@ -935,9 +900,9 @@ struct P2PAutoLANBridgeTests {
     @Test("Auto-bridge tears down when Bridge is turned off on all peers, respects opt-out, and falls back gracefully on interface open failure")
     func autoTeardownOptOutAndGracefulFallback() async throws {
         // Case A: Auto-start & auto-teardown when last bridged peer turns off allowRouterBridge
-        let lanSwitch = AutoBridgeTestSwitch()
+        let lanSwitch = VirtualEthernet()
         let mac: [UInt8] = [0x02, 0xDD, 0x10, 0x00, 0x00, 0x01]
-        let dev = lanSwitch.attachDevice(mac: mac)
+        let dev = lanSwitch.attach(mac: mac)
         defer { dev.close() }
 
         let idA = try NodeIdentity()
@@ -1037,11 +1002,11 @@ struct P2PAutoLANBridgeTests {
         // Host A bridges a local EtherTalk LAN via auto soft-seed (no manual router).
         // Peer B is a standalone P2P node (no local AppleTalkRouter) hosting AFPServerCore
         // on its P2PAppleTalkService in zone "RemoteFriend".
-        let lanSwitch = AutoBridgeTestSwitch()
+        let lanSwitch = VirtualEthernet()
         let hostAMac: [UInt8] = [0x02, 0xEE, 0x10, 0x00, 0x00, 0x01]
         let classicMac: [UInt8] = [0x02, 0xEE, 0x10, 0x00, 0x00, 0x02]
-        let hostADev = lanSwitch.attachDevice(mac: hostAMac)
-        let classicMacDev = lanSwitch.attachDevice(mac: classicMac)
+        let hostADev = lanSwitch.attach(mac: hostAMac)
+        let classicMacDev = lanSwitch.attach(mac: classicMac)
         defer {
             hostADev.close()
             classicMacDev.close()

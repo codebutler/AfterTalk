@@ -6,43 +6,8 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleTalkCore
-
-/// Virtual Ethernet switch for ADSP end-to-end tests with optional packet fault injection.
-final class ADSPTestSwitch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ports: [(mac: [UInt8], device: QueuedFrameDevice)] = []
-    private var dropPredicate: (@Sendable (Data) -> Bool)?
-
-    func node(_ last: UInt8) -> AppleTalkNode {
-        let mac: [UInt8] = [0x02, 0xAD, 0x50, 0x00, 0x00, last]
-        let device = QueuedFrameDevice { [weak self] frame in self?.forward(frame, from: mac) }
-        lock.withLock { ports.append((mac, device)) }
-        var limits = AppleTalkNode.Limits()
-        limits.aarpProbeIntervalSeconds = 0.005
-        return AppleTalkNode(device: device, mac: mac, limits: limits)
-    }
-
-    func setDropPredicate(_ predicate: (@Sendable (Data) -> Bool)?) {
-        lock.withLock { dropPredicate = predicate }
-    }
-
-    private func forward(_ frame: Data, from source: [UInt8]) {
-        guard frame.count >= 14 else { return }
-        let predicate = lock.withLock { dropPredicate }
-        if let predicate, predicate(frame) {
-            return
-        }
-        let destination = Array(frame.prefix(6))
-        let multicast = destination[0] & 0x01 != 0
-        let targets = lock.withLock {
-            ports.filter { $0.mac != source && (multicast || $0.mac == destination) }
-        }
-        for port in targets {
-            port.device.deliver(frame)
-        }
-    }
-}
 
 private func fastADSPConfig(
     receiveBufferSize: UInt16 = 8192,
@@ -86,7 +51,7 @@ private func receiveExactBytes(
 @Suite("ADSP End-to-End Transport", .timeLimit(.minutes(1)))
 struct ADSPTransportTests {
     @Test func bidirectionalStreamingAndAttentionLoopback() async throws {
-        let lan = ADSPTestSwitch()
+        let lan = VirtualEthernet()
         let serverNode = lan.node(1)
         let clientNode = lan.node(2)
         defer { serverNode.close(); clientNode.close() }
@@ -180,7 +145,7 @@ struct ADSPTransportTests {
     }
 
     @Test func listenerMultiplexesMultipleClientsAndHonorsOpenFilter() async throws {
-        let lan = ADSPTestSwitch()
+        let lan = VirtualEthernet()
         let serverNode = lan.node(1)
         let clientNodeA = lan.node(2)
         let clientNodeB = lan.node(3)
@@ -232,7 +197,7 @@ struct ADSPTransportTests {
     }
 
     @Test func slidingWindowSmallBufferAndPacketLossRecovery() async throws {
-        let lan = ADSPTestSwitch()
+        let lan = VirtualEthernet()
         let serverNode = lan.node(1)
         let clientNode = lan.node(2)
         defer { serverNode.close(); clientNode.close() }
@@ -297,7 +262,7 @@ struct ADSPTransportTests {
     }
 
     @Test func endToEndForwardResetAndProbeTimeout() async throws {
-        let lan = ADSPTestSwitch()
+        let lan = VirtualEthernet()
         let serverNode = lan.node(1)
         let clientNode = lan.node(2)
         defer { serverNode.close(); clientNode.close() }
@@ -344,7 +309,7 @@ struct ADSPTransportTests {
     }
 
     @Test func simultaneousOpenBetweenTwoSockets() async throws {
-        let lan = ADSPTestSwitch()
+        let lan = VirtualEthernet()
         let nodeA = lan.node(1)
         let nodeB = lan.node(2)
         defer { nodeA.close(); nodeB.close() }
@@ -526,7 +491,7 @@ struct ADSPTransportTests {
     }
 
     @Test func demandDrivenBackpressureBoundedAttentionAndSendSpaceWaiters() async throws {
-        let lan = ADSPTestSwitch()
+        let lan = VirtualEthernet()
         let serverNode = lan.node(1)
         let clientNode = lan.node(2)
         defer { serverNode.close(); clientNode.close() }
@@ -594,7 +559,7 @@ struct ADSPTransportTests {
     }
 
     @Test func forwardResetFailsPendingFlushAndInFlightAttentionCancelsCleanly() async throws {
-        let lan = ADSPTestSwitch()
+        let lan = VirtualEthernet()
         let serverNode = lan.node(1)
         let clientNode = lan.node(2)
         defer { serverNode.close(); clientNode.close() }
@@ -643,7 +608,7 @@ struct ADSPTransportTests {
     }
 
     @Test func listenerPendingAcceptBacklogDeniesExcessAndConnectionsStreamIsDemandDriven() async throws {
-        let lan = ADSPTestSwitch()
+        let lan = VirtualEthernet()
         let serverNode = lan.node(1)
         let clientNode = lan.node(2)
         defer { serverNode.close(); clientNode.close() }

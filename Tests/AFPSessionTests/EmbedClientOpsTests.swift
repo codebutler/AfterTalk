@@ -10,6 +10,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 import Logging
 @testable import AFPServer
 @testable import AFPProtocol
@@ -248,7 +249,7 @@ struct ConfiguredServer {
     let gate: LinkGate
 
     static func start(
-        on lan: ClosureSwitch, last: UInt8, name: String, volumes: [any AFPServerVolume],
+        on lan: VirtualEthernet, last: UInt8, name: String, volumes: [any AFPServerVolume],
         configure: (inout AFPServerConfig) -> Void = { _ in }
     ) async throws -> ConfiguredServer {
         let mac: [UInt8] = [0x02, 0, 0, 0, 1, last]
@@ -283,7 +284,7 @@ final class OpsDriver: @unchecked Sendable {
     private var recorded: [EmbedRecord] = []
     private var responseWaiters: [UInt32: CheckedContinuation<[UInt8]?, Never>] = [:]
 
-    init(lan: ClosureSwitch, last: UInt8, maxWholeRead: Int = EmbedStation.maxWholeRead) {
+    init(lan: VirtualEthernet, last: UInt8, maxWholeRead: Int = EmbedStation.maxWholeRead) {
         let mac: [UInt8] = [0x02, 0, 0, 0, 2, last]
         let box = OpsDriverBox()
         var options = EmbedStation.Options()
@@ -442,7 +443,7 @@ struct EmbedClientOpsTests {
     static let users = [AFPServerUser(username: "Alice", password: "Tr0ub4!x")]
     static let password = Array("Tr0ub4!x".utf8)
 
-    static func passwordServer(_ lan: ClosureSwitch, last: UInt8 = 1, volume: TreeVolume) async throws -> ConfiguredServer {
+    static func passwordServer(_ lan: VirtualEthernet, last: UInt8 = 1, volume: TreeVolume) async throws -> ConfiguredServer {
         try await ConfiguredServer.start(on: lan, last: last, name: "Alpha", volumes: [volume]) {
             $0.supportedUAMs = AFPServerUAM.allNames
             $0.allowGuest = false
@@ -452,7 +453,7 @@ struct EmbedClientOpsTests {
 
     @Test("Every UAM: a wrong password fails with UserNotAuth and leaves the handle open; the right one logs in")
     func logins() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let volume = TreeVolume(name: "Shared", volumeID: 1)
         let alpha = try await Self.passwordServer(lan, volume: volume)
         let c = OpsDriver(lan: lan, last: 3)
@@ -487,7 +488,7 @@ struct EmbedClientOpsTests {
 
     @Test("A guest server: No User Authent logs in")
     func guestLogin() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await ConfiguredServer.start(on: lan, last: 1, name: "Alpha", volumes: [TreeVolume(name: "Shared", volumeID: 1)])
         let c = OpsDriver(lan: lan, last: 3)
         defer { c.station.close() }
@@ -504,7 +505,7 @@ struct EmbedClientOpsTests {
         // cooperative-pool and TSan runs stay fast without transferring 72,580 in-process frames.
         #expect(EmbedStation.maxWholeRead == 16 * 1024 * 1024)
         let testCap = 64 * 1024
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let volume = TreeVolume(name: "Shared", volumeID: 1)
         await volume.add("Small", data: Data("small".utf8))
         await volume.add("Huge", data: Data(count: testCap + 1))
@@ -550,7 +551,7 @@ struct EmbedClientOpsTests {
 
     @Test("Volumes by reference: parameters, raw dates, server time, volume password, close")
     func volumeByReference() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let open = TreeVolume(name: "Shared", volumeID: 1)
         let secret = TreeVolume(name: "Secret", volumeID: 2)
         let alpha = try await ConfiguredServer.start(on: lan, last: 1, name: "Alpha", volumes: [open, secret]) {
@@ -600,7 +601,7 @@ struct EmbedClientOpsTests {
 
     @Test("Enumerate pages through 60 entries by start index, count and reply size")
     func enumeratePaging() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let volume = TreeVolume(name: "Shared", volumeID: 1)
         let folder = await volume.add("Many", directory: true)
         for index in 0..<60 { await volume.add("Many/File \(index < 10 ? "0" : "")\(index)", data: Data(count: index)) }
@@ -658,7 +659,7 @@ struct EmbedClientOpsTests {
 
     @Test("Get info: fields, raw dates, Finder info, MacRoman names, name checks")
     func getInfo() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let volume = TreeVolume(name: "Shared", volumeID: 1)
         var finder = Data(count: 32)
         finder.replaceSubrange(0..<8, with: Array("TEXTttxt".utf8))
@@ -701,7 +702,7 @@ struct EmbedClientOpsTests {
 
     @Test("Ranged reads of both forks across several quanta, at odd offsets, at and past the end")
     func rangedReads() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let volume = TreeVolume(name: "Shared", volumeID: 1)
         let data = Data((0..<20_000).map { UInt8(($0 * 7 + 3) & 0xFF) })
         let resource = Data((0..<20_000).map { UInt8(($0 * 13 + 1) & 0xFF) })
@@ -754,7 +755,7 @@ struct EmbedClientOpsTests {
 
     @Test("Writes larger than a quantum, set length on either fork, flush; a read-only fork refuses")
     func writes() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let volume = TreeVolume(name: "Shared", volumeID: 1)
         await volume.add("Old", data: Data("old".utf8))
         let alpha = try await ConfiguredServer.start(on: lan, last: 1, name: "Alpha", volumes: [volume])
@@ -808,7 +809,7 @@ struct EmbedClientOpsTests {
 
     @Test("Create, rename, move between folders, set info, delete")
     func namespace() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let volume = TreeVolume(name: "Shared", volumeID: 1)
         await volume.add("Doc", data: Data("doc".utf8))
         let alpha = try await ConfiguredServer.start(on: lan, last: 1, name: "Alpha", volumes: [volume])
@@ -877,7 +878,7 @@ struct EmbedClientOpsTests {
 
     @Test("Server message and shutdown attention: one event each, the message readable, then sessionLost")
     func attention() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await ConfiguredServer.start(on: lan, last: 1, name: "Alpha", volumes: [TreeVolume(name: "Shared", volumeID: 1)])
         let c = OpsDriver(lan: lan, last: 3)
         defer { c.station.close() }
@@ -921,7 +922,7 @@ struct EmbedClientOpsTests {
 
     @Test("Malformed records, unknown and released handles: defined statuses for every new op")
     func hostileRecords() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await ConfiguredServer.start(on: lan, last: 1, name: "Alpha", volumes: [TreeVolume(name: "Shared", volumeID: 1)])
         let c = OpsDriver(lan: lan, last: 3)
         defer { c.station.close() }
@@ -952,7 +953,7 @@ struct EmbedClientOpsTests {
 
     @Test("A server that stops answering fails its request with -5; another session keeps working", .timeLimit(.minutes(1)))
     func hungServer() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alpha = try await ConfiguredServer.start(on: lan, last: 1, name: "Alpha", volumes: [TreeVolume(name: "Shared", volumeID: 1)])
         let betaVolume = TreeVolume(name: "Shared", volumeID: 1)
         await betaVolume.add("B", data: Data("beta".utf8))

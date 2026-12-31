@@ -130,7 +130,7 @@ extension SettingsScreen {
             case .disabled:
                 Caption("Automatically starts AfterTalk when you log in so background services stay available.", wrapped: true)
             case .requiresApproval:
-                Caption("Approval required in System Settings → General → Login Items.", wrapped: true)
+                Caption("Approval required in System Settings > General > Login Items.", wrapped: true)
                 if appState.mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper {
                     Spacing()
                     Button("Open System Settings...", size: ImVec2(164, 0)) { [self] in
@@ -198,7 +198,9 @@ extension SettingsScreen {
         Spacing()
 
         PlatinumGroupBox("Setup Assistant", width: innerWidth) { [self] in
-            Caption("Re-run the guided First-Time Setup Assistant to configure system integration, sharing services, virtual printers, Peers, and MCP.", wrapped: true)
+            Caption(PlatformBridge.isBrowserHosted
+                    ? "Re-run the guided First-Time Setup Assistant to configure sharing services, virtual printers, Peers, and MCP."
+                    : "Re-run the guided First-Time Setup Assistant to configure system integration, sharing services, virtual printers, Peers, and MCP.", wrapped: true)
             Spacing()
             Button("Open Setup Assistant...", size: ImVec2(168, 0)) { [self] in
                 appState.openSetupWizard()

@@ -74,7 +74,7 @@ struct ProxyActivityScreen: Screen {
                     headerControl = .starting { [self] in proxy.stopAll() }
                 } else {
                     headerTitle = "Retro Proxy is off."
-                    headerSubtitle = "Start Retro Proxy here or in Settings → Proxy."
+                    headerSubtitle = "Start Retro Proxy here or in Settings > Proxy."
                     headerControl = .stopped(canStart: proxy.canStartAny) { [self] in
                         proxy.startEnabled()
                     }

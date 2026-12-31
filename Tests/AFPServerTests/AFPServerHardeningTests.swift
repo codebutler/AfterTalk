@@ -7,17 +7,13 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 import Utilities
 
 @Suite("AFP server hardening")
 struct AFPServerHardeningTests {
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-hard-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     private func write(_ text: String, _ url: URL) throws { try Data(text.utf8).write(to: url) }
 

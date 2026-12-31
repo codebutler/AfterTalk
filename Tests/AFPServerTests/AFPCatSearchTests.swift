@@ -18,6 +18,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 @testable import AppleTalkCore
@@ -27,43 +28,6 @@ import Utilities
 struct AFPCatSearchTests {
 
     // MARK: - Test Harness
-
-    private actor StubSession: AFPServerSession {
-        nonisolated let sessionID: UInt8 = 1
-        nonisolated let clientDescription: String
-        nonisolated let sessionOrigin: AFPSessionOrigin = .localLAN
-        nonisolated let supportsAFP3: Bool
-        nonisolated let maxReplyQuantum: Int
-        private var queue: [AFPIncomingCommand] = []
-        private(set) var responses: [AFPServerResponse] = []
-
-        init(
-            clientDescription: String = "catsearch-test",
-            supportsAFP3: Bool = true,
-            maxReplyQuantum: Int = 131_072
-        ) {
-            self.clientDescription = clientDescription
-            self.supportsAFP3 = supportsAFP3
-            self.maxReplyQuantum = maxReplyQuantum
-        }
-
-        func enqueue(_ payload: Data, writeData: Data? = nil) {
-            queue.append(AFPIncomingCommand(commandCode: payload[0], payload: payload, writeData: writeData))
-        }
-
-        func receiveCommand() async throws -> AFPIncomingCommand {
-            guard !queue.isEmpty else { throw CancellationError() }
-            return queue.removeFirst()
-        }
-
-        func sendResponse(_ response: AFPServerResponse) async throws {
-            responses.append(response)
-        }
-
-        func requestWriteData(bufferSize: Int) async throws -> Data { Data() }
-        func sendAttention(_ flags: UInt16) async throws {}
-        func close() async {}
-    }
 
     /// In-memory volume with full control over 64-bit fork lengths, FinderInfo, dates, attributes,
     /// and nested directories (for testing >4 GB sizes and pre-2000 negative AFP timestamps cleanly).
@@ -157,13 +121,6 @@ struct AFPCatSearchTests {
         func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
             throw AFPVolumeError(.callNotSupported)
         }
-    }
-
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-catsearch-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
     }
 
     private func send(

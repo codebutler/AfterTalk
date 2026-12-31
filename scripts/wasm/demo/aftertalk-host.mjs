@@ -677,7 +677,7 @@ function createYoreFSImports({ onYoreFSMount, onYoreFSUnmount, onYoreFSReveal, g
       }
       if (!onYoreFSMount) {
         queueMicrotask(() => {
-          const msgBytes = encoder.encode('YoreFS mount handler is unavailable.');
+          const msgBytes = encoder.encode('Volumes cannot be mounted here.');
           withWasmBytes(msgBytes, (mPtr, mLen) => {
             getExports()?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
           });

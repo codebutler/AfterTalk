@@ -342,7 +342,7 @@ final class MCPBridgeService {
             notifiedPendingIDs.insert(item.id)
             PlatformBridge.postNotification(
                 title: "AfterTalk MCP Access Request",
-                body: "\(item.displayName) wants to connect via \(item.transportDescription). Open Settings → MCP to approve."
+                body: "\(item.displayName) wants to connect via \(item.transportDescription). Open Settings > MCP to approve."
             )
         }
         pendingApprovals = snap.pendingApprovals

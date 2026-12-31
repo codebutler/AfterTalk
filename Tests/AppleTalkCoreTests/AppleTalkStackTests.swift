@@ -18,6 +18,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleTalkCore
 
 @Suite(.serialized) struct AppleTalkStackTests {
@@ -1635,7 +1636,7 @@ struct ForwardedLookupTests {
 
     @Test("A node answers a forwarded lookup for a name in its own zone, whatever the zone is called")
     func nodeAnswers() async throws {
-        let wire = NodeTestSwitch()
+        let wire = VirtualEthernet()
         let server = wire.node(1), client = wire.node(2)
         defer { server.close(); client.close() }
         let address = try await server.start()

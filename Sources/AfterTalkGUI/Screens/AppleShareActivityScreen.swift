@@ -52,7 +52,7 @@ struct AppleShareActivityScreen: Screen {
                 headerControl = .starting { [self] in sharing.stop() }
             } else {
                 headerTitle = "AppleShare is off."
-                headerSubtitle = "Start AppleShare here or in Settings → AppleShare."
+                headerSubtitle = "Start AppleShare here or in Settings > AppleShare."
                 let canStart = !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
                 headerControl = .stopped(canStart: canStart) { [self] in
                     let iface = sharing.selectedInterface.isEmpty ? appState.selectedInterfaceName : sharing.selectedInterface

@@ -10,6 +10,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleTalkCore
 
 // MARK: - Controllable Mock IO for Deterministic Client Tests
@@ -508,11 +509,11 @@ struct AEPTests {
 
     @Test("End-to-end EtherTalk LocalAppleTalkService always-on AEP responder + ping client")
     func etherTalkLocalServiceAutoEchoAndPing() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let macA: [UInt8] = [0x02, 0xAE, 0x00, 0x00, 0x00, 0x01]
         let macB: [UInt8] = [0x02, 0xAE, 0x00, 0x00, 0x00, 0x02]
-        let devA = lan.port(macA)
-        let devB = lan.port(macB)
+        let devA = lan.attach(mac: macA)
+        let devB = lan.attach(mac: macB)
         defer { devA.close(); devB.close() }
 
         let serviceA = LocalAppleTalkService(device: devA, mac: macA)
@@ -549,11 +550,11 @@ struct AEPTests {
 
     @Test("Rapid sequential pingOnce calls tear down previous reader deterministically without reply stealing")
     func rapidSequentialPingOnceNoReplyStealing() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let macA: [UInt8] = [0x02, 0xAE, 0x00, 0x00, 0x00, 0x11]
         let macB: [UInt8] = [0x02, 0xAE, 0x00, 0x00, 0x00, 0x12]
-        let devA = lan.port(macA)
-        let devB = lan.port(macB)
+        let devA = lan.attach(mac: macA)
+        let devB = lan.attach(mac: macB)
         defer { devA.close(); devB.close() }
 
         let serviceA = LocalAppleTalkService(device: devA, mac: macA)
@@ -586,7 +587,7 @@ struct AEPTests {
 
     @Test("End-to-end AppleTalkNode NBP resolution + AEP ping + intranode ping")
     func appleTalkNodeNBPResolveAndPing() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let clientNode = lan.node(10)
         let serverNode = lan.node(20)
         defer { clientNode.close(); serverNode.close() }

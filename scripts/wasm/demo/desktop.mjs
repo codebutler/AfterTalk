@@ -471,7 +471,7 @@ export async function bootDesktop(bootOptions = {}) {
     },
     onYoreFSMount: async (reqId, req) => {
       if (!yorefs) {
-        aftertalkHost?.completeYoreFSMount(reqId, false, 'YoreFS is not initialized.');
+        aftertalkHost?.completeYoreFSMount(reqId, false, 'The desktop is not ready yet.');
         return;
       }
       try {

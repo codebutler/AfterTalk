@@ -12,41 +12,9 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleTalkCore
 @testable import AppleTalkRouter
-
-/// Minimal in-memory L2 switch for EtherTalk Phase 1 + Phase 2 transition tests.
-private final class Phase1TestSwitch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ports: [(mac: [UInt8], deliver: @Sendable (Data) -> Void)] = []
-    private var taps: [@Sendable (Data) -> Void] = []
-
-    func tap(_ observe: @escaping @Sendable (Data) -> Void) {
-        lock.withLock { taps.append(observe) }
-    }
-
-    func attachDevice(mac: [UInt8]) -> QueuedFrameDevice {
-        let dev = QueuedFrameDevice { [weak self] frame in
-            self?.forward(frame, from: mac)
-        }
-        lock.withLock { ports.append((mac, { dev.deliver($0) })) }
-        return dev
-    }
-
-    func forward(_ frame: Data, from source: [UInt8]) {
-        guard frame.count >= 14 else { return }
-        let dst = Array(frame.prefix(6))
-        let isMulticastOrBroadcast = (dst[0] & 0x01) != 0
-        let (targets, observers) = lock.withLock {
-            (
-                ports.filter { $0.mac != source && (isMulticastOrBroadcast || $0.mac == dst) },
-                taps
-            )
-        }
-        for observe in observers { observe(frame) }
-        for port in targets { port.deliver(frame) }
-    }
-}
 
 @Suite("AppleTalk Phase 1 <-> Phase 2 Transition Routing Tests", .timeLimit(.minutes(2)))
 struct Phase1TransitionRoutingTests {
@@ -318,8 +286,8 @@ struct Phase1TransitionRoutingTests {
         // only reached when the router really doesn't answer.
         let replyTimeout: Duration = .seconds(15)
 
-        let lanMixed = Phase1TestSwitch()    // Port A: EtherTalk with Phase 1 transition routing ON (net 100, zone "ClassicLAN")
-        let lanPhase2 = Phase1TestSwitch()   // Port B: Pure Phase 2 EtherTalk (nets 300-305, zones "ModernA", "ModernB")
+        let lanMixed = VirtualEthernet()    // Port A: EtherTalk with Phase 1 transition routing ON (net 100, zone "ClassicLAN")
+        let lanPhase2 = VirtualEthernet()   // Port B: Pure Phase 2 EtherTalk (nets 300-305, zones "ModernA", "ModernB")
         let ltoBus = LToUDPPacketBus()       // Port C: Non-extended LToUDP LocalTalk (net 200, zone "LocalTalk")
 
         let cfgMixed = RouterPortConfig(
@@ -340,8 +308,8 @@ struct Phase1TransitionRoutingTests {
 
         let rMacMixed: [UInt8] = [0x02, 0xA1, 0x01, 0, 0, 1]
         let rMacPhase2: [UInt8] = [0x02, 0xA2, 0x01, 0, 0, 1]
-        let devMixed = lanMixed.attachDevice(mac: rMacMixed)
-        let devPhase2 = lanPhase2.attachDevice(mac: rMacPhase2)
+        let devMixed = lanMixed.attach(mac: rMacMixed)
+        let devPhase2 = lanPhase2.attach(mac: rMacPhase2)
         defer { devMixed.close(); devPhase2.close() }
 
         let router = AppleTalkRouter(
@@ -558,7 +526,7 @@ struct Phase1TransitionRoutingTests {
         // Verify NBP BrRq -> LkUp across Phase 1 <-> Phase 2 AND LkUp-Reply back in Phase 1 Ethernet II 0x809B!
         // Attach a Phase 2 responder on `lanPhase2` ("ModernB") that answers NBP LkUp and AEP echo
         let modernMac: [UInt8] = [0x02, 0x20, 0x00, 0, 0, 0x55]
-        let modernDev = lanPhase2.attachDevice(mac: modernMac)
+        let modernDev = lanPhase2.attach(mac: modernMac)
         defer { modernDev.close() }
         let modernIO = LocalAppleTalkService(device: modernDev, mac: modernMac)
         let (modernAddr, _) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
@@ -695,14 +663,14 @@ struct Phase1TransitionRoutingTests {
 
     @Test("EtherTalk port with phase1TransitionEnabled == false ignores Ethernet II 0x809B / 0x80F3 frames")
     func etherTalkPhase2OnlyPortIgnoresPhase1Frames() async throws {
-        let lan = Phase1TestSwitch()
+        let lan = VirtualEthernet()
         let cfg = RouterPortConfig(
             id: "ethStrictP2", kind: .etherTalk, interface: "ethStrictP2", seedMode: .seed,
             networkRange: AppleTalkNetworkRange(start: 100, end: 105), zones: ["StrictP2"],
             preferredNode: 1, phase1TransitionEnabled: false
         )
         let rMac: [UInt8] = [0x02, 0xCC, 0x09, 0, 0, 1]
-        let rDev = lan.attachDevice(mac: rMac)
+        let rDev = lan.attach(mac: rMac)
         defer { rDev.close() }
 
         let lock = NSLock()

@@ -59,7 +59,7 @@ struct RouterActivityScreen: Screen {
                     headerControl = .starting { [self] in router.stop() }
                 } else {
                     headerTitle = "AppleTalk Router is off."
-                    headerSubtitle = "Start the router here or configure ports in Settings → Router."
+                    headerSubtitle = "Start the router here or configure ports in Settings > Router."
                     headerControl = .stopped(canStart: !router.ports.isEmpty) { [self] in
                         router.ensureDefaultPorts(defaultInterface: appState.selectedInterfaceName)
                         router.start()
@@ -124,7 +124,7 @@ struct RouterActivityScreen: Screen {
                       childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
                     TextDisabled(router.isRunning
                         ? "No active router ports."
-                        : "Start the router to view live port telemetry. Configure ports in Settings → Router.")
+                        : "Start the router to view live port telemetry. Configure ports in Settings > Router.")
                 }
                 .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {

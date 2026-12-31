@@ -36,9 +36,12 @@ enum SetupWizardStep: Int, CaseIterable {
     case remoteHost = 10
 
     /// Steps belonging to the normal local setup flow.
+    ///
+    /// A browser has no Helper, Finder Driver or command-line tool to install, so the web app has no
+    /// System Integration step.
     static let localSteps: [SetupWizardStep] = [
         .welcome, .systemNetwork, .router, .fileSharing, .printing, .retroProxy, .p2p, .mcp, .extras, .summary
-    ]
+    ].filter { $0 != .systemNetwork || !PlatformBridge.isBrowserHosted }
 
     var title: String {
         switch self {
