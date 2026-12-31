@@ -37,12 +37,12 @@ private final class Fixture: Sendable {
 
     /// Sends a request from a Mac and returns its transaction ID.
     @discardableResult
-    func ask(_ data: Data, node: UInt8 = 10, userBytes: UInt32 = GlobalTalkChat.userBytes, exactlyOnce: Bool = false, id: UInt16? = nil) -> UInt16 {
+    func ask(_ data: Data, node: UInt8 = 10, userBytes: UInt32 = GlobalTalkChat.userBytes, exactlyOnce: Bool = false, id: UInt16? = nil, bitmap: UInt8 = 0xFF) -> UInt16 {
         let id = id ?? nextTransaction.withLock { $0 += 1; return $0 }
         link.deliver(AppleTalkDatagram(
             sourceNet: 1, sourceNode: node, sourceSocket: 250, destinationNet: 1, destinationNode: 5, destinationSocket: 205,
             protocolType: DDPConstants.protocolATP,
-            payload: ATPPacketBuilder.requestPacket(transactionID: id, userBytes: userBytes, payload: data, exactlyOnce: exactlyOnce)
+            payload: ATPPacketBuilder.requestPacket(transactionID: id, userBytes: userBytes, payload: data, exactlyOnce: exactlyOnce, bitmap: bitmap)
         ))
         return id
     }
@@ -113,6 +113,35 @@ struct ChatServerTests {
         #expect(await eventually { await room.link.sent(type: 3).count { ATPHeader(data: $0.payload)?.transactionID == 900 } == 2 })
         #expect(await room.server.snapshot().lines.map(\.text) == ["", "Once"])
         #expect(await room.server.snapshot().messageCount == 1)
+        await room.server.stop()
+    }
+
+    /// A Mac that lost one packet of an answer asks for that one only.
+    @Test func aRepeatGetsTheMissingPacketOfTheSameAnswer() async throws {
+        let room = try await Fixture()
+        let ada = try await room.logIn("Ada")
+        for number in 1...20 { _ = try await room.logIn("A rather long nickname \(number)", node: UInt8(20 + number)) }
+        let request = ChatRequest.users(session: ada.session, filter: .online).encoded()
+        let users = try ChatReply.readUsers(await room.wait(for: room.ask(request, id: 900)))
+        #expect(users.count == 21)
+        _ = try await room.ask(.logout(session: ada.session))
+        @Sendable func packets() async -> [ATPHeader] {
+            await room.link.sent(type: DDPConstants.protocolATP).compactMap { ATPHeader(data: $0.payload) }.filter { $0.transactionID == 900 }
+        }
+        let first = await packets()
+        room.ask(request, id: 900, bitmap: 0b1111_1110)
+        #expect(await eventually { await packets().count == first.count * 2 - 1 })
+        #expect(await packets().suffix(first.count - 1).map(\.payload) == first.dropFirst().map(\.payload))
+        await room.server.stop()
+    }
+
+    @Test func aRepeatedLoginOpensOneSession() async throws {
+        let room = try await Fixture()
+        let login = ChatRequest.login(ChatLogin(nickname: "Ada")).encoded()
+        room.ask(login, id: 900)
+        room.ask(login, id: 900)
+        #expect(await eventually { await room.link.sent(type: 3).count == 2 })
+        #expect(await room.server.snapshot().sessionCount == 1)
         await room.server.stop()
     }
 
@@ -220,5 +249,35 @@ struct ChatClientTests {
         #expect(await server.snapshot().sessionCount == 0)
         await server.stop()
         for visit in visits { visit.node.close() }
+    }
+
+    @Test func aVisitGoesOnAfterTheRoomStartsAgain() async throws {
+        let ether = VirtualEthernet()
+        let nodes = (host: ether.node(1), guest: ether.node(2))
+        try await nodes.host.start()
+        try await nodes.guest.start()
+        var configuration = try ChatServerConfiguration(roomName: "Test", nickname: "Host", socket: 205)
+        configuration.pollTimeout = .seconds(1)
+        let server = ChatServer(node: nodes.host, configuration: configuration)
+        let socket = try await nodes.guest.openSocket(nil)
+        let client = ChatClient(io: socket, socket: socket.number, room: try await server.start())
+        var lines = try await client.join(as: "Ada").makeAsyncIterator()
+        while let line = try await lines.next(), line.nickname != "Ada" {}
+        try await Task.sleep(for: .milliseconds(200)) // It asks for the next line now
+        await server.stop()
+        _ = try await server.start()
+        #expect(await eventually(within: .seconds(20)) { await server.snapshot().sessionCount == 1 })
+        try await server.post("Welcome back")
+        while let line = try await lines.next(), line.text != "Welcome back" {}
+        await client.leave()
+        await server.stop()
+        nodes.host.close()
+        nodes.guest.close()
+    }
+
+    @Test(arguments: ["", "日本", String(repeating: "x", count: 31)])
+    func aNicknameIsNotChanged(nickname: String) async throws {
+        let client = ChatClient(io: FakeLink(address: nil), socket: 200, room: AppleTalkAddress(network: 1, node: 5, socket: 205))
+        await #expect(throws: ChatServerError.invalidNickname) { try await client.join(as: nickname) }
     }
 }

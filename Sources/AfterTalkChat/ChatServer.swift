@@ -61,14 +61,22 @@ public struct ChatServerConfiguration: Sendable, Equatable {
         // The NBP wildcards and separators would make the name impossible to look up (Ch. 7 pp. 7-5 to 7-6).
         guard let bytes = MacRomanCodec.encode(room), (1...GlobalTalkChat.maxRoomNameLength).contains(bytes.count),
               !room.contains(where: { "=:@*≈".contains($0) }) else { throw ChatServerError.invalidRoomName }
-        let person = nickname.map { ChatRoom.clean($0, limit: .max) } ?? ""
-        guard let personBytes = MacRomanCodec.encode(person), personBytes.count <= GlobalTalkChat.maxNicknameLength else {
-            throw ChatServerError.invalidNickname
-        }
         self.roomName = room
         self.zone = zone.isEmpty ? "*" : zone
-        self.nickname = person.isEmpty ? nil : person
+        self.nickname = try (nickname ?? "").isEmpty ? nil : Self.checked(nickname: nickname ?? "")
         self.socket = socket
+    }
+
+    /// A nickname as others see it.
+    ///
+    /// - Throws: ``ChatServerError/invalidNickname`` if it is empty, too long, or has characters that
+    ///   classic Macs don't know.
+    static func checked(nickname: String) throws -> String {
+        let nickname = ChatRoom.clean(nickname, limit: .max)
+        guard let bytes = MacRomanCodec.encode(nickname), (1...GlobalTalkChat.maxNicknameLength).contains(bytes.count) else {
+            throw ChatServerError.invalidNickname
+        }
+        return nickname
     }
 
     /// The name for a room when none is given: that of this computer.
@@ -127,7 +135,9 @@ public actor ChatServer {
     private var socket: (any AppleTalkServerSocket)?
     private var startedAt: Date?
     private var tasks: [Task<Void, Never>] = []
-    private var responder = ATPResponder()
+    /// Repeats get the first reply again, whose packets fit the ones that the client already has. A lost
+    /// reply to a login must not open a second session either.
+    private var responder = ATPResponder(atLeastOnceHold: .seconds(30))
     private var isStarting = false
     /// Goes up with each start and stop, so that a start notices a stop that came meanwhile.
     private var generation = 0

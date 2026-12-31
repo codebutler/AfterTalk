@@ -55,8 +55,9 @@ public actor ChatClient {
     ///
     /// - Returns: The history, then each new line. It ends with an error when the room does not answer any
     ///   more, and without one after ``leave()``.
-    /// - Throws: ``ChatErrorCode`` if the room refuses, ``ATPRequesterError/timeout`` if it does not answer.
+    /// - Throws: ``ChatServerError/invalidNickname``, ``ChatErrorCode`` if the room refuses, ``ATPRequesterError/timeout`` if it does not answer.
     public func join(as nickname: String, zone: String = "") async throws -> AsyncThrowingStream<ChatLine, any Error> {
+        let nickname = try ChatServerConfiguration.checked(nickname: nickname)
         let login = ChatLogin(nickname: nickname, zone: zone, machineName: "AfterTalk")
         self.login = login
         try await logIn(login)
@@ -92,7 +93,7 @@ public actor ChatClient {
     /// Asks where someone is logged in and when they last wrote something.
     public func info(about user: UInt32) async throws -> ChatWireUserInfo {
         guard let session else { throw ChatErrorCode.session }
-        return try ChatReply.readUserInfo(try await request(.userInfo(session: session.session, user: user)))
+        return try ChatReply.readUserInfo(try await request(.userInfo(session: session.session, user: user), exactlyOnce: true))
     }
 
     /// Says goodbye and ends the stream of lines.
@@ -109,7 +110,7 @@ public actor ChatClient {
     // MARK: - Private
 
     private func logIn(_ login: ChatLogin) async throws {
-        let reply = try ChatReply.readLogin(try await request(.login(login)))
+        let reply = try ChatReply.readLogin(try await request(.login(login), exactlyOnce: true))
         session = reply
         let clock = try ChatReply.readTime(try await request(.time))
         clockOffset = Date().timeIntervalSince(date(clock))
@@ -117,7 +118,9 @@ public actor ChatClient {
     }
 
     private func readUsers(_ session: UInt32) async throws {
-        let users = try ChatReply.readUsers(try await request(.users(session: session, filter: .active)))
+        // The answer can take several packets. Exactly once, so that a repeat after a loss brings the missing
+        // ones of the same answer (Ch. 9 pp. 9-6 to 9-8), not a new answer.
+        let users = try ChatReply.readUsers(try await request(.users(session: session, filter: .active), exactlyOnce: true))
         usersByID = Dictionary(users.map { ($0.id, $0) }) { first, _ in first }
     }
 
@@ -128,17 +131,19 @@ public actor ChatClient {
         let patience = Duration.seconds(Int(session.pollTimeout) + 2)
         let wire: [ChatWireLine]
         do {
-            wire = try ChatReply.readLines(try await request(
-                .lines(session: session.session, waits: true, after: lastLine), retries: .init(interval: patience, attempts: 1)
-            ))
+            do {
+                wire = try ChatReply.readLines(try await request(
+                    .lines(session: session.session, waits: true, after: lastLine), retries: .init(interval: patience, attempts: 1)
+                ))
+            } catch ATPRequesterError.timeout {
+                // Packets get lost. If the room is gone, this fails as well.
+                try ChatReply.check(try await request(.keepAlive(session: session.session)))
+                return []
+            }
         } catch ChatErrorCode.session {
             // The room started again, or did not hear from this computer for too long.
             lastLine = 0
             try await logIn(login)
-            return []
-        } catch ATPRequesterError.timeout {
-            // Packets get lost. If the room is gone, this fails as well.
-            try ChatReply.check(try await request(.keepAlive(session: session.session)))
             return []
         }
         if wire.contains(where: { usersByID[$0.user] == nil && !$0.isPresence }) { try await readUsers(session.session) }

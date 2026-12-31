@@ -41,6 +41,24 @@ struct ATPResponderTests {
         return false
     }
 
+    @Test("a server can keep the replies to at-least-once requests too")
+    func atLeastOnceRepeats() throws {
+        var responder = ATPResponder(atLeastOnceHold: .seconds(30))
+        let first = try new(responder.receive(request(1, exactlyOnce: false), now: start))
+        // Without a TRel nobody knows when it is done, so a repeat is not dropped.
+        _ = try new(responder.receive(request(1, exactlyOnce: false), now: start))
+        let packets = responder.reply(to: first, userBytes: 0, payload: Data(count: 579), now: start)
+        #expect(responder.receive(request(1, exactlyOnce: false, bitmap: 0b10), now: start) == .repeated(
+            ATPRequest(
+                packet: try #require(ATPHeader(data: request(1, exactlyOnce: false, bitmap: 0b10).payload)), requester: first.requester
+            ), packets: [packets[1]]
+        ))
+        // The same transaction ID with other data is another request.
+        let other = ATPPacketBuilder.requestPacket(transactionID: 1, userBytes: 7, payload: Data([3]), exactlyOnce: false)
+        _ = try new(responder.receive(datagram(other), now: start))
+        _ = try new(responder.receive(request(1, exactlyOnce: false), now: start + .seconds(31)))
+    }
+
     @Test("a repeat gets the kept packets that it asks for, until the TRel")
     func repeatsAndRelease() throws {
         var responder = ATPResponder()

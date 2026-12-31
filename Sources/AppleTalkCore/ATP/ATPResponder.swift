@@ -58,7 +58,9 @@ public struct ATPRequest: Sendable, Equatable, Identifiable {
 /// ``abandon(_:)``. Until then, its repeats are dropped.
 ///
 /// Only exactly-once (XO) requests are remembered. An at-least-once request is handed over each time
-/// that it arrives, even if its transaction ID is that of a kept reply (Ch. 9 p. 9-25).
+/// that it arrives, even if its transaction ID is that of a kept reply (Ch. 9 p. 9-25). A server whose
+/// replies take several packets and change over time needs `atLeastOnceHold`: after a loss, the repeat
+/// asks only for the missing packets, which must belong to the ones that did arrive.
 public struct ATPResponder: Sendable {
     /// What to do about a received packet.
     public enum Event: Sendable, Equatable {
@@ -73,6 +75,10 @@ public struct ATPResponder: Sendable {
     /// calls it a response control block (RspCB).
     private struct KeptReply {
         let packets: [Data]
+        /// The request's user bytes and data. An at-least-once requester never says that it is done, so
+        /// its transaction ID may come back with another request.
+        let userBytes: UInt32
+        let data: Data
         let hold: Duration
         /// When it was last sent.
         var lastSent: ContinuousClock.Instant
@@ -84,14 +90,18 @@ public struct ATPResponder: Sendable {
     private var inProgress: Set<ATPRequest.ID> = []
     private let limit: Int
     private let extraHold: Duration
+    private let atLeastOnceHold: Duration?
 
     /// - Parameters:
     ///   - limit: The most replies to keep. Anyone can send requests and never release them, so the
     ///     oldest reply makes room for a new one.
     ///   - extraHold: How much longer than the requester's release timer to keep a reply.
-    public init(limit: Int = 256, extraHold: Duration = .zero) {
+    ///   - atLeastOnceHold: How long to keep the replies to at-least-once requests, to answer repeats of
+    ///     the same request from them. `nil` hands the repeats over as new requests.
+    public init(limit: Int = 256, extraHold: Duration = .zero, atLeastOnceHold: Duration? = nil) {
         self.limit = max(1, limit)
         self.extraHold = extraHold
+        self.atLeastOnceHold = atLeastOnceHold
     }
 
     /// How many replies are kept now.
@@ -117,9 +127,10 @@ public struct ATPResponder: Sendable {
 
     /// Take a request that the server has parsed and checked itself.
     public mutating func receive(_ request: ATPRequest, now: ContinuousClock.Instant = .now) -> Event? {
-        guard request.packet.isExactlyOnce else { return .request(request) }
         let key = request.id
-        if var reply = kept[key], !reply.isExpired(at: now) {
+        guard request.packet.isExactlyOnce || atLeastOnceHold != nil else { return .request(request) }
+        if var reply = kept[key], !reply.isExpired(at: now), request.packet.isExactlyOnce
+            || (reply.userBytes == request.packet.userBytes && reply.data == request.packet.payload) {
             // Each repeat restarts the release timer (Ch. 9 pp. 9-24 to 9-25).
             reply.lastSent = now
             kept[key] = reply
@@ -129,11 +140,12 @@ public struct ATPResponder: Sendable {
             }.map(\.element)
             return .repeated(request, packets: wanted.isEmpty ? reply.packets : wanted)
         }
+        guard request.packet.isExactlyOnce else { return .request(request) }
         guard inProgress.insert(key).inserted else { return nil }
         return .request(request)
     }
 
-    /// Answer a request: returns the packets to send, and keeps them if the request is exactly-once.
+    /// Answer a request: returns the packets to send, and keeps them for repeats.
     ///
     /// The payload is split into packets of 578 bytes. The user bytes go into the first one only, the
     /// others have zeros.
@@ -152,7 +164,9 @@ public struct ATPResponder: Sendable {
     public mutating func reply(
         to request: ATPRequest, packets: [Data], now: ContinuousClock.Instant = .now
     ) -> [Data] {
-        guard request.packet.isExactlyOnce else { return packets }
+        let hold = request.packet.isExactlyOnce
+            ? .seconds(request.packet.releaseTimeout.seconds) + extraHold : atLeastOnceHold
+        guard let hold else { return packets }
         let key = request.id
         inProgress.remove(key)
         if kept.count >= limit, kept[key] == nil {
@@ -162,7 +176,7 @@ public struct ATPResponder: Sendable {
             }
         }
         kept[key] = KeptReply(
-            packets: packets, hold: .seconds(request.packet.releaseTimeout.seconds) + extraHold, lastSent: now
+            packets: packets, userBytes: request.packet.userBytes, data: request.packet.payload, hold: hold, lastSent: now
         )
         return packets
     }
