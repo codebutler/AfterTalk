@@ -862,7 +862,7 @@ public struct AEPPingClient: Sendable {
         )
         let requestPayload = AEPPacketBuilder.echoRequestPacket(echoData: echoData)
 
-        let reader = AEPDatagramInbox(io: io)
+        let reader = AppleTalkDatagramInbox(io: io, capacity: 256)
         await reader.start()
 
         do {
@@ -887,10 +887,10 @@ public struct AEPPingClient: Sendable {
             // Deterministically await reader teardown before returning so a
             // consecutive `pingOnce` on the same `AppleTalkDatagramIO` never
             // races with the dying reader loop for incoming replies.
-            await reader.stop()
+            await reader.stopAndWait()
             return reply
         } catch {
-            await reader.stop()
+            await reader.stopAndWait()
             throw error
         }
     }
@@ -921,7 +921,7 @@ public struct AEPPingClient: Sendable {
                 )
                 let sessionToken = UInt32.random(in: 1...UInt32.max)
 
-                let inbox = AEPDatagramInbox(io: io)
+                let inbox = AppleTalkDatagramInbox(io: io, capacity: 256)
                 await inbox.start()
 
                 var sequence: UInt16 = 1
@@ -973,13 +973,13 @@ public struct AEPPingClient: Sendable {
                             try await Task.sleep(until: nextSendTime, clock: .continuous)
                         }
                     }
-                    await inbox.stop()
+                    await inbox.stopAndWait()
                     continuation.finish()
                 } catch is CancellationError {
-                    await inbox.stop()
+                    await inbox.stopAndWait()
                     continuation.finish()
                 } catch {
-                    await inbox.stop()
+                    await inbox.stopAndWait()
                     continuation.finish(throwing: error)
                 }
             }
@@ -1027,7 +1027,7 @@ public struct AEPPingClient: Sendable {
     // MARK: - Reply Waiting
 
     private func awaitMatchingReply(
-        inbox: AEPDatagramInbox,
+        inbox: AppleTalkDatagramInbox,
         sequence: UInt16,
         destination: AppleTalkAddress,
         sourceSocket: UInt8,
@@ -1068,115 +1068,5 @@ public struct AEPPingClient: Sendable {
             payloadSize: expectedEchoData.count,
             roundTripTime: nil
         )
-    }
-}
-
-// MARK: - Single-Reader Datagram Inbox
-
-/// Owns a single background `io.readDDP()` loop for the duration of a ping session
-/// and supports deadline-bounded pops without cancelling the underlying `readDDP()`
-/// between consecutive echo requests.
-private actor AEPDatagramInbox {
-    private let io: any AppleTalkDatagramIO
-    private var buffer: [AppleTalkDatagram] = []
-    private var waiter: CheckedContinuation<AppleTalkDatagram?, Never>?
-    private var waiterGen: UInt64 = 0
-    private var readTask: Task<Void, Never>?
-    private var isStopped = false
-
-    init(io: any AppleTalkDatagramIO) {
-        self.io = io
-    }
-
-    func start() {
-        guard readTask == nil, !isStopped else { return }
-        let io = self.io
-        readTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    if let datagram = try await io.readDDP() {
-                        await self?.push(datagram)
-                    } else {
-                        // Avoid busy-spinning on non-blocking or mock IOs that return nil immediately.
-                        try? await Task.sleep(for: .milliseconds(1))
-                    }
-                } catch {
-                    await self?.markStopped()
-                    return
-                }
-            }
-        }
-    }
-
-    private func markStopped() {
-        isStopped = true
-        readTask = nil
-        if let w = waiter {
-            waiter = nil
-            w.resume(returning: nil)
-        }
-    }
-
-    func stop() async {
-        isStopped = true
-        let task = readTask
-        readTask = nil
-        task?.cancel()
-        if let w = waiter {
-            waiter = nil
-            w.resume(returning: nil)
-        }
-        // Await completion of the background reader task so no overlapping
-        // `io.readDDP()` call remains active after `stop()` returns.
-        await task?.value
-    }
-
-    private func push(_ datagram: AppleTalkDatagram) {
-        guard !isStopped else { return }
-        if let w = waiter {
-            waiter = nil
-            w.resume(returning: datagram)
-        } else if buffer.count < 256 {
-            buffer.append(datagram)
-        }
-    }
-
-    func next(until deadline: ContinuousClock.Instant) async -> AppleTalkDatagram? {
-        if !buffer.isEmpty {
-            return buffer.removeFirst()
-        }
-        if isStopped || ContinuousClock.now >= deadline {
-            return nil
-        }
-
-        waiterGen &+= 1
-        let gen = waiterGen
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { (cont: CheckedContinuation<AppleTalkDatagram?, Never>) in
-                if !self.buffer.isEmpty {
-                    cont.resume(returning: self.buffer.removeFirst())
-                    return
-                }
-                if self.isStopped || ContinuousClock.now >= deadline {
-                    cont.resume(returning: nil)
-                    return
-                }
-                self.waiter = cont
-                Task { [weak self] in
-                    try? await Task.sleep(until: deadline, clock: .continuous)
-                    await self?.expireWaiter(generation: gen)
-                }
-            }
-        } onCancel: {
-            Task { await self.expireWaiter(generation: gen) }
-        }
-    }
-
-    private func expireWaiter(generation: UInt64) {
-        guard generation == waiterGen else { return }
-        if let w = waiter {
-            waiter = nil
-            w.resume(returning: nil)
-        }
     }
 }

@@ -604,157 +604,6 @@ public enum NBPDiscoverFormatter {
     }
 }
 
-// MARK: - Single-Reader Datagram Inbox (Deadline-Aware & Cancellation-Safe)
-
-/// Single-reader actor wrapping any `AppleTalkDatagramIO` for deadline-bounded,
-/// cancellation-safe reception without ever leaving overlapping `readDDP()` calls pending.
-///
-/// Essential for `XPCDDPDatagramIO` (whose `recvPacket` callback blocks indefinitely when no
-/// packets arrive and does not handle Swift Task cancellation) as well as `AppleTalkSocket`.
-internal actor AppleTalkDatagramInbox {
-    private let io: any AppleTalkDatagramIO
-    private var buffer: [AppleTalkDatagram] = []
-    private var waiter: CheckedContinuation<AppleTalkDatagram?, Never>?
-    private var waiterTimerTask: Task<Void, Never>?
-    private var waiterGen: UInt64 = 0
-    private var readTask: Task<Void, Never>?
-    private var idleSleepTask: Task<Void, Never>?
-    private var isStopped = false
-
-    /// Create an inbox backed by `io`. Call `start()` before awaiting `next(until:)`.
-    init(io: any AppleTalkDatagramIO) {
-        self.io = io
-    }
-
-    /// Spawn the single background `io.readDDP()` pump and wait until the reader task
-    /// has begun executing so immediate sends never race a cold-start task queue.
-    func start() async {
-        guard readTask == nil, !isStopped else { return }
-        let io = self.io
-        await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
-            readTask = Task(priority: .userInitiated) { [weak self] in
-                started.resume()
-                while !Task.isCancelled {
-                    do {
-                        if let datagram = try await io.readDDP() {
-                            await self?.push(datagram)
-                        } else {
-                            // Avoid busy-spinning on non-blocking IOs that return nil immediately;
-                            // wakeReader() cancels this sleep as soon as new probes are transmitted.
-                            await self?.sleepBrieflyWhenIdle()
-                        }
-                    } catch {
-                        await self?.stop()
-                        return
-                    }
-                }
-            }
-        }
-    }
-
-    /// Cancel any idle polling sleep inside the reader pump (called right after sending probes).
-    func wakeReader() {
-        idleSleepTask?.cancel()
-        idleSleepTask = nil
-    }
-
-    private func sleepBrieflyWhenIdle() async {
-        guard !isStopped, !Task.isCancelled else { return }
-        let sleeper = Task<Void, Never> {
-            _ = try? await Task.sleep(for: .milliseconds(1))
-        }
-        idleSleepTask = sleeper
-        await sleeper.value
-        if idleSleepTask == sleeper {
-            idleSleepTask = nil
-        }
-    }
-
-    /// Stop the background reader, cancel pending timers, and wake any blocked waiter with `nil`.
-    func stop() {
-        isStopped = true
-        idleSleepTask?.cancel()
-        idleSleepTask = nil
-        waiterTimerTask?.cancel()
-        waiterTimerTask = nil
-        readTask?.cancel()
-        readTask = nil
-        if let w = waiter {
-            waiter = nil
-            w.resume(returning: nil)
-        }
-    }
-
-    /// Drain all datagrams currently buffered without waiting on the underlying transport.
-    func drainBuffered() -> [AppleTalkDatagram] {
-        guard !buffer.isEmpty else { return [] }
-        let drained = buffer
-        buffer.removeAll(keepingCapacity: true)
-        return drained
-    }
-
-    private func push(_ datagram: AppleTalkDatagram) {
-        guard !isStopped else { return }
-        if let w = waiter {
-            waiter = nil
-            waiterTimerTask?.cancel()
-            waiterTimerTask = nil
-            w.resume(returning: datagram)
-        } else if buffer.count < 4096 {
-            buffer.append(datagram)
-        }
-    }
-
-    /// Pop the next received datagram before `deadline`, returning `nil` on timeout, stop, or cancellation.
-    /// Always drains already-buffered datagrams immediately even if `ContinuousClock.now >= deadline`.
-    func next(until deadline: ContinuousClock.Instant) async -> AppleTalkDatagram? {
-        if !buffer.isEmpty {
-            return buffer.removeFirst()
-        }
-        if isStopped || Task.isCancelled || ContinuousClock.now >= deadline {
-            return nil
-        }
-
-        waiterGen &+= 1
-        let gen = waiterGen
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { (cont: CheckedContinuation<AppleTalkDatagram?, Never>) in
-                if !self.buffer.isEmpty {
-                    cont.resume(returning: self.buffer.removeFirst())
-                    return
-                }
-                if self.isStopped || Task.isCancelled || ContinuousClock.now >= deadline {
-                    cont.resume(returning: nil)
-                    return
-                }
-                self.waiter = cont
-                self.waiterTimerTask?.cancel()
-                self.waiterTimerTask = Task { [weak self] in
-                    try? await Task.sleep(until: deadline, clock: .continuous)
-                    guard !Task.isCancelled else { return }
-                    await self?.expireWaiter(generation: gen)
-                }
-            }
-        } onCancel: {
-            Task { await self.expireWaiter(generation: gen) }
-        }
-    }
-
-    private func expireWaiter(generation: UInt64) {
-        guard generation == waiterGen else { return }
-        waiterTimerTask?.cancel()
-        waiterTimerTask = nil
-        if let w = waiter {
-            waiter = nil
-            if !buffer.isEmpty {
-                w.resume(returning: buffer.removeFirst())
-            } else {
-                w.resume(returning: nil)
-            }
-        }
-    }
-}
-
 // MARK: - Multi-Zone NBP Discovery Extension on AppleTalkZoneDiscovery
 
 extension AppleTalkZoneDiscovery {
@@ -801,11 +650,7 @@ extension AppleTalkZoneDiscovery {
             await created.start()
             inbox = created
         }
-        defer {
-            if let inbox {
-                Task { await inbox.stop() }
-            }
-        }
+        defer { inbox?.stop() }
 
         return try await nbpLookupAcrossZones(
             io: io,
@@ -1003,7 +848,6 @@ extension AppleTalkZoneDiscovery {
                     )
                 }
             }
-            await inbox?.wakeReader()
 
             var lastSend = ContinuousClock.now
             let batchDeadline = lastSend + perBatchTimeout
@@ -1020,7 +864,6 @@ extension AppleTalkZoneDiscovery {
                             )
                         }
                     }
-                    await inbox?.wakeReader()
                     lastSend = ContinuousClock.now
                 }
 
@@ -1057,7 +900,7 @@ extension AppleTalkZoneDiscovery {
             // Drain any replies already queued in the inbox even if the batch deadline elapsed
             // during heavy scheduler load.
             if let inbox {
-                for datagram in await inbox.drainBuffered() {
+                for datagram in inbox.drainBuffered() {
                     processDatagram(datagram)
                 }
             }
@@ -1095,11 +938,7 @@ extension AppleTalkZoneDiscovery {
             await created.start()
             inbox = created
         }
-        defer {
-            if let inbox {
-                Task { await inbox.stop() }
-            }
-        }
+        defer { inbox?.stop() }
 
         let (localAddress, discovery) = try await acquireRoutedAddress(
             interface: interface,
