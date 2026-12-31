@@ -84,34 +84,41 @@ def facts():
         for name in ("SimpleText", "TeachText"):
             print(name, disk.find(":", name))
     for kind, rid, label, body in resources(fork):
-        if kind in ("STR ", "strm", "PSEL", "ENGC", "vers", "PREC", "CHOS", "MEMB", "GNRL"):
-            print(kind, rid, label, body.hex(), printable(body))
-    for kind, rid, label, body in resources(share):
-        if kind in ("STR ", "vers"):
-            print("share", kind, rid, body.hex(), printable(body))
+        if kind == "DLOG":
+            print("DLOG", rid, "rect", struct.unpack_from(">4h", body), "items", struct.unpack_from(">h", body, 18))
+        if kind == "DITL":  # Macintosh Toolbox Essentials, 6-153
+            at = 2
+            for n in range(struct.unpack_from(">h", body)[0] + 1):
+                rect, what, size = struct.unpack_from(">4h", body, at + 4), body[at + 12] & 127, body[at + 13]
+                print("DITL", rid, n + 1, rect, what, printable(body[at + 14:at + 14 + size]))
+                at += 14 + size + (size & 1)
 
 
-def chooser():
-    """Look at the Chooser with the StyleWriter II selected."""
-    lab = lt.Lab("chooser", lt.SYSTEM_755, 0, Path("aft-bin/aft").resolve(), lt.ROOT / "work", lt.ROOT / "assets", lt.ROOT / "shots")
+SETUP = (369, 301)
+
+
+def in_lab(name, work):
+    lab = lt.Lab(name, lt.SYSTEM_755, 0, Path("aft-bin/aft").resolve(), lt.ROOT / "work", lt.ROOT / "assets", lt.ROOT / "shots")
     try:
         with lab:
-            lab.boot()
-            mac = lab.mac
-            lab.open_chooser()
-            mac.screenshot("chooser")
-            mac.type("style")
-            time.sleep(8)
-            mac.screenshot("style-typed")
-            mac.click(332, 110)
-            time.sleep(5)
-            mac.screenshot("first-row")
-            for x, y in ((400, 230), (480, 230), (400, 215), (480, 215)):
-                mac.click(x, y)
-                time.sleep(4)
-                mac.screenshot(f"clicked-{x}-{y}")
+            work(lab)
     finally:
         print_screenshots(sorted((lt.ROOT / "shots").rglob("*.png")))
 
 
-{"disks": disks, "facts": facts, "chooser": chooser}[sys.argv[1]]()
+def setup():
+    def work(lab):
+        lab.boot()
+        mac = lab.mac
+        lab.open_chooser()
+        mac.type("style")
+        time.sleep(4)
+        mac.click(400, 112)
+        time.sleep(1)
+        mac.click(*SETUP)
+        time.sleep(5)
+        mac.screenshot("setup")
+    in_lab("setup", work)
+
+
+{"disks": disks, "facts": facts, "setup": setup}[sys.argv[1]]()
