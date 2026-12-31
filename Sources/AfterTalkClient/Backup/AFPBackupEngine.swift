@@ -353,7 +353,7 @@ public enum AFPBackupEngine {
         }
 
         let totalBytesToTransfer: Int64 = plannedEntries.reduce(0) { acc, item in
-            item.previousFileURL == nil ? acc + item.entry.totalSize : acc
+            item.previousFileURL == nil ? acc.saturatingAdd(item.entry.totalSize) : acc
         }
 
         // 5. Prepare staging directory hierarchy (unless dryRun).
@@ -444,7 +444,7 @@ public enum AFPBackupEngine {
             }
 
             let entry = item.entry
-            totalLogicalBytes += entry.totalSize
+            totalLogicalBytes = totalLogicalBytes.saturatingAdd(entry.totalSize)
 
             progress?(AFPBackupProgress(
                 jobID: config.id,
@@ -491,7 +491,7 @@ public enum AFPBackupEngine {
                         switch copyOutcome {
                         case .copied(let moved):
                             filesCopied += 1
-                            bytesTransferred += moved
+                            bytesTransferred = bytesTransferred.saturatingAdd(moved)
                             entries.append(AFPBackupFileRecord(
                                 relativePath: item.relativePath,
                                 remotePath: entry.relativePath,
@@ -535,7 +535,7 @@ public enum AFPBackupEngine {
             // Dry-run path for new/modified files.
             if dryRun {
                 filesCopied += 1
-                bytesTransferred += entry.totalSize
+                bytesTransferred = bytesTransferred.saturatingAdd(entry.totalSize)
                 entries.append(AFPBackupFileRecord(
                     relativePath: item.relativePath,
                     remotePath: entry.relativePath,
@@ -575,7 +575,7 @@ public enum AFPBackupEngine {
             switch copyOutcome {
             case .copied(let moved):
                 filesCopied += 1
-                bytesTransferred += moved
+                bytesTransferred = bytesTransferred.saturatingAdd(moved)
                 entries.append(AFPBackupFileRecord(
                     relativePath: item.relativePath,
                     remotePath: entry.relativePath,
@@ -669,7 +669,8 @@ public enum AFPBackupEngine {
             bytesTransferred: bytesTransferred,
             totalLogicalBytes: totalLogicalBytes,
             errors: errors,
-            entries: entries
+            entries: entries,
+            source: config.source
         )
 
         if !dryRun {
@@ -762,7 +763,7 @@ public enum AFPBackupEngine {
                 totalFiles: totalFiles,
                 filesCopied: filesCopied,
                 filesSkipped: filesSkipped,
-                bytesTransferred: baseBytesTransferred + transferProgress.bytesTransferred,
+                bytesTransferred: baseBytesTransferred.saturatingAdd(transferProgress.bytesTransferred),
                 totalBytesToTransfer: totalBytesToTransfer,
                 currentFile: relativePath
             ))
@@ -772,7 +773,7 @@ public enum AFPBackupEngine {
         case .succeeded(let dataBytes):
             // Ensure creationDate is preserved even if `getFileDirParams` omitted it
             // while `FPEnumerate` provided it.
-            let totalMoved = dataBytes + entry.rsrcSize
+            let totalMoved = dataBytes.saturatingAdd(entry.rsrcSize)
             return .copied(totalMoved)
         case .cancelled:
             return .cancelled
@@ -917,6 +918,10 @@ public enum AFPBackupEngine {
     /// Every component is sanitized, so no path can leave the snapshot. Two remote names that
     /// become the same local name ("Read Me" and "Read Me "), or that differ only in case, get
     /// different local names, because one would otherwise overwrite the other.
+    ///
+    /// The same goes for `._<name>`: that is where a disk without extended attributes keeps the resource fork and
+    /// Finder info of `<name>` (AppleDouble), and Mac volumes hold real files with such names. A Linux host always
+    /// writes them there, and macOS does it on FAT, exFAT and many network disks.
     struct LocalPathPlan: Sendable {
         private var directories: [[String]: String] = [[]: ""]
         private var taken: Set<String> = []
@@ -938,15 +943,25 @@ public enum AFPBackupEngine {
 
         private mutating func claim(_ name: String, in directory: [String], fallback: String) -> String {
             let parent = directories[directory] ?? ""
-            let base = (parent.isEmpty ? "" : parent + "/")
-                + AFPBackupEngine.sanitizeLocalComponent(name, fallback: fallback)
+            let prefix = parent.isEmpty ? "" : parent + "/"
+            let base = AFPBackupEngine.sanitizeLocalComponent(name, fallback: fallback)
             var candidate = base
             var number = 2
-            while !taken.insert(candidate.precomposedStringWithCanonicalMapping.lowercased()).inserted {
+            while true {
+                let own = Self.key(prefix + candidate)
+                let sidecar = Self.key(prefix + "._" + candidate)
+                if !taken.contains(own), !taken.contains(sidecar) {
+                    taken.insert(own)
+                    taken.insert(sidecar)
+                    return prefix + candidate
+                }
                 candidate = "\(base) (\(number))"
                 number += 1
             }
-            return candidate
+        }
+
+        private static func key(_ path: String) -> String {
+            path.precomposedStringWithCanonicalMapping.lowercased()
         }
     }
 

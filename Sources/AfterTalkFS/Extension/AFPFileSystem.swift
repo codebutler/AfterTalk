@@ -233,29 +233,39 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             throw AFPFSError.invalidURL("Connection failed - is AfterTalk helper running? Error: \(error.localizedDescription)")
         }
 
-        if isGuest {
-            try await client.loginGuest()
-        } else {
-            try await client.login(username: username, password: password)
+        var targetVolume: String
+        let volumePassword: String?
+        let afpVolumeID: UInt16
+        let volumeParams: AFPVolumeInfo?
+        do {
+            if isGuest {
+                try await client.loginGuest()
+            } else {
+                try await client.login(username: username, password: password)
+            }
+
+            let availableVolumes = try await client.getVolumes()
+
+            targetVolume = volumeName
+            if targetVolume.isEmpty && !availableVolumes.isEmpty {
+                targetVolume = availableVolumes[0].name
+            }
+
+            guard let matchedVolume = availableVolumes.first(where: { $0.name == targetVolume }) else {
+                throw AFPFSError.volumeNotFound(targetVolume)
+            }
+
+            volumePassword = matchedVolume.hasPassword
+                ? FSKeychainLookup.lookupVolumePassword(serverKey: keychainServerKey, volumeName: targetVolume)
+                : nil
+
+            afpVolumeID = try await client.openVolume(name: targetVolume, password: volumePassword)
+            volumeParams = try? await client.getVolumeParams(afpVolumeID)
+        } catch {
+            // Otherwise the session lives on in the extension, and a classic Mac allows only a few.
+            await client.disconnect()
+            throw error
         }
-
-        let availableVolumes = try await client.getVolumes()
-
-        var targetVolume = volumeName
-        if targetVolume.isEmpty && !availableVolumes.isEmpty {
-            targetVolume = availableVolumes[0].name
-        }
-
-        guard let matchedVolume = availableVolumes.first(where: { $0.name == targetVolume }) else {
-            throw AFPFSError.volumeNotFound(targetVolume)
-        }
-
-        let volumePassword: String? = matchedVolume.hasPassword
-            ? FSKeychainLookup.lookupVolumePassword(serverKey: keychainServerKey, volumeName: targetVolume)
-            : nil
-
-        let afpVolumeID = try await client.openVolume(name: targetVolume, password: volumePassword)
-        let volumeParams = try? await client.getVolumeParams(afpVolumeID)
 
         let volumeID = FSVolume.Identifier(uuid: UUID())
         let volumeFSName = FSFileName(string: targetVolume)

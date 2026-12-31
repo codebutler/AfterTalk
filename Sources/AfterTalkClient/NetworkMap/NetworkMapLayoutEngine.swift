@@ -86,7 +86,7 @@ public enum NetworkMapLayoutEngine {
         }
 
         let childrenByParent = devicesByParent(in: snapshot)
-        let edgeByToID = Dictionary(uniqueKeysWithValues: snapshot.edges.map { ($0.toNodeID, $0) })
+        let edgeByToID = Dictionary(snapshot.edges.map { ($0.toNodeID, $0) }, uniquingKeysWith: { first, _ in first })
         let singleBranch = gateways.count == 1
 
         struct Subtree {
@@ -483,7 +483,7 @@ public enum NetworkMapLayoutEngine {
         }
 
         let childrenByParent = devicesByParent(in: snapshot)
-        let edgeByToID = Dictionary(uniqueKeysWithValues: snapshot.edges.map { ($0.toNodeID, $0) })
+        let edgeByToID = Dictionary(snapshot.edges.map { ($0.toNodeID, $0) }, uniquingKeysWith: { first, _ in first })
 
         struct Subtree {
             let gateway: NetworkMapNode

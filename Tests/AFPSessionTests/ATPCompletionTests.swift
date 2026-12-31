@@ -25,7 +25,8 @@ private struct SentRequest: Sendable {
 
 /// An IO that hands each datagram the client sends to `respond`, and
 /// delivers whatever it returns via an event-driven continuation (no polling jitter).
-private final class RespondingDatagramIO: AppleTalkDatagramIO, @unchecked Sendable {
+private final class RespondingDatagramIO: AppleTalkBoundSocketIO, @unchecked Sendable {
+    let boundAddress = AppleTalkAddress(network: 0xFF00, node: 9, socket: 130)
     typealias Responder = @Sendable (SentRequest, Data) -> [(payload: Data, from: AppleTalkAddress)]
     private let lock = NSLock()
     private var queue: [AppleTalkDatagram] = []
@@ -604,5 +605,155 @@ struct ATPCompletionTests {
         #expect(!short.isComplete && short.missing == 0x01)
         _ = short.receive(sequence: 0, data: Data([1]), isEOM: false)
         #expect(short.isComplete && short.data == Data([1, 2]))
+    }
+}
+
+@Suite("AppleTalk sessions that are slow or fail", .timeLimit(.minutes(1)))
+struct SlowAndFailedSessionTests {
+    /// Opens a session and answers a Command only when `answer` says so.
+    private func openSession(
+        timing: ASPSessionTiming = .standard,
+        answer: @escaping @Sendable (_ attempt: Int) -> Bool
+    ) async throws -> AppleTalkTransport {
+        let attempts = Box(0)
+        let io = RespondingDatagramIO { request, _ in
+            guard request.isRequest else { return [] }
+            switch request.userBytes >> 24 {
+            case 4: return [(tresp(request.transactionID, seq: 0, userBytes: 0xFB01_0000), sls)]
+            case 2:
+                let attempt = attempts.update { count in
+                    count += 1
+                    return count
+                }
+                return answer(attempt) ? [(tresp(request.transactionID, seq: 0, eom: true, [1, 2, 3]), sss)] : []
+            default: return []
+            }
+        }
+        let transport = AppleTalkTransport(
+            interface: "x", serverSLS: sls, sourceSocket: 130, timing: timing, ioFactory: { io }
+        )
+        try await transport.connect()
+        try await transport.openSession()
+        return transport
+    }
+
+    @Test("A command waits for a server that is slow, for longer than the usual retries last")
+    func slowServer() async throws {
+        // The usual policy gives up after the fourth request, 11 seconds in.
+        let transport = try await openSession { $0 == 5 }
+        #expect(try await transport.sendAFPCommand(Data([0x08, 0])) == Data([1, 2, 3]))
+        await transport.closeNow()
+    }
+
+    @Test("A command ends with its session when the server is gone")
+    func serverGone() async throws {
+        let timing = ASPSessionTiming(tickleInterval: .milliseconds(200), maintenanceTimeout: .milliseconds(600))
+        let transport = try await openSession(timing: timing) { _ in false }
+        await #expect(throws: AFPError.self) { try await transport.sendAFPCommand(Data([0x08, 0])) }
+        await transport.closeNow()
+    }
+
+    @Test("A command ends when its task is cancelled or the connection is closed", arguments: [false, true])
+    func givenUp(byClosing: Bool) async throws {
+        let transport = try await openSession { _ in false }
+        let command = Task { try await transport.sendAFPCommand(Data([0x08, 0])) }
+        try await Task.sleep(for: .milliseconds(100))
+        if byClosing { await transport.closeNow() } else { command.cancel() }
+        await #expect(throws: (any Error).self) { try await command.value }
+        await transport.closeNow()
+    }
+
+    @Test("Unlimited retries go out every few seconds")
+    func unlimitedPolicy() {
+        let policy = ATPRetryPolicy.unlimited
+        #expect((0..<7).map(policy.timeout(forAttempt:)) == [1, 2, 3, 4, 5, 5, 5])
+        #expect(policy.totalAttempts == .max)
+        #expect(policy.maximumTotalTimeout == .infinity)
+    }
+
+    @Test("A session that the server opens after the client has given up and hung up is closed")
+    func lateReplyAfterDisconnect() async throws {
+        let open = Box<SentRequest?>(nil)
+        let io = RespondingDatagramIO { request, _ in
+            guard request.isRequest else { return [] }
+            switch request.userBytes >> 24 {
+            case 4: open.update { $0 = request }; return []
+            case 1: return [(tresp(request.transactionID, seq: 0), sss)]
+            default: return []
+            }
+        }
+        let transport = AppleTalkTransport(serverSLS: sls, socket: io)
+        try await transport.connect()
+        await #expect(throws: ATPResponseTimeout.self) { try await transport.openSession() }
+        await transport.disconnect()
+        io.deliver(tresp(try #require(open.get()).transactionID, seq: 0, userBytes: 0xFB07_0000), from: sls)
+        await transport.closeAfterLateReplies()
+        #expect(io.sent.contains { $0.isRequest && $0.userBytes == 0x0107_0000 && $0.destination == sss })
+    }
+
+    @Test("A connect that fails, and one that only asks for the status, let go of the network interface")
+    func interfaceIsClosed() async throws {
+        let opened = Box(0), closed = Box(0)
+        struct SilentIO: AppleTalkDatagramIO {
+            let opened: Box<Int>, closed: Box<Int>
+            func open(interface: String, promiscuous: Bool) async throws { opened.update { $0 += 1 } }
+            func close() async { closed.update { $0 += 1 } }
+            func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+            func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
+                throw AFPError.notConnected
+            }
+            func sendDDPBatch(
+                destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]
+            ) async throws {}
+            func readDDP() async throws -> AppleTalkDatagram? {
+                try await Task.sleep(for: .milliseconds(10))
+                return nil
+            }
+        }
+        let transport = AppleTalkTransport(
+            interface: "x", serverSLS: sls, ioFactory: { SilentIO(opened: opened, closed: closed) }
+        )
+        let client = AFPClient(transport: transport)
+        await #expect(throws: (any Error).self) { try await client.connect() }
+        #expect(opened.get() == 1 && closed.get() == 1)
+
+        // Nothing is left of the failed attempt, so the next one opens the interface again.
+        try await transport.connect()
+        await transport.disconnect()
+        #expect(opened.get() == 2 && closed.get() == 2)
+    }
+
+    @Test("A name the server can't store is refused, and no other file is touched")
+    func namesThatMacRomanLacks() async throws {
+        let lan = VirtualEthernet()
+        let server = try await NodeServer.start(lan.node(1), name: "Alpha", files: [:])
+        let client = try await NodeClient.open(on: lan.node(2), to: server.address)
+        let session = client.session
+        try await session.upload(Data("keep".utf8), to: "??.txt")
+        for name in ["\u{6771}\u{4EAC}.txt", "\u{5927}\u{962A}.txt"] {
+            await #expect(throws: (any Error).self) { try await session.upload(Data("x".utf8), to: name) }
+            await #expect(throws: (any Error).self) { try await session.delete(name) }
+        }
+        #expect(await server.volume.names() == ["??.txt"])
+        #expect(try await session.download("??.txt").dataFork == Data("keep".utf8))
+        await client.close()
+        await server.stop()
+    }
+
+    @Test("A damaged resource fork is an error", arguments: [
+        [0, 0, 1, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0x32],
+        [0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF],
+        [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x32],
+    ] as [[UInt8]])
+    func damagedResourceFork(header: [UInt8]) async throws {
+        let lan = VirtualEthernet()
+        let server = try await NodeServer.start(lan.node(1), name: "Alpha", files: [:])
+        let client = try await NodeClient.open(on: lan.node(2), to: server.address)
+        try await client.session.upload(Data("x".utf8), resourceFork: Data(header), to: "Bad")
+        await #expect(throws: (any Error).self) {
+            _ = try await ResourceForkInspector.listRemote(session: client.session, path: "Bad")
+        }
+        await client.close()
+        await server.stop()
     }
 }

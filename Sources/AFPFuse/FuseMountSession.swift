@@ -120,6 +120,13 @@ public final class FuseMountSession: @unchecked Sendable {
     private let ioQueue = DispatchQueue(label: "com.codebutler.aftertalk.fuse.io", qos: .userInitiated)
     private var readSource: (any DispatchSourceRead)?
     private var frameContinuation: AsyncStream<Data>.Continuation?
+    /// Runs the unmount, so that it happens once however many callers stop the session.
+    private let unmountQueue = DispatchQueue(label: "com.codebutler.aftertalk.fuse.unmount", qos: .userInitiated)
+    /// The mount point as `/proc/mounts` names it, without symbolic links. Set before mounting:
+    /// once the filesystem has ended, nothing can be resolved through its mount point.
+    private var mountedPath: String?
+    /// The result of the one unmount. Used only on `unmountQueue`.
+    private var unmountResult: Result<Void, any Error>?
     #endif
 
     public init(
@@ -311,7 +318,7 @@ public final class FuseMountSession: @unchecked Sendable {
         return Int(byte - 0x30)
     }
 
-    /// Unmounts a FUSE mount point via `fusermount3 -u` (falling back to lazy `-uz`).
+    /// Unmounts a FUSE mount point via `fusermount3 -u`, or detaches it (`-uz`) if `lazy`.
     public static func unmount(mountPoint: String, lazy: Bool = false) throws {
         #if os(Linux)
         guard let binary = findFusermountBinary() else {
@@ -329,7 +336,7 @@ public final class FuseMountSession: @unchecked Sendable {
         #endif
     }
 
-    /// Unmounts a FUSE mount point asynchronously via `fusermount3 -u` (falling back to lazy `-uz`),
+    /// Unmounts a FUSE mount point asynchronously via `fusermount3 -u` (`-uz` if `lazy`),
     /// executing the blocking subprocess off Swift's cooperative thread pool.
     public static func unmountAsync(mountPoint: String, lazy: Bool = false) async throws {
         #if os(Linux)
@@ -373,81 +380,131 @@ public final class FuseMountSession: @unchecked Sendable {
 
         // Open `/dev/fuse` via `fusermount3` + `SCM_RIGHTS` off Swift's cooperative thread pool
         // so blocking `recvmsg(2)` and `waitpid(2)` never occupy a cooperative worker thread.
+        let resolvedPath = Self.resolvingLinks(mountPoint)
         let fd = try await openFuseFDViaFusermountAsync(binaryPath: fusermountPath)
-        stateLock.withLock { fuseFD = fd }
+        stateLock.withLock {
+            fuseFD = fd
+            mountedPath = resolvedPath
+        }
         logger.info("Mounted AFP volume '\(filesystem.config.volumeName)' at \(mountPoint)")
         onMounted()
 
         do {
             try await runLoop(fd: fd)
         } catch {
-            await cleanupAfterRunLoop()
+            endRequestLoop()
+            try? await unmountOnceAsync()
             await filesystem.closeAllOpenForks()
             throw error
         }
-        await cleanupAfterRunLoop()
+        endRequestLoop()
+        let unmounted: Result<Void, any Error>
+        do {
+            unmounted = .success(try await unmountOnceAsync())
+        } catch {
+            unmounted = .failure(error)
+        }
         await filesystem.closeAllOpenForks()
+        try unmounted.get()
         #else
         throw FuseMountError.unsupportedPlatform
         #endif
     }
 
-    /// Requests a graceful shutdown and triggers unmount asynchronously off Swift's cooperative
-    /// thread pool so any active FUSE session wakes up without blocking a cooperative worker.
-    public func stopAsync() async {
+    /// Requests a graceful shutdown and unmounts, off Swift's cooperative thread pool.
+    ///
+    /// A mount that is in use is detached: it leaves the directory tree at once, and programs that
+    /// still use it get errors. Throws when the volume is still mounted afterwards.
+    public func stopAsync() async throws {
         #if os(Linux)
-        let (sourceToCancel, contToFinish): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?) = stateLock.withLock {
-            stopRequested = true
-            let src = readSource
-            let cont = frameContinuation
-            readSource = nil
-            frameContinuation = nil
-            return (src, cont)
-        }
-        contToFinish?.finish()
-        sourceToCancel?.cancel()
-        try? await Self.unmountAsync(mountPoint: mountPoint)
+        requestStop()
+        try await unmountOnceAsync()
         #endif
     }
 
-    /// Requests a graceful shutdown and triggers unmount synchronously.
-    /// Must only be called off Swift's cooperative thread pool; prefer ``stopAsync()`` from async code.
-    public func stop() {
+    /// Requests a graceful shutdown and unmounts synchronously, as ``stopAsync()`` does.
+    /// Must only be called off Swift's cooperative thread pool.
+    public func stop() throws {
         #if os(Linux)
-        let (sourceToCancel, contToFinish): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?) = stateLock.withLock {
-            stopRequested = true
-            let src = readSource
-            let cont = frameContinuation
-            readSource = nil
-            frameContinuation = nil
-            return (src, cont)
-        }
-        contToFinish?.finish()
-        sourceToCancel?.cancel()
-        try? Self.unmount(mountPoint: mountPoint)
+        requestStop()
+        try unmountQueue.sync { try unmountOnQueue() }
         #endif
     }
 
     #if os(Linux)
-    private func cleanupAfterRunLoop() async {
-        let (sourceToCancel, contToFinish, fdToClose): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?, Int32) = stateLock.withLock {
-            let src = readSource
-            let cont = frameContinuation
-            let current = fuseFD
-            readSource = nil
-            frameContinuation = nil
-            fuseFD = -1
-            return (src, cont, src == nil ? current : -1)
-        }
-        contToFinish?.finish()
-        if let sourceToCancel {
-            sourceToCancel.cancel()
-        } else if fdToClose >= 0 {
-            Glibc.close(fdToClose)
-        }
-        try? await Self.unmountAsync(mountPoint: mountPoint)
+    /// Ends the request loop. The read source's cancel handler closes `/dev/fuse`.
+    private func requestStop() {
+        stateLock.withLock { stopRequested = true }
+        endRequestLoop()
     }
 
+    private func endRequestLoop() {
+        let (source, continuation): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?) = stateLock.withLock {
+            defer {
+                readSource = nil
+                frameContinuation = nil
+            }
+            return (readSource, frameContinuation)
+        }
+        continuation?.finish()
+        source?.cancel()
+    }
+
+    private func unmountOnceAsync() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            unmountQueue.async {
+                continuation.resume(with: Result { try self.unmountOnQueue() })
+            }
+        }
+    }
+
+    /// Unmounts on `unmountQueue`. Later calls return the first result, so they can't unmount
+    /// something else that was mounted at the same place since.
+    private func unmountOnQueue() throws {
+        if let unmountResult { return try unmountResult.get() }
+        // Nothing to unmount yet. If a mount is under way, its own clean-up unmounts it.
+        guard let path = stateLock.withLock({ mountedPath }) else { return }
+        let result = Result {
+            try Self.unmountOrDetach(isMounted: { Self.isMounted(at: path) }) { lazy in
+                try Self.unmount(mountPoint: path, lazy: lazy)
+            }
+        }
+        unmountResult = result
+        try result.get()
+    }
+
+    /// True if an AfterTalk volume is mounted at `path`, or if that can't be found out.
+    private static func isMounted(at path: String) -> Bool {
+        guard let text = try? String(contentsOfFile: "/proc/mounts", encoding: .utf8) else { return true }
+        return parseProcMounts(text).contains { $0.mountPoint == path }
+    }
+
+    /// `path` without symbolic links, or `path` itself if it can't be resolved.
+    private static func resolvingLinks(_ path: String) -> String {
+        guard let resolved = Glibc.realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+    #endif
+
+    /// Unmounts a volume, or detaches it if it is in use: `umount2(2)` refuses with `EBUSY` while a
+    /// program has a file or its working directory there. Succeeds if nothing is mounted (any more).
+    static func unmountOrDetach(isMounted: () -> Bool, unmount: (_ lazy: Bool) throws -> Void) throws {
+        guard isMounted() else { return }
+        do {
+            try unmount(false)
+        } catch {
+            guard isMounted() else { return }
+            do {
+                try unmount(true)
+            } catch {
+                guard isMounted() else { return }
+                throw error
+            }
+        }
+    }
+
+    #if os(Linux)
     private func isStopRequested() -> Bool {
         stateLock.withLock { stopRequested }
     }
@@ -530,8 +587,10 @@ public final class FuseMountSession: @unchecked Sendable {
             streamCont.finish()
             sourceBox.source.cancel()
         }
-        // Close `/dev/fuse` strictly after GCD unregisters it from epoll.
-        source.setCancelHandler {
+        // Close `/dev/fuse` strictly after GCD unregisters it from epoll. Replies are written on
+        // the same queue, so none can go to another file that gets this number later.
+        source.setCancelHandler { [weak self] in
+            self?.stateLock.withLock { self?.fuseFD = -1 }
             Glibc.close(fd)
         }
 
@@ -541,12 +600,13 @@ public final class FuseMountSession: @unchecked Sendable {
             frameContinuation = streamCont
             return false
         }
+        // Resumed in either case: a source that never ran doesn't call its cancel handler.
+        source.resume()
         if alreadyStopped {
             streamCont.finish()
             source.cancel()
             return
         }
-        source.resume()
 
         // Once the volume is unmounted from outside (`fusermount3 -u`, a file manager's Eject),
         // epoll reports only `EPOLLERR` for `/dev/fuse` (Linux `fuse_dev_poll`). Dispatch read
@@ -578,16 +638,7 @@ public final class FuseMountSession: @unchecked Sendable {
                 }
             }
         } onCancel: { [weak self] in
-            guard let self else { return }
-            let (src, cont): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?) = self.stateLock.withLock {
-                let s = self.readSource
-                let c = self.frameContinuation
-                self.readSource = nil
-                self.frameContinuation = nil
-                return (s, c)
-            }
-            cont?.finish()
-            src?.cancel()
+            self?.endRequestLoop()
         }
     }
 

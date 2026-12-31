@@ -266,6 +266,8 @@ public struct AFPTransportUAMPolicy: Equatable, Hashable, Codable, Sendable {
 /// Per *Inside AppleTalk, Second Edition* Ch. 13 (p. 13-14), AFP 1.1–2.x `LongName` fields are
 /// capped at **31 bytes**. When a host POSIX directory contains a file or folder whose encoded
 /// Mac script name exceeds 31 bytes (e.g. `"this file has a very long name with more than 30 characters.txt"`):
+/// The same goes for a name with characters that the script lacks: shown with `?` for each, two
+/// files could get one name, and the server could not tell which file a client means.
 /// 1. `mangledName(for:nodeID:encoding:)` produces a unique, deterministic ≤31-byte name carrying
 ///    the item's hex CNID suffix `#<HEX>[.<ext>]` (e.g. `"this file has a very l#789F.txt"`),
 ///    never splitting multi-byte Shift-JIS characters.
@@ -281,14 +283,14 @@ public enum AFPLongNameMangler {
     private static let maxExtensionBytes = 12
 
     /// Encode `hostMacName` to an AFP 2.x `LongName` (`<= 31` bytes in `encoding`), appending
-    /// `#<HEX_CNID>[.<ext>]` only when the encoded name exceeds 31 bytes.
+    /// `#<HEX_CNID>[.<ext>]` only when the encoded name exceeds 31 bytes or has characters that
+    /// `encoding` lacks.
     public static func mangledWireBytes(
         for hostMacName: String,
         nodeID: UInt32,
         encoding: MacScriptEncoding = .macRoman
     ) -> Data {
-        let fullEncoded = encoding.encodeWithReplacement(hostMacName)
-        if fullEncoded.count <= maxLongNameBytes {
+        if let fullEncoded = encoding.encode(hostMacName), fullEncoded.count <= maxLongNameBytes {
             return fullEncoded
         }
 
@@ -347,6 +349,14 @@ public enum AFPLongNameMangler {
         return value
     }
 
+    /// The ID in `macName`, if ``mangledWireBytes(for:nodeID:encoding:)`` can have made that name:
+    /// it is as long as a cut name, or has a `?` for a character that `encoding` lacks.
+    static func mangledCNID(from macName: String, encoding: MacScriptEncoding) -> UInt32? {
+        guard let nodeID = parseMangledCNID(from: macName), let bytes = encoding.encode(macName) else { return nil }
+        // Up to one byte of the 31 stays free if a two-byte character didn't fit.
+        return bytes.count >= maxLongNameBytes - 1 || macName.contains("?") ? nodeID : nil
+    }
+
     /// Return `true` when an `FPMoveAndRename` request is a pure move (not an intentional user
     /// rename) of an item whose AFP 2.x wire name was CNID-mangled (`Netatalk #3574`).
     public static func isMangledMoveWithoutRename(
@@ -360,18 +370,13 @@ public enum AFPLongNameMangler {
             return true
         }
         // If client passed the exact same name it addressed the source with (including a mangled
-        // "#<CNID>" name on AFP 2.x Finder drag-moves), preserve the full host filename!
-        if !clientSourceName.isEmpty && encoding.equal(newName, clientSourceName) {
+        // "#<CNID>" name on AFP 2.x Finder drag-moves), preserve the full host filename! A name
+        // that differs in case is a new name.
+        if newName == clientSourceName || newName == sourceHostMacName {
             return true
         }
         let mangled = mangledName(for: sourceHostMacName, nodeID: sourceNodeID, encoding: encoding)
-        if encoding.equal(newName, mangled) {
-            return true
-        }
-        if encoding.equal(newName, sourceHostMacName) {
-            return true
-        }
-        return false
+        return mangled != sourceHostMacName && encoding.equal(newName, mangled)
     }
 
     private static func splitStemAndExtension(_ name: String, encoding: MacScriptEncoding) -> (stem: String, ext: String) {

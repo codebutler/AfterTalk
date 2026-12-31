@@ -1793,8 +1793,10 @@ public actor AFPServerCore {
         bonjourAdvertiser?.stop()
         bonjourAdvertiser = nil
         #elseif os(Linux)
-        avahiAdvertiser?.stop()
-        avahiAdvertiser = nil
+        if let advertiser = avahiAdvertiser {
+            avahiAdvertiser = nil
+            await advertiser.stop()
+        }
         #endif
 
         #if !os(WASI)

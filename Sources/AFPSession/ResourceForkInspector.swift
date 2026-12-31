@@ -132,6 +132,28 @@ public enum ResourceForkInspector {
         return (name: match.name, data: match.data)
     }
 
+    /// Reads the header and the resource map. Both come from the file, so an offset or length that no
+    /// resource fork can have is refused.
+    private static func readHeaderAndMap(
+        session: AFPSession,
+        path: String,
+        directoryID: UInt32?
+    ) async throws -> (header: ResourceFork.Header, map: Data) {
+        let headerData = try await session.readResourceForkRange(path, in: directoryID, offset: 0, length: 16)
+        guard let header = ResourceFork.Header.parse(headerData) else {
+            throw headerData.isEmpty ? ResourceForkInspectionError.emptyOrMissingResourceFork : ResourceForkInspectionError.invalidHeader
+        }
+        // Resource data starts at most 0xFFFFFF past `dataOffset`; with its 4-byte length it must
+        // stay below 2^31 (Inside Macintosh: More Macintosh Toolbox, pp. 1-121 to 1-124).
+        guard let mapOffset = Int32(exactly: header.mapOffset),
+              header.mapLength <= ResourceFork.maxStreamingSize, let mapLength = Int32(exactly: header.mapLength),
+              header.dataOffset <= Int(Int32.max) - 0xFF_FFFF - 4 else {
+            throw ResourceForkInspectionError.invalidHeader
+        }
+        let map = try await session.readResourceForkRange(path, in: directoryID, offset: mapOffset, length: mapLength)
+        return (header, map)
+    }
+
     /// Streaming resource-map listing over an open ``AFPSession`` without downloading full resource payloads.
     public static func listRemote(
         session: AFPSession,
@@ -139,16 +161,7 @@ public enum ResourceForkInspector {
         directoryID: UInt32? = nil,
         filterType: String? = nil
     ) async throws -> ResourceForkListing {
-        let headerData = try await session.readResourceForkRange(path, in: directoryID, offset: 0, length: 16)
-        guard let header = ResourceFork.Header.parse(headerData) else {
-            throw headerData.isEmpty ? ResourceForkInspectionError.emptyOrMissingResourceFork : ResourceForkInspectionError.invalidHeader
-        }
-        let mapData = try await session.readResourceForkRange(
-            path,
-            in: directoryID,
-            offset: Int32(header.mapOffset),
-            length: Int32(header.mapLength)
-        )
+        let (header, mapData) = try await readHeaderAndMap(session: session, path: path, directoryID: directoryID)
         let typeFilter: [Utilities.FourCharCode]? = filterType.map { [Utilities.FourCharCode($0)] }
         let locations = ResourceFork.findResourceLocations(
             header: header,
@@ -195,16 +208,7 @@ public enum ResourceForkInspector {
         type: String,
         id: Int16
     ) async throws -> (dataOffset: UInt32, data: Data) {
-        let headerData = try await session.readResourceForkRange(path, in: directoryID, offset: 0, length: 16)
-        guard let header = ResourceFork.Header.parse(headerData) else {
-            throw headerData.isEmpty ? ResourceForkInspectionError.emptyOrMissingResourceFork : ResourceForkInspectionError.invalidHeader
-        }
-        let mapData = try await session.readResourceForkRange(
-            path,
-            in: directoryID,
-            offset: Int32(header.mapOffset),
-            length: Int32(header.mapLength)
-        )
+        let (header, mapData) = try await readHeaderAndMap(session: session, path: path, directoryID: directoryID)
         let locations = ResourceFork.findResourceLocations(
             header: header,
             mapData: mapData,

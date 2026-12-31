@@ -398,11 +398,16 @@ fi
 write_build_info() {
   local prefix="$1"
   local channel="$2"
+  local package="${3:-}" # Debian package name, so that `aft update` offers the right .deb
+  local package_line=""
+  if [[ -n "$package" ]]; then
+    package_line=$',\n  "package": "'"${package}"'"'
+  fi
   mkdir -p "${prefix}/share/aftertalk"
   cat > "${prefix}/share/aftertalk/build-info.json" <<EOF
 {
   "version": "${VERSION}",
-  "channel": "${channel}"
+  "channel": "${channel}"${package_line}
 }
 EOF
   chmod 644 "${prefix}/share/aftertalk/build-info.json"
@@ -495,7 +500,7 @@ if [[ "$CLI_ONLY" == "0" && "$BUILD_DEB" == "1" ]]; then
   rm -rf "$DEB_STAGE"
   mkdir -p "${DEB_STAGE}/DEBIAN" "${DEB_STAGE}/usr/share/doc/aftertalk"
   install_fhs_payload "${DEB_STAGE}/usr"
-  write_build_info "${DEB_STAGE}/usr" "debian-apt"
+  write_build_info "${DEB_STAGE}/usr" "debian-apt" "aftertalk"
   install -m 644 "$README_SRC" "${DEB_STAGE}/usr/share/doc/aftertalk/README.md"
   install -m 644 "$LICENSE_SRC" "${DEB_STAGE}/usr/share/doc/aftertalk/copyright"
 
@@ -588,7 +593,7 @@ if [[ "$BUILD_DEB" == "1" ]]; then
   rm -rf "$CLI_DEB_STAGE"
   mkdir -p "${CLI_DEB_STAGE}/DEBIAN" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli"
   install_cli_payload "${CLI_DEB_STAGE}/usr"
-  write_build_info "${CLI_DEB_STAGE}/usr" "debian-apt"
+  write_build_info "${CLI_DEB_STAGE}/usr" "debian-apt" "aftertalk-cli"
   install -m 644 "$README_SRC" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli/README.md"
   install -m 644 "$LICENSE_SRC" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli/copyright"
 

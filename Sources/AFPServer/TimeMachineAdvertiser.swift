@@ -422,7 +422,7 @@ final class LinuxAvahiAdvertiser: @unchecked Sendable {
         timeMachineVolumes: [AFPTimeMachineVolumeTarget],
         macAddress: String
     ) {
-        stop()
+        endOnQueue()
         guard let binary = Self.findAvahiPublishBinary() else {
             logger.debug("avahi-publish-service not found; skipping Linux mDNS advertisement")
             return
@@ -453,21 +453,38 @@ final class LinuxAvahiAdvertiser: @unchecked Sendable {
         }
     }
 
-    func stop() {
+    /// Ends the advertisement. Returns once both programs were told to end, so that they don't
+    /// outlive a server program that exits right after.
+    func stop() async {
+        await withCheckedContinuation { continuation in
+            endOnQueue { continuation.resume() }
+        }
+    }
+
+    /// The block holds `self`: the server lets go of the advertiser as soon as it has stopped it,
+    /// and the programs would stay behind if nobody were left to end them.
+    private func endOnQueue(then completion: @escaping @Sendable () -> Void = {}) {
         lock.withLock {
             serviceName = ""
         }
-        queue.async { [weak self] in
-            guard let self else { return }
+        queue.async {
             if let afp = self.afpProcess {
                 self.afpProcess = nil
-                if afp.isRunning { afp.terminate() }
+                Self.end(afp)
             }
             if let adisk = self.adiskProcess {
                 self.adiskProcess = nil
-                if adisk.isRunning { adisk.terminate() }
+                Self.end(adisk)
             }
+            completion()
         }
+    }
+
+    /// SIGKILL, as the program inherits an ignored SIGTERM from `aft`, which handles that signal itself. The Avahi
+    /// daemon withdraws the service when its publisher disconnects.
+    private static func end(_ process: Process) {
+        guard process.isRunning else { return }
+        _ = kill(process.processIdentifier, SIGKILL)
     }
 
     private func publishAdiskOnQueue(
@@ -478,7 +495,7 @@ final class LinuxAvahiAdvertiser: @unchecked Sendable {
     ) {
         if let old = adiskProcess {
             adiskProcess = nil
-            if old.isRunning { old.terminate() }
+            Self.end(old)
         }
 
         let txtPairs = AFPTimeMachineAdvertisement.txtRecords(
