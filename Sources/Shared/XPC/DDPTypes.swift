@@ -25,9 +25,13 @@ public import Foundation
     }
 
     public required init?(coder: NSCoder) {
-        self.network = UInt16(coder.decodeInt32(forKey: "network"))
-        self.node = UInt8(coder.decodeInt32(forKey: "node"))
-        self.socket = UInt8(coder.decodeInt32(forKey: "socket"))
+        // Out of range is refused, not trapped: a trap would end the helper.
+        guard let network = UInt16(exactly: coder.decodeInt32(forKey: "network")),
+              let node = UInt8(exactly: coder.decodeInt32(forKey: "node")),
+              let socket = UInt8(exactly: coder.decodeInt32(forKey: "socket")) else { return nil }
+        self.network = network
+        self.node = node
+        self.socket = socket
         super.init()
     }
 
@@ -65,9 +69,13 @@ public import Foundation
     }
 
     public required init?(coder: NSCoder) {
-        self.network = UInt16(coder.decodeInt32(forKey: "network"))
-        self.node = UInt8(coder.decodeInt32(forKey: "node"))
-        self.socket = UInt8(coder.decodeInt32(forKey: "socket"))
+        // Out of range is refused, not trapped: a trap would end the helper.
+        guard let network = UInt16(exactly: coder.decodeInt32(forKey: "network")),
+              let node = UInt8(exactly: coder.decodeInt32(forKey: "node")),
+              let socket = UInt8(exactly: coder.decodeInt32(forKey: "socket")) else { return nil }
+        self.network = network
+        self.node = node
+        self.socket = socket
         super.init()
     }
 
@@ -119,13 +127,17 @@ public import Foundation
     }
 
     public required init?(coder: NSCoder) {
-        self.sourceNetwork = UInt16(coder.decodeInt32(forKey: "sourceNetwork"))
-        self.sourceNode = UInt8(coder.decodeInt32(forKey: "sourceNode"))
-        self.sourceSocket = UInt8(coder.decodeInt32(forKey: "sourceSocket"))
-        self.ddpType = UInt8(coder.decodeInt32(forKey: "ddpType"))
-        guard let data = coder.decodeObject(of: NSData.self, forKey: "data") as? Data else {
+        guard let sourceNetwork = UInt16(exactly: coder.decodeInt32(forKey: "sourceNetwork")),
+              let sourceNode = UInt8(exactly: coder.decodeInt32(forKey: "sourceNode")),
+              let sourceSocket = UInt8(exactly: coder.decodeInt32(forKey: "sourceSocket")),
+              let ddpType = UInt8(exactly: coder.decodeInt32(forKey: "ddpType")),
+              let data = coder.decodeObject(of: NSData.self, forKey: "data") as? Data else {
             return nil
         }
+        self.sourceNetwork = sourceNetwork
+        self.sourceNode = sourceNode
+        self.sourceSocket = sourceSocket
+        self.ddpType = ddpType
         self.data = data
         super.init()
     }

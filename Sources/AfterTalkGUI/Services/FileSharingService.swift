@@ -77,6 +77,8 @@ final class FileSharingService {
     )
 
     var runToken: UInt64 = 0
+    /// The previous server closing its ports; the next start waits for it.
+    var pendingStop: Task<Void, Never>?
 
     @State var serverName: String = Host.current().localizedName ?? AFPServerConfig.Defaults.serverName
     @State var selectedInterface: String = ""
@@ -936,23 +938,39 @@ final class FileSharingService {
             autoStart = false
             persistConfig()
         }
-        guard let core = serverCore else {
-            serverTask?.cancel()
-            serverTask = nil
-            isStarting = false
-            isRunning = false
-            boundInterface = ""
-            boundAddress = ""
-            boundTCPAddress = ""
-            boundTCPPort = 0
-            statusMessage = "AppleShare is off."
-            return
+        let core = serverCore
+        let running = serverTask
+        running?.cancel()
+        serverTask = nil
+        if core != nil || running != nil {
+            let earlier = pendingStop
+            pendingStop = Task {
+                await earlier?.value
+                await core?.stop()
+                await running?.value
+            }
         }
-        statusMessage = "Stopping AppleShare..."
-        serverTask?.cancel()
-        Task {
-            await core.stop()
-        }
+        resetRunState()
+        statusMessage = "AppleShare is off."
+    }
+
+    /// Clears what is shown and kept about a running server.
+    func resetRunState() {
+        let hadServer = serverCore != nil
+        serverCore = nil
+        liveVolumeIDs.removeAll()
+        liveVolumeMeta.reset([:])
+        if hadServer { onServerStateChanged?(nil) }
+        isStarting = false
+        isRunning = false
+        startedAt = nil
+        boundInterface = ""
+        boundAddress = ""
+        boundTCPAddress = ""
+        boundTCPPort = 0
+        slpActive = false
+        connectedSessions = []
+        connectedClients = 0
     }
 
     func stopAndWait(graceSeconds: Int? = nil, message: String? = nil) async {

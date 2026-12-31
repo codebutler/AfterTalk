@@ -191,13 +191,14 @@ final class AFPItem: FSItem, @unchecked Sendable {
         return item
     }
 
-    func update(from info: AFPFileInfo) {
+    /// Take over what the server says. With `keepingLength`, writes in progress know the length better.
+    func update(from info: AFPFileInfo, keepingLength: Bool = false) {
         withLock {
             _fileAttributes = info.attributes
             _creationDate = info.creationDate
             _modificationDate = info.modificationDate
             _backupDate = info.backupDate
-            _dataForkLength = info.dataForkLength
+            if !keepingLength { _dataForkLength = info.dataForkLength }
             _resourceForkLength = info.resourceForkLength
             _finderInfo = info.finderInfo
             _offspringCount = info.offspringCount
@@ -209,6 +210,22 @@ final class AFPItem: FSItem, @unchecked Sendable {
         withLock {
             _name = newName
             _parentDirectoryID = newParentID
+            _modificationDate = Date()
+        }
+    }
+
+    /// Where the server lists the item now. Nothing was changed, so the modification date stays.
+    func place(name: String, parentDirectoryID: UInt32) {
+        withLock {
+            _name = name
+            _parentDirectoryID = parentDirectoryID
+        }
+    }
+
+    /// Data was written up to `end`. Several writes can finish at once and in any order.
+    func grow(to end: Int64) {
+        withLock {
+            _dataForkLength = max(_dataForkLength, end)
             _modificationDate = Date()
         }
     }

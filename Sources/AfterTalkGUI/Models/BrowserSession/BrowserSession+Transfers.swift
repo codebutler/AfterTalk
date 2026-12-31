@@ -422,7 +422,12 @@ extension BrowserSession {
         chunkSize: Int32 = 65536,
         consume: (Int32, Data) async throws -> Void
     ) async throws {
-        let listedLength = resourceFork ? item.resourceForkLength : item.dataForkLength
+        var listedLength = resourceFork ? item.resourceForkLength : item.dataForkLength
+        if listedLength == 0 {
+            // Another Mac may have been saving the file when the folder was listed.
+            let current = try await client.getFileDirParams(volumeID: volumeID, directoryID: directoryID, path: item.name)
+            listedLength = resourceFork ? current.resourceForkLength : current.dataForkLength
+        }
         guard listedLength > 0 else { return }
         let forkRef = try await client.openFork(
             volumeID: volumeID,

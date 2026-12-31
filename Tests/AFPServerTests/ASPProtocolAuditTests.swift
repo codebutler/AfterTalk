@@ -214,6 +214,42 @@ struct ASPProtocolAuditTests {
         await server.stopListening()
     }
 
+    @Test("The end of one session leaves the unanswered commands of the workstation's other session alone")
+    func closeForgetsOnlyOneSession() async throws {
+        let io = AuditASPIO()
+        let server = try await ASPServer(
+            name: "TwoSessions", interface: "ltoudp", localNode: 1, network: 100,
+            timing: ASPServerTiming(tickleInterval: .seconds(30), maintenanceTimeout: .seconds(120)), ioFactory: { io }
+        )
+        var sessions = server.incomingSessions.makeAsyncIterator()
+        try await server.startListening()
+        func request(_ function: UInt8, _ second: UInt8, _ low: UInt16, tid: UInt16, socket: UInt8, _ payload: Data = Data()) async {
+            await io.inject(AppleTalkDatagram(
+                sourceNet: 100, sourceNode: 42, sourceSocket: socket,
+                destinationNet: 100, destinationNode: 1, destinationSocket: 250, protocolType: DDPConstants.protocolATP,
+                payload: ATPPacketBuilder.requestPacket(
+                    transactionID: tid, userBytes: UInt32(function) << 24 | UInt32(second) << 16 | UInt32(low),
+                    payload: payload, exactlyOnce: true, bitmap: 1
+                )
+            ))
+        }
+        var opened: [any AFPServerSession] = []
+        for socket in [UInt8(130), 131] {
+            await request(ASPConstants.functionOpen, socket, UInt16(ASPConstants.version), tid: 1, socket: socket)
+            opened.append(try #require(await sessions.next()))
+        }
+        // A command of the second session is being carried out when the first session closes.
+        await request(ASPConstants.functionCommand, opened[1].sessionID, 0, tid: 7, socket: 131, Data([0x10, 0]))
+        _ = try await opened[1].receiveCommand()
+        await request(ASPConstants.functionClose, opened[0].sessionID, 0, tid: 8, socket: 130)
+        #expect(await io.waitForSent(count: 3))
+        // Its repeat must not be carried out again.
+        await request(ASPConstants.functionCommand, opened[1].sessionID, 0, tid: 7, socket: 131, Data([0x10, 0]))
+        await request(ASPConstants.functionCommand, opened[1].sessionID, 1, tid: 9, socket: 131, Data([0x11, 0]))
+        #expect(try await opened[1].receiveCommand().commandCode == 0x11)
+        await server.stopListening()
+    }
+
     @Test("ASPServer.sendTickle emits bitmap 0x00 (Ch. 11 p. 11-35, .XPP 0x488)")
     func serverTickleUsesZeroBitmap() async throws {
         let io = AuditASPIO()

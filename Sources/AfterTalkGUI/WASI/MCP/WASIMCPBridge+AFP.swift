@@ -193,7 +193,7 @@ extension WASIMCPBridge {
                 "volume": .string(stats.name.isEmpty ? (vol ?? managed.openedVolumes.first ?? "") : stats.name),
                 "total_bytes": .int(Int(clamping: stats.totalBytes)),
                 "free_bytes": .int(Int(clamping: stats.freeBytes)),
-                "block_size": .int(Int(stats.blockSize)),
+                "block_size": .number(stats.blockSize),
                 "read_only": .bool(stats.attributes.contains(.readOnly)),
             ]))
 
@@ -225,7 +225,7 @@ extension WASIMCPBridge {
             "server_name": .string(managed.serverName),
             "volume": .string(volume),
             "path": .string(normalizedPath.isEmpty ? "/" : normalizedPath),
-            "directory_id": .int(Int(listing.directoryID)),
+            "directory_id": .number(listing.directoryID),
             "count": .int(filtered.count),
             "entries": .array(filtered.map(Self.encodeAFPFileInfo)),
         ]))
@@ -369,12 +369,13 @@ extension WASIMCPBridge {
         }
 
         if overwrite {
-            try? await managed.session.delete(path)
+            let session = managed.session
+            try await session.replaceFile(path) { try await session.upload(payloadData, to: $0) }
+        } else {
+            try await managed.session.upload(payloadData, to: path)
         }
-
-        try await managed.session.upload(payloadData, to: path)
         if let ft = fileType, ft.count == 4, let cr = creator, cr.count == 4 {
-            try? await managed.session.setTypeCreator(path, type: ft, creator: cr)
+            try await managed.session.setTypeCreator(path, type: ft, creator: cr)
         }
 
         return .successJSON(.object([

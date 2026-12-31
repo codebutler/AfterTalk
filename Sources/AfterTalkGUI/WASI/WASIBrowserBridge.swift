@@ -312,9 +312,25 @@ final class WASIBrowserFilePicker {
         let reqID = nextReqID
         nextReqID &+= 1
         if nextReqID == 0 { nextReqID = 1 }
+        removeOldPicks()
         let dir = URL(fileURLWithPath: "/tmp/picked/\(UUID().uuidString)", isDirectory: true)
         pending[reqID] = PendingRequest(directoryURL: dir, urls: [], completion: completion)
         wasi_gui_pick_files(reqID, allowsMultipleSelection ? 1 : 0)
+    }
+
+    /// Folders of finished picks, oldest first. These files live in the page's memory.
+    private var finished: [URL] = []
+
+    /// Deletes all but the last few picks. An upload, a print job or an open disk image may still
+    /// read from those.
+    private func removeOldPicks() {
+        while finished.count > 4 { try? FileManager.default.removeItem(at: finished.removeFirst()) }
+    }
+
+    /// Keeps `folder` until four newer ones exist.
+    func retire(_ folder: URL) {
+        finished.append(folder)
+        removeOldPicks()
     }
 
     func addFile(reqID: UInt32, name: String, data: Data) {
@@ -343,6 +359,7 @@ final class WASIBrowserFilePicker {
 
     func complete(reqID: UInt32) {
         guard let req = pending.removeValue(forKey: reqID) else { return }
+        if !req.urls.isEmpty { finished.append(req.directoryURL) }
         req.completion(req.urls)
     }
 
@@ -458,8 +475,10 @@ private struct BrowserDesktopScene: Scene {
                 }
                 if !stagedURLs.isEmpty,
                    appState.handleExternalFileDropOnNetworkMap(urls: stagedURLs, windowKey: nil, position: firstPos) {
-                    // Handled directly by the hovered Network Map node!
+                    // Handled by the Network Map node under the pointer.
+                    WASIBrowserFilePicker.shared.retire(URL(fileURLWithPath: dropBatchDir, isDirectory: true))
                 } else {
+                    try? FileManager.default.removeItem(atPath: dropBatchDir)
                     for drop in drops {
                         WASIVirtualEnvironment.shared.handleDroppedFile(
                             name: drop.name,

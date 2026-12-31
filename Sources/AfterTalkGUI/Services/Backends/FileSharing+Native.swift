@@ -148,7 +148,9 @@ extension FileSharingService {
         runToken &+= 1
         let myToken = runToken
         let tcpEnabled = enableTCP
+        let earlierStop = pendingStop
         serverTask = Task { @MainActor [weak self] in
+            await earlierStop?.value
             guard let self, self.runToken == myToken, !Task.isCancelled else { return }
             var createdCore: AFPServerCore?
             do {
@@ -221,20 +223,7 @@ extension FileSharingService {
             }
 
             guard self.runToken == myToken else { return }
-            self.serverCore = nil
-            self.liveVolumeIDs.removeAll()
-            self.liveVolumeMeta.reset([:])
-            self.onServerStateChanged?(nil)
-            self.isStarting = false
-            self.isRunning = false
-            self.startedAt = nil
-            self.boundInterface = ""
-            self.boundAddress = ""
-            self.boundTCPAddress = ""
-            self.boundTCPPort = 0
-            self.slpActive = false
-            self.connectedSessions = []
-            self.connectedClients = 0
+            self.resetRunState()
             if self.errorMessage.isEmpty {
                 self.statusMessage = "AppleShare is off."
             } else {

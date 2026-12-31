@@ -314,6 +314,16 @@ public actor RetroHTTPProxyServer {
         }
     }
 
+    /// Whether a site that was asked over HTTPS on the proxy's own initiative (`current`) sends the client back to the
+    /// HTTP address it had asked for (`original`).
+    private static func isReturnToHTTP(
+        _ redirect: HTTPTargetEndpoint, original: HTTPTargetEndpoint, current: HTTPTargetEndpoint
+    ) -> Bool {
+        original.scheme == "http" && current.scheme == "https" && redirect.scheme == "http" &&
+            redirect.host.lowercased() == original.host.lowercased() &&
+            redirect.port == original.port && redirect.pathAndQuery == original.pathAndQuery
+    }
+
     // MARK: - Core Proxy Pipeline
 
     /// Executes one proxied HTTP transaction: resolves destination, strips credentials
@@ -472,12 +482,9 @@ public actor RetroHTTPProxyServer {
 
                 // Asked over HTTPS on our own initiative, the site sends the client back to the HTTP address it
                 // started from. Passing that on would send the browser in circles.
-                let isReturnToHTTP =
-                    originalEndpoint.scheme == "http" && currentEndpoint.scheme == "https" &&
-                    resolvedRedirect.scheme == "http" &&
-                    resolvedRedirect.host.lowercased() == originalEndpoint.host.lowercased() &&
-                    resolvedRedirect.port == originalEndpoint.port &&
-                    resolvedRedirect.pathAndQuery == originalEndpoint.pathAndQuery
+                let isReturnToHTTP = Self.isReturnToHTTP(
+                    resolvedRedirect, original: originalEndpoint, current: currentEndpoint
+                )
 
                 if isSameHostHTTPSUpgrade || isWaybackRedirect || isReturnToHTTP {
                     if isReturnToHTTP { rememberPlainHTTP(originalEndpoint.absoluteURLString) }
@@ -509,6 +516,15 @@ public actor RetroHTTPProxyServer {
                     }
                     break
                 }
+            }
+
+            // 307 and 308 tell the browser to repeat a request such as a form's POST unchanged (RFC 9110 §15.4.8 and
+            // §15.4.9). The proxy leaves that to the browser, but must then let the repeat go to HTTP.
+            if !isRepeatable, [307, 308].contains(upstreamResponse.statusCode),
+               let location = upstreamResponse.headerValue(named: "Location"),
+               let redirect = Self.resolveRedirectLocation(location, relativeTo: currentEndpoint),
+               Self.isReturnToHTTP(redirect, original: originalEndpoint, current: currentEndpoint) {
+                rememberPlainHTTP(originalEndpoint.absoluteURLString)
             }
 
             let (transformed, discoveredHTTPSAuthorities) = try await Self.transformOffActor(

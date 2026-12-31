@@ -40,12 +40,17 @@ extension AppState {
     }
 
     func openLocalDiskImage(url: URL) {
-        do {
-            let data = try Data(contentsOf: url)
-            let volume = try HFSVolume.parse(data)
-            openDiskImage(volume: volume, sourceName: url.lastPathComponent, sourceLocation: url.deletingLastPathComponent().path)
-        } catch {
-            showError(title: "Could Not Open Disk Image \"\(url.lastPathComponent)\"", message: error.localizedDescription)
+        Task { @MainActor [weak self] in
+            // Reading a large image takes time, so it does not happen on the main actor.
+            let result = await Task.detached { () -> Result<HFSVolume, any Error> in
+                Result { try HFSVolume.parse(Data(contentsOf: url, options: .mappedIfSafe)) }
+            }.value
+            switch result {
+            case .success(let volume):
+                self?.openDiskImage(volume: volume, sourceName: url.lastPathComponent, sourceLocation: url.deletingLastPathComponent().path)
+            case .failure(let error):
+                self?.showError(title: "Could Not Open Disk Image \"\(url.lastPathComponent)\"", message: error.localizedDescription)
+            }
         }
     }
 

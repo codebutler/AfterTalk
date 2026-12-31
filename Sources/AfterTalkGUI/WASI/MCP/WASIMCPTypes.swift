@@ -75,6 +75,11 @@ enum WASIJSONValue: Sendable, Equatable, Codable,
         }
     }
 
+    /// Any whole number. `Int` has 32 bits in the browser, so a larger one becomes a double.
+    static func number(_ value: some BinaryInteger) -> WASIJSONValue {
+        Int(exactly: value).map { .int($0) } ?? .double(Double(value))
+    }
+
     var stringValue: String? {
         if case .string(let s) = self { return s }
         return nil
@@ -88,7 +93,7 @@ enum WASIJSONValue: Sendable, Equatable, Codable,
     var intValue: Int? {
         switch self {
         case .int(let i): return i
-        case .double(let d): return Int(d)
+        case .double(let d): return Int(exactly: d.rounded(.towardZero))
         default: return nil
         }
     }

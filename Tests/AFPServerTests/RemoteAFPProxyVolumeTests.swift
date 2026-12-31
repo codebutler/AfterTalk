@@ -699,6 +699,56 @@ struct RemoteAFPProxyVolumeTests {
         task2.cancel()
     }
 
+    @Test("A server that numbers its folders anew can't make a client change the wrong folder")
+    func folderIDsAfterRenumbering() async throws {
+        let first = try makeTempDir(), second = try makeTempDir()
+        defer { for root in [first, second] { try? FileManager.default.removeItem(at: root) } }
+        let before = ["Mine"], after = (0..<30).map { "Other \($0)" } + ["Mine"]
+        for name in before { try FileManager.default.createDirectory(at: first.appendingPathComponent(name), withIntermediateDirectories: true) }
+        for name in after { try FileManager.default.createDirectory(at: second.appendingPathComponent(name), withIntermediateDirectories: true) }
+
+        func start(_ root: URL, port: UInt16) async throws -> (server: AFPServerCore, task: Task<Void, Never>, port: UInt16) {
+            let server = try await AFPServerCore(
+                config: AFPServerConfig.build(
+                    serverName: "Renumbering", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: port,
+                    enableBonjour: false, enableSLP: false, allowGuest: true,
+                    volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
+                ),
+                volumes: [LocalFilesystemVolume(name: "Share", volumeID: 1, rootPath: root, readOnly: false)]
+            )
+            let task = Task<Void, Never> { _ = try? await server.start() }
+            await server.waitUntilListening()
+            return (server, task, try #require(await server.boundTCPPort))
+        }
+
+        let old = try await start(first, port: 0)
+        let proxy = RemoteAFPProxyVolume(
+            config: RemoteAFPProxyConfig(host: "127.0.0.1", port: old.port, remoteVolume: "Share", displayName: "Share", isGuest: true),
+            volumeID: 1
+        )
+        let mine = try #require(try await proxy.enumerate(directoryID: 2, path: "").first { $0.name == "Mine" }).nodeID
+        // Every ID the new server can give out is known to the client already, for this folder or a new one.
+        var known: [UInt32: String] = [mine: "Mine"]
+        for number in 0..<40 { known[try await proxy.createDirectory(directoryID: mine, name: "Inner \(number)")] = "Inner \(number)" }
+        await old.server.stop()
+        old.task.cancel()
+
+        let new = try await start(second, port: old.port)
+        let items = try await proxy.enumerate(directoryID: 2, path: "").filter(\.isDirectory)
+        #expect(Set(items.map(\.nodeID)).count == items.count)
+        for item in items { #expect(known[item.nodeID] == nil || known[item.nodeID] == item.name) }
+        #expect(items.first { $0.name == "Mine" }?.nodeID == mine)
+        try await proxy.createFile(directoryID: mine, name: "Letter")
+        #expect(FileManager.default.fileExists(atPath: second.appendingPathComponent("Mine/Letter").path))
+        let other = try #require(items.first { $0.name == "Other 3" })
+        try await proxy.createFile(directoryID: other.nodeID, name: "Note")
+        #expect(FileManager.default.fileExists(atPath: second.appendingPathComponent("Other 3/Note").path))
+
+        await proxy.disconnect()
+        await new.server.stop()
+        new.task.cancel()
+    }
+
     // MARK: - 5. File Identity after a Reconnect
 
     @Test("Only a file with the same ID and creation date passes for the one that was open")

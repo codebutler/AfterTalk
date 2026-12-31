@@ -1329,6 +1329,9 @@ final class ANAService {
                     self.activeIOs[machine.id] = io
                 }
 
+                if let earlier = machine.activeSession {
+                    Task { await earlier.disconnect() }
+                }
                 machine.activeSession = session
                 machine.sessionUsername = user
                 machine.sessionPassword = pwd

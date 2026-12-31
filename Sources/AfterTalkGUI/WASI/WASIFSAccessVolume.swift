@@ -821,13 +821,15 @@ actor WASIFSAccessVolume: AFPServerVolume {
             throw AFPVolumeError(.objectLocked, "WriteInhibit set")
         }
 
-        return WASIFSAccessForkHandle(
+        let fork = WASIFSAccessForkHandle(
             bridge: bridge,
             handleID: handleID,
             relPath: relativePath,
             readOnly: forkReadOnly,
             isResourceFork: resourceFork
         )
+        // The browser copies the whole file for each write, so small ones are joined first.
+        return forkReadOnly ? fork : WriteCoalescingForkHandle(fork)
     }
 
     // MARK: - Path, NodeID & Metadata Helpers

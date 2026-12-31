@@ -61,7 +61,8 @@ public struct LPRServerConfiguration: Sendable, Equatable {
     /// Maximum bytes buffered over all connections and undelivered jobs. A connection whose data
     /// would exceed it is closed.
     public var maxTotalBufferedBytes: Int
-    /// Seconds a connection may stay silent before it is closed (`0` disables the timeout).
+    /// Seconds a connection may stay silent before it is closed (`0` disables the timeout). One that
+    /// has not sent anything yet gets at most ``LPRServer/firstCommandTimeout``.
     public var connectionIdleTimeout: TimeInterval
 
     /// Create an LPR server configuration.
@@ -142,6 +143,9 @@ public enum LPRNetworkHelper {
 /// Supports both standard fixed-length RFC 1179 §6.3 transfers and Apple LaserWriter 8.5.1+
 /// `0`-length stream-until-EOF transfers by enabling TCP `allowRemoteHalfClosure`.
 public actor LPRServer {
+    /// Seconds a new connection has for its first byte.
+    static let firstCommandTimeout: Int64 = 30
+
     /// Immutable server configuration provided at initialization.
     public let configuration: LPRServerConfiguration
     private let onJobReceived: (@Sendable (LPRReceivedJob) async -> Void)?
@@ -360,6 +364,8 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
     private var pendingDeliveries: [Task<Void, Never>] = []
     private let connectionIdleTimeoutNanoseconds: Int64
     private var idleTimer: Scheduled<Void>?
+    /// True once the client has sent something.
+    private var hasReceived = false
 
     init(
         server: LPRServer,
@@ -385,7 +391,7 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
     }
 
     func channelActive(context: ChannelHandlerContext) {
-        guard budget.openConnection() else {
+        guard budget.openConnection(from: peerAddress) else {
             lprServerLogger.warning("LPR refusing \(peerAddress): too many connections")
             context.close(promise: nil)
             return
@@ -402,6 +408,7 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
         var buf = unwrapInboundIn(data)
         guard holdsConnectionSlot,
               let bytes = buf.readBytes(length: buf.readableBytes), !bytes.isEmpty else { return }
+        hasReceived = true
         armIdleTimer()
         guard budget.reserve(bytes.count) else {
             lprServerLogger.warning("LPR closing \(peerAddress): print data of all connections exceeds the memory limit")
@@ -436,7 +443,7 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
         holdsConnectionSlot = false
         let actions = stateMachine.finishEOF()
         execute(actions)
-        budget.closeConnection()
+        budget.closeConnection(from: peerAddress)
         let ch = channel
         let srv = server
         let deliveries = pendingDeliveries
@@ -465,7 +472,11 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
         idleTimer?.cancel()
         guard connectionIdleTimeoutNanoseconds > 0 else { return }
         let ch = channel
-        idleTimer = ch.eventLoop.scheduleTask(in: .nanoseconds(connectionIdleTimeoutNanoseconds)) { [weak self] in
+        // A Mac sends its first command at once, but may pause for minutes while it prepares a page.
+        let limit = hasReceived
+            ? connectionIdleTimeoutNanoseconds
+            : min(connectionIdleTimeoutNanoseconds, LPRServer.firstCommandTimeout * 1_000_000_000)
+        idleTimer = ch.eventLoop.scheduleTask(in: .nanoseconds(limit)) { [weak self] in
             guard let self, ch.isActive else { return }
             lprServerLogger.info("LPR closing idle connection from \(self.peerAddress)")
             ch.close(promise: nil)

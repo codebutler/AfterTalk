@@ -10,11 +10,12 @@
 import Foundation
 
 /// Connection count and buffered bytes shared by all connections of one running print server.
+/// One client address gets at most half of the connections, so it cannot shut out all others.
 public final class ServerResourceBudget: @unchecked Sendable {
     private let lock = NSLock()
     private let maxConnections: Int
     private let maxBytes: Int
-    private var connections = 0
+    private var connections: [String: Int] = [:]
     private var bytes = 0
 
     /// Create an unused budget.
@@ -23,18 +24,23 @@ public final class ServerResourceBudget: @unchecked Sendable {
         self.maxBytes = maxBytes
     }
 
-    /// Reserve one connection slot. Returns `false` when all are in use.
-    public func openConnection() -> Bool {
+    /// Reserve one connection slot for the client at `peer`. Returns `false` when all slots, or all
+    /// that this client may have, are in use.
+    public func openConnection(from peer: String) -> Bool {
         lock.withLock {
-            guard connections < maxConnections else { return false }
-            connections += 1
+            guard connections.values.reduce(0, +) < maxConnections,
+                  connections[peer, default: 0] < max(1, maxConnections / 2) else { return false }
+            connections[peer, default: 0] += 1
             return true
         }
     }
 
-    /// Return a slot reserved by ``openConnection()``.
-    public func closeConnection() {
-        lock.withLock { connections -= 1 }
+    /// Return a slot reserved by ``openConnection(from:)``.
+    public func closeConnection(from peer: String) {
+        lock.withLock {
+            let remaining = connections[peer, default: 0] - 1
+            connections[peer] = remaining > 0 ? remaining : nil
+        }
     }
 
     /// Reserve `count` buffered bytes. Returns `false` when the total would exceed the limit.

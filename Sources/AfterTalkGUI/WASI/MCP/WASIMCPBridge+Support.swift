@@ -56,8 +56,8 @@ extension WASIMCPBridge {
     static func encodeAFPFileInfo(_ item: AFPFileInfo) -> WASIJSONValue {
         .object([
             "name": .string(item.name),
-            "node_id": .int(Int(item.nodeID)),
-            "parent_directory_id": .int(Int(item.parentDirectoryID)),
+            "node_id": .number(item.nodeID),
+            "parent_directory_id": .number(item.parentDirectoryID),
             "is_directory": .bool(item.isDirectory),
             "data_fork_length": .int(Int(clamping: item.dataForkLength)),
             "resource_fork_length": .int(Int(clamping: item.resourceForkLength)),

@@ -159,7 +159,7 @@ extension WASIMCPBridge {
             let priv = try await managed.session.getPrivileges()
             return .successJSON(.object([
                 "target": .string(managed.target),
-                "raw_privileges": .int(Int(priv.rawValue)),
+                "raw_privileges": .number(priv.rawValue),
             ]))
 
         case "inventory":
@@ -168,7 +168,7 @@ extension WASIMCPBridge {
                 "target": .string(managed.target),
                 "computer_name": .string(inv.computerName),
                 "cpu": .string(inv.cpuDescription),
-                "ram_mb": .int(Int(inv.ramMegabytes)),
+                "ram_mb": .number(inv.ramMegabytes),
                 "os_version": .string(inv.osVersion),
                 "network_assistant_version": .string(inv.networkAssistantVersion),
                 "appletalk_address": .string(inv.appleTalkAddress),

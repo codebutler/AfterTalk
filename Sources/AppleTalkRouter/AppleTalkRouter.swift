@@ -737,7 +737,9 @@ public actor AppleTalkRouter {
         // Re-acquire an AARP/node address inside the fallback cable range if the port opened
         // in the provisional AppleTalk startup range (0xFF00...0xFFFE).
         if !range.contains(active.address.network) {
-            let prefNode = active.port.config.preferredNode ?? (active.address.node != 0 ? active.address.node : 1)
+            // The node the port holds was probed. LocalTalk ports take what they are given without
+            // probing again, and `preferredNode` may belong to a Mac, so it only counts when none is held.
+            let prefNode = active.address.node != 0 ? active.address.node : (active.port.config.preferredNode ?? 1)
             try? await active.port.updateAddress(network: range.start, node: prefNode)
             let newAddr = await active.port.currentAddress()
             if var refreshed = activePorts[portID] {
@@ -1313,7 +1315,9 @@ public actor AppleTalkRouter {
                 activePorts[packet.portID] = updated
                 if !learnedRange.contains(updated.address.network) {
                     let newNet = learnedRange.start
-                    let prefNode = updated.port.config.preferredNode ?? (updated.address.node != 0 ? updated.address.node : 2)
+                    // The node the port holds was probed. LocalTalk ports take what they are given without
+                    // probing again, and `preferredNode` may belong to a Mac, so it only counts when none is held.
+                    let prefNode = updated.address.node != 0 ? updated.address.node : (updated.port.config.preferredNode ?? 2)
                     try? await updated.port.updateAddress(network: newNet, node: prefNode)
                     let newAddr = await updated.port.currentAddress()
                     if var refreshed = activePorts[packet.portID] {
@@ -1566,7 +1570,9 @@ public actor AppleTalkRouter {
                     }
                 }
                 if !reply.networkRange.contains(updated.address.network) {
-                    let prefNode = updated.port.config.preferredNode ?? (updated.address.node != 0 ? updated.address.node : 2)
+                    // The node the port holds was probed. LocalTalk ports take what they are given without
+                    // probing again, and `preferredNode` may belong to a Mac, so it only counts when none is held.
+                    let prefNode = updated.address.node != 0 ? updated.address.node : (updated.port.config.preferredNode ?? 2)
                     try? await updated.port.updateAddress(network: reply.networkRange.start, node: prefNode)
                     let newAddr = await updated.port.currentAddress()
                     if var refreshed = activePorts[packet.portID] {
@@ -1745,13 +1751,16 @@ public actor AppleTalkRouter {
         for network in networks {
             pendingZIPQueries[network] = (portID, router)
         }
-        let query = DDPDatagram(
-            source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: ZIPConstants.socket),
-            destination: destAddr,
-            protocolType: ZIPConstants.ddpProtocolType,
-            payload: ZIPBuilder.queryPacket(networks: networks)
-        )
-        await transmit(query, outPort: portID, target: target)
+        // One Query counts its networks in a byte (Inside AppleTalk, 2nd Ed., Ch. 8, Fig. 8-1).
+        for start in stride(from: 0, to: networks.count, by: 255) {
+            let query = DDPDatagram(
+                source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: ZIPConstants.socket),
+                destination: destAddr,
+                protocolType: ZIPConstants.ddpProtocolType,
+                payload: ZIPBuilder.queryPacket(networks: Array(networks[start..<min(start + 255, networks.count)]))
+            )
+            await transmit(query, outPort: portID, target: target)
+        }
     }
 
     // MARK: - NBP Router (Socket 2, Inside AppleTalk Ch. 7 & Ch. 8)
@@ -2112,20 +2121,15 @@ public actor AppleTalkRouter {
                 continue
             }
 
-            let rawZones = zit.localZones(for: entry.networkRange)
-            let filteredZones = rawZones.filter { destPolicy.allowsZone($0) }
-            if destPolicy.allowedZones != nil && filteredZones.isEmpty {
-                continue
-            }
-
             routes.append(AURPRouteTuple(
                 rangeStart: entry.networkRange.start,
                 rangeEnd: entry.networkRange.end,
                 isExtended: entry.isExtended,
                 distance: advertisedDistance
             ))
-            if !filteredZones.isEmpty {
-                zones[entry.networkRange.start] = filteredZones
+            let localZones = zit.localZones(for: entry.networkRange)
+            if !localZones.isEmpty {
+                zones[entry.networkRange.start] = localZones
             }
         }
         return (routes, zones)

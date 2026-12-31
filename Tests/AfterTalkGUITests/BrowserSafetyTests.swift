@@ -117,4 +117,15 @@ struct BrowserSafetyTests {
         #expect(SharingAccounts.firstMissingPassword([("alex", "x"), ("  ", ""), ("sam", "")]) == "sam")
         #expect(SharingAccounts.firstMissingPassword([("alex", "x"), ("", "")]) == nil)
     }
+
+    #if os(Linux)
+    @Test("The program's path in the autostart file is quoted", arguments: [
+        ("/usr/bin/AfterTalk", #""/usr/bin/AfterTalk""#),
+        ("/home/a b/50% $new", #""/home/a b/50%% \\$new""#),
+        (#"/x\y"#, #""/x\\\\y""#),
+    ])
+    func autostartPath(path: String, expected: String) {
+        #expect(PlatformBridge.desktopEntryArgument(path) == expected)
+    }
+    #endif
 }

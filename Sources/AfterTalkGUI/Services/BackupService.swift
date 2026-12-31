@@ -649,14 +649,15 @@ final class BackupService {
             ),
             transport: afpTransport
         )
-        try await session.connect()
         do {
+            try await session.connect()
             if job.isGuest || Self.trimASCII(job.username).isEmpty {
                 try await session.loginGuest()
             } else {
                 try await session.login(username: job.username, password: password ?? "")
             }
         } catch {
+            // Old servers have few places, and every retry connects again.
             await session.disconnect()
             throw error
         }

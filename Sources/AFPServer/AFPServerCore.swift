@@ -1446,9 +1446,28 @@ public actor AFPServerCore {
     }
 
     /// Start the AFP server on all configured transports (AppleTalk/ASP, TCP/DSI, or both).
+    ///
+    /// Returns when the server has stopped. Throws when a transport cannot start; nothing is left
+    /// open then, and ``waitUntilListening()`` returns.
     public func start() async throws {
         guard !isRunning, !stopping else { return }
         isRunning = true
+        do {
+            try await run()
+        } catch {
+            isRunning = false
+            await closeStateStores()
+            resumeReadyWaiters()
+            throw error
+        }
+    }
+
+    private func resumeReadyWaiters() {
+        for waiter in readyWaiters { waiter.resume() }
+        readyWaiters.removeAll()
+    }
+
+    private func run() async throws {
 
         logger.info("AFP Server '\(config.serverName)' starting...")
 
@@ -1466,14 +1485,8 @@ public actor AFPServerCore {
         var resolvedTCPPort: UInt16?
         #if !os(WASI)
         if let dsiTransport {
-            do {
-                try await dsiTransport.startListening()
-                resolvedTCPPort = await dsiTransport.boundPort
-            } catch {
-                isRunning = false
-                await closeStateStores()
-                throw error
-            }
+            try await dsiTransport.startListening()
+            resolvedTCPPort = await dsiTransport.boundPort
         }
         #endif
 
@@ -1533,7 +1546,6 @@ public actor AFPServerCore {
                 #if !os(WASI)
                 await dsiTransport?.stopListening()
                 #endif
-                isRunning = false
                 throw error
             }
         }
@@ -1612,8 +1624,7 @@ public actor AFPServerCore {
         #endif
 
         transportsStarted = true
-        for waiter in readyWaiters { waiter.resume() }
-        readyWaiters.removeAll()
+        resumeReadyWaiters()
 
         logger.info("AFP Server '\(config.serverName)' ready - listening for connections")
 
@@ -1818,8 +1829,7 @@ public actor AFPServerCore {
 
         isRunning = false
         stopped = true
-        for waiter in readyWaiters { waiter.resume() }
-        readyWaiters.removeAll()
+        resumeReadyWaiters()
         for waiter in stopWaiters { waiter.resume() }
         stopWaiters.removeAll()
         logger.info("AFPServer stopped")

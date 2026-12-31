@@ -452,6 +452,12 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
         }
     }
 
+    /// The one item for a node of the server.
+    private func item(for info: AFPFileInfo, volumeID: UInt16) -> AFPItem {
+        let isWriting = withStateLock { _openForks[info.nodeID]?.writable == true }
+        return itemCache.item(for: info, volumeID: volumeID, keepingLength: isWriting)
+    }
+
     /// Refresh item metadata from server if stale (skips synthetic items and root nodeID == 2)
     private func refreshItemIfStale(_ afpItem: AFPItem, maximumAge: TimeInterval = AFPVolume.refreshInterval) async throws {
         guard !afpItem.isSyntheticAppleDouble && !afpItem.isSyntheticDSStore else { return }
@@ -768,8 +774,7 @@ extension AFPVolume: FSVolume.Operations {
                     )
                 }
 
-                let item = AFPItem(info: info, volumeID: self.currentVolumeID)
-                self.itemCache.cache(item)
+                let item = self.item(for: info, volumeID: self.currentVolumeID)
                 sendableReply(item, name, nil)
             } catch {
                 sendableReply(nil, nil, self.mapErrorToPOSIX(error))
@@ -827,8 +832,7 @@ extension AFPVolume: FSVolume.Operations {
                 }
 
                 let volID = self.currentVolumeID
-                let baseItem = AFPItem(info: baseInfo, volumeID: volID)
-                self.itemCache.cache(baseItem)
+                let baseItem = self.item(for: baseInfo, volumeID: volID)
 
                 let syntheticItem = AFPItem.syntheticAppleDouble(from: baseItem, appleDoubleSize: adInfo.size)
                 self.itemCache.cache(syntheticItem)
@@ -869,6 +873,12 @@ extension AFPVolume: FSVolume.Operations {
 
     func reclaimItem(_ item: FSItem, replyHandler reply: @escaping ((any Error)?) -> Void) {
         guard let afpItem = item as? AFPItem else {
+            reply(nil)
+            return
+        }
+
+        // An item from before a reconnect does not own the fork open for its node ID now.
+        guard itemCache.isCurrent(afpItem) else {
             reply(nil)
             return
         }
@@ -943,8 +953,7 @@ extension AFPVolume: FSVolume.Operations {
                     }
                     return try await self.client.getFileDirParams(volumeID: volID, directoryID: dirNodeID, path: nameString)
                 }
-                let item = AFPItem(info: info, volumeID: self.currentVolumeID)
-                self.itemCache.cache(item)
+                let item = self.item(for: info, volumeID: self.currentVolumeID)
                 self.bumpDirectoryVerifier(for: afpDir)
                 sendableReply(item, name, nil)
             } catch {
@@ -1202,8 +1211,7 @@ extension AFPVolume: FSVolume.Operations {
 
                 let volID = self.currentVolumeID
                 for (offset, info) in items.enumerated() {
-                    let item = AFPItem(info: info, volumeID: volID)
-                    self.itemCache.cache(item)
+                    let item = self.item(for: info, volumeID: volID)
 
                     // Next cookie advances monotonically past "." (1) and ".." (2)
                     let nextCookie = FSDirectoryCookie(rawValue: UInt64(startIndex) + UInt64(offset) + 2)
@@ -1608,8 +1616,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
                 }
 
                 // Update cached item length & modification time so subsequent stat() reflects written data
-                let newLength = max(afpItem.dataForkLength, endOffset)
-                afpItem.updateSizeAndModTime(newLength: newLength)
+                afpItem.grow(to: endOffset)
                 self.itemCache.update(afpItem)
                 sendableReply(data.count, nil)
             } catch {

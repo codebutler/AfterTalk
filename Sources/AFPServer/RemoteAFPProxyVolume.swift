@@ -526,9 +526,18 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     ///
     /// On the normal path `localDirID == upstreamDirID` (1:1 passthrough of upstream CNIDs).
     /// If an upstream server restarts and assigns new CNIDs after reconnect, known subdirectories
-    /// can still be re-resolved from root (`2`) by walking their recorded path components.
+    /// can still be re-resolved from root (`2`) by walking their recorded path components, and an ID
+    /// that the client already knows for another folder is replaced by one of our own (`localDirID(for:)`).
     private var localDirPath: [UInt32: [String]] = [2: []]
     private var localToUpstreamDirID: [UInt32: UInt32] = [2: 2]
+    /// The reverse of `localToUpstreamDirID`, for this connection.
+    private var upstreamToLocalDirID: [UInt32: UInt32] = [2: 2]
+    /// The next directory ID of our own. Servers count up from 16 (*Inside AppleTalk, 2nd Ed.*, Ch. 13,
+    /// p. 13-14: IDs 1 to 16 are reserved), so these stay clear of theirs. Classic Mac OS keeps
+    /// directory IDs in a signed long, so they stay positive.
+    private var nextOwnDirID: UInt32 = 0x3000_0000
+    /// When the server last answered, to notice a connection that was dropped while idle.
+    private var lastUpstreamReply: ContinuousClock.Instant?
 
     /// Monotonic catalog modification stamp incremented on mutating operations for
     /// `FPCatSearch` / `FPCatSearchExt` (`kFPCatalogChanged`, `-5037`; *AFP Version 2.1* pp. 23, 28).
@@ -677,6 +686,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         self.sessionGeneration &+= 1
         // Reset directory ID remapping baseline to root = 2; tracked subpaths re-resolve lazily if needed.
         self.localToUpstreamDirID = [2: 2]
+        self.upstreamToLocalDirID = [2: 2]
+        self.lastUpstreamReply = .now
         return (client, upstreamVolumeID, self.sessionGeneration)
     }
 
@@ -696,19 +707,40 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         return try await ensureConnected()
     }
 
-    /// Execute an upstream AFP volume operation with automatic one-shot reconnect & retry when
-    /// the underlying TCP/DSI connection drops.
+    /// Whether an operation may be sent again when the connection dropped before its reply came.
+    private enum RetryPolicy {
+        case safeToRepeat
+        /// Creating, deleting, renaming and moving. The server may have done it already, and a second
+        /// try would report "already exists" or "not found". Same rule as the FUSE and Finder mounts.
+        case mustNotRepeat
+    }
+
+    /// Execute an upstream AFP volume operation. When the TCP/DSI connection drops, reconnect, and
+    /// repeat the operation once if `policy` allows it.
     private func withUpstream<T: Sendable>(
+        _ policy: RetryPolicy = .safeToRepeat,
         _ operation: @Sendable (AFPClient, UInt16) async throws -> T
     ) async throws -> T {
+        if policy == .mustNotRepeat, let last = lastUpstreamReply, last.duration(to: .now) > .seconds(5) {
+            // Find out with a harmless question whether the connection was dropped while idle.
+            _ = try await withUpstream { client, volID in try await client.getVolumeParams(volID) }
+        }
         let initial = try await ensureConnected()
         do {
-            return try await operation(initial.client, initial.volumeID)
+            let result = try await operation(initial.client, initial.volumeID)
+            lastUpstreamReply = .now
+            return result
         } catch {
             guard Self.isRecoverableTransportError(error) else {
                 throw Self.mapUpstreamError(error)
             }
             let recovered = try await reconnectAfterFailure(expectedGeneration: initial.generation)
+            // `notConnected` means that the request never left this computer.
+            var wasNeverSent = false
+            if case AFPError.notConnected = error { wasNeverSent = true }
+            guard policy == .safeToRepeat || wasNeverSent else {
+                throw AFPVolumeError(.miscErr, "the connection dropped during the change, so whether the server made it is unknown")
+            }
             do {
                 return try await operation(recovered.client, recovered.volumeID)
             } catch {
@@ -746,20 +778,51 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
                 currentDirID = info.nodeID
             }
             localToUpstreamDirID[localDirID] = currentDirID
+            if upstreamToLocalDirID[currentDirID] == nil { upstreamToLocalDirID[currentDirID] = localDirID }
             return currentDirID
         }
         // Unknown prior mapping: pass the upstream CNID straight through.
         return localDirID
     }
 
-    /// Record directory path metadata from an enumerated or inspected directory item so
-    /// CNID re-resolution works seamlessly even across full upstream server restarts.
-    private func recordDirectory(nodeID: UInt32, parentLocalDirID: UInt32, name: String) {
-        guard nodeID >= 3, !name.isEmpty else { return }
-        localToUpstreamDirID[nodeID] = nodeID
-        if let parentPath = localDirPath[parentLocalDirID] {
-            localDirPath[nodeID] = parentPath + [name]
+    /// The ID that the client knows, or gets now, for the upstream directory `upstreamID`, named `name`
+    /// inside `parentLocalDirID`. Also records its path, so that the ID outlives a server that numbers
+    /// its folders anew.
+    ///
+    /// *Inside AppleTalk, 2nd Ed.*, Ch. 13 (p. 13-14): a directory ID names one directory for as long as
+    /// the volume exists. After such a restart the server may give an ID the client holds to another
+    /// folder; passing it on would let the client change the wrong one.
+    private func localDirID(for upstreamID: UInt32, parentLocalDirID: UInt32, name: String) -> UInt32 {
+        guard upstreamID >= 3, !name.isEmpty else { return upstreamID }
+        let path = localDirPath[parentLocalDirID].map { $0 + [name] }
+        let localID: UInt32
+        if let known = upstreamToLocalDirID[upstreamID] {
+            localID = known
+        } else if sessionGeneration > 1, let path, let known = localDirPath.first(where: { $0.value == path })?.key {
+            localID = known
+        } else if localDirPath[upstreamID] != nil || localToUpstreamDirID[upstreamID] != nil {
+            localID = nextOwnDirID
+            nextOwnDirID += 1
+        } else {
+            localID = upstreamID
         }
+        localToUpstreamDirID[localID] = upstreamID
+        upstreamToLocalDirID[upstreamID] = localID
+        if let path { localDirPath[localID] = path }
+        return localID
+    }
+
+    /// `item` as the client sees it, with our IDs for the folder and its parent.
+    private func converted(_ item: AFPFileInfo, requestedIn directoryID: UInt32) -> ServerFileInfo {
+        var info = Self.convertFileInfo(item)
+        if info.parentDirectoryID >= 2 {
+            info.parentDirectoryID = upstreamToLocalDirID[info.parentDirectoryID] ?? info.parentDirectoryID
+        }
+        if info.isDirectory {
+            let parent = info.parentDirectoryID >= 2 ? info.parentDirectoryID : directoryID
+            info.nodeID = localDirID(for: info.nodeID, parentLocalDirID: parent, name: info.name)
+        }
+        return info
     }
 
     // MARK: - AFPServerVolume Protocol Implementation
@@ -799,24 +862,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             return try await client.enumerate(volumeID: volID, directoryID: upDir, path: path)
         }
 
-        // Determine parent directory ID for tracking child subdirectories.
-        let parentIDForTracking: UInt32
-        if path.isEmpty {
-            parentIDForTracking = directoryID
-        } else {
-            parentIDForTracking = rawItems.first?.parentDirectoryID ?? directoryID
-        }
-
-        var result: [ServerFileInfo] = []
-        result.reserveCapacity(rawItems.count)
-        for item in rawItems {
-            let converted = Self.convertFileInfo(item)
-            if converted.isDirectory {
-                recordDirectory(nodeID: converted.nodeID, parentLocalDirID: parentIDForTracking, name: converted.name)
-            }
-            result.append(converted)
-        }
-        return result
+        return rawItems.map { converted($0, requestedIn: directoryID) }
     }
 
     /// Retrieve file or directory parameters from the upstream server (`FPGetFileDirParms`, `0x22`;
@@ -826,25 +872,23 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
             return try await client.getFileDirParams(volumeID: volID, directoryID: upDir, path: path)
         }
-        var converted = Self.convertFileInfo(item)
         if directoryID == 2 && path.isEmpty {
+            var converted = Self.convertFileInfo(item)
             // Expose the configured local display name for the volume root (DirID 2).
             converted.nodeID = 2
             converted.parentDirectoryID = 1
             converted.isDirectory = true
             converted.name = self.name
-        } else if converted.isDirectory {
-            let parentID = converted.parentDirectoryID >= 2 ? converted.parentDirectoryID : directoryID
-            recordDirectory(nodeID: converted.nodeID, parentLocalDirID: parentID, name: converted.name)
+            return converted
         }
-        return converted
+        return converted(item, requestedIn: directoryID)
     }
 
     /// Create an empty file on the upstream server (`FPCreateFile`, `0x07`;
     /// *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-69–13-70).
     public func createFile(directoryID: UInt32, name: String) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        try await withUpstream { client, volID in
+        try await withUpstream(.mustNotRepeat) { client, volID in
             let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
             try await client.createFile(volumeID: volID, directoryID: upDir, name: name, hardCreate: false)
         }
@@ -855,26 +899,27 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-67–13-68) and return its upstream directory ID.
     public func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        let newDirID = try await withUpstream { client, volID in
+        let newDirID = try await withUpstream(.mustNotRepeat) { client, volID in
             let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
             return try await client.createDirectory(volumeID: volID, directoryID: upDir, name: name)
         }
-        recordDirectory(nodeID: newDirID, parentLocalDirID: directoryID, name: name)
         catalogMutationCount &+= 1
-        return newDirID
+        return localDirID(for: newDirID, parentLocalDirID: directoryID, name: name)
     }
 
     /// Delete a file or empty directory on the upstream server (`FPDelete`, `0x08`;
     /// *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-71–13-72).
     public func delete(directoryID: UInt32, path: String) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        try await withUpstream { client, volID in
+        try await withUpstream(.mustNotRepeat) { client, volID in
             let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
             try await client.delete(volumeID: volID, directoryID: upDir, path: path)
         }
         if path.isEmpty && directoryID >= 3 {
             localDirPath.removeValue(forKey: directoryID)
-            localToUpstreamDirID.removeValue(forKey: directoryID)
+            if let upstreamID = localToUpstreamDirID.removeValue(forKey: directoryID) {
+                upstreamToLocalDirID[upstreamID] = nil
+            }
         }
         catalogMutationCount &+= 1
     }
@@ -883,7 +928,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-130–13-131).
     public func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        try await withUpstream { client, volID in
+        try await withUpstream(.mustNotRepeat) { client, volID in
             let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
             try await client.rename(volumeID: volID, directoryID: upDir, oldPath: oldPath, newName: newName)
         }
@@ -902,7 +947,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-114–13-116).
     public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        try await withUpstream { client, volID in
+        try await withUpstream(.mustNotRepeat) { client, volID in
             let srcDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
             let dstDir = try await self.resolveUpstreamDirID(destinationID, client: client, upstreamVolID: volID)
             try await client.moveAndRename(
@@ -1040,7 +1085,16 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             }
         }()
 
-        let file = try await identity(directoryID: directoryID, path: path)
+        let file: RemoteFileIdentity
+        do {
+            file = try await identity(directoryID: directoryID, path: path)
+        } catch {
+            // Nobody else knows the reference, so nobody else can close the fork.
+            if let client = upstreamClient, sessionGeneration == opened.generation {
+                try? await client.closeFork(opened.forkRef)
+            }
+            throw error
+        }
         let fileID = UUID()
         openFiles[fileID] = file
 

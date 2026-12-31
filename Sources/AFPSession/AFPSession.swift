@@ -763,6 +763,51 @@ public actor AFPSession {
         )
     }
 
+    /// Creates the file at `path` with `upload`, replacing an existing file only once
+    /// the new one is complete.
+    ///
+    /// The new file is written under a temporary name in the same folder. The original is then renamed
+    /// aside, the new file takes its name, and the original is deleted, so a dropped connection or a
+    /// full volume never costs the only copy.
+    public func replaceFile(
+        _ path: String,
+        upload: @Sendable (String) async throws -> Void
+    ) async throws {
+        guard let existing = try? await getFileInfo(path) else {
+            try await upload(path)
+            return
+        }
+        guard !existing.isDirectory else {
+            throw AFPSessionError.isADirectory(path)
+        }
+        let slash = path.lastIndex(of: "/")
+        let folder = slash.map { String(path[...$0]) } ?? ""
+        let name = slash.map { String(path[path.index(after: $0)...]) } ?? path
+        // Short enough for the 31-character limit of AFP long names.
+        let token = UUID().uuidString.prefix(8)
+        let temporaryName = "AfterTalk new \(token)"
+        let backupName = "AfterTalk old \(token)"
+        do {
+            try await upload(folder + temporaryName)
+            try await rename(from: path, to: backupName)
+        } catch {
+            try? await delete(folder + temporaryName)
+            throw error
+        }
+        do {
+            try await rename(from: folder + temporaryName, to: name)
+        } catch {
+            try? await rename(from: folder + backupName, to: name)
+            try? await delete(folder + temporaryName)
+            throw error
+        }
+        do {
+            try await delete(folder + backupName)
+        } catch {
+            logger.warning("Replaced '\(name)' but could not delete the previous copy '\(backupName)': \(error.localizedDescription)")
+        }
+    }
+
     /// Moves an item to another folder of the open volume, on the server (FPMoveAndRename;
     /// *Inside AppleTalk, 2nd Ed.*, Ch. 13).
     public func move(

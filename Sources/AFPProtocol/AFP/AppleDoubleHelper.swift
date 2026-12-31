@@ -213,14 +213,14 @@ public actor AppleDoubleHelper {
         if let cached = cache[cacheKey], currentMtime == cached.modificationDate {
             logger.debug("AppleDouble info cache HIT (mtime valid): \(cacheKey)")
             // Refresh TTL
-            cache[cacheKey] = CacheEntry(
+            storeCacheEntry(key: cacheKey, entry: CacheEntry(
                 data: cached.data,
                 timestamp: Date(),
                 modificationDate: cached.modificationDate,
                 creationDate: cached.creationDate,
                 resourceForkLength: cached.resourceForkLength,
                 nodeID: cached.nodeID
-            )
+            ))
             guard cached.data != nil else {
                 return nil
             }
@@ -239,14 +239,14 @@ public actor AppleDoubleHelper {
         ) else {
             // Cache negative result
             logger.debug("AppleDouble info: file '\(filename)' has no metadata (caching negative)")
-            cache[cacheKey] = CacheEntry(
+            storeCacheEntry(key: cacheKey, entry: CacheEntry(
                 data: nil,
                 timestamp: Date(),
                 modificationDate: currentMtime,
                 creationDate: currentCtime,
                 resourceForkLength: info.resourceForkLength,
                 nodeID: info.nodeID
-            )
+            ))
             return nil
         }
 

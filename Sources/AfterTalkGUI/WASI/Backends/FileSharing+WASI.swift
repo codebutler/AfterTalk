@@ -181,8 +181,12 @@ extension FileSharingService {
         let tcpEnabled = enableTCP && WASIVirtualEnvironment.isVirtualLANMode
         let tcpPortValue: UInt16 = parsedTCPPort > 0 ? parsedTCPPort : 548
 
+        runToken &+= 1
+        let myToken = runToken
+        let earlierStop = pendingStop
         serverTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            await earlierStop?.value
+            guard let self, self.runToken == myToken else { return }
             var boundSock: AppleTalkSocket?
             do {
                 let nodeAddr = try await WASIVirtualEnvironment.node.start()
@@ -220,6 +224,7 @@ extension FileSharingService {
                     volumes: serverVolumes,
                     ioFactory: { sock }
                 )
+                try Task.checkCancellation()
                 self.onServerStateChanged?(core)
                 await core.setSessionObserver { [weak self] _ in
                     Task { @MainActor [weak self] in
@@ -241,7 +246,7 @@ extension FileSharingService {
 
                 let watcher = Task { @MainActor [weak self] in
                     await core.waitUntilListening()
-                    guard let self, self.serverCore != nil else { return }
+                    guard let self, self.serverCore === core else { return }
                     self.isStarting = false
                     self.isRunning = true
                     if tcpEnabled {
@@ -277,19 +282,10 @@ extension FileSharingService {
                 WASIVirtualEnvironment.shared.clearServerSocketIfCurrent(boundSock)
             }
             await WASIVirtualEnvironment.shared.stopVirtualTCPServices()
-            self.serverCore = nil
-            self.onServerStateChanged?(nil)
-            self.liveVolumeIDs.removeAll()
-            self.liveVolumeMeta.reset([:])
-            self.isStarting = false
-            self.isRunning = false
-            self.boundTCPAddress = ""
-            self.boundTCPPort = 0
-            self.slpActive = false
-            self.connectedSessions = []
-            self.connectedClients = 0
-            self.statusMessage = "AppleShare is off."
             WASIVirtualEnvironment.shared.markServerRunning(false)
+            guard self.runToken == myToken else { return }
+            self.resetRunState()
+            self.statusMessage = "AppleShare is off."
         }
     }
 }

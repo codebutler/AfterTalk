@@ -207,6 +207,29 @@ struct TransferSafetyTests {
         #expect(sharing.access(for: sharing.volumes[0]).guestReadOnly)
     }
 
+    @Test("AppleShare is off as soon as it is stopped, and can start again at once", .timeLimit(.minutes(1)))
+    func restartFileSharing() async {
+        let sharing = FileSharingService()
+        sharing.volumes = [SharedVolumeConfig(name: "Files", path: NSTemporaryDirectory())]
+        sharing.enableTCP = true
+        sharing.tcpHost = "127.0.0.1"
+        sharing.tcpPort = "0"
+        sharing.enableBonjour = false
+        sharing.enableSLP = false
+        sharing.allowGuest = true
+        var servers = 0
+        sharing.onServerStateChanged = { if $0 != nil { servers += 1 } }
+        for round in 1...2 {
+            sharing.start(availableInterfaces: [], enableAppleTalk: false, allowEphemeralPort: true)
+            while sharing.isStarting { try? await Task.sleep(for: .milliseconds(5)) }
+            #expect(sharing.isRunning && sharing.boundTCPPort != 0)
+            #expect(servers == round)
+            sharing.stop(persistStop: false)
+            #expect(!sharing.isRunning && sharing.serverCore == nil && sharing.statusMessage == "AppleShare is off.")
+        }
+        await sharing.pendingStop?.value
+    }
+
     @Test("AppleShare and dial-in refuse to start with an account that has no password")
     func emptyPasswordStart() {
         let sharing = FileSharingService()

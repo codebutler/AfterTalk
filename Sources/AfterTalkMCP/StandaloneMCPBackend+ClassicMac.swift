@@ -472,8 +472,10 @@ extension StandaloneMCPBackend {
         source: FileTarget,
         outputLocalPath: String,
         format: String,
-        macBinaryVersion: Int?
+        macBinaryVersion: Int?,
+        overwrite: Bool
     ) async throws -> Value {
+        if !overwrite { try Self.requireAbsent(try resolveLocalPath(outputLocalPath)) }
         let classicFile = try await extractClassicMacFile(target: source)
         let encoded: Data
         let lowerFormat = format.lowercased()
@@ -496,7 +498,7 @@ extension StandaloneMCPBackend {
         let expanded = try resolveLocalPath(outputLocalPath)
         let dstURL = URL(fileURLWithPath: expanded)
         try FileManager.default.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try encoded.write(to: dstURL, options: .atomic)
+        try encoded.write(to: dstURL, options: overwrite ? .atomic : .withoutOverwriting)
         return .object([
             "output_path": .string(expanded),
             "format": .string(lowerFormat),

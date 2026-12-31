@@ -785,57 +785,31 @@ actor WASIVFSVolume: AFPServerVolume {
         return total
     }
 
+    /// The folder of a new item, and its name. The server passes one Mac name at a time, in which "/" is
+    /// an ordinary character (*Inside AppleTalk, 2nd Ed.*, Ch. 13, "Pathnames").
     private func resolveParentAndLeaf(directoryID: UInt32, rawPath: String) throws -> (dirRel: String, macLeaf: String) {
         guard let baseRel = nodeIDToPath[directoryID] else {
             throw AFPVolumeError.dirNotFound
         }
-        let parts = rawPath.split(separator: "/").map(String.init).filter { !$0.isEmpty }
-        guard let leaf = parts.last, !leaf.isEmpty else {
-            throw AFPVolumeError(.paramErr, "empty name")
-        }
-        var currentRel = baseRel
-        for component in parts.dropLast() {
-            let hostComp = try Self.hostElement(component)
-            let direct = Self.join(currentRel, hostComp)
-            if FileManager.default.fileExists(atPath: fullPath(for: direct)) {
-                currentRel = direct
-            } else if let matched = findMatchingChild(in: currentRel, macName: component) {
-                currentRel = Self.join(currentRel, matched)
-            } else {
-                throw AFPVolumeError.dirNotFound
-            }
-        }
+        guard !rawPath.isEmpty else { throw AFPVolumeError(.paramErr, "empty name") }
         var parentIsDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: fullPath(for: currentRel), isDirectory: &parentIsDir),
+        guard FileManager.default.fileExists(atPath: fullPath(for: baseRel), isDirectory: &parentIsDir),
               parentIsDir.boolValue else {
             throw AFPVolumeError.dirNotFound
         }
-        return (currentRel, leaf)
+        return (baseRel, rawPath)
     }
 
-    /// Resolves `(directoryID, path)` against the live WASI VFS using MacRoman `FastRelString`
-    /// case-insensitive matching across single- or multi-component `/`-separated paths.
+    /// The host path of the item named `path` in a folder, or of the folder itself when `path` is empty.
+    /// Names match without regard to case, as MacRoman `FastRelString` does.
     private func resolveExistingPath(directoryID: UInt32, path: String) throws -> String {
         guard let baseRel = nodeIDToPath[directoryID] else {
             throw AFPVolumeError.dirNotFound
         }
-        let parts = path.split(separator: "/").map(String.init).filter { !$0.isEmpty }
-        if parts.isEmpty {
-            return baseRel
-        }
-        var currentRel = baseRel
-        for component in parts {
-            let hostComp = try Self.hostElement(component)
-            let direct = Self.join(currentRel, hostComp)
-            if FileManager.default.fileExists(atPath: fullPath(for: direct)) {
-                currentRel = direct
-            } else if let matched = findMatchingChild(in: currentRel, macName: component) {
-                currentRel = Self.join(currentRel, matched)
-            } else {
-                currentRel = direct
-            }
-        }
-        return currentRel
+        guard !path.isEmpty else { return baseRel }
+        let direct = Self.join(baseRel, try Self.hostElement(path))
+        if FileManager.default.fileExists(atPath: fullPath(for: direct)) { return direct }
+        return findMatchingChild(in: baseRel, macName: path).map { Self.join(baseRel, $0) } ?? direct
     }
 
     private func findMatchingChild(in dirRel: String, macName: String) -> String? {

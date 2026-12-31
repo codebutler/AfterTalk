@@ -72,7 +72,8 @@ public actor AFPSessionHandler {
         let canRead: Bool
         /// Opened with write access (AFP access mode bit 1, `0x0002`).
         let canWrite: Bool
-        /// Where the file is, for FPGetForkParms.
+        /// Which file it is, whatever its name has become since, and where it was. For FPGetForkParms.
+        var nodeID: UInt32 = 0
         var directoryID: UInt32 = 2
         var path: String = ""
         /// This fork in the server-wide open and lock table.

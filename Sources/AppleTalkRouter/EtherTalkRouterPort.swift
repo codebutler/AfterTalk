@@ -35,7 +35,7 @@ public actor EtherTalkRouterPort: RouterPort {
     private var isOpen = false
 
     /// Phase 2 AARP Address Mapping Table (keyed by `(net, node, 0)`).
-    private var macTable: [AppleTalkAddress: MacAddress] = [:]
+    private var macTable = StationTable<AppleTalkAddress>()
     /// Phase 1 AARP Address Mapping Table (keyed by 8-bit Phase 1 node ID on this cable).
     private var phase1MacTable: [UInt8: MacAddress] = [:]
     /// Datagrams waiting for their next hop's hardware address, oldest first.
@@ -131,6 +131,9 @@ public actor EtherTalkRouterPort: RouterPort {
                 for await frame in source.frames {
                     guard !Task.isCancelled else { break }
                     await self?.handleFrame(frame, onPacket: onPacket)
+                }
+                if !Task.isCancelled {
+                    portLogger.error("Port '\(self?.id ?? "")' no longer receives: reading from the interface failed")
                 }
             }
         } else {
@@ -272,7 +275,7 @@ public actor EtherTalkRouterPort: RouterPort {
                 holdUntilResolved(ddpBytes, for: key)
                 return
             }
-            if let cached = macTable[key] {
+            if let cached = macTable.address(of: key) {
                 let frame = EtherTalkFramer.buildAppleTalkFrame(
                     destination: cached,
                     source: sourceMac,
@@ -381,7 +384,7 @@ public actor EtherTalkRouterPort: RouterPort {
         }
         #endif
         device = nil
-        macTable.removeAll()
+        macTable = StationTable()
         phase1MacTable.removeAll()
     }
 
@@ -496,7 +499,7 @@ public actor EtherTalkRouterPort: RouterPort {
             // Glean unicast source MAC into Phase 2 AARP table
             if ddp.source.node != 0 && ddp.source.node != 0xFF && (parsed.source.bytes.first ?? 1) & 0x01 == 0 {
                 let key = AppleTalkAddress(network: ddp.source.network, node: ddp.source.node, socket: 0)
-                macTable[key] = parsed.source
+                macTable.learn(key, at: parsed.source)
             }
 
             let isMulticast = (parsed.destination.bytes.first ?? 0) & 0x01 != 0
@@ -530,14 +533,14 @@ public actor EtherTalkRouterPort: RouterPort {
             let targetNet = (UInt16(aarp.targetProto[1]) << 8) | UInt16(aarp.targetProto[2])
             let targetNode = aarp.targetProto[3]
             if targetNode != 0 && targetNode != 0xFF {
-                macTable.removeValue(forKey: AppleTalkAddress(network: targetNet, node: targetNode, socket: 0))
+                macTable.forget(AppleTalkAddress(network: targetNet, node: targetNode, socket: 0))
             }
         }
 
         // Glean mapping from AARP Request (1) or Response (2) — never from Probe (3) (Ch. 2 p. 2-10).
         if aarp.function != 3 && srcNode != 0 && srcNode != 0xFF {
             let key = AppleTalkAddress(network: srcNet, node: srcNode, socket: 0)
-            macTable[key] = aarp.sourceMac
+            macTable.learn(key, at: aarp.sourceMac)
             if let waiters = aarpWaiters.removeValue(forKey: key) {
                 for cont in waiters {
                     cont.resume(returning: (aarp.sourceMac, false))
@@ -733,7 +736,7 @@ public actor EtherTalkRouterPort: RouterPort {
 
         let timeout = aarpTimeout
         return await withCheckedContinuation { (cont: CheckedContinuation<(mac: MacAddress, isPhase1: Bool)?, Never>) in
-            if let cached = self.macTable[key] {
+            if let cached = self.macTable.address(of: key) {
                 cont.resume(returning: (cached, false))
                 return
             }
@@ -753,7 +756,7 @@ public actor EtherTalkRouterPort: RouterPort {
     private func expireAARPWaiters(for key: AppleTalkAddress) {
         guard let waiters = aarpWaiters.removeValue(forKey: key) else { return }
         let resolved: (mac: MacAddress, isPhase1: Bool)?
-        if let p2 = macTable[key] {
+        if let p2 = macTable.address(of: key) {
             resolved = (p2, false)
         } else if phase1TransitionEnabled && key.network == address.network,
                   let p1 = phase1MacTable[key.node] {

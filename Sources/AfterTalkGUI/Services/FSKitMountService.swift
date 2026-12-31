@@ -610,14 +610,20 @@ final class FSKitMountService {
 
                 let client = AFPClient(transport: transport)
                 if readOnly { await client.setReadOnly(true) }
-                try await client.connect()
                 let effectiveGuest = isGuest || username.isEmpty
-                if effectiveGuest {
-                    try await client.loginGuest()
-                } else {
-                    try await client.login(username: username, password: password)
+                let volID: UInt16
+                do {
+                    try await client.connect()
+                    if effectiveGuest {
+                        try await client.loginGuest()
+                    } else {
+                        try await client.login(username: username, password: password)
+                    }
+                    volID = try await client.openVolume(name: volumeName, password: volumePassword)
+                } catch {
+                    await client.disconnect()
+                    throw error
                 }
-                let volID = try await client.openVolume(name: volumeName, password: volumePassword)
 
                 let mountPointURL = try Self.createLinuxMountPoint(volumeName: volumeName, baseDirectory: mountBaseDir)
                 let mountPath = mountPointURL.path
