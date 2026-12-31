@@ -13,6 +13,20 @@ actor PacketBuffer {
 
     private(set) var snapshot = DaemonSupervisor.PacketBufferSnapshot()
     private var nextID: UInt64 = 1
+    /// The monitor that fills this buffer. A second one would mix the packets of two networks.
+    private var monitorID: String?
+
+    /// Gives the buffer to a monitor until ``release()``.
+    func claim(for id: String) throws {
+        if let monitorID {
+            throw DaemonError.operationFailed("A packet monitor is already running ('\(monitorID)'). Stop it first.")
+        }
+        monitorID = id
+    }
+
+    func release() {
+        monitorID = nil
+    }
 
     func begin(interface: String, modeLabel: String, protocols: [String]?) {
         snapshot.isCapturing = true
@@ -67,14 +81,12 @@ final class PacketMonitorService: ManagedService {
     private let changed: @Sendable (String) async -> Void
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
-        // Its packets go to one buffer, so a second one would take over the first one's.
-        if let running = await start.supervisor.runningServices(of: Self.kind).first {
-            throw DaemonError.operationFailed("A packet monitor is already running ('\(running.id)'). Stop it first.")
-        }
+        let packets = start.packets
+        try await packets.claim(for: start.id)
+        parts.add { await packets.release() }
         let network = try await start.openAppleTalk(
             try DaemonTransportSpec.decodeChecked(from: start.config["transport"]), socket: 0x20, parts: &parts
         )
-        let packets = start.packets
         await packets.begin(
             interface: network.interface,
             modeLabel: network.localEtherTalk != nil ? "Raw EtherTalk" : "DDP",

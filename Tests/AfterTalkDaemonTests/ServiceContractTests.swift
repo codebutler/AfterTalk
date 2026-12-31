@@ -350,6 +350,12 @@ struct ServiceContractTests {
             serviceID: kind, action: own.0, params: kind == "backup" ? ["destination": folder] : ["images_dir": folder]
         )
         #expect(other[kind == "backup" ? "destination" : "images_dir"] == folder)
+        if kind == "netboot" {
+            for name in ["clients_dir", "boot_dir"] {
+                let answer = try await supervisor.serviceAction(serviceID: kind, action: own.0, params: [name: folder])
+                #expect(answer["images_dir"] != nil, "\(name) is about another folder too")
+            }
+        }
         await supervisor.shutdown()
     }
 
@@ -373,6 +379,31 @@ struct ServiceContractTests {
         #expect(summaries.map(\.kind) == [try #require(DaemonServiceKind.parse(contract.kind))])
         await supervisor.shutdown()
         #expect(await supervisor.listServiceSummaries().isEmpty)
+        #expect(await setup.hub.waitForPeerCount(0))
+    }
+
+    /// All monitors share one list of packets. Opening the network takes a while, so the first one is
+    /// still starting when the second one is asked for.
+    @Test("Of two packet monitors that start at once, one is refused")
+    func twoMonitors() async throws {
+        let setup = try Setup()
+        defer { setup.remove() }
+        let supervisor = try makeSupervisor()
+        let config = ["transport": setup.here.transport]
+        let started = await withTaskGroup(of: Bool.self) { group in
+            for id in ["a", "b"] {
+                group.addTask {
+                    (try? await supervisor.startService(kind: "packet_monitor", config: config, serviceID: id)) != nil
+                }
+            }
+            return await group.reduce(into: [Bool]()) { $0.append($1) }
+        }
+        #expect(started.count { $0 } == 1)
+        #expect(await supervisor.packetBufferSnapshot().isCapturing)
+        // The refused one holds nothing, so another can start once the first stops.
+        for service in await supervisor.listServiceSummaries() { _ = try await supervisor.stopService(serviceID: service.id) }
+        _ = try await supervisor.startService(kind: "packet_monitor", config: config, serviceID: "c")
+        await supervisor.shutdown()
         #expect(await setup.hub.waitForPeerCount(0))
     }
 
