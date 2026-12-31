@@ -77,10 +77,20 @@ struct ExternalLinkItem {
 }
 
 /// Compact Classic Mac Geneva caption row with clickable blue hyperlinks (e.g. Macintosh Garden downloads).
+///
+/// With a `conjunction` and `suffix` the row reads as one sentence ("Connect to remote A, B, or C peers.").
 @MainActor
 struct ClassicSoftwareLinks: Screen {
     let prefix: String
     let links: [ExternalLinkItem]
+    var conjunction: String?
+    var suffix: String?
+
+    private func tooltip(for item: ExternalLinkItem) -> String {
+        URL(string: item.url)?.host == "macintoshgarden.org"
+            ? "Open on Macintosh Garden (\(item.url))"
+            : "Open \(item.url)"
+    }
 
     @UIBuilder var body: Void {
         GenevaScope {
@@ -90,6 +100,10 @@ struct ClassicSoftwareLinks: Screen {
                     SameLine(spacing: 0)
                     Text(",")
                     SameLine(spacing: 4)
+                    if let conjunction, i == links.count - 1 {
+                        Text(conjunction)
+                        SameLine(spacing: 4)
+                    }
                 } else {
                     SameLine(spacing: 4)
                 }
@@ -99,7 +113,11 @@ struct ClassicSoftwareLinks: Screen {
                         PlatformBridge.openURL(url)
                     }
                 }
-                .tooltip("Open on Macintosh Garden (\(item.url))")
+                .tooltip(tooltip(for: item))
+            }
+            if let suffix {
+                SameLine(spacing: 4)
+                Text(suffix)
             }
         }
     }
