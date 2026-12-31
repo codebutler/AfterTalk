@@ -100,7 +100,12 @@ struct ANACommand: AsyncParsableCommand {
         @Option(name: .long, help: "Network timeout in seconds (default: 3.0)")
         var timeout: Double = 3.0
 
-        func makeDatagramIO(globalOptions: GlobalOptions, localSocket: UInt8) throws -> (io: any AppleTalkDatagramIO, spec: String, displayInterface: String) {
+        /// Opens the AppleTalk network on the static socket 0x27 for as long as `body` runs.
+        func withClient<T>(
+            globalOptions: GlobalOptions,
+            setup: AppleTalkClientSetup = AppleTalkClientSetup(),
+            _ body: (AppleTalkClient) async throws -> T
+        ) async throws -> T {
             let network: NetworkTransport
             do {
                 network = try AppleTalkDatagramOpener.resolveTransport(
@@ -112,13 +117,14 @@ struct ANACommand: AsyncParsableCommand {
             } catch {
                 throw ValidationError(error.localizedDescription)
             }
-            let built = try AppleTalkDatagramOpener.make(
+            return try await withAppleTalkClient(
                 transport: network,
                 mode: globalOptions.mode,
-                replySocket: localSocket,
-                receiveInterface: globalOptions.receiveInterface
+                replySocket: ANAConstants.ddpSocket,
+                receiveInterface: globalOptions.receiveInterface,
+                setup: setup,
+                body
             )
-            return (built.io, built.openSpec, built.interface)
         }
     }
 
@@ -167,34 +173,13 @@ struct ANACommand: AsyncParsableCommand {
                 adminName: auth.adminName,
                 requestTimeout: timeoutDuration
             )
-            do {
-                let result = try await body(session)
-                await session.disconnect()
-                return result
-            } catch {
-                await session.disconnect()
-                throw error
+            return try await withCleanup({ await session.disconnect() }) {
+                try await body(session)
             }
         }
 
         // AppleTalk DDP transport on authentic static socket 0x27 (39) with DDP type 0xAF (175).
-        let localSocket: UInt8 = ANAConstants.ddpSocket
-        let (io, openSpec, displayIface) = try transport.makeDatagramIO(
-            globalOptions: globalOptions,
-            localSocket: localSocket
-        )
-        try await io.open(interface: openSpec, promiscuous: true)
-
-        do {
-            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: openSpec,
-                io: io,
-                replySocket: localSocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(350)
-            )
-            let boundLocal = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: localSocket)
-
+        return try await transport.withClient(globalOptions: globalOptions) { client in
             let endpoint: ANAClientEndpoint
             if let parsed = try? AddressParser.parseAddress(host) {
                 let resolvedSock = parsed.socket != 0 ? parsed.socket : ANAConstants.ddpSocket
@@ -203,24 +188,24 @@ struct ANACommand: AsyncParsableCommand {
                     nbpType: ANAConstants.primaryNBPType,
                     zone: transport.zone,
                     address: AppleTalkAddress(network: parsed.network, node: parsed.node, socket: resolvedSock),
-                    interface: displayIface
+                    interface: client.interface
                 )
             } else {
                 let discovered = try await ANAClient.discoverClients(
-                    io: io,
-                    localAddress: boundLocal,
-                    replySocket: localSocket,
-                    router: discovery.router,
-                    zones: discovery.zones,
+                    io: client.io,
+                    localAddress: client.address,
+                    replySocket: client.socket,
+                    router: client.router,
+                    zones: client.discovery.zones,
                     targetZone: transport.zone == "*" ? nil : transport.zone,
-                    interface: displayIface,
+                    interface: client.interface,
                     timeout: .milliseconds(max(400, Int(transport.timeout * 1000)))
                 )
                 guard let match = discovered.first(where: {
                     AppleTalkNameCodec.equalsCaseInsensitive($0.name, host) || $0.addressString == host
                 }) else {
                     throw ValidationError(
-                        "Could not find ANA client '\(host)' (MLS 2.0) on \(displayIface). Run 'aft ana list' first."
+                        "Could not find ANA client '\(host)' (MLS 2.0) on \(client.interface). Run 'aft ana list' first."
                     )
                 }
                 endpoint = match
@@ -228,27 +213,17 @@ struct ANACommand: AsyncParsableCommand {
 
             let session = try await ANAClient.connect(
                 to: endpoint,
-                over: io,
-                localAddress: boundLocal,
+                over: client.io,
+                localAddress: client.address,
                 username: auth.user,
                 password: password,
                 adminName: auth.adminName,
                 requestTimeout: timeoutDuration,
                 closeIOOnTeardown: false
             )
-            do {
-                let result = try await body(session)
-                await session.disconnect()
-                await io.close()
-                return result
-            } catch {
-                await session.disconnect()
-                await io.close()
-                throw error
+            return try await withCleanup({ await session.disconnect() }) {
+                try await body(session)
             }
-        } catch {
-            await io.close()
-            throw error
         }
     }
 
@@ -293,35 +268,24 @@ struct ANACommand: AsyncParsableCommand {
                 return
             }
 
-            let localSocket: UInt8 = ANAConstants.ddpSocket
-            let (io, openSpec, displayIface) = try transport.makeDatagramIO(
+            try await transport.withClient(
                 globalOptions: parent.root.globalOptions,
-                localSocket: localSocket
-            )
-            try await io.open(interface: openSpec, promiscuous: true)
-            try await withCleanup({ await io.close() }) {
-                let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: openSpec,
-                    io: io,
-                    replySocket: localSocket,
-                    fetchZoneList: allZones,
-                    probeTimeout: .milliseconds(350)
-                )
-
+                setup: AppleTalkClientSetup(zones: allZones ? .all : .own)
+            ) { client in
                 let targetZone: String? = allZones ? nil : transport.zone
                 let clients = try await ANAClient.discoverClients(
-                    io: io,
-                    localAddress: localAddr,
-                    replySocket: localSocket,
-                    router: discovery.router,
-                    zones: discovery.zones,
+                    io: client.io,
+                    localAddress: client.address,
+                    replySocket: client.socket,
+                    router: client.router,
+                    zones: client.discovery.zones,
                     targetZone: targetZone,
-                    interface: displayIface,
+                    interface: client.interface,
                     timeout: .milliseconds(max(400, Int(transport.timeout * 1000)))
                 )
 
                 if clients.isEmpty {
-                    printLine("No Apple Network Assistant ('MLS 2.0') clients found on \(displayIface).")
+                    printLine("No Apple Network Assistant ('MLS 2.0') clients found on \(client.interface).")
                     return
                 }
 
@@ -364,17 +328,10 @@ struct ANACommand: AsyncParsableCommand {
                 status = try await ANAClient.pollStatusUDP(host: host, port: transport.port, timeout: timeoutDur)
             } else {
                 // Over DDP, authenticate-free status poll uses a raw DDP socket on 0x27.
-                let localSocket = ANAConstants.ddpSocket
-                let (io, openSpec, displayIface) = try transport.makeDatagramIO(
+                status = try await transport.withClient(
                     globalOptions: parent.root.globalOptions,
-                    localSocket: localSocket
-                )
-                try await io.open(interface: openSpec, promiscuous: true)
-                status = try await withCleanup({ await io.close() }) {
-                    let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: openSpec, io: io, replySocket: localSocket, fetchZoneList: false
-                    )
-                    let boundLocal = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: localSocket)
+                    setup: AppleTalkClientSetup(probeTimeout: .milliseconds(400))
+                ) { client in
                     let targetAddr: AppleTalkAddress
                     if let parsed = try? AddressParser.parseAddress(host) {
                         targetAddr = AppleTalkAddress(
@@ -384,14 +341,14 @@ struct ANACommand: AsyncParsableCommand {
                         )
                     } else {
                         let found = try await ANAClient.discoverClients(
-                            io: io, localAddress: boundLocal, replySocket: localSocket,
-                            router: discovery.router, zones: discovery.zones,
+                            io: client.io, localAddress: client.address, replySocket: client.socket,
+                            router: client.router, zones: client.discovery.zones,
                             targetZone: transport.zone == "*" ? nil : transport.zone,
-                            interface: displayIface, timeout: timeoutDur
+                            interface: client.interface, timeout: timeoutDur
                         )
                         guard let match = found.first(where: { AppleTalkNameCodec.equalsCaseInsensitive($0.name, host) }),
                               let at = match.appleTalkAddress else {
-                            throw ValidationError("Could not find 'MLS 2.0' client '\(host)' on \(displayIface).")
+                            throw ValidationError("Could not find 'MLS 2.0' client '\(host)' on \(client.interface).")
                         }
                         targetAddr = at
                     }
@@ -399,11 +356,11 @@ struct ANACommand: AsyncParsableCommand {
                         ANADatagram(handlerID: ANAOpcodes.statusPoll, payload: ANAWireCodec.encodeStatusPoll(priority: 3)),
                         maxPayloadSize: ANAConstants.maxDDPPayloadSize
                     )
-                    try await io.sendDDP(destination: targetAddr, sourceSocket: localSocket, protocolType: ANAConstants.ddpProtocolType, payload: wire)
+                    try await client.io.sendDDP(destination: targetAddr, sourceSocket: client.socket, protocolType: ANAConstants.ddpProtocolType, payload: wire)
                     let deadline = ContinuousClock.now.advanced(by: timeoutDur)
                     var decoded: ANAWorkstationStatus?
                     while ContinuousClock.now < deadline {
-                        if let raw = try await io.readDDP(),
+                        if let raw = try await client.io.readDDP(),
                            raw.protocolType == ANAConstants.ddpProtocolType,
                            let dgram = try? ANAWireCodec.decodeDatagram(raw.payload),
                            dgram.handlerID == ANAOpcodes.statusReply {

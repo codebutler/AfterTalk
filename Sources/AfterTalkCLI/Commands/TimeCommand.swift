@@ -273,72 +273,50 @@ struct TimeCommand: AsyncParsableCommand {
                 return
             }
 
-            let replySocket: UInt8 = 0x26
             let resolved = try AppleTalkDatagramOpener.resolveTransport(
                 interface: interface?.trimmingCharacters(in: .whitespacesAndNewlines)
             )
-            let opened = try await AppleTalkDatagramOpener.open(
+            let (targetLabel, result) = try await withAppleTalkClient(
                 transport: resolved,
                 mode: parent.root.globalOptions.mode,
-                replySocket: replySocket,
-                receiveInterface: parent.root.globalOptions.receiveInterface,
-                promiscuous: true
-            )
-            let io = opened.io
-            let spec = opened.interface
-            do {
-                let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: spec,
-                    io: io,
-                    replySocket: replySocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-
+                replySocket: 0x26,
+                receiveInterface: parent.root.globalOptions.receiveInterface
+            ) { client in
                 let targetAddr: AppleTalkAddress
                 let targetLabel: String
                 if let parsed = try? AddressParser.parseAddress(server), parsed.socket != 0 {
                     targetAddr = parsed
                     targetLabel = "\(parsed.network).\(parsed.node).\(parsed.socket)"
                 } else {
-                    let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
-                        io: io,
-                        localAddress: localAddr,
-                        replySocket: replySocket,
-                        router: discovery.router,
+                    let tuples = try await client.lookUp(
                         object: server,
                         type: TimeLordConstants.nbpType,
                         zone: zone,
-                        timeout: .milliseconds(max(500, Int(timeout * 1000))),
-                        retryInterval: .seconds(1)
+                        timeout: .milliseconds(max(500, Int(timeout * 1000)))
                     )
                     guard let first = tuples.first else {
-                        await io.close()
-                        throw ValidationError("No TimeLord server matching '\(server):\(TimeLordConstants.nbpType)@\(zone)' found on \(spec).")
+                        throw ValidationError("No TimeLord server matching '\(server):\(TimeLordConstants.nbpType)@\(zone)' found on \(client.interface).")
                     }
                     targetAddr = AppleTalkAddress(network: first.network, node: first.node, socket: first.socket)
                     targetLabel = "\(first.object):\(first.type)@\(first.zone) (\(first.network).\(first.node).\(first.socket))"
                 }
 
                 let result = try await TimeLordClient.query(
-                    io: io,
-                    localSocket: replySocket,
+                    io: client.io,
+                    localSocket: client.socket,
                     serverAddress: targetAddr,
                     timeout: .milliseconds(max(200, Int(timeout * 1000)))
                 )
-                await io.close()
-
-                // Local time is also what Timelord 1.4 and `aft time serve` send (see `Serve.run()`).
-                let mode: TimeLordTimeZoneMode = gmt ? .gmt : TimeServerServiceConfiguration.Defaults.timeZoneMode
-                let date = result.date(mode: mode)
-                printLine("TimeLord Server: \(targetLabel)")
-                print("  Mac Epoch:     \(result.macTimestamp) (\(mode.displayName))")
-                print("  Time:          \(iso.string(from: date))")
-                print("  RTT:           \(String(format: "%.2f", result.roundTripSeconds * 1000)) ms")
-            } catch {
-                await io.close()
-                throw error
+                return (targetLabel, result)
             }
+
+            // Local time is also what Timelord 1.4 and `aft time serve` send (see `Serve.run()`).
+            let mode: TimeLordTimeZoneMode = gmt ? .gmt : TimeServerServiceConfiguration.Defaults.timeZoneMode
+            let date = result.date(mode: mode)
+            printLine("TimeLord Server: \(targetLabel)")
+            print("  Mac Epoch:     \(result.macTimestamp) (\(mode.displayName))")
+            print("  Time:          \(iso.string(from: date))")
+            print("  RTT:           \(String(format: "%.2f", result.roundTripSeconds * 1000)) ms")
         }
     }
 }

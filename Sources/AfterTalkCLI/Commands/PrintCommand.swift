@@ -31,17 +31,29 @@ struct PrintCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Transport: ethertalk, ltoudp, tashtalk, aurp, or lpr (serve only)")
     var transport: String?
 
-    func openDatagramIO(replySocket: UInt8, isServerNode: Bool = false) async throws -> (io: any AppleTalkDatagramIO, interfaceName: String) {
+    /// Opens the chosen network for a print server, which closes it itself.
+    func openServerIO(replySocket: UInt8) async throws -> (io: any AppleTalkDatagramIO, interfaceName: String) {
         let resolved = try link.resolve(transport: transport)
         let opened = try await AppleTalkDatagramOpener.open(
             transport: resolved,
             mode: root.globalOptions.mode,
             replySocket: replySocket,
             receiveInterface: root.globalOptions.receiveInterface,
-            isServerNode: isServerNode,
+            isServerNode: true,
             promiscuous: true
         )
         return (opened.io, opened.interface)
+    }
+
+    /// Opens the chosen network for as long as `body` runs.
+    func withClient<T>(replySocket: UInt8 = 0x22, _ body: (AppleTalkClient) async throws -> T) async throws -> T {
+        try await withAppleTalkClient(
+            transport: link.resolve(transport: transport),
+            mode: root.globalOptions.mode,
+            replySocket: replySocket,
+            receiveInterface: root.globalOptions.receiveInterface,
+            body
+        )
     }
 
     /// Parse one or more repeatable/comma-separated `--type` CLI options into ordered unique ``ClassicPrinterType`` values.
@@ -59,10 +71,7 @@ struct PrintCommand: AsyncParsableCommand {
         target: String,
         explicitType: ClassicPrinterType?,
         zone: String,
-        io: any AppleTalkDatagramIO,
-        localAddress: AppleTalkAddress,
-        replySocket: UInt8,
-        router: AppleTalkRouterInfo?
+        client: AppleTalkClient
     ) async throws -> (name: String, address: AppleTalkAddress, printerType: ClassicPrinterType) {
         let searchTypes = explicitType.map { [$0.nbpType] } ?? ClassicPrinterType.allSupportedNBPTypes
         do {
@@ -70,10 +79,10 @@ struct PrintCommand: AsyncParsableCommand {
                 target: target,
                 zone: zone,
                 nbpTypes: searchTypes,
-                io: io,
-                localAddress: localAddress,
-                replySocket: replySocket,
-                router: router
+                io: client.io,
+                localAddress: client.address,
+                replySocket: client.socket,
+                router: client.router
             )
             let resolvedType = explicitType ?? ClassicPrinterType.from(nbpType: resolved.nbpType) ?? .laserWriter
             return (resolved.name, resolved.address, resolvedType)
@@ -98,17 +107,7 @@ struct PrintCommand: AsyncParsableCommand {
             allowedTypes = Set(try PrintCommand.parsePrinterTypes(typeFilter))
         }
 
-        let replySocket: UInt8 = 0x22
-        let (io, iface) = try await parent.openDatagramIO(replySocket: replySocket)
-        do {
-            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: iface,
-                io: io,
-                replySocket: replySocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(350)
-            )
-
+        try await parent.withClient { client in
             let lookupMs = max(500, Int((timeout * 1000.0).rounded()))
             let lookupNBPType: String = {
                 if let allowed = allowedTypes, allowed.count == 1, let only = allowed.first, only.aliasNBPTypes.isEmpty {
@@ -117,16 +116,10 @@ struct PrintCommand: AsyncParsableCommand {
                 return "="
             }()
 
-            let allTuples = try await AppleTalkZoneDiscovery.nbpLookup(
-                io: io,
-                localAddress: localAddr,
-                replySocket: replySocket,
-                router: discovery.router,
-                object: "=",
+            let allTuples = try await client.lookUp(
                 type: lookupNBPType,
                 zone: zone,
-                timeout: .milliseconds(lookupMs),
-                retryInterval: .seconds(1)
+                timeout: .milliseconds(lookupMs)
             )
 
             let printers = allTuples.filter { tuple in
@@ -139,15 +132,14 @@ struct PrintCommand: AsyncParsableCommand {
 
             if printers.isEmpty {
                 print("No AppleTalk printers found.")
-                await io.close()
                 return
             }
 
-            let client = PAPClient(io: io, localSocket: replySocket)
+            let pap = PAPClient(io: client.io, localSocket: client.socket)
             for tuple in printers {
                 let sls = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
                 let statusText: String
-                if let status = try? await client.getStatus(at: sls) {
+                if let status = try? await pap.getStatus(at: sls) {
                     statusText = status.isEmpty ? "(ready)" : status.sanitizedForDisplay()
                 } else {
                     statusText = "(status unavailable)"
@@ -155,11 +147,6 @@ struct PrintCommand: AsyncParsableCommand {
                 let zoneLabel = tuple.zone == "*" ? "" : "@\(tuple.zone.sanitizedForDisplay())"
                 print("\(tuple.object.sanitizedForDisplay()):\(tuple.type.sanitizedForDisplay())\(zoneLabel) (\(sls.network).\(sls.node).\(sls.socket)) — \(statusText)")
             }
-
-            await io.close()
-        } catch {
-            await io.close()
-            throw error
         }
     }
 
@@ -243,34 +230,17 @@ struct PrintCommand: AsyncParsableCommand {
                 explicitType = nil
             }
 
-            let replySocket: UInt8 = 0x22
-            let (io, iface) = try await parent.openDatagramIO(replySocket: replySocket)
-            do {
-                let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: iface,
-                    io: io,
-                    replySocket: replySocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-
+            try await parent.withClient { client in
                 let (name, sls, resolvedType) = try await PrintCommand.resolvePrinter(
                     target: printer,
                     explicitType: explicitType,
                     zone: zone,
-                    io: io,
-                    localAddress: localAddr,
-                    replySocket: replySocket,
-                    router: discovery.router
+                    client: client
                 )
 
-                let client = PAPClient(io: io, localSocket: replySocket)
-                let status = try await client.getStatus(at: sls)
+                let pap = PAPClient(io: client.io, localSocket: client.socket)
+                let status = try await pap.getStatus(at: sls)
                 print("\(name.sanitizedForDisplay()) [\(resolvedType.displayName)] (\(sls.network).\(sls.node).\(sls.socket)): \(status.sanitizedForDisplay())")
-                await io.close()
-            } catch {
-                await io.close()
-                throw error
             }
         }
     }
@@ -314,25 +284,12 @@ struct PrintCommand: AsyncParsableCommand {
             }
 
             let fileURL = URL(fileURLWithPath: file)
-            let replySocket: UInt8 = 0x22
-            let (io, iface) = try await parent.openDatagramIO(replySocket: replySocket)
-            do {
-                let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: iface,
-                    io: io,
-                    replySocket: replySocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-
+            try await parent.withClient { client in
                 let (name, sls, resolvedType) = try await PrintCommand.resolvePrinter(
                     target: printer,
                     explicitType: explicitType,
                     zone: zone,
-                    io: io,
-                    localAddress: localAddr,
-                    replySocket: replySocket,
-                    router: discovery.router
+                    client: client
                 )
 
                 let payload = try await PrintOutputBackend.prepareJobAsync(
@@ -343,8 +300,8 @@ struct PrintCommand: AsyncParsableCommand {
 
                 print("Sending \(fileURL.lastPathComponent) (\(payload.count) bytes, \(resolvedType.displayName)) to \(name.sanitizedForDisplay()) (\(sls.network).\(sls.node).\(sls.socket))...")
 
-                let client = PAPClient(io: io, localSocket: replySocket)
-                try await client.sendJob(
+                let pap = PAPClient(io: client.io, localSocket: client.socket)
+                try await pap.sendJob(
                     payload,
                     to: sls,
                     statusHandler: { status in
@@ -358,10 +315,6 @@ struct PrintCommand: AsyncParsableCommand {
                     }
                 )
                 print("Print job completed.")
-                await io.close()
-            } catch {
-                await io.close()
-                throw error
             }
         }
     }
@@ -507,7 +460,7 @@ struct PrintCommand: AsyncParsableCommand {
                     let configs = serviceConfig.buildPAPConfigurations()
 
                     let firstSocket = configs.first?.slsSocket ?? PAPConstants.defaultSLSSocket
-                    let (io, iface) = try await parent.openDatagramIO(replySocket: firstSocket, isServerNode: true)
+                    let (io, iface) = try await parent.openServerIO(replySocket: firstSocket)
                     papIO = io
 
                     let server = PAPMultiPrinterServer(

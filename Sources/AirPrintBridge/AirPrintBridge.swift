@@ -448,34 +448,15 @@ public actor AirPrintBridge {
 
     // MARK: - NBP Discovery Helper
 
-    /// Discover all Classic AppleTalk printers on `io` via NBP and convert them into ready-to-share
+    /// Discover all Classic AppleTalk printers via NBP and convert them into ready-to-share
     /// ``AirPrintBridgedPrinterConfig`` descriptors.
     public static func discoverAppleTalkPrinters(
-        io: any AppleTalkDatagramIO,
-        interface: String,
+        with client: AppleTalkClient,
         zone: String = "*",
-        replySocket: UInt8 = 0x24,
         timeout: Duration = .seconds(3),
         typeFilter: Set<ClassicPrinterType>? = nil
     ) async throws -> [AirPrintBridgedPrinterConfig] {
-        let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-            interface: interface,
-            io: io,
-            replySocket: replySocket,
-            fetchZoneList: false,
-            probeTimeout: .milliseconds(350)
-        )
-        let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
-            io: io,
-            localAddress: localAddr,
-            replySocket: replySocket,
-            router: discovery.router,
-            object: "=",
-            type: "=",
-            zone: zone,
-            timeout: timeout,
-            retryInterval: .seconds(1)
-        )
+        let tuples = try await client.lookUp(type: "=", zone: zone, timeout: timeout)
 
         var discovered: [AirPrintBridgedPrinterConfig] = []
         for tuple in tuples {

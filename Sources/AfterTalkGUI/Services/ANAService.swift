@@ -394,32 +394,25 @@ final class ANAService {
                     for target in normalizedTargets {
                         group.addTask {
                             do {
-                                try await target.io.open(interface: target.openSpec, promiscuous: true)
-                                do {
-                                    let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                                        interface: target.openSpec,
-                                        io: target.io,
-                                        replySocket: ANAConstants.ddpSocket,
-                                        fetchZoneList: fetchZones,
-                                        probeTimeout: .milliseconds(350)
-                                    )
-                                    let effectiveReplySocket = localAddr.socket != 0 ? localAddr.socket : ANAConstants.ddpSocket
-                                    let atFound = try await ANAClient.discoverClients(
-                                        io: target.io,
-                                        localAddress: localAddr,
-                                        replySocket: effectiveReplySocket,
-                                        router: discovery.router,
-                                        zones: discovery.zones,
+                                let atFound = try await withAppleTalkClient(
+                                    target.io,
+                                    interface: target.displayIface,
+                                    openSpec: target.openSpec,
+                                    replySocket: ANAConstants.ddpSocket,
+                                    setup: AppleTalkClientSetup(zones: fetchZones ? .all : .own)
+                                ) {
+                                    try await ANAClient.discoverClients(
+                                        io: $0.io,
+                                        localAddress: $0.address,
+                                        replySocket: $0.socket,
+                                        router: $0.router,
+                                        zones: $0.discovery.zones,
                                         targetZone: targetZone,
-                                        interface: target.displayIface,
+                                        interface: $0.interface,
                                         timeout: .seconds(2)
                                     )
-                                    await target.io.close()
-                                    return (atFound, nil, true)
-                                } catch {
-                                    await target.io.close()
-                                    throw error
                                 }
+                                return (atFound, nil, true)
                             } catch is CancellationError {
                                 return ([], nil, true)
                             } catch {
@@ -1389,26 +1382,27 @@ final class ANAService {
                         useHelper: useHelper,
                         localSocket: localSocket
                     )
-                    try await io.open(interface: openSpec, promiscuous: true)
-                    let (localAddr, _) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: openSpec,
-                        io: io,
-                        replySocket: localSocket,
-                        fetchZoneList: false,
-                        probeTimeout: .milliseconds(350)
+                    let client = try await AppleTalkClient.open(
+                        io,
+                        interface: machine.endpoint.interface,
+                        openSpec: openSpec,
+                        replySocket: localSocket
                     )
-                    let boundSocket = localAddr.socket != 0 ? localAddr.socket : localSocket
-                    let boundLocal = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: boundSocket)
-                    session = try await ANAClient.connect(
-                        to: machine.endpoint,
-                        over: io,
-                        localAddress: boundLocal,
-                        username: user,
-                        password: pwd,
-                        adminName: "Administrator",
-                        requestTimeout: .seconds(8),
-                        closeIOOnTeardown: false
-                    )
+                    do {
+                        session = try await ANAClient.connect(
+                            to: machine.endpoint,
+                            over: io,
+                            localAddress: client.address,
+                            username: user,
+                            password: pwd,
+                            adminName: "Administrator",
+                            requestTimeout: .seconds(8),
+                            closeIOOnTeardown: false
+                        )
+                    } catch {
+                        await io.close()
+                        throw error
+                    }
                     if let prevIO = self.activeIOs.removeValue(forKey: machine.id) {
                         await prevIO.close()
                     }

@@ -13,6 +13,7 @@ import AppleTalkCore
 import AFPProtocol
 import Shared
 import SwiftImGui
+import Utilities
 
 struct InspectorZoneOption: Identifiable, Equatable {
     var id: String { zone }
@@ -207,87 +208,83 @@ final class AppleTalkInspectorService {
                 return
             }
 
-            var isOpen = false
             do {
-                try await io.open(interface: iface, promiscuous: true)
-                isOpen = true
-                guard !Task.isCancelled && self.scanGeneration == gen else {
-                    await io.close()
-                    return
-                }
+                try await withCleanup({ await io.close() }) {
+                    try await io.open(interface: iface, promiscuous: true)
+                    guard !Task.isCancelled && self.scanGeneration == gen else { return }
 
-                // Initial Phase 2 router/zone discovery + full NBP sweep across all zones
-                let (localAddress, initialResult) = try await AppleTalkZoneDiscovery.inspectNetwork(
-                    interface: iface,
-                    io: io,
-                    replySocket: replySocket,
-                    object: "=",
-                    type: "=",
-                    targetZone: nil,
-                    queryAllZones: true,
-                    probeTimeout: .milliseconds(400),
-                    queryTimeout: .milliseconds(1000),
-                    lookupTimeout: .milliseconds(2600),
-                    retryInterval: .milliseconds(900)
-                )
-
-                guard !Task.isCancelled && self.scanGeneration == gen else {
-                    await io.close()
-                    return
-                }
-
-                self.applyInspectionResult(initialResult)
-                self.updateScanStatus(for: initialResult, watching: self.watchMode, ifaceLabel: ifaceLabel)
-
-                var activeRouter = initialResult.router
-                var activeZones = initialResult.zones
-
-                // Keep refreshing periodically while Watch is checked
-                while !Task.isCancelled && self.scanGeneration == gen && self.watchMode {
-                    try await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled && self.scanGeneration == gen && self.watchMode else { break }
-
-                    if let router = activeRouter {
-                        let refreshed = await AppleTalkZoneDiscovery.fetchZones(
-                            from: router,
-                            io: io,
-                            replySocket: replySocket,
-                            timeout: .milliseconds(700)
-                        )
-                        if let updated = refreshed.router { activeRouter = updated }
-                        if !refreshed.zones.isEmpty { activeZones = refreshed.zones }
-                    }
-
-                    guard !Task.isCancelled && self.scanGeneration == gen && self.watchMode else { break }
-
-                    let entities = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+                    // Initial Phase 2 router/zone discovery + full NBP sweep across all zones
+                    let (localAddress, initialResult) = try await AppleTalkZoneDiscovery.inspectNetwork(
+                        interface: iface,
                         io: io,
-                        localAddress: localAddress,
                         replySocket: replySocket,
-                        router: activeRouter,
-                        zones: activeZones,
                         object: "=",
                         type: "=",
                         targetZone: nil,
-                        interface: iface,
-                        timeout: .milliseconds(2000),
-                        retryInterval: .milliseconds(800)
+                        queryAllZones: true,
+                        probeTimeout: .milliseconds(400),
+                        queryTimeout: .milliseconds(1000),
+                        lookupTimeout: .milliseconds(2600),
+                        retryInterval: .milliseconds(900)
                     )
 
-                    guard !Task.isCancelled && self.scanGeneration == gen else { break }
+                    guard !Task.isCancelled && self.scanGeneration == gen else {
+                        return
+                    }
 
-                    let updated = NBPZoneInspectionResult(
-                        router: activeRouter,
-                        myZone: activeRouter?.defaultZone ?? self.inspection.myZone,
-                        zones: activeZones,
-                        entities: entities
-                    )
-                    self.applyInspectionResult(updated)
-                    self.updateScanStatus(for: updated, watching: self.watchMode, ifaceLabel: ifaceLabel)
-                }
+                    self.applyInspectionResult(initialResult)
+                    self.updateScanStatus(for: initialResult, watching: self.watchMode, ifaceLabel: ifaceLabel)
 
-                if self.scanGeneration == gen && !self.watchMode {
-                    self.updateScanStatus(for: self.inspection, watching: false, ifaceLabel: ifaceLabel)
+                    var activeRouter = initialResult.router
+                    var activeZones = initialResult.zones
+
+                    // Keep refreshing periodically while Watch is checked
+                    while !Task.isCancelled && self.scanGeneration == gen && self.watchMode {
+                        try await Task.sleep(for: .seconds(2))
+                        guard !Task.isCancelled && self.scanGeneration == gen && self.watchMode else { break }
+
+                        if let router = activeRouter {
+                            let refreshed = await AppleTalkZoneDiscovery.fetchZones(
+                                from: router,
+                                io: io,
+                                replySocket: replySocket,
+                                timeout: .milliseconds(700)
+                            )
+                            if let updated = refreshed.router { activeRouter = updated }
+                            if !refreshed.zones.isEmpty { activeZones = refreshed.zones }
+                        }
+
+                        guard !Task.isCancelled && self.scanGeneration == gen && self.watchMode else { break }
+
+                        let entities = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+                            io: io,
+                            localAddress: localAddress,
+                            replySocket: replySocket,
+                            router: activeRouter,
+                            zones: activeZones,
+                            object: "=",
+                            type: "=",
+                            targetZone: nil,
+                            interface: iface,
+                            timeout: .milliseconds(2000),
+                            retryInterval: .milliseconds(800)
+                        )
+
+                        guard !Task.isCancelled && self.scanGeneration == gen else { break }
+
+                        let updated = NBPZoneInspectionResult(
+                            router: activeRouter,
+                            myZone: activeRouter?.defaultZone ?? self.inspection.myZone,
+                            zones: activeZones,
+                            entities: entities
+                        )
+                        self.applyInspectionResult(updated)
+                        self.updateScanStatus(for: updated, watching: self.watchMode, ifaceLabel: ifaceLabel)
+                    }
+
+                    if self.scanGeneration == gen && !self.watchMode {
+                        self.updateScanStatus(for: self.inspection, watching: false, ifaceLabel: ifaceLabel)
+                    }
                 }
             } catch is CancellationError {
                 if self.scanGeneration == gen {
@@ -300,9 +297,6 @@ final class AppleTalkInspectorService {
                 }
             }
 
-            if isOpen {
-                await io.close()
-            }
             if self.scanGeneration == gen {
                 self.isScanning = false
             }
@@ -400,36 +394,17 @@ final class AppleTalkInspectorService {
                 return
             }
 
-            var isOpen = false
             do {
-                try await io.open(interface: iface, promiscuous: true)
-                isOpen = true
-                guard !Task.isCancelled && self.pingGeneration == gen else {
-                    await io.close()
-                    return
-                }
-
-                _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: iface,
-                    io: io,
-                    replySocket: config.sourceSocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-
-                guard !Task.isCancelled && self.pingGeneration == gen else {
-                    await io.close()
-                    return
-                }
-
-                let client = AEPPingClient(io: io)
-                for try await reply in client.pingStream(target: targetAddress, configuration: config) {
-                    guard !Task.isCancelled && self.pingGeneration == gen else { break }
-                    self.recordPingReply(reply, target: targetAddress)
-                    if reply.succeeded {
-                        self.pingStatus = "Echo reply from \(targetAddress) (seq \(reply.sequence))."
-                    } else {
-                        self.pingStatus = "Request timeout for seq \(reply.sequence)."
+                try await withAppleTalkClient(io, interface: iface, replySocket: config.sourceSocket) { client in
+                    let pinger = AEPPingClient(io: client.io)
+                    for try await reply in pinger.pingStream(target: targetAddress, configuration: config) {
+                        guard !Task.isCancelled && self.pingGeneration == gen else { break }
+                        self.recordPingReply(reply, target: targetAddress)
+                        if reply.succeeded {
+                            self.pingStatus = "Echo reply from \(targetAddress) (seq \(reply.sequence))."
+                        } else {
+                            self.pingStatus = "Request timeout for seq \(reply.sequence)."
+                        }
                     }
                 }
 
@@ -449,9 +424,6 @@ final class AppleTalkInspectorService {
                 }
             }
 
-            if isOpen {
-                await io.close()
-            }
             if self.pingGeneration == gen {
                 self.isPinging = false
             }

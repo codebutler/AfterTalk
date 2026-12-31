@@ -394,20 +394,19 @@ final class PPCService {
                 let replySocket = UInt8(0x93 &+ UInt8(index % 16))
                 group.addTask {
                     do {
-                        let (io, localAddr) = try await Self.openIO(
+                        let found = try await Self.withConnection(
                             interface: target.interface,
                             useXPC: target.useXPC,
                             replySocket: replySocket
-                        )
-                        defer { Task { await io.close() } }
-
-                        let found = try await PPCClient.discoverHosts(
-                            io: io,
-                            localAddress: localAddr,
-                            replySocket: localAddr.socket,
-                            zone: zoneCopy,
-                            timeout: timeout
-                        )
+                        ) { io, localAddr in
+                            try await PPCClient.discoverHosts(
+                                io: io,
+                                localAddress: localAddr,
+                                replySocket: localAddr.socket,
+                                zone: zoneCopy,
+                                timeout: timeout
+                            )
+                        }
                         let entries = found.map { PPCHostEntry(host: $0, interface: target.interface) }
                         return (entries, nil)
                     } catch is CancellationError {
@@ -534,18 +533,13 @@ final class PPCService {
                     listed = try await PlatformBridge.listEPPCPorts(host: eppcHostVal, port: eppcPortVal)
                 } else {
                     guard let targetHost else { throw PPCError.protocolError("No host selected") }
-                    let replySocket: UInt8 = 0x94
-                    let (io, localAddr) = try await Self.openIO(
+                    listed = try await Self.withConnection(
                         interface: targetHost.interface,
                         useXPC: targetUseXPC,
-                        replySocket: replySocket
-                    )
-                    defer { Task { await io.close() } }
-                    listed = try await PPCClient.listPorts(
-                        on: targetHost.address,
-                        over: io,
-                        localSocket: localAddr.socket
-                    )
+                        replySocket: 0x94
+                    ) { io, localAddr in
+                        try await PPCClient.listPorts(on: targetHost.address, over: io, localSocket: localAddr.socket)
+                    }
                 }
 
                 guard !Task.isCancelled, self.listPortsGeneration == gen else { return }
@@ -818,33 +812,16 @@ final class PPCService {
         auth: PPCAuth = .guest,
         useXPC: Bool = false
     ) async throws -> MacClipboardContent {
-        let replySocket: UInt8 = 0x97
-        let (io, localAddr) = try await openIO(
-            interface: host.interface,
-            useXPC: useXPC,
-            replySocket: replySocket
-        )
-        defer { Task { await io.close() } }
-        let resolvedPort: PPCPortRec
-        if let targetPort {
-            resolvedPort = targetPort
-        } else {
-            resolvedPort = await PPCClient.resolveTargetPort(
-                named: portName,
-                on: host.address,
-                over: io,
-                localSocket: localAddr.socket
-            )
-        }
-        let session = try await PPCClient.connect(
-            to: host.address,
-            port: resolvedPort,
+        return try await withSession(
+            with: host,
+            port: targetPort,
+            portName: portName,
             auth: auth,
-            over: io,
-            localSocket: localAddr.socket
-        )
-        defer { Task { await session.end() } }
-        return try await session.getClipboard()
+            useXPC: useXPC,
+            replySocket: 0x97
+        ) { session in
+            try await session.getClipboard()
+        }
     }
 
     /// Reusable non-UI helper pushing clipboard to a specific AppleTalk `PPCHostEntry`.
@@ -856,33 +833,16 @@ final class PPCService {
         auth: PPCAuth = .guest,
         useXPC: Bool = false
     ) async throws {
-        let replySocket: UInt8 = 0x98
-        let (io, localAddr) = try await openIO(
-            interface: host.interface,
-            useXPC: useXPC,
-            replySocket: replySocket
-        )
-        defer { Task { await io.close() } }
-        let resolvedPort: PPCPortRec
-        if let targetPort {
-            resolvedPort = targetPort
-        } else {
-            resolvedPort = await PPCClient.resolveTargetPort(
-                named: portName,
-                on: host.address,
-                over: io,
-                localSocket: localAddr.socket
-            )
-        }
-        let session = try await PPCClient.connect(
-            to: host.address,
-            port: resolvedPort,
+        try await withSession(
+            with: host,
+            port: targetPort,
+            portName: portName,
             auth: auth,
-            over: io,
-            localSocket: localAddr.socket
-        )
-        defer { Task { await session.end() } }
-        try await session.setClipboard(content)
+            useXPC: useXPC,
+            replySocket: 0x98
+        ) { session in
+            try await session.setClipboard(content)
+        }
     }
 
     func fetchDictionary(useHelper: (String) -> Bool) {
@@ -916,22 +876,15 @@ final class PPCService {
                     )
                 } else {
                     guard let host else { throw PPCError.protocolError("No host selected") }
-                    let replySocket: UInt8 = 0x95
-                    let (io, localAddr) = try await Self.openIO(
-                        interface: host.interface,
-                        useXPC: hostUseXPC,
-                        replySocket: replySocket
-                    )
-                    defer { Task { await io.close() } }
-                    let session = try await PPCClient.connect(
-                        to: host.address,
+                    dicts = try await Self.withSession(
+                        with: host,
                         port: targetPort,
                         auth: auth,
-                        over: io,
-                        localSocket: localAddr.socket
-                    )
-                    defer { Task { await session.end() } }
-                    dicts = try await session.fetchDictionary()
+                        useXPC: hostUseXPC,
+                        replySocket: 0x95
+                    ) { session in
+                        try await session.fetchDictionary()
+                    }
                 }
 
                 self.dictionaries = dicts
@@ -986,22 +939,15 @@ final class PPCService {
                 } else {
                     guard let host else { throw PPCError.protocolError("Select a Program Linking host first.") }
                     targetLabel = "\(targetPort.name) @ \(host.name)"
-                    let replySocket: UInt8 = 0x96
-                    let (io, localAddr) = try await Self.openIO(
-                        interface: host.interface,
-                        useXPC: hostUseXPC,
-                        replySocket: replySocket
-                    )
-                    defer { Task { await io.close() } }
-                    let session = try await PPCClient.connect(
-                        to: host.address,
+                    reply = try await Self.withSession(
+                        with: host,
                         port: targetPort,
                         auth: auth,
-                        over: io,
-                        localSocket: localAddr.socket
-                    )
-                    defer { Task { await session.end() } }
-                    reply = try await session.sendAppleEvent(event, expectReply: true, throwOnReplyError: false)
+                        useXPC: hostUseXPC,
+                        replySocket: 0x96
+                    ) { session in
+                        try await session.sendAppleEvent(event, expectReply: true, throwOnReplyError: false)
+                    }
                 }
 
                 let replyText: String
@@ -1039,15 +985,58 @@ final class PPCService {
         }
     }
 
-    private static func openIO(
+    /// Opens the AppleTalk network of `interface`, and has closed it when `body` returns or throws.
+    private nonisolated static func withConnection<Result: Sendable>(
         interface: String,
         useXPC: Bool,
-        replySocket: UInt8
-    ) async throws -> (any AppleTalkDatagramIO, AppleTalkAddress) {
-        try await PlatformBridge.openPPCDatagramIO(
+        replySocket: UInt8,
+        _ body: @Sendable (any AppleTalkDatagramIO, AppleTalkAddress) async throws -> Result
+    ) async throws -> Result {
+        let (io, localAddr) = try await PlatformBridge.openPPCDatagramIO(
             interface: interface,
             useXPC: useXPC,
             replySocket: replySocket
         )
+        return try await withCleanup({ await io.close() }) { try await body(io, localAddr) }
+    }
+
+    /// Links to a program, and has ended the session and closed the connection when `body` returns or throws.
+    ///
+    /// - Parameters:
+    ///   - port: The program. Without one, `portName` is looked for on the host.
+    private nonisolated static func withSession<Result: Sendable>(
+        with host: PPCHostEntry,
+        port: PPCPortRec?,
+        portName: String = "Finder",
+        auth: PPCAuth,
+        useXPC: Bool,
+        replySocket: UInt8,
+        _ body: @Sendable (PPCSession) async throws -> Result
+    ) async throws -> Result {
+        try await withConnection(
+            interface: host.interface,
+            useXPC: useXPC,
+            replySocket: replySocket
+        ) { io, localAddr in
+            let resolvedPort: PPCPortRec
+            if let port {
+                resolvedPort = port
+            } else {
+                resolvedPort = await PPCClient.resolveTargetPort(
+                    named: portName,
+                    on: host.address,
+                    over: io,
+                    localSocket: localAddr.socket
+                )
+            }
+            let session = try await PPCClient.connect(
+                to: host.address,
+                port: resolvedPort,
+                auth: auth,
+                over: io,
+                localSocket: localAddr.socket
+            )
+            return try await withCleanup({ await session.end() }) { try await body(session) }
+        }
     }
 }

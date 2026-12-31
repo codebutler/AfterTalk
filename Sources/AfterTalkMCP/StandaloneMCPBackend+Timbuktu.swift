@@ -50,27 +50,23 @@ extension StandaloneMCPBackend {
             return encodeTimbuktuDiscovery(endpoints, interface: iface, zone: effectiveZone)
         }
 
-        let replySocket = UInt8.random(in: 140...240)
-        let opened = try await openDatagramIO(transport: tx, replySocket: replySocket)
-        defer { Task { await opened.io.close() } }
-        let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-            interface: opened.interface,
-            io: opened.io,
-            replySocket: replySocket,
-            fetchZoneList: effectiveZone == "*",
-            probeTimeout: .milliseconds(350)
-        )
-        let endpoints = try await TimbuktuClient.discoverHosts(
-            io: opened.io,
-            localAddress: AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: replySocket),
-            replySocket: replySocket,
-            router: discovery.router,
-            zones: discovery.zones,
-            targetZone: effectiveZone == "*" ? nil : effectiveZone,
-            interface: opened.interface,
-            timeout: timeoutDur
-        )
-        return encodeTimbuktuDiscovery(endpoints, interface: opened.interface, zone: effectiveZone)
+        return try await withClient(
+            transport: transport,
+            replySocket: UInt8.random(in: 140...240),
+            setup: AppleTalkClientSetup(zones: effectiveZone == "*" ? .all : .own)
+        ) { client in
+            let endpoints = try await TimbuktuClient.discoverHosts(
+                io: client.io,
+                localAddress: client.address,
+                replySocket: client.socket,
+                router: client.router,
+                zones: client.discovery.zones,
+                targetZone: effectiveZone == "*" ? nil : effectiveZone,
+                interface: client.interface,
+                timeout: timeoutDur
+            )
+            return encodeTimbuktuDiscovery(endpoints, interface: client.interface, zone: effectiveZone)
+        }
     }
 
     // MARK: - Timbuktu Info Query (`timbuktu_info`)
@@ -83,10 +79,10 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         let svc = try parseTimbuktuService(service ?? "observe")
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 500)
-        let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
-        defer { Task { await cleanup() } }
-        let info = try await TimbuktuClient.queryHostInfo(provider: provider, service: svc, timeout: timeoutDur)
-        return Self.encodeTimbuktuHostInfo(info, target: provider.endpointDescription)
+        return try await withTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur) { provider in
+            let info = try await TimbuktuClient.queryHostInfo(provider: provider, service: svc, timeout: timeoutDur)
+            return Self.encodeTimbuktuHostInfo(info, target: provider.endpointDescription)
+        }
     }
 
     // MARK: - Timbuktu Service 4 Clipboard (`timbuktu_clipboard_get` / `timbuktu_clipboard_set`)
@@ -99,13 +95,13 @@ extension StandaloneMCPBackend {
     ) async throws -> (payload: Value, pngData: Data?) {
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let creds = resolveTimbuktuCredentials(credentials)
-        let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
-        defer { Task { await cleanup() } }
-        return try await Self.executeTimbuktuClipboardGet(
-            provider: provider,
-            credentials: creds,
-            timeout: timeoutDur
-        )
+        return try await withTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur) { provider in
+            try await Self.executeTimbuktuClipboardGet(
+                provider: provider,
+                credentials: creds,
+                timeout: timeoutDur
+            )
+        }
     }
 
     public func timbuktuClipboardSet(
@@ -119,16 +115,16 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let creds = resolveTimbuktuCredentials(credentials)
-        let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
-        defer { Task { await cleanup() } }
-        return try await Self.executeTimbuktuClipboardSet(
-            provider: provider,
-            text: text,
-            imagePath: try imagePath.map(resolveLocalPath),
-            imageBase64: imageBase64,
-            credentials: creds,
-            timeout: timeoutDur
-        )
+        return try await withTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur) { provider in
+            try await Self.executeTimbuktuClipboardSet(
+                provider: provider,
+                text: text,
+                imagePath: try imagePath.map(resolveLocalPath),
+                imageBase64: imageBase64,
+                credentials: creds,
+                timeout: timeoutDur
+            )
+        }
     }
 
     /// Pure testable helper executing Timbuktu Pro Service 4 clipboard pull against any
@@ -189,17 +185,17 @@ extension StandaloneMCPBackend {
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let settleDur = Duration.milliseconds(max(50, settleMilliseconds ?? 600))
         let creds = resolveTimbuktuCredentials(credentials)
-        let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
-        defer { Task { await cleanup() } }
-        let frame = try await Self.explainingReadablePassword {
-            try await TimbuktuClient.captureScreenshot(
-                provider: provider,
-                credentials: creds,
-                timeout: timeoutDur,
-                settleDuration: settleDur
-            )
+        return try await withTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur) { provider in
+            let frame = try await Self.explainingReadablePassword {
+                try await TimbuktuClient.captureScreenshot(
+                    provider: provider,
+                    credentials: creds,
+                    timeout: timeoutDur,
+                    settleDuration: settleDur
+                )
+            }
+            return Self.encodeTimbuktuFrame(frame, target: provider.endpointDescription)
         }
-        return Self.encodeTimbuktuFrame(frame, target: provider.endpointDescription)
     }
 
     // MARK: - Timbuktu Control Input (`timbuktu_input`)
@@ -220,21 +216,21 @@ extension StandaloneMCPBackend {
     ) async throws -> (payload: Value, pngData: Data?) {
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let creds = resolveTimbuktuCredentials(credentials)
-        let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
-        defer { Task { await cleanup() } }
-        return try await Self.executeTimbuktuInput(
-            provider: provider,
-            action: action,
-            x: x,
-            y: y,
-            key: key,
-            text: text,
-            modifiers: modifiers,
-            captureScreenshot: captureScreenshot,
-            settleMilliseconds: settleMilliseconds,
-            credentials: creds,
-            timeout: timeoutDur
-        )
+        return try await withTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur) { provider in
+            try await Self.executeTimbuktuInput(
+                provider: provider,
+                action: action,
+                x: x,
+                y: y,
+                key: key,
+                text: text,
+                modifiers: modifiers,
+                captureScreenshot: captureScreenshot,
+                settleMilliseconds: settleMilliseconds,
+                credentials: creds,
+                timeout: timeoutDur
+            )
+        }
     }
 
     // MARK: - Timbuktu FlashNote (`timbuktu_flashnote`)
@@ -255,21 +251,21 @@ extension StandaloneMCPBackend {
             let data = try Data(contentsOf: url)
             files.append(TimbuktuFileAttachment(filename: url.lastPathComponent, dataFork: data))
         }
-        let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
-        defer { Task { await cleanup() } }
-        try await Self.explainingReadablePassword {
-            try await TimbuktuClient.sendFlashNote(
-                provider: provider,
-                note: TimbuktuFlashNote(message: message, attachments: files),
-                credentials: creds,
-                timeout: timeoutDur
-            )
+        return try await withTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur) { provider in
+            try await Self.explainingReadablePassword {
+                try await TimbuktuClient.sendFlashNote(
+                    provider: provider,
+                    note: TimbuktuFlashNote(message: message, attachments: files),
+                    credentials: creds,
+                    timeout: timeoutDur
+                )
+            }
+            return .object([
+                "target": .string(provider.endpointDescription),
+                "delivered": .bool(true),
+                "attachment_count": .int(files.count),
+            ])
         }
-        return .object([
-            "target": .string(provider.endpointDescription),
-            "delivered": .bool(true),
-            "attachment_count": .int(files.count),
-        ])
     }
 
     // MARK: - Shared Pure Helpers
@@ -326,57 +322,57 @@ extension StandaloneMCPBackend {
                 timeout: timeout
             )
         }
-        defer { Task { await session.close() } }
+        return try await withCleanup({ await session.close() }) {
+            // Wait for initial frame before injecting input.
+            _ = try await session.waitForFrame(afterSequence: 0, timeout: timeout)
 
-        // Wait for initial frame before injecting input.
-        _ = try await session.waitForFrame(afterSequence: 0, timeout: timeout)
+            var frameObj: [String: Value] = [
+                "target": .string(provider.endpointDescription),
+                "ok": .bool(true),
+            ]
 
-        var frameObj: [String: Value] = [
-            "target": .string(provider.endpointDescription),
-            "ok": .bool(true),
-        ]
-
-        let lower = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        frameObj["action"] = .string(lower)
-        switch lower {
-        case "move":
-            guard let x, let y else { throw AfterTalkMCPError.invalidArgument("'x' and 'y' are required for action 'move'.") }
-            try await session.moveMouse(x: Int16(clamping: x), y: Int16(clamping: y))
-        case "click":
-            guard let x, let y else { throw AfterTalkMCPError.invalidArgument("'x' and 'y' are required for action 'click'.") }
-            try await session.click(x: Int16(clamping: x), y: Int16(clamping: y), modifiers: mods)
-        case "double_click":
-            guard let x, let y else { throw AfterTalkMCPError.invalidArgument("'x' and 'y' are required for action 'double_click'.") }
-            try await session.doubleClick(x: Int16(clamping: x), y: Int16(clamping: y), modifiers: mods)
-        case "key":
-            guard let key, !key.isEmpty else {
-                throw AfterTalkMCPError.invalidArgument("'key' is required for action 'key' (e.g. 'cmd+shift+3', 'cmd+opt+esc', 'cmd+power', 'cmd+tab', 'f1'-'f15', 'help', 'clear', 'del', 'return').")
+            let lower = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            frameObj["action"] = .string(lower)
+            switch lower {
+            case "move":
+                guard let x, let y else { throw AfterTalkMCPError.invalidArgument("'x' and 'y' are required for action 'move'.") }
+                try await session.moveMouse(x: Int16(clamping: x), y: Int16(clamping: y))
+            case "click":
+                guard let x, let y else { throw AfterTalkMCPError.invalidArgument("'x' and 'y' are required for action 'click'.") }
+                try await session.click(x: Int16(clamping: x), y: Int16(clamping: y), modifiers: mods)
+            case "double_click":
+                guard let x, let y else { throw AfterTalkMCPError.invalidArgument("'x' and 'y' are required for action 'double_click'.") }
+                try await session.doubleClick(x: Int16(clamping: x), y: Int16(clamping: y), modifiers: mods)
+            case "key":
+                guard let key, !key.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'key' is required for action 'key' (e.g. 'cmd+shift+3', 'cmd+opt+esc', 'cmd+power', 'cmd+tab', 'f1'-'f15', 'help', 'clear', 'del', 'return').")
+                }
+                let sent = try await session.sendKeyCombo(key: key, modifiers: mods)
+                frameObj["key"] = .string(key)
+                frameObj["adb_key_code"] = .int(Int(sent.adbKeyCode))
+                frameObj["mac_roman_char"] = .int(Int(sent.character))
+                frameObj["modifiers_raw"] = .int(Int(sent.modifiers.rawValue))
+            case "type":
+                guard let text, !text.isEmpty else { throw AfterTalkMCPError.invalidArgument("'text' is required for action 'type'.") }
+                try await session.typeText(text)
+            default:
+                throw AfterTalkMCPError.invalidArgument("Unsupported Timbuktu input action '\(action)'. Use move, click, double_click, key, or type.")
             }
-            let sent = try await session.sendKeyCombo(key: key, modifiers: mods)
-            frameObj["key"] = .string(key)
-            frameObj["adb_key_code"] = .int(Int(sent.adbKeyCode))
-            frameObj["mac_roman_char"] = .int(Int(sent.character))
-            frameObj["modifiers_raw"] = .int(Int(sent.modifiers.rawValue))
-        case "type":
-            guard let text, !text.isEmpty else { throw AfterTalkMCPError.invalidArgument("'text' is required for action 'type'.") }
-            try await session.typeText(text)
-        default:
-            throw AfterTalkMCPError.invalidArgument("Unsupported Timbuktu input action '\(action)'. Use move, click, double_click, key, or type.")
-        }
 
-        var pngData: Data? = nil
-        if captureScreenshot {
-            let settle = Duration.milliseconds(max(50, settleMilliseconds ?? 400))
-            try await Task.sleep(for: settle)
-            let snap = await session.latestFrame()
-            let png = snap.toPNG()
-            pngData = png
-            frameObj["width"] = .int(snap.width)
-            frameObj["height"] = .int(snap.height)
-            frameObj["pixel_depth"] = .int(snap.pixelDepth)
-            frameObj["png_bytes"] = .int(png.count)
+            var pngData: Data? = nil
+            if captureScreenshot {
+                let settle = Duration.milliseconds(max(50, settleMilliseconds ?? 400))
+                try await Task.sleep(for: settle)
+                let snap = await session.latestFrame()
+                let png = snap.toPNG()
+                pngData = png
+                frameObj["width"] = .int(snap.width)
+                frameObj["height"] = .int(snap.height)
+                frameObj["pixel_depth"] = .int(snap.pixelDepth)
+                frameObj["png_bytes"] = .int(png.count)
+            }
+            return (.object(frameObj), pngData)
         }
-        return (.object(frameObj), pngData)
     }
 
     // MARK: - Private Transport & Argument Helpers
@@ -446,6 +442,19 @@ extension StandaloneMCPBackend {
         }
     }
 
+    /// Reaches the host `target` for as long as `body` runs.
+    private func withTimbuktuProvider<T: Sendable>(
+        target: String,
+        transport: TransportSpec?,
+        timeout: Duration,
+        _ body: (any TimbuktuTransportProvider) async throws -> T
+    ) async throws -> T {
+        let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeout)
+        return try await withCleanup(cleanup) {
+            try await body(provider)
+        }
+    }
+
     private func openTimbuktuProvider(
         target: String,
         transport: TransportSpec?,
@@ -505,26 +514,18 @@ extension StandaloneMCPBackend {
             }
         }
 
-        let replySocket = UInt8.random(in: 140...240)
-        let opened = try await openDatagramIO(transport: tx, replySocket: replySocket)
+        let client = try await openClient(transport: transport, replySocket: UInt8.random(in: 140...240))
         do {
-            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: opened.interface,
-                io: opened.io,
-                replySocket: replySocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(350)
-            )
             let resolvedAddr: AppleTalkAddress
             if let directAddr {
                 resolvedAddr = directAddr
             } else {
                 let hosts = try await TimbuktuClient.discoverHosts(
-                    io: opened.io,
-                    localAddress: AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: replySocket),
-                    replySocket: replySocket,
-                    router: discovery.router,
-                    interface: opened.interface,
+                    io: client.io,
+                    localAddress: client.address,
+                    replySocket: client.socket,
+                    router: client.router,
+                    interface: client.interface,
                     timeout: min(timeout, .seconds(3))
                 )
                 guard let match = hosts.first(where: { $0.name.lowercased() == trimmed.lowercased() }),
@@ -534,13 +535,13 @@ extension StandaloneMCPBackend {
                 resolvedAddr = addr
             }
             let provider = TimbuktuAppleTalkIOTransportProvider(
-                io: opened.io,
-                localSocket: replySocket,
+                io: client.io,
+                localSocket: client.socket,
                 hostAddress: resolvedAddr
             )
-            return (provider, { await opened.io.close() })
+            return (provider, { await client.io.close() })
         } catch {
-            await opened.io.close()
+            await client.io.close()
             throw error
         }
     }

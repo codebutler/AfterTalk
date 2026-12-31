@@ -7,7 +7,7 @@
 /// Reads a transport in one loop and hands the datagrams to a caller that waits with deadlines.
 ///
 /// The transport then never has two reads pending, and a deadline does not depend on whether its
-/// `readDDP()` can be broken off. That of `XPCDDPDatagramIO`, for example, cannot.
+/// `readDDP()` can be broken off.
 final class AppleTalkDatagramInbox: @unchecked Sendable {
     private let io: any AppleTalkDatagramIO
     private let queue: DatagramQueue

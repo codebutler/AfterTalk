@@ -98,10 +98,15 @@ extension TalkCommand {
                 timeout: timeout
             )
             let transport = try parent.resolveTransport()
-            let (interfaceLabel, interfaceSpec, io) = try makeDiscoveryIO(for: transport)
-
-            try await io.open(interface: interfaceSpec, promiscuous: true)
-            do {
+            let opened = try await AppleTalkDatagramOpener.open(
+                transport: transport,
+                mode: parent.root.globalOptions.mode,
+                replySocket: 0x20,
+                receiveInterface: parent.root.globalOptions.receiveInterface
+            )
+            let io = opened.io
+            let interfaceLabel = opened.interface
+            try await withCleanup({ await io.close() }) {
                 if watch {
                     try await runWatch(
                         io: io,
@@ -201,21 +206,7 @@ extension TalkCommand {
                         }
                     }
                 }
-                await io.close()
-            } catch {
-                await io.close()
-                throw error
             }
-        }
-
-        private func makeDiscoveryIO(for transport: NetworkTransport) throws -> (label: String, spec: String, io: any AppleTalkDatagramIO) {
-            let built = try AppleTalkDatagramOpener.make(
-                transport: transport,
-                mode: parent.root.globalOptions.mode,
-                replySocket: 0x20,
-                receiveInterface: parent.root.globalOptions.receiveInterface
-            )
-            return (built.interface, built.openSpec, built.io)
         }
 
         private func filterSLPServers(_ servers: [SLPDiscoveredServer]) -> [SLPDiscoveredServer] {

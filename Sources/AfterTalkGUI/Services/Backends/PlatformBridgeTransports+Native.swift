@@ -181,8 +181,9 @@ extension PlatformBridge {
 
     nonisolated static func listEPPCPorts(host: String, port: UInt16) async throws -> [PortInfoRec] {
         let client = try await EPPCClient.connect(host: host, port: port)
-        defer { Task { await client.close() } }
-        return try await client.listPorts()
+        return try await withCleanup({ await client.close() }) {
+            return try await client.listPorts()
+        }
     }
 
     nonisolated static func fetchEPPCAETEDictionaries(
@@ -192,15 +193,16 @@ extension PlatformBridge {
         auth: PPCAuth
     ) async throws -> [AETEDictionary] {
         let client = try await EPPCClient.connect(host: host, port: port)
-        defer { Task { await client.close() } }
-        try await client.startSession(targetPort: targetPort, auth: auth)
-        guard let reply = try await client.sendAppleEvent(.getAETE(), expectReply: true) else {
-            return []
+        return try await withCleanup({ await client.close() }) {
+            try await client.startSession(targetPort: targetPort, auth: auth)
+            guard let reply = try await client.sendAppleEvent(.getAETE(), expectReply: true) else {
+                return []
+            }
+            if let errn = reply.errorNumber, errn != 0 {
+                throw PPCError.appleEventError(code: errn, message: reply.errorString)
+            }
+            return try AETEDecoder.decodeFromReply(reply)
         }
-        if let errn = reply.errorNumber, errn != 0 {
-            throw PPCError.appleEventError(code: errn, message: reply.errorString)
-        }
-        return try AETEDecoder.decodeFromReply(reply)
     }
 
     nonisolated static func sendEPPCAppleEvent(
@@ -211,9 +213,10 @@ extension PlatformBridge {
         event: PPCToolbox.AppleEvent
     ) async throws -> PPCToolbox.AppleEvent? {
         let client = try await EPPCClient.connect(host: host, port: port)
-        defer { Task { await client.close() } }
-        try await client.startSession(targetPort: targetPort, auth: auth)
-        return try await client.sendAppleEvent(event, expectReply: true)
+        return try await withCleanup({ await client.close() }) {
+            try await client.startSession(targetPort: targetPort, auth: auth)
+            return try await client.sendAppleEvent(event, expectReply: true)
+        }
     }
 
     nonisolated static func pullEPPCClipboard(
@@ -224,9 +227,10 @@ extension PlatformBridge {
         requestedType: AEFourCC? = nil
     ) async throws -> MacClipboardContent {
         let client = try await EPPCClient.connect(host: host, port: port)
-        defer { Task { await client.close() } }
-        try await client.startSession(targetPort: targetPort, auth: auth)
-        return try await client.getClipboard(requestedType: requestedType)
+        return try await withCleanup({ await client.close() }) {
+            try await client.startSession(targetPort: targetPort, auth: auth)
+            return try await client.getClipboard(requestedType: requestedType)
+        }
     }
 
     nonisolated static func pushEPPCClipboard(
@@ -238,9 +242,10 @@ extension PlatformBridge {
         preferImage: Bool = false
     ) async throws {
         let client = try await EPPCClient.connect(host: host, port: port)
-        defer { Task { await client.close() } }
-        try await client.startSession(targetPort: targetPort, auth: auth)
-        try await client.setClipboard(content, preferImage: preferImage)
+        try await withCleanup({ await client.close() }) {
+            try await client.startSession(targetPort: targetPort, auth: auth)
+            try await client.setClipboard(content, preferImage: preferImage)
+        }
     }
 
     nonisolated static func openPPCDatagramIO(

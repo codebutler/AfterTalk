@@ -244,98 +244,87 @@ final class AppleTalkResolverService {
         lookupTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let io = transport.makeDatagramIO(socket: 0x22, preferredNode: localNode)
-            var isOpen = false
             do {
-                try await io.open(interface: ifaceSpec, promiscuous: true)
-                isOpen = true
-                guard !Task.isCancelled, self.lookupGeneration == gen else { throw CancellationError() }
+                try await withAppleTalkClient(io, interface: ifaceSpec, replySocket: 0x22) { client in
+                    guard !Task.isCancelled, self.lookupGeneration == gen else { throw CancellationError() }
 
-                let (local, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: ifaceSpec,
-                    io: io,
-                    replySocket: 0x22,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-                guard !Task.isCancelled, self.lookupGeneration == gen else { throw CancellationError() }
-
-                let router = discovery.router
-                let effectiveZone = router?.effectiveNBPZone(for: zone) ?? (zone.isEmpty ? "*" : zone)
-                let replyAddr = AppleTalkAddress(network: local.network, node: local.node, socket: 0x22)
-                let nbpID = UInt8.random(in: 1...255)
-                let nbpReq: Data
-                let destinations: [AppleTalkAddress]
-                if let router {
-                    nbpReq = NBPBuilder.broadcastRequestPacket(
-                        object: obj,
-                        type: type,
-                        zone: effectiveZone,
-                        id: nbpID,
-                        address: replyAddr
-                    )
-                    destinations = [
-                        AppleTalkAddress(network: router.address.network, node: router.address.node, socket: NBPConstants.nisSocket)
-                    ]
-                } else {
-                    nbpReq = NBPBuilder.lookupPacket(
-                        object: obj,
-                        type: type,
-                        zone: effectiveZone,
-                        id: nbpID,
-                        address: replyAddr
-                    )
-                    destinations = [
-                        AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
-                        AppleTalkAddress(network: local.network, node: 0xFF, socket: NBPConstants.nisSocket),
-                    ]
-                }
-
-                var entries: [String: NBPLookupEntry] = [:]
-                var lastLookup = Date.distantPast
-                let initialDeadline = Date().addingTimeInterval(3.5)
-
-                // Respect live changes to `self.lookupWatch` during an active search
-                while !Task.isCancelled && self.lookupGeneration == gen && (self.lookupWatch || Date() < initialDeadline) {
-                    if Date().timeIntervalSince(lastLookup) >= 1.5 {
-                        for dest in destinations {
-                            try await io.sendDDP(
-                                destination: dest,
-                                sourceSocket: 0x22,
-                                protocolType: DDPConstants.protocolNBP,
-                                payload: nbpReq
-                            )
-                        }
-                        lastLookup = Date()
+                    let router = client.router
+                    let effectiveZone = router?.effectiveNBPZone(for: zone) ?? (zone.isEmpty ? "*" : zone)
+                    let nbpID = UInt8.random(in: 1...255)
+                    let nbpReq: Data
+                    let destinations: [AppleTalkAddress]
+                    if let router {
+                        nbpReq = NBPBuilder.broadcastRequestPacket(
+                            object: obj,
+                            type: type,
+                            zone: effectiveZone,
+                            id: nbpID,
+                            address: client.address
+                        )
+                        destinations = [
+                            AppleTalkAddress(network: router.address.network, node: router.address.node, socket: NBPConstants.nisSocket)
+                        ]
+                    } else {
+                        nbpReq = NBPBuilder.lookupPacket(
+                            object: obj,
+                            type: type,
+                            zone: effectiveZone,
+                            id: nbpID,
+                            address: client.address
+                        )
+                        destinations = [
+                            AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                            AppleTalkAddress(network: client.address.network, node: 0xFF, socket: NBPConstants.nisSocket),
+                        ]
                     }
 
-                    if let datagram = try await io.readDDP() {
-                        guard !Task.isCancelled, self.lookupGeneration == gen else { break }
-                        if datagram.protocolType == DDPConstants.protocolNBP {
-                            let tuples = NBPParser.parseLookupReply(datagram.payload)
-                            for tuple in tuples {
-                                let resolvedZone = (tuple.zone == "*" && effectiveZone != "*") ? effectiveZone : tuple.zone
-                                let key = "\(tuple.object):\(tuple.type):\(resolvedZone)@\(tuple.network).\(tuple.node).\(tuple.socket)"
-                                entries[key] = NBPLookupEntry(
-                                    id: key,
-                                    object: tuple.object,
-                                    type: tuple.type,
-                                    zone: resolvedZone,
-                                    network: tuple.network,
-                                    node: tuple.node,
-                                    socket: tuple.socket
+                    var entries: [String: NBPLookupEntry] = [:]
+                    var lastLookup = Date.distantPast
+                    let initialDeadline = Date().addingTimeInterval(3.5)
+
+                    // Respect live changes to `self.lookupWatch` during an active search
+                    while !Task.isCancelled && self.lookupGeneration == gen && (self.lookupWatch || Date() < initialDeadline) {
+                        if Date().timeIntervalSince(lastLookup) >= 1.5 {
+                            for dest in destinations {
+                                try await client.io.sendDDP(
+                                    destination: dest,
+                                    sourceSocket: client.socket,
+                                    protocolType: DDPConstants.protocolNBP,
+                                    payload: nbpReq
                                 )
                             }
-                            self.lookupResults = entries.values.sorted {
-                                $0.object.localizedCaseInsensitiveCompare($1.object) == .orderedAscending
-                            }
+                            lastLookup = Date()
                         }
-                    } else {
-                        try await Task.sleep(for: .milliseconds(10))
+
+                        if let datagram = try await client.io.readDDP() {
+                            guard !Task.isCancelled, self.lookupGeneration == gen else { break }
+                            if datagram.protocolType == DDPConstants.protocolNBP {
+                                let tuples = NBPParser.parseLookupReply(datagram.payload)
+                                for tuple in tuples {
+                                    let resolvedZone = (tuple.zone == "*" && effectiveZone != "*") ? effectiveZone : tuple.zone
+                                    let key = "\(tuple.object):\(tuple.type):\(resolvedZone)@\(tuple.network).\(tuple.node).\(tuple.socket)"
+                                    entries[key] = NBPLookupEntry(
+                                        id: key,
+                                        object: tuple.object,
+                                        type: tuple.type,
+                                        zone: resolvedZone,
+                                        network: tuple.network,
+                                        node: tuple.node,
+                                        socket: tuple.socket
+                                    )
+                                }
+                                self.lookupResults = entries.values.sorted {
+                                    $0.object.localizedCaseInsensitiveCompare($1.object) == .orderedAscending
+                                }
+                            }
+                        } else {
+                            try await Task.sleep(for: .milliseconds(10))
+                        }
                     }
-                }
-                if self.lookupGeneration == gen {
-                    let count = self.lookupResults.count
-                    self.lookupStatus = "Found \(PlatinumForm.plural(count, "service"))."
+                    if self.lookupGeneration == gen {
+                        let count = self.lookupResults.count
+                        self.lookupStatus = "Found \(PlatinumForm.plural(count, "service"))."
+                    }
                 }
             } catch is CancellationError {
                 if self.lookupGeneration == gen {
@@ -346,9 +335,6 @@ final class AppleTalkResolverService {
                     self.lookupError = PlatinumForm.friendlyError(error)
                     self.lookupStatus = "Lookup failed."
                 }
-            }
-            if isOpen {
-                await io.close()
             }
             if self.lookupGeneration == gen {
                 self.isLookingUp = false
@@ -385,43 +371,37 @@ final class AppleTalkResolverService {
         zonesTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let io = transport.makeDatagramIO(socket: 0x20, preferredNode: localNode)
-            var isOpen = false
             do {
-                try await io.open(interface: ifaceSpec, promiscuous: true)
-                isOpen = true
-                guard !Task.isCancelled, self.zonesGeneration == gen else { throw CancellationError() }
-
-                let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: ifaceSpec,
-                    io: io,
-                    replySocket: 0x20,
-                    fetchZoneList: true,
-                    localOnlyZones: localOnly,
+                let setup = AppleTalkClientSetup(
+                    zones: localOnly ? .local : .all,
                     probeTimeout: .milliseconds(700),
                     queryTimeout: .milliseconds(1300)
                 )
-                guard !Task.isCancelled, self.zonesGeneration == gen else { throw CancellationError() }
+                try await withAppleTalkClient(io, interface: ifaceSpec, replySocket: 0x20, setup: setup) { client in
+                    guard !Task.isCancelled, self.zonesGeneration == gen else { throw CancellationError() }
 
-                if let router = discovery.router {
-                    let phase = router.isExtended ? "Phase 2 extended" : "Phase 1"
-                    self.zonesRouterSummary = "\(router.address.network).\(router.address.node) (\(phase))"
-                    self.zonesNetworkSummary = "\(router.networkRange.start)–\(router.networkRange.end) (local \(localAddr.network).\(localAddr.node))"
-                    self.zonesMyZone = discovery.myZone ?? ""
-                    self.zonesList = discovery.zones.map { zone in
-                        let isMine = discovery.myZone.map {
-                            AppleTalkNameCodec.equalsCaseInsensitive($0, zone)
-                        } ?? false
-                        return AppleTalkZoneEntry(id: zone, name: zone, isMyZone: isMine)
+                    let (localAddr, discovery) = (client.address, client.discovery)
+                    if let router     = discovery.router {
+                        let phase = router.isExtended ? "Phase 2 extended" : "Phase 1"
+                        self.zonesRouterSummary = "\(router.address.network).\(router.address.node) (\(phase))"
+                        self.zonesNetworkSummary = "\(router.networkRange.start)–\(router.networkRange.end) (local \(localAddr.network).\(localAddr.node))"
+                        self.zonesMyZone = discovery.myZone ?? ""
+                        self.zonesList = discovery.zones.map { zone in
+                            let isMine = discovery.myZone.map {
+                                AppleTalkNameCodec.equalsCaseInsensitive($0, zone)
+                            } ?? false
+                            return AppleTalkZoneEntry(id: zone, name: zone, isMyZone: isMine)
+                        }
+                        if !self.zonesList.isEmpty {
+                            self.selectedZoneIndex = 0
+                        }
+                        let heading = localOnly ? "local zone" : "zone"
+                        self.zonesStatus = "Found \(PlatinumForm.plural(self.zonesList.count, heading))."
+                    } else {
+                        self.zonesRouterSummary = "None detected"
+                        self.zonesNetworkSummary = "Local address \(localAddr.network).\(localAddr.node)"
+                        self.zonesStatus = "No AppleTalk router found (single-segment network)."
                     }
-                    if !self.zonesList.isEmpty {
-                        self.selectedZoneIndex = 0
-                    }
-                    let heading = localOnly ? "local zone" : "zone"
-                    self.zonesStatus = "Found \(PlatinumForm.plural(self.zonesList.count, heading))."
-                } else {
-                    self.zonesRouterSummary = "None detected"
-                    self.zonesNetworkSummary = "Local address \(localAddr.network).\(localAddr.node)"
-                    self.zonesStatus = "No AppleTalk router found (single-segment network)."
                 }
             } catch is CancellationError {
                 if self.zonesGeneration == gen {
@@ -432,9 +412,6 @@ final class AppleTalkResolverService {
                     self.zonesError = PlatinumForm.friendlyError(error)
                     self.zonesStatus = "Zone query failed."
                 }
-            }
-            if isOpen {
-                await io.close()
             }
             if self.zonesGeneration == gen {
                 self.isQueryingZones = false
@@ -501,96 +478,58 @@ final class AppleTalkResolverService {
         resolveTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let io = transport.makeDatagramIO(socket: 0x20, preferredNode: localNode)
-            var isOpen = false
             do {
-                try await io.open(interface: ifaceSpec, promiscuous: true)
-                isOpen = true
-                guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
-
-                let parsedAddress: AppleTalkAddress
-                let displayAddress: String
-
-                if let direct = AddressParser.parseNodeOrSocketAddress(query) {
-                    parsedAddress = direct
-                    displayAddress = "\(direct.network).\(direct.node).\(direct.socket)"
-                    if !(io is any AppleTalkSelfAddressingIO) {
-                        if direct.network != 0 && !(0xFF00...0xFFFE).contains(direct.network) {
-                            _ = try? await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                                interface: ifaceSpec,
-                                io: io,
-                                replySocket: 0x20,
-                                fetchZoneList: false,
-                                probeTimeout: .milliseconds(300)
-                            )
-                        } else {
-                            try await io.setLocalAddress(network: direct.network, node: localNode)
-                        }
-                    }
-                } else {
-                    let parsed = NBPNameParser.parse(query)
-                    let (obj, type, zone) = (parsed.object, parsed.type, parsed.zone)
-                    let fullName = "\(obj):\(type)@\(zone)"
-                    self.outputLines.append("NBP Lookup: \(fullName)")
-
-                    let (acquired, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: ifaceSpec,
-                        io: io,
-                        replySocket: 0x20,
-                        fetchZoneList: false,
-                        probeTimeout: .milliseconds(350)
-                    )
-                    guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
-                    var local = acquired
-                    if !(io is any AppleTalkSelfAddressingIO) && localNode != 1 {
-                        local = AppleTalkAddress(network: local.network, node: localNode, socket: 0)
-                        try await io.setLocalAddress(network: local.network, node: local.node)
-                    }
-
-                    let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
-                        io: io,
-                        localAddress: local,
-                        replySocket: 0x20,
-                        router: discovery.router,
-                        object: obj,
-                        type: type,
-                        zone: zone,
-                        timeout: .seconds(3),
-                        retryInterval: .seconds(1)
-                    )
+                // A target given by address may have the chosen node number itself. Then we would take its
+                // address, so only a search by name uses that number.
+                let isAddress = AddressParser.parseNodeOrSocketAddress(query) != nil
+                let setup = AppleTalkClientSetup(node: isAddress || localNode == 1 ? nil : localNode)
+                try await withAppleTalkClient(io, interface: ifaceSpec, replySocket: 0x20, setup: setup) { client in
                     guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
 
-                    guard let tuple = tuples.first else {
-                        self.outputLines.append("\(fullName) -> not found")
-                        await io.close()
-                        if self.resolveGeneration == gen {
-                            self.isResolving = false
-                        }
-                        return
-                    }
+                    let parsedAddress: AppleTalkAddress
+                    let displayAddress: String
 
-                    parsedAddress = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
-                    displayAddress = "\(tuple.network).\(tuple.node).\(tuple.socket)"
-                    self.outputLines.append("\(fullName) -> \(displayAddress)")
-                }
-
-                guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
-                self.resolvedAddress = displayAddress
-                if let localIO = io as? LocalAppleTalkService {
-                    if let mac = try await localIO.resolveMACAddress(for: parsedAddress, timeoutSeconds: 2.0) {
-                        guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
-                        self.resolvedMAC = mac
-                        self.outputLines.append("AARP: \(displayAddress) -> \(mac)")
+                    if let direct = AddressParser.parseNodeOrSocketAddress(query) {
+                        parsedAddress = direct
+                        displayAddress = "\(direct.network).\(direct.node).\(direct.socket)"
                     } else {
+                        let parsed = NBPNameParser.parse(query)
+                        let (obj, type, zone) = (parsed.object, parsed.type, parsed.zone)
+                        let fullName = "\(obj):\(type)@\(zone)"
+                        self.outputLines.append("NBP Lookup: \(fullName)")
+
+                        let tuples = try await client.lookUp(object: obj, type: type, zone: zone)
                         guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
-                        self.resolvedMAC = "No reply"
-                        self.outputLines.append("AARP: \(displayAddress) -> no reply")
+
+                        guard let tuple = tuples.first else {
+                            self.outputLines.append("\(fullName) -> not found")
+                            return
+                        }
+
+                        parsedAddress = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
+                        displayAddress = "\(tuple.network).\(tuple.node).\(tuple.socket)"
+                        self.outputLines.append("\(fullName) -> \(displayAddress)")
                     }
-                } else if case .etherTalk = transport {
-                    self.resolvedMAC = "Available on direct interfaces"
-                    self.outputLines.append("AARP: MAC lookup is handled inside AfterTalk Helper")
-                } else {
-                    self.resolvedMAC = "N/A (\(transport.displayLabel))"
-                    self.outputLines.append("AARP: Not applicable over \(transport.displayLabel)")
+
+                    guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
+                    self.resolvedAddress = displayAddress
+                    if let localIO = client.io as? LocalAppleTalkService {
+                        if let mac = try await localIO.resolveMACAddress(for: parsedAddress, timeoutSeconds: 2.0) {
+                            guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
+                            self.resolvedMAC = mac
+                            self.outputLines.append("AARP: \(displayAddress) -> \(mac)")
+                        } else {
+                            guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
+                            self.resolvedMAC = "No reply"
+                            self.outputLines.append("AARP: \(displayAddress) -> no reply")
+                        }
+                    } else if case .etherTalk = transport {
+                        self.resolvedMAC = "Available on direct interfaces"
+                        self.outputLines.append("AARP: MAC lookup is handled inside AfterTalk Helper")
+                    } else {
+                        self.resolvedMAC = "N/A (\(transport.displayLabel))"
+                        self.outputLines.append("AARP: Not applicable over \(transport.displayLabel)")
+                    }
                 }
             } catch is CancellationError {
                 if self.resolveGeneration == gen {
@@ -602,9 +541,6 @@ final class AppleTalkResolverService {
                     self.errorMessage = friendly
                     self.outputLines.append("Error: \(friendly)")
                 }
-            }
-            if isOpen {
-                await io.close()
             }
             if self.resolveGeneration == gen {
                 self.isResolving = false
