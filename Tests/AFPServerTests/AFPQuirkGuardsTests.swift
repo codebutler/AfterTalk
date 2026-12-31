@@ -341,7 +341,7 @@ struct AFPQuirkGuardsTests {
         await rawTCPHandler.runPending()
         let rawTCPReplies = await rawTCPSession.popResponses()
         #expect(rawTCPReplies.count == 1)
-        #expect(rawTCPReplies[0].errorCode == AFPServerResultCode.badUAM.rawValue)
+        #expect(rawTCPReplies[0].errorCode == AFPResultCode.badUAM.rawValue)
 
         // TCP client authenticating with DHX2 MUST succeed
         let tcpDHX2 = AFPClient(transport: DSITransport(host: "127.0.0.1", port: port))

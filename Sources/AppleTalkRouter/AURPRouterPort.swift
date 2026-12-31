@@ -35,8 +35,7 @@ public actor AURPRouterPort: RouterPort {
     private var session: AURPPeerSession?
 
     private var rxTask: Task<Void, Never>?
-    private var timerTask: Task<Void, Never>?
-    private var timerDeadline: ContinuousClock.Instant?
+    private var timer = AURPSessionTimer()
     private var rxContinuation: AsyncStream<Data>.Continuation?
     /// Resumed when the peer's initial routes and zones are known, or the wait for them expires.
     private var syncWaiter: CheckedContinuation<Void, Never>?
@@ -198,9 +197,7 @@ public actor AURPRouterPort: RouterPort {
         link = nil
         finishSyncWait()
 
-        timerTask?.cancel()
-        timerTask = nil
-        timerDeadline = nil
+        timer.cancel()
         rxTask?.cancel()
         rxTask = nil
         rxContinuation?.finish()
@@ -273,27 +270,15 @@ public actor AURPRouterPort: RouterPort {
         armTimer()
     }
 
-    /// Arrange for the session's next deadline (retransmission, `Tickle`, `LastHeard`, reopen).
+    /// Arrange for the session's next deadline.
     private func armTimer() {
-        guard isOpen, let deadline = session?.nextDeadline else {
-            timerTask?.cancel()
-            timerTask = nil
-            timerDeadline = nil
-            return
-        }
-        // An earlier wake-up is harmless: it finds nothing due and re-arms.
-        if let timerDeadline, timerDeadline <= deadline { return }
-        timerTask?.cancel()
-        timerDeadline = deadline
-        timerTask = Task { [weak self] in
-            try? await Task.sleep(for: max(.zero, deadline - .now))
-            guard !Task.isCancelled else { return }
+        timer.arm(for: isOpen ? session?.nextDeadline : nil) { [weak self] in
             await self?.timerFired()
         }
     }
 
     private func timerFired() async {
-        timerDeadline = nil
+        timer.fired()
         guard isOpen, let output = session?.tick(now: .now) else { return }
         await apply(output)
     }

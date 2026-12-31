@@ -25,10 +25,10 @@ extension ScreenshotCapture {
     /// Capture visual QA screenshots of non-intrusive inline Platinum AFP server
     /// message banners, shutdown countdown warning banner, and Connection & Volume Info history.
     static func runServerMessagesCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
-        appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.discoveryError = ""
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.errorMessage = ""
         appState.showMainWindow = false
 
         let baseDate = Date(timeIntervalSince1970: 1_728_246_480)
@@ -115,10 +115,10 @@ extension ScreenshotCapture {
 
     static func runInspectorCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
         await waitFrames(250)
 
-        let iface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
+        let iface = appState.links.defaultInterface.isEmpty ? "vmenet0" : appState.links.defaultInterface
         appState.resolverService.selectedInterface = iface
         appState.networkInspector.seedDemo(interface: iface)
         appState.routerService.seedDemo(primaryInterface: iface)
@@ -157,10 +157,10 @@ extension ScreenshotCapture {
 
     static func runPacketMonitorCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
         await waitFrames(250)
 
-        let iface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
+        let iface = appState.links.defaultInterface.isEmpty ? "vmenet0" : appState.links.defaultInterface
         appState.resolverService.selectedInterface = iface
         appState.packetMonitor.seedDemo(interface: iface)
         appState.resolverService.selectedTabIndex = 5
@@ -176,7 +176,7 @@ extension ScreenshotCapture {
 
     static func runP2PCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false) // Lavender Platinum
+        appState.appearance.selectScheme(10, persist: false) // Lavender Platinum
         await waitFrames(250)
 
         let savedVolumes = appState.fileSharingService.volumes
@@ -375,7 +375,7 @@ extension ScreenshotCapture {
         appState.fileSharingService.connectedSessions = savedSessions
 
         // 8. AppleTalk Router showing dynamic Peer-to-Peer port
-        let iface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+        let iface = appState.links.defaultInterface.isEmpty ? "en0" : appState.links.defaultInterface
         appState.routerService.seedDemo(primaryInterface: iface)
         appState.routerService.ports.append(
             RouterPortDraft(
@@ -431,10 +431,10 @@ extension ScreenshotCapture {
 
     static func runPingCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
         await waitFrames(250)
 
-        let iface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
+        let iface = appState.links.defaultInterface.isEmpty ? "vmenet0" : appState.links.defaultInterface
         appState.resolverService.selectedInterface = iface
         appState.resolverService.lookupResults = [
             NBPLookupEntry(id: "1", object: "Mac7", type: "AFPServer", zone: "*", network: 65280, node: 226, socket: 251),
@@ -479,7 +479,7 @@ extension ScreenshotCapture {
     ///   indicators in the Shared Folders table
     /// - Live `Shared Folder` Edit modal with enabled Volume Name, Read-only, and Peer Access.
     static func runAppleShareLiveCaptureSequence(appState: AppState, outputDir: URL) async {
-        let initialAppearance = appState.appearanceOverride
+        let initialAppearance = appState.appearance.modeOverride
         let sharing = appState.fileSharingService
         let savedVolumes = sharing.volumes
         let savedRunning = sharing.isRunning
@@ -490,7 +490,7 @@ extension ScreenshotCapture {
         let savedSelectedIdx = sharing.selectedVolumeIndex
 
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false) // Lavender Platinum
+        appState.appearance.selectScheme(10, persist: false) // Lavender Platinum
         appState.p2pService.seedDemo()
 
         sharing.serverName = "Macintosh Quadra"
@@ -512,8 +512,8 @@ extension ScreenshotCapture {
         SetWindowFocus.now(AfterTalkWindowID.settings)
 
         // 1. Light Platinum: Settings → AppleShare (running, global read-only clamped indicator)
-        appState.appearanceOverride = .light
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .light
+        appState.appearance.applyMode()
         await waitFrames(450)
         await snap("appleshare-live-settings-light.png", in: outputDir, focusedOnly: true)
 
@@ -531,8 +531,8 @@ extension ScreenshotCapture {
         // 3. Dark Platinum: Settings → AppleShare (running, global read-only clamped indicator)
         sharing.readOnly = true
         sharing.selectedVolumeIndex = 1
-        appState.appearanceOverride = .dark
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .dark
+        appState.appearance.applyMode()
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(450)
         await snap("appleshare-live-settings-dark.png", in: outputDir, focusedOnly: true)
@@ -546,8 +546,8 @@ extension ScreenshotCapture {
         sharing.serverName = savedServerName
         sharing.boundTCPAddress = savedTCPAddress
         sharing.selectedVolumeIndex = savedSelectedIdx
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         await waitFrames(150)
         Application.quit()
     }
@@ -555,7 +555,7 @@ extension ScreenshotCapture {
     /// Captures Settings → AppleShare in Light and Dark Platinum showing classic Mac disk images
     /// (`.iso`, `.dsk`, `.hda`) served as live read-only AFP volumes alongside shared folders.
     static func runDiskImageSharingCaptureSequence(appState: AppState, outputDir: URL) async {
-        let initialAppearance = appState.appearanceOverride
+        let initialAppearance = appState.appearance.modeOverride
         let sharing = appState.fileSharingService
         let savedVolumes = sharing.volumes
         let savedRunning = sharing.isRunning
@@ -566,7 +566,7 @@ extension ScreenshotCapture {
         let savedSelectedIdx = sharing.selectedVolumeIndex
 
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false) // Lavender Platinum
+        appState.appearance.selectScheme(10, persist: false) // Lavender Platinum
         appState.p2pService.seedDemo()
 
         sharing.serverName = "Macintosh Quadra"
@@ -609,14 +609,14 @@ extension ScreenshotCapture {
         SetWindowFocus.now(AfterTalkWindowID.settings)
 
         // 1. Light Platinum: Settings → AppleShare with mixed folders & classic disk images
-        appState.appearanceOverride = .light
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .light
+        appState.appearance.applyMode()
         await waitFrames(450)
         await snap("settings-appleshare-disk-images-light.png", in: outputDir, focusedOnly: true)
 
         // 2. Dark Platinum: Settings → AppleShare with mixed folders & classic disk images
-        appState.appearanceOverride = .dark
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .dark
+        appState.appearance.applyMode()
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(450)
         await snap("settings-appleshare-disk-images-dark.png", in: outputDir, focusedOnly: true)
@@ -630,8 +630,8 @@ extension ScreenshotCapture {
         sharing.serverName = savedServerName
         sharing.boundTCPAddress = savedTCPAddress
         sharing.selectedVolumeIndex = savedSelectedIdx
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         await waitFrames(150)
         Application.quit()
     }
@@ -639,7 +639,7 @@ extension ScreenshotCapture {
     /// Captures Settings → AppleShare and the Add Remote AFP Volume dialog (both compatible
     /// Saved Server compact mode and Add New Server full manual mode) in Light and Dark Platinum.
     static func runRemoteAFPProxyCaptureSequence(appState: AppState, outputDir: URL) async {
-        let initialAppearance = appState.appearanceOverride
+        let initialAppearance = appState.appearance.modeOverride
         let sharing = appState.fileSharingService
         let savedVolumes = sharing.volumes
         let savedRunning = sharing.isRunning
@@ -651,7 +651,7 @@ extension ScreenshotCapture {
         let savedServersBackup = appState.savedServerStore.servers
 
         appState.showMainWindow = false
-        appState.selectScheme(10, persist: false) // Lavender Platinum
+        appState.appearance.selectScheme(10, persist: false) // Lavender Platinum
         appState.p2pService.seedDemo()
 
         // Seed both compatible TCP saved servers and an incompatible EtherTalk saved server
@@ -755,13 +755,13 @@ extension ScreenshotCapture {
         SetWindowFocus.now(AfterTalkWindowID.settings)
 
         // 0. Light & Dark Platinum: Settings -> AppleShare with clean Add... popup button + Remove + Edit...
-        appState.appearanceOverride = .light
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .light
+        appState.appearance.applyMode()
         await waitFrames(450)
         await snap("settings-appleshare-proxy-light.png", in: outputDir, focusedOnly: true)
 
-        appState.appearanceOverride = .dark
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .dark
+        appState.appearance.applyMode()
         await waitFrames(450)
         await snap("settings-appleshare-proxy-dark.png", in: outputDir, focusedOnly: true)
 
@@ -769,13 +769,13 @@ extension ScreenshotCapture {
         sharing.openAddProxyVolumeModal(compatibleServers: demoTCPServers)
         sharing.proxyDisplayName = "Snow Leopard HD"
         sharing.proxyP2PAudienceIndex = 1 // Trusted Peers (Read-Only)
-        appState.appearanceOverride = .light
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .light
+        appState.appearance.applyMode()
         await waitFrames(450)
         await snap("settings-appleshare-proxy-saved-light.png", in: outputDir, focusedOnly: false)
 
-        appState.appearanceOverride = .dark
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .dark
+        appState.appearance.applyMode()
         await waitFrames(450)
         await snap("settings-appleshare-proxy-saved-dark.png", in: outputDir, focusedOnly: false)
 
@@ -790,13 +790,13 @@ extension ScreenshotCapture {
         sharing.proxyPassword = "demo-password"
         sharing.proxyIsReadOnly = false
         sharing.proxyP2PAudienceIndex = 1
-        appState.appearanceOverride = .light
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .light
+        appState.appearance.applyMode()
         await waitFrames(450)
         await snap("settings-appleshare-proxy-new-light.png", in: outputDir, focusedOnly: false)
 
-        appState.appearanceOverride = .dark
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .dark
+        appState.appearance.applyMode()
         await waitFrames(450)
         await snap("settings-appleshare-proxy-new-dark.png", in: outputDir, focusedOnly: false)
 
@@ -815,8 +815,8 @@ extension ScreenshotCapture {
         sharing.serverName = savedServerName
         sharing.boundTCPAddress = savedTCPAddress
         sharing.selectedVolumeIndex = savedSelectedIdx
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         await waitFrames(150)
         Application.quit()
     }

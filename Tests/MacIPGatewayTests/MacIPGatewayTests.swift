@@ -264,7 +264,7 @@ struct MacIPControlPlaneTests {
 
         func sendKIP(tid: UInt16, xo: Bool = false, opcode: KIPOpcode, ip: IPv4Address = .zero, hostname: String = "") async throws -> KIPControlMessage {
             let reqBody = KIPControlMessage.encodeRequest(opcode: opcode, ipAddress: ip, hostname: hostname)
-            let atpReq = KIPATPHeader.buildRequest(transactionID: tid, xo: xo, bitmap: 0x01, data: reqBody)
+            let atpReq = ATPPacketBuilder.requestPacket(transactionID: tid, userBytes: MacIPConstants.atpUserBytes, payload: reqBody, exactlyOnce: xo, bitmap: 0x01)
             try await clientIO.sendDDP(
                 destination: gwAddr,
                 sourceSocket: clientSocket,
@@ -276,10 +276,10 @@ struct MacIPControlPlaneTests {
                 if let dgram = try await clientIO.readDDP(),
                    dgram.protocolType == DDPConstants.protocolATP,
                    dgram.destinationSocket == clientSocket,
-                   let atp = KIPATPHeader.parse(dgram.payload),
+                   let atp = ATPHeader(data: dgram.payload),
                    atp.isResponse,
                    atp.transactionID == tid,
-                   let msg = KIPControlMessage.parse(atp.data) {
+                   let msg = KIPControlMessage.parse(atp.payload) {
                     return msg
                 }
             }
@@ -335,7 +335,7 @@ struct MacIPControlPlaneTests {
             destination: gwAddr,
             sourceSocket: clientSocket,
             protocolType: DDPConstants.protocolATP,
-            payload: KIPATPHeader.buildRelease(transactionID: 100)
+            payload: ATPPacketBuilder.releasePacket(transactionID: 100)
         )
 
         // 3. IPNAME (op 2) resolves known hostname and returns error on unknown hostname
@@ -468,7 +468,7 @@ struct MacIPControlPlaneTests {
             body[1] = UInt8((rawOpcode >> 16) & 0xFF)
             body[2] = UInt8((rawOpcode >> 8) & 0xFF)
             body[3] = UInt8(rawOpcode & 0xFF)
-            let atpReq = KIPATPHeader.buildRequest(transactionID: tid, xo: false, bitmap: 0x01, data: body)
+            let atpReq = ATPPacketBuilder.requestPacket(transactionID: tid, userBytes: MacIPConstants.atpUserBytes, payload: body, exactlyOnce: false, bitmap: 0x01)
             try await clientIO.sendDDP(
                 destination: gwAddr,
                 sourceSocket: clientSocket,
@@ -480,12 +480,12 @@ struct MacIPControlPlaneTests {
                 if let dgram = try await clientIO.readDDP(),
                    dgram.protocolType == DDPConstants.protocolATP,
                    dgram.destinationSocket == clientSocket,
-                   let atp = KIPATPHeader.parse(dgram.payload),
+                   let atp = ATPHeader(data: dgram.payload),
                    atp.isResponse,
                    atp.transactionID == tid {
-                    #expect(atp.controlInfo == 0x90) // TResp | EOM
-                    #expect(atp.versionFromUserBytes == 1) // 0x00010000
-                    return atp.data
+                    #expect(atp.control == 0x90) // TResp | EOM
+                    #expect(atp.userBytes == 0x0001_0000) // 0x00010000
+                    return atp.payload
                 }
                 try await Task.sleep(for: .milliseconds(5))
             }
@@ -708,9 +708,12 @@ struct MacIPEndToEndTests {
         }
 
         // Step A: Classic Mac obtains dynamic IP via KIP IPASSIGN
-        let assignReq = KIPATPHeader.buildRequest(
+        let assignReq = ATPPacketBuilder.requestPacket(
             transactionID: 1,
-            data: KIPControlMessage.encodeRequest(opcode: .ipAssign)
+            userBytes: MacIPConstants.atpUserBytes,
+            payload: KIPControlMessage.encodeRequest(opcode: .ipAssign),
+            exactlyOnce: false,
+            bitmap: 0x01
         )
         try await macIO.sendDDP(
             destination: gwAddr,
@@ -723,9 +726,9 @@ struct MacIPEndToEndTests {
         while ContinuousClock.now < assignDeadline {
             if let dgram = try await macIO.readDDP(),
                dgram.protocolType == DDPConstants.protocolATP,
-               let atp = KIPATPHeader.parse(dgram.payload),
+               let atp = ATPHeader(data: dgram.payload),
                atp.isResponse,
-               let reply = KIPControlMessage.parse(atp.data) {
+               let reply = KIPControlMessage.parse(atp.payload) {
                 macIP = reply.ipAddress
                 break
             }
@@ -1230,10 +1233,10 @@ struct MacIPEndToEndTests {
 struct MacIPGatewayLinkTests {
     @Test("The release timer of a request is 30 seconds to 8 minutes")
     func releaseTimer() throws {
-        let seconds = try (0...7).map { bits -> TimeInterval in
-            var packet = KIPATPHeader.buildRequest(transactionID: 1, xo: true, bitmap: 1, data: Data())
+        let seconds = try (0...7).map { bits -> Int in
+            var packet = ATPPacketBuilder.requestPacket(transactionID: 1, userBytes: MacIPConstants.atpUserBytes, payload: Data(), exactlyOnce: true, bitmap: 1)
             packet[0] |= UInt8(bits)
-            return try #require(KIPATPHeader.parse(packet)).releaseTimeoutSeconds
+            return try #require(ATPHeader(data: packet)).releaseTimeout.seconds
         }
         #expect(seconds == [30, 60, 120, 240, 480, 30, 30, 30])
     }
@@ -1278,7 +1281,7 @@ struct MacIPGatewayLinkTests {
         for id in 1...300 as ClosedRange<UInt16> {
             try await mac.sendDDP(
                 destination: address, sourceSocket: 72, protocolType: DDPConstants.protocolATP,
-                payload: KIPATPHeader.buildRequest(transactionID: id, xo: true, bitmap: 1, data: body)
+                payload: ATPPacketBuilder.requestPacket(transactionID: id, userBytes: MacIPConstants.atpUserBytes, payload: body, exactlyOnce: true, bitmap: 1)
             )
             #expect(try await next(DDPConstants.protocolATP) != nil)
         }

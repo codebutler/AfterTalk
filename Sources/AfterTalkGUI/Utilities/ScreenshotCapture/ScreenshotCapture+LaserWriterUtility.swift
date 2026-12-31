@@ -13,11 +13,11 @@ import SwiftImGui
 extension ScreenshotCapture {
     static func runLaserWriterUtilityCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        let initialAppearance = appState.appearanceOverride
-        let savedPrinters = appState.discoveredPrinters
+        let initialAppearance = appState.appearance.modeOverride
+        let savedPrinters = appState.chooserPrinters.printers
 
         // Seed realistic discovered AppleTalk PostScript printers for the picker bar
-        appState.discoveredPrinters = [
+        appState.chooserPrinters.printers = [
             DiscoveredServer(
                 object: "LaserWriter 16/600 PS",
                 type: "LaserWriter",
@@ -45,8 +45,8 @@ extension ScreenshotCapture {
         lw.selectedFontIndex = 8 // Courier (visible in viewport)
 
         func capturePair(_ suffix: String, mode: AppearanceMode) async {
-            appState.appearanceOverride = mode
-            appState.applyCurrentAppearance()
+            appState.appearance.modeOverride = mode
+            appState.appearance.applyMode()
             await waitFrames(250)
 
             // 1. Installed Fonts tab
@@ -69,9 +69,9 @@ extension ScreenshotCapture {
 
         // Restore state cleanly
         appState.showLaserWriterUtility = false
-        appState.discoveredPrinters = savedPrinters
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        appState.chooserPrinters.printers = savedPrinters
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         await waitFrames(150)
         Application.quit()
     }

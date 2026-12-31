@@ -98,7 +98,7 @@ extension AppState {
         case .router:
             let r = routerService
             let canToggle = r.isRunning || r.isStarting
-                || !r.ports.isEmpty || !selectedInterfaceName.isEmpty || !availableInterfaces.isEmpty
+                || !r.ports.isEmpty || !links.defaultInterface.isEmpty || !links.interfaces.isEmpty
             return ToolbarServiceRuntimeState(
                 isRunning: r.isRunning,
                 isStarting: r.isStarting,
@@ -197,10 +197,10 @@ extension AppState {
                 fileSharingService.stop()
             } else {
                 let iface = fileSharingService.selectedInterface.isEmpty
-                    ? selectedInterfaceName
+                    ? links.defaultInterface
                     : fileSharingService.selectedInterface
                 fileSharingService.start(
-                    availableInterfaces: availableInterfaces,
+                    availableInterfaces: links.interfaces,
                     useXPC: shouldUseHelper(forInterface: iface)
                 )
             }
@@ -212,7 +212,7 @@ extension AppState {
                 let printIfaces = printSharingInterfaces
                 let iface = (!printSharingService.selectedInterface.isEmpty && printIfaces.contains(printSharingService.selectedInterface))
                     ? printSharingService.selectedInterface
-                    : (selectedInterfaceName.isEmpty ? (printIfaces.first ?? "") : selectedInterfaceName)
+                    : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
                 printSharingService.start(
                     availableInterfaces: printIfaces,
                     useXPC: shouldUseHelper(forInterface: iface)
@@ -237,7 +237,7 @@ extension AppState {
             if routerService.isRunning || routerService.isStarting {
                 routerService.stop()
             } else {
-                routerService.ensureDefaultPorts(defaultInterface: selectedInterfaceName)
+                routerService.ensureDefaultPorts(defaultInterface: links.defaultInterface)
                 routerService.start()
             }
 
@@ -248,7 +248,7 @@ extension AppState {
                 let ifaces = printSharingInterfaces
                 let iface = (!macIPGatewayService.selectedInterface.isEmpty && ifaces.contains(macIPGatewayService.selectedInterface))
                     ? macIPGatewayService.selectedInterface
-                    : (selectedInterfaceName.isEmpty ? (ifaces.first ?? "") : selectedInterfaceName)
+                    : (links.defaultInterface.isEmpty ? (ifaces.first ?? "") : links.defaultInterface)
                 macIPGatewayService.start(
                     availableInterfaces: ifaces,
                     useXPC: shouldUseHelper(forInterface: iface)
@@ -262,7 +262,7 @@ extension AppState {
                 let ifaces = printSharingInterfaces
                 let iface = (!timeServerService.selectedInterface.isEmpty && ifaces.contains(timeServerService.selectedInterface))
                     ? timeServerService.selectedInterface
-                    : (selectedInterfaceName.isEmpty ? (ifaces.first ?? "") : selectedInterfaceName)
+                    : (links.defaultInterface.isEmpty ? (ifaces.first ?? "") : links.defaultInterface)
                 timeServerService.start(
                     availableInterfaces: ifaces,
                     useXPC: shouldUseHelper(forInterface: iface)

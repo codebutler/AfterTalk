@@ -1,9 +1,10 @@
-// Reactor.swift
-// AfterTalkEmbed
+// ReactorExecutor.swift
+// HostPolledExecutor
 //
-// Swift concurrency driven by the embedder: every job (task start, actor hop,
-// continuation resume, Task.sleep wake-up) is queued here and runs only when
-// the host calls `at_poll()`. The WASI runtime's own cooperative executor
+// Swift concurrency driven by the program that hosts a wasm module: every job (task
+// start, actor hop, continuation resume, Task.sleep wake-up) is queued here and runs
+// only when the host asks, through `at_poll()` in AfterTalkEmbed and `wasi_gui_poll()`
+// in the browser demo. The WASI runtime's own cooperative executor
 // would instead block in `poll_oneoff` inside an async main and never give the
 // host its thread back.
 //
@@ -17,42 +18,42 @@
 // host.
 
 #if os(WASI)
-@_spi(ExperimentalCustomExecutors) @_spi(ExperimentalScheduling) import _Concurrency
+@_spi(ExperimentalCustomExecutors) @_spi(ExperimentalScheduling) package import _Concurrency
 
-final class ReactorExecutor: MainExecutor, TaskExecutor, SchedulingExecutor, @unchecked Sendable {
-    static let shared = ReactorExecutor()
+package final class ReactorExecutor: MainExecutor, TaskExecutor, SchedulingExecutor, @unchecked Sendable {
+    package static let shared = ReactorExecutor()
 
     private var ready: [UnownedJob] = []
     private var timers: [(deadline: ContinuousClock.Instant, job: UnownedJob)] = []
 
-    func enqueue(_ job: consuming ExecutorJob) {
+    package func enqueue(_ job: consuming ExecutorJob) {
         ready.append(UnownedJob(job))
     }
 
     // SchedulingExecutor: Task.sleep asks the default executor directly.
     // Both Swift clocks are CLOCK_MONOTONIC on WASI, so every delay is
     // tracked on ContinuousClock.
-    func enqueue<C: Clock>(
+    package func enqueue<C: Clock>(
         _ job: consuming ExecutorJob, after delay: C.Duration, tolerance: C.Duration?, clock: C
     ) {
         let duration = (delay as? Duration) ?? .zero
         timers.append((ContinuousClock.now + max(.zero, duration), UnownedJob(job)))
     }
 
-    func enqueue<C: Clock>(
+    package func enqueue<C: Clock>(
         _ job: consuming ExecutorJob, at instant: C.Instant, tolerance: C.Duration?, clock: C
     ) {
         enqueue(job, after: clock.now.duration(to: instant), tolerance: tolerance, clock: clock)
     }
 
     // RunLoopExecutor: the embedder's loop is the run loop; nothing blocks here.
-    func run() throws {}
-    func stop() {}
+    package func run() throws {}
+    package func stop() {}
 
     /// Run ready jobs and due timers until none are left or `budget` jobs
     /// ran. Returns milliseconds until the next timer, 0 if jobs remain
     /// (budget reached), or -1 if nothing is scheduled.
-    func poll(budget: Int) -> Int32 {
+    package func poll(budget: Int) -> Int32 {
         var ran = 0
         while true {
             let now = ContinuousClock.now
@@ -83,9 +84,9 @@ final class ReactorExecutor: MainExecutor, TaskExecutor, SchedulingExecutor, @un
 }
 
 /// Makes `ReactorExecutor` the main and default executor. Installed by
-/// `at_open` before the first task exists.
-enum ReactorExecutorFactory: ExecutorFactory {
-    static var mainExecutor: any MainExecutor { ReactorExecutor.shared }
-    static var defaultExecutor: any TaskExecutor { ReactorExecutor.shared }
+/// `at_open` and `wasi_gui_init` before the first task exists.
+package enum ReactorExecutorFactory: ExecutorFactory {
+    package static var mainExecutor: any MainExecutor { ReactorExecutor.shared }
+    package static var defaultExecutor: any TaskExecutor { ReactorExecutor.shared }
 }
 #endif

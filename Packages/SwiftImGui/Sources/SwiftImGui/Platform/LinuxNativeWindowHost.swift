@@ -475,6 +475,16 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         return handle
     }
 
+    /// Where a popup goes, relative to its parent window. Dear ImGui gives the mouse position as
+    /// `-FLT_MAX` until the pointer has entered a window, and a menu opened from the keyboard may
+    /// be anchored there; such a menu opens in the parent's top left corner.
+    static func popupOffset(_ anchor: ImVec2) -> (x: Int32, y: Int32) {
+        func coordinate(_ value: Float) -> Int32 {
+            abs(value) < 100_000 ? Int32(value.rounded()) : 0
+        }
+        return (coordinate(anchor.x), coordinate(anchor.y))
+    }
+
     func createPopupWindow(
         key: String,
         parentKey: String,
@@ -493,10 +503,9 @@ final class LinuxNativeWindowHost: NativeWindowHost {
 
         let initW = max(24, Int32(initialSize.x.rounded()))
         let initH = max(16, Int32(initialSize.y.rounded()))
-        let offsetX = Int32(relativeAnchor.x.rounded())
-        let offsetY = Int32(relativeAnchor.y.rounded())
+        let offset = Self.popupOffset(relativeAnchor)
 
-        guard let sdlWindow = SDL_CreatePopupWindow(parentHandle.sdlWindow, offsetX, offsetY, initW, initH, flags) else {
+        guard let sdlWindow = SDL_CreatePopupWindow(parentHandle.sdlWindow, offset.x, offset.y, initW, initH, flags) else {
             fputs("LinuxNativeWindowHost: SDL_CreatePopupWindow failed for \(key)\n", stderr)
             return nil
         }
@@ -687,7 +696,8 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         guard let linux = handle as? LinuxNativeWindowHandle else { return }
         let targetW = max(24, Int32(size.x.rounded()))
         let targetH = max(16, Int32(size.y.rounded()))
-        _ = SDL_SetWindowPosition(linux.sdlWindow, Int32(relativeAnchor.x.rounded()), Int32(relativeAnchor.y.rounded()))
+        let offset = Self.popupOffset(relativeAnchor)
+        _ = SDL_SetWindowPosition(linux.sdlWindow, offset.x, offset.y)
         _ = SDL_SetWindowSize(linux.sdlWindow, targetW, targetH)
         linux.currentSize = ImVec2(Float(targetW), Float(targetH))
     }

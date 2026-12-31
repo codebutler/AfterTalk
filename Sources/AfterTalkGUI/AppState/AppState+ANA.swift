@@ -146,29 +146,27 @@ extension AppState {
     /// Program Linking (`"PPCToolBox"`) across all Settings-selected interfaces.
     func refreshRemoteControlHosts() {
         guard !isInteractiveMockMode else { return }
-        if availableInterfaces.isEmpty {
+        if links.interfaces.isEmpty {
             refreshInterfaces()
         }
-        let activeZone = (nbpBrowser.availableZones.count > 1) ? nbpBrowser.selectedZone : "*"
+        let activeZone = (discovery.nbp.availableZones.count > 1) ? discovery.nbp.selectedZone : "*"
         let targets = browseInterfaces
         if !anaService.isDemoMode {
             anaService.discover(
                 interfaces: targets,
                 zone: activeZone,
-                appleTalkActive: appleTalkBrowsingMode == 1,
                 useHelperForInterface: { [weak self] iface in
                     self?.shouldUseHelper(forInterface: iface) ?? false
                 }
             )
         }
-        if appleTalkBrowsingMode == 1 && !timbuktuService.isDemoMode {
+        if !timbuktuService.isDemoMode {
             timbuktuService.discover(
                 interfaces: targets,
-                zone: activeZone,
-                appleTalkActive: appleTalkBrowsingMode == 1
+                zone: activeZone
             )
         }
-        if appleTalkBrowsingMode == 1 && !ppcService.isDemoMode {
+        if !ppcService.isDemoMode {
             ppcService.scanHostsForChooser(
                 targets: programLinkingInterfaceTargets,
                 zone: activeZone

@@ -276,6 +276,29 @@ class Lab:
         server.wait_for("Router active", 30)
         return server
 
+    def start_localtalk(self, router_port: str, *server_options: str) -> Tuple[Server, Server]:
+        """Route the Mac's network to a LocalTalk link that has the file server on it."""
+        router = Server("router", [
+            str(self.aft), "--log-level", "debug", "router", "start", "--status-interval", "5",
+            "--port", f"{self.network.add_host_port('rt')}:100-105:Here", "--port", f"{router_port}:300:LocalTalk",
+        ], self.dir / "router.log")
+        self.servers.append(router)
+        router.wait_for("Router active", 30)
+        server = Server("file server", [
+            str(self.aft), "--log-level", "debug", "afp", "serve", "--name", SERVER_NAME,
+            "--volume", f"{self.share}:{VOLUME_NAME}", "--guest-write", *server_options,
+        ], self.dir / "file-server.log", {"XDG_DATA_HOME": str(self.share / "Settings")})
+        self.servers.append(server)
+        server.wait_for("ready - listening", 30)
+        return router, server
+
+    def start_tashtalk_cable(self, *paths: Path) -> Server:
+        script = Path(__file__).with_name("tashtalk_cable.py")
+        cable = Server("LocalTalk cable", ["python3", "-u", str(script), *map(str, paths)], self.dir / "cable.log")
+        self.servers.append(cable)
+        cable.wait_for("ready", 10)
+        return cable
+
     def start_macip(self) -> Server:
         server = Server("MacIP gateway", [
             str(self.aft), "--log-level", "debug", "macip", "start", "--interface", self.network.add_host_port("ip"),
@@ -607,6 +630,35 @@ def test_tunnel(lab: Lab) -> None:
             copy_both_ways(lab)
         finally:
             server.stop()  # It holds a port of the remote network
+
+
+def test_ltoudp(lab: Lab) -> None:
+    """Copy files to and from a server on LocalTalk over UDP, reached through a router."""
+    add_files(lab)
+    port = 19540 + lab.index
+    _, server = lab.start_localtalk(f"ltoudp@239.192.76.84:{port}", "--ltoudp", "--ltoudp-port", str(port))
+    lab.boot()
+    lab.mount(server, zone_row=1)
+    copy_both_ways(lab)
+
+
+def test_tashtalk(lab: Lab) -> None:
+    """The same with TashTalk adapters, which are unplugged and plugged in again first."""
+    add_files(lab)
+    near, far = lab.dir / "adapter-router", lab.dir / "adapter-server"
+    cable = lab.start_tashtalk_cable(near, far)
+    router, server = lab.start_localtalk(f"tashtalk@{near}", "--transport", "tashtalk", "--serial-device", str(far))
+    lab.boot()
+    log("Unplugging both adapters for a few seconds")
+    cable.stop()
+    for program in (router, server):
+        program.wait_for("waiting for it to return", 30)
+    time.sleep(3)
+    lab.start_tashtalk_cable(near, far)
+    for program in (router, server):
+        program.wait_for("is connected again", 30)
+    lab.mount(server, zone_row=1)
+    copy_both_ways(lab)
 
 
 SERVED, DATA, RESOURCE = payload(8, 700_001), payload(9, 500_003), payload(10, 40_001)
@@ -1020,6 +1072,8 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "friends-8.1": (test_friends, MAC_OS_81),
     "tunnel-7.5.5": (test_tunnel, SYSTEM_755),
     "tunnel-8.1": (test_tunnel, MAC_OS_81),
+    "ltoudp-7.5.5": (test_ltoudp, SYSTEM_755),
+    "tashtalk-8.1": (test_tashtalk, MAC_OS_81),
     "killed-8.1": (test_server_killed, MAC_OS_81),
     "killed-7.5.5": (test_server_killed, SYSTEM_755),
     "macip-8.1": (test_macip, MAC_OS_81),

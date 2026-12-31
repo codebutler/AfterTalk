@@ -154,12 +154,12 @@ struct HostVolumeStatusTests {
 
     /// What the client gets for a host status on a call.
     static func expected(_ status: Int32, for op: EmbedOp) -> Int32 {
-        let misc = AFPServerResultCode.miscErr.rawValue
+        let misc = AFPResultCode.miscErr.rawValue
         // FPGetVolParms lists no result for a volume that cannot answer.
         if op == .volumeInfo { return misc }
         if (op == .volumeFlush || op == .forkFlush) && status == -2 { return 0 }
-        if status == -2 { return AFPServerResultCode.callNotSupported.rawValue }
-        guard let code = AFPServerResultCode(rawValue: status), code != .noError else { return misc }
+        if status == -2 { return AFPResultCode.callNotSupported.rawValue }
+        guard let code = AFPResultCode(rawValue: status), code != .noError else { return misc }
         return code.rawValue
     }
 
@@ -168,7 +168,7 @@ struct HostVolumeStatusTests {
         // AccessDenied (an AFP code), -4 (an embed status), +7 (no AFP code
         // at all), -2 (unknown op; Desktop calls then use the server's own
         // database, so they are left out of that one).
-        for status: Int32 in [AFPServerResultCode.accessDenied.rawValue, -4, 7, -2] {
+        for status: Int32 in [AFPResultCode.accessDenied.rawValue, -4, 7, -2] {
             for row in Self.rows {
                 let isDesktop = row.op.rawValue >= EmbedOp.dtGetIcon.rawValue && row.op.rawValue <= EmbedOp.dtSetComment.rawValue
                 if status == -2 && isDesktop { continue }
@@ -186,20 +186,20 @@ struct HostVolumeStatusTests {
 
     @Test("FPOpenVol with the volume info refused: AccessDenied passes, anything else is MiscErr; the volume is not opened")
     func openVolRefused() async {
-        for (status, want) in [(AFPServerResultCode.accessDenied.rawValue, AFPServerResultCode.accessDenied.rawValue),
-                               (AFPServerResultCode.objectNotFound.rawValue, AFPServerResultCode.miscErr.rawValue),
-                               (-4, AFPServerResultCode.miscErr.rawValue), (-2, AFPServerResultCode.miscErr.rawValue)] {
+        for (status, want) in [(AFPResultCode.accessDenied.rawValue, AFPResultCode.accessDenied.rawValue),
+                               (AFPResultCode.objectNotFound.rawValue, AFPResultCode.miscErr.rawValue),
+                               (-4, AFPResultCode.miscErr.rawValue), (-2, AFPResultCode.miscErr.rawValue)] {
             let host = StatusHost()
             host.fail(.volumeInfo, status)
             let codes = await run(host, [ClientCommand([0x22, 0], Self.vol, Self.root, be16(0x7F), be16(0x7F), name("F"))])
             // Login, FPOpenVol, then a call on the volume it did not open.
-            #expect(codes == [0, want, AFPServerResultCode.paramErr.rawValue], "status \(status): \(codes)")
+            #expect(codes == [0, want, AFPResultCode.paramErr.rawValue], "status \(status): \(codes)")
         }
     }
 
     @Test("Successful replies that are short or outside what was asked are MiscErr, never defaults")
     func malformedReplies() async {
-        let misc = AFPServerResultCode.miscErr.rawValue
+        let misc = AFPResultCode.miscErr.rawValue
         let cases: [(EmbedOp, [UInt8], [ClientCommand])] = [
             (.volumeInfo, [0, 0, 0, 0], [ClientCommand([0x11, 0], Self.vol, be16(0x00C0))]),
             (.volumeGetInfo, [1, 2, 3], [ClientCommand([0x22, 0], Self.vol, Self.root, be16(0x7F), be16(0x7F), name("F"))]),
@@ -226,9 +226,9 @@ struct HostVolumeStatusTests {
             ClientCommand([0x39, 0], Self.ref, Self.root, name("F")),  // FPRemoveComment
             ClientCommand([0x35, 0], Self.ref, Self.root, be32(0x41424344), be32(1), name("F")),  // FPAddAPPL
         ]) { index in
-            if index == 1 { host.fail(.dtSetComment, AFPServerResultCode.itemNotFound.rawValue); host.fail(.dtAddAppl, AFPServerResultCode.itemNotFound.rawValue) }
+            if index == 1 { host.fail(.dtSetComment, AFPResultCode.itemNotFound.rawValue); host.fail(.dtAddAppl, AFPResultCode.itemNotFound.rawValue) }
         }
-        let none = AFPServerResultCode.itemNotFound.rawValue
+        let none = AFPResultCode.itemNotFound.rawValue
         #expect(codes == [0, 0, 0, none, none, none], "\(codes)")
     }
 
@@ -243,7 +243,7 @@ struct HostVolumeStatusTests {
             ClientCommand([0x38, 0], Self.ref, Self.root, name("F"), [0], pstr("hi")),  // FPAddComment
             ClientCommand([0x3A, 0], Self.ref, Self.root, name("F")),  // FPGetComment: from memory
         ])
-        #expect(codes == [0, 0, 0, AFPServerResultCode.itemNotFound.rawValue, 0, 0], "\(codes)")
+        #expect(codes == [0, 0, 0, AFPResultCode.itemNotFound.rawValue, 0, 0], "\(codes)")
     }
 
     @Test("A fork whose length the host cannot give is closed again when FPOpenFork fails")
@@ -252,7 +252,7 @@ struct HostVolumeStatusTests {
         let codes = await run(host, [Self.openFork, ClientCommand([0x04, 0], Self.fork)]) { index in
             if index == 0 { host.fail(.forkGetLength, -4) }
         }
-        #expect(codes == [0, 0, AFPServerResultCode.miscErr.rawValue, AFPServerResultCode.paramErr.rawValue], "\(codes)")
+        #expect(codes == [0, 0, AFPResultCode.miscErr.rawValue, AFPResultCode.paramErr.rawValue], "\(codes)")
         let closes = host.recordedPayloads.filter { $0.0 == .forkClose }
         #expect(closes.count == 1, "\(host.calls)")
         #expect(closes.first?.1.count == 5 && closes.first?.1[4] == ForkCloseReason.cleanup.rawValue)
@@ -278,14 +278,14 @@ struct HostVolumeStatusTests {
 
         // 2. diskFull (-5008) reaches the client for both FPFlushFork and FPFlush.
         let fullHost = StatusHost()
-        fullHost.fail(.forkFlush, AFPServerResultCode.diskFull.rawValue)
-        fullHost.fail(.volumeFlush, AFPServerResultCode.diskFull.rawValue)
+        fullHost.fail(.forkFlush, AFPResultCode.diskFull.rawValue)
+        fullHost.fail(.volumeFlush, AFPResultCode.diskFull.rawValue)
         let fullCodes = await run(fullHost, [
             Self.openFork,
             ClientCommand([0x0B, 0], Self.fork),
             ClientCommand([0x0A, 0], Self.vol),
         ])
-        #expect(fullCodes == [0, 0, 0, AFPServerResultCode.diskFull.rawValue, AFPServerResultCode.diskFull.rawValue], "\(fullCodes)")
+        #expect(fullCodes == [0, 0, 0, AFPResultCode.diskFull.rawValue, AFPResultCode.diskFull.rawValue], "\(fullCodes)")
 
         // 3. Unknown op (-2) stays success (0) for older write-through hosts.
         let legacyHost = StatusHost()

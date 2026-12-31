@@ -150,7 +150,7 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 ### CLI, GUI & MCP Feature Parity - ALWAYS Expose New Features Across All Frontends
 **IMPORTANT**: When implementing a new user-facing protocol feature, transport, service, archive/media decoder, or `aft` CLI subcommand:
 1. **GUI parity**: Check whether it belongs in `AfterTalkGUI` (for example, `aft talk` diagnostics in `AppleTalkToolsScreen`, services in `SettingsScreen` / `ToolbarScreen`, AFP operations in `FileBrowserScreen` / dialogs) and expose it in the GUI in the same PR unless the user or issue explicitly scopes it to CLI-only.
-2. **MCP parity (`Sources/AfterTalkMCP`)**: Expose the new capability in `AfterTalkMCP` in the same PR — extending existing generalized surfaces first (`TransportSpec`, `FileTarget`, `talk_probe`, `service_*` daemon kinds, `mac_*` decoders, or `AppState.buildMCPStateTree()` / `dispatchMCPGUIAction()` for GUI windows) rather than adding redundant one-off tools, and add tests in `Tests/AfterTalkMCPTests/`.
+2. **MCP parity (`Sources/AfterTalkMCP`)**: Expose the new capability in `AfterTalkMCP` in the same PR — extending existing generalized surfaces first (`TransportSpec`, `FileTarget`, `talk_probe`, `service_*` daemon kinds, `mac_*` decoders, or `GUIStateTree` / `GUIActions` in `Sources/AfterTalkGUI/MCP/` for GUI windows) rather than adding redundant one-off tools, and add tests in `Tests/AfterTalkMCPTests/`.
 3. When adding a GUI feature, also add a demo seed / capture step in `Sources/AfterTalkGUI/Utilities/ScreenshotCapture/` so it is covered by screenshot QA.
 
 ### Commit Messages & PR Titles - ALWAYS Use Conventional Commits

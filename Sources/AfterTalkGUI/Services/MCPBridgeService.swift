@@ -19,17 +19,20 @@ import AfterTalkClient
 import AfterTalkMCP
 import SwiftImGui
 
-private struct PersistedMCPPreferences: Codable {
-    var enabled: Bool
-    var enableLocalHTTP: Bool
-    var httpPort: String
-    var readOnly: Bool
-}
-
 /// MainActor observable controller owning the live AfterTalkGUI MCP bridge.
 @MainActor
 final class MCPBridgeService {
-    private static let defaultsKey = "AfterTalkGUI.MCPPreferences.v1"
+    static let settings = StoredSettings<MCPBridgeService>(
+        key: "AfterTalkGUI.MCPPreferences.v1",
+        fields: [
+            .value("enabled", \.isEnabled),
+            .value("enableLocalHTTP", \.enableLocalHTTP),
+            .value("httpPort", get: { $0.httpPort }, set: {
+                $0.httpPort = $1.isEmpty ? "\(LocalMCPHTTPServer.defaultPort)" : $1
+            }),
+            .value("readOnly", \.readOnly),
+        ]
+    )
 
     // Persisted configuration
     @State var isEnabled: Bool = true
@@ -77,26 +80,11 @@ final class MCPBridgeService {
     // MARK: - Persistence
 
     func loadPersistedConfig() {
-        guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
-              let saved = try? JSONDecoder().decode(PersistedMCPPreferences.self, from: data) else {
-            return
-        }
-        isEnabled = saved.enabled
-        enableLocalHTTP = saved.enableLocalHTTP
-        httpPort = saved.httpPort.isEmpty ? "\(LocalMCPHTTPServer.defaultPort)" : saved.httpPort
-        readOnly = saved.readOnly
+        Self.settings.load(into: self)
     }
 
     func persistConfig() {
-        let prefs = PersistedMCPPreferences(
-            enabled: isEnabled,
-            enableLocalHTTP: enableLocalHTTP,
-            httpPort: httpPort,
-            readOnly: readOnly
-        )
-        if let data = try? JSONEncoder().encode(prefs) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
+        Self.settings.save(self)
     }
 
     // MARK: - HTTP Token
@@ -187,8 +175,8 @@ final class MCPBridgeService {
                 mode: .guiAttached,
                 enabledProfiles: MCPProfile.defaultGUI,
                 readOnly: ro,
-                defaultInterface: appState.selectedInterfaceName.isEmpty ? nil : appState.selectedInterfaceName,
-                useXPC: appState.shouldUseHelper(forInterface: appState.selectedInterfaceName),
+                defaultInterface: appState.links.defaultInterface.isEmpty ? nil : appState.links.defaultInterface,
+                useXPC: appState.shouldUseHelper(forInterface: appState.links.defaultInterface),
                 socketPath: path
             )
             config.volumeStateDirectory = AFPVolumeStateStore.defaultDirectory
@@ -431,5 +419,28 @@ final class MCPBridgeService {
             guard !Task.isCancelled else { return }
             self?.socketPathCopied = false
         }
+    }
+}
+
+extension MCPBridgeService {
+    var activityPresentation: MCPActivityPresentation {
+        let subtitle: String
+        if isListening {
+            let pendingPart = pendingApprovals.isEmpty
+                ? ""
+                : ", \(PlatinumForm.plural(pendingApprovals.count, "pending approval"))"
+            subtitle = "\(statusMessage), \(PlatinumForm.plural(approvedClients.count, "approved client"))\(pendingPart)"
+        } else {
+            subtitle = "Start the MCP server here or in Settings > MCP."
+        }
+        return MCPActivityPresentation(
+            title: isListening ? "MCP Server is on." : "MCP Server is off.",
+            subtitle: subtitle,
+            emptyMessage: "No MCP tool calls recorded yet.",
+            size: ImVec2(760, 400),
+            position: nil,
+            minSize: ImVec2(560, 280),
+            columnWidths: (time: 62, client: 120, tool: 148)
+        )
     }
 }

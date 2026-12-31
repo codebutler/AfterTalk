@@ -769,7 +769,7 @@ public actor LocalAdminControlServer {
             try? await ch.close().get()
             serverChannel = nil
         }
-        await connections.shutDown()
+        await connections.shutDown(group)
         try? await group.shutdownGracefully()
     }
 

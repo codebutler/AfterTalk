@@ -1,0 +1,325 @@
+// P2PManager+Lifecycle.swift
+// AppleTalkP2P
+//
+// Native `P2PManager`: what it keeps per peer, start and stop, snapshot, and network changes.
+
+#if !os(WASI)
+import AFPServer
+import AppleTalkCore
+import AppleTalkRouter
+import Foundation
+import Logging
+#if canImport(Network)
+import Network
+#endif
+
+extension P2PManager {
+    struct PeerSession {
+        let peerID: String
+        let displayName: String
+        let encryptionPublicKeyHex: String
+        let isPublicGuest: Bool
+        let sessionNonce: String
+        let linkFanout: PeerChannelLinkFanout
+        let serviceLink: any PeerChannelLink
+        var routerPort: P2PRouterPort?
+        var remoteVirtualNetwork: UInt16
+        var state: PeerConnectionState
+        let startedAt = ContinuousClock.now
+        /// Whether `.peerConnected` was sent for this session. A session exists while its link is
+        /// still being set up, also for a peer that is offline.
+        var isAnnounced = false
+
+        /// Whether the router treats the peer as a guest.
+        var isBridgedAsGuest: Bool { isPublicGuest }
+    }
+
+    /// Identifies the time between two changes that end a peer's session: a stop, a disconnect, a
+    /// revoke. Work that spans a suspension takes it before, and gives up after if it has passed.
+    struct SessionGeneration {
+        let lifecycle: UInt64
+        let peer: UInt64
+    }
+
+    func currentGeneration(of key: String) -> SessionGeneration {
+        SessionGeneration(lifecycle: lifecycleGeneration, peer: peerLifecycleGenerations[key] ?? 0)
+    }
+
+    func isCurrent(_ generation: SessionGeneration, for key: String) -> Bool {
+        isRunning && lifecycleGeneration == generation.lifecycle
+            && (peerLifecycleGenerations[key] ?? 0) == generation.peer
+    }
+
+    /// A peer connected, or connecting, without mutual trust.
+    struct PublicGuest {
+        let encryptionPublicKeyHex: String
+        let displayName: String
+        /// True for a peer that sent us `public_hello`, false for one we chose to visit.
+        let isInbound: Bool
+    }
+
+    /// A trusted link that is down and being offered again.
+    struct LinkFailure {
+        var nextAttempt: ContinuousClock.Instant
+        var attempts = 0
+    }
+
+    struct PendingWebRTC {
+        let nonce: String
+        let transport: WebRTCDataChannelTransport
+        let isOfferer: Bool
+        var localOfferSDP: String?
+        var answered: Bool
+        /// Unix time, by the peer's clock, of its answer to our offer.
+        var answerTimestamp: Int64?
+        /// False for an own offer published while no relay was connected: nobody can have seen it.
+        var reachedRelay = true
+        let createdAt = ContinuousClock.now
+    }
+
+    struct TrackedRouterPort {
+        let peerKey: String
+        let portID: String
+        let router: AppleTalkRouter
+    }
+
+    static let directoryTTLSeconds: TimeInterval = 180
+    static let directoryMaxEntries = 500
+    /// Most guests served at once while visibility is Public.
+    static let maxInboundGuests = 16
+    /// A guest whose link is not up by then is dropped.
+    static let guestConnectTimeout: Duration = .seconds(60)
+    /// An own offer older than this is replaced, not sent again: its ICE candidates are stale.
+    static let offerLifetime: Duration = .seconds(60)
+    /// Time a failed link gets to recover by itself, or to be closed by the peer's `bye`.
+    static let linkFailureGrace: Duration = .seconds(10)
+    static let maxHandledSignalsPerPeer = 1024
+
+    // MARK: - Lifecycle
+
+    public func start() async {
+        guard !isRunning else { return }
+        isRunning = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+
+        let table = peerOriginTable
+        await datagramService.setPeerRangesCallback { peerID, ranges, _ in
+            table.setServiceRanges(ranges, for: peerID)
+        }
+        await datagramService.setOccupiedRangesProvider { [weak self] peerKey in
+            await self?.routerRanges(excludingPeer: peerKey) ?? []
+        }
+        await propagateGameLobbySockets()
+        await signaling.start()
+        guard isRunning, lifecycleGeneration == gen else { return }
+
+        // Always subscribe to our personal sealed Trust Inbox (last 7 days for offline request delivery!)
+        let inboxTag = TrysteroTopics.inboxTag(for: identity.peerID)
+        let sevenDaysAgo = Int64(Date().timeIntervalSince1970) - 7 * 24 * 3600
+        await subscribeOnce(topicTag: inboxTag, since: sevenDaysAgo)
+        guard isRunning, lifecycleGeneration == gen else { return }
+
+        // Subscribe to public Directory (so user can browse Directory tab anytime)
+        await subscribeOnce(topicTag: TrysteroTopics.directoryTopicHash, since: Int64(Date().timeIntervalSince1970) - 180)
+        guard isRunning, lifecycleGeneration == gen else { return }
+
+        // Subscribe to pairwise topics for every existing Trusted Peer
+        for peer in trustStore.trustedPeers {
+            await subscribePairwise(with: peer.peerID)
+            guard isRunning, lifecycleGeneration == gen else { return }
+        }
+
+        // Start signaling event listener
+        let evStream = signaling.events
+        eventLoopTask?.cancel()
+        eventLoopTask = Task { [weak self] in
+            for await event in evStream {
+                if Task.isCancelled { break }
+                guard let self else { break }
+                await self.handleSignalingEvent(event)
+            }
+        }
+
+        // Ensure safe `.softSeed` local LAN bridge is active if any trusted peer has Bridge enabled
+        await reconcileAutoLANBridge()
+        guard isRunning, lifecycleGeneration == gen else { return }
+
+        // Publish initial presence if Discoverable/Public, and kick off trusted peer handshakes
+        await publishPresenceIfVisible()
+        guard isRunning, lifecycleGeneration == gen else { return }
+        for peer in trustStore.trustedPeers {
+            await launchPeerConnection(peerID: peer.peerID, encryptionPublicKeyHex: peer.encryptionPublicKeyHex, displayName: peer.displayName, isPublicGuest: false)
+            guard isRunning, lifecycleGeneration == gen else { return }
+        }
+
+        // Periodic presence heartbeat (60s) + directory TTL pruning + connection state refresh
+        heartbeatTask?.cancel()
+        heartbeatTask = Task { [weak self] in
+            var tick = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self else { break }
+                tick += 1
+                await self.periodicMaintenance(publishPresence: tick % 12 == 0)
+            }
+        }
+
+        startNetworkPathMonitor()
+        notifCont.yield(.snapshotChanged)
+        p2pLogger.info("P2PManager started (fingerprint=\(identity.fingerprint), visibility=\(config.visibility.rawValue))")
+    }
+
+    public func stop() async {
+        lifecycleGeneration &+= 1
+        let wasRunning = isRunning
+        isRunning = false
+        stopNetworkPathMonitor()
+        let hbTask = heartbeatTask
+        heartbeatTask = nil
+        hbTask?.cancel()
+        let replyTask = pendingPresenceReplyTask
+        pendingPresenceReplyTask = nil
+        replyTask?.cancel()
+        let evTask = eventLoopTask
+        eventLoopTask = nil
+        evTask?.cancel()
+
+        guard wasRunning || !activeSessions.isEmpty || !trackedRouterPorts.isEmpty || autoManagedRouter != nil else {
+            return
+        }
+
+        // Detach all tracked (including in-flight) router ports before awaiting tasks so
+        // any port already visible in `userAttachedRouter` is removed immediately.
+        await detachAllTrackedRouterPorts()
+
+        let sessions = Array(activeSessions.values)
+        activeSessions.removeAll()
+        for s in sessions {
+            await teardownSession(s)
+        }
+        // Tear down any auto-started `.softSeed` bridge cleanly; NEVER stop `userAttachedRouter`!
+        await stopBridge()
+        for (_, pending) in pendingWebRTCTransports {
+            await pending.transport.close()
+        }
+        pendingWebRTCTransports.removeAll()
+        inMemoryEstablishingPeers.removeAll()
+        publicGuests.removeAll()
+        linkFailures.removeAll()
+        subscribedTopics.removeAll()
+        await signaling.stop()
+        // Wait for cancelled background tasks (especially any in-flight `handleSignalingEvent`)
+        // to unwind completely, then sweep any router port that might have been registered mid-unwind.
+        await evTask?.value
+        await hbTask?.value
+        await replyTask?.value
+        await detachAllTrackedRouterPorts()
+        notifCont.yield(.snapshotChanged)
+    }
+
+    // MARK: - Visibility
+
+    /// Announces the settings if the visibility is not the one in `old`; `nil` always announces.
+    func configChanged(from old: P2PNodeConfig?) async {
+        guard isRunning, config.visibility != old?.visibility else { return }
+        await dropInboundGuestsUnlessPublic()
+        await publishPresenceIfVisible()
+    }
+
+    /// Ends all guest sessions once this node no longer offers Public access.
+    func dropInboundGuestsUnlessPublic() async {
+        guard config.visibility != .publicOpen else { return }
+        for key in publicGuests.filter({ $0.value.isInbound }).keys {
+            await endSession(peerID: key)
+        }
+    }
+
+    // MARK: - Snapshot
+
+    public func snapshot() async -> P2PSnapshot {
+        var states: [String: PeerConnectionState] = [:]
+        var aliases: [String: [NetworkRangeAlias]] = [:]
+        var guests: [String] = []
+        var priorityStats = await datagramService.gameModeQueueStats()
+
+        for (pid, session) in activeSessions {
+            states[pid] = await session.linkFanout.connectionState()
+            if let port = session.routerPort {
+                aliases[pid] = await port.activeAliases()
+                priorityStats = priorityStats + (await port.gameModeQueueStats())
+            }
+            if session.isPublicGuest {
+                guests.append(pid)
+            }
+        }
+        for (pid, pending) in pendingWebRTCTransports where states[pid] == nil {
+            states[pid] = await pending.transport.connectionState()
+        }
+        for (pid, problem) in versionTracker.problems where states[pid]?.isConnected != true {
+            states[pid] = .incompatible(problem)
+        }
+
+        let now = Date()
+        let freshDir = directoryCards.values
+            .filter { now.timeIntervalSince($0.seenAt) <= Self.directoryTTLSeconds && $0.peerID != identity.peerID }
+            .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+
+        await refreshBridgeStatus()
+
+        let relays = await signaling.relayStatuses()
+        let connectedCount = await signaling.connectedRelayCount()
+        return P2PSnapshot(
+            isRunning: isRunning,
+            peerID: identity.peerID,
+            peerCode: identity.peerCode,
+            fingerprint: identity.fingerprint,
+            virtualNetwork: identity.defaultVirtualNetwork,
+            visibility: config.visibility,
+            connectedRelayCount: connectedCount,
+            relayStatuses: relays,
+            trustedPeers: trustStore.trustedPeers,
+            incomingRequests: trustStore.incomingRequests,
+            outgoingRequests: trustStore.outgoingRequests,
+            blockedPeers: trustStore.blockedPeers,
+            directoryPeers: freshDir,
+            connectionStates: states,
+            activeAliases: aliases,
+            activeGuestPeerIDs: guests,
+            ddpPriorityStats: priorityStats,
+            autoLANBridgeStatus: autoBridgeStatus
+        )
+    }
+
+    // MARK: - Network Change / Sleep-Wake ICE Restart
+
+    func startNetworkPathMonitor() {
+        #if canImport(Network)
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let sig = "\(path.status)-\(path.availableInterfaces.map(\.name).sorted().joined(separator: ","))"
+            Task { await self?.handleNetworkPathChange(sig) }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.codebutler.aftertalk.p2p.path"))
+        self.pathMonitor = monitor
+        #endif
+    }
+
+    func stopNetworkPathMonitor() {
+        #if canImport(Network)
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        #endif
+    }
+
+    func handleNetworkPathChange(_ signature: String) async {
+        #if canImport(Network)
+        if let prev = lastPathSignature, prev != signature {
+            p2pLogger.info("Network path changed (\(prev) -> \(signature)); checking peer links")
+            await restartAllTransports()
+        }
+        lastPathSignature = signature
+        #endif
+    }
+}
+#endif

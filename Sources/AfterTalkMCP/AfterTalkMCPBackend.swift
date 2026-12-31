@@ -6,6 +6,7 @@
 // and JSON / CallTool.Result encoding helpers.
 
 #if !os(WASI)
+public import AfterTalkDaemon
 public import Foundation
 public import MCP
 import AppleTalkCore
@@ -412,74 +413,10 @@ public protocol AfterTalkMCPBackend: Sendable {
         credentials: CredentialRef?,
         timeoutSeconds: Double
     ) async throws -> Value
-    func anaScreenshot(
-        target: String?,
-        anaSessionID: String?,
-        controlMode: Bool,
-        keepSession: Bool,
-        refresh: Bool,
-        useTileProtocol: Bool?,
-        timeoutSeconds: Double,
-        maxWidth: Int?,
-        maxHeight: Int?,
-        transport: TransportSpec?,
-        credentials: CredentialRef?
-    ) async throws -> (payload: Value, pngData: Data)
-    func anaInput(
-        target: String?,
-        anaSessionID: String?,
-        action: String,
-        x: Int?,
-        y: Int?,
-        toX: Int?,
-        toY: Int?,
-        steps: Int?,
-        key: String?,
-        text: String?,
-        modifiers: [String]?,
-        captureScreenshot: Bool,
-        settleMilliseconds: Int?,
-        keepSession: Bool,
-        maxWidth: Int?,
-        maxHeight: Int?,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> (payload: Value, pngData: Data?)
-    func anaShareScreen(
-        target: String?,
-        anaSessionID: String?,
-        source: String?,
-        listSources: Bool,
-        imagePath: String?,
-        imageBase64: String?,
-        displayIndex: Int?,
-        displayName: String?,
-        windowID: String?,
-        windowTitle: String?,
-        mode: String?,
-        fps: Double?,
-        durationSeconds: Double,
-        scaleToFit: Bool,
-        keepSession: Bool,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> Value
-    func anaCopyItems(
-        target: String?,
-        anaSessionID: String?,
-        localPaths: [String],
-        destination: String?,
-        conflictPolicy: String?,
-        copyAndOpen: Bool,
-        unwrapArchives: Bool,
-        fileType: String?,
-        creator: String?,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> Value
+    func anaScreenshot(_ request: ANAScreenshotRequest) async throws -> (payload: Value, pngData: Data)
+    func anaInput(_ request: ANAInputRequest) async throws -> (payload: Value, pngData: Data?)
+    func anaShareScreen(_ request: ANAShareScreenRequest) async throws -> Value
+    func anaCopyItems(_ request: ANACopyItemsRequest) async throws -> Value
     func anaQuitApps(
         target: String?,
         anaSessionID: String?,

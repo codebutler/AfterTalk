@@ -111,6 +111,7 @@ jobs:
                   - 'Sources/CBigIntMath/**'
                   - 'Sources/AfterTalkEmbed/**'
                   - 'Sources/AfterTalkEmbedKit/**'
+                  - 'Sources/HostPolledExecutor/**'
                   - 'Sources/Shared/**'
                   - 'Sources/Utilities/**'
                   - 'Sources/AppleTalkCore/**'
@@ -374,7 +375,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.wasm == 'true'
     runs-on: ubuntu-24.04
-    # Pinned: Reactor.swift uses Swift 6.4.4's experimental custom-executor
+    # Pinned: ReactorExecutor.swift uses Swift 6.4.4's experimental custom-executor
     # interface. Move toolchain and SDK together, deliberately.
     container: swift:6.4.4-noble
     timeout-minutes: 25

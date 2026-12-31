@@ -29,18 +29,18 @@ import RetroProxy
 
 extension ScreenshotCapture {
     static func runWebsiteDocsCaptureSequence(appState: AppState, outputDir: URL) async {
-        let initialAppearance = appState.appearanceOverride
-        let initialMode = appState.currentAppearanceMode
+        let initialAppearance = appState.appearance.modeOverride
+        let initialMode = appState.appearance.currentMode
         let savedPinned = appState.pinnedToolbarServices
 
-        appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.slpBrowser.clearResults()
-        appState.discoveryError = ""
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.slp.clearResults()
+        appState.discovery.errorMessage = ""
         appState.showMainWindow = false
         appState.showSettings = false
         appState.showCustomizeToolbar = false
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
 
         let fm = FileManager.default
         let lightDir = outputDir.appendingPathComponent("light", isDirectory: true)
@@ -202,12 +202,12 @@ extension ScreenshotCapture {
         appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
 
         func captureSuite(in themeDir: URL, mode: AppearanceMode) async {
-            appState.selectAppearanceMode(mode, persist: false)
-            appState.selectScheme(10, persist: false)
+            appState.appearance.selectMode(mode, persist: false)
+            appState.appearance.selectScheme(10, persist: false)
             await waitFrames(300)
 
             // 1. Settings -> Application -> Appearance (French Blue sits cleanly mid-list with zero bottom clipping)
-            appState.selectScheme(7, persist: false)
+            appState.appearance.selectScheme(7, persist: false)
             appState.selectedSettingsTab = 9
             appState.selectedApplicationSettingsTab = 1
             appState.showSettings = true
@@ -215,7 +215,7 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("settings-application.png", in: themeDir, focusedOnly: true)
             appState.showSettings = false
-            appState.selectScheme(10, persist: false) // Restore Classic Mac OS 9 Lavender for remaining screens
+            appState.appearance.selectScheme(10, persist: false) // Restore Classic Mac OS 9 Lavender for remaining screens
             await waitFrames(150)
 
             // 2. Customize Toolbar dialog
@@ -343,9 +343,9 @@ extension ScreenshotCapture {
         ppc.isDemoMode = false
         ppc.hosts = []
         appState.pinnedToolbarServices = savedPinned
-        appState.selectAppearanceMode(initialMode, persist: false)
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        appState.appearance.selectMode(initialMode, persist: false)
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         await waitFrames(150)
         Application.quit()
     }
@@ -354,18 +354,18 @@ extension ScreenshotCapture {
     /// (`light/backup-activity.png`, `dark/backup-activity.png`,
     ///  `light/settings-backups.png`, `dark/settings-backups.png`).
     static func runBackupCaptureSequence(appState: AppState, outputDir: URL) async {
-        let initialAppearance = appState.appearanceOverride
-        let initialMode = appState.currentAppearanceMode
+        let initialAppearance = appState.appearance.modeOverride
+        let initialMode = appState.appearance.currentMode
         let initialSavedServers = appState.savedServerStore.servers
 
-        appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.slpBrowser.clearResults()
-        appState.discoveryError = ""
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.slp.clearResults()
+        appState.discovery.errorMessage = ""
         appState.showMainWindow = false
         appState.showSettings = false
         appState.showBackupActivity = false
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.savedServerStore.seedDemo([
             SavedServer(
                 name: "Quadra 800",
@@ -396,8 +396,8 @@ extension ScreenshotCapture {
         try? fm.createDirectory(at: darkDir, withIntermediateDirectories: true)
 
         func capturePair(in themeDir: URL, mode: AppearanceMode) async {
-            appState.selectAppearanceMode(mode, persist: false)
-            appState.selectScheme(10, persist: false)
+            appState.appearance.selectMode(mode, persist: false)
+            appState.appearance.selectScheme(10, persist: false)
             appState.backupService.seedDemo()
             await waitFrames(300)
 
@@ -424,9 +424,9 @@ extension ScreenshotCapture {
         await capturePair(in: darkDir, mode: .dark)
 
         appState.savedServerStore.seedDemo(initialSavedServers)
-        appState.selectAppearanceMode(initialMode, persist: false)
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        appState.appearance.selectMode(initialMode, persist: false)
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         await waitFrames(150)
         Application.quit()
     }

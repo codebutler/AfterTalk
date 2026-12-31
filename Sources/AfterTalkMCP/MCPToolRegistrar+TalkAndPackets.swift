@@ -5,6 +5,7 @@
 // inspector tools (`talk_*`, `time_query`) under the `core` capability profile.
 
 #if !os(WASI)
+import AfterTalkDaemon
 import Foundation
 import AppleTalkCore
 import MCP

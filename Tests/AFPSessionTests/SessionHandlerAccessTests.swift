@@ -57,7 +57,7 @@ struct SessionHandlerAccessTests {
             await session.add(AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "Read Me", accessMode: .readWrite))
             await session.add(AFPCommandBuilder.write(forkRefNum: 2, offset: 0, length: 3), writeData: Data("new".utf8))
         }
-        #expect(codes == [0, 0, 0, AFPServerResultCode.accessDenied.rawValue, AFPServerResultCode.accessDenied.rawValue, 0, 0])
+        #expect(codes == [0, 0, 0, AFPResultCode.accessDenied.rawValue, AFPResultCode.accessDenied.rawValue, 0, 0])
         #expect(await volume.contents(of: "Read Me") == Data("newlo".utf8))
     }
 
@@ -73,7 +73,7 @@ struct SessionHandlerAccessTests {
             await session.add(AFPCommandBuilder.rename(volumeID: 1, directoryID: 2, oldPath: "Read Me", newName: "X"))
             await session.add(AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "Read Me", accessMode: .readOnly))
         }
-        let locked = AFPServerResultCode.volLocked.rawValue
+        let locked = AFPResultCode.volLocked.rawValue
         #expect(codes == [0, 0, locked, locked, locked, locked, locked, 0])
         #expect(await volume.names() == ["Read Me"])
     }

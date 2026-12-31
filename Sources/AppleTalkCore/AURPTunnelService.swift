@@ -575,8 +575,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     // Lifecycle & async coordination
     private var isOpen = false
     private var rxTask: Task<Void, Never>?
-    private var timerTask: Task<Void, Never>?
-    private var timerDeadline: ContinuousClock.Instant?
+    private var timer = AURPSessionTimer()
     private var rxContinuation: AsyncStream<Data>.Continuation?
 
     private var openWaiter: CheckedContinuation<Void, any Error>?
@@ -584,9 +583,8 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     private var zonesWaiter: CheckedContinuation<Void, Never>?
 
     // Incoming DDP datagrams queued for `readDDP()`
-    private var pendingDatagrams: [AppleTalkDatagram] = []
-    private var readWaiter: CheckedContinuation<AppleTalkDatagram?, Never>?
-    private var readWaiterGen: UInt64 = 0
+    // Newest dropped when full, like a full receive ring.
+    private let received = DatagramQueue(capacity: DatagramQueue.serviceCapacity, whenFull: .dropNewest)
 
     /// Initialize an RFC 1504 / `AIR 3.0.1` AURP tunnel service.
     ///
@@ -861,19 +859,13 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             zonesWaiter = nil
             zw.resume()
         }
-        if let dw = readWaiter {
-            readWaiter = nil
-            dw.resume(returning: nil)
-        }
+        received.reset()
 
-        timerTask?.cancel()
-        timerTask = nil
-        timerDeadline = nil
+        timer.cancel()
         rxTask?.cancel()
         rxTask = nil
         rxContinuation?.finish()
         rxContinuation = nil
-        pendingDatagrams.removeAll()
 
         if wasOpen, let activeLink {
             for packet in farewells {
@@ -974,41 +966,12 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         }
     }
 
+    /// Read the next incoming DDP datagram, waiting up to ~20ms if none is queued.
     public func readDDP() async throws -> AppleTalkDatagram? {
         guard isOpen else { throw AURPError.notOpen }
-        if !pendingDatagrams.isEmpty {
-            let d = pendingDatagrams.removeFirst()
-            recordTrafficRx(d)
-            return d
-        }
-
-        readWaiterGen &+= 1
-        let gen = readWaiterGen
-        let received = await withTaskCancellationHandler {
-            await withCheckedContinuation { (cont: CheckedContinuation<AppleTalkDatagram?, Never>) in
-                if !self.isOpen {
-                    cont.resume(returning: nil)
-                    return
-                }
-                if !self.pendingDatagrams.isEmpty {
-                    cont.resume(returning: self.pendingDatagrams.removeFirst())
-                    return
-                }
-                // Only one reader can wait; a second one ends the first's wait early.
-                self.readWaiter?.resume(returning: nil)
-                self.readWaiter = cont
-                Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(20))
-                    await self?.expireReadWaiter(generation: gen)
-                }
-            }
-        } onCancel: {
-            Task { await self.expireReadWaiter(generation: gen) }
-        }
-        if let received {
-            recordTrafficRx(received)
-        }
-        return received
+        guard let datagram = await received.popForService() else { return nil }
+        recordTrafficRx(datagram)
+        return datagram
     }
 
     private var trackedInterface: String?
@@ -1143,27 +1106,15 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         armTimer()
     }
 
-    /// Arrange for the session's next deadline (retransmission, `Tickle`, `LastHeard`, reopen).
+    /// Arrange for the session's next deadline.
     private func armTimer() {
-        guard isOpen, let deadline = session?.nextDeadline else {
-            timerTask?.cancel()
-            timerTask = nil
-            timerDeadline = nil
-            return
-        }
-        // An earlier wake-up is harmless: it finds nothing due and re-arms.
-        if let timerDeadline, timerDeadline <= deadline { return }
-        timerTask?.cancel()
-        timerDeadline = deadline
-        timerTask = Task { [weak self] in
-            try? await Task.sleep(for: max(.zero, deadline - .now))
-            guard !Task.isCancelled else { return }
+        timer.arm(for: isOpen ? session?.nextDeadline : nil) { [weak self] in
             await self?.timerFired()
         }
     }
 
     private func timerFired() async {
-        timerDeadline = nil
+        timer.fired()
         guard isOpen, let output = session?.tick(now: .now) else { return }
         await apply(output)
     }
@@ -1375,20 +1326,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     // MARK: - Helpers
 
     private func enqueueDatagram(_ datagram: AppleTalkDatagram) {
-        if let rw = readWaiter {
-            readWaiter = nil
-            rw.resume(returning: datagram)
-        } else if pendingDatagrams.count < 1024 {
-            pendingDatagrams.append(datagram)
-        }
-    }
-
-    private func expireReadWaiter(generation: UInt64) {
-        guard generation == readWaiterGen else { return }
-        if let rw = readWaiter {
-            readWaiter = nil
-            rw.resume(returning: nil)
-        }
+        received.push(datagram)
     }
 
     private func sendWire(_ data: Data) async throws {

@@ -37,7 +37,7 @@
 //   ```
 
 public import Foundation
-import AppleTalkCore
+public import AppleTalkCore
 
 // MARK: - Protocol Constants
 
@@ -151,223 +151,6 @@ public enum TimeLordEpoch {
     }
 }
 
-// MARK: - Lightweight ATP Header (Inside AppleTalk Ch. 9)
-
-/// Exact 8-byte ATP header parser and builder for TimeLord transactions per
-/// *Inside AppleTalk, Second Edition*, Chapter 9 (**Figure 9-7** *ATP packet format*, p. 9-14)
-/// and Appendix C (*ATP parameters*, p. C-10).
-///
-/// Wire layout inside DDP protocol type `3` (Ch. 9 pp. 9-13–9-15):
-/// ```
-/// Byte 0: Control Information: [Func:2][XO:1][EOM:1][STS:1][TRelTimeout:3]
-/// Byte 1: Bitmap (in TReq) / Sequence Number 0..7 (in TResp) / Unused (in TRel)
-/// Byte 2..3: Transaction ID (TID, 16-bit unsigned big-endian)
-/// Byte 4..7: User Bytes (4 opaque client bytes; TimeLord carries BE UInt32 command/status)
-/// Byte 8..N: ATP Data (0..578 bytes; 586 DDP max - 8 ATP header = 578, Ch. 9 p. 9-9)
-/// ```
-public struct TimeLordATPHeader: Sendable, Equatable {
-    /// Fixed ATP header size in bytes (Ch. 9 Fig. 9-7 p. 9-14).
-    public static let headerSize = 8
-    /// Control Information bits 7–6 mask isolating the ATP function code (`0xC0`, Ch. 9 p. 9-15).
-    public static let funcMask: UInt8 = 0xC0
-    /// ATP Function Code `01` (`0x40`): Transaction Request (`TReq`, Ch. 9 p. 9-15).
-    public static let funcTReq: UInt8 = 0x40
-    /// ATP Function Code `10` (`0x80`): Transaction Response (`TResp`, Ch. 9 p. 9-15).
-    public static let funcTResp: UInt8 = 0x80
-    /// ATP Function Code `11` (`0xC0`): Transaction Release (`TRel`, Ch. 9 p. 9-15).
-    public static let funcTRel: UInt8 = 0xC0
-    /// Control Information bit 5 (`0x20`): Exactly-Once (`XO`) transaction mode (Ch. 9 pp. 9-6, 9-15).
-    public static let flagXO: UInt8 = 0x20
-    /// Control Information bit 4 (`0x10`): End-of-Message (`EOM`, valid only in `TResp`, Ch. 9 pp. 9-10, 9-15).
-    public static let flagEOM: UInt8 = 0x10
-    /// Control Information bit 3 (`0x08`): Send Transaction Status (`STS`, Ch. 9 pp. 9-12–9-13, 9-15).
-    public static let flagSTS: UInt8 = 0x08
-    /// Control Information bits 2–0 mask (`0x07`): XO `TRel` release-timer indicator (Ch. 9 p. 9-15).
-    public static let trelTimeoutMask: UInt8 = 0x07
-
-    /// Raw ATP Control Information byte (byte 0, Ch. 9 Fig. 9-7).
-    public let controlInfo: UInt8
-    /// Transaction bitmap (`TReq`, bit `i` = seq `i`) or packet sequence number `0...7` (`TResp`) (byte 1, Ch. 9 p. 9-10).
-    public let bitmapOrSeq: UInt8
-    /// 16-bit big-endian Transaction ID matching requests, responses, and releases (bytes 2–3, Ch. 9 p. 9-15).
-    public let transactionID: UInt16
-    /// Four ATP user bytes (bytes 4–7, Ch. 9 p. 9-15); TimeLord stores its BE `UInt32` command/status here.
-    public let userBytes: (UInt8, UInt8, UInt8, UInt8)
-    /// ATP data payload following the 8-byte header (`0...578` bytes, Ch. 9 p. 9-9).
-    public let data: Data
-
-    /// Create an ATP header + payload value.
-    public init(
-        controlInfo: UInt8,
-        bitmapOrSeq: UInt8,
-        transactionID: UInt16,
-        userBytes: (UInt8, UInt8, UInt8, UInt8),
-        data: Data
-    ) {
-        self.controlInfo = controlInfo
-        self.bitmapOrSeq = bitmapOrSeq
-        self.transactionID = transactionID
-        self.userBytes = userBytes
-        self.data = data
-    }
-
-    /// Masked ATP function code (`funcTReq`, `funcTResp`, or `funcTRel`; Ch. 9 p. 9-15).
-    public var function: UInt8 { controlInfo & Self.funcMask }
-    /// True if this packet is a `TReq` (`0x40`, Ch. 9 p. 9-15).
-    public var isRequest: Bool { function == Self.funcTReq }
-    /// True if this packet is a `TResp` (`0x80`, Ch. 9 p. 9-15).
-    public var isResponse: Bool { function == Self.funcTResp }
-    /// True if this packet is a `TRel` (`0xC0`, Ch. 9 p. 9-15).
-    public var isRelease: Bool { function == Self.funcTRel }
-    /// True if Exactly-Once (`XO`, bit 5) is set (Ch. 9 pp. 9-6, 9-15).
-    public var isXO: Bool { (controlInfo & Self.flagXO) != 0 }
-    /// True if End-of-Message (`EOM`, bit 4) is set (Ch. 9 pp. 9-10, 9-15).
-    public var isEOM: Bool { (controlInfo & Self.flagEOM) != 0 }
-
-    /// Decoded XO `TRel` release-timer duration in seconds from Control Information bits 2–0
-    /// per *Inside AppleTalk, 2nd Ed.*, Ch. 9 (p. 9-15):
-    /// - `000` -> `30 s` (also AppleTalk Phase 1 default)
-    /// - `001` -> `60 s` (1 minute)
-    /// - `010` -> `120 s` (2 minutes)
-    /// - `011` -> `240 s` (4 minutes)
-    /// - `100` -> `480 s` (8 minutes)
-    /// - `101`–`111` -> reserved (falls back to `30 s`)
-    public var trelTimeoutSeconds: TimeInterval {
-        switch controlInfo & Self.trelTimeoutMask {
-        case 0b000: return 30.0
-        case 0b001: return 60.0
-        case 0b010: return 120.0
-        case 0b011: return 240.0
-        case 0b100: return 480.0
-        default:    return 30.0
-        }
-    }
-
-    /// The 4 ATP user bytes interpreted as a big-endian 32-bit unsigned integer
-    /// (TimeLord command in `TReq` or status code in `TResp`).
-    public var userBytesUInt32: UInt32 {
-        (UInt32(userBytes.0) << 24)
-            | (UInt32(userBytes.1) << 16)
-            | (UInt32(userBytes.2) << 8)
-            | UInt32(userBytes.3)
-    }
-
-    /// Split a big-endian 32-bit unsigned integer into the 4 ATP user bytes.
-    public static func userBytes(from value: UInt32) -> (UInt8, UInt8, UInt8, UInt8) {
-        (
-            UInt8((value >> 24) & 0xFF),
-            UInt8((value >> 16) & 0xFF),
-            UInt8((value >> 8) & 0xFF),
-            UInt8(value & 0xFF)
-        )
-    }
-
-    public static func == (lhs: TimeLordATPHeader, rhs: TimeLordATPHeader) -> Bool {
-        lhs.controlInfo == rhs.controlInfo
-            && lhs.bitmapOrSeq == rhs.bitmapOrSeq
-            && lhs.transactionID == rhs.transactionID
-            && lhs.userBytes.0 == rhs.userBytes.0
-            && lhs.userBytes.1 == rhs.userBytes.1
-            && lhs.userBytes.2 == rhs.userBytes.2
-            && lhs.userBytes.3 == rhs.userBytes.3
-            && lhs.data == rhs.data
-    }
-
-    /// Parse an ATP packet (DDP protocol type `3` payload) into its 8-byte header and data body.
-    /// Returns `nil` if shorter than 8 bytes (Ch. 9 Fig. 9-7 p. 9-14).
-    public static func parse(_ payload: Data) -> TimeLordATPHeader? {
-        guard payload.count >= headerSize else { return nil }
-        let base = payload.startIndex
-        // Byte 0: Control Information; Byte 1: Bitmap (TReq) or SeqNo (TResp).
-        let ctrl = payload[base]
-        let bitmapOrSeq = payload[base + 1]
-        // Bytes 2..3: 16-bit big-endian Transaction ID (TID).
-        let tid = (UInt16(payload[base + 2]) << 8) | UInt16(payload[base + 3])
-        // Bytes 4..7: 4 ATP user bytes.
-        let u0 = payload[base + 4]
-        let u1 = payload[base + 5]
-        let u2 = payload[base + 6]
-        let u3 = payload[base + 7]
-        // Bytes 8..N: ATP data payload.
-        let body = Data(payload[(base + headerSize)...])
-        return TimeLordATPHeader(
-            controlInfo: ctrl,
-            bitmapOrSeq: bitmapOrSeq,
-            transactionID: tid,
-            userBytes: (u0, u1, u2, u3),
-            data: body
-        )
-    }
-
-    /// Build an ATP `TReq` packet per *Inside AppleTalk, 2nd Ed.*, Ch. 9 (Fig. 9-7, pp. 9-14–9-15).
-    ///
-    /// Note: `EOM` (bit 4) is **never** set on `TReq` packets (`0x40` for ALO, `0x60` for XO with
-    /// 30 s `TRel` timeout `000`).
-    public static func buildRequest(
-        transactionID: UInt16,
-        xo: Bool = false,
-        bitmap: UInt8 = 0x01,
-        userBytes: (UInt8, UInt8, UInt8, UInt8),
-        data: Data = Data()
-    ) -> Data {
-        var out = Data(capacity: headerSize + data.count)
-        // Byte 0: TReq (0x40) | optional XO (0x20); EOM=0, STS=0, TRel timer=000 (30s).
-        out.append(funcTReq | (xo ? flagXO : 0))
-        // Byte 1: Transaction bitmap (bit 0 = 0x01 requests 1 response packet).
-        out.append(bitmap)
-        // Bytes 2..3: 16-bit BE TID.
-        out.append(UInt8((transactionID >> 8) & 0xFF))
-        out.append(UInt8(transactionID & 0xFF))
-        // Bytes 4..7: 4 ATP user bytes.
-        out.append(userBytes.0)
-        out.append(userBytes.1)
-        out.append(userBytes.2)
-        out.append(userBytes.3)
-        // Bytes 8..N: ATP data.
-        out.append(data)
-        return out
-    }
-
-    /// Build a single-packet ATP `TResp` (`TResp | EOM = 0x90`, seq = `0`) per Ch. 9 (pp. 9-10, 9-14–9-15).
-    public static func buildResponse(
-        transactionID: UInt16,
-        sequenceNumber: UInt8 = 0,
-        eom: Bool = true,
-        userBytes: (UInt8, UInt8, UInt8, UInt8),
-        data: Data
-    ) -> Data {
-        var out = Data(capacity: headerSize + data.count)
-        // Byte 0: TResp (0x80) | optional EOM (0x10); XO=0, STS=0, bits 2..0=000.
-        out.append(funcTResp | (eom ? flagEOM : 0))
-        // Byte 1: Packet sequence number (0..7).
-        out.append(sequenceNumber)
-        // Bytes 2..3: Echoed 16-bit BE TID.
-        out.append(UInt8((transactionID >> 8) & 0xFF))
-        out.append(UInt8(transactionID & 0xFF))
-        // Bytes 4..7: 4 ATP user bytes (TimeLord status code).
-        out.append(userBytes.0)
-        out.append(userBytes.1)
-        out.append(userBytes.2)
-        out.append(userBytes.3)
-        // Bytes 8..N: ATP data.
-        out.append(data)
-        return out
-    }
-
-    /// Build an ATP `TRel` (`0xC0`) packet to release a responder's cached XO RspCB
-    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 9 pp. 9-6, 9-15, 9-23).
-    public static func buildRelease(transactionID: UInt16) -> Data {
-        // Ch. 9 p. 9-15: Byte 1 (bitmap/seq) and Bytes 4..7 (user bytes) are unused in TRel.
-        Data([
-            funcTRel,
-            0x00,
-            UInt8((transactionID >> 8) & 0xFF),
-            UInt8(transactionID & 0xFF),
-            0x00, 0x00, 0x00, 0x00,
-        ])
-    }
-}
-
 // MARK: - TimeLord Request & Response
 
 /// Invocation context reported by University of Melbourne `tardis` Classic Mac clients in
@@ -450,9 +233,9 @@ public struct TimeLordRequest: Sendable, Equatable {
     ///     `0x02` = Periodic / `"Prdc"`)
     ///   - `data[1..4]`: client's current Classic Mac epoch timestamp (`UInt32` BE from low-mem `Time` `0x020C`)
     ///   - `data[5..]`: optional NUL-terminated MacRoman client machine name (`STR -16096`, when `data.count > 5`)
-    public static func parse(atpHeader: TimeLordATPHeader) -> TimeLordRequest {
-        let command = atpHeader.userBytesUInt32
-        let data = atpHeader.data
+    public static func parse(atpHeader: ATPHeader) -> TimeLordRequest {
+        let command = atpHeader.userBytes
+        let data = atpHeader.payload
         // Minimal TimeLord requests carry only the 4 ATP user bytes and an empty ATP data body.
         guard data.count >= 5 else {
             return TimeLordRequest(command: command)
@@ -520,12 +303,12 @@ public struct TimeLordRequest: Sendable, Equatable {
             }
             payload.append(0x00)
         }
-        return TimeLordATPHeader.buildRequest(
+        return ATPPacketBuilder.requestPacket(
             transactionID: transactionID,
-            xo: xo,
-            bitmap: 0x01,
-            userBytes: TimeLordATPHeader.userBytes(from: TimeLordConstants.commandGetTime),
-            data: payload
+            userBytes: TimeLordConstants.commandGetTime,
+            payload: payload,
+            exactlyOnce: xo,
+            bitmap: 0x01
         )
     }
 }
@@ -548,12 +331,11 @@ public enum TimeLordResponse: Sendable, Equatable {
                 UInt8((macTimestamp >> 8) & 0xFF),
                 UInt8(macTimestamp & 0xFF),
             ])
-            return TimeLordATPHeader.buildResponse(
+            return ATPPacketBuilder.responsePacket(
                 transactionID: transactionID,
                 sequenceNumber: 0,
-                eom: true,
-                userBytes: TimeLordATPHeader.userBytes(from: TimeLordConstants.statusOK),
-                data: data
+                userBytes: TimeLordConstants.statusOK,
+                payload: data
             )
 
         case .bad(let message):
@@ -564,12 +346,11 @@ public enum TimeLordResponse: Sendable, Equatable {
             data.append(UInt8(encoded.count))
             data.append(contentsOf: encoded)
             data.append(0x00)
-            return TimeLordATPHeader.buildResponse(
+            return ATPPacketBuilder.responsePacket(
                 transactionID: transactionID,
                 sequenceNumber: 0,
-                eom: true,
-                userBytes: TimeLordATPHeader.userBytes(from: TimeLordConstants.statusBad),
-                data: data
+                userBytes: TimeLordConstants.statusBad,
+                payload: data
             )
         }
     }
@@ -578,23 +359,23 @@ public enum TimeLordResponse: Sendable, Equatable {
     ///
     /// Returns `nil` if the ATP packet is not a `TResp`, carries an unknown status code in
     /// user bytes `0..3`, or has a truncated `TL_OK` timestamp (< 4 bytes).
-    public static func parse(atpHeader: TimeLordATPHeader) -> TimeLordResponse? {
+    public static func parse(atpHeader: ATPHeader) -> TimeLordResponse? {
         guard atpHeader.isResponse else { return nil }
-        let status = atpHeader.userBytesUInt32
+        let status = atpHeader.userBytes
         switch status {
         case TimeLordConstants.statusOK:
             // TL_OK requires a 4-byte big-endian Mac epoch timestamp in data[0..3].
-            guard atpHeader.data.count >= 4 else { return nil }
-            let base = atpHeader.data.startIndex
-            let ts = (UInt32(atpHeader.data[base]) << 24)
-                | (UInt32(atpHeader.data[base + 1]) << 16)
-                | (UInt32(atpHeader.data[base + 2]) << 8)
-                | UInt32(atpHeader.data[base + 3])
+            guard atpHeader.payload.count >= 4 else { return nil }
+            let base = atpHeader.payload.startIndex
+            let ts = (UInt32(atpHeader.payload[base]) << 24)
+                | (UInt32(atpHeader.payload[base + 1]) << 16)
+                | (UInt32(atpHeader.payload[base + 2]) << 8)
+                | UInt32(atpHeader.payload[base + 3])
             return .ok(macTimestamp: ts)
 
         case TimeLordConstants.statusBad:
             // TL_BAD carries [len:1][msg:len][optional NUL]; clamp length to available payload.
-            let data = atpHeader.data
+            let data = atpHeader.payload
             if data.count >= 2 {
                 let base = data.startIndex
                 let pascalLen = Int(data[base])

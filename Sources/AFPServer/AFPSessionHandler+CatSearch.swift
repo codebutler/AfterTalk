@@ -251,7 +251,7 @@ extension AFPSessionHandler {
         if paused {
             return .success(reply)
         }
-        return AFPServerResponse(errorCode: AFPServerResultCode.eofErr.rawValue, payload: reply)
+        return AFPServerResponse(errorCode: AFPResultCode.eofErr.rawValue, payload: reply)
     }
 
     // MARK: - Deterministic Catalog Traversal & Digest
@@ -275,9 +275,9 @@ extension AFPSessionHandler {
             do {
                 children = try await volume.enumerate(directoryID: dirID, path: "")
             } catch let error as AFPVolumeError
-                where error.resultCode == AFPServerResultCode.accessDenied.rawValue
-                || error.resultCode == AFPServerResultCode.dirNotFound.rawValue
-                || error.resultCode == AFPServerResultCode.objectNotFound.rawValue {
+                where error.resultCode == AFPResultCode.accessDenied.rawValue
+                || error.resultCode == AFPResultCode.dirNotFound.rawValue
+                || error.resultCode == AFPResultCode.objectNotFound.rawValue {
                 // Skip inaccessible or concurrently vanished subdirectories (AFP 2.1 p. 23).
                 continue
             }

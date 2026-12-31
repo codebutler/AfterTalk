@@ -12,6 +12,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import AFPProtocol
 import Utilities
 
 /// An icon kept in the Desktop database.

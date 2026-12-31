@@ -12,6 +12,7 @@ import Foundation
 import AppleTalkCore
 import AppleTalkP2P
 import AppleTalkRouter
+import HostPolledExecutor
 
 // MARK: - Host Imports ("aftertalk_gui")
 
@@ -791,7 +792,7 @@ enum WASIP2PBridge {
                 }
                 let router = AppleTalkRouter(config: routerConfig, ports: ports)
                 let capturedTapIDs = tapIDs
-                return WASIAutoBridgeRouterHandle(router: router) {
+                return P2PAutoBridgeRouter(router: router) {
                     for id in capturedTapIDs {
                         WASIVirtualEnvironment.detachRouterFrameTap(id: id)
                     }
@@ -933,14 +934,14 @@ func aftertalk_vnet_on_tcp_accept(
         remoteHost: host,
         remotePort: UInt16(clamping: max(0, port))
     )
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 @_expose(wasm, "aftertalk_vnet_on_tcp_connected")
 @_cdecl("aftertalk_vnet_on_tcp_connected")
 func aftertalk_vnet_on_tcp_connected(_ connId: Int32, _ ok: Int32) {
     WASIVNetRegistry.shared.onTCPConnected(connId: connId, ok: ok != 0)
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 @_expose(wasm, "aftertalk_vnet_on_tcp_data")
@@ -953,14 +954,14 @@ func aftertalk_vnet_on_tcp_data(
     guard let dataPtr, dataLen > 0 else { return }
     let data = Data(bytes: dataPtr, count: Int(dataLen))
     WASIVNetRegistry.shared.onTCPData(connId: connId, data: data)
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 @_expose(wasm, "aftertalk_vnet_on_tcp_close")
 @_cdecl("aftertalk_vnet_on_tcp_close")
 func aftertalk_vnet_on_tcp_close(_ connId: Int32, _ isError: Int32) {
     WASIVNetRegistry.shared.onTCPClose(connId: connId, isError: isError != 0)
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 @_expose(wasm, "aftertalk_vnet_on_udp_data")
@@ -982,7 +983,7 @@ func aftertalk_vnet_on_udp_data(
         srcPort: UInt16(clamping: max(0, port)),
         data: data
     )
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 @_expose(wasm, "aftertalk_vnet_on_macip_rx")
@@ -991,7 +992,7 @@ func aftertalk_vnet_on_macip_rx(_ pktPtr: UnsafeRawPointer?, _ pktLen: Int32) {
     guard let pktPtr, pktLen >= 20 else { return }
     let raw = Data(bytes: pktPtr, count: Int(pktLen))
     WASIVNetRegistry.shared.onMacIPRx(raw)
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 @_expose(wasm, "aftertalk_vnet_on_http_fetch_done")
@@ -1018,7 +1019,7 @@ func aftertalk_vnet_on_http_fetch_done(
             error: errStr.isEmpty ? nil : errStr
         )
     )
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 @_expose(wasm, "aftertalk_p2p_set_identity")
@@ -1033,7 +1034,7 @@ func aftertalk_p2p_set_identity(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32) 
 func aftertalk_p2p_on_state_json(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32) {
     let json = vnetUTF8(jsonPtr, jsonLen)
     WASIP2PBridge.handleStateJSON(json)
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 @_expose(wasm, "aftertalk_p2p_on_inbox_json")
@@ -1041,7 +1042,7 @@ func aftertalk_p2p_on_state_json(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32)
 func aftertalk_p2p_on_inbox_json(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32) {
     let json = vnetUTF8(jsonPtr, jsonLen)
     WASIP2PBridge.handleInboxJSON(json)
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 /// Delivers one inbound raw Long-Header AppleTalk DDP datagram (`13...599` bytes) from a
@@ -1060,7 +1061,7 @@ func aftertalk_p2p_on_ddp_rx(
     guard !peerID.isEmpty else { return }
     let payload = Data(bytes: dataPtr, count: Int(dataLen))
     WASIP2PBridge.handleIncomingDDP(peerID: peerID, payload: payload)
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 /// Delivers one inbound UTF-8 JSON `P2PControlMessage` from a browser WebRTC `"ctrl"`
@@ -1078,7 +1079,7 @@ func aftertalk_p2p_on_ctrl_rx(
     guard !peerID.isEmpty else { return }
     let payload = Data(bytes: dataPtr, count: Int(dataLen))
     WASIP2PBridge.handleIncomingControl(peerID: peerID, payload: payload)
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 #endif

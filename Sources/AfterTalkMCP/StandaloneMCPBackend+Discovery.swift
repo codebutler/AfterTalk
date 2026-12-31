@@ -13,6 +13,7 @@ import AppleTalkCore
 import AFPProtocol
 import AFPSession
 import AfterTalkClient
+public import AfterTalkDaemon
 import TimeServer
 import Shared
 
@@ -549,4 +550,3 @@ extension StandaloneMCPBackend {
 import AppleTalkP2P
 import AppleTalkRouter
 import MacIPGateway
-import AfterTalkDaemon

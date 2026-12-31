@@ -231,6 +231,8 @@ python3 -m http.server -d docs/test-matrix 8080
 | `disconnect` | Pull the network cable mid-upload; the server drops the session, and the Mac remounts and uploads again | `disconnect-7.5.5` | `disconnect-8.1` |
 | `friends` | Two P2P peers with the same network number connect at once; pick each one's zone in the Chooser and copy its files | `friends-7.5.5` | `friends-8.1` |
 | `tunnel` | Two `aft router` processes joined by an AURP tunnel; pick the far zone in the Chooser and copy both ways | `tunnel-7.5.5` | `tunnel-8.1` |
+| `ltoudp` | `aft router` between the Mac's Ethernet and LocalTalk over UDP, with the file server on the LocalTalk side; copy both ways | `ltoudp-7.5.5` | |
+| `tashtalk` | The same over two TashTalk adapters, simulated on terminal devices by `tashtalk_cable.py`; both are unplugged and plugged in again before the copy | | `tashtalk-8.1` |
 | `killed` | Kill the server with `SIGKILL` and start it again; the file's Get Info comment and lock look the same | `killed-7.5.5` | `killed-8.1` |
 | `macip` | Get an IP address from the MacIP gateway, connect to a TCP-only server by address and copy both ways | | `macip-8.1` |
 | `dial` | Dial `aft talk dialin` with Open Transport/PPP over a serial cable, connect by address and copy both ways | | `dial-8.1` |
@@ -250,12 +252,13 @@ The ROM and disk images are the browser demo's, listed in `scripts/wasm/demo/mac
 
 Screenshots of each step go to `/var/cache/aft-live/shots`, and the workflow uploads them as the `classic-mac-screenshots` artifact. `--print-screenshots` also writes them to the log as base64, for places that can read job logs but not artifacts.
 
-Two more scripts test what these emulators cannot:
+Three more scripts test what these emulators cannot:
 
 - `live_fuse_test.py` mounts a server on Linux with `aft afp mount`, checks reading, writing, names and Mac attributes, kills the server at awkward moments, and unmounts from outside. It needs `fuse3`.
 - `live_netboot_test.py` starts a diskless Power Mac in QEMU from `aft netboot serve`. The script asks for the server over BOOTP and downloads `Mac OS ROM` over TFTP in place of Open Firmware, because QEMU's firmware has no network driver. Then Apple's own network disk driver logs in to the server and starts Mac OS 9. It needs `qemu-system-ppc openbios-ppc seabios genisoimage`.
+- `live_apple2_test.py` starts a diskless Apple IIgs (ROM 03) in [GSport](https://sourceforge.net/projects/gsport/) from `aft netboot serve --apple2`, once as a guest and once with a password. Apple's own code downloads the boot files, logs in and starts ProDOS 8, and the test then saves, loads and saves a BASIC program on the server. The script compiles GSport, which needs `g++ make libpcap-dev libxext-dev libx11-dev xfonts-base`, and sets the IIgs's battery RAM as its Control Panel would. GSport's network bridge needs an AppleTalk router, so `aft router start` runs too.
 
-Not covered: Apple II NetBoot, which needs a IIgs emulator with its ROM and Apple's boot files.
+Not covered: starting GS/OS from the network, because the boot files on the asset host only have ProDOS 8, and the Apple IIe Workstation Card.
 
 `arap-9.0.4` also needs [SheepShaver](https://github.com/kanjitalk755/macemu), which Ubuntu does not package. `classic-mac.yml` shows how to build it. Apple's installer for the client accepts Mac OS 8.1, where the client then cannot start because it needs a PowerPC, and refuses Mac OS 9. So the test installs it on an emulated Mac OS 8.1 and copies the files to the Mac OS 9.0.4 disk.
 

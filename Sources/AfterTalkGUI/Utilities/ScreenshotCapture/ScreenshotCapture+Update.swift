@@ -14,23 +14,23 @@ import SwiftImGui
 
 extension ScreenshotCapture {
     static func runUpdateCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
-        appState.stopDiscovery()
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.discovery.stop()
         appState.showMainWindow = false
         appState.showSetupWizard = false
         appState.showAbout = false
 
         // 1. Settings → Application → General (Light Platinum)
-        appState.appearanceOverride = .light
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .light
+        appState.appearance.applyMode()
         appState.selectedApplicationSettingsTab = 0
         appState.openSettingsWindow(tab: 9)
         await waitFrames(300)
         await snap("settings-application-general-light.png", in: outputDir, focusedOnly: true)
 
         // 2. Settings → Application → General (Dark Platinum)
-        appState.appearanceOverride = .dark
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .dark
+        appState.appearance.applyMode()
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
         await snap("settings-application-general-dark.png", in: outputDir, focusedOnly: true)
@@ -42,15 +42,15 @@ extension ScreenshotCapture {
             currentVersion: "1.2.0",
             latestVersion: "1.3.0"
         )
-        appState.appearanceOverride = .light
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .light
+        appState.appearance.applyMode()
         appState.openUpdateDialog()
         await waitFrames(300)
         await snap("update-dialog-light.png", in: outputDir, focusedOnly: true)
 
         // 4. Platinum Software Update Dialog (Dark Platinum)
-        appState.appearanceOverride = .dark
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .dark
+        appState.appearance.applyMode()
         SetWindowFocus.now(AfterTalkWindowID.updateDialog)
         await waitFrames(300)
         await snap("update-dialog-dark.png", in: outputDir, focusedOnly: true)

@@ -113,17 +113,20 @@ struct AUXMacIPInteropTests {
         }
 
         func sendATPAndReadReply(tid: UInt16, opcode: KIPOpcode, ip: IPv4Address = .zero) async throws -> KIPControlMessage {
-            let req = KIPATPHeader.buildRequest(
+            let req = ATPPacketBuilder.requestPacket(
                 transactionID: tid,
-                data: KIPControlMessage.encodeRequest(opcode: opcode, ipAddress: ip)
+                userBytes: MacIPConstants.atpUserBytes,
+                payload: KIPControlMessage.encodeRequest(opcode: opcode, ipAddress: ip),
+                exactlyOnce: false,
+                bitmap: 0x01
             )
             try await auxSock.sendDDP(destination: gwAddr, sourceSocket: auxSock.number, protocolType: DDPConstants.protocolATP, payload: req)
             let reply = try await inbox.first { dgram -> KIPControlMessage? in
                 guard dgram.protocolType == DDPConstants.protocolATP,
-                      let atp = KIPATPHeader.parse(dgram.payload),
+                      let atp = ATPHeader(data: dgram.payload),
                       atp.isResponse,
                       atp.transactionID == tid else { return nil }
-                return KIPControlMessage.parse(atp.data)
+                return KIPControlMessage.parse(atp.payload)
             }
             if let reply { return reply }
             throw NSError(domain: "AUXMacIP", code: 1, userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for ATP reply \(opcode)"])

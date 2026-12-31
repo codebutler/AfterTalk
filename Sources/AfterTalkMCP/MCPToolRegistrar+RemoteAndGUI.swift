@@ -5,6 +5,7 @@
 // (`ana_*`), and Platinum GUI bridge (`gui_*`) tools under the `remote` and `gui` profiles.
 
 #if !os(WASI)
+import AfterTalkDaemon
 import Foundation
 import MCP
 
@@ -248,19 +249,7 @@ extension MCPToolRegistrar {
             ]),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            let (payload, png) = try await backend.anaScreenshot(
-                target: args["target"]?.stringValue,
-                anaSessionID: args["ana_session_id"]?.stringValue,
-                controlMode: args["control_mode"]?.boolValue ?? false,
-                keepSession: args["keep_session"]?.boolValue ?? false,
-                refresh: args["refresh"]?.boolValue ?? false,
-                useTileProtocol: args["use_tile_protocol"]?.boolValue,
-                timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 4.0),
-                maxWidth: args["max_width"]?.intValue,
-                maxHeight: args["max_height"]?.intValue,
-                transport: try decodeOpt(TransportSpec.self, args["transport"]),
-                credentials: try decodeOpt(CredentialRef.self, args["credentials"])
-            )
+            let (payload, png) = try await backend.anaScreenshot(try ANAScreenshotRequest(args))
             return MCPValueCodec.result(payload, extraContent: [.image(png, mimeType: "image/png")])
         }
 
@@ -293,28 +282,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            let mods = args["modifiers"]?.arrayValue?.compactMap(\.stringValue)
-            let (payload, png) = try await backend.anaInput(
-                target: args["target"]?.stringValue,
-                anaSessionID: args["ana_session_id"]?.stringValue,
-                action: try reqString(args, "action"),
-                x: args["x"]?.intValue,
-                y: args["y"]?.intValue,
-                toX: args["to_x"]?.intValue,
-                toY: args["to_y"]?.intValue,
-                steps: args["steps"]?.intValue,
-                key: args["key"]?.stringValue,
-                text: args["text"]?.stringValue,
-                modifiers: mods,
-                captureScreenshot: args["capture_screenshot"]?.boolValue ?? false,
-                settleMilliseconds: args["settle_ms"]?.intValue,
-                keepSession: args["keep_session"]?.boolValue ?? true,
-                maxWidth: args["max_width"]?.intValue,
-                maxHeight: args["max_height"]?.intValue,
-                transport: try decodeOpt(TransportSpec.self, args["transport"]),
-                credentials: try decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 4.0)
-            )
+            let (payload, png) = try await backend.anaInput(try ANAInputRequest(args))
             let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
             return MCPValueCodec.result(payload, extraContent: extra)
         }
@@ -346,26 +314,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.anaShareScreen(
-                target: args["target"]?.stringValue,
-                anaSessionID: args["ana_session_id"]?.stringValue,
-                source: args["source"]?.stringValue,
-                listSources: args["list_sources"]?.boolValue ?? false,
-                imagePath: args["image_path"]?.stringValue,
-                imageBase64: args["image_base64"]?.stringValue,
-                displayIndex: args["display_index"]?.intValue,
-                displayName: args["display_name"]?.stringValue,
-                windowID: args["window_id"]?.stringValue,
-                windowTitle: args["window_title"]?.stringValue,
-                mode: args["mode"]?.stringValue,
-                fps: args["fps"]?.numericDoubleValue,
-                durationSeconds: MCPArgument.boundedSeconds(args["duration_seconds"]?.numericDoubleValue ?? 3.0),
-                scaleToFit: args["scale_to_fit"]?.boolValue ?? true,
-                keepSession: args["keep_session"]?.boolValue ?? false,
-                transport: try decodeOpt(TransportSpec.self, args["transport"]),
-                credentials: try decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 5.0)
-            ))
+            MCPValueCodec.result(try await backend.anaShareScreen(try ANAShareScreenRequest(args)))
         }
 
         await ctx.add(Tool(
@@ -390,21 +339,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            let paths = args["local_paths"]?.arrayValue?.compactMap(\.stringValue) ?? []
-            return MCPValueCodec.result(try await backend.anaCopyItems(
-                target: args["target"]?.stringValue,
-                anaSessionID: args["ana_session_id"]?.stringValue,
-                localPaths: paths,
-                destination: args["destination"]?.stringValue,
-                conflictPolicy: args["conflict_policy"]?.stringValue,
-                copyAndOpen: args["copy_and_open"]?.boolValue ?? false,
-                unwrapArchives: args["unwrap_archives"]?.boolValue ?? true,
-                fileType: args["file_type"]?.stringValue,
-                creator: args["creator"]?.stringValue,
-                transport: try decodeOpt(TransportSpec.self, args["transport"]),
-                credentials: try decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 10.0)
-            ))
+            MCPValueCodec.result(try await backend.anaCopyItems(try ANACopyItemsRequest(args)))
         }
 
         await ctx.add(Tool(

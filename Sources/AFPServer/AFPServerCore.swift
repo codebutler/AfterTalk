@@ -202,7 +202,7 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
         forkRef: UInt16,
         start: Int64,
         length: Int64
-    ) -> AFPServerResultCode {
+    ) -> AFPResultCode {
         lock.withLock {
             let (rawEnd, overflow) = start.addingReportingOverflow(length - 1)
             let endInclusive = overflow ? Int64.max : rawEnd
@@ -238,7 +238,7 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
         forkRef: UInt16,
         start: Int64,
         length: Int64
-    ) -> AFPServerResultCode {
+    ) -> AFPResultCode {
         lock.withLock {
             guard var list = entriesByFork[forkKey],
                   let idx = list.firstIndex(where: {

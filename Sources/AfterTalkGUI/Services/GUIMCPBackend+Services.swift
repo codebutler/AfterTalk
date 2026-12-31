@@ -8,6 +8,7 @@
 
 import Foundation
 import MCP
+import AfterTalkDaemon
 import AfterTalkMCP
 import AFPProtocol
 import AFPServer
@@ -178,7 +179,7 @@ extension GUIMCPBackend {
                 if hasConfig {
                     let parsed = try MCPServiceConfigParser.parseAFPServer(
                         cfg,
-                        defaultInterface: appState.selectedInterfaceName.isEmpty ? nil : appState.selectedInterfaceName,
+                        defaultInterface: appState.links.defaultInterface.isEmpty ? nil : appState.links.defaultInterface,
                         defaultEnableAppleTalk: false,
                         defaultEnableTCP: true,
                         requireVolumes: false
@@ -233,9 +234,9 @@ extension GUIMCPBackend {
                         svc.additionalUsers = []
                     }
                 }
-                let iface = svc.selectedInterface.isEmpty ? appState.selectedInterfaceName : svc.selectedInterface
+                let iface = svc.selectedInterface.isEmpty ? appState.links.defaultInterface : svc.selectedInterface
                 svc.start(
-                    availableInterfaces: appState.availableInterfaces,
+                    availableInterfaces: appState.links.interfaces,
                     useXPC: appState.shouldUseHelper(forInterface: iface),
                     enableAppleTalk: enableAT,
                     allowEphemeralPort: allowEphemeral
@@ -328,9 +329,9 @@ extension GUIMCPBackend {
                     svc.lprPort = "\(parsed.serviceConfig.lprPort)"
                     if parsed.serviceConfig.lprPort == 0 { allowEphemeral = true }
                 }
-                let iface = svc.selectedInterface.isEmpty ? appState.selectedInterfaceName : svc.selectedInterface
+                let iface = svc.selectedInterface.isEmpty ? appState.links.defaultInterface : svc.selectedInterface
                 svc.start(
-                    availableInterfaces: appState.availableInterfaces,
+                    availableInterfaces: appState.links.interfaces,
                     useXPC: appState.shouldUseHelper(forInterface: iface),
                     allowEphemeralPort: allowEphemeral
                 )
@@ -356,7 +357,7 @@ extension GUIMCPBackend {
                         svc.airPrintInterface = txIface
                     }
                 }
-                let iface = svc.airPrintInterface.isEmpty ? appState.selectedInterfaceName : svc.airPrintInterface
+                let iface = svc.airPrintInterface.isEmpty ? appState.links.defaultInterface : svc.airPrintInterface
                 svc.startAirPrintBridge(
                     availableInterfaces: appState.printSharingInterfaces,
                     useXPC: appState.shouldUseHelper(forInterface: iface),
@@ -389,9 +390,9 @@ extension GUIMCPBackend {
                         svc.selectedInterface = txIface
                     }
                 }
-                let iface = svc.selectedInterface.isEmpty ? appState.selectedInterfaceName : svc.selectedInterface
+                let iface = svc.selectedInterface.isEmpty ? appState.links.defaultInterface : svc.selectedInterface
                 svc.start(
-                    availableInterfaces: appState.availableInterfaces,
+                    availableInterfaces: appState.links.interfaces,
                     useXPC: appState.shouldUseHelper(forInterface: iface),
                     allowEphemeralPort: allowEphemeral
                 )
@@ -491,7 +492,7 @@ extension GUIMCPBackend {
                     svc.apple2AFPVolumeName = parsed.apple2.afpVolumeName
                     svc.apple2AFPAllowGuest = parsed.apple2.afpAllowGuest
                 }
-                let a2Iface = svc.apple2Interface.isEmpty ? appState.selectedInterfaceName : svc.apple2Interface
+                let a2Iface = svc.apple2Interface.isEmpty ? appState.links.defaultInterface : svc.apple2Interface
                 svc.start(
                     availableInterfaces: appState.printSharingInterfaces,
                     useXPC: appState.shouldUseHelper(forInterface: a2Iface),
@@ -515,7 +516,7 @@ extension GUIMCPBackend {
                     }
                     svc.selectedPortIndex = svc.ports.isEmpty ? -1 : 0
                 } else {
-                    svc.ensureDefaultPorts(defaultInterface: appState.selectedInterfaceName)
+                    svc.ensureDefaultPorts(defaultInterface: appState.links.defaultInterface)
                 }
                 svc.start()
 
@@ -541,16 +542,16 @@ extension GUIMCPBackend {
                         svc.selectedInterface = txIface
                     }
                 }
-                let iface = svc.selectedInterface.isEmpty ? appState.selectedInterfaceName : svc.selectedInterface
+                let iface = svc.selectedInterface.isEmpty ? appState.links.defaultInterface : svc.selectedInterface
                 svc.start(
-                    availableInterfaces: appState.availableInterfaces,
+                    availableInterfaces: appState.links.interfaces,
                     useXPC: appState.shouldUseHelper(forInterface: iface)
                 )
 
             case "gui:packet_monitor":
                 let iface = cfg["interface"]?.stringValue
                     ?? cfg["transport"]?.objectValue?["interface"]?.stringValue
-                    ?? (appState.selectedInterfaceName.isEmpty ? appState.availableInterfaces.first : appState.selectedInterfaceName)
+                    ?? (appState.links.defaultInterface.isEmpty ? appState.links.interfaces.first : appState.links.defaultInterface)
                     ?? NetworkInterfaces.defaultEthernetInterface()
                 if let protos = cfg["protocols"]?.arrayValue?.compactMap(\.stringValue) {
                     Self.applyPacketMonitorFilters(protos, to: appState.packetMonitor)

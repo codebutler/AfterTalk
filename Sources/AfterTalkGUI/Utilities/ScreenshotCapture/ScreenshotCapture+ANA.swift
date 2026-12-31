@@ -18,11 +18,11 @@ import AfterTalkClient
 extension ScreenshotCapture {
     static func runANACaptureSequence(appState: AppState, outputDir: URL) async {
         appState.setMainWindowCompact(false, persist: false)
-        appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.slpBrowser.clearResults()
-        appState.discoveryError = ""
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.slp.clearResults()
+        appState.discovery.errorMessage = ""
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
         let ana = appState.anaService
@@ -72,10 +72,9 @@ extension ScreenshotCapture {
         ppc.manualEPPCHosts = []
 
         // 1. Chooser with AppleShare selected + single zone (shows AppleShare, Printers, Remote Control TV icon)
-        appState.appleTalkBrowsingMode = 1
-        appState.browseScope = .automatic
+        appState.links.browseScope = .automatic
         appState.selectedChooserService = .appleShare
-        appState.nbpBrowser.seedDemo(
+        appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "Home", network: 65280, node: 142, socket: 254, interface: "vmenet0"),
                 DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Home", network: 65280, node: 88, socket: 254, interface: "vmenet0"),
@@ -91,11 +90,10 @@ extension ScreenshotCapture {
             zones: ["Home"],
             selectedZone: "Home"
         )
-        if let firstSelectable = appState.chooserRows.firstIndex(where: \.isSelectable) {
-            appState.selectedChooserIndex = Int32(firstSelectable)
+        if let firstSelectable = appState.chooserServers.rows.firstIndex(where: \.isSelectable) {
+            appState.chooserServers.selectedIndex = Int32(firstSelectable)
         }
         appState.setMainWindowViewMode(.chooser, persist: false)
-        appState.syncChooserSelectionIDFromIndex()
         appState.showMainWindow = true
         SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(350)
@@ -103,9 +101,9 @@ extension ScreenshotCapture {
 
         // 2. Chooser with Printers selected (multi-type Classic printers)
         appState.selectChooserService(.printers)
-        appState.selectedPrinterIndex = 0
-        appState.selectedPrinterID = appState.discoveredPrinters.first?.id
-        appState.selectedPrinterStatus = "Ready (Idle)"
+        appState.chooserPrinters.selectedIndex = 0
+        appState.chooserPrinters.selectedID = appState.chooserPrinters.printers.first?.id
+        appState.chooserPrinters.status = "Ready (Idle)"
         await waitFrames(350)
         await snap("chooser-printers.png", in: outputDir, focusedOnly: true)
 
@@ -125,7 +123,7 @@ extension ScreenshotCapture {
         await snap("chooser-remote-control-ppc-only.png", in: outputDir, focusedOnly: true)
 
         // 4. Chooser with 2+ AppleTalk Zones (verifies split left column with AppleTalk Zones list)
-        appState.nbpBrowser.seedDemo(
+        appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Engineering", network: 200, node: 88, socket: 254, interface: "en0"),
                 DiscoveredServer(object: "Quadra 840AV", type: "AFPServer", zone: "Engineering", network: 200, node: 201, socket: 254, interface: "en0"),
@@ -137,10 +135,9 @@ extension ScreenshotCapture {
             selectedZone: "Engineering"
         )
         appState.selectChooserService(.appleShare)
-        if let firstSelectable = appState.chooserRows.firstIndex(where: \.isSelectable) {
-            appState.selectedChooserIndex = Int32(firstSelectable)
+        if let firstSelectable = appState.chooserServers.rows.firstIndex(where: \.isSelectable) {
+            appState.chooserServers.selectedIndex = Int32(firstSelectable)
         }
-        appState.syncChooserSelectionIDFromIndex()
         await waitFrames(350)
         await snap("chooser-zones.png", in: outputDir, focusedOnly: true)
 
@@ -170,8 +167,8 @@ extension ScreenshotCapture {
 
         // 5b. Classic Mac OS 9 Platinum Share Screen dialog over Chooser (Light + Dark Platinum, Display + Window modes)
         if let first = ana.machines.first {
-            let prevAppearance = appState.effectiveAppearanceMode
-            appState.selectAppearanceMode(.light, persist: false)
+            let prevAppearance = appState.appearance.effectiveMode
+            appState.appearance.selectMode(.light, persist: false)
             ana.openShareScreenDialog(for: first)
             ana.shareScreen.sourceKindRaw = ANAShareScreenSourceKind.hostDisplay.rawValue
             await waitFrames(350)
@@ -181,7 +178,7 @@ extension ScreenshotCapture {
             await waitFrames(250)
             await snap("ana-share-screen-window-light.png", in: outputDir, focusedOnly: true)
 
-            appState.selectAppearanceMode(.dark, persist: false)
+            appState.appearance.selectMode(.dark, persist: false)
             ana.shareScreen.sourceKindRaw = ANAShareScreenSourceKind.hostWindow.rawValue
             await waitFrames(350)
             await snap("ana-share-screen-dark.png", in: outputDir, focusedOnly: true)
@@ -192,13 +189,13 @@ extension ScreenshotCapture {
 
             NativeWindowManager.shared.dismissAllModals()
             ana.shareScreen.showModal = false
-            appState.selectAppearanceMode(prevAppearance, persist: false)
+            appState.appearance.selectMode(prevAppearance, persist: false)
             await waitFrames(200)
         }
 
         // 5c. Copy Items & Quit Applications Platinum dialogs (Light + Dark Platinum)
         if let first = ana.machines.first {
-            let prevAppearance = appState.effectiveAppearanceMode
+            let prevAppearance = appState.appearance.effectiveMode
             appState.setMainWindowCompact(false, persist: false)
             appState.setMainWindowViewMode(.chooser, persist: false)
             appState.selectChooserService(.remoteControl)
@@ -206,7 +203,7 @@ extension ScreenshotCapture {
             SetWindowFocus.now(AfterTalkWindowID.main)
             await waitFrames(200)
 
-            appState.selectAppearanceMode(.light, persist: false)
+            appState.appearance.selectMode(.light, persist: false)
             ana.copyItemsSourcePathDraft = "/Users/Shared/MacLab/SimpleText_1.4.bin"
             ana.copyItemsDestIndex = 0 // Desktop Folder
             ana.copyItemsConflictMode = 1 // Replace existing item
@@ -214,26 +211,26 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("ana-copy-items-light.png", in: outputDir, focusedOnly: true)
 
-            appState.selectAppearanceMode(.dark, persist: false)
+            appState.appearance.selectMode(.dark, persist: false)
             await waitFrames(300)
             await snap("ana-copy-items-dark.png", in: outputDir, focusedOnly: true)
             NativeWindowManager.shared.dismissAllModals()
             ana.showCopyItemsModal = false
             await waitFrames(200)
 
-            appState.selectAppearanceMode(.light, persist: false)
+            appState.appearance.selectMode(.light, persist: false)
             SetWindowFocus.now(AfterTalkWindowID.main)
             await waitFrames(150)
             ana.openQuitAppsModal(for: first)
             await waitFrames(350)
             await snap("ana-quit-apps-light.png", in: outputDir, focusedOnly: true)
 
-            appState.selectAppearanceMode(.dark, persist: false)
+            appState.appearance.selectMode(.dark, persist: false)
             await waitFrames(300)
             await snap("ana-quit-apps-dark.png", in: outputDir, focusedOnly: true)
             NativeWindowManager.shared.dismissAllModals()
             ana.showQuitAppsModal = false
-            appState.selectAppearanceMode(prevAppearance, persist: false)
+            appState.appearance.selectMode(prevAppearance, persist: false)
             await waitFrames(200)
         }
         // 6. Dedicated Remote Screen Control window displaying genuine Mac OS 9.2.2 capture
@@ -259,37 +256,37 @@ extension ScreenshotCapture {
 
         // 6b. Classic Mac OS 9 Platinum Audio Announce / Talk window (Light & Dark Platinum)
         if let first = ana.machines.first {
-            let prevAppearance = appState.effectiveAppearanceMode
+            let prevAppearance = appState.appearance.effectiveMode
             ana.remoteWindows.removeAll()
-            appState.selectAppearanceMode(.light, persist: false)
+            appState.appearance.selectMode(.light, persist: false)
             ana.audioController.seedForScreenshot(machine: first)
             SetWindowFocus.now(ANAAudioDialog.windowID)
             await waitFrames(350)
             await snap("ana-audio-dialog-light.png", in: outputDir, focusedOnly: true)
 
-            appState.selectAppearanceMode(.dark, persist: false)
+            appState.appearance.selectMode(.dark, persist: false)
             SetWindowFocus.now(ANAAudioDialog.windowID)
             await waitFrames(350)
             await snap("ana-audio-dialog-dark.png", in: outputDir, focusedOnly: true)
 
             ana.audioController.stop()
             ana.audioController.isOpen = false
-            appState.selectAppearanceMode(prevAppearance, persist: false)
+            appState.appearance.selectMode(prevAppearance, persist: false)
         }
 
         // 6c. Dedicated Platinum Text Chat window (Light & Dark Platinum)
         if let first = ana.machines.first {
-            let prevAppearance = appState.effectiveAppearanceMode
+            let prevAppearance = appState.appearance.effectiveMode
             ana.remoteWindows.removeAll()
-            appState.selectAppearanceMode(.light, persist: false)
+            appState.appearance.selectMode(.light, persist: false)
             ana.openDemoTextChat(for: first)
             await waitFrames(400)
             await snap("ana-text-chat-light.png", in: outputDir, focusedOnly: true)
 
-            appState.selectAppearanceMode(.dark, persist: false)
+            appState.appearance.selectMode(.dark, persist: false)
             await waitFrames(350)
             await snap("ana-text-chat-dark.png", in: outputDir, focusedOnly: true)
-            appState.selectAppearanceMode(prevAppearance, persist: false)
+            appState.appearance.selectMode(prevAppearance, persist: false)
         }
 
         ana.chatWindows.removeAll()
@@ -299,17 +296,17 @@ extension ScreenshotCapture {
         // 7. Dedicated Platinum Timbuktu Remote Screen Control window displaying genuine System 7.5.5 pixels
         //    (captured in both Light and Dark Platinum modes)
         if let q700 = tb.hosts.first(where: { $0.endpoint.name == "Quadra 700" }) {
-            let prevAppearance = appState.effectiveAppearanceMode
-            appState.selectAppearanceMode(.light, persist: false)
+            let prevAppearance = appState.appearance.effectiveMode
+            appState.appearance.selectMode(.light, persist: false)
             tb.openDemoRemoteScreen(for: q700, controlMode: true)
             await waitFrames(400)
             await snap("timbuktu-remote-control-light.png", in: outputDir, focusedOnly: true)
 
-            appState.selectAppearanceMode(.dark, persist: false)
+            appState.appearance.selectMode(.dark, persist: false)
             await waitFrames(350)
             await snap("timbuktu-remote-control-dark.png", in: outputDir, focusedOnly: true)
             await snap("timbuktu-remote-control.png", in: outputDir, focusedOnly: true)
-            appState.selectAppearanceMode(prevAppearance, persist: false)
+            appState.appearance.selectMode(prevAppearance, persist: false)
         }
         tb.remoteWindows.removeAll()
         tb.stopAll()
@@ -328,8 +325,8 @@ extension ScreenshotCapture {
     static func runRemoteCaptureAndKeysSequence(appState: AppState, outputDir: URL) async {
         appState.setMainWindowCompact(false, persist: false)
         appState.showMainWindow = false
-        appState.stopDiscovery()
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.discovery.stop()
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         await waitFrames(200)
 
         let tb = appState.timbuktuService
@@ -339,7 +336,7 @@ extension ScreenshotCapture {
 
         // 1. Timbuktu Pro Remote Control (System 7.5.5 capture): idle, recording, and Keys ▾ menu
         if let q700 = tb.hosts.first(where: { $0.endpoint.name == "Quadra 700" }) {
-            appState.selectAppearanceMode(.light, persist: false)
+            appState.appearance.selectMode(.light, persist: false)
             tb.openDemoRemoteScreen(for: q700, controlMode: true)
             await waitFrames(350)
             await snap("timbuktu-remote-control-light.png", in: outputDir, focusedOnly: true)
@@ -353,7 +350,7 @@ extension ScreenshotCapture {
                 await waitFrames(250)
                 await snap("timbuktu-remote-keys-menu-light.png", in: outputDir, focusedOnly: true)
 
-                appState.selectAppearanceMode(.dark, persist: false)
+                appState.appearance.selectMode(.dark, persist: false)
                 await waitFrames(250)
                 await snap("timbuktu-remote-keys-menu-dark.png", in: outputDir, focusedOnly: true)
 
@@ -364,7 +361,7 @@ extension ScreenshotCapture {
             // Re-open clean Dark Platinum Timbuktu window for recording + idle states (no popup)
             tb.remoteWindows.removeAll()
             await waitFrames(100)
-            appState.selectAppearanceMode(.dark, persist: false)
+            appState.appearance.selectMode(.dark, persist: false)
             tb.openDemoRemoteScreen(for: q700, controlMode: true)
             await waitFrames(350)
             await snap("timbuktu-remote-control-dark.png", in: outputDir, focusedOnly: true)
@@ -380,7 +377,7 @@ extension ScreenshotCapture {
 
         // 2. ANA / ARD Remote Control (Mac OS 9.2.2 capture): Light & Dark idle and active recording
         if let first = ana.machines.first {
-            appState.selectAppearanceMode(.light, persist: false)
+            appState.appearance.selectMode(.light, persist: false)
             ana.openRemoteScreen(for: first, controlMode: true, useHelper: false)
             if let anaWin = ana.remoteWindows.last,
                let decoded = TimbuktuService.loadRealCapturePNG(
@@ -398,18 +395,18 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("ana-remote-control-light.png", in: outputDir, focusedOnly: true)
 
-            appState.selectAppearanceMode(.dark, persist: false)
+            appState.appearance.selectMode(.dark, persist: false)
             await waitFrames(300)
             await snap("ana-remote-control-dark.png", in: outputDir, focusedOnly: true)
 
             if let anaWin = ana.remoteWindows.last {
                 anaWin.capture.seedRecordingForScreenshot(elapsedSeconds: 12, frameCount: 48)
             }
-            appState.selectAppearanceMode(.light, persist: false)
+            appState.appearance.selectMode(.light, persist: false)
             await waitFrames(300)
             await snap("ana-remote-recording-light.png", in: outputDir, focusedOnly: true)
 
-            appState.selectAppearanceMode(.dark, persist: false)
+            appState.appearance.selectMode(.dark, persist: false)
             await waitFrames(300)
             await snap("ana-remote-recording-dark.png", in: outputDir, focusedOnly: true)
 

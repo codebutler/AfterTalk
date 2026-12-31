@@ -226,7 +226,7 @@ extension AFPSessionHandler {
         pendingLogin = PendingLogin(id: id, user: user, uam: uam, challenge: challenge, version: version)
         var reply = Data(id.bigEndianBytes)
         reply.append(contentsOf: challenge)
-        return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: reply)
+        return AFPServerResponse(errorCode: AFPResultCode.authContinue.rawValue, payload: reply)
     }
 
     private func startDHCAST128Login(
@@ -249,7 +249,7 @@ extension AFPSessionHandler {
                 dhcastNonce: dhSession.serverNonce,
                 version: version
             )
-            return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: replyPayload)
+            return AFPServerResponse(errorCode: AFPResultCode.authContinue.rawValue, payload: replyPayload)
         } catch {
             return r(.paramErr)
         }
@@ -275,7 +275,7 @@ extension AFPSessionHandler {
                 dhx2Stage1: stage1,
                 version: version
             )
-            return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: replyPayload)
+            return AFPServerResponse(errorCode: AFPResultCode.authContinue.rawValue, payload: replyPayload)
         } catch {
             return r(.paramErr)
         }
@@ -320,7 +320,7 @@ extension AFPSessionHandler {
                         dhx2Stage2: stage2,
                         version: pending.version
                     )
-                    return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: replyPayload)
+                    return AFPServerResponse(errorCode: AFPResultCode.authContinue.rawValue, payload: replyPayload)
                 } catch {
                     return loginFailed()
                 }
@@ -757,7 +757,7 @@ extension AFPSessionHandler {
                         sessionKey: dhSession.sessionKey,
                         serverNonce: dhSession.serverNonce
                     )
-                    return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: replyPayload)
+                    return AFPServerResponse(errorCode: AFPResultCode.authContinue.rawValue, payload: replyPayload)
                 } catch {
                     return r(.paramErr)
                 }
@@ -832,7 +832,7 @@ extension AFPSessionHandler {
                         dhx2Stage: 1,
                         dhx2Stage1: stage1
                     )
-                    return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: replyPayload)
+                    return AFPServerResponse(errorCode: AFPResultCode.authContinue.rawValue, payload: replyPayload)
                 } catch {
                     return r(.paramErr)
                 }
@@ -867,7 +867,7 @@ extension AFPSessionHandler {
                             dhx2Stage: 2,
                             dhx2Stage2: stage2
                         )
-                        return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: replyPayload)
+                        return AFPServerResponse(errorCode: AFPResultCode.authContinue.rawValue, payload: replyPayload)
                     } catch {
                         return r(.userNotAuth)
                     }
@@ -1014,7 +1014,7 @@ extension AFPSessionHandler {
 
     func handleGetServerParams() async -> AFPServerResponse {
         guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
+            return .error(AFPResultCode.userNotAuth.rawValue)
         }
 
         var response = Data()

@@ -6,6 +6,7 @@
 // over AppleTalk DDP (`0x27`/`0xAF`) and IPv4 UDP (`3283`).
 
 #if !os(WASI)
+public import AfterTalkDaemon
 import Foundation
 public import MCP
 import AppleNetworkAssistant

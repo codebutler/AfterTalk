@@ -428,13 +428,22 @@ class Mac:
 
     def drag(self, start: Tuple[int, int], end: Tuple[int, int]) -> None:
         self.move(*start)
-        before = self.pixels()
+        x, y = start
+
+        def brightness() -> float:
+            icon = self.region(x - 20, y - 14, x + 20, y + 32)
+            return sum(icon) / len(icon)
+
+        before = brightness()
         self._x(["xdotool", "mousedown", "1"])
         # A busy Finder that sees the press late takes the whole drag for a click, so wait for
-        # the icon to highlight. One that is already selected does not change.
+        # the icon to highlight, which darkens it by about 40%. Any other change does not count:
+        # Mac OS 8.1 redraws shared volumes by itself. One that is already selected does not change.
         deadline = time.monotonic() + 3
-        while self.pixels() == before and time.monotonic() < deadline:
+        dark = 0
+        while dark < 2 and time.monotonic() < deadline:
             time.sleep(0.1)
+            dark = dark + 1 if brightness() < before * 0.8 else 0
         time.sleep(0.4)
         self._glide(start, end)
         self._x(["xdotool", "mouseup", "1"])

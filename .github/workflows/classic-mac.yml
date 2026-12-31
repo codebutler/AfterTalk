@@ -60,7 +60,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             basilisk2 hfsutils xvfb xdotool imagemagick ghostscript socat \
-            fuse3 qemu-system-ppc openbios-ppc seabios genisoimage
+            fuse3 qemu-system-ppc openbios-ppc seabios genisoimage \
+            g++ make tcpdump libpcap-dev libxext-dev libx11-dev xfonts-base
 
       - name: Restore SheepShaver
         id: sheepshaver
@@ -100,6 +101,10 @@ jobs:
       - name: Start a Mac from the network
         if: success() || failure()
         run: sudo python3 -u scripts/vm-lab/live_netboot_test.py --aft aft-bin/aft --print-screenshots
+
+      - name: Start an Apple IIgs from the network
+        if: success() || failure()
+        run: sudo python3 -u scripts/vm-lab/live_apple2_test.py --aft aft-bin/aft --print-screenshots
 
       - name: Upload screenshots
         if: always()

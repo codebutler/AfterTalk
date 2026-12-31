@@ -6,6 +6,7 @@ import Testing
 import AFPProtocol
 import AFPServer
 import AfterTalkClient
+import AfterTalkDaemon
 import AfterTalkMCP
 import AppleTalkCore
 import AppleTalkP2P
@@ -233,7 +234,7 @@ struct TransferSafetyTests {
 
     @Test("Dial-in is local and closed to guests by default")
     func dialInDefaults() {
-        let key = ARAPSharingService.defaultsKey
+        let key = ARAPSharingService.settings.key
         let saved = UserDefaults.standard.data(forKey: key)
         defer { UserDefaults.standard.set(saved, forKey: key) }
 

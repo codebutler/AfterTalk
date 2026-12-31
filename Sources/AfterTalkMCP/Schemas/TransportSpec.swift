@@ -6,134 +6,22 @@
 
 #if !os(WASI)
 public import Foundation
-public import AppleTalkCore
 import AFPProtocol
 import AFPSession
 import AfterTalkClient
+public import AfterTalkDaemon
 import ClassicMacArchives
-public import Shared
+import Shared
 import Utilities
 
 // MARK: - Unified TransportSpec
 
-/// Unified transport specification accepted by all AppleTalk, AFP, PAP, and PPC tools.
+/// Transport settings accepted by all AppleTalk, AFP, PAP, and PPC tools: the same type, with the
+/// same rules, as in `daemon.json`.
 ///
 /// Omitting `transport` (or individual fields) inherits the active `AfterTalkGUI`
 /// settings when attached, or CLI defaults (`--default-interface` / `--default-transport`).
-public struct TransportSpec: Codable, Equatable, Sendable {
-    public var type: String?
-    public var host: String?
-    public var port: UInt16?
-    public var interface: String?
-    public var ltoudpGroup: String?
-    public var aurpPeer: String?
-    public var aurpLocalPort: UInt16?
-    public var localNode: UInt8?
-    public var peerID: String?
-    public var serialDevice: String?
-
-    enum CodingKeys: String, CodingKey {
-        case type
-        case host
-        case port
-        case interface
-        case ltoudpGroup = "ltoudp_group"
-        case aurpPeer = "aurp_peer"
-        case aurpLocalPort = "aurp_local_port"
-        case localNode = "local_node"
-        case peerID = "peer_id"
-        case serialDevice = "serial_device"
-    }
-
-    public init(
-        type: String? = nil,
-        host: String? = nil,
-        port: UInt16? = nil,
-        interface: String? = nil,
-        ltoudpGroup: String? = nil,
-        aurpPeer: String? = nil,
-        aurpLocalPort: UInt16? = nil,
-        localNode: UInt8? = nil,
-        peerID: String? = nil,
-        serialDevice: String? = nil
-    ) {
-        self.type = type
-        self.host = host
-        self.port = port
-        self.interface = interface
-        self.ltoudpGroup = ltoudpGroup
-        self.aurpPeer = aurpPeer
-        self.aurpLocalPort = aurpLocalPort
-        self.localNode = localNode
-        self.peerID = peerID
-        self.serialDevice = serialDevice
-    }
-
-    /// Resolves this specification to an AfterTalk ``NetworkTransport`` plus optional
-    /// target ``AppleTalkAddress`` (required for AppleTalk transports when connecting).
-    public func resolveNetworkTransport(
-        defaultInterface: String? = nil,
-        defaultTransportType: String? = nil
-    ) throws -> (transport: NetworkTransport, serverAddress: AppleTalkAddress?) {
-        let inferredType: String
-        if let explicit = type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !explicit.isEmpty {
-            inferredType = explicit
-        } else if let aurp = aurpPeer, !aurp.isEmpty {
-            inferredType = "aurp"
-        } else if let serial = serialDevice, !serial.isEmpty {
-            inferredType = "tashtalk"
-        } else if let group = ltoudpGroup, !group.isEmpty {
-            inferredType = "ltoudp"
-        } else if let iface = interface, UDPEthernetSpec.isUDPEthernetInterface(iface) {
-            inferredType = "ethertalk"
-        } else if let h = host, !h.isEmpty {
-            inferredType = NetworkInterfaces.detectTransport(from: h)
-        } else if let def = defaultTransportType?.lowercased(), !def.isEmpty {
-            inferredType = def
-        } else {
-            inferredType = "ethertalk"
-        }
-
-        let parsedAddress: AppleTalkAddress? = host.flatMap { try? AddressParser.parseAddress($0) }
-
-        switch inferredType {
-        case "tcp":
-            guard let host, !host.isEmpty else {
-                throw AfterTalkMCPError.invalidArgument("TCP transport requires 'host'.")
-            }
-            return (.tcp(host: host, port: port ?? 548), nil)
-
-        case "ethertalk", "appletalk":
-            let iface = interface ?? defaultInterface ?? NetworkInterfaces.defaultEthernetInterface()
-            return (.etherTalk(interface: iface), parsedAddress)
-
-        case "ltoudp":
-            if let spec = ltoudpGroup, let parsed = LToUDPConstants.parseSpec(spec) {
-                return (.ltoUDP(group: parsed.group, port: parsed.port), parsedAddress)
-            }
-            return (.ltoUDP(), parsedAddress)
-
-        case "aurp":
-            guard let aurpSpec = aurpPeer, let parsed = AURPConstants.parseSpec(aurpSpec) else {
-                throw AfterTalkMCPError.invalidArgument("AURP transport requires 'aurp_peer' (host[:port]).")
-            }
-            return (.aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: aurpLocalPort ?? AURPConstants.defaultPort), parsedAddress)
-
-        case "tashtalk":
-            let rawDev = serialDevice?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let rawDev, !rawDev.isEmpty {
-                let normalized = TashTalkConstants.isAutoSpec(rawDev)
-                    ? TashTalkConstants.autoDeviceToken
-                    : (TashTalkConstants.parseSpec(rawDev) ?? rawDev)
-                return (.tashTalk(device: normalized), parsedAddress)
-            }
-            return (.tashTalk(device: TashTalkConstants.autoDeviceToken), parsedAddress)
-
-        default:
-            throw AfterTalkMCPError.invalidArgument("Unsupported transport type '\(inferredType)'. Expected tcp, ethertalk, ltoudp, aurp, tashtalk, bonjour, slp, or p2p.")
-        }
-    }
-}
+public typealias TransportSpec = DaemonTransportSpec
 
 // MARK: - Credential Reference
 

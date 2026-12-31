@@ -98,7 +98,7 @@ extension AppState {
     }
 
     var hasAnyVisibleWindow: Bool {
-        showMainWindow || hasOpenBrowser || loginServer != nil || volumeSelectState != nil
+        showMainWindow || hasOpenBrowser || login.server != nil || volumeSelectState != nil
             || hasAnyUtilityWindowOpen || getInfoWindows.contains(where: \.isOpen)
             || connectionInfoWindows.contains(where: \.isOpen)
     }
@@ -156,7 +156,7 @@ extension AppState {
             dismissErrorAlert()
             _focusedWindow = nil
         case .cleartextPassword:
-            answerCleartextPasswordPrompt(false)
+            login.answerCleartextPasswordPrompt(false)
             _focusedWindow = nil
         case .closeDuringTransfer:
             answerCloseDuringTransferPrompt(false)
@@ -189,14 +189,14 @@ extension AppState {
             dismissVolumeSelect()
             _focusedWindow = nil
         case .login:
-            cancelLogin()
+            login.cancel()
             _focusedWindow = nil
         case .changePassword:
-            cancelChangePassword()
+            login.cancelChangePassword()
             _focusedWindow = .login
         case .serverAddress:
-            showServerAddressModal = false
-            addressDraftError = ""
+            addressDraft.isOpen = false
+            addressDraft.error = ""
             _focusedWindow = nil
         case .widgetGallery:
             showWidgetGallery = false
@@ -285,8 +285,8 @@ extension AppState {
                 _focusedGetInfo = nil
             } else if volumeSelectState != nil {
                 dismissVolumeSelect()
-            } else if loginServer != nil {
-                cancelLogin()
+            } else if login.server != nil {
+                login.cancel()
             } else if showMainWindow {
                 hideMainWindow()
             }
@@ -331,10 +331,10 @@ extension AppState {
     /// Ensure Chooser discovery (Bonjour, SLP, AppleTalk NBP, Remote Control) is active.
     func ensureChooserDiscoveryActive() {
         startBonjourDiscovery()
-        if availableInterfaces.isEmpty {
+        if links.interfaces.isEmpty {
             refreshInterfaces()
         }
-        if appleTalkBrowsingMode == 1 && !isDiscovering {
+        if !discovery.nbp.isBrowsing {
             startDiscovery()
         }
         if selectedChooserService == .remoteControl
@@ -348,7 +348,7 @@ extension AppState {
 
     /// Hide/close the main AfterTalk window and stop active Chooser discovery.
     func hideMainWindow() {
-        stopDiscovery()
+        discovery.stop()
         showMainWindow = false
         if case .mainWindow = _focusedWindow {
             _focusedWindow = nil
@@ -367,7 +367,7 @@ extension AppState {
 
     func selectSettingsPane(_ tab: Int32) {
         selectedSettingsTab = tab
-        if (tab == 0 || tab == 2 || tab == 3 || tab == 4 || tab == 5 || tab == 12) && availableInterfaces.isEmpty {
+        if (tab == 0 || tab == 2 || tab == 3 || tab == 4 || tab == 5 || tab == 12) && links.interfaces.isEmpty {
             refreshInterfaces()
         }
         if tab == 0 || tab == 8 || tab == 12 {
@@ -380,12 +380,12 @@ extension AppState {
         } else if tab == 7 {
             netBootService.rescanImages()
         } else if tab == 9 {
-            refreshOmarchyThemeAccent()
+            appearance.refreshOmarchyThemeAccent()
             refreshLoginItemState()
         } else if tab == 10 {
             Task { await mcpService.refreshApprovalSnapshot() }
         } else if tab == 12 {
-            routerService.ensureDefaultPorts(defaultInterface: selectedInterfaceName)
+            routerService.ensureDefaultPorts(defaultInterface: links.defaultInterface)
         }
     }
 
@@ -467,7 +467,7 @@ extension AppState {
     }
 
     func openPrintersWindow() {
-        if availableInterfaces.isEmpty {
+        if links.interfaces.isEmpty {
             refreshInterfaces()
         }
         showPrinters = true
@@ -475,10 +475,10 @@ extension AppState {
     }
 
     func openLaserWriterUtilityWindow(for printer: DiscoveredServer? = nil) {
-        if availableInterfaces.isEmpty {
+        if links.interfaces.isEmpty {
             refreshInterfaces()
         }
-        if appleTalkBrowsingMode == 1 && !isDiscovering {
+        if !discovery.nbp.isBrowsing {
             startDiscovery()
         }
         showLaserWriterUtility = true
@@ -501,7 +501,7 @@ extension AppState {
     }
 
     func openAppleTalkToolsWindow(tab: Int32? = nil) {
-        if availableInterfaces.isEmpty { refreshInterfaces() }
+        if links.interfaces.isEmpty { refreshInterfaces() }
         if let tab {
             resolverService.selectedTabIndex = tab
         }
@@ -522,8 +522,8 @@ extension AppState {
     }
 
     func openRouterActivityWindow(tab: Int32? = nil) {
-        if availableInterfaces.isEmpty { refreshInterfaces() }
-        routerService.ensureDefaultPorts(defaultInterface: selectedInterfaceName)
+        if links.interfaces.isEmpty { refreshInterfaces() }
+        routerService.ensureDefaultPorts(defaultInterface: links.defaultInterface)
         if let tab {
             routerService.selectedTabIndex = tab
         }
@@ -560,21 +560,14 @@ extension AppState {
 
     /// Open the standalone Server Address window
     func openServerAddressModal() {
-        addressDraftError = ""
         refreshSerialDevices()
-        if addressDraftInterface.isEmpty || !availableInterfaces.contains(addressDraftInterface) {
-            addressDraftInterface = selectedInterfaceName
-        }
-        if addressDraftTashTalkDevice.isEmpty {
-            if !tashTalkDevicePath.isEmpty,
-               availableSerialDevices.contains(where: { $0.path == tashTalkDevicePath }) {
-                addressDraftTashTalkDevice = tashTalkDevicePath
-            } else {
-                addressDraftTashTalkDevice = availableSerialDevices.first?.path ?? ""
-            }
-        }
-        addressDraftUseCustomTashTalkPath = false
-        showServerAddressModal = true
+        addressDraft.prepare(
+            interfaces: links.interfaces,
+            defaultInterface: links.defaultInterface,
+            serialDevices: links.serialDevices.map(\.path),
+            preferredSerialDevice: links.tashTalkDevice
+        )
+        addressDraft.isOpen = true
         SetWindowFocus.now(AfterTalkWindowID.serverAddress)
     }
 
@@ -589,6 +582,12 @@ extension AppState {
         connectionError = friendly
         showErrorAlert = true
         SetWindowFocus.now("###error_alert")
+    }
+
+    /// Remove the error alert when a new attempt starts.
+    func clearErrorAlert() {
+        connectionError = ""
+        showErrorAlert = false
     }
 
     func dismissErrorAlert() {

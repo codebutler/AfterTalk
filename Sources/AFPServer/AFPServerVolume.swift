@@ -16,20 +16,20 @@ import Glibc
 #endif
 import Logging
 public import Utilities
-import AFPProtocol
+public import AFPProtocol
 
 /// Error type for volume operations
 public struct AFPVolumeError: Error, Sendable {
     public let resultCode: Int32
     public let message: String
 
-    public init(_ code: AFPServerResultCode, _ message: String = "") {
+    public init(_ code: AFPResultCode, _ message: String = "") {
         self.resultCode = code.rawValue
         self.message = message
     }
 
     /// An error carrying a raw AFP result code (a backend that reports codes
-    /// rather than `AFPServerResultCode` cases).
+    /// rather than `AFPResultCode` cases).
     public init(resultCode: Int32, message: String = "") {
         self.resultCode = resultCode
         self.message = message
@@ -1487,7 +1487,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 let oldTypeCreator = previousFinderInfo.prefix(8)
                 let newTypeCreator = params.finderInfo.prefix(8)
                 if oldTypeCreator != newTypeCreator {
-                    let existingAux = proDOSInfoCache[foldedKey]?.auxType ?? 0
+                    let existingAux = (proDOSInfoCache[foldedKey] ?? AFPProDOSInfo.derived(
+                        fromFinderInfo: previousFinderInfo, fileName: resolvedURL.lastPathComponent
+                    )).auxType
                     proDOSInfoCache[foldedKey] = AFPProDOSInfo.derivedFromFinderInfo(
                         params.finderInfo,
                         existingAuxType: existingAux
@@ -1893,7 +1895,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             if let cachedProDOS = proDOSInfoCache[foldedKey] {
                 info.proDOSInfo = cachedProDOS.wireData
             } else {
-                info.proDOSInfo = AFPProDOSInfo.derivedFromFinderInfo(info.finderInfo).wireData
+                info.proDOSInfo = AFPProDOSInfo.derived(fromFinderInfo: info.finderInfo, fileName: info.name).wireData
             }
 
             // Classic Mac OS 9 `.LANDisk` (`LANDisk_922.pef` `.OpenImageFile @ 0x10001f08`,

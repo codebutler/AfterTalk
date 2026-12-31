@@ -1,0 +1,357 @@
+// P2PManager+Trust.swift
+// AppleTalkP2P
+//
+// Trust between peers: requests, invites, approvals, permissions, revocation and the protocol
+// version check. Native and browser builds share all of it. They differ in how a decision reaches
+// the other peer, which is behind the functions listed under "Signaling the build provides".
+
+public import AFPServer
+public import Foundation
+
+/// A verified message from the sealed Trust Inbox (`docs/P2P_PROTOCOL.md` §3.4).
+struct IncomingTrustMessage: Sendable {
+    let kind: TrustInboxKind
+    let fromPeerID: String
+    let fromEncryptionPublicKeyHex: String
+    let displayName: String
+    let zoneName: String
+    let note: String
+    let inviteToken: String?
+    /// The sender says it found this node in the public Directory.
+    let viaDirectory: Bool
+}
+
+/// Whether approving a peer also starts connecting to it.
+enum PeerLinkStart {
+    case none
+    /// Returns at once: creating an offer can take seconds and must not hold up signaling.
+    case inBackground
+    /// Returns once the offer has been sent.
+    case waitForOffer
+}
+
+// Signaling the build provides, in `P2PManager+Signaling.swift` and `P2PManager+Browser.swift`:
+//
+// - `signalTrustRequest(_:viaDirectory:)`   sends a Trust Request
+// - `signalApproval(of:link:)`              sends `trust_accepted`, and connects if asked to
+// - `openTrustedLink(to:)`                  connects to a trusted peer in the background
+// - `visitPublicPeer(_:)`                   sends `public_hello` and connects as a guest
+// - `admitGuest(_:)`                        lets in a peer that sent `public_hello`
+// - `cutOff(peerID:revoked:)`               ends the session at once and sends `trust_revoked`
+// - `endSession(peerID:)`                   ends the session at once, without a message
+// - `sayGoodbye(to:)`                       tells a peer that the disconnect is deliberate
+// - `applyBridging(for:)`                   attaches or detaches the peer's router port
+// - `sendVersionNotice(to:encryptionPublicKeyHex:)`
+// - `isVisiting(_:)`                        whether the user chose to visit this Public peer
+
+extension P2PManager {
+    // MARK: - Invites & Requests
+
+    /// Creates a single-use auto-approve invite URI (`aftertalk://peer/aft1...?invite=<token>`).
+    public func createInviteURI(
+        permissions: PeerPermissions = .defaultTrusted,
+        shareOverrides: [String: AFPShareAccessLevel] = [:],
+        expiresIn: TimeInterval = 7 * 24 * 3600
+    ) -> (uri: String, token: OneTimeInviteToken) {
+        let token = trustStore.createOneTimeInvite(
+            permissions: permissions,
+            shareOverrides: shareOverrides,
+            expiresIn: expiresIn
+        )
+        return (identity.inviteURI(token: token.token, displayName: config.displayName), token)
+    }
+
+    /// Sends a signed, sealed Trust Request to a peer given by peer code (`aft1...`), invite URI,
+    /// or the peer ID of a Directory entry.
+    @discardableResult
+    public func sendTrustRequest(
+        peerReference: String,
+        note: String = "",
+        permissions: PeerPermissions = .defaultTrusted
+    ) async throws -> PendingTrustRequest {
+        #if os(WASI)
+        if let request = try acceptManualSignal(p2pTrimASCII(peerReference), note: note, permissions: permissions) {
+            return request
+        }
+        #endif
+        let parsed = try NodeIdentity.parsePeerReference(peerReference)
+        guard parsed.peerID != identity.peerID else {
+            throw P2PIdentityError.invalidPeerCode("Cannot add your own peer code.")
+        }
+        let card = directoryCards[parsed.peerID]
+        guard let encryptionKeyHex = parsed.encryptionPublicKey?.p2pHexString ?? card?.encryptionPublicKeyHex else {
+            throw P2PIdentityError.invalidPeerCode("Peer code must include encryption key (use full aft1... code or Directory entry).")
+        }
+        return try await sendTrustRequest(
+            peerID: parsed.peerID,
+            encryptionPublicKeyHex: encryptionKeyHex,
+            displayName: parsed.displayNameHint ?? card?.displayName ?? NodeIdentity.fingerprint(forPeerID: parsed.peerID),
+            zoneName: card?.zoneName ?? "",
+            note: note,
+            permissions: permissions,
+            inviteToken: parsed.inviteToken,
+            // A bare peer ID only works for peers listed in the Directory.
+            viaDirectory: parsed.encryptionPublicKey == nil
+        )
+    }
+
+    /// Sends a Trust Request to a peer known by its keys. `viaDirectory` tells the recipient that
+    /// it was picked from the public Directory, which `.codesAndInvitesOnly` nodes refuse.
+    @discardableResult
+    public func sendTrustRequest(
+        peerID: String,
+        encryptionPublicKeyHex: String,
+        displayName: String,
+        zoneName: String = "",
+        note: String = "",
+        permissions: PeerPermissions = .defaultTrusted,
+        inviteToken: String? = nil,
+        viaDirectory: Bool = true
+    ) async throws -> PendingTrustRequest {
+        try requireSameVersion(peerID: peerID.lowercased())
+        let request = trustStore.recordOutgoingRequest(
+            peerID: peerID,
+            encryptionPublicKeyHex: encryptionPublicKeyHex,
+            displayName: displayName,
+            zoneName: zoneName,
+            note: note,
+            permissions: permissions,
+            inviteToken: inviteToken
+        )
+        try await signalTrustRequest(request, viaDirectory: viaDirectory)
+        notifCont.yield(.snapshotChanged)
+        return request
+    }
+
+    /// Connects to a Public Directory peer as a restricted guest; no approval is needed.
+    public func connectPublicGuest(peerID: String) async throws {
+        let key = peerID.lowercased()
+        try requireSameVersion(peerID: key)
+        guard let card = directoryCards[key], card.isPublicOpen else {
+            throw P2PIdentityError.invalidPeerCode("Peer is not advertising Public access.")
+        }
+        try await visitPublicPeer(card)
+        notifCont.yield(.snapshotChanged)
+    }
+
+    /// Approves a pending incoming Trust Request, tells the requester, and connects.
+    @discardableResult
+    public func approveRequest(
+        peerID: String,
+        permissions: PeerPermissions? = nil,
+        shareOverrides: [String: AFPShareAccessLevel] = [:]
+    ) async throws -> TrustedPeerRecord? {
+        guard let peer = trustStore.approveIncoming(
+            peerID: peerID, permissions: permissions, shareOverrides: shareOverrides
+        ) else { return nil }
+        await prepareBridge(for: peer)
+        await signalApproval(of: peer, link: .waitForOffer)
+        notifCont.yield(.snapshotChanged)
+        return peer
+    }
+
+    public func ignoreRequest(peerID: String) {
+        trustStore.ignoreIncoming(peerID: peerID)
+        notifCont.yield(.snapshotChanged)
+    }
+
+    public func cancelOutgoingRequest(peerID: String) {
+        trustStore.cancelOutgoingRequest(peerID: peerID)
+        notifCont.yield(.snapshotChanged)
+    }
+
+    // MARK: - Ending Trust
+
+    /// Disconnects a peer without revoking trust: closes its link, router port and AFP sessions.
+    public func disconnectPeer(peerID: String) async {
+        let key = peerID.lowercased()
+        await sayGoodbye(to: key)
+        await endSession(peerID: key)
+        notifCont.yield(.snapshotChanged)
+    }
+
+    /// Revokes trust: closes the peer's link, router port and AFP sessions at once and sends it a
+    /// sealed `trust_revoked` notice.
+    public func revokePeer(peerID: String) async {
+        let key = peerID.lowercased()
+        let existing = trustStore.trustedPeer(for: key)
+        trustStore.removeTrustedPeer(peerID: key)
+        await endTrust(peerID: key, revoked: existing)
+        if let existing {
+            notifCont.yield(.peerRevoked(peerID: key, displayName: existing.displayName))
+        }
+        notifCont.yield(.snapshotChanged)
+    }
+
+    /// Blocks a peer: like revoking, and everything it sends from now on is dropped silently.
+    public func blockPeer(peerID: String, displayName: String = "") async {
+        let key = peerID.lowercased()
+        let existing = trustStore.trustedPeer(for: key)
+        trustStore.blockPeer(peerID: key, displayName: displayName)
+        await endTrust(peerID: key, revoked: existing)
+        notifCont.yield(.snapshotChanged)
+    }
+
+    public func unblockPeer(peerID: String) {
+        trustStore.unblockPeer(peerID: peerID)
+        notifCont.yield(.snapshotChanged)
+    }
+
+    private func endTrust(peerID key: String, revoked: TrustedPeerRecord?) async {
+        await cutOff(peerID: key, revoked: revoked)
+        // The automatic bridge may have run only for this peer.
+        if revoked?.permissions.allowRouterBridge == true {
+            await reconcileAutoLANBridge()
+        }
+    }
+
+    // MARK: - Permissions
+
+    /// Changes a peer's permissions (AppleShare, printing, router bridge) without restarting the
+    /// router or dropping the link.
+    public func updatePeerPermissions(peerID: String, _ mutate: @Sendable (inout PeerPermissions) -> Void) async {
+        let key = peerID.lowercased()
+        trustStore.updatePermissions(peerID: key, mutate)
+        guard let updated = trustStore.trustedPeer(for: key) else { return }
+
+        if !updated.permissions.allowAppleShare {
+            await attachedAFPServer?.disconnectPeer(peerID: key)
+        }
+        await datagramService.updatePeerPolicy(
+            peerID: key, policy: updated.permissions.toRouterPolicy(isPublicGuest: false)
+        )
+        // The first bridged peer starts the automatic bridge, the last one to go stops it.
+        await prepareBridge(for: updated)
+        await applyBridging(for: updated)
+        if !updated.permissions.allowRouterBridge {
+            await reconcileAutoLANBridge()
+        }
+        notifCont.yield(.snapshotChanged)
+    }
+
+    /// Sets a per-share override (nil for the default, hidden, read-only, read and write).
+    public func setShareOverride(peerID: String, shareName: String, level: AFPShareAccessLevel?) async {
+        let key = peerID.lowercased()
+        trustStore.setShareOverride(peerID: key, shareName: shareName, level: level)
+        // Open files of a share that is now hidden must not linger.
+        if level == .hidden {
+            await attachedAFPServer?.disconnectPeer(peerID: key)
+        }
+        notifCont.yield(.snapshotChanged)
+    }
+
+    private func prepareBridge(for peer: TrustedPeerRecord) async {
+        if peer.permissions.allowRouterBridge {
+            await reconcileAutoLANBridge()
+        }
+    }
+
+    // MARK: - Incoming Trust Messages
+
+    /// Acts on a Trust Inbox message. The caller has checked its signature, recipient, age and
+    /// proof of work, that it is new, and that its sender is not blocked.
+    func handleTrustMessage(_ message: IncomingTrustMessage) async {
+        switch message.kind {
+        case .trustRequest:
+            await handleTrustRequest(message)
+
+        case .trustAccepted:
+            guard let peer = trustStore.markOutgoingAccepted(
+                peerID: message.fromPeerID,
+                encryptionPublicKeyHex: message.fromEncryptionPublicKeyHex,
+                displayName: message.displayName,
+                zoneName: message.zoneName
+            ) else { return }
+            await prepareBridge(for: peer)
+            await openTrustedLink(to: peer)
+            notifCont.yield(.trustAccepted(peer))
+            notifCont.yield(.snapshotChanged)
+
+        case .trustRevoked:
+            guard let existing = trustStore.trustedPeer(for: message.fromPeerID) else { return }
+            await endSession(peerID: existing.peerID)
+            notifCont.yield(.peerRevoked(peerID: existing.peerID, displayName: existing.displayName))
+            notifCont.yield(.snapshotChanged)
+
+        case .publicHello:
+            guard config.visibility == .publicOpen else { return }
+            if let trusted = trustStore.trustedPeer(for: message.fromPeerID) {
+                // Never downgrade a trusted peer to a guest.
+                await openTrustedLink(to: trusted)
+            } else {
+                await admitGuest(message)
+            }
+        }
+    }
+
+    private func handleTrustRequest(_ message: IncomingTrustMessage) async {
+        let outcome = trustStore.recordIncomingRequest(
+            peerID: message.fromPeerID,
+            encryptionPublicKeyHex: message.fromEncryptionPublicKeyHex,
+            displayName: message.displayName,
+            zoneName: message.zoneName,
+            note: message.note,
+            inviteToken: message.inviteToken,
+            privacyPolicy: config.privacyPolicy,
+            viaDirectory: message.viaDirectory
+        )
+        switch outcome {
+        case .queued(let request):
+            notifCont.yield(.incomingTrustRequest(request))
+            notifCont.yield(.snapshotChanged)
+        case .autoApprovedByInvite(let peer):
+            await prepareBridge(for: peer)
+            await signalApproval(of: peer, link: .inBackground)
+            notifCont.yield(.trustAutoApproved(peer))
+            notifCont.yield(.snapshotChanged)
+        case .alreadyTrusted(let peer):
+            await signalApproval(of: peer, link: .none)
+        case .ignored:
+            break
+        }
+    }
+
+    // MARK: - Protocol Version Check (`docs/P2P_PROTOCOL.md` §3.0)
+
+    /// Records the version a peer proved to have, and reports a mismatch once if this side wants
+    /// to reach the peer.
+    func recordPeerVersion(_ version: Int, peerID: String) {
+        guard version != P2PProtocol.version else {
+            versionTracker.forget(peerID: peerID)
+            return
+        }
+        let trusted = trustStore.trustedPeer(for: peerID)
+        let request = trustStore.outgoingRequests.first { $0.peerID == peerID }
+        guard trusted != nil || request != nil || isVisiting(peerID),
+              let problem = versionTracker.record(version: version, peerID: peerID) else { return }
+        let name = trusted?.displayName ?? request?.displayName ?? directoryCards[peerID]?.displayName
+            ?? NodeIdentity.fingerprint(forPeerID: peerID)
+        notifCont.yield(.peerIncompatible(peerID: peerID, displayName: name, problem: problem))
+        notifCont.yield(.snapshotChanged)
+    }
+
+    /// Called before each attempt to reach a peer. Refuses one that is listed with another
+    /// version, and lets an earlier answer from an unlisted one be reported again.
+    private func requireSameVersion(peerID: String) throws {
+        if let problem = directoryCards[peerID]?.versionProblem {
+            throw P2PIdentityError.incompatibleVersion(problem)
+        }
+        versionTracker.forget(peerID: peerID)
+    }
+
+    /// A peer says that it could not read a message of ours. The notice has been verified.
+    func handleVersionNotice(version: Int, from peerID: String) async {
+        recordPeerVersion(version, peerID: peerID)
+        // A visit to a Public peer ends here. Requests and trust stay: the peer may update.
+        if isVisiting(peerID), !trustStore.isTrusted(peerID) {
+            await endSession(peerID: peerID)
+        }
+    }
+
+    /// Tells a peer on another version why its message had no effect, within limits.
+    func answerOtherVersion(_ version: Int, from peerID: String, encryptionPublicKeyHex: String) async {
+        guard Data(canonicalPeerID: peerID) != nil,
+              versionNoticeLimiter.allows(peerID: peerID, peerVersion: version) else { return }
+        await sendVersionNotice(to: peerID, encryptionPublicKeyHex: encryptionPublicKeyHex)
+    }
+}

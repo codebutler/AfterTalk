@@ -5,6 +5,7 @@
 // metadata, resource fork, icon, and archive (`mac_*`) tools under the `core` profile.
 
 #if !os(WASI)
+import AfterTalkDaemon
 import Foundation
 import ClassicMacArchives
 import MCP
