@@ -110,7 +110,7 @@ struct HelperConnectionTests {
 @Suite("Helper: who may use it")
 struct HelperPolicyTests {
     @Test("macOS accepts the rule for callers, and the rule turns other programs away")
-    func otherProgramsAreRefused() throws {
+    func otherProgramsAreRefused() {
         let rule = XPCPeerPolicy.codeSigningRequirement(teamID: "ABCDE12345")
         var requirement: SecRequirement?
         #expect(SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess)
@@ -118,7 +118,8 @@ struct HelperPolicyTests {
         // The program that runs this test is not one of the callers.
         var program: SecCode?
         #expect(SecCodeCopySelf([], &program) == errSecSuccess)
-        #expect(SecCodeCheckValidity(try #require(program), [], try #require(requirement)) != errSecSuccess)
+        guard let program, let requirement else { return }
+        #expect(SecCodeCheckValidity(program, [], requirement) != errSecSuccess)
     }
 }
 
