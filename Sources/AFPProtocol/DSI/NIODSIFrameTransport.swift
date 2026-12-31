@@ -25,6 +25,7 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
     private let port: UInt16
     private let unixSocketPath: String?
     private let eventLoopGroup: any EventLoopGroup
+    private let onConnectionLost: (@Sendable () -> Void)?
 
     private var channel: (any Channel)?
     private var isConnected = false
@@ -47,11 +48,14 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
 
     // MARK: - Initialization
 
-    public init(host: String, port: UInt16 = 548) {
+    /// - Parameter onConnectionLost: Called once when an open connection ends, also when nobody waits
+    ///   in `recv()`. Not called for `disconnect()`.
+    public init(host: String, port: UInt16 = 548, onConnectionLost: (@Sendable () -> Void)? = nil) {
         self.host = host
         self.port = port
         self.unixSocketPath = nil
         self.eventLoopGroup = NIOSingletons.posixEventLoopGroup
+        self.onConnectionLost = onConnectionLost
     }
 
     /// Initialize with a Unix domain socket path
@@ -60,6 +64,7 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
         self.port = 0
         self.unixSocketPath = unixSocketPath
         self.eventLoopGroup = NIOSingletons.posixEventLoopGroup
+        self.onConnectionLost = nil
     }
 
     // MARK: - DSIFrameTransport
@@ -127,7 +132,8 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
                 throw DSIError.connectionClosed
             }
             channel = newChannel
-            isConnected = true
+            // The server may have hung up already. Its last frames can still be read.
+            isConnected = channelError == nil
             logger.info("Connected to \(self.host):\(self.port)")
         } catch {
             continuation.finish()
@@ -220,13 +226,14 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
         for waiter in pendingWaiters {
             waiter.resume(throwing: error ?? DSIError.connectionClosed)
         }
+        onConnectionLost?()
     }
 }
 
 // MARK: - Back-Pressure
 
 /// Counts the frames between the network and `recv()`, so that a server that sends faster than the
-/// caller reads can't fill memory. The limits are those of the macOS helper's `DSIHandler`.
+/// caller reads can't fill memory.
 final class FrameBacklog: @unchecked Sendable {
     static let maxFrames = 64
     static let maxBytes = 8 * 1024 * 1024

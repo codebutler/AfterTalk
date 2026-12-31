@@ -295,13 +295,13 @@ struct DiskImageVolumeTests {
             _ = try await fragFork.write(offset: 0, data: Data([1, 2, 3]))
             Issue.record("Expected kFPVolLocked on fork.write")
         } catch let err as AFPVolumeError {
-            #expect(err.resultCode == AFPServerResultCode.volLocked.rawValue)
+            #expect(err.resultCode == AFPResultCode.volLocked.rawValue)
         }
         do {
             try await fragFork.setLength(10)
             Issue.record("Expected kFPVolLocked on fork.setLength")
         } catch let err as AFPVolumeError {
-            #expect(err.resultCode == AFPServerResultCode.volLocked.rawValue)
+            #expect(err.resultCode == AFPResultCode.volLocked.rawValue)
         }
         try await fragFork.close()
 
@@ -326,7 +326,7 @@ struct DiskImageVolumeTests {
                 try await call()
                 Issue.record("Expected kFPVolLocked (-5031)")
             } catch let err as AFPVolumeError {
-                #expect(err.resultCode == AFPServerResultCode.volLocked.rawValue)
+                #expect(err.resultCode == AFPResultCode.volLocked.rawValue)
             }
         }
     }
@@ -495,35 +495,35 @@ struct DiskImageVolumeTests {
             try await client.createFile(volumeID: volID, directoryID: 2, name: "Blocked.txt")
             Issue.record("Expected createFile on disk image to fail with kFPVolLocked (-5031)")
         } catch AFPError.afpError(let code, _) {
-            #expect(code == AFPServerResultCode.volLocked.rawValue)
+            #expect(code == AFPResultCode.volLocked.rawValue)
         }
 
         do {
             _ = try await client.createDirectory(volumeID: volID, directoryID: 2, name: "BlockedDir")
             Issue.record("Expected createDirectory on disk image to fail with kFPVolLocked (-5031)")
         } catch AFPError.afpError(let code, _) {
-            #expect(code == AFPServerResultCode.volLocked.rawValue)
+            #expect(code == AFPResultCode.volLocked.rawValue)
         }
 
         do {
             try await client.delete(volumeID: volID, directoryID: 2, path: "Read Me")
             Issue.record("Expected delete on disk image to fail with kFPVolLocked (-5031)")
         } catch AFPError.afpError(let code, _) {
-            #expect(code == AFPServerResultCode.volLocked.rawValue)
+            #expect(code == AFPResultCode.volLocked.rawValue)
         }
 
         do {
             try await client.rename(volumeID: volID, directoryID: 2, oldPath: "Read Me", newName: "Changed")
             Issue.record("Expected rename on disk image to fail with kFPVolLocked (-5031)")
         } catch AFPError.afpError(let code, _) {
-            #expect(code == AFPServerResultCode.volLocked.rawValue)
+            #expect(code == AFPResultCode.volLocked.rawValue)
         }
 
         do {
             _ = try await client.openFork(volumeID: volID, directoryID: 2, path: "Read Me", resourceFork: false, accessMode: .readWrite)
             Issue.record("Expected write-mode openFork on disk image to fail with kFPVolLocked (-5031)")
         } catch AFPError.afpError(let code, _) {
-            #expect(code == AFPServerResultCode.volLocked.rawValue)
+            #expect(code == AFPResultCode.volLocked.rawValue)
         }
 
         try await client.closeVolume(volID)
@@ -540,11 +540,11 @@ struct DiskImageVolumeTests {
         // Check AFP 1.1 (volLocked -> kFPAccessDenied -5000, attributes bit 0 only)
         // vs AFP 2.0 / 2.1 / 2.2 / 3.2 (volLocked -> kFPVolLocked -5031)
         let versions: [(wire: String, expectVolLockedCode: Int32, expectCatSearchAttr: Bool, isAFP3: Bool)] = [
-            ("AFPVersion 1.1", AFPServerResultCode.accessDenied.rawValue, false, false),
-            ("AFPVersion 2.0", AFPServerResultCode.volLocked.rawValue, false, false),
-            ("AFPVersion 2.1", AFPServerResultCode.volLocked.rawValue, true, false),
-            ("AFP2.2", AFPServerResultCode.volLocked.rawValue, true, false),
-            ("AFP3.2", AFPServerResultCode.volLocked.rawValue, true, true),
+            ("AFPVersion 1.1", AFPResultCode.accessDenied.rawValue, false, false),
+            ("AFPVersion 2.0", AFPResultCode.volLocked.rawValue, false, false),
+            ("AFPVersion 2.1", AFPResultCode.volLocked.rawValue, true, false),
+            ("AFP2.2", AFPResultCode.volLocked.rawValue, true, false),
+            ("AFP3.2", AFPResultCode.volLocked.rawValue, true, true),
         ]
 
         for v in versions {
@@ -597,7 +597,7 @@ struct DiskImageVolumeTests {
                 )
                 let catResp = await send(searchReq.encode(), to: handler, session: session)
                 // EOF reached after returning the 1 matching file
-                #expect(catResp.errorCode == AFPServerResultCode.eofErr.rawValue)
+                #expect(catResp.errorCode == AFPResultCode.eofErr.rawValue)
                 let parsed = try AFPCatSearchReply.decode(from: catResp.payload, isExtended: false)
                 #expect(parsed.matches.count == 1)
                 #expect(parsed.matches[0].parentDirID == 17)
@@ -623,7 +623,7 @@ struct DiskImageVolumeTests {
                     spec2: AFPCatSearchSpec(finderInfo: maskFI)
                 )
                 let catExtResp = await send(searchExtReq.encode(), to: handler, session: session)
-                #expect(catExtResp.errorCode == AFPServerResultCode.eofErr.rawValue)
+                #expect(catExtResp.errorCode == AFPResultCode.eofErr.rawValue)
                 let parsed = try AFPCatSearchReply.decode(from: catExtResp.payload, isExtended: true)
                 #expect(parsed.matches.count == 1)
                 #expect(parsed.matches[0].nodeID == 20)

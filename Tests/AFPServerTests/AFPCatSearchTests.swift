@@ -428,7 +428,7 @@ struct AFPCatSearchTests {
             AFPCatSearchRequest(volumeID: 1, requestedMatches: 5, fileResultBitmap: 0x0042, dirResultBitmap: 0, requestBitmap: 0).encode(),
             to: h11, session: s11
         )
-        #expect(cs11.errorCode == AFPServerResultCode.callNotSupported.rawValue)
+        #expect(cs11.errorCode == AFPResultCode.callNotSupported.rawValue)
 
         // AFP 2.0: kSupportsCatSearch MUST be 0, and FPCatSearch MUST return -5024
         let (h20, s20) = await makeSession(version: "AFPVersion 2.0", volumes: [vol], supportsAFP3: false)
@@ -440,7 +440,7 @@ struct AFPCatSearchTests {
             AFPCatSearchRequest(volumeID: 1, requestedMatches: 5, fileResultBitmap: 0x0042, dirResultBitmap: 0, requestBitmap: 0).encode(),
             to: h20, session: s20
         )
-        #expect(cs20.errorCode == AFPServerResultCode.callNotSupported.rawValue)
+        #expect(cs20.errorCode == AFPResultCode.callNotSupported.rawValue)
 
         // AFP 2.1: kSupportsCatSearch (0x0008) MUST be set; FPCatSearchExt MUST return -5024
         let (h21, s21) = await makeSession(version: "AFPVersion 2.1", volumes: [vol], supportsAFP3: false)
@@ -452,7 +452,7 @@ struct AFPCatSearchTests {
             AFPCatSearchRequest(isExtended: true, volumeID: 1, requestedMatches: 5, fileResultBitmap: 0x2002, dirResultBitmap: 0, requestBitmap: 0).encode(),
             to: h21, session: s21
         )
-        #expect(extOn21.errorCode == AFPServerResultCode.callNotSupported.rawValue)
+        #expect(extOn21.errorCode == AFPResultCode.callNotSupported.rawValue)
 
         // AFP 3.2: kSupportsCatSearch (0x0008) MUST be set alongside AFP 3.x volume attributes
         let (h32, s32) = await makeSession(version: "AFP3.2", volumes: [vol], supportsAFP3: true)
@@ -508,7 +508,7 @@ struct AFPCatSearchTests {
             spec1: AFPCatSearchSpec(longName: "readme.txt")
         )
         let exactResp = await send(exactReq.encode(), to: handler, session: session)
-        #expect(exactResp.errorCode == AFPServerResultCode.eofErr.rawValue)
+        #expect(exactResp.errorCode == AFPResultCode.eofErr.rawValue)
         let exactReply = try AFPCatSearchReply.decode(from: exactResp.payload, isExtended: false)
         #expect(exactReply.actualCount == 1)
         #expect(exactReply.matches[0].longName == "ReadMe.txt")
@@ -533,7 +533,7 @@ struct AFPCatSearchTests {
             spec1: AFPCatSearchSpec(longName: "readme")
         )
         let partialResp = await send(partialReq.encode(), to: handler, session: session)
-        #expect(partialResp.errorCode == AFPServerResultCode.eofErr.rawValue)
+        #expect(partialResp.errorCode == AFPResultCode.eofErr.rawValue)
         let partialReply = try AFPCatSearchReply.decode(from: partialResp.payload, isExtended: false)
         #expect(Set(partialReply.matches.compactMap(\.longName)) == ["ReadMe.txt", "My README Notes"])
 
@@ -580,7 +580,7 @@ struct AFPCatSearchTests {
                 spec1: AFPCatSearchSpec(longName: text)
             )
             let response = await send(request.encode(), to: handler, session: session)
-            #expect(response.errorCode == AFPServerResultCode.eofErr.rawValue)
+            #expect(response.errorCode == AFPResultCode.eofErr.rawValue)
             let reply = try AFPCatSearchReply.decode(from: response.payload, isExtended: false)
             #expect(reply.matches.compactMap(\.longName).sorted() == expected)
         }
@@ -610,7 +610,7 @@ struct AFPCatSearchTests {
             spec1: AFPCatSearchSpec(utf8Name: "architecture_review_cafe\u{0301}")
         )
         let resp = await send(partialReq.encode(), to: handler, session: session)
-        #expect(resp.errorCode == AFPServerResultCode.eofErr.rawValue)
+        #expect(resp.errorCode == AFPResultCode.eofErr.rawValue)
 
         // Verify 2-byte exclusive StructLength in FPCatSearchExt reply record (starts at byte 24)
         let structLen = Int((UInt16(resp.payload[24]) << 8) | UInt16(resp.payload[25]))
@@ -911,7 +911,7 @@ struct AFPCatSearchTests {
             )
             let resp = await send(req.encode(), to: handler, session: session)
             lastError = resp.errorCode
-            #expect(lastError == 0 || lastError == AFPServerResultCode.eofErr.rawValue)
+            #expect(lastError == 0 || lastError == AFPResultCode.eofErr.rawValue)
 
             let reply = try AFPCatSearchReply.decode(from: resp.payload, isExtended: false)
             collectedNames.append(contentsOf: reply.matches.compactMap(\.longName))
@@ -920,7 +920,7 @@ struct AFPCatSearchTests {
         } while lastError == 0 && pageCount < 10
 
         #expect(pageCount == 3)
-        #expect(lastError == AFPServerResultCode.eofErr.rawValue)
+        #expect(lastError == AFPResultCode.eofErr.rawValue)
         #expect(collectedNames.count == 5)
         #expect(Set(collectedNames) == ["Match_1.txt", "Match_2.txt", "Match_3.txt", "Match_4.txt", "Match_5.txt"])
     }
@@ -970,7 +970,7 @@ struct AFPCatSearchTests {
         } while lastCode == 0 && pages < 10
 
         #expect(pages >= 3)
-        #expect(lastCode == AFPServerResultCode.eofErr.rawValue)
+        #expect(lastCode == AFPResultCode.eofErr.rawValue)
         #expect(collected.count == 6)
         #expect(Set(collected).count == 6)
     }
@@ -1016,7 +1016,7 @@ struct AFPCatSearchTests {
             requestBitmap: 0
         )
         let page2Resp = await send(page2Req.encode(), to: handler, session: session)
-        #expect(page2Resp.errorCode == AFPServerResultCode.catalogChanged.rawValue)
+        #expect(page2Resp.errorCode == AFPResultCode.catalogChanged.rawValue)
         #expect(page2Resp.payload.isEmpty)
     }
 
@@ -1063,7 +1063,7 @@ struct AFPCatSearchTests {
             to: handler,
             session: session
         )
-        #expect(page2Resp.errorCode == AFPServerResultCode.catalogChanged.rawValue)
+        #expect(page2Resp.errorCode == AFPResultCode.catalogChanged.rawValue)
         #expect(page2Resp.payload.isEmpty)
     }
 

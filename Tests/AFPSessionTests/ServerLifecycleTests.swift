@@ -341,7 +341,7 @@ struct DesktopDatabaseTests {
         for desktop in [InMemoryDesktopDatabase() as (any AFPDesktopDatabase)?, DecliningDesktop(), nil] {
             let r = await finderSequence(desktop: desktop)
             let codes = r.map(\.errorCode)
-            let notFound = AFPServerResultCode.itemNotFound.rawValue
+            let notFound = AFPResultCode.itemNotFound.rawValue
             #expect(codes == [0, 0, 0, notFound, 0, 0, 0, 0, 0, 0, 0, 0, notFound, notFound, 0], "\(String(describing: desktop))")
             #expect(r[2].payload == Data([0, 1]))
             #expect(r[5].payload == Data([UInt8](repeating: 0x5A, count: 256)))
@@ -372,7 +372,7 @@ struct DesktopDatabaseTests {
         let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: [volume, locked], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false), 2: AFPVolumeAccess(guestReadOnly: false)])
         await handler.run()
         let codes = await session.responses.map(\.errorCode)
-        #expect(codes == [0, 0, 0, 0, AFPServerResultCode.objectExists.rawValue, AFPServerResultCode.volLocked.rawValue])
+        #expect(codes == [0, 0, 0, 0, AFPResultCode.objectExists.rawValue, AFPResultCode.volLocked.rawValue])
         let copied = try await inner.getFileDirParams(directoryID: 2, path: "Doc copy").nodeID
         #expect(await inner.fork(copied, resource: false) == Data("data fork".utf8))
         #expect(await inner.fork(copied, resource: true) == Data(repeating: 7, count: 70_000))
