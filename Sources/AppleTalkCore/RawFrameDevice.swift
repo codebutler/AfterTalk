@@ -12,8 +12,7 @@ public import Foundation
 public protocol RawFrameDevice: Sendable {
     /// Read every frame available now. Returns an empty array if none.
     ///
-    /// BPF and AF_PACKET devices block here for their short read timeout,
-    /// which is what paces the read loops above them.
+    /// Never blocks: a reader that got nothing waits in ``waitForFrames(until:)``.
     func readFrames() throws -> [Data]
 
     /// Write one Ethernet frame.
@@ -24,12 +23,10 @@ public protocol RawFrameDevice: Sendable {
 
     /// Wait for frames after `readFrames()` returned none.
     ///
-    /// A device whose reads block for a timeout has already waited, and
-    /// returns `false` at once: the caller treats the read as "nothing yet",
-    /// exactly as before this method existed. A device with no blocking read
-    /// suspends until a frame arrives, `deadline` passes (`nil`: no
-    /// deadline) or the task is cancelled, and returns `true`: the caller
-    /// should read again.
+    /// Suspends until a frame arrives, `deadline` passes (`nil`: no deadline)
+    /// or the task is cancelled, and returns `true`: the caller should read
+    /// again. A device that cannot wait returns `false` at once (the default),
+    /// and the caller must pause by itself before it reads again.
     func waitForFrames(until deadline: ContinuousClock.Instant?) async throws -> Bool
 
     /// Optional device-owned 6-byte Ethernet MAC address.

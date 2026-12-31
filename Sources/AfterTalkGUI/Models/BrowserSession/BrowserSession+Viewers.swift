@@ -19,8 +19,8 @@ extension BrowserSession {
         let forkLen = resourceFork ? item.resourceForkLength : item.dataForkLength
         let dirID = directoryID(for: item)
         do {
-            let forkRef = try await client.openFork(
-                volumeID: volumeID,
+            let forkRef = try await Self.openFork(
+                client: client, volumeID: volumeID,
                 directoryID: dirID,
                 path: item.name,
                 resourceFork: resourceFork,

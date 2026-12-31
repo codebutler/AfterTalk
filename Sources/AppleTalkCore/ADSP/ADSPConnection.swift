@@ -412,7 +412,8 @@ public actor ADSPConnection {
         }
 
         // Start a fresh RTT measurement if this ACK flushed new data packets.
-        if rttMeasurement == nil, stateMachine.hasUnackedSendData,
+        // Repeated data is not measured (Karn's algorithm).
+        if rttMeasurement == nil, stateMachine.hasUnackedSendData, !stateMachine.isRecoveringFromLoss,
            actions.contains(where: { if case .send(let p, _) = $0, case .data = p.body { return true }; return false }) {
             rttMeasurement = (targetSeq: stateMachine.sendSeq, sentAt: now)
         }
@@ -423,6 +424,7 @@ public actor ADSPConnection {
            source == stateMachine.remoteAddress,
            packet.header.sourceConnID == stateMachine.remoteConnID {
             probeDeadline = now.advanced(by: configuration.probeInterval)
+            packetsFromPeer &+= 1
         }
 
         // Restart the adaptive retransmit timer whenever unacked/unsent data begins or ACK progresses.
@@ -450,6 +452,22 @@ public actor ADSPConnection {
 
         await executeActions(actions, now: now)
         rescheduleTimer(now: now)
+    }
+
+    /// Packets this connection got from its peer.
+    private var packetsFromPeer: UInt64 = 0
+
+    /// Probe the peer and tell whether anything came from it before the last probe was `interval`
+    /// old ("Half-open connections and the connection timer", p. 12-5).
+    func isPeerAlive(probes: Int = 3, interval: Duration = .seconds(1)) async -> Bool {
+        let heardBefore = packetsFromPeer
+        for _ in 0..<probes {
+            await executeActions(stateMachine.probe(), now: .now)
+            try? await Task.sleep(for: interval)
+            if stateMachine.state == .closed || Task.isCancelled { return false }
+            if packetsFromPeer != heardBefore { return true }
+        }
+        return false
     }
 
     // MARK: - Public Data Stream API

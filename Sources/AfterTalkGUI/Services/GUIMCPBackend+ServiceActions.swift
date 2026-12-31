@@ -490,10 +490,13 @@ extension GUIMCPBackend {
                 guard let sessionIDInt = p["session_id"]?.intValue else {
                     throw AfterTalkMCPError.invalidArgument("'session_id' (integer) is required for disconnect_session.")
                 }
+                guard let sessionID = UInt32(exactly: sessionIDInt) else {
+                    throw AfterTalkMCPError.invalidArgument("'session_id' must be from 0 to \(UInt32.max).")
+                }
                 let grace = p["grace_seconds"]?.intValue
                 let msg = p["message"]?.stringValue
                 let disconnected = await appState.fileSharingService.disconnectSession(
-                    id: UInt32(max(0, sessionIDInt)),
+                    id: sessionID,
                     graceSeconds: grace,
                     message: msg
                 )

@@ -822,6 +822,30 @@ public final class TrustStore: @unchecked Sendable {
         }
     }
 
+    /// Gives a share that is being renamed the per-peer levels it has under its old name, also in
+    /// unused invites. Levels left over from an earlier share of the new name are dropped. Call
+    /// ``removeShareOverrides(shareName:)`` for the old name once nothing uses it any more.
+    public func copyShareOverrides(from oldName: String, to newName: String) {
+        guard oldName != newName else { return }
+        change {
+            for idx in state.trustedPeers.indices {
+                state.trustedPeers[idx].shareOverrides[newName] = state.trustedPeers[idx].shareOverrides[oldName]
+            }
+            for idx in state.inviteTokens.indices {
+                state.inviteTokens[idx].presetShareOverrides[newName] = state.inviteTokens[idx].presetShareOverrides[oldName]
+            }
+            persistLocked()
+        }
+    }
+
+    public func removeShareOverrides(shareName: String) {
+        change {
+            for idx in state.trustedPeers.indices { state.trustedPeers[idx].shareOverrides[shareName] = nil }
+            for idx in state.inviteTokens.indices { state.inviteTokens[idx].presetShareOverrides[shareName] = nil }
+            persistLocked()
+        }
+    }
+
     public func touchLastSeen(peerID: String, displayName: String? = nil, zoneName: String? = nil) {
         let key = peerID.lowercased()
         change {

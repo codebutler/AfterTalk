@@ -210,9 +210,10 @@ public actor DialInAutoSession {
             await stream.close()
             phase = .disconnected
             publishPreHandoffSnapshot()
-            onEnded?(id)
         }
 
+        // The child also reports its end, but `handleChildEnded` ignores that once stopped.
+        onEnded?(id)
         resumeWaiters()
     }
 
@@ -266,6 +267,7 @@ public actor DialInAutoSession {
                 stream: fwd,
                 configuration: directARAP,
                 routerBridge: routerBridge,
+                initialConnectSpeed: connectSpeed,
                 onUpdate: onUpdate,
                 onEnded: { [weak self] endedID in
                     Task { await self?.handleChildEnded(endedID) }
@@ -301,15 +303,15 @@ public actor DialInAutoSession {
             } else if let pppChild {
                 await pppChild.waitForCompletion()
             }
-            if !isStopped {
-                isStopped = true
-                resumeWaiters()
-            }
+            // The child reports its end from a task that may come later, or never if it did not start.
+            await handleChildEnded(id)
             return
         }
         await stop(reason: .ok, message: "Remote closed connection.")
     }
 
+    /// Ends this session after its ARAP or PPP child, and reports that once: `ARAPServer` frees the
+    /// session's place only when it hears of the end.
     private func handleChildEnded(_ endedID: String) async {
         guard !isStopped else { return }
         isStopped = true

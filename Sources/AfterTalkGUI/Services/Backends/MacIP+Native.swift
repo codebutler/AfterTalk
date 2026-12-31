@@ -174,7 +174,14 @@ extension MacIPGatewayService {
         gatewayTask = nil
         if let active = gateway {
             gateway = nil
-            pendingStopTask = Task { await active.stop() }
+            let token = runToken
+            pendingStopTask = Task { [weak self] in
+                await active.stop()
+                guard let self, self.runToken == token else { return }
+                self.statusMessage = "MacIP Gateway is off."
+            }
+        } else {
+            statusMessage = "MacIP Gateway is off."
         }
         leases = []
         activeTCPConnections = 0

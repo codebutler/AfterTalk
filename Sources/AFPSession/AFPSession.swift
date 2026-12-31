@@ -988,29 +988,33 @@ public actor AFPSession {
             accessMode: .write
         )
 
-        defer {
-            Task { try? await client.closeFork(forkRef) }
+        // Closed before this returns: a caller that deletes the file after a failed upload would
+        // otherwise find it still open (`kFPFileBusy`, -5010).
+        do {
+            var offset = 0
+            let chunkSize = max(1, min(AFPConstants.writeChunkSize, await client.maximumWriteSize))
+
+            while offset < data.count {
+                let start = data.index(data.startIndex, offsetBy: offset)
+                let chunk = Data(data[start...].prefix(chunkSize))
+
+                // A server may take less than it was sent (FPWrite returns the offset after the last
+                // byte written); `writeExt` sends the rest again until all of the chunk is stored.
+                _ = try await client.writeExt(forkRefNum: forkRef, offset: Int64(offset), data: chunk)
+
+                offset += chunk.count
+                progress?.update(
+                    bytesTransferred: baseProgress + Int64(offset),
+                    totalBytes: totalSize
+                )
+            }
+
+            try await client.flushFork(forkRef)
+        } catch {
+            try? await client.closeFork(forkRef)
+            throw error
         }
-
-        var offset = 0
-        let chunkSize = max(1, min(AFPConstants.writeChunkSize, await client.maximumWriteSize))
-
-        while offset < data.count {
-            let start = data.index(data.startIndex, offsetBy: offset)
-            let chunk = Data(data[start...].prefix(chunkSize))
-
-            // A server may take less than it was sent (FPWrite returns the offset after the last
-            // byte written); `writeExt` sends the rest again until all of the chunk is stored.
-            _ = try await client.writeExt(forkRefNum: forkRef, offset: Int64(offset), data: chunk)
-
-            offset += chunk.count
-            progress?.update(
-                bytesTransferred: baseProgress + Int64(offset),
-                totalBytes: totalSize
-            )
-        }
-
-        try await client.flushFork(forkRef)
+        try? await client.closeFork(forkRef)
     }
 }
 

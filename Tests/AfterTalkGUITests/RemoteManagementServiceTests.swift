@@ -59,6 +59,31 @@ struct RemoteManagementServiceTests {
         #expect(service.selectedAdminIndex == -1 && service.errorMessage.isEmpty)
     }
 
+    @Test("Saving one switch does not undo another that was changed on the admin page")
+    func keepsOtherSwitches() async throws {
+        var config = DaemonConfig()
+        config.remoteManagement.enabled = true
+        config.remoteManagement.authorizedAdmins = [admin("alice"), admin("bob")]
+        let url = try makeConfigURL(config)
+        let service = RemoteManagementService(configURL: url)
+        service.selectedAdminIndex = 1
+
+        // The admin page turns the service off while the settings window still shows it on.
+        try await DaemonConfigStore.update(at: url) {
+            $0.remoteManagement.enabled = false
+            $0.remoteManagement.authorizedAdmins.removeAll { $0.label == "alice" }
+        }
+        service.allowMCPTunneling.toggle()
+        service.persistConfig()
+        await service.lastSave?.value
+
+        let saved = try DaemonConfigStore.load(from: url).remoteManagement
+        #expect(!saved.enabled && saved.allowMCPTunneling != config.remoteManagement.allowMCPTunneling)
+        // The window follows: the switch, and the selected key in its new row.
+        #expect(!service.isRunning)
+        #expect(service.selectedAdminIndex == 0 && service.authorizedAdmins[0].label == "bob")
+    }
+
     @Test("Editing an invite changes only that invite and never brings back a used one")
     func pendingInvite() async throws {
         let (_, pending, created) = try AdminPairingAuthority.generateInvite(

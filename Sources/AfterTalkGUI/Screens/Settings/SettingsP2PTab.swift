@@ -251,12 +251,7 @@ extension SettingsScreen {
                 Button("Remove Peer", size: ImVec2(peerBtnW, 0)) { [self] in
                     if let peer = selectedTrustedPeer {
                         p2p.revokePeer(peer)
-                        let remaining = snap.trustedPeers.count - 1
-                        if remaining <= 0 {
-                            p2p.selectedTrustedIndex = -1
-                        } else if Int(p2p.selectedTrustedIndex) >= remaining {
-                            p2p.selectedTrustedIndex = Int32(remaining - 1)
-                        }
+                        p2p.selectedPeerID = nil
                     }
                 }
             }
@@ -267,10 +262,7 @@ extension SettingsScreen {
 
     @UIBuilder private func renderP2PTrustedTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
         let tableHeight = max(140, (UI.contentRegionAvail.y - 34).rounded(.down))
-        let selectedTrustedPeer: TrustedPeerRecord? = {
-            let idx = Int(p2p.selectedTrustedIndex)
-            return (idx >= 0 && idx < snap.trustedPeers.count) ? snap.trustedPeers[idx] : nil
-        }()
+        let selectedTrustedPeer = snap.trustedPeers.first { $0.peerID == p2p.selectedPeerID }
         ListFontScope { [self] in
             Table(
                 "##p2p_trusted_table",
@@ -294,7 +286,7 @@ extension SettingsScreen {
                     ForEachIndex(0..<snap.trustedPeers.count) { i in
                         let peer = snap.trustedPeers[i]
                         let connState = snap.connectionStates[peer.peerID] ?? .offline
-                        let isSel = (p2p.selectedTrustedIndex == Int32(i))
+                        let isSel = (p2p.selectedPeerID == peer.peerID)
                         let textCol = UI.platinumRowTextColor(selected: isSel)
                         TableNextRow()
                         if isSel {
@@ -324,7 +316,7 @@ extension SettingsScreen {
                         }
                         SameLine(spacing: 5)
                         Selectable(
-                            "\(peer.displayName)##trusted_\(i)",
+                            "\(peer.displayName)##trusted_\(peer.peerID)",
                             selected: .constant(isSel),
                             flags: ImGuiSelectableFlags(
                                 ImGuiSelectableFlags_SpanAllColumns.rawValue |
@@ -332,11 +324,11 @@ extension SettingsScreen {
                                 ImGuiSelectableFlags_AllowDoubleClick.rawValue
                             )
                         ) {
-                            p2p.selectedTrustedIndex = Int32(i)
+                            p2p.selectedPeerID = peer.peerID
                         }
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         .onDoubleClicked {
-                            p2p.selectedTrustedIndex = Int32(i)
+                            p2p.selectedPeerID = peer.peerID
                             p2p.detailTrustedPeerID = peer.peerID
                             p2p.showTrustedDetailModal = true
                         }
@@ -395,7 +387,7 @@ extension SettingsScreen {
                 } else {
                     ForEachIndex(0..<allRequests.count) { i in
                         let req = allRequests[i]
-                        let isSel = (p2p.selectedRequestIndex == Int32(i))
+                        let isSel = (p2p.selectedRequestID == req.id)
                         let textCol = UI.platinumRowTextColor(selected: isSel)
                         TableNextRow()
                         if isSel {
@@ -409,7 +401,7 @@ extension SettingsScreen {
                         Image(textureID: SystemIconTextures.shared.peer16, size: ImVec2(14, 14))
                         SameLine(spacing: 5)
                         Selectable(
-                            "\(req.displayName)##req_\(i)",
+                            "\(req.displayName)##req_\(req.id)",
                             selected: .constant(isSel),
                             flags: ImGuiSelectableFlags(
                                 ImGuiSelectableFlags_SpanAllColumns.rawValue |
@@ -417,11 +409,11 @@ extension SettingsScreen {
                                 ImGuiSelectableFlags_AllowDoubleClick.rawValue
                             )
                         ) {
-                            p2p.selectedRequestIndex = Int32(i)
+                            p2p.selectedRequestID = req.id
                         }
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         .onDoubleClicked {
-                            p2p.selectedRequestIndex = Int32(i)
+                            p2p.selectedRequestID = req.id
                             p2p.detailRequestPeerID = req.peerID
                             p2p.detailRequestDirection = req.direction
                             p2p.showRequestDetailModal = true
@@ -448,10 +440,7 @@ extension SettingsScreen {
 
         Spacing()
 
-        let selectedRequest: PendingTrustRequest? = {
-            let idx = Int(p2p.selectedRequestIndex)
-            return (idx >= 0 && idx < allRequests.count) ? allRequests[idx] : nil
-        }()
+        let selectedRequest = allRequests.first { $0.id == p2p.selectedRequestID }
         let selectedIncoming: PendingTrustRequest? = (selectedRequest?.direction == .incoming) ? selectedRequest : nil
         let actionOriginX = UI.cursorPos.x
         let acceptW: Float = 84
@@ -462,24 +451,14 @@ extension SettingsScreen {
             Button("Accept##p2p_req_accept", size: ImVec2(acceptW, 0)) { [self] in
                 if let req = selectedIncoming {
                     p2p.approveRequest(req)
-                    let remaining = allRequests.count - 1
-                    if remaining <= 0 {
-                        p2p.selectedRequestIndex = -1
-                    } else if Int(p2p.selectedRequestIndex) >= remaining {
-                        p2p.selectedRequestIndex = Int32(remaining - 1)
-                    }
+                    p2p.selectedRequestID = nil
                 }
             }
             SameLine(spacing: 8)
             Button("Reject##p2p_req_reject", size: ImVec2(rejectW, 0)) { [self] in
                 if let req = selectedIncoming {
                     p2p.ignoreRequest(req)
-                    let remaining = allRequests.count - 1
-                    if remaining <= 0 {
-                        p2p.selectedRequestIndex = -1
-                    } else if Int(p2p.selectedRequestIndex) >= remaining {
-                        p2p.selectedRequestIndex = Int32(remaining - 1)
-                    }
+                    p2p.selectedRequestID = nil
                 }
             }
         }

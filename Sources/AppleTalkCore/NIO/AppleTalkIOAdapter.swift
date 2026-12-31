@@ -26,8 +26,26 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
     private var readTask: Task<Void, Never>?
     private var localAddress: AppleTalkAddress?
     private var isOpen = false
+    private let openDevice: @Sendable (_ interface: String, _ promiscuous: Bool) async throws -> any RawEthernetIO
+    private let reopenInterval: Duration
 
-    public init() {}
+    public convenience init() {
+        self.init(reopenInterval: .seconds(2)) { interface, promiscuous in
+            try await PlatformFactory.createRawEthernetDeviceAsync(
+                interface: interface,
+                promiscuous: promiscuous,
+                enableSNAPFilter: true
+            )
+        }
+    }
+
+    init(
+        reopenInterval: Duration,
+        openDevice: @escaping @Sendable (_ interface: String, _ promiscuous: Bool) async throws -> any RawEthernetIO
+    ) {
+        self.reopenInterval = reopenInterval
+        self.openDevice = openDevice
+    }
 
     deinit {
         let (task, chan, dev) = stateLock.withLock { () -> (Task<Void, Never>?, AppleTalkIOChannel?, (any RawEthernetIO)?) in
@@ -62,29 +80,46 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
             return openGeneration
         }
 
-        let spec = AppleTalkInterfaceSpec.parse(interface)
+        let sendInterface = AppleTalkInterfaceSpec.parse(interface).sendInterface
+        let chan = try await openChannel(on: sendInterface, promiscuous: promiscuous, generation: gen)
 
-        // Create raw Ethernet device via factory
-        let rawDevice = try await PlatformFactory.createRawEthernetDeviceAsync(
-            interface: spec.sendInterface,
-            promiscuous: promiscuous,
-            enableSNAPFilter: true
-        )
-        logger.debug("Raw Ethernet device opened, fd=\(rawDevice.fileDescriptor)")
-
-        guard stateLock.withLock({ openGeneration == gen }) else {
-            rawDevice.close()
-            throw CancellationError()
+        // Start reading into bounded buffer
+        let task = Task { [weak self] in
+            var current = chan
+            while true {
+                for await message in current.incomingDatagrams {
+                    guard let self else { return }
+                    self.enqueueDatagram(message)
+                }
+                guard let self,
+                      let next = await self.reopenChannel(
+                          on: sendInterface, promiscuous: promiscuous, generation: gen
+                      ) else { return }
+                current = next
+            }
         }
+
+        let keepTask: Bool = stateLock.withLock {
+            guard openGeneration == gen else { return false }
+            self.readTask = task
+            return true
+        }
+        if !keepTask {
+            task.cancel()
+        }
+    }
+
+    /// Opens the interface's raw Ethernet device and starts a channel over it.
+    private func openChannel(
+        on interface: String, promiscuous: Bool, generation: UInt64
+    ) async throws -> AppleTalkIOChannel {
+        let rawDevice = try await openDevice(interface, promiscuous)
+        logger.debug("Raw Ethernet device opened, fd=\(rawDevice.fileDescriptor)")
 
         // Get our MAC address; close rawDevice on failure so FD isn't leaked
         let sourceMac: [UInt8]
         do {
-            if let deviceMac = rawDevice.hardwareAddressBytes {
-                sourceMac = deviceMac
-            } else {
-                sourceMac = try PlatformFactory.macAddress(for: spec.sendInterface)
-            }
+            sourceMac = try rawDevice.hardwareAddressBytes ?? PlatformFactory.macAddress(for: interface)
         } catch {
             rawDevice.close()
             throw error
@@ -93,16 +128,15 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
 
         // Create and start the channel
         let chan = AppleTalkIOChannel(device: rawDevice, sourceMac: sourceMac)
-        let frames = QueuedFrameDevice(capacity: 64, transmit: { _ in })
-        chan.setFrameObserver { frames.deliver($0) }
         let installed: Bool = stateLock.withLock {
-            guard openGeneration == gen else { return false }
-            self.frameQueue = frames
-            self.unreadFrames.removeAll()
-            self.device = rawDevice
-            self.channel = chan
-            self.isOpen = true
-            if let localAddress = self.localAddress {
+            guard openGeneration == generation else { return false }
+            let frames = frameQueue ?? QueuedFrameDevice(capacity: 64, transmit: { _ in })
+            frameQueue = frames
+            chan.setFrameObserver { frames.deliver($0) }
+            device = rawDevice
+            channel = chan
+            isOpen = true
+            if let localAddress {
                 chan.setLocalAddress(localAddress)
             }
             return true
@@ -114,37 +148,30 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
 
         chan.start()
         logger.debug("AppleTalkIOChannel started")
+        return chan
+    }
 
-        // Start reading into bounded buffer
-        let task = Task { [weak self] in
-            var packetCount = 0
-            for await message in chan.incomingDatagrams {
-                guard let self else { break }
-                packetCount += 1
-                self.logger.trace("Adapter received packet #\(packetCount): type=\(message.protocolType) to socket=\(message.destination.socket)")
-                let datagram = AppleTalkDatagram(
-                    sourceNet: message.source.network,
-                    sourceNode: message.source.node,
-                    sourceSocket: message.source.socket,
-                    destinationNet: message.destination.network,
-                    destinationNode: message.destination.node,
-                    destinationSocket: message.destination.socket,
-                    protocolType: message.protocolType,
-                    payload: message.payload
-                )
-                self.enqueueDatagram(datagram)
+    /// Opens the interface again after reading from it failed for good, trying until it works.
+    ///
+    /// That happens when an interface goes away, such as `vmenet0` when the last virtual machine
+    /// stops, or a USB adapter that is unplugged. A server has to be reachable again when the
+    /// interface is back, so this does not give up. `nil` once the adapter was closed.
+    private func reopenChannel(
+        on interface: String, promiscuous: Bool, generation: UInt64
+    ) async -> AppleTalkIOChannel? {
+        guard stateLock.withLock({ openGeneration == generation }) else { return nil }
+        logger.warning("Reading from \(interface) stopped. Waiting for the interface to come back.")
+        while (try? await Task.sleep(for: reopenInterval)) != nil {
+            guard stateLock.withLock({ openGeneration == generation }) else { return nil }
+            do {
+                let chan = try await openChannel(on: interface, promiscuous: promiscuous, generation: generation)
+                logger.notice("Reading from \(interface) again.")
+                return chan
+            } catch {
+                logger.debug("\(interface) is not back: \(error)")
             }
-            self?.logger.debug("Adapter read task ended after \(packetCount) packets")
         }
-
-        let keepTask: Bool = stateLock.withLock {
-            guard openGeneration == gen else { return false }
-            self.readTask = task
-            return true
-        }
-        if !keepTask {
-            task.cancel()
-        }
+        return nil
     }
 
     public func close() async {
@@ -264,7 +291,17 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
 
     // MARK: - Private Buffer Helpers
 
-    private func enqueueDatagram(_ datagram: AppleTalkDatagram) {
+    private func enqueueDatagram(_ message: DDPMessage) {
+        let datagram = AppleTalkDatagram(
+            sourceNet: message.source.network,
+            sourceNode: message.source.node,
+            sourceSocket: message.source.socket,
+            destinationNet: message.destination.network,
+            destinationNode: message.destination.node,
+            destinationSocket: message.destination.socket,
+            protocolType: message.protocolType,
+            payload: message.payload
+        )
         stateLock.withLock {
             let bufferedCount = readBuffer.count - readBufferHead
             if bufferedCount >= maxBufferedDatagrams {

@@ -247,8 +247,10 @@ public actor UserspaceNATEngine {
         let flags: TCPFlags
         let options: Data
         let payload: Data
-        var sentAt: Date
+        let sentAt: Date
         var retries: Int
+        /// Sent more than once, so its acknowledgment does not tell the round-trip time.
+        var wasResent = false
 
         var sequenceLength: UInt32 {
             var len = UInt32(payload.count)
@@ -288,6 +290,36 @@ public actor UserspaceNATEngine {
         var nextProbeAt: Date?
         var probeInterval = UserspaceNATEngine.tcpProbeBase
         var unansweredProbes = 0
+
+        // Retransmission timer (RFC 6298). A Mac may be behind a modem that needs half a second for
+        // one packet, so the timer follows the round-trip time that the connection really has.
+        var smoothedRTT: TimeInterval?
+        var rttVariation: TimeInterval = 0
+        /// How long the oldest segment may stay unacknowledged; one second until something was
+        /// measured, and never less (RFC 6298 rules 2.1 and 2.4).
+        var retransmitTimeout: TimeInterval = 1
+        /// When the timer last started.
+        var timerStart = Date()
+
+        /// Takes one measured round-trip time (RFC 6298 rules 2.2 and 2.3).
+        mutating func noteRoundTrip(_ measured: TimeInterval) {
+            let rtt = max(0, measured)
+            if let smoothed = smoothedRTT {
+                rttVariation = 0.75 * rttVariation + 0.25 * abs(smoothed - rtt)
+                smoothedRTT = 0.875 * smoothed + 0.125 * rtt
+            } else {
+                smoothedRTT = rtt
+                rttVariation = rtt / 2
+            }
+            let margin = max(UserspaceNATEngine.maintenanceInterval, 4 * rttVariation)
+            retransmitTimeout = min(max(1, (smoothedRTT ?? rtt) + margin), UserspaceNATEngine.tcpRetransmitMax)
+        }
+
+        /// The timer ran out: wait twice as long, until a new measurement (RFC 6298 rule 5.5, and
+        /// Karn's algorithm in section 3).
+        mutating func backOffRetransmitTimeout() {
+            retransmitTimeout = min(2 * retransmitTimeout, UserspaceNATEngine.tcpRetransmitMax)
+        }
 
         // Congestion control (RFC 5681, RFC 6582). A Mac offers a window of many segments and then
         // drops part of a burst that fills it, so what it takes has to be found out.
@@ -396,7 +428,9 @@ public actor UserspaceNATEngine {
     private var tcpEvictableAfter: TimeInterval = 300
     func setTCPEvictableAfter(_ seconds: TimeInterval) { tcpEvictableAfter = seconds }
     func setTCPIdleTimeout(_ seconds: TimeInterval) { tcpIdleTimeout = seconds }
-    private static let tcpRetransmitBase: TimeInterval = 0.4
+    private static let tcpRetransmitMax: TimeInterval = 60
+    /// How often timers are looked at.
+    private static let maintenanceInterval: TimeInterval = 0.2
     private static let tcpMaxRetries = 8
     private static let maxSendBufferBytes = 65_536
     private static let localReceiveWindow: UInt16 = 32_768
@@ -435,7 +469,7 @@ public actor UserspaceNATEngine {
         ensureStreamsStarted()
         maintenanceTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(200))
+                try? await Task.sleep(for: .seconds(Self.maintenanceInterval))
                 guard !Task.isCancelled, let self else { break }
                 await self.runMaintenanceTick()
             }
@@ -1072,12 +1106,19 @@ public actor UserspaceNATEngine {
                     && tcp.windowSize == flow.peerWindow && !flow.unacked.isEmpty
                 let previous = flow.serverUnackedSeq
                 flow.serverUnackedSeq = ackNum
-                flow.unacked.removeAll { seg in
-                    seqLessOrEqual(seg.endSequence, ackNum)
+                let acknowledged = flow.unacked.prefix { seqLessOrEqual($0.endSequence, ackNum) }
+                if let newest = acknowledged.last {
+                    // After a loss, the acknowledgment also waited for data that was sent again.
+                    if flow.recoverySeq == nil, !acknowledged.contains(where: \.wasResent) {
+                        flow.noteRoundTrip(Date().timeIntervalSince(newest.sentAt))
+                    }
+                    flow.timerStart = Date() // RFC 6298 rule 5.3
                 }
+                flow.unacked.removeFirst(acknowledged.count)
                 flow.peerWindow = tcp.windowSize
                 if flow.noteAcknowledgment(from: previous, to: ackNum, isDuplicate: isDuplicate), flow.peerWindow > 0 {
-                    flow.unacked[0].sentAt = Date()
+                    flow.unacked[0].wasResent = true
+                    flow.timerStart = Date()
                     lostSegment = flow.unacked[0]
                 }
 
@@ -1090,9 +1131,7 @@ public actor UserspaceNATEngine {
                 if flow.peerWindow > 0, flow.nextProbeAt != nil {
                     flow.nextProbeAt = nil
                     flow.probeInterval = Self.tcpProbeBase
-                    if !flow.unacked.isEmpty {
-                        flow.unacked[0].sentAt = .distantPast
-                    }
+                    flow.timerStart = .distantPast
                 }
             }
 
@@ -1148,6 +1187,12 @@ public actor UserspaceNATEngine {
                 }
                 needAck = true
             }
+        }
+
+        // RFC 9293 section 3.10.7.4: anything from before the window gets an acknowledgment. That
+        // answers keep-alive probes (RFC 1122 section 4.2.3.6) and a FIN whose answer was lost.
+        if tcp.payload.isEmpty, flow.state != .connecting, seqLess(tcp.sequenceNumber, flow.clientNextSeq) {
+            needAck = true
         }
 
         // Process FIN from Mac (only once all preceding bytes have arrived).
@@ -1212,6 +1257,7 @@ public actor UserspaceNATEngine {
         // Duplicate SYN while connecting or synReceived: re-send SYN-ACK if already connected.
         if let existing = tcpFlows[key] {
             if existing.state == .synReceived, let synAckSeg = existing.unacked.first {
+                tcpFlows[key]?.unacked[0].wasResent = true
                 await emitTCPPacket(
                     key: key,
                     sequence: synAckSeg.sequence,
@@ -1336,6 +1382,7 @@ public actor UserspaceNATEngine {
         )
         flow.serverNextSeq = synSeq &+ 1
         flow.unacked.append(seg)
+        flow.timerStart = Date()
         flow.lastActivity = Date()
         tcpFlows[key] = flow
 
@@ -1420,6 +1467,7 @@ public actor UserspaceNATEngine {
 
         var packetsToEmit: [(seq: UInt32, ack: UInt32, flags: TCPFlags, payload: Data)] = []
         if flow.congestionWindow == 0 { flow.congestionWindow = flow.initialCongestionWindow }
+        if flow.unacked.isEmpty { flow.timerStart = Date() } // RFC 6298 rule 5.1
         var availableWindow = max(0, min(Int(flow.peerWindow), flow.congestionWindow) - flow.bytesInFlight)
 
         while !flow.sendBuffer.isEmpty && availableWindow > 0 {
@@ -1628,7 +1676,8 @@ public actor UserspaceNATEngine {
                     ))
                     flow.serverNextSeq &+= 1
                 }
-                flow.unacked[0].sentAt = now
+                flow.unacked[0].wasResent = true
+                flow.timerStart = now
                 flow.unansweredProbes += 1
                 flow.probeInterval = min(flow.probeInterval * 2, Self.tcpProbeMax)
                 flow.nextProbeAt = now + flow.probeInterval
@@ -1638,15 +1687,16 @@ public actor UserspaceNATEngine {
             }
             if !flow.unacked.isEmpty {
                 var oldest = flow.unacked[0]
-                let backoff = Self.tcpRetransmitBase * Double(1 << min(oldest.retries, 4))
-                if now.timeIntervalSince(oldest.sentAt) >= backoff {
+                if now.timeIntervalSince(flow.timerStart) >= flow.retransmitTimeout {
                     if oldest.retries >= Self.tcpMaxRetries {
                         toTeardown.append((key, true))
                         continue
                     }
                     oldest.retries += 1
-                    oldest.sentAt = now
+                    oldest.wasResent = true
                     flow.unacked[0] = oldest
+                    flow.timerStart = now
+                    flow.backOffRetransmitTimeout()
                     flow.noteLoss(window: Int(flow.effectiveMSS)) // RFC 5681 section 3.1
                     tcpFlows[key] = flow
                     toRetransmit.append((key, oldest, flow.clientNextSeq))

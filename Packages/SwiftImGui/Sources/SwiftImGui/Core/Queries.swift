@@ -458,6 +458,70 @@ public enum UI {
         return isWindowActive ? ImVec4(1, 1, 1, 1) : platinumInactiveSelectionTextColor
     }
 
+    /// Whether something of this size, drawn at the cursor, would be seen.
+    public static func isRectVisible(_ size: ImVec2) -> Bool {
+        ImGui.IsRectVisible(size)
+    }
+
+    // MARK: - Modifier Keys
+
+    /// The modifier keys that are held, by the names printed on them.
+    ///
+    /// Dear ImGui swaps Command and Control while `ConfigMacOSXBehaviors` is on, so its own
+    /// `KeySuper` and `KeyCtrl` must not be read for this.
+    public static var heldModifiers: KeyModifiers {
+        let io = ImGui.GetIO()
+        let swapped = io.pointee.ConfigMacOSXBehaviors
+        var held: KeyModifiers = []
+        if swapped ? io.pointee.KeyCtrl : io.pointee.KeySuper { held.insert(.command) }
+        if swapped ? io.pointee.KeySuper : io.pointee.KeyCtrl { held.insert(.ctrl) }
+        if io.pointee.KeyShift { held.insert(.shift) }
+        if io.pointee.KeyAlt { held.insert(.alt) }
+        return held
+    }
+
+    /// Whether the key that adds to a selection is held: Command on a Mac, Ctrl elsewhere.
+    public static var isMultiSelectKeyDown: Bool {
+        // The swap described above makes this one field right on both.
+        ImGui.GetIO().pointee.KeyCtrl
+    }
+
+    /// Characters for a controlled computer: what was typed this frame, and with Command, Control or
+    /// Option held, which type no text, the characters on the keys that were pressed.
+    /// - Parameter localKeys: Letters that this app handles itself with Command and Shift.
+    public static func charactersToForward(exceptCommandShift localKeys: String) -> String {
+        let io = ImGui.GetIO()
+        guard !io.pointee.WantTextInput else { return "" }
+        let held = heldModifiers
+        guard !held.isDisjoint(with: [.command, .ctrl, .alt]) else { return typedCharacters }
+        if held.isDisjoint(with: [.command, .ctrl]) {
+            // Option and AltGr do type characters of their own on many keyboards.
+            let typed = queuedCharacters
+            if !typed.isEmpty { return typed }
+        }
+        let isLocalChord = held == [.command, .shift]
+        var result = ""
+        for (index, character) in "abcdefghijklmnopqrstuvwxyz".enumerated()
+        where !(isLocalChord && localKeys.contains(character)) && ImGui.IsKeyPressed(ImGuiKey(ImGuiKey_A.rawValue + Int32(index)), true) {
+            result += held.contains(.shift) ? character.uppercased() : String(character)
+        }
+        for (index, character) in "0123456789".enumerated()
+        where ImGui.IsKeyPressed(ImGuiKey(ImGuiKey_0.rawValue + Int32(index)), true) {
+            result.append(character)
+        }
+        for (key, character) in Self.punctuationKeys where ImGui.IsKeyPressed(key, true) {
+            result.append(character)
+        }
+        return result
+    }
+
+    private static let punctuationKeys: [(ImGuiKey, Character)] = [
+        (ImGuiKey_Space, " "), (ImGuiKey_Apostrophe, "'"), (ImGuiKey_Comma, ","), (ImGuiKey_Minus, "-"),
+        (ImGuiKey_Period, "."), (ImGuiKey_Slash, "/"), (ImGuiKey_Semicolon, ";"), (ImGuiKey_Equal, "="),
+        (ImGuiKey_LeftBracket, "["), (ImGuiKey_Backslash, "\\"), (ImGuiKey_RightBracket, "]"),
+        (ImGuiKey_GraveAccent, "`"),
+    ]
+
     /// Printable ASCII/Unicode characters typed this frame (empty when an InputText is focused).
     public static var typedCharacters: String {
         let io = ImGui.GetIO()
@@ -467,7 +531,11 @@ public enum UI {
               !io.pointee.KeyAlt else {
             return ""
         }
-        let queue = io.pointee.InputQueueCharacters
+        return queuedCharacters
+    }
+
+    private static var queuedCharacters: String {
+        let queue = ImGui.GetIO().pointee.InputQueueCharacters
         guard queue.Size > 0, let data = queue.Data else { return "" }
         var result = ""
         for i in 0..<Int(queue.Size) {

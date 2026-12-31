@@ -169,6 +169,11 @@ final class TimbuktuService {
     @State var showFlashNoteModal: Bool = false
     @State var flashNoteHostID: String?
     @State var flashNoteDraft: String = ""
+    @State var flashNoteErrorText: String = ""
+
+    /// The host to type the clipboard on once its Control window is connected.
+    /// The text is read when the user asks, not once connected: the clipboard may hold something else by then.
+    private var pendingTyping: (hostID: String, text: String)?
 
     /// Asks whether the named host may have the password in a form others on the network can read.
     /// Without an answer (no UI) the password is not sent.
@@ -248,7 +253,9 @@ final class TimbuktuService {
 
     // MARK: - Remote Screen Sessions (Observe / Control)
 
-    func promptAndOpenRemoteScreen(for entry: TimbuktuHostEntry, controlMode: Bool) {
+    /// - Parameter typingClipboard: Type the clipboard as soon as the host is connected.
+    func promptAndOpenRemoteScreen(for entry: TimbuktuHostEntry, controlMode: Bool, typingClipboard: Bool = false) {
+        pendingTyping = typingClipboard ? (entry.id, PlatformBridge.readClipboardText() ?? "") : nil
         if isDemoMode {
             openDemoRemoteScreen(for: entry, controlMode: controlMode)
             return
@@ -257,11 +264,27 @@ final class TimbuktuService {
             openRemoteScreen(for: entry, controlMode: controlMode, credentials: saved)
             return
         }
-        authHostID = entry.id
         authPendingControlMode = controlMode
-        authPendingFlashNote = false
-        authErrorText = ""
+        promptLogin(to: entry, forFlashNote: false)
+    }
+
+    private func promptLogin(to entry: TimbuktuHostEntry, forFlashNote: Bool, error: String = "") {
+        authHostID = entry.id
+        authPendingFlashNote = forFlashNote
+        authErrorText = error
         showAuthModal = true
+    }
+
+    /// Opens the FlashNote dialog, after asking how to log in if the host is not known yet.
+    func promptFlashNote(to entry: TimbuktuHostEntry) {
+        flashNoteHostID = entry.id
+        flashNoteDraft = ""
+        flashNoteErrorText = ""
+        if isDemoMode || savedCredentialsByHostID[entry.id] != nil {
+            showFlashNoteModal = true
+        } else {
+            promptLogin(to: entry, forFlashNote: true)
+        }
     }
 
     func submitAuthModal() {
@@ -317,6 +340,8 @@ final class TimbuktuService {
         let win = TimbuktuRemoteScreenWindow(entry: entry, controlMode: controlMode)
         remoteWindows.append(win)
         entry.statusText = controlMode ? "Controlling" : "Observing"
+        let textToType = controlMode && pendingTyping?.hostID == entry.id ? pendingTyping?.text : nil
+        pendingTyping = nil
 
         let endpoint = entry.endpoint
         win.pumpTask = Task { [weak self, weak win] in
@@ -340,6 +365,9 @@ final class TimbuktuService {
                 try Task.checkCancellation()
                 win?.session = live
                 win?.statusText = controlMode ? "Controlling" : "Observing"
+                if let textToType, let win {
+                    self.type(textToType, to: win)
+                }
 
                 for await frame in await live.frames() {
                     guard !Task.isCancelled else { break }
@@ -375,13 +403,6 @@ final class TimbuktuService {
         guard window.isControlMode, let session = window.session else { return }
         Task {
             try? await session.sendInput(event)
-        }
-    }
-
-    func forwardDoubleClick(x: Int16, y: Int16, modifiers: TimbuktuModifiers, to window: TimbuktuRemoteScreenWindow) {
-        guard window.isControlMode, let session = window.session else { return }
-        Task {
-            try? await session.doubleClick(x: x, y: y, modifiers: modifiers)
         }
     }
 
@@ -424,7 +445,9 @@ final class TimbuktuService {
 
     // MARK: - FlashNotes
 
-    func sendFlashNote(to entry: TimbuktuHostEntry, message: String) {
+    /// Sends a note. If that fails, the dialog comes back with the text and the reason, in `window` if
+    /// the note was written there.
+    func sendFlashNote(to entry: TimbuktuHostEntry, message: String, window: TimbuktuRemoteScreenWindow? = nil) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if isDemoMode {
@@ -446,14 +469,37 @@ final class TimbuktuService {
                         timeout: .seconds(10)
                     )
                 }
-                await MainActor.run {
-                    entry.statusText = "FlashNote Sent"
-                }
+                entry.statusText = "FlashNote Sent"
+            } catch is CancellationError {
+                // The user chose not to send the password.
             } catch {
-                await MainActor.run { [weak self] in
-                    self?.lastError = error.localizedDescription
-                }
+                self?.flashNoteFailed(error, to: entry, message: message, window: window)
             }
+        }
+    }
+
+    private func flashNoteFailed(
+        _ error: any Error, to entry: TimbuktuHostEntry, message: String, window: TimbuktuRemoteScreenWindow?
+    ) {
+        lastError = error.localizedDescription
+        let reason = "The FlashNote was not sent. \(error.localizedDescription)"
+        if let window, window.isOpen {
+            window.connectionErrorText = reason
+            if window.flashNoteDraft.isEmpty {
+                window.flashNoteDraft = message
+                window.showFlashNoteModal = true
+            }
+            return
+        }
+        flashNoteHostID = entry.id
+        flashNoteDraft = message
+        if case TimbuktuError.authenticationFailed = error {
+            savedCredentialsByHostID.removeValue(forKey: entry.id)
+            flashNoteErrorText = ""
+            promptLogin(to: entry, forFlashNote: true, error: reason)
+        } else {
+            flashNoteErrorText = reason
+            showFlashNoteModal = true
         }
     }
 
@@ -567,11 +613,15 @@ final class TimbuktuService {
     /// Fallback for System 6 or older Timbuktu hosts without Service 4: types the host text
     /// clipboard directly into the active Control session as Classic Mac ADB keystrokes.
     func typeClipboard(to window: TimbuktuRemoteScreenWindow) {
+        type(PlatformBridge.readClipboardText() ?? "", to: window)
+    }
+
+    private func type(_ text: String, to window: TimbuktuRemoteScreenWindow) {
         guard window.isControlMode else {
             window.clipboardStatusText = "Switch to Control mode to type clipboard"
             return
         }
-        guard let text = PlatformBridge.readClipboardText(), !text.isEmpty else {
+        guard !text.isEmpty else {
             window.clipboardStatusText = "Host clipboard has no text"
             return
         }

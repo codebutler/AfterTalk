@@ -565,8 +565,6 @@ public enum DaemonServiceConfigParser {
         public let enableTLS: Bool
         /// The rules to run when `enableTLS` is set.
         public let tlsRules: [TLSBridgeForwardRule]
-        /// Whether the configuration names the rules. If not, `tlsRules` are the default ones.
-        public let namesTLSRules: Bool
         public let tlsBindHost: String
     }
 
@@ -625,7 +623,6 @@ public enum DaemonServiceConfigParser {
             httpConfig: httpConfig,
             enableTLS: enableTLS || hasExplicitRules,
             tlsRules: rules,
-            namesTLSRules: hasExplicitRules,
             tlsBindHost: tlsBindHost
         )
     }

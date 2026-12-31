@@ -213,7 +213,9 @@ final class BrowserSession: Identifiable {
     }
 
     /// Icon texture cache for this volume
-    lazy var iconCache = IconTextureCache(client: client, volumeID: volumeID)
+    lazy var iconCache = IconTextureCache(client: client, volumeID: volumeID) { [weak self] item in
+        self?.directoryID(for: item)
+    }
 
     init(
         client: AFPClient,
@@ -233,21 +235,23 @@ final class BrowserSession: Identifiable {
         self.isReadOnly = isReadOnly
     }
 
-    /// Cleanly cancel background tasks, destroy viewer textures, close Desktop Database, and optionally close the AFP volume.
+    /// Cancels background work, frees viewer textures, and closes the Desktop Database and, if asked,
+    /// the AFP volume. Waits for a cancelled transfer first: it still needs the volume to close its
+    /// forks and delete the file it did not finish.
     func close(closeVolume: Bool) async {
         loadTask?.cancel()
         loadTask = nil
         windowRectSaveTask?.cancel()
         windowRectSaveTask = nil
-        transferTask?.cancel()
+        let cancelled = [transferTask, viewerTask, resourceTask].compactMap { $0 }
+        for task in cancelled { task.cancel() }
         transferTask = nil
-        viewerTask?.cancel()
         viewerTask = nil
-        resourceTask?.cancel()
         resourceTask = nil
 
         quickLook.close()
         resourceViewer.close()
+        for task in cancelled { await task.value }
 
         await iconCache.close()
         if closeVolume {
@@ -363,7 +367,6 @@ final class BrowserSession: Identifiable {
 
         isLoading = true
         error = ""
-        iconCache.currentDirectoryID = targetDirID
         do {
             let contents = try await client.enumerate(
                 volumeID: volumeID,
@@ -452,16 +455,13 @@ final class BrowserSession: Identifiable {
         let folderID = folder.nodeID
         if expandedFolders.contains(folderID) {
             expandedFolders.remove(folderID)
+            // Refreshing the window reads only open folders, so a kept listing would get out of date.
+            expandedChildren.removeValue(forKey: folderID)
             rebuildListRows()
             return
         }
 
         expandedFolders.insert(folderID)
-        if expandedChildren[folderID] != nil {
-            rebuildListRows()
-            return
-        }
-
         loadingFolders.insert(folderID)
         rebuildListRows()
         Task { @MainActor [weak self] in
@@ -471,7 +471,8 @@ final class BrowserSession: Identifiable {
                     volumeID: self.volumeID,
                     directoryID: folderID
                 )
-                self.expandedChildren[folderID] = children
+                // Closed again, or left with its window, while the listing was on its way.
+                if self.expandedFolders.contains(folderID) { self.expandedChildren[folderID] = children }
             } catch {
                 self.expandedFolders.remove(folderID)
                 self.onError?(error.localizedDescription)
@@ -716,6 +717,8 @@ final class BrowserSession: Identifiable {
     @State var showNewFolderDialog: Bool = false
     @State var showRenameDialog: Bool = false
     @State var showDeleteDialog: Bool = false
+    /// What the open Rename or Delete dialog is about. The selection can change behind it.
+    @State var dialogItems: [AFPFileInfo] = []
     @State var newFolderName: String = ""
     @State var renameName: String = ""
     @State var operationError: String = ""

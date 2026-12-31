@@ -735,13 +735,22 @@ struct LPRServerTests {
         #expect(shortReply.contains("AfterTalk Virtual LW is ready"))
         #expect(shortReply.contains("no entries"))
 
-        // 2. Long queue status (0x04)
+        // 2. Long queue status (0x04). A connection that sends no job is not one.
+        let cIdle = try await LoopbackLPRClient.connect(port: port)
+        while await server.activeConnectionCount == 0 { try await Task.sleep(for: .milliseconds(5)) }
         let cLong = try await LoopbackLPRClient.connect(port: port)
         try await cLong.send(Data([0x04] + Array("laserwriter\n".utf8)))
         let longReply = String(decoding: try await cLong.readAllUntilEOF(), as: UTF8.self)
         await cLong.close()
         #expect(longReply.contains("AfterTalk Virtual LW (laserwriter) is ready"))
         #expect(longReply.contains("no entries"))
+        try await cIdle.send(Data([0x02] + Array("lp\n".utf8)))
+        #expect(try await cIdle.readAck() == 0x00)
+        let cBusy = try await LoopbackLPRClient.connect(port: port)
+        try await cBusy.send(Data([0x04] + Array("lp\n".utf8)))
+        #expect(String(decoding: try await cBusy.readAllUntilEOF(), as: UTF8.self).contains("1 active job(s)"))
+        await cBusy.close()
+        await cIdle.close()
 
         // 3. Print waiting jobs (0x01)
         let cWait = try await LoopbackLPRClient.connect(port: port)

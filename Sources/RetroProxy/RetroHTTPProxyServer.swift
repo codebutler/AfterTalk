@@ -450,8 +450,9 @@ public actor RetroHTTPProxyServer {
                         allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
                         // The client asked for plain HTTP, and many old sites answer on port 443
                         // with a certificate for another name. But a bad certificate may also
-                        // come from an attacker, so send nothing that identifies the user.
-                        stripCredentials: stripCredentials || failure == .tls,
+                        // come from an attacker, and so may a closed or reset connection, so send
+                        // nothing that identifies the user.
+                        stripCredentials: stripCredentials || failure != .connection,
                         timeoutSeconds: cfg.connectTimeoutSeconds,
                         maxBodyBytes: cfg.maxBodyBytes,
                         eventLoopGroup: eventLoopGroup
@@ -480,6 +481,20 @@ public actor RetroHTTPProxyServer {
                     cfg.transformMode == .wayback &&
                     resolvedRedirect.host.lowercased() == currentEndpoint.host.lowercased() &&
                     resolvedRedirect.pathAndQuery.hasPrefix("/web/")
+
+                // The archived page itself redirected to another address. The browser has to know that,
+                // or it resolves the relative links of the new page against the old address
+                // (RFC 3986 section 5.1.3).
+                if isWaybackRedirect {
+                    let archived = WaybackURLRewriter.unwrapWaybackURL(resolvedRedirect.pathAndQuery)
+                    if !archived.hasPrefix("/"),
+                       !Self.isSameArchivedPage(archived, as: originalEndpoint.absoluteURLString) {
+                        // Requests have no fragment, so the endpoint lost it (RFC 9110 section 10.2.2).
+                        let fragment = archived.contains("#") ? "" : rawLocation.drop { $0 != "#" }
+                        upstreamResponse.setHeader("Location", value: archived + fragment)
+                        break
+                    }
+                }
 
                 // Asked over HTTPS on our own initiative, the site sends the client back to the HTTP address it
                 // started from. Passing that on would send the browser in circles.
@@ -628,6 +643,8 @@ public actor RetroHTTPProxyServer {
     private static func httpsSetupFailure(_ error: any Error) -> HTTPSSetupFailure? {
         if case RetroProxyServerError.upstreamConnectionFailed = error { return .connection }
         if case RetroProxyServerError.upstreamClosed = error { return .closed }
+        // Firewalls and load balancers without a site on port 443 often reset the connection.
+        if let error = error as? IOError, [ECONNRESET, EPIPE].contains(error.errnoCode) { return .closed }
         return error is NIOSSLError || error is NIOSSLExtraError || error is BoringSSLError ? .tls : nil
     }
 
@@ -731,7 +748,7 @@ public actor RetroHTTPProxyServer {
             }
 
             if isHTML {
-                let decoded = decodeTextPayload(response.body, contentType: effectiveCT)
+                let decoded = HTMLTextDecoder.decode(response.body, contentType: effectiveCT)
                 let rewritten: String
                 switch configuration.transformMode {
                 case .passthrough:
@@ -763,7 +780,7 @@ public actor RetroHTTPProxyServer {
                 }
                 response.body = Data(rewritten.utf8)
             } else if mediaType == "text/css" {
-                let decoded = decodeTextPayload(response.body, contentType: effectiveCT)
+                let decoded = HTMLTextDecoder.decode(response.body, contentType: effectiveCT)
                 let rewritten = HTMLRewriter.rewriteCSSForTLSDowngrade(
                     decoded,
                     unwrapWayback: configuration.transformMode == .wayback,
@@ -833,48 +850,17 @@ public actor RetroHTTPProxyServer {
         return declared
     }
 
-    /// Decodes HTML/CSS payload bytes honoring an explicit `charset=` parameter in `Content-Type`
-    /// (RFC 9110 §8.3.1), falling back to UTF-8 then ISO-8859-1 for legacy 1990s pages.
-    private static func decodeTextPayload(_ data: Data, contentType: String) -> String {
-        if let declaredCharset = extractCharsetParameter(from: contentType) {
-            switch declaredCharset {
-            case "iso-8859-1", "latin1", "latin-1", "iso_8859-1":
-                if let s = String(data: data, encoding: .isoLatin1) { return s }
-            case "windows-1252", "cp1252":
-                if let s = String(data: data, encoding: .windowsCP1252) { return s }
-            case "us-ascii", "ascii":
-                if let s = String(data: data, encoding: .ascii) { return s }
-            case "utf-8", "utf8":
-                if let s = String(data: data, encoding: .utf8) { return s }
-            default:
-                break
-            }
+    /// Whether two URLs name the same page in the Wayback Machine, which ignores scheme, default
+    /// port, letter case and a leading `www.` when it looks for a snapshot.
+    private static func isSameArchivedPage(_ first: String, as second: String) -> Bool {
+        func key(_ url: String) -> String? {
+            guard let endpoint = HTTPTargetEndpoint.parse(absoluteURL: WaybackURLRewriter.unwrapWaybackURL(url)) else { return nil }
+            let host = endpoint.host.lowercased()
+            let port = endpoint.port == 443 ? 80 : endpoint.port
+            return "\(host.hasPrefix("www.") ? String(host.dropFirst(4)) : host):\(port)\(endpoint.pathAndQuery.lowercased())"
         }
-        if let utf8 = String(data: data, encoding: .utf8) {
-            return utf8
-        }
-        if let latin1 = String(data: data, encoding: .isoLatin1) {
-            return latin1
-        }
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    /// Parses the `charset=...` parameter from an HTTP `Content-Type` header (RFC 9110 §8.3.1).
-    private static func extractCharsetParameter(from contentType: String) -> String? {
-        let params = contentType.split(separator: ";").dropFirst()
-        for rawParam in params {
-            let parts = rawParam.split(separator: "=", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            let key = parts[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if key == "charset" {
-                let val = parts[1]
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-                    .lowercased()
-                return val.isEmpty ? nil : val
-            }
-        }
-        return nil
+        guard let first = key(first), let second = key(second) else { return false }
+        return first == second
     }
 
     /// Resolves an absolute, protocol-relative (`//host/...`), or root-relative `Location`

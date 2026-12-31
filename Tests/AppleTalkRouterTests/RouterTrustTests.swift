@@ -42,9 +42,13 @@ struct RouterTrustTests {
         private(set) var sent: [DDPDatagram] = []
         private var onExteriorEvent: (@Sendable (ExteriorPortRoutingEvent) async -> Void)?
 
-        init(id: String) {
+        private var onPacket: (@Sendable (IncomingRouterPacket) -> Void)?
+
+        init(id: String, kind: RouterPortKind = .aurp, policy: PortForwardingPolicy = .unrestricted) {
             self.id = id
-            config = RouterPortConfig(id: id, kind: .aurp, interface: "aurp://\(id)", seedMode: .nonSeed)
+            config = RouterPortConfig(
+                id: id, kind: kind, interface: "\(kind.rawValue)://\(id)", seedMode: .nonSeed, forwardingPolicy: policy
+            )
         }
 
         func open(
@@ -53,13 +57,16 @@ struct RouterTrustTests {
             exportRoutesAndZones: @escaping @Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]])
         ) async throws -> AppleTalkAddress {
             self.onExteriorEvent = onExteriorEvent
+            self.onPacket = onPacket
             return await currentAddress()
         }
         func updateAddress(network: UInt16, node: UInt8) async throws {}
-        func currentAddress() async -> AppleTalkAddress { AppleTalkAddress(network: 100, node: 1, socket: 0) }
+        func currentAddress() async -> AppleTalkAddress { AppleTalkAddress(network: 0, node: 0, socket: 0) }
         func sendDDP(_ datagram: DDPDatagram, target: RouterPortDeliveryTarget) async throws { sent.append(datagram) }
         func pushExteriorUpdate(_ events: [AURPEventTuple]) async {}
         func close() async {}
+
+        func receive(_ datagram: DDPDatagram) { onPacket?(IncomingRouterPacket(portID: id, datagram: datagram)) }
 
         func advertise(_ zones: [UInt16: [String]]) async {
             let routes = zones.keys.sorted().map { AURPRouteTuple(rangeStart: $0, rangeEnd: $0) }
@@ -239,5 +246,76 @@ struct RouterTrustTests {
         #expect(frames.datagrams.map(\.ddp.payload) == [Data("known".utf8)])
         #expect(frames.datagrams.first?.destination == Self.macB)
         await router.stop()
+    }
+
+    @Test("An outside peer that asks the router hears only of networks open to it", arguments: [true, false])
+    func exteriorRequests(isLANOpen: Bool) async throws {
+        let (router, _, _) = try await makeRouter()
+        let asking = ExteriorPort(id: "asking", policy: isLANOpen ? .unrestricted : .trustedPeer())
+        let friend = ExteriorPort(id: "friend", kind: .p2p, policy: .trustedPeer())
+        try await router.attachPort(asking)
+        try await router.attachPort(friend)
+        await asking.advertise([400: ["Asking"]])
+        await friend.advertise([300: ["Friend"]])
+
+        let source = AppleTalkAddress(network: 400, node: 5, socket: 0x50)
+        func ask(_ socket: UInt8, _ protocolType: UInt8, _ payload: Data) async {
+            await asking.receive(DDPDatagram(
+                source: source, destination: AppleTalkAddress(network: 100, node: 1, socket: socket),
+                protocolType: protocolType, payload: payload
+            ))
+        }
+        await ask(6, 3, ZIPBuilder.atpQueryPacket(function: ZIPConstants.atpGetZoneList, transactionID: 1, startIndex: 1))
+        await ask(6, 6, ZIPBuilder.queryPacket(networks: [100, 300, 400]))
+        await ask(1, 5, Data([RTMPConstants.routeDataRequestNoSplitHorizon]))
+        let expectedReplies = isLANOpen ? 3 : 2
+        #expect(try await eventually { await asking.sent.count >= expectedReplies })
+        try await Task.sleep(for: .milliseconds(50))
+        let replies = await asking.sent
+        #expect(replies.count == expectedReplies, "\(replies)")
+
+        func contains(_ text: String) -> Bool { replies.contains { $0.payload.range(of: Data(text.utf8)) != nil } }
+        #expect(!contains("Friend"))
+        #expect(contains("Home") == isLANOpen)
+        #expect(contains("Asking"))
+        for reply in replies where reply.protocolType == RTMPConstants.dataProtocolType {
+            let networks = try #require(RTMPParser.parseDataPacket(reply.payload)).tuples.map(\.networkRange.start)
+            #expect(Set(networks).isSubset(of: [100, 400]))
+        }
+        await router.stop()
+    }
+
+    @Test("A cable whose port comes after a tunnel is announced to the tunnel's peer")
+    func tunnelBeforeCable() async throws {
+        func cable(_ id: String, _ network: UInt16, _ zone: String, mac: UInt8) -> (RouterPortConfig, EtherTalkRouterPort) {
+            let config = RouterPortConfig(
+                id: id, kind: .etherTalk, interface: id, seedMode: .seed,
+                networkRange: AppleTalkNetworkRange(start: network, end: network), zones: [zone], preferredNode: 1
+            )
+            return (config, EtherTalkRouterPort(
+                config: config, device: QueuedFrameDevice { _ in }, mac: [2, 0xAA, 0, 0, 0, mac],
+                probeCount: 1, probeInterval: .milliseconds(1)
+            ))
+        }
+        let (eastLink, westLink) = AURPLoopbackWireLink.makePair()
+        let (eastConfig, eastCable) = cable("east", 300, "East", mac: 1)
+        let (westConfig, westCable) = cable("west", 100, "West", mac: 2)
+        let toWest = RouterPortConfig(id: "to-west", kind: .aurp, interface: "10.0.0.1:387", seedMode: .nonSeed)
+        let toEast = RouterPortConfig(id: "to-east", kind: .aurp, interface: "10.0.0.2:387", seedMode: .nonSeed)
+        let east = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: [eastConfig, toWest]),
+            ports: [eastCable, AURPRouterPort(config: toWest, link: eastLink)]
+        )
+        let west = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: [toEast, westConfig]),
+            ports: [AURPRouterPort(config: toEast, link: westLink), westCable]
+        )
+        try await east.start()
+        try await west.start()
+        #expect(try await eventually {
+            await east.snapshot().routes.contains { $0.networkRange.start == 100 && $0.zones == ["West"] }
+        })
+        await west.stop()
+        await east.stop()
     }
 }

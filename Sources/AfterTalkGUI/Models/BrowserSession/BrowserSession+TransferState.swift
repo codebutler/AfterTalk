@@ -60,7 +60,7 @@ extension BrowserSession {
     }
 
     private func finishTransfer(failure: String?, refresh needsRefresh: Bool) {
-        if needsRefresh { refresh() }
+        if needsRefresh, isOpen { refresh() }
         if let failure {
             operationError = failure
             onError?(failure)

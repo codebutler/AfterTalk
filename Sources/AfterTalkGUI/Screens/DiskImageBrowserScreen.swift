@@ -376,8 +376,7 @@ struct DiskImageBrowserScreen: Screen {
     // MARK: - Selection & Opening
 
     private func handleSelection(item: AFPFileInfo) {
-        let io = UI.io
-        if io.pointee.KeySuper {
+        if UI.isMultiSelectKeyDown {
             if session.selectedNodeIDs.contains(item.nodeID) {
                 session.selectedNodeIDs.remove(item.nodeID)
             } else {

@@ -344,8 +344,8 @@ extension StandaloneMCPBackend {
                     "session_id": .string(sessionID),
                     "name": .string(info.name),
                     "volume_id": .int(Int(info.volumeID)),
-                    "bytes_total": .int(Int(info.totalBytes)),
-                    "bytes_free": .int(Int(info.freeBytes)),
+                    "bytes_total": .int(Int(clamping: info.totalBytes)),
+                    "bytes_free": .int(Int(clamping: info.freeBytes)),
                     "attributes": .int(Int(info.attributes.rawValue)),
                     "is_read_only": .bool(info.attributes.contains(.readOnly)),
                 ])

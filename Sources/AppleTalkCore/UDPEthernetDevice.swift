@@ -406,16 +406,10 @@ public enum UDPEthernetError: Error, LocalizedError, Sendable {
 ///   on close, transmits ``UDPEthernetSpec/deregistrationMagic`` (`AFTL2BYE`).
 /// - Applies the same EtherTalk Phase 2 LLC/SNAP and Ethernet II AppleTalk/AARP receive
 ///   filter as `BPFDevice` / `AFPacketDevice` when `enableSNAPFilter == true`.
-/// - Implements event-driven ``waitForFrames(until:)`` via a lazy `DispatchSourceRead`
-///   (kqueue on macOS, epoll on Linux) so `LocalAppleTalkService` parks with zero CPU spin
+/// - Implements event-driven ``waitForFrames(until:)`` via `DescriptorReadWaiter` so `LocalAppleTalkService` parks with zero CPU spin
 ///   while remaining completely compatible with `RawFrameSource` (which monitors
 ///   ``fileDescriptor`` directly and never calls ``waitForFrames(until:)``).
 public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
-    private struct Waiter {
-        let continuation: CheckedContinuation<Bool, any Error>
-        let timer: Task<Void, Never>?
-    }
-
     private static let nextInstanceSequence = NIOLockedValueBox<UInt8>(0)
 
     private static func allocateSequence() -> UInt8 {
@@ -439,13 +433,9 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
     private let remoteAddr: sockaddr_in
     private var fd: Int32 = -1
     private var closed = false
-    private var waitQueue: DispatchQueue?
-    private var waitSource: (any DispatchSourceRead)?
     private var keepaliveTimer: (any DispatchSourceTimer)?
-    private var isWaitSourceSuspended = false
-    private var waiters: [UInt64: Waiter] = [:]
-    private var cancelledBeforePark: Set<UInt64> = []
-    private var nextWaiterID: UInt64 = 0
+    /// Owns and closes the socket.
+    private let readWaiter: DescriptorReadWaiter
     private let maxFramesPerRead = 64
 
     // MARK: - RawEthernetIO
@@ -589,6 +579,9 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
 
             self.fd = sockFD
             self.boundLocalPort = assignedPort
+            self.readWaiter = DescriptorReadWaiter(
+                descriptor: sockFD, label: "com.codebutler.aftertalk.udpeth.wait.\(assignedPort)"
+            )
             let pid = UInt32(bitPattern: getpid())
             self.hardwareAddress = spec.explicitMac
                 ?? UDPEthernetSpec.makeLocallyAdministeredMAC(
@@ -715,151 +708,30 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
     /// Suspends the caller until at least one UDP datagram is readable on the socket,
     /// `deadline` expires, or the task is cancelled.
     ///
-    /// Uses a lazily installed, auto-suspending `DispatchSourceRead` (kqueue/epoll) so
-    /// idle `LocalAppleTalkService` readers consume zero CPU while keeping full compatibility
-    /// with ``RawFrameSource`` (which never invokes this method).
+    /// Idle `LocalAppleTalkService` readers consume zero CPU here. ``RawFrameSource`` watches the
+    /// descriptor itself and never calls this method.
     public func waitForFrames(until deadline: ContinuousClock.Instant?) async throws -> Bool {
-        let id: UInt64 = lock.withLock {
-            nextWaiterID += 1
-            return nextWaiterID
-        }
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, any Error>) in
-                let outcome: UDPFrameWaitOutcome = lock.withLock {
-                    if closed || fd < 0 { return .closed }
-                    if cancelledBeforePark.remove(id) != nil { return .cancelled }
-                    if Self.isDescriptorReadableNow(fd) { return .ready }
-                    if let deadline, deadline <= .now { return .ready }
-
-                    let timer = deadline.map { deadline in
-                        Task { [weak self] in
-                            guard (try? await Task.sleep(until: deadline, clock: .continuous)) != nil else { return }
-                            self?.wake(id, with: .success(true))
-                        }
-                    }
-                    waiters[id] = Waiter(continuation: continuation, timer: timer)
-                    ensureWaitSourceResumedLocked()
-                    return .parked
-                }
-                switch outcome {
-                case .parked:
-                    break
-                case .ready:
-                    continuation.resume(returning: true)
-                case .closed:
-                    continuation.resume(throwing: AppleTalkIOError.deviceClosed)
-                case .cancelled:
-                    continuation.resume(throwing: CancellationError())
-                }
-            }
-        } onCancel: {
-            wake(id, with: .failure(CancellationError()), rememberIfUnparked: true)
-        }
+        try await readWaiter.wait(until: deadline)
     }
 
     /// Deregisters from the L2 hub, wakes any waiting readers, and releases the UDP socket.
     public func close() {
-        let (fdToClose, sourceToCancel, keepaliveToCancel, wasSuspended, pendingWaiters): (Int32, (any DispatchSourceRead)?, (any DispatchSourceTimer)?, Bool, [Waiter]) = lock.withLock {
-            guard !closed else { return (-1, nil, nil, false, []) }
+        let (openFD, timer): (Int32, (any DispatchSourceTimer)?) = lock.withLock {
+            guard !closed else { return (-1, nil) }
             closed = true
-            let currentFD = fd
-            fd = -1
-            let currentSource = waitSource
-            waitSource = nil
-            let currentTimer = keepaliveTimer
-            keepaliveTimer = nil
-            let suspended = isWaitSourceSuspended
-            isWaitSourceSuspended = false
-            let drained = Array(waiters.values)
-            waiters.removeAll()
-            cancelledBeforePark.removeAll()
-            return (currentFD, currentSource, currentTimer, suspended, drained)
-        }
-
-        keepaliveToCancel?.cancel()
-
-        if fdToClose >= 0 {
-            sendControlDatagram(UDPEthernetSpec.deregistrationMagic, on: fdToClose)
-        }
-
-        for waiter in pendingWaiters {
-            waiter.timer?.cancel()
-            waiter.continuation.resume(throwing: AppleTalkIOError.deviceClosed)
-        }
-
-        if let sourceToCancel {
-            // A suspended DispatchSource must be resumed before cancellation so GCD
-            // invokes its cancel handler and closes `fdToClose` strictly after unregistration.
-            if wasSuspended {
-                sourceToCancel.resume()
+            defer {
+                fd = -1
+                keepaliveTimer = nil
             }
-            sourceToCancel.cancel()
-        } else if fdToClose >= 0 {
-            Self.closeDescriptor(fdToClose)
+            return (fd, keepaliveTimer)
         }
+        timer?.cancel()
+        guard openFD >= 0 else { return }
+        sendControlDatagram(UDPEthernetSpec.deregistrationMagic, on: openFD)
+        readWaiter.close()
     }
 
-    // MARK: - Private Wait Source & Socket Helpers
-
-    private func ensureWaitSourceResumedLocked() {
-        guard !closed, fd >= 0 else { return }
-        if let existing = waitSource {
-            if isWaitSourceSuspended {
-                isWaitSourceSuspended = false
-                existing.resume()
-            }
-            return
-        }
-
-        let queue = DispatchQueue(label: "com.codebutler.aftertalk.udpeth.wait.\(boundLocalPort)", qos: .userInteractive)
-        self.waitQueue = queue
-        let capturedFD = fd
-        let source = DispatchSource.makeReadSource(fileDescriptor: capturedFD, queue: queue)
-        source.setEventHandler { [weak self] in
-            self?.handleSocketReadable()
-        }
-        source.setCancelHandler {
-            Self.closeDescriptor(capturedFD)
-        }
-        self.waitSource = source
-        self.isWaitSourceSuspended = false
-        source.resume()
-    }
-
-    private func handleSocketReadable() {
-        let woken: [Waiter] = lock.withLock {
-            let list = Array(waiters.values)
-            waiters.removeAll()
-            if !closed, let source = waitSource, !isWaitSourceSuspended {
-                isWaitSourceSuspended = true
-                source.suspend()
-            }
-            return list
-        }
-        for waiter in woken {
-            waiter.timer?.cancel()
-            waiter.continuation.resume(returning: true)
-        }
-    }
-
-    private func wake(_ id: UInt64, with result: Result<Bool, any Error>, rememberIfUnparked: Bool = false) {
-        let waiter: Waiter? = lock.withLock {
-            if let existing = waiters.removeValue(forKey: id) {
-                if waiters.isEmpty, !closed, let source = waitSource, !isWaitSourceSuspended {
-                    isWaitSourceSuspended = true
-                    source.suspend()
-                }
-                return existing
-            }
-            if rememberIfUnparked {
-                cancelledBeforePark.insert(id)
-            }
-            return nil
-        }
-        guard let waiter else { return }
-        waiter.timer?.cancel()
-        waiter.continuation.resume(with: result)
-    }
+    // MARK: - Private Socket Helpers
 
     private func startKeepaliveTimerLocked() {
         let queue = DispatchQueue(label: "com.codebutler.aftertalk.udpeth.keepalive")
@@ -886,12 +758,6 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
                 unsafe sendto(sockFD, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-    }
-
-    private static func isDescriptorReadableNow(_ sockFD: Int32) -> Bool {
-        var pfd = pollfd(fd: sockFD, events: Int16(POLLIN), revents: 0)
-        let ready = unsafe poll(&pfd, 1, 0)
-        return ready > 0 && (pfd.revents & Int16(POLLIN | POLLERR | POLLHUP)) != 0
     }
 
     private static func closeDescriptor(_ sockFD: Int32) {
@@ -946,15 +812,6 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         addr.sin_addr = resolved.sin_addr
         return addr
     }
-}
-
-/// File-scope outcome enum for `UDPEthernetDevice.waitForFrames(until:)` to avoid
-/// Swift 6.2 local-enum IRGen issues inside continuation closures.
-private enum UDPFrameWaitOutcome {
-    case parked
-    case ready
-    case closed
-    case cancelled
 }
 
 #endif // !os(WASI)
