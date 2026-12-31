@@ -33,7 +33,7 @@ import Glibc
 import zlib
 #endif
 #endif
-import Utilities
+public import Utilities
 
 // MARK: - RGBA Color & Subtractive Blending
 
@@ -148,6 +148,20 @@ public struct RasterPage: Equatable, Sendable {
             }
         }
         self.rgba = buffer
+    }
+
+    /// A decoded PNG on white paper. The hidden color of transparent areas is usually black.
+    public init(onPaper image: DecodedPNGImage, dpi: Int) {
+        self.init(width: image.width, height: image.height, dpiX: dpi, dpiY: dpi)
+        rgba = image.rgba
+        for i in stride(from: 0, to: rgba.count - 3, by: 4) where rgba[i + 3] != 255 {
+            let alpha = Int(rgba[i + 3])
+            for channel in i..<(i + 3) {
+                rgba[channel] = UInt8((Int(rgba[channel]) * alpha + 255 * (255 - alpha) + 127) / 255)
+            }
+            rgba[i + 3] = 255
+        }
+        hasInk = true
     }
 
     /// Physical page width in PostScript/PDF points (1/72 inch, ISO 32000-1 §7.7.3.3).

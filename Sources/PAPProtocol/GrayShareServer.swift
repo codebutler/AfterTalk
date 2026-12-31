@@ -61,7 +61,6 @@ public enum GrayShareConstants {
         "ColorStyleWriter2400",
         "StyleWriter1200",
         "ColorStyleWriterPro",
-        "StyleWriterII",
     ]
     /// Lehmer LCG modulus used by the GrayShare password XOR cipher
     /// (`Printer Share` `CODE 12` `FUN_0000045a` @ `0x0580`; `Color SW 1500` `RemotePrinter` `FUN_00000cd4`).
@@ -421,7 +420,7 @@ public struct GrayShareServerConfiguration: Sendable, Equatable {
     /// Canonical spaceless NBP entity type (default `"ColorStyleWriter2400"` per `STR -9001`).
     public var nbpType: String
     /// Additional spaceless NBP entity types advertised simultaneously
-    /// (default `["StyleWriter1200", "ColorStyleWriterPro", "StyleWriterII"]`).
+    /// (default `["StyleWriter1200", "ColorStyleWriterPro"]`).
     public var additionalNBPTypes: [String]
     /// AppleTalk zone (`"*"` for local default zone).
     public var zone: String

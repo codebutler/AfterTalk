@@ -41,19 +41,19 @@ import Utilities
     }
 
     @Test("Text wraps at the right edge and fills several pages")
-    func text() {
+    func text() throws {
         var file = StyleWriterPrintFile()
-        file.appendText(String(repeating: "x", count: 91))
+        try file.appendText(String(repeating: "x", count: 91))
         #expect(file.pages.count == 1)
         #expect(file.pages[0].range(of: Data([90] + [UInt8](repeating: 0x78, count: 90))) != nil)
-        file.appendText((1...66).map { "Line \($0)" }.joined(separator: "\n"))
+        try file.appendText((1...66).map { "Line \($0)" }.joined(separator: "\n"))
         #expect(file.pages.count == 3)
-        file.appendText("One\u{0C}Two\n")
+        try file.appendText("One\u{0C}Two\n")
         #expect(file.pages.count == 5)
         #expect(StyleWriterPrintFile(dataFork: file.dataFork()) == file)
 
         var empty = StyleWriterPrintFile()
-        empty.appendText("")
+        try empty.appendText("")
         #expect(empty.pages.count == 1, "An empty document prints a blank page")
     }
 
@@ -62,7 +62,7 @@ import Utilities
         var image = RasterPage(width: 72, height: 72, dpiX: 72, dpiY: 72)
         for y in 0..<72 { for x in 0..<72 { image.setPixel(x: x, y: y, color: RasterColor(r: 200, g: 40, b: 90)) } }
         var file = StyleWriterPrintFile()
-        file.appendImage(image, isSheet: false, color: color)
+        try file.appendImage(image, isSheet: false, color: color)
         let picture = try #require(MacPICTDecoder.decode(file.pages[0]))
         #expect((picture.width, picture.height) == (576, 752))
         let at = (30 * picture.width + 30) * 4
@@ -70,6 +70,38 @@ import Utilities
         #expect(Array(picture.rgba[at..<(at + 3)]) == expected)
         let outside = (200 * picture.width + 200) * 4
         #expect(Array(picture.rgba[outside..<(outside + 3)]) == [255, 255, 255])
+    }
+
+    @Test("Too many pages are refused, and a sheet outside the printable area prints blank")
+    func limits() throws {
+        var file = StyleWriterPrintFile()
+        #expect(throws: PrintBackendError.self) {
+            try file.appendText(String(repeating: "\u{0C}", count: StyleWriterPrintFile.maxPages + 1))
+        }
+        #expect(file.pages.count == StyleWriterPrintFile.maxPages)
+
+        var small = StyleWriterPrintFile()
+        try small.appendImage(RasterPage(width: 10, height: 10, dpiX: 72, dpiY: 72, background: .black), isSheet: true, color: false)
+        #expect(small.pages.count == 1)
+    }
+
+    @Test("Text in MacRoman keeps its accents, a PNG prints, and PostScript is refused")
+    func inputFiles() async throws {
+        let folder = try PrintToolRunner.makePrivateTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func job(_ name: String, _ data: Data) async throws -> Data {
+            let file = folder.appendingPathComponent(name)
+            try data.write(to: file)
+            return try await StyleWriterPrinterDriver().makeJob(from: file, for: .styleWriter, color: false)
+        }
+        let line = Data([4, 0x43, 0x61, 0x66, 0x8E]) // "Café" as a Pascal string
+        #expect(try await job("mac.txt", line.dropFirst()).range(of: line) != nil)
+        #expect(try await job("utf8.txt", Data("Caf\u{E9}".utf8)).range(of: line) != nil)
+        let page = RasterPage(width: 20, height: 20, dpiX: 72, dpiY: 72, background: .black)
+        #expect(StyleWriterPrintFile(dataFork: try await job("a.png", RasterPageEncoder.encodePNG(page)))?.pages.count == 1)
+        for name in ["a.ps", "a"] {
+            await #expect(throws: PrintBackendError.self) { try await job(name, Data("%!PS\nshowpage".utf8)) }
+        }
     }
 
     @Test("The resource fork names the document and its owner")
@@ -116,7 +148,7 @@ import Utilities
         try await withServer(password: "secret") { driver, printer, link, _ in
             try await #expect(driver.status(of: printer, over: link).text == "Shared by a Mac, needs a password")
             var file = StyleWriterPrintFile()
-            file.appendText("Hello")
+            try file.appendText("Hello")
             await #expect(throws: GrayShareClientError.passwordRequired) {
                 try await driver.send(file.job(title: "T"), to: printer, over: link, status: nil, progress: nil)
             }

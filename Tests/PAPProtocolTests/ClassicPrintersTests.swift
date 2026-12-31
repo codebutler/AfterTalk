@@ -52,7 +52,8 @@ struct ClassicPrintersTests {
         #expect(ClassicPrinterType.deskWriter.nbpType == "DeskWriter")
         // Authentic Classic Mac OS spaceless GrayShare NBP types (`STR -9001` / `PSEL -8192`)
         #expect(ClassicPrinterType.styleWriter.nbpType == "ColorStyleWriter2400")
-        #expect(ClassicPrinterType.styleWriter.aliasNBPTypes == ["StyleWriter1200", "ColorStyleWriterPro", "StyleWriterII"])
+        #expect(ClassicPrinterType.styleWriter.aliasNBPTypes == ["StyleWriter1200", "ColorStyleWriterPro"])
+        #expect(ClassicPrinterType.styleWriter.allNBPTypes.last == "StyleWriterII")
         #expect(ClassicPrinterType.styleWriter.transport == .adspGrayShare)
         #expect(ClassicPrinterType.laserWriter.transport == .pap)
 

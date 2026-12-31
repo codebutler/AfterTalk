@@ -1129,7 +1129,7 @@ public enum PrintOutputBackend {
         return outputs
     }
 
-    /// Decode a local raster image file (PNG/JPEG/BMP/TIFF via ImageIO on macOS, or PPM P6 cross-platform)
+    /// Decode a local raster image file (PNG and PPM P6 everywhere, JPEG/BMP/TIFF via ImageIO on macOS)
     /// into a ``RasterPage`` scaled to fit `maxWidth`.
     static func loadRasterImage(from data: Data, maxWidth: Int) -> RasterPage? {
         // Cross-platform PPM P6 ("P6\nW H\n255\n<RGB>") decoder (works on both macOS and Linux)
@@ -1169,7 +1169,7 @@ public enum PrintOutputBackend {
         }
         return ok ? page : nil
         #else
-        return nil
+        return (try? MacPNGDecoder.decode(data)).map { RasterPage(onPaper: $0, dpi: 72).reduced(maxWidth: maxWidth, dpi: 72) }
         #endif
     }
 

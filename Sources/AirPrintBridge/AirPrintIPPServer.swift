@@ -692,6 +692,9 @@ public actor AirPrintIPPServer {
         let a4MediaCol = makeMediaCol(xDim: 21000, yDim: 29700, margin: 423, type: "stationery")
         let legalMediaCol = makeMediaCol(xDim: 21590, yDim: 35560, margin: 423, type: "stationery")
 
+        // StyleWriterPrintFile has the print record of US Letter only.
+        let letterOnly = printer.printerType == .styleWriter
+
         let pagesPerMinute: Int32 = {
             switch printer.printerType {
             case .laserWriter: return 8
@@ -834,12 +837,11 @@ public actor AirPrintIPPServer {
             // Media & PWG 5100.14 media-col collections required by iOS AirPrint & macOS IPP Everywhere
             IPPAttribute(name: "media-default", value: .keyword("na_letter_8.5x11in")),
             IPPAttribute(name: "media-ready", value: .keyword("na_letter_8.5x11in")),
-            IPPAttribute(name: "media-supported", values: [
-                .keyword("na_letter_8.5x11in"),
+            IPPAttribute(name: "media-supported", values: [.keyword("na_letter_8.5x11in")] + (letterOnly ? [] : [
                 .keyword("iso_a4_210x297mm"),
                 .keyword("na_legal_8.5x14in"),
-            ]),
-            IPPAttribute(name: "media-size-supported", values: [letterSizeCol, a4SizeCol, legalSizeCol]),
+            ])),
+            IPPAttribute(name: "media-size-supported", values: [letterSizeCol] + (letterOnly ? [] : [a4SizeCol, legalSizeCol])),
             IPPAttribute(name: "media-source-supported", values: [.keyword("auto"), .keyword("main")]),
             IPPAttribute(name: "media-type-supported", value: .keyword("stationery")),
             IPPAttribute(name: "media-bottom-margin-supported", value: .integer(423)),
@@ -848,7 +850,7 @@ public actor AirPrintIPPServer {
             IPPAttribute(name: "media-top-margin-supported", value: .integer(423)),
             IPPAttribute(name: "media-col-default", value: letterMediaCol),
             IPPAttribute(name: "media-col-ready", value: letterMediaCol),
-            IPPAttribute(name: "media-col-database", values: [letterMediaCol, a4MediaCol, legalMediaCol]),
+            IPPAttribute(name: "media-col-database", values: [letterMediaCol] + (letterOnly ? [] : [a4MediaCol, legalMediaCol])),
             IPPAttribute(name: "media-col-supported", values: [
                 .keyword("media-size"),
                 .keyword("media-bottom-margin"),

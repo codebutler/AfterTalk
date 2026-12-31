@@ -402,13 +402,13 @@ public enum AirPrintJobRenderer {
     ) throws -> AirPrintRenderedJob {
         var file = StyleWriterPrintFile()
         if format == .plainText {
-            file.appendText(String(data: documentData, encoding: .utf8) ?? String(decoding: documentData, as: UTF8.self))
+            try file.appendText(String(data: documentData, encoding: .utf8) ?? String(decoding: documentData, as: UTF8.self))
         } else {
             // A picture has no paper size, so it goes to the top left of the printable area.
             let isSheet = format != .png && format != .jpeg
             var size = 0
             try forEachPage(documentData: documentData, format: format, dpi: StyleWriterPrintFile.imageDPI) { page in
-                file.appendImage(page, isSheet: isSheet, color: colorMode)
+                try file.appendImage(page, isSheet: isSheet, color: colorMode)
                 size += file.pages.last?.count ?? 0
                 try checkWireSize(size)
             }
@@ -468,7 +468,7 @@ public enum AirPrintJobRenderer {
             guard let decoded = try? MacPNGDecoder.decode(documentData) else {
                 throw AirPrintRenderError.rasterDecodeFailed("Invalid PNG image")
             }
-            try deliver(rasterPage(from: decoded, dpi: 150))
+            try deliver(RasterPage(onPaper: decoded, dpi: 150))
 
         case .jpeg:
             #if canImport(ImageIO) && canImport(CoreGraphics)
@@ -503,22 +503,6 @@ public enum AirPrintJobRenderer {
         case .plainText, .unknown:
             throw AirPrintRenderError.unsupportedDocumentFormat(format.rawValue)
         }
-    }
-
-    /// Wrap a decoded PNG as a page of `dpi` dots per inch.
-    private static func rasterPage(from image: DecodedPNGImage, dpi: Int) -> RasterPage {
-        var page = RasterPage(width: image.width, height: image.height, dpiX: dpi, dpiY: dpi)
-        page.rgba = image.rgba
-        // Paper is white: blend transparent areas, whose hidden color is usually black, onto it.
-        for i in stride(from: 0, to: page.rgba.count - 3, by: 4) where page.rgba[i + 3] != 255 {
-            let alpha = Int(page.rgba[i + 3])
-            for channel in i..<(i + 3) {
-                page.rgba[channel] = UInt8((Int(page.rgba[channel]) * alpha + 255 * (255 - alpha) + 127) / 255)
-            }
-            page.rgba[i + 3] = 255
-        }
-        page.hasInk = true
-        return page
     }
 
     // MARK: - Pure-Swift PostScript Raster Encoder (DSC 2.0 + Level 1/2 `image` / `colorimage`)
@@ -956,7 +940,7 @@ public enum AirPrintJobRenderer {
             } catch {
                 throw AirPrintRenderError.rasterDecodeFailed("Page \(url.lastPathComponent): \(error)")
             }
-            try onPage(rasterPage(from: decoded, dpi: dpi))
+            try onPage(RasterPage(onPaper: decoded, dpi: dpi))
         }
     }
 

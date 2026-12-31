@@ -45,6 +45,8 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
 
     /// One version 2 picture per page.
     public private(set) var pages: [Data] = []
+    /// Most pages in one file. The Mac keeps the whole file on its disk before it prints.
+    public static let maxPages = 500
 
     public init() {}
 
@@ -135,7 +137,9 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     /// Adds pages of text in Monaco 9, which the sharing Mac draws with its own font.
     ///
     /// Lines wrap at the right edge. A form feed starts a new page.
-    public mutating func appendText(_ text: String) {
+    ///
+    /// Throws if the file gets more than ``maxPages`` pages.
+    public mutating func appendText(_ text: String) throws {
         let margin = 18, characterWidth = 6, lineHeight = 11
         let columns = (Self.pageWidth - 2 * margin) / characterWidth
         let rows = (Self.pageHeight - 2 * margin) / lineHeight
@@ -168,29 +172,29 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         }
 
         var line: [UInt8] = []
-        func newLine() {
-            if lines.count == rows { pages.append(finishPage()) }
+        func newLine() throws {
+            if lines.count == rows { try appendPage(finishPage()) }
             lines.append(line)
             line = []
         }
         for character in text {
             switch character {
             case "\n", "\r", "\r\n":
-                newLine()
+                try newLine()
             case "\u{0C}":
-                if !line.isEmpty { newLine() }
-                pages.append(finishPage())
+                if !line.isEmpty { try newLine() }
+                try appendPage(finishPage())
             case "\t":
                 line.append(contentsOf: [UInt8](repeating: 0x20, count: 8 - line.count % 8))
             default:
                 for byte in MacRomanCodec.encode(String(character)).map(Array.init) ?? [0x3F] where byte >= 0x20 {
-                    if line.count >= columns { newLine() }
+                    if line.count >= columns { try newLine() }
                     line.append(byte)
                 }
             }
         }
-        if !line.isEmpty { newLine() }
-        if !lines.isEmpty || pages.isEmpty { pages.append(finishPage()) }
+        if !line.isEmpty { try newLine() }
+        if !lines.isEmpty || pages.isEmpty { try appendPage(finishPage()) }
     }
 
     /// Adds a page with an image, at its size in ``RasterPage/dpiX`` and ``RasterPage/dpiY``.
@@ -199,7 +203,9 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     ///
     /// - Parameter isSheet: Whether the image is a whole sheet of paper, with its margins. One that fits on the
     ///   paper keeps its size.
-    public mutating func appendImage(_ image: RasterPage, isSheet: Bool, color: Bool) {
+    ///
+    /// Throws if the file has ``maxPages`` pages already.
+    public mutating func appendImage(_ image: RasterPage, isSheet: Bool, color: Bool) throws {
         let canvas = Self.canvas(for: image, isSheet: isSheet)
         var picture = Self.pictureStart()
         // In bands, as the Mac's own files, so that the Mac needs little memory at a time.
@@ -213,7 +219,14 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
                 Self.appendGrayBand(Array(band), canvas: canvas, top: top, bottom: bottom, to: &picture)
             }
         }
-        pages.append(Self.finished(picture))
+        try appendPage(Self.finished(picture))
+    }
+
+    private mutating func appendPage(_ picture: Data) throws {
+        guard pages.count < Self.maxPages else {
+            throw PrintBackendError.unsupportedInputFormat("it has more than \(Self.maxPages) pages")
+        }
+        pages.append(picture)
     }
 
     /// The printable area at ``imageDPI``, white, with the image on it.
@@ -239,19 +252,18 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
             let start = index * size / count
             return start..<max(start + 1, (index + 1) * size / count)
         }
-        for y in max(0, originY)..<min(canvas.height, originY + rows) {
+        // A small sheet can lie outside the printable area, so these ranges can be empty.
+        for y in max(0, originY)..<max(0, originY, min(canvas.height, originY + rows)) {
             let sourceRows = span(y - originY, of: rows, in: image.height)
-            for x in max(0, originX)..<min(canvas.width, originX + columns) {
+            for x in max(0, originX)..<max(0, originX, min(canvas.width, originX + columns)) {
                 let sourceColumns = span(x - originX, of: columns, in: image.width)
                 var sums = (0, 0, 0)
                 for sourceY in sourceRows {
                     for sourceX in sourceColumns {
                         let at = (sourceY * image.width + sourceX) * 4
-                        // On white paper, as QuickDraw has no transparency.
-                        let alpha = Int(image.rgba[at + 3]), white = 255 * (255 - alpha)
-                        sums.0 += (Int(image.rgba[at]) * alpha + white) / 255
-                        sums.1 += (Int(image.rgba[at + 1]) * alpha + white) / 255
-                        sums.2 += (Int(image.rgba[at + 2]) * alpha + white) / 255
+                        sums.0 += Int(image.rgba[at])
+                        sums.1 += Int(image.rgba[at + 1])
+                        sums.2 += Int(image.rgba[at + 2])
                     }
                 }
                 let count = sourceRows.count * sourceColumns.count

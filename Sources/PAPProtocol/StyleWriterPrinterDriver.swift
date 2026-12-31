@@ -11,6 +11,7 @@
 
 public import Foundation
 public import AppleTalkCore
+import Utilities
 
 /// Prints to StyleWriters that a Mac shares with Apple's Printer Share.
 ///
@@ -48,12 +49,17 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
         let width = StyleWriterPrintFile.pageWidth * StyleWriterPrintFile.imageDPI / 72
         #if !os(WASI)
         if let image = PrintOutputBackend.loadRasterImage(from: data, maxWidth: width) {
-            pages.appendImage(image, isSheet: false, color: color)
+            try pages.appendImage(image, isSheet: false, color: color)
             return pages.job(title: file.lastPathComponent)
         }
         #endif
         try PrintOutputBackend.requirePlainText(data, fileExtension: file.pathExtension.lowercased())
-        pages.appendText(String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self))
+        guard !["ps", "eps"].contains(file.pathExtension.lowercased()),
+              !data.starts(with: Data("%!".utf8)), !data.starts(with: Data("\u{04}%!".utf8)) else {
+            throw PrintBackendError.unsupportedInputFormat("PostScript can only be sent to a PostScript printer")
+        }
+        // A text file from a Mac is in MacRoman, which has a character for every byte.
+        try pages.appendText(String(data: data, encoding: .utf8) ?? MacRomanCodec.decode(data) ?? "")
         return pages.job(title: file.lastPathComponent)
     }
 

@@ -28,7 +28,7 @@ private enum PrinterServer: String, CaseIterable, Sendable, CustomTestStringConv
 
     /// The NBP types that a lookup for everything finds, with the socket of each.
     var advertised: Set<String> {
-        let pap = ["LaserWriter@200"], grayShare = ["ColorStyleWriter2400@201", "StyleWriter1200@201", "ColorStyleWriterPro@201", "StyleWriterII@201"]
+        let pap = ["LaserWriter@200"], grayShare = ["ColorStyleWriter2400@201", "StyleWriter1200@201", "ColorStyleWriterPro@201"]
         return switch self {
         case .pap: Set(pap)
         case .grayShare: Set(grayShare)

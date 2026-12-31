@@ -167,19 +167,21 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
     /// - `StyleWriter 1200` v2.1.1 & `Color SW 1500` v2.2.1: `"StyleWriter1200"`
     /// - `Color SW 2200/2400/2500`: `"ColorStyleWriter2400"` (canonical `nbpType`)
     /// - `Color SW Pro` v1.5.2: `"ColorStyleWriterPro"`
-    /// - `StyleWriter II` v1.2 (System 7.5.5): `"StyleWriterII"`, seen on the network
     public var aliasNBPTypes: [String] {
         switch self {
         case .styleWriter:
-            return ["StyleWriter1200", "ColorStyleWriterPro", "StyleWriterII"]
+            return ["StyleWriter1200", "ColorStyleWriterPro"]
         default:
             return []
         }
     }
 
     /// All NBP entity types recognized during discovery for this printer type (canonical first).
+    ///
+    /// `"StyleWriterII"` (`StyleWriter II` v1.2 on System 7.5.5, seen on the network) is not one that AfterTalk's
+    /// own printer registers: that driver lists it then, but its jobs fail before they are sent.
     public var allNBPTypes: [String] {
-        [nbpType] + aliasNBPTypes
+        [nbpType] + aliasNBPTypes + (self == .styleWriter ? ["StyleWriterII"] : [])
     }
 
     /// Every canonical and alias NBP entity type across all supported classic AppleTalk printers.
