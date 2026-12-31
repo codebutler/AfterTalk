@@ -178,6 +178,13 @@ struct ServicesSetByHandTests {
         config.services[1] = clock("started", enabled: false, zone: "Lab")
         _ = await supervisor.reloadConfig(config)
         #expect(await running() == ["new", "stopped"])
+
+        // A running service starts again with its new settings.
+        config.services[2] = clock("new", enabled: true, zone: "Lab")
+        let last = await supervisor.reloadConfig(config)
+        #expect(last.stoppedIDs == ["new"])
+        #expect(last.startedIDs == ["new"])
+        #expect(await running() == ["new", "stopped"])
         await supervisor.shutdown()
     }
 }

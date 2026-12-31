@@ -212,7 +212,6 @@ public actor DaemonSupervisor {
             guard let old = oldConfigByID[service.id] else { return false }
             return old.kind == service.kind && old.config == service.config && old.enabled == service.enabled
         }.map(\.id))
-        stoppedServiceIDs.formIntersection(unchangedIDs)
 
         var stoppedIDs: [String] = []
         var startedIDs: [String] = []
@@ -234,6 +233,9 @@ public actor DaemonSupervisor {
             }
             // A service that was started by hand and is not in daemon.json goes on.
         }
+
+        // The stops above are part of this reload, so these services start again below.
+        stoppedServiceIDs.formIntersection(unchangedIDs)
 
         // A service that never started has no entry in `services`.
         failedServices = failedServices.filter { newEnabledByID[$0.key] != nil || oldConfigByID[$0.key] == nil }

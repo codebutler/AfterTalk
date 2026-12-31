@@ -747,6 +747,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
         try await openForks.writePending()
         try await bridge.renameEntry(handleID: handleID, oldRelPath: relativePath, newRelPath: newRelative)
         relocateCachedSubtree(from: relativePath, to: newRelative)
+        await relocateForksOpenedInOtherCase(from: relativePath, to: newRelative)
     }
 
     /// Moves and optionally renames a file or directory (`FPMoveAndRename`, *Inside AppleTalk* pp. 13-112–13-114).
@@ -781,6 +782,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
         try await openForks.writePending()
         try await bridge.renameEntry(handleID: handleID, oldRelPath: relativePath, newRelPath: newPath)
         relocateCachedSubtree(from: relativePath, to: newPath)
+        await relocateForksOpenedInOtherCase(from: relativePath, to: newPath)
     }
 
     /// Persists AFP file/directory parameters (`FPSetFileDirParms` `0x23`, `FPSetFileParms` `0x1E`,
@@ -987,6 +989,21 @@ actor WASIFSAccessVolume: AFPServerVolume {
         pathToNodeID[key] = id
         nodeIDToPath[id] = path
         return id
+    }
+
+    /// A folder that ignores case also opens `Draft` as `draft`, and the fork then has that path. Whether the
+    /// path was the moved file or another one shows after the move: only another one is still there.
+    private func relocateForksOpenedInOtherCase(from oldPrefix: String, to newPrefix: String) async {
+        let oldParts = oldPrefix.split(separator: "/")
+        let oldKey = Self.foldedPathKey(oldPrefix)
+        for (openID, path) in openForkPaths {
+            let parts = path.split(separator: "/")
+            let prefix = parts.prefix(oldParts.count)
+            guard prefix != oldParts[...], Self.foldedPathKey(prefix.joined(separator: "/")) == oldKey,
+                  (try? await bridge.stat(handleID: handleID, relPath: path)) == nil,
+                  openForkPaths[openID] == path else { continue }
+            openForkPaths[openID] = ([Substring(newPrefix)] + parts.dropFirst(oldParts.count)).joined(separator: "/")
+        }
     }
 
     private func relocateCachedSubtree(from oldPrefix: String, to newPrefix: String) {
