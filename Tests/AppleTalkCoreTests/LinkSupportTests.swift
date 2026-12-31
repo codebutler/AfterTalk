@@ -93,6 +93,27 @@ struct TimedDatagramQueueTests {
         #expect(try await other?.sourceSocket == 5)
     }
 
+    @Test("Closing ends every wait, and what is queued is dropped unless it is to be kept")
+    func close() async throws {
+        let queue = DatagramQueue(capacity: 8, sleep: ManualSleep().sleep)
+        let endless = Task { try await queue.pop() }
+        let timed = Task { try await queue.pop(waitingAtMost: .seconds(1)) }
+        #expect(await eventually { queue.waitingReaders == 2 })
+        queue.close()
+        await #expect(throws: AppleTalkIOError.deviceClosed) { _ = try await endless.value }
+        await #expect(throws: AppleTalkIOError.deviceClosed) { _ = try await timed.value }
+        queue.push(datagram(1))
+        #expect(queue.count == 0)
+
+        for keeps in [true, false] {
+            let queue = DatagramQueue(capacity: 8)
+            queue.push(datagram(1))
+            queue.close(keepingQueued: keeps)
+            if keeps { #expect(try await queue.pop().sourceSocket == 1) }
+            await #expect(throws: AppleTalkIOError.deviceClosed) { try await queue.pop() }
+        }
+    }
+
     @Test("A full queue drops the oldest or the newest, as asked")
     func overflow() {
         let cases: [(DatagramQueue.OverflowPolicy, [UInt8])] = [(.dropOldest, [2, 3]), (.dropNewest, [1, 2])]
@@ -104,6 +125,47 @@ struct TimedDatagramQueueTests {
             #expect(queue.dropped == 1)
             #expect(queue.popQueued() == nil)
         }
+    }
+}
+
+@Suite("Inbox of a client that asks several questions", .timeLimit(.minutes(1)))
+struct DatagramInboxTests {
+    /// A transport whose read cannot be broken off, like that of the macOS helper.
+    private final class StubbornIO: AppleTalkDatagramIO, @unchecked Sendable {
+        let queue = DatagramQueue(capacity: 8)
+        func open(interface: String, promiscuous: Bool) async throws {}
+        func close() async { queue.close() }
+        func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+        func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {}
+        func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
+        func readDDP() async throws -> AppleTalkDatagram? { try await Task { try await self.queue.pop() }.value }
+    }
+
+    @Test("Deadlines and cancellation end a wait, whatever the transport does, and lose nothing")
+    func waits() async throws {
+        let io = StubbornIO()
+        let inbox = AppleTalkDatagramInbox(io: io)
+        await inbox.start()
+        #expect(await inbox.next(until: .now + .milliseconds(20)) == nil)
+        let cancelled = Task { await inbox.next(until: .now + .seconds(50)) }
+        try await Task.sleep(for: .milliseconds(20))
+        cancelled.cancel()
+        #expect(await cancelled.value == nil)
+
+        io.queue.push(datagram(1))
+        #expect(await inbox.next(until: .now + .seconds(50))?.sourceSocket == 1)
+        #expect(io.queue.waitingReaders <= 1)
+
+        // The end of the transport: what came before can still be read, even after the deadline.
+        io.queue.push(datagram(2))
+        io.queue.push(datagram(3))
+        // Waiting again means that it has handed over both.
+        #expect(await eventually { io.queue.count == 0 && io.queue.waitingReaders == 1 })
+        await io.close()
+        await inbox.stopAndWait()
+        #expect(await inbox.next(until: .now - .seconds(1))?.sourceSocket == 2)
+        #expect(inbox.drainBuffered().map(\.sourceSocket) == [3])
+        #expect(await inbox.next(until: .now + .seconds(50)) == nil)
     }
 }
 
