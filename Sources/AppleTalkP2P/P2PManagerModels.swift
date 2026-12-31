@@ -4,8 +4,8 @@
 // Configuration, notifications and snapshot of `P2PManager`, and the table that attributes AFP
 // sessions to peers. Shared by the native and the browser build.
 
-public import AFPServer
-public import AppleTalkCore
+import AFPServer
+import AppleTalkCore
 import AppleTalkRouter
 import Foundation
 
