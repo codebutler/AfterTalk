@@ -4,6 +4,7 @@
 // Joins the small consecutive writes of a file copy into large ones, for volumes whose every write
 // is expensive.
 
+import AFPProtocol
 public import Foundation
 
 /// A fork that collects consecutive writes and passes them on in one piece.
@@ -39,6 +40,11 @@ public actor WriteCoalescingForkHandle: ForkHandle {
     }
 
     public func write(offset: Int64, data: Data) async throws -> Int64 {
+        // The offset comes from the client (FPWriteExt, AFP 3.0), so the sums below must not overflow.
+        let (end, isTooFar) = offset.addingReportingOverflow(Int64(data.count))
+        guard offset >= 0, !isTooFar else {
+            throw AFPVolumeError(.paramErr, "Write offset out of range")
+        }
         if let error = takeLateError() { throw error }
         if !pending.isEmpty, offset != pendingOffset + Int64(pending.count) {
             try await writeOut()
@@ -55,7 +61,7 @@ public actor WriteCoalescingForkHandle: ForkHandle {
         } else {
             scheduleIdleWrite()
         }
-        return offset + Int64(data.count)
+        return end
     }
 
     public func read(offset: Int64, length: Int32) async throws -> Data {
@@ -93,6 +99,11 @@ public actor WriteCoalescingForkHandle: ForkHandle {
         do { try await writeOut() } catch { failure = error }
         try await base.close(reason: reason)
         if let failure { throw failure }
+    }
+
+    /// Passes on what was collected so far, for a flush of the whole volume.
+    func writePending() async throws {
+        try await writeOut()
     }
 
     private func takeLateError() -> (any Error)? {
@@ -138,5 +149,36 @@ public actor WriteCoalescingForkHandle: ForkHandle {
 
     private func writeOutWhenIdle() async {
         do { try await writeOut() } catch { lateError = error }
+    }
+}
+
+/// The open forks of a volume that may still hold collected writes.
+///
+/// `FPFlush` writes out everything about a volume that is still in memory (*Inside AppleTalk, 2nd Ed.*,
+/// Ch. 13, p. 13-77), which includes these.
+public struct WriteCoalescingForks: Sendable {
+    private struct Entry: Sendable {
+        weak let fork: WriteCoalescingForkHandle?
+    }
+
+    private var entries: [Entry] = []
+
+    public init() {}
+
+    /// Joins the small writes to `base`, and remembers the fork for as long as it is open.
+    public mutating func open(_ base: any ForkHandle) -> WriteCoalescingForkHandle {
+        let fork = WriteCoalescingForkHandle(base)
+        entries.removeAll { $0.fork == nil }
+        entries.append(Entry(fork: fork))
+        return fork
+    }
+
+    /// Writes out every fork, also after one of them failed, and throws the first error.
+    public func writePending() async throws {
+        var failure: (any Error)?
+        for entry in entries {
+            do { try await entry.fork?.writePending() } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
     }
 }

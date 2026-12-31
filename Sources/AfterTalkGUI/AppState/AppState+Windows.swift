@@ -39,7 +39,9 @@ extension AppState {
         SetWindowFocus.now("###diskimage_\(session.id)")
     }
 
-    func openLocalDiskImage(url: URL) {
+    /// Opens the disk image at `url` in a window. The returned task ends when the file is no longer needed.
+    @discardableResult
+    func openLocalDiskImage(url: URL) -> Task<Void, Never> {
         Task { @MainActor [weak self] in
             // Reading a large image takes time, so it does not happen on the main actor.
             let result = await Task.detached { () -> Result<HFSVolume, any Error> in

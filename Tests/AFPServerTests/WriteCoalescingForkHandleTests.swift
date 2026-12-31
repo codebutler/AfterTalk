@@ -61,6 +61,27 @@ struct WriteCoalescingForkHandleTests {
         #expect(await eventually { await memory.writes.count == 2 })
     }
 
+    @Test("An offset at the end of the number range is refused")
+    func offsetOverflow() async throws {
+        let fork = WriteCoalescingForkHandle(MemoryFork(), idleTime: .seconds(3600))
+        for offset: Int64 in [.max, .max - 1, -1] {
+            await #expect(throws: AFPVolumeError.self) { try await fork.write(offset: offset, data: Data([1, 2])) }
+        }
+        #expect(try await fork.write(offset: 0, data: Data([1])) == 1)
+    }
+
+    @Test("Flushing the volume writes out all its open forks, also after one failed")
+    func volumeFlush() async throws {
+        let full = MemoryFork(), memory = MemoryFork()
+        var forks = WriteCoalescingForks()
+        let first = forks.open(full), second = forks.open(memory)
+        await full.failWrites(true)
+        for fork in [first, second] { _ = try await fork.write(offset: 0, data: Data([1])) }
+        await #expect(throws: AFPVolumeError.self) { try await forks.writePending() }
+        #expect(await memory.writes == [1])
+        try await second.close()
+    }
+
     @Test("A delayed write that fails is reported")
     func reportsFailure() async throws {
         let memory = MemoryFork(), fork = WriteCoalescingForkHandle(memory, idleTime: .seconds(3600))

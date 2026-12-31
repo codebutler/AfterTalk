@@ -643,18 +643,21 @@ public actor AFPSession {
         resourceFork: Data = Data(),
         finderInfo: FinderInfo? = nil,
         to remotePath: String,
+        in directoryID: UInt32? = nil,
         progress: (any ProgressHandler)? = nil
     ) async throws {
         guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
             throw AFPSessionError.noVolumeOpen
         }
 
+        // The same folder throughout, also if someone changes the current one meanwhile.
+        let directoryID = directoryID ?? currentDirectoryID
         let totalSize = Int64(localData.count + resourceFork.count)
 
         // Create file
         try await client.createFile(
             volumeID: volume.volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID,
             name: remotePath
         )
 
@@ -662,6 +665,7 @@ public actor AFPSession {
         if !localData.isEmpty {
             try await uploadFork(
                 volumeID: volume.volumeID,
+                directoryID: directoryID,
                 path: remotePath,
                 resourceFork: false,
                 data: localData,
@@ -675,6 +679,7 @@ public actor AFPSession {
         if !resourceFork.isEmpty {
             try await uploadFork(
                 volumeID: volume.volumeID,
+                directoryID: directoryID,
                 path: remotePath,
                 resourceFork: true,
                 data: resourceFork,
@@ -688,7 +693,7 @@ public actor AFPSession {
         if let info = finderInfo {
             try await client.setFileDirParams(
                 volumeID: volume.volumeID,
-                directoryID: currentDirectoryID,
+                directoryID: directoryID,
                 path: remotePath,
                 finderInfo: info
             )
@@ -763,48 +768,51 @@ public actor AFPSession {
         )
     }
 
-    /// Creates the file at `path` with `upload`, replacing an existing file only once
+    /// Creates the file `name` with `upload`, replacing an existing file only once
     /// the new one is complete.
     ///
     /// The new file is written under a temporary name in the same folder. The original is then renamed
     /// aside, the new file takes its name, and the original is deleted, so a dropped connection or a
     /// full volume never costs the only copy.
+    /// - Parameters:
+    ///   - name: The exact name in the folder `directoryID`; a "/" is part of it.
+    ///   - upload: Creates a file in that same folder, under the name it is given.
     public func replaceFile(
-        _ path: String,
+        _ name: String,
+        in directoryID: UInt32? = nil,
         upload: @Sendable (String) async throws -> Void
     ) async throws {
-        guard let existing = try? await getFileInfo(path) else {
-            try await upload(path)
+        // Someone may change the current folder during the upload.
+        let directoryID = directoryID ?? currentDirectoryID
+        guard let existing = try? await getFileInfo(name, in: directoryID) else {
+            try await upload(name)
             return
         }
         guard !existing.isDirectory else {
-            throw AFPSessionError.isADirectory(path)
+            throw AFPSessionError.isADirectory(name)
         }
-        let slash = path.lastIndex(of: "/")
-        let folder = slash.map { String(path[...$0]) } ?? ""
-        let name = slash.map { String(path[path.index(after: $0)...]) } ?? path
         // Short enough for the 31-character limit of AFP long names.
         let token = UUID().uuidString.prefix(8)
         let temporaryName = "AfterTalk new \(token)"
         let backupName = "AfterTalk old \(token)"
         do {
-            try await upload(folder + temporaryName)
-            try await rename(from: path, to: backupName)
+            try await upload(temporaryName)
+            try await rename(from: name, to: backupName, in: directoryID)
         } catch {
-            try? await delete(folder + temporaryName)
+            try? await delete(temporaryName, in: directoryID)
             throw error
         }
         do {
-            try await rename(from: folder + temporaryName, to: name)
+            try await rename(from: temporaryName, to: name, in: directoryID)
         } catch {
-            try? await rename(from: folder + backupName, to: name)
-            try? await delete(folder + temporaryName)
+            try? await rename(from: backupName, to: name, in: directoryID)
+            try? await delete(temporaryName, in: directoryID)
             throw error
         }
         do {
-            try await delete(folder + backupName)
+            try await delete(backupName, in: directoryID)
         } catch {
-            logger.warning("Replaced '\(name)' but could not delete the previous copy '\(backupName)': \(error.localizedDescription)")
+            logger.warning("Replaced '\(name)' but could not delete the previous copy '\(backupName)': \(error)")
         }
     }
 
@@ -951,6 +959,7 @@ public actor AFPSession {
 
     private func uploadFork(
         volumeID: UInt16,
+        directoryID: UInt32,
         path: String,
         resourceFork: Bool,
         data: Data,
@@ -960,7 +969,7 @@ public actor AFPSession {
     ) async throws {
         let forkRef = try await client.openFork(
             volumeID: volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID,
             path: path,
             resourceFork: resourceFork,
             accessMode: .write

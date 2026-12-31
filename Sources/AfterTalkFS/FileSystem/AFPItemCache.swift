@@ -4,6 +4,7 @@
 // Bounded, thread-safe in-memory cache for AFP items (files and directories)
 
 import Foundation
+import AFPProtocol
 
 /// Thread-safe, bounded cache for AFP items
 final class AFPItemCache: @unchecked Sendable {

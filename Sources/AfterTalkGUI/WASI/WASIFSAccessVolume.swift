@@ -543,6 +543,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
     private var finderInfoCache: [[UInt8]: Data] = [:]
     private var proDOSInfoCache: [[UInt8]: AFPProDOSInfo] = [:]
     private var attributesCache: [[UInt8]: UInt16] = [:]
+    private var openForks = WriteCoalescingForks()
     private var nextNodeID: UInt32 = 3 // 2 is always the AFP volume root.
     private let createdAtAFP: UInt32
 
@@ -829,7 +830,12 @@ actor WASIFSAccessVolume: AFPServerVolume {
             isResourceFork: resourceFork
         )
         // The browser copies the whole file for each write, so small ones are joined first.
-        return forkReadOnly ? fork : WriteCoalescingForkHandle(fork)
+        return forkReadOnly ? fork : openForks.open(fork)
+    }
+
+    /// Writes out what open forks have collected (`FPFlush`, *Inside AppleTalk* p. 13-77).
+    func flush() async throws {
+        try await openForks.writePending()
     }
 
     // MARK: - Path, NodeID & Metadata Helpers

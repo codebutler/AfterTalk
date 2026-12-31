@@ -990,6 +990,8 @@ public actor AFPServerCore {
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     private var readyWaiters: [CheckedContinuation<Void, Never>] = []
     private var transportsStarted = false
+    /// The last ``start()`` threw.
+    private var startFailed = false
     /// Active per-session targeted disconnect countdowns (session ID → wake continuations + cancelled flag).
     private var disconnectWaiters: [UInt32: [CheckedContinuation<Bool, Never>]] = [:]
     private var disconnectCancelled: Set<UInt32> = []
@@ -1081,15 +1083,15 @@ public actor AFPServerCore {
     #endif
 
     /// Wait until all configured transports have bound and begun listening.
-    public func waitUntilListening() async {
-        if transportsStarted || stopped { return }
-        await withCheckedContinuation { cont in
-            if transportsStarted || stopped {
-                cont.resume()
-            } else {
-                readyWaiters.append(cont)
-            }
+    ///
+    /// - Returns: `false` when the server is not listening, because it could not start or has stopped. The
+    ///   task that called ``start()`` gets the reason.
+    @discardableResult
+    public func waitUntilListening() async -> Bool {
+        if !transportsStarted, !stopped, !startFailed {
+            await withCheckedContinuation { readyWaiters.append($0) }
         }
+        return transportsStarted && !stopped
     }
 
     /// Allocate a fresh non-colliding AFP `VolumeID` for a new volume to be added live.
@@ -1448,14 +1450,17 @@ public actor AFPServerCore {
     /// Start the AFP server on all configured transports (AppleTalk/ASP, TCP/DSI, or both).
     ///
     /// Returns when the server has stopped. Throws when a transport cannot start; nothing is left
-    /// open then, and ``waitUntilListening()`` returns.
+    /// open then, and ``waitUntilListening()`` returns `false`.
     public func start() async throws {
         guard !isRunning, !stopping else { return }
         isRunning = true
+        startFailed = false
         do {
             try await run()
         } catch {
             isRunning = false
+            transportsStarted = false
+            startFailed = true
             await closeStateStores()
             resumeReadyWaiters()
             throw error

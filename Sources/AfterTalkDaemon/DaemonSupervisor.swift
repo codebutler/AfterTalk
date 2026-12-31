@@ -672,10 +672,9 @@ public actor DaemonSupervisor {
                     await server.stop()
                 }
             }
-            await server.waitUntilListening()
-            if let err = startErrorBox.error {
-                task.cancel()
-                throw err
+            guard await server.waitUntilListening() else {
+                await task.value
+                throw startErrorBox.error ?? CancellationError()
             }
             let actualTCPPort = await server.boundTCPPort ?? parsed.config.tcpPort
             let proxySummaries: [DaemonValue] = volumes.compactMap { vol in

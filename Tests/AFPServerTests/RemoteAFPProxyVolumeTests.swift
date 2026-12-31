@@ -707,6 +707,8 @@ struct RemoteAFPProxyVolumeTests {
         for name in before { try FileManager.default.createDirectory(at: first.appendingPathComponent(name), withIntermediateDirectories: true) }
         for name in after { try FileManager.default.createDirectory(at: second.appendingPathComponent(name), withIntermediateDirectories: true) }
 
+        for number in 0..<30 { try Data().write(to: second.appendingPathComponent("File \(number)")) }
+
         func start(_ root: URL, port: UInt16) async throws -> (server: AFPServerCore, task: Task<Void, Never>, port: UInt16) {
             let server = try await AFPServerCore(
                 config: AFPServerConfig.build(
@@ -734,7 +736,8 @@ struct RemoteAFPProxyVolumeTests {
         old.task.cancel()
 
         let new = try await start(second, port: old.port)
-        let items = try await proxy.enumerate(directoryID: 2, path: "").filter(\.isDirectory)
+        let items = try await proxy.enumerate(directoryID: 2, path: "")
+        #expect(items.count == 61)
         #expect(Set(items.map(\.nodeID)).count == items.count)
         for item in items { #expect(known[item.nodeID] == nil || known[item.nodeID] == item.name) }
         #expect(items.first { $0.name == "Mine" }?.nodeID == mine)

@@ -812,7 +812,20 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         return localID
     }
 
-    /// `item` as the client sees it, with our IDs for the folder and its parent.
+    /// The ID that the client gets for a file. Files and folders share one set of IDs (*Inside AppleTalk,
+    /// 2nd Ed.*, Ch. 13, p. 13-14), so when the client knows this number as a folder, the file gets one of
+    /// our own for as long as this connection lasts.
+    private func localFileID(for upstreamID: UInt32) -> UInt32 {
+        if let known = upstreamToLocalDirID[upstreamID] { return known }
+        guard localDirPath[upstreamID] != nil || localToUpstreamDirID[upstreamID] != nil else { return upstreamID }
+        let localID = nextOwnDirID
+        nextOwnDirID += 1
+        localToUpstreamDirID[localID] = upstreamID
+        upstreamToLocalDirID[upstreamID] = localID
+        return localID
+    }
+
+    /// `item` as the client sees it, with our IDs for the item and its parent.
     private func converted(_ item: AFPFileInfo, requestedIn directoryID: UInt32) -> ServerFileInfo {
         var info = Self.convertFileInfo(item)
         if info.parentDirectoryID >= 2 {
@@ -821,6 +834,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         if info.isDirectory {
             let parent = info.parentDirectoryID >= 2 ? info.parentDirectoryID : directoryID
             info.nodeID = localDirID(for: info.nodeID, parentLocalDirID: parent, name: info.name)
+        } else {
+            info.nodeID = localFileID(for: info.nodeID)
         }
         return info
     }

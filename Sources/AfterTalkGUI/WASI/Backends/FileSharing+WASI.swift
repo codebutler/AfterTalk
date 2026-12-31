@@ -245,8 +245,7 @@ extension FileSharingService {
                 try? sock.registerNBPName(object: name, type: "AFPServer", zone: "*")
 
                 let watcher = Task { @MainActor [weak self] in
-                    await core.waitUntilListening()
-                    guard let self, self.serverCore === core else { return }
+                    guard await core.waitUntilListening(), let self, self.serverCore === core else { return }
                     self.isStarting = false
                     self.isRunning = true
                     if tcpEnabled {

@@ -48,6 +48,17 @@ struct LocalVolumeNameTests {
         }
     }
 
+    @Test("A host folder with the name of a resource fork file is left alone")
+    func folderInPlaceOfSidecar() async throws {
+        try await withVolume { volume, root in
+            let folder = root.appendingPathComponent("._file")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data("keep".utf8).write(to: folder.appendingPathComponent("inside"))
+            _ = try? await volume.createFile(directoryID: 2, name: "file")
+            #expect(try Data(contentsOf: folder.appendingPathComponent("inside")) == Data("keep".utf8))
+        }
+    }
+
     @Test("RenameInhibit holds for moves that rename, and for every move of a folder")
     func renameInhibitOnMove() async throws {
         try await withVolume { volume, root in

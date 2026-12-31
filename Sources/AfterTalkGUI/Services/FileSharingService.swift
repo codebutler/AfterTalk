@@ -813,6 +813,9 @@ final class FileSharingService {
         }
     }
 
+    /// How the server was last started, for ``restart(availableInterfaces:useXPC:)``.
+    private var runOptions = (enableAppleTalk: true, allowEphemeralPort: false)
+
     func start(
         availableInterfaces: [String],
         useXPC: Bool = false,
@@ -820,6 +823,7 @@ final class FileSharingService {
         allowEphemeralPort: Bool = false
     ) {
         guard !isRunning, !isStarting else { return }
+        runOptions = (enableAppleTalk, allowEphemeralPort)
         errorMessage = ""
         broadcastFeedback = ""
 
@@ -952,6 +956,16 @@ final class FileSharingService {
         }
         resetRunState()
         statusMessage = "AppleShare is off."
+    }
+
+    /// Stops the server and starts it again with the options it was started with, which may differ from the
+    /// defaults when Claude's tools started it.
+    func restart(availableInterfaces: [String], useXPC: Bool = false) {
+        stop(persistStop: false)
+        start(
+            availableInterfaces: availableInterfaces, useXPC: useXPC,
+            enableAppleTalk: runOptions.enableAppleTalk, allowEphemeralPort: runOptions.allowEphemeralPort
+        )
     }
 
     /// Clears what is shown and kept about a running server.

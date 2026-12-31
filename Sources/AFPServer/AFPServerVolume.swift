@@ -1373,10 +1373,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     }
 
     /// Remove the AppleDouble file of an object that a host program deleted. A new object of that name
-    /// must not get the old one's resource fork, Type and Creator.
+    /// must not get the old one's resource fork, Type and Creator. Only a regular file is removed: a host
+    /// folder that happens to have that name is none of ours.
     private func removeOrphanSidecar(_ relativePath: String) throws {
         let url = try sidecar(relativePath)
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return }
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular else { return }
         do {
             try FileManager.default.removeItem(at: url)
         } catch {

@@ -182,8 +182,7 @@ extension FileSharingService {
                 self.connectedClients = 0
 
                 let statusWatcher = Task { @MainActor [weak self] in
-                    await core.waitUntilListening()
-                    guard let self, !Task.isCancelled, self.runToken == myToken, self.serverCore === core else { return }
+                    guard await core.waitUntilListening(), let self, !Task.isCancelled, self.runToken == myToken, self.serverCore === core else { return }
                     let slp = await core.isSLPActive
                     let actualPort = tcpEnabled ? (await core.boundTCPPort ?? parsedTCPPort) : 0
                     guard !Task.isCancelled, self.runToken == myToken, self.serverCore === core else { return }

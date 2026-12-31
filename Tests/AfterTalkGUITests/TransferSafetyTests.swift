@@ -224,6 +224,13 @@ struct TransferSafetyTests {
             while sharing.isStarting { try? await Task.sleep(for: .milliseconds(5)) }
             #expect(sharing.isRunning && sharing.boundTCPPort != 0)
             #expect(servers == round)
+            if round == 2 {
+                // Keeps the options, without which port 0 would be refused.
+                sharing.restart(availableInterfaces: [])
+                #expect(sharing.errorMessage.isEmpty)
+                while sharing.isStarting { try? await Task.sleep(for: .milliseconds(5)) }
+                #expect(sharing.isRunning && servers == 3)
+            }
             sharing.stop(persistStop: false)
             #expect(!sharing.isRunning && sharing.serverCore == nil && sharing.statusMessage == "AppleShare is off.")
         }

@@ -41,8 +41,7 @@ extension AppState {
             }
             p2pService.onManagerReplaced = { [weak self] in
                 guard let self, fileSharingService.isRunning || fileSharingService.isStarting else { return }
-                fileSharingService.stop(persistStop: false)
-                fileSharingService.start(
+                fileSharingService.restart(
                     availableInterfaces: links.interfaces,
                     useXPC: shouldUseHelper(forInterface: fileSharingService.selectedInterface.isEmpty
                         ? links.defaultInterface : fileSharingService.selectedInterface)
