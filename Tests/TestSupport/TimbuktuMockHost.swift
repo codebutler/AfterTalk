@@ -1,5 +1,5 @@
 // TimbuktuMockHost.swift
-// TimbuktuProtocol
+// TestSupport
 //
 // In-memory mock Farallon / Netopia Timbuktu Pro host implementing the verified
 // `0x0023` (2-step) and `0x0020`/`0x22` (legacy 1-step) wire protocols for deterministic
@@ -10,6 +10,7 @@
 
 public import Foundation
 import AppleTalkCore
+public import TimbuktuProtocol
 public import Utilities
 
 /// Deterministic in-memory mock Timbuktu Pro host implementing ``TimbuktuTransportProvider``

@@ -488,7 +488,7 @@ Verified directly from authentic Classic Mac OS **ANA 4.0.3 Client** (`Network A
 
 ## 7. Byte-Accurate Diff Table vs AfterTalk Draft PR #127
 
-Compared against `Sources/AppleNetworkAssistant/` (`ANAWire.swift`, `ANAClient.swift`, `ANAFramebuffer.swift`, `ANAMockClientAgent.swift`).
+Compared against `Sources/AppleNetworkAssistant/` (`ANAWire.swift`, `ANAClient.swift`, `ANAFramebuffer.swift`) and the test agent in `Tests/TestSupport/ANAMockClientAgent.swift`.
 
 | Protocol Area | Authentic ANA 3.6–4.0 / ARD 1.0–1.2 | Draft PR #127 Implementation (File & Lines) | Verdict |
 |---|---|---|---|

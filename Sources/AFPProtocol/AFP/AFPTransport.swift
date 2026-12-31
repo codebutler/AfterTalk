@@ -84,28 +84,3 @@ public actor DSITransport: AFPTransport {
     }
 }
 
-actor UnsupportedAppleTalkTransport: AFPTransport {
-    var maximumWriteSize: Int { 0 }
-
-    func connect() async throws {
-        throw AFPError.protocolError("AppleTalk transport not configured.")
-    }
-
-    func disconnect() async {}
-
-    func getServerStatus() async throws -> Data {
-        throw AFPError.protocolError("AppleTalk transport not configured.")
-    }
-
-    func openSession() async throws {
-        throw AFPError.protocolError("AppleTalk transport not configured.")
-    }
-
-    func sendAFPCommand(_ commandData: Data) async throws -> Data {
-        throw AFPError.protocolError("AppleTalk transport not configured.")
-    }
-
-    func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
-        throw AFPError.protocolError("AppleTalk transport not configured.")
-    }
-}

@@ -106,7 +106,4 @@ public enum LinuxPlatformServices: PlatformServices {
         }.sorted()
     }
 }
-
-// Legacy alias for backwards compatibility
-public typealias LinuxNetworking = LinuxPlatformServices
 #endif

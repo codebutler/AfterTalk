@@ -8,6 +8,7 @@
 #if !os(WASI)
 import Foundation
 import Testing
+import TestSupport
 import MCP
 import TimbuktuProtocol
 import Utilities

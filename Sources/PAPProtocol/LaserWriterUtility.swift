@@ -844,6 +844,3 @@ public struct LaserWriterUtility: Sendable {
         return LaserWriterPostScriptBuilder.parseExecutiveOutput(reply)
     }
 }
-
-/// Alias matching the alternative naming referenced in issue #354.
-public typealias PAPPrinterUtility = LaserWriterUtility
