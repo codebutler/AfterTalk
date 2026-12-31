@@ -1586,22 +1586,11 @@ public actor AFPServerCore {
         // alongside Bonjour so Mac OS 8.5–9 Network Browser & Mac OS X 10.0–10.1 discover this DSI server.
         // Uses `startGracefully()` so an unprivileged or busy UDP port 427 never aborts TCP/DSI serving.
         if config.enableTCP && config.enableSLP, !stopping, !stopped, let port = resolvedTCPPort, port > 0 {
-            let advertisedHosts: [String] = {
-                if !config.advertisedTCPAddresses.isEmpty {
-                    return config.advertisedTCPAddresses
-                }
-                let local = DSINetworkAddressHelper.localIPv4Addresses()
-                return local.isEmpty ? ["127.0.0.1"] : local
-            }()
-            let agent = SLPServiceAgent(port: config.slpPort, localAddresses: advertisedHosts)
-            for host in advertisedHosts {
-                // Registers `service:afpovertcp://` plus legacy `afp://` alias for Mac OS 8.5–9 / Netatalk UAs.
-                await agent.register(SLPServiceRegistration.afpOverTCP(
-                    name: config.serverName,
-                    host: host,
-                    port: port
-                ))
-            }
+            // Without fixed addresses, the agent uses those that this computer has when it is asked.
+            let agent = SLPServiceAgent(port: config.slpPort, localAddresses: config.advertisedTCPAddresses)
+            let name = config.serverName
+            // Registers `service:afpovertcp://` plus legacy `afp://` alias for Mac OS 8.5–9 / Netatalk UAs.
+            await agent.registerOnEveryAddress { .afpOverTCP(name: name, host: $0, port: port) }
             if stopping || stopped {
                 // Shutdown began while awaiting registration; do not start the Service Agent.
             } else if await agent.startGracefully() {

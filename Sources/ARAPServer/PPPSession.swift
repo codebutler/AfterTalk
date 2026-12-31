@@ -254,7 +254,10 @@ public actor PPPSession {
     private var assignedIP: IPv4Address?
     private var assignment: PPPIPAssignment?
     private var connectSpeed: UInt32?
-    private let connectedAt: Date = Date()
+    /// When the call began to count: once the line is up and the user is in. Until then, when this session was
+    /// made, which on a serial port may be hours before anyone calls.
+    private var connectedAt = Date()
+    private var hasBeenActive = false
     private var rxPackets: UInt64 = 0
     private var txPackets: UInt64 = 0
     private var rxBytes: UInt64 = 0
@@ -518,7 +521,14 @@ public actor PPPSession {
         txPackets &+= 1
         txBytes &+= UInt64(packetData.count)
         pppLogger.debug("PPP TX IPv4 (\(packetData.count) B, txPackets=\(txPackets))")
-        await sendFrame(protocolID: PPPProtocol.ipv4, information: packetData)
+        guard packetData.count > Int(peerMRU), let packet = IPv4Packet.parse(packetData, validateChecksum: false) else {
+            await sendFrame(protocolID: PPPProtocol.ipv4, information: packetData)
+            return
+        }
+        // The client may drop frames longer than the MRU it asked for (RFC 1661 §6.1).
+        for fragment in packet.fragment(mtu: Int(peerMRU)) {
+            await sendFrame(protocolID: PPPProtocol.ipv4, information: fragment)
+        }
     }
 
     // MARK: - Incoming Byte & Frame Dispatch
@@ -1242,6 +1252,11 @@ public actor PPPSession {
         guard !ipcpOpened, ipcpSelfAcked, ipcpPeerAcked else { return }
         ipcpOpened = true
         phase = .active
+        // Not again when a client negotiates anew during the call, or that would extend its time.
+        if !hasBeenActive {
+            hasBeenActive = true
+            connectedAt = Date()
+        }
         pppLogger.info(
             "PPP session \(id.prefix(8)) active: user=\(username) auth=\(authMethod ?? "none") ip=\(assignedIP?.description ?? "?")"
         )

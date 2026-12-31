@@ -1563,8 +1563,10 @@ public struct NetBootAdvertisedImage: Sendable, Equatable, Identifiable {
     /// (e.g. `"MacOS92Default.nbi/Applications HD.img"` from `NBImageInfo.plist` `PrivateImage`).
     /// Emitted in top-level DHCP tag `235` (`DHCP_TAG_SSW_PRIVATE`) for Classic Mac OS 9 (`kind == 0`).
     public var privateImageRelativePath: String?
-    /// Target architecture (`"ppc"` or `"i386"`).
-    public var architecture: String
+    /// The kinds of Mac that can start from it (`"ppc"`, `"i386"`). Empty: any.
+    public var architectures: [String]
+    /// Booters that are for one kind of Mac only, by architecture. Others get ``booterTFTPPath``.
+    public var bootersByArchitecture: [String: String]
     /// Whether this image is advertised as BSDP `Default Boot Image ID` (sub-option 7).
     public var isDefault: Bool
 
@@ -1575,7 +1577,8 @@ public struct NetBootAdvertisedImage: Sendable, Equatable, Identifiable {
         booterTFTPPath: String,
         systemImageRelativePath: String,
         privateImageRelativePath: String? = nil,
-        architecture: String = "ppc",
+        architectures: [String] = ["ppc"],
+        bootersByArchitecture: [String: String] = [:],
         isDefault: Bool = false
     ) {
         self.id = id
@@ -1583,8 +1586,29 @@ public struct NetBootAdvertisedImage: Sendable, Equatable, Identifiable {
         self.booterTFTPPath = booterTFTPPath
         self.systemImageRelativePath = systemImageRelativePath
         self.privateImageRelativePath = privateImageRelativePath
-        self.architecture = architecture
+        self.architectures = architectures
+        self.bootersByArchitecture = bootersByArchitecture
         self.isDefault = isDefault
+    }
+
+    /// Whether a Mac that names `architecture` in its vendor class can start from this image. One that
+    /// names none may try.
+    func supports(_ architecture: String) -> Bool {
+        architecture.isEmpty || architectures.isEmpty
+            || architectures.contains { $0.lowercased() == architecture.lowercased() }
+    }
+
+    /// The booter for a Mac of `architecture`.
+    func booterPath(for architecture: String) -> String {
+        bootersByArchitecture[architecture.lowercased()] ?? booterTFTPPath
+    }
+}
+
+extension [NetBootAdvertisedImage] {
+    /// The image a Mac gets that asks for none: the default one, if it can start from that.
+    func defaultImage(for architecture: String) -> NetBootAdvertisedImage? {
+        let usable = filter { $0.supports(architecture) }
+        return usable.first(where: \.isDefault) ?? usable.first
     }
 }
 
@@ -1939,11 +1963,7 @@ public struct NetBootProtocolResponder: Sendable {
         case .list:
             // Filter images by client's requested architecture (when specified) and sub-option 11 attribute mask.
             let matching = images.filter { img in
-                if !vendor.architecture.isEmpty && !img.architecture.isEmpty {
-                    if img.architecture.lowercased() != vendor.architecture.lowercased() {
-                        return false
-                    }
-                }
+                guard img.supports(vendor.architecture) else { return false }
                 if !bsdp.attributesFilterList.isEmpty {
                     return bsdp.attributesFilterList.contains(img.id.attributesWord)
                 }
@@ -2027,8 +2047,7 @@ public struct NetBootProtocolResponder: Sendable {
 
             let requestedID = bsdp.selectedBootImageID
             let selected = requestedID.flatMap { id in images.first(where: { $0.id == id }) }
-                ?? images.first(where: \.isDefault)
-                ?? images.first
+                ?? images.defaultImage(for: vendor.architecture)
 
             guard let image = selected,
                   (requestedID == nil || image.id == requestedID) else {
@@ -2139,7 +2158,7 @@ public struct NetBootProtocolResponder: Sendable {
                 giaddr: request.giaddr,
                 chaddr: request.chaddr,
                 sname: serverName,
-                file: image.booterTFTPPath,
+                file: image.booterPath(for: vendor.architecture),
                 hasDHCPMagicCookie: true,
                 options: replyOptions
             )
@@ -2172,7 +2191,7 @@ public struct NetBootProtocolResponder: Sendable {
         now: Date,
         shadowProvider: (_ mac: NetBootMACAddress, _ image: NetBootAdvertisedImage) -> NetBootShadowReplyInfo
     ) -> NetBootResponderReply? {
-        guard let image = images.first(where: \.isDefault) ?? images.first else { return nil }
+        guard let image = images.defaultImage(for: "ppc") else { return nil }
         // A DHCPREQUEST that names another server declines our offer (RFC 2131 §4.3.2).
         let chosenServer = request.serverIdentifier
         if dhcpType == .request, let chosenServer, chosenServer != serverIP { return nil }

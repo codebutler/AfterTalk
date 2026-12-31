@@ -228,9 +228,9 @@ public struct IPv4Packet: Sendable, Equatable {
     }
 
     /// Fragment this IPv4 packet so every emitted datagram is `<= mtu` bytes
-    /// (clamped to `MacIPMTU.maxDDPPayload`). Non-first fragments align to 8-byte boundaries.
+    /// (at least 68, RFC 791 §3.2). Non-first fragments align to 8-byte boundaries.
     public func fragment(mtu: Int = MacIPMTU.defaultMTU) -> [Data] {
-        let effectiveMTU = max(68, min(mtu, MacIPMTU.maxDDPPayload))
+        let effectiveMTU = max(68, mtu)
         let headerLen = 20 + options.count
         if headerLen + payload.count <= effectiveMTU {
             return [serialize()]

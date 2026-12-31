@@ -313,7 +313,7 @@ struct BOOTPAndBSDPWireTests {
             name: "Mac OS 9.2.2 Universal",
             booterTFTPPath: "MacOS922.nbi/Mac OS ROM",
             systemImageRelativePath: "MacOS922.nbi/NetBoot HD.img",
-            architecture: "ppc",
+            architectures: ["ppc"],
             isDefault: true
         )
         var responder = NetBootProtocolResponder(
@@ -459,7 +459,7 @@ struct BOOTPAndBSDPWireTests {
             booterTFTPPath: "MacOS92Default.nbi/Mac OS ROM",
             systemImageRelativePath: "MacOS92Default.nbi/NetBoot HD.img",
             privateImageRelativePath: "MacOS92Default.nbi/Applications HD.img",
-            architecture: "ppc",
+            architectures: ["ppc"],
             isDefault: false
         )
         responder.images.append(imgWithPrivate)
@@ -506,7 +506,7 @@ struct BOOTPAndBSDPWireTests {
             name: "Mac OS X 10.2",
             booterTFTPPath: "MacOSX.nbi/ppc/booter",
             systemImageRelativePath: "MacOSX.nbi/NetBoot.dmg",
-            architecture: "ppc",
+            architectures: ["ppc"],
             isDefault: false
         )
         responder.images.append(osxImg)

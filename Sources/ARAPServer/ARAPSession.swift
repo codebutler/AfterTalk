@@ -320,7 +320,9 @@ public actor ARAPSession {
     private var zoneListSent = false
     private var assignment: ARAPNodeAssignment?
     private var connectSpeed: UInt32?
-    private let connectedAt = Date()
+    /// When the call began to count: once the user is in. Until then, when this session was made, which on a
+    /// serial port may be hours before anyone calls.
+    private var connectedAt = Date()
 
     private var rxPackets: UInt64 = 0
     private var txPackets: UInt64 = 0
@@ -1018,6 +1020,7 @@ public actor ARAPSession {
     private func activateSessionAfterZoneListAck() async {
         guard !isStopped, let assignment else { return }
         phase = .active
+        connectedAt = Date()
         sessionLogger.info("ARAP session \(id) active as \(userDisplayForLog) at \(assignment.clientAddress.network).\(assignment.clientAddress.node) (zone '\(assignment.defaultZone)')")
         notifyUpdate()
 
