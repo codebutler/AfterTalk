@@ -554,9 +554,7 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
     public private(set) var port: UInt16
     public let senderID: UInt32
     public let isServerNode: Bool
-    private let preferredNode: UInt8?
-    private let probeCount: Int
-    private let probeInterval: Duration
+    private let prober: LLAPNodeProber
     private let preferShortDDP: Bool
     private var autoRespondToAEP: Bool
     private let bus: LToUDPPacketBus?
@@ -567,18 +565,13 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
     private var socketStreamContinuation: AsyncStream<Data>.Continuation?
 
     private var isOpen = false
-    private var probingNode: UInt8?
-    private var collisionDetected = false
-    private var collisionWaiter: CheckedContinuation<Void, Never>?
-    private var collisionWaiterGen: UInt64 = 0
 
     private var localAddress: AppleTalkAddress?
     private var routerInfo: AppleTalkRouterInfo?
     private var routerExpiresAt: ContinuousClock.Instant?
 
-    private var pendingDatagrams: [AppleTalkDatagram] = []
-    private var readWaiter: CheckedContinuation<AppleTalkDatagram?, Never>?
-    private var readWaiterGen: UInt64 = 0
+    // Newest dropped when full, like a full receive ring.
+    private let received = DatagramQueue(capacity: DatagramQueue.serviceCapacity, whenFull: .dropNewest)
 
     /// Create an LToUDP transport service.
     ///
@@ -607,14 +600,17 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         self.group = group
         self.port = port
         self.isServerNode = isServerNode
-        self.preferredNode = preferredNode.flatMap { (1...254).contains($0) ? $0 : nil }
         self.senderID = senderID ?? {
             var id: UInt32 = 0
             while id == 0 { id = UInt32.random(in: 1...UInt32.max) }
             return id
         }()
-        self.probeCount = max(1, probeCount)
-        self.probeInterval = probeInterval
+        self.prober = LLAPNodeProber(
+            nodes: isServerNode ? LLAPNodeProber.serverNodes : LLAPNodeProber.userNodes,
+            preferredNode: preferredNode,
+            probeCount: probeCount,
+            probeInterval: probeInterval
+        )
         self.preferShortDDP = preferShortDDP
         self.autoRespondToAEP = autoRespondToAEP
         self.bus = bus
@@ -717,7 +713,9 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         }
 
         do {
-            let acquired = try await acquireNodeID()
+            let acquired = try await prober.acquire { [weak self] node in
+                try await self?.transmitENQ(node)
+            }
             guard isOpen, openGeneration == gen else { throw CancellationError() }
             let initialNet = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
             self.localAddress = AppleTalkAddress(network: initialNet, node: acquired, socket: 0)
@@ -766,16 +764,8 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         openGeneration &+= 1
         isOpening = false
         isOpen = false
-        probingNode = nil
-
-        if let cw = collisionWaiter {
-            collisionWaiter = nil
-            cw.resume()
-        }
-        if let rw = readWaiter {
-            readWaiter = nil
-            rw.resume(returning: nil)
-        }
+        prober.cancel()
+        received.reset()
 
         rxTask?.cancel()
         rxTask = nil
@@ -794,7 +784,6 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         localAddress = nil
         routerInfo = nil
         routerExpiresAt = nil
-        pendingDatagrams.removeAll()
     }
 
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {
@@ -952,40 +941,9 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
     /// Read the next incoming DDP datagram, waiting up to ~20ms if none is queued.
     public func readDDP() async throws -> AppleTalkDatagram? {
         guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
-        if !pendingDatagrams.isEmpty {
-            let d = pendingDatagrams.removeFirst()
-            recordTrafficRx(d)
-            return d
-        }
-
-        // Wait up to 20ms for an incoming packet (matches BPF timeout pacing without busy-spin)
-        readWaiterGen &+= 1
-        let gen = readWaiterGen
-        let received = await withTaskCancellationHandler {
-            await withCheckedContinuation { (cont: CheckedContinuation<AppleTalkDatagram?, Never>) in
-                if !self.isOpen {
-                    cont.resume(returning: nil)
-                    return
-                }
-                if !self.pendingDatagrams.isEmpty {
-                    cont.resume(returning: self.pendingDatagrams.removeFirst())
-                    return
-                }
-                // Only one reader can wait; a second one ends the first's wait early.
-                self.readWaiter?.resume(returning: nil)
-                self.readWaiter = cont
-                Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(20))
-                    await self?.expireReadWaiter(generation: gen)
-                }
-            }
-        } onCancel: {
-            Task { await self.expireReadWaiter(generation: gen) }
-        }
-        if let received {
-            recordTrafficRx(received)
-        }
-        return received
+        guard let datagram = await received.popForService() else { return nil }
+        recordTrafficRx(datagram)
+        return datagram
     }
 
     private var trackedInterface: String?
@@ -1024,87 +982,14 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         return destination.node
     }
 
-    // MARK: - Dynamic LLAP Node Acquisition (ENQ / ACK)
-
-    private func acquireNodeID() async throws -> UInt8 {
-        let range: ClosedRange<UInt8> = isServerNode ? 128...254 : 1...127
-        var tried = Set<UInt8>()
-        var candidate: UInt8 = preferredNode ?? UInt8.random(in: range)
-
-        for _ in 0..<24 {
-            tried.insert(candidate)
-            probingNode = candidate
-            collisionDetected = false
-
-            let enq = LToUDPPacket(
-                senderID: senderID,
-                destinationNode: candidate,
-                sourceNode: candidate,
-                lapType: LToUDPConstants.lapENQ
-            ).encode()
-
-            var collided = false
-            for _ in 0..<probeCount {
-                try Task.checkCancellation()
-                try await transmitRaw(enq)
-                await waitProbeInterval()
-                if collisionDetected {
-                    collided = true
-                    break
-                }
-            }
-
-            if !collided {
-                probingNode = nil
-                return candidate
-            }
-
-            // Pick an untried candidate in our node class range
-            var next = UInt8.random(in: range)
-            var attempts = 0
-            while tried.contains(next) && attempts < 64 {
-                next = UInt8.random(in: range)
-                attempts += 1
-            }
-            candidate = next
-        }
-
-        probingNode = nil
-        throw AppleTalkIOError.addressAcquisitionFailed
-    }
-
-    private func waitProbeInterval() async {
-        if collisionDetected { return }
-        let interval = probeInterval
-        collisionWaiterGen &+= 1
-        let gen = collisionWaiterGen
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            if self.collisionDetected || !self.isOpen {
-                cont.resume()
-                return
-            }
-            self.collisionWaiter = cont
-            Task { [weak self] in
-                try? await Task.sleep(for: interval)
-                await self?.wakeCollisionWaiter(generation: gen)
-            }
-        }
-    }
-
-    private func wakeCollisionWaiter(generation: UInt64? = nil) {
-        if let generation, generation != collisionWaiterGen { return }
-        if let cw = collisionWaiter {
-            collisionWaiter = nil
-            cw.resume()
-        }
-    }
-
-    private func expireReadWaiter(generation: UInt64) {
-        guard generation == readWaiterGen else { return }
-        if let rw = readWaiter {
-            readWaiter = nil
-            rw.resume(returning: nil)
-        }
+    /// Probe for `node`: a `lapENQ` from and to it (*Inside AppleTalk*, Ch. 1 p. 1-10).
+    private func transmitENQ(_ node: UInt8) async throws {
+        try await transmitRaw(LToUDPPacket(
+            senderID: senderID,
+            destinationNode: node,
+            sourceNode: node,
+            lapType: LToUDPConstants.lapENQ
+        ).encode())
     }
 
     // MARK: - Incoming Packet Handling
@@ -1118,23 +1003,8 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         }
 
         // 1. Dynamic node ID probing & collision handling (Inside AppleTalk Ch. 1)
-        if let candidate = probingNode {
-            if packet.lapType == LToUDPConstants.lapACK
-                && (packet.destinationNode == candidate || packet.sourceNode == candidate) {
-                collisionDetected = true
-                wakeCollisionWaiter()
-                return
-            }
-            if packet.lapType == LToUDPConstants.lapENQ && packet.destinationNode == candidate {
-                collisionDetected = true
-                wakeCollisionWaiter()
-                return
-            }
-            if packet.sourceNode == candidate && packet.destinationNode != 0xFF {
-                collisionDetected = true
-                wakeCollisionWaiter()
-                return
-            }
+        if prober.isCollision(lapType: packet.lapType, destination: packet.destinationNode, source: packet.sourceNode) {
+            return
         }
 
         if packet.lapType == LToUDPConstants.lapENQ {
@@ -1171,11 +1041,13 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
                 // (*Inside AppleTalk, 2nd Ed.* Ch. 1 p. 1-5, Ch. 4 pp. 4-6–4-8):
                 // Passively record the direct `(src -> dst)` peer flow without touching
                 // AfterTalk's own Hub RX/TX counters or delivering to local sockets.
-                recordObservedThirdPartyFlow(
-                    packet: packet,
-                    myNode: myNode,
-                    currentNet: currentNet
-                )
+                if let trackedInterface {
+                    LLAPTrafficObserver.recordThirdPartyFlow(
+                        lapType: packet.lapType, destination: packet.destinationNode, source: packet.sourceNode,
+                        payload: packet.payload, network: currentNet, node: myNode,
+                        interface: trackedInterface
+                    )
+                }
                 return
             }
         } else {
@@ -1267,63 +1139,7 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
             return
         }
 
-        if let rw = readWaiter {
-            readWaiter = nil
-            rw.resume(returning: datagram)
-        } else if pendingDatagrams.count < 1024 {
-            pendingDatagrams.append(datagram)
-        }
-    }
-
-    /// Passively extracts and records a third-party unicast `(source -> destination)` DDP flow
-    /// observed on the shared LToUDP multicast bus (*Inside AppleTalk, 2nd Ed.*, Ch. 1 p. 1-5,
-    /// Ch. 4 pp. 4-6–4-8). Never increments Hub RX/TX totals or delivers to local sockets.
-    private func recordObservedThirdPartyFlow(
-        packet: LToUDPPacket,
-        myNode: UInt8,
-        currentNet: UInt16
-    ) {
-        guard let trackedInterface,
-              packet.destinationNode != 0 && packet.destinationNode != 0xFF,
-              packet.sourceNode != 0 && packet.sourceNode != 0xFF,
-              packet.sourceNode != myNode,
-              let parsed = DDPHelper.parse(packet.payload, lapType: packet.lapType) else {
-            return
-        }
-
-        let srcNet: UInt16
-        let srcNode: UInt8
-        let dstNet: UInt16
-        let dstNode: UInt8
-        if packet.lapType == LToUDPConstants.lapDDPShort {
-            // Short DDP carries sockets only; station nodes come from the LLAP header.
-            srcNet = currentNet
-            srcNode = packet.sourceNode
-            dstNet = currentNet
-            dstNode = packet.destinationNode
-        } else {
-            srcNet = parsed.source.network
-            srcNode = parsed.source.node
-            dstNet = parsed.destination.network
-            dstNode = parsed.destination.node
-        }
-
-        guard DDPWireDoctor.isValidSource(network: srcNet, node: srcNode),
-              dstNode != 0 && dstNode != 0xFF else {
-            return
-        }
-        // Exclude frames where our own station is either DDP endpoint.
-        let srcIsLocal = (srcNode == myNode) && (currentNet == 0 || srcNet == 0 || srcNet == currentNet)
-        let dstIsLocal = (dstNode == myNode) && (currentNet == 0 || dstNet == 0 || dstNet == currentNet)
-        guard !srcIsLocal && !dstIsLocal else { return }
-
-        AppleTalkInterfaceTrafficRegistry.shared.recordPeerFlow(
-            interface: trackedInterface,
-            sourceNetwork: srcNet,
-            sourceNode: srcNode,
-            destinationNetwork: dstNet,
-            destinationNode: dstNode
-        )
+        received.push(datagram)
     }
 
     private func transmitRaw(_ data: Data) async throws {
