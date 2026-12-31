@@ -14,7 +14,9 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import NIOConcurrencyHelpers
 import NIOCore
+import NIOEmbedded
 import NIOPosix
 import Shared
 import Testing
@@ -60,7 +62,8 @@ private struct TransportPair {
     let daemon: StreamBackedAdminTransport
     let sent: FrameLog
 
-    init() {
+    /// - Parameter limit: largest frame the daemon can send, as on a WebRTC data channel.
+    init(limit: Int = .max) {
         let (toDaemon, daemonIn) = AsyncStream.makeStream(of: Data.self)
         let (toClient, clientIn) = AsyncStream.makeStream(of: Data.self)
         let log = FrameLog()
@@ -78,7 +81,12 @@ private struct TransportPair {
             closeHandler: close
         )
         daemon = StreamBackedAdminTransport(
-            incomingFrames: toDaemon, send: { clientIn.yield($0) }, closeHandler: close
+            incomingFrames: toDaemon,
+            send: { frame in
+                guard frame.count <= limit else { throw DaemonError.operationFailed("Message too large") }
+                clientIn.yield(frame)
+            },
+            closeHandler: close
         )
     }
 }
@@ -152,6 +160,53 @@ struct RemoteAdminHandshakeTests {
         #expect(role == .readOnly)
         await rpc.close()
         _ = await session.value
+    }
+
+    @Test("A folder listing is limited in size, and an answer that cannot be sent becomes an error")
+    func largeAnswers() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("aft-browse-\(UUID().uuidString)")
+        let subfolder = folder.appendingPathComponent("zz-folder")
+        try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let padding = String(repeating: "n", count: 100)
+        for number in 0..<900 { try Data().write(to: folder.appendingPathComponent("\(padding)\(number)")) }
+
+        var config = DaemonConfig(hostName: "Browse")
+        config.remoteManagement.allowedBrowseRoots = [folder.path]
+        let listing = try RemoteHostPathBrowser.browse(path: folder.path, config: config)
+        #expect(listing.entries.first?.name == "zz-folder")
+        #expect(listing.omittedEntries > 0)
+        #expect(listing.entries.count + listing.omittedEntries == 901)
+        let frame = try AdminWireFraming.encodeControl(.response(id: .max, response: .hostDirectory(listing)))
+        #expect(frame.count <= 262_144)
+
+        let client = try NodeIdentity()
+        // The configuration lists every admin, so with these it is larger than a frame may be.
+        let others = try (0..<20).map { _ in (try NodeIdentity(), AdminRole.readOnly) }
+        let rig = try Rig(authorized: [(client, .admin)] + others)
+        let pair = TransportPair(limit: 1200)
+        let session = rig.serve(pair.daemon)
+        let (rpc, _) = try await connect(pair, as: client, to: rig.daemonID.signingPublicKey)
+        let answer = try await rpc.call(.ping(nonce: 1))
+        guard case .pong = answer else {
+            Issue.record("Unexpected answer: \(answer)")
+            return
+        }
+        let tooLarge = try await rpc.call(.getConfig)
+        guard case .error(let code, _) = tooLarge else {
+            Issue.record("Unexpected answer: \(tooLarge)")
+            return
+        }
+        #expect(code == "too_large")
+        await rpc.close()
+        _ = await session.value
+    }
+
+    @Test("A request without an answer times out")
+    func requestTimeout() async throws {
+        let rpc = RemoteAdminClient(transport: TransportPair().client)
+        await #expect(throws: DaemonError.self) { try await rpc.call(.ping(nonce: 1), timeout: .milliseconds(50)) }
+        await rpc.close()
     }
 
     @Test("A client that names a paired admin but signs with its own key is refused")
@@ -606,6 +661,60 @@ struct AdminTunnelTests {
         var accepted = 0
         while accepted < 1000, await inbox.push(chunk) { accepted += 1 }
         #expect(accepted * chunk.count <= 2 * window)
+    }
+}
+
+@Suite("Remote admin: browser files")
+struct RemoteAdminAssetTests {
+    @Test("Browser files are served in pieces, and only those in the folder")
+    func assets() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("aft-assets-\(UUID().uuidString)")
+        let folder = base.appendingPathComponent("admin"), sibling = base.appendingPathComponent("admin-private")
+        for url in [folder, sibling] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        defer { try? FileManager.default.removeItem(at: base) }
+        let program = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        try program.write(to: folder.appendingPathComponent("app.wasm"))
+        try Data("no".utf8).write(to: sibling.appendingPathComponent("secret.txt"))
+
+        let config = DaemonConfig(hostName: "Assets")
+        let identity = try NodeIdentity()
+        let server = LANWebSocketServer(
+            dispatcher: RemoteAdminDispatcher(
+                supervisor: DaemonSupervisor(config: config), daemonIdentity: identity, config: config
+            ),
+            daemonIdentity: identity,
+            config: RemoteLANFallbackConfig(enabled: true, bindHost: "127.0.0.1", port: 0, tlsMode: .behindReverseProxy),
+            adminAssetsDirectory: folder
+        )
+        let info = try await server.start()
+        func get(_ path: String) async throws -> (Data, HTTPURLResponse) {
+            let (data, response) = try await URLSession.shared.data(from: #require(URL(string: info.httpBaseURL + path)))
+            return (data, try #require(response as? HTTPURLResponse))
+        }
+        let (body, response) = try await get("/admin/app.wasm")
+        #expect(body == program)
+        #expect(response.value(forHTTPHeaderField: "Content-Type") == "application/wasm")
+        for path in ["/admin/missing.js", "/admin/", "/admin/%2e%2e/admin-private/secret.txt"] {
+            #expect(try await get(path).1.statusCode == 404, "\(path)")
+        }
+        await server.stop()
+    }
+
+    @Test("Connections over the limit are closed")
+    func connectionLimit() {
+        let tracker = AdminConnectionTracker()
+        let closed = NIOLockedValueBox<[Int]>([])
+        let channels = (0...AdminConnectionTracker.maximumConnections).map { number in
+            let channel = EmbeddedChannel()
+            channel.closeFuture.whenComplete { _ in closed.withLockedValue { $0.append(number) } }
+            return channel
+        }
+        for channel in channels {
+            tracker.add(channel)
+            channel.embeddedEventLoop.run()
+        }
+        #expect(closed.withLockedValue { $0 } == [AdminConnectionTracker.maximumConnections])
+        for channel in channels.dropLast() { _ = try? channel.finish() }
     }
 }
 

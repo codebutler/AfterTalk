@@ -129,7 +129,6 @@ AfterTalk defines two distinct P2P peer roles:
      - `allowAppleShare: Bool` (default `true`)
      - `allowPrinting: Bool` (default `false`)
      - `allowRouterBridge: Bool` (default `false`) — attaches a `P2PRouterPort` to `AppleTalkRouter` (`allowLocalLANBridge = true`).
-   - Optional router-layer zone allowlist: `PortForwardingPolicy.allowedZones: [String]?` (case-insensitive via `AppleTalkNameCodec.equalsCaseInsensitive`, passed to `PeerPermissions.toRouterPolicy(allowedZones:isPublicGuest:)`).
    - Per-share overrides: `shareOverrides: [String: AFPShareAccessLevel]` (`"hidden"`, `"read_only"`, `"read_write"`).
 2. **Public Guest (`AFPSessionOrigin.p2pPublicGuest`):**
    - Ephemeral session permitted only while the host's `visibility == .publicOpen` and the peer is not blocked.
@@ -797,7 +796,8 @@ Executed on every inbound DDP datagram in both `P2PRouterPort` and `P2PAppleTalk
 | DDP Protocol Type | Policy Check |
 | --- | --- |
 | `1` (RTMP Data), `4` (AEP Echo), `5` (RTMP Req), `6` (ZIP) | Always accepted |
-| `2` (NBP) | If both `allowAppleShare` and `allowPrinting` are `true`, accepted. Otherwise extracts the first NBP tuple's entity type Pascal string (case-insensitive): rejects `"afpserver"` substring when `!allowAppleShare`; rejects Classic Mac printer types (`"lq"`, `"laserwriter"`, `"imagewriter"`, `"deskwriter"`, `"stylewriter"`, `"grayshare"`, `"printer share"`, `"printershare"`) when `!allowPrinting`. |
+| `2` (NBP) | If both `allowAppleShare` and `allowPrinting` are `true`, accepted. Otherwise extracts the first NBP tuple's entity type Pascal string (case-insensitive): rejects `"afpserver"` substring when `!allowAppleShare`; rejects Classic Mac printer types (`"lq"`, `"laserwriter"`, `"imagewriter"`, `"deskwriter"`, `"stylewriter"`, `"grayshare"`, `"printer share"`, `"printershare"`) when `!allowPrinting`. A lookup for all types (`=`) passes; `P2PRouterPort` leaves printers out of the `LkUp-Reply` packets it sends to a peer that may not print. |
+| `3` (ATP) carrying a PAP `OpenConn` or `SendStatus` request | Rejected when `!allowPrinting`, so knowing a printer's address does not help. Otherwise as in the next row. |
 | All other types (ATP/ASP/PAP `3`, ADSP `7`, MacIP `22`, games) | Accepted iff `allowAppleShare \|\| allowPrinting \|\| allowLocalLANBridge` |
 
 #### Invariant 4 — Fail-Closed Exterior Export & Synchronous AFP Origin Attribution

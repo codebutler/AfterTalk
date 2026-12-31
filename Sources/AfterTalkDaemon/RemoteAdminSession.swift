@@ -73,6 +73,12 @@ public enum RemoteHostPathBrowser {
         return [FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path]
     }
 
+    /// Most bytes of names and paths in one listing. With the keys and other fields of each entry
+    /// the reply stays below the 256 KiB that fit in one message on a WebRTC data channel.
+    private static let maximumListingBytes = 200 * 1024
+    /// Bytes an entry takes up besides its name and path (CBOR keys, flags, size and date).
+    private static let entryOverhead = 110
+
     /// Returns a ``RemoteHostDirectoryListing`` for `requestedPath` (or the first allowed root if `nil`).
     public static func browse(path requestedPath: String?, config: DaemonConfig) throws -> RemoteHostDirectoryListing {
         let allowedRoots = effectiveAllowedRoots(for: config)
@@ -123,6 +129,13 @@ public enum RemoteHostPathBrowser {
             return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
         }
 
+        // Folders come first, so a folder chooser loses files before it loses folders.
+        var listingBytes = 0
+        let listed = entries.prefix { entry in
+            listingBytes += entry.name.utf8.count + entry.fullPath.utf8.count + entryOverhead
+            return listingBytes <= maximumListingBytes
+        }
+
         let parentCandidate = resolvedURL.deletingLastPathComponent().path
         let parentAllowed = parentCandidate != resolvedPath && allowedRoots.contains { root in
             let rootNorm = URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path
@@ -133,7 +146,8 @@ public enum RemoteHostPathBrowser {
             path: resolvedPath,
             parentPath: parentAllowed ? parentCandidate : nil,
             allowedRoots: allowedRoots,
-            entries: entries
+            entries: Array(listed),
+            omittedEntries: entries.count - listed.count
         )
     }
 }
@@ -625,7 +639,10 @@ public actor RemoteAdminClient {
     }
 
     /// Sends a typed ``DaemonRequest`` and awaits the matching ``DaemonResponse``.
-    public func call(_ request: DaemonRequest) async throws -> DaemonResponse {
+    ///
+    /// Throws when no response arrives within `timeout`. A connection that is still up may have lost
+    /// the request, and the caller would wait forever.
+    public func call(_ request: DaemonRequest, timeout: Duration = .seconds(120)) async throws -> DaemonResponse {
         guard !isClosed else { throw DaemonError.operationFailed("Remote admin client is closed.") }
         guard !connectionEnded else { throw DaemonError.operationFailed("Remote daemon connection closed.") }
         if receiveTask == nil { start() }
@@ -634,6 +651,11 @@ public actor RemoteAdminClient {
         nextRequestID += 1
         let frame = try AdminWireFraming.encodeControl(.request(id: reqID, request: request))
 
+        let deadline = Task {
+            try await Task.sleep(for: timeout)
+            failRequest(id: reqID, error: DaemonError.operationFailed("The remote daemon did not answer in time."))
+        }
+        defer { deadline.cancel() }
         return try await withCheckedThrowingContinuation { cont in
             pending[reqID] = cont
             Task {
@@ -880,8 +902,17 @@ public actor LocalAdminControlServer {
                 if let env = try? AdminWireFraming.decodeControl(frame),
                    case .request(let reqID, let req) = env {
                     let resp = await dispatcher.handle(request: req, role: role)
-                    if let out = try? AdminWireFraming.encodeControl(.response(id: reqID, response: resp)) {
-                        try? await transport.sendFrame(out)
+                    do {
+                        try await transport.sendFrame(try AdminWireFraming.encodeControl(.response(id: reqID, response: resp)))
+                    } catch {
+                        // A data channel refuses messages over its limit. Without any answer the
+                        // client would wait for one.
+                        let failure = DaemonResponse.error(
+                            code: "too_large", message: "The answer could not be sent: \(error.localizedDescription)"
+                        )
+                        if let out = try? AdminWireFraming.encodeControl(.response(id: reqID, response: failure)) {
+                            try? await transport.sendFrame(out)
+                        }
                     }
                 }
             case .binaryTunnel:

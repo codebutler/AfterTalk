@@ -29,6 +29,11 @@ extension P2PManager {
         offerLifetime: Duration = P2PManager.offerLifetime
     ) async {
         guard inMemoryPeerNetwork == nil else { return }
+        // A guest whose offer could not be made or answered has no session to expire below, but would
+        // keep its place among the few there are for guests.
+        for (key, guest) in publicGuests where activeSessions[key] == nil && pendingWebRTCTransports[key] == nil {
+            if ContinuousClock.now - guest.admittedAt > guestTimeout { await endSession(peerID: key) }
+        }
         for key in Array(activeSessions.keys) {
             guard isRunning, let session = activeSessions[key] else { continue }
             let state = await session.linkFanout.connectionState()

@@ -90,19 +90,17 @@ public struct PeerPermissions: Codable, Equatable, Sendable {
         allowRouterBridge: false
     )
 
-    public func toRouterPolicy(allowedZones: [String]? = nil, isPublicGuest: Bool = false) -> PortForwardingPolicy {
+    public func toRouterPolicy(isPublicGuest: Bool = false) -> PortForwardingPolicy {
         if isPublicGuest {
             return .publicGuest(
                 allowAppleShare: allowAppleShare,
-                allowPrinting: allowPrinting,
-                allowedZones: allowedZones
+                allowPrinting: allowPrinting
             )
         }
         return .trustedPeer(
             allowAppleShare: allowAppleShare,
             allowPrinting: allowPrinting,
-            allowLocalLANBridge: allowRouterBridge,
-            allowedZones: allowedZones
+            allowLocalLANBridge: allowRouterBridge
         )
     }
 }
@@ -502,6 +500,17 @@ public final class TrustStore: @unchecked Sendable {
         }
     }
 
+    /// At most `count` characters and `4 * count` bytes of `text`: one character can be made of any
+    /// number of combining marks.
+    static func limited(_ text: String, to count: Int) -> String {
+        var result = ""
+        for character in text.prefix(count) {
+            guard result.utf8.count + character.utf8.count <= 4 * count else { break }
+            result.append(character)
+        }
+        return result
+    }
+
     /// Process an incoming signed Trust Request, enforcing blocklist, 24h ignore cooldown,
     /// privacy policy, and one-time invite auto-approval.
     ///
@@ -519,6 +528,11 @@ public final class TrustStore: @unchecked Sendable {
         now: Date = Date()
     ) -> IncomingRequestDisposition {
         let key = peerID.lowercased()
+        // Anyone can send a request and each one rewrites the whole file, so the sender does not get
+        // to choose its size. The limits are those of `IncomingTrustMessage` for our own requests.
+        let displayName = Self.limited(displayName, to: 48)
+        let zoneName = Self.limited(zoneName, to: 32)
+        let note = Self.limited(note, to: 140)
         return lock.withLock {
             if state.blockedPeers.contains(where: { $0.peerID == key }) {
                 return .ignored(reason: "Peer is blocked.")
@@ -598,7 +612,7 @@ public final class TrustStore: @unchecked Sendable {
                 note: note,
                 requestedAt: now,
                 draftPermissions: .defaultTrusted,
-                inviteToken: inviteToken
+                inviteToken: inviteToken.flatMap { $0.utf8.count <= 128 ? $0 : nil }
             )
             // Newest first, so the last incoming entry is the oldest.
             if state.pendingRequests.count(where: { $0.direction == .incoming }) >= Self.maxPendingIncomingRequests,

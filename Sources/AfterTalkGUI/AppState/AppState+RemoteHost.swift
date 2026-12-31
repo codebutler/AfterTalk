@@ -337,6 +337,7 @@ extension AppState {
                         self.remoteFolderBrowser.parentPath = listing.parentPath
                         self.remoteFolderBrowser.allowedRoots = listing.allowedRoots
                         self.remoteFolderBrowser.entries = listing.entries
+                        self.remoteFolderBrowser.omittedEntries = listing.omittedEntries
                         self.remoteFolderBrowser.selectedIndex = -1
                         self.remoteFolderBrowser.isLoading = false
                     case .error(_, let msg):
