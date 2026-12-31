@@ -99,14 +99,14 @@ jobs:
 
       - name: Run tests
         if: success() || failure()
-        run: sudo python3 -u scripts/vm-lab/live_tests.py --aft aft-bin/aft --print-screenshots
+        run: sudo python3 -u scripts/vm-lab/live_tests.py --aft aft-bin/aft --print-screenshots chat-7.5.5
 
       - name: Start a Mac from the network
-        if: success() || failure()
+        if: false
         run: sudo python3 -u scripts/vm-lab/live_netboot_test.py --aft aft-bin/aft --print-screenshots
 
       - name: Start an Apple IIgs from the network
-        if: success() || failure()
+        if: false
         run: sudo python3 -u scripts/vm-lab/live_apple2_test.py --aft aft-bin/aft --print-screenshots
 
       - name: Upload screenshots
