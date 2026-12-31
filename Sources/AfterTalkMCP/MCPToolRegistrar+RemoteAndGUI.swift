@@ -208,7 +208,7 @@ extension MCPToolRegistrar {
                         "enum": ["status", "privileges", "inventory", "ping", "message", "lock", "unlock", "launch", "empty_trash", "logout", "restart", "shutdown", "sleep", "wake", "rename", "wol", "disconnect"],
                     ],
                     "ana_session_id": ["type": "string", "description": "Optional persistent ANA session ID returned by ana_screenshot or ana_input."],
-                    "params": ["type": "object", "description": "Action-specific arguments (e.g. {title, body} for message, {message} for lock, {app, path, exact_path} for launch, {force} for restart/shutdown, {new_name} for rename, {mac, broadcast, port} for wol)."],
+                    "params": ["type": "object", "description": "Action-specific arguments (e.g. {body} for message, up to 255 characters, {message} for lock, {app, path, exact_path} for launch, {force} for restart/shutdown, {new_name} for rename, {mac, broadcast, port} for wol)."],
                     "transport": transportSchema(),
                     "credentials": credentialSchema(),
                     "timeout_seconds": ["type": "number", "description": "RPC timeout in seconds (default 3.0)."],

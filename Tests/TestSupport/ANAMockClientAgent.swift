@@ -91,7 +91,10 @@ public actor ANAMockClientAgent {
         public var clientVersionBCD: UInt32
         public var macAddress: [UInt8]
         public var ipv4Address: UInt32
-        public var inventory: ANAInventoryReport
+        public var memoryMegabytes: UInt32
+        /// Processor code of ``ANASystemInformation/processor``.
+        public var processor: UInt16
+        public var volumes: [ANAVolumeInformation]
 
         public init(
             computerName: String = "Lab Mac 01",
@@ -109,7 +112,9 @@ public actor ANAMockClientAgent {
             clientVersionBCD: UInt32 = 0x0403_8000,
             macAddress: [UInt8] = [0x00, 0x0A, 0x95, 0x11, 0x22, 0x33],
             ipv4Address: UInt32 = 0x7F00_0001,
-            inventory: ANAInventoryReport? = nil
+            memoryMegabytes: UInt32 = 256,
+            processor: UInt16 = 0x108,
+            volumes: [ANAVolumeInformation] = [ANAVolumeInformation(name: "Macintosh HD"), ANAVolumeInformation(name: "Lab Server")]
         ) {
             self.computerName = computerName
             self.nbpType = nbpType
@@ -126,27 +131,9 @@ public actor ANAMockClientAgent {
             self.clientVersionBCD = clientVersionBCD
             self.macAddress = macAddress
             self.ipv4Address = ipv4Address
-            self.inventory = inventory ?? ANAInventoryReport(
-                computerName: computerName,
-                machineModel: osVersionBCD >= 0x1000 ? "Power Mac G4 (Quicksilver)" : "Power Macintosh G3 (Blue & White)",
-                cpuDescription: "PowerPC 750 @ 400 MHz",
-                ramMegabytes: 256,
-                osVersion: ANAWorkstationStatus.formatGestaltOSVersion(osVersionBCD),
-                networkAssistantVersion: osVersionBCD >= 0x1000 ? "ARD Agent 1.2" : "Network Assistant Client 4.0.3",
-                appleTalkAddress: "",
-                ipAddress: ANANetAddress.formatIPv4(ipv4Address),
-                macAddress: macAddress.map { $0.hex(2) }.joined(separator: ":"),
-                screenWidth: UInt16(screenWidth),
-                screenHeight: UInt16(screenHeight),
-                colorDepthBits: 16,
-                frontmostApplication: "SimpleText",
-                runningApplications: ["Finder", "SimpleText", "Apple System Profiler"],
-                mountedVolumes: ["Macintosh HD", "Lab Server"],
-                uptimeSeconds: 7_420,
-                isScreenLocked: false,
-                curtainMessage: "",
-                currentUser: username
-            )
+            self.memoryMegabytes = memoryMegabytes
+            self.processor = processor
+            self.volumes = volumes
         }
     }
 
@@ -205,7 +192,6 @@ public actor ANAMockClientAgent {
     private var activeChatRemoteLine: String = ""
     private var chatAutoResponder: (@Sendable (String) -> String?)?
     internal var desktopState: ANASyntheticDesktop.State
-    internal var runningApps: [String]
     internal var log = ANAMockAgentLog()
     internal var copyQuitConfig = ANAMockCopyQuitConfig()
     internal var fileTransferState = ANAMockFileTransferState()
@@ -219,14 +205,11 @@ public actor ANAMockClientAgent {
     public init(node: AppleTalkNode? = nil, configuration: Configuration = Configuration()) {
         self.node = node
         self.config = configuration
-        self.runningApps = configuration.inventory.runningApplications
         self.desktopState = ANASyntheticDesktop.State(
             computerName: configuration.computerName,
-            frontmostApplication: configuration.inventory.frontmostApplication,
-            isScreenLocked: configuration.inventory.isScreenLocked,
-            curtainMessage: configuration.inventory.curtainMessage.isEmpty
-                ? "Screen locked by Administrator."
-                : configuration.inventory.curtainMessage,
+            frontmostApplication: "SimpleText",
+            isScreenLocked: false,
+            curtainMessage: "Screen locked by Administrator.",
             desktopTheme: configuration.desktopTheme
         )
     }
@@ -617,9 +600,23 @@ public actor ANAMockClientAgent {
             guard config.privileges.contains(.generateReports) else {
                 await sendStatus(.noPrivileges, forOpcode: dgram.handlerID, to: peer); return
             }
-            let report = currentInventoryReport()
-            let body = ANAWireCodec.encodeInventoryReportBody(report)
-            await send(ANAWireCodec.makeRPCReplyDatagram(echoedOpcode: ANAOpcodes.systemInfoReport, body: body), to: peer)
+            await sendStatus(.ok, forOpcode: dgram.handlerID, to: peer)
+            let info = ANASystemInformation(
+                systemVersion: UInt16(truncatingIfNeeded: config.osVersionBCD),
+                memoryBytes: config.memoryMegabytes << 20,
+                processor: config.processor,
+                screenWidth: UInt16(config.screenWidth), screenHeight: UInt16(config.screenHeight), colorDepth: 16
+            )
+            let payload = ANAWireCodec.encodeSystemInformation(info)
+            await send(ANADatagram(handlerID: ANAOpcodes.systemInfoReportReply, payload: payload), to: peer)
+
+        case ANAOpcodes.hardDiskReport:
+            guard config.privileges.contains(.generateReports) else {
+                await sendStatus(.noPrivileges, forOpcode: dgram.handlerID, to: peer); return
+            }
+            await sendStatus(.ok, forOpcode: dgram.handlerID, to: peer)
+            let payload = ANAWireCodec.encodeHardDiskReport(config.volumes)
+            await send(ANADatagram(handlerID: ANAOpcodes.hardDiskReportReply, payload: payload), to: peer)
 
         case ANAOpcodes.sendMessage:
             guard config.privileges.contains(.sendMessages) else {
@@ -679,9 +676,6 @@ public actor ANAMockClientAgent {
                 log.openedItems.append(req)
                 if !req.itemName.isEmpty {
                     desktopState.frontmostApplication = req.itemName
-                    if !runningApps.contains(where: { $0.caseInsensitiveCompare(req.itemName) == .orderedSame }) {
-                        runningApps.append(req.itemName)
-                    }
                 }
                 await sendStatus(.ok, forOpcode: dgram.handlerID, to: peer)
                 await pushFrameIfObserving(to: peer)
@@ -1414,31 +1408,5 @@ public actor ANAMockClientAgent {
             session.sentTilePackets.removeValue(forKey: seq - UInt32(ANAConstants.arqWindowSize))
         }
         await send(ANADatagram(handlerID: ANAOpcodes.screenData, payload: payload), to: peer)
-    }
-
-    private func currentInventoryReport() -> ANAInventoryReport {
-        let base = config.inventory
-        let atStr = ddpSocket.map { "\($0.boundAddress.network).\($0.boundAddress.node).\($0.boundAddress.socket)" } ?? base.appleTalkAddress
-        return ANAInventoryReport(
-            computerName: config.computerName,
-            machineModel: base.machineModel,
-            cpuDescription: base.cpuDescription,
-            ramMegabytes: base.ramMegabytes,
-            osVersion: base.osVersion,
-            networkAssistantVersion: base.networkAssistantVersion,
-            appleTalkAddress: atStr,
-            ipAddress: base.ipAddress,
-            macAddress: base.macAddress,
-            screenWidth: UInt16(config.screenWidth),
-            screenHeight: UInt16(config.screenHeight),
-            colorDepthBits: 16,
-            frontmostApplication: desktopState.frontmostApplication,
-            runningApplications: runningApps,
-            mountedVolumes: base.mountedVolumes,
-            uptimeSeconds: base.uptimeSeconds,
-            isScreenLocked: desktopState.isScreenLocked,
-            curtainMessage: desktopState.isScreenLocked ? desktopState.curtainMessage : "",
-            currentUser: config.username
-        )
     }
 }

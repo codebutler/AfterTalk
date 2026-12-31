@@ -80,10 +80,13 @@ def load_machine(machine_id: str) -> dict:
 _fetch_lock = threading.Lock()
 
 
-def fetch_asset(base_url: str, relative: str, cache_dir: Path) -> Path:
-    """Download one ROM or disk image into the cache unless it is already there."""
+def fetch_asset(base_url: str, relative: str, cache_dir: Path, digest: Optional[str] = None) -> Path:
+    """Download one ROM or disk image into the cache unless it is already there, and check its SHA-256."""
     with _fetch_lock:
-        return _fetch(base_url, relative, cache_dir)
+        path = _fetch(base_url, relative, cache_dir)
+    if digest and sha256(path) != digest:
+        raise LiveMacError(f"{relative} has the wrong SHA-256: {sha256(path)}")
+    return path
 
 
 def _fetch(base_url: str, relative: str, cache_dir: Path) -> Path:
@@ -196,6 +199,26 @@ class HFSDisk:
         local.unlink(missing_ok=True)
         self.save_macbinary(path, local)
         return macbinary_forks(local.read_bytes())
+
+    def find(self, folder: str, name: str) -> Optional[str]:
+        """The path of the first file with a name in a folder or the folders inside it."""
+        for item in self._run("hls", "-1aF", folder).decode("mac_roman").splitlines():
+            if item.endswith(":"):
+                found = self.find(folder + item, name)
+                if found:
+                    return found
+            elif item.rstrip("*") == name:
+                return folder + name
+        return None
+
+    def copy_out(self, path: str, target: Path) -> None:
+        """Save a file with both forks and its type, as MacBinary."""
+        self._run("hcopy", "-m", path, str(target))
+
+    def replace_file(self, folder: str, name: str, source: Path) -> None:
+        """Put a MacBinary file in place of the one with the same name."""
+        self._run("hdel", folder + name)
+        self._run("hcopy", "-m", str(source), folder)
 
     def listing(self, folder: str) -> str:
         return self._run("hls", "-la", folder).decode("mac_roman")

@@ -1231,7 +1231,7 @@ struct AfterTalkMCPTests {
         let msgRes = try await client.callTool(name: "ana_command", arguments: [
             "target": .string("127.0.0.1:\(udpPort)"),
             "action": .string("message"),
-            "params": .object(["title": .string("MCP Admin"), "body": .string("Hello from AfterTalkMCP")]),
+            "params": .object(["body": .string("Hello from AfterTalkMCP")]),
             "transport": tx,
             "credentials": creds,
             "timeout_seconds": .double(10.0),

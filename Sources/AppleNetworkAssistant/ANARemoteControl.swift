@@ -438,6 +438,14 @@ extension ANASession {
         try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .move, buttonMask: 0, modifiers: modifiers))
     }
 
+    /// Move the pointer and give the Mac time to follow. The Mac moves it at the next vertical
+    /// retrace (1/60 s), and a button press that comes sooner lands where the pointer was before:
+    /// clients 3.6.1 and 4.0.3 took a double-click on another spot as a single one.
+    private func point(at x: UInt16, _ y: UInt16, modifiers: ANAModifierFlags) async throws {
+        try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .move, buttonMask: 0, modifiers: modifiers))
+        try? await Task.sleep(for: .milliseconds(50))
+    }
+
     /// Perform a single left click (move + buttonDown + buttonUp) at `(x, y)` via opcode `0x20`.
     public func sendClick(
         x: UInt16,
@@ -445,7 +453,7 @@ extension ANASession {
         modifiers: ANAModifierFlags = [],
         holdDuration: Duration = .milliseconds(40)
     ) async throws {
-        try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .move, buttonMask: 0, modifiers: modifiers))
+        try await point(at: x, y, modifiers: modifiers)
         try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .buttonDown, buttonMask: 1, modifiers: modifiers))
         if holdDuration > .zero {
             try? await Task.sleep(for: holdDuration)
@@ -453,14 +461,16 @@ extension ANASession {
         try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .buttonUp, buttonMask: 0, modifiers: modifiers))
     }
 
-    /// Perform a double-click at `(x, y)` via opcode `0x20`.
+    /// Perform a double-click at `(x, y)` via opcode `0x20`: two full clicks, the second within the
+    /// Mac's double-click time (`GetDblTime`, 32 ticks by default; *Inside Macintosh: Macintosh
+    /// Toolbox Essentials*, Ch. 2).
     public func sendDoubleClick(
         x: UInt16,
         y: UInt16,
         modifiers: ANAModifierFlags = []
     ) async throws {
-        try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .move, buttonMask: 0, modifiers: modifiers))
-        try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .doubleClick, buttonMask: 1, modifiers: modifiers))
+        try await sendClick(x: x, y: y, modifiers: modifiers)
+        try await sendClick(x: x, y: y, modifiers: modifiers)
     }
 
     /// Perform a pointer drag from `(fromX, fromY)` to `(toX, toY)` in `steps` linear increments.
@@ -473,7 +483,7 @@ extension ANASession {
         modifiers: ANAModifierFlags = []
     ) async throws {
         let clampedSteps = max(1, min(64, steps))
-        try await sendMouseEvent(ANAMouseEvent(x: fromX, y: fromY, action: .move, buttonMask: 0, modifiers: modifiers))
+        try await point(at: fromX, fromY, modifiers: modifiers)
         try await sendMouseEvent(ANAMouseEvent(x: fromX, y: fromY, action: .buttonDown, buttonMask: 1, modifiers: modifiers))
         for step in 1...clampedSteps {
             let t = Double(step) / Double(clampedSteps)

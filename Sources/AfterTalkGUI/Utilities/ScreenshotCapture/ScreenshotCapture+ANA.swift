@@ -156,6 +156,15 @@ extension ScreenshotCapture {
         NativeWindowManager.shared.dismissAllModals()
         await waitFrames(200)
 
+        // 5a. Send Message dialog over Chooser
+        ana.messageBodyDraft = "Please save your work before 3:00 PM."
+        ana.showSendMessageModal = true
+        await waitFrames(350)
+        await snap("ana-send-message.png", in: outputDir, focusedOnly: true)
+        ana.showSendMessageModal = false
+        NativeWindowManager.shared.dismissAllModals()
+        await waitFrames(200)
+
         // 5b. Classic Mac OS 9 Platinum Share Screen dialog over Chooser (Light + Dark Platinum, Display + Window modes)
         if let first = ana.machines.first {
             let prevAppearance = appState.appearance.effectiveMode
