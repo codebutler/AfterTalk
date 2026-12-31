@@ -745,10 +745,12 @@ export async function bootDesktop(bootOptions = {}) {
     dropHint?.classList.remove('visible');
     const files = e.dataTransfer?.files;
     if (!files?.length) return;
+    // Over an emulator, the Terminal or the taskbar there is no AfterTalk window to find.
+    const point = e.target?.closest?.('[data-dom-surface], .mac-window') ? null : { x: e.clientX, y: e.clientY };
     wm.focus('aftertalk');
     for (const file of files) {
       const buf = new Uint8Array(await file.arrayBuffer());
-      aftertalkHost.dropFile(file.name, buf);
+      aftertalkHost.dropFile(file.name, buf, point);
     }
   });
 

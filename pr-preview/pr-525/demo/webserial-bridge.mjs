@@ -417,13 +417,23 @@ export class TashTalkEtherTalkBridge {
     }
   }
 
+  /**
+   * Learns the cable's own network number, which Short DDP packets from LocalTalk lack.
+   *
+   * Only AARP and RTMP name it: AARP never leaves a cable (*Inside AppleTalk, 2nd Ed.*, Ch. 2), and
+   * a router sends RTMP data packets from its address on the cable (Ch. 5). Any other packet may
+   * come from another network through a router or a peer.
+   */
+  _noteCableNetwork(net, srcMac) {
+    // Our own synthetic LocalTalk MACs only repeat what we have told them.
+    if (srcMac[0] === 0x02 && srcMac[1] === 0x54 && srcMac[2] === 0x54) return;
+    if (net !== 0) this.bridgeNetwork = net;
+  }
+
   _noteEtherTalkNode(node, net, srcMac) {
     if (node < 1 || node > 254) return;
     // Ignore frames sourced by our own synthetic LocalTalk MACs.
     if (srcMac[0] === 0x02 && srcMac[1] === 0x54 && srcMac[2] === 0x54) return;
-    if (net && net !== 0) {
-      this.bridgeNetwork = net;
-    }
     this.etherTalkNodes.set(node, { net: net || this.bridgeNetwork, mac: srcMac.slice(0, 6) });
     if (!this.localTalkNodes.has(node) && !this.claimedEtherTalkNodes.has(node)) {
       this.claimedEtherTalkNodes.add(node);
@@ -544,6 +554,7 @@ export class TashTalkEtherTalkBridge {
 
       // Learn EtherTalk peer from AARP Request (1) or Response (2) (not unconfirmed Probe).
       if (func === 1 || func === 2) {
+        this._noteCableNetwork(srcProtoNet, srcMac);
         this._noteEtherTalkNode(srcProtoNode, srcProtoNet, srcMac);
       }
 
@@ -582,6 +593,10 @@ export class TashTalkEtherTalkBridge {
       const dstNode = longDDP[8];
       const srcNode = longDDP[9];
 
+      // RTMP data packet: DDP type 1 between the RTMP sockets (Inside AppleTalk, 2nd Ed., Ch. 5).
+      if (longDDP[12] === 1 && longDDP[10] === 1 && longDDP[11] === 1) {
+        this._noteCableNetwork(srcNet, srcMac);
+      }
       this._noteEtherTalkNode(srcNode, srcNet, srcMac);
 
       // Don't loop packets sourced by a physical LocalTalk node back onto LocalTalk.
@@ -643,6 +658,7 @@ class ManagedSerialPort {
     this.writeQueue = Promise.resolve();
     this.rxBytes = 0;
     this.txBytes = 0;
+    this.lineErrors = 0;
 
     this._onSerialDisconnect = (ev) => {
       const disconnectedPort = ev?.target || ev?.port;
@@ -680,7 +696,19 @@ class ManagedSerialPort {
     let reason = 'Serial stream closed.';
     try {
       while (!this.isClosing && this.reader) {
-        const { value, done } = await this.reader.read();
+        let result;
+        try {
+          result = await this.reader.read();
+        } catch (err) {
+          // After a line error (framing, parity, break, overrun) the port stays open and has a new
+          // stream; after a fatal error `readable` is null (Web Serial API, §4.4 "readable").
+          try { this.reader?.releaseLock(); } catch {}
+          if (this.isClosing || !this.port.readable) throw err;
+          this.lineErrors++;
+          this.reader = this.port.readable.getReader();
+          continue;
+        }
+        const { value, done } = result;
         if (done) break;
         if (value && value.byteLength > 0) {
           const bytes = value instanceof Uint8Array
