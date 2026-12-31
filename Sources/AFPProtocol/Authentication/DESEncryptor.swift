@@ -391,33 +391,3 @@ public enum DESEncryptor {
         return Data(output)
     }
 }
-
-// MARK: - Two-Way Auth Verifier
-
-/// Verifies server response in Two-Way Randnum authentication
-public enum TwoWayAuthVerifier {
-
-    /// Verify the server's response in two-way randnum exchange
-    /// - Parameters:
-    ///   - serverResponse: 8-byte encrypted response from server
-    ///   - clientChallenge: Our 8-byte challenge that was sent to server
-    ///   - key: The DES key (prepared with shift for 2-Way)
-    /// - Returns: true if server's response is valid
-    /// - Throws: If encryption fails
-    public static func verifyResponse(
-        _ serverResponse: Data,
-        clientChallenge: Data,
-        key: Data
-    ) throws -> Bool {
-        guard serverResponse.count == 8 else { return false }
-        // Server should have encrypted our challenge with the same key
-        let expected = try DESEncryptor.encrypt(clientChallenge, key: key)
-        guard expected.count == 8 else { return false }
-        // Constant-time comparison
-        var diff: UInt8 = 0
-        for i in 0..<8 {
-            diff |= serverResponse[serverResponse.startIndex + i] ^ expected[expected.startIndex + i]
-        }
-        return diff == 0
-    }
-}

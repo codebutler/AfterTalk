@@ -667,6 +667,8 @@ var packageTargets: [Target] = [
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
             .product(name: "Logging", package: "swift-log"),
         ]
     ),

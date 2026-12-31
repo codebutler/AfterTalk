@@ -14,7 +14,7 @@ import NIOPosix
 
 // MARK: - Mock Print Output Backend
 
-private final class MockPrintOutputBackend: PrintJobOutputBackend, @unchecked Sendable {
+private final class MockPrintOutputBackend: @unchecked Sendable {
     struct RecordedCall: Equatable, Sendable {
         let data: Data
         let title: String?

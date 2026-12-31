@@ -275,17 +275,6 @@ public struct UserDefaultsUpdatePreferencesStore: UpdatePreferencesStore, @unche
     }
 }
 
-/// In-memory ``UpdatePreferencesStore`` for deterministic tests.
-public struct InMemoryUpdatePreferencesStore: UpdatePreferencesStore, Equatable {
-    public var automaticChecksEnabled: Bool
-    public var lastCheckDate: Date?
-
-    public init(automaticChecksEnabled: Bool = true, lastCheckDate: Date? = nil) {
-        self.automaticChecksEnabled = automaticChecksEnabled
-        self.lastCheckDate = lastCheckDate
-    }
-}
-
 // MARK: - Fetching
 
 /// Transport errors surfaced as friendly ``UpdateStatus/failed(message:)`` text.

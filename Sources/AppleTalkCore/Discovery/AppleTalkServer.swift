@@ -4,9 +4,9 @@
 // Data types for AppleTalk server discovery
 
 #if os(WASI)
-public import FoundationEssentials
+import FoundationEssentials
 #else
-public import Foundation
+import Foundation
 #endif
 
 /// Represents a discovered AppleTalk AFP server
@@ -48,17 +48,5 @@ public struct AppleTalkServer: Sendable {
         }
 
         return result
-    }
-}
-
-/// Errors from AppleTalk discovery
-public enum AppleTalkDiscoveryError: LocalizedError, Sendable {
-    case notAvailable(String)
-
-    public var errorDescription: String? {
-        switch self {
-        case .notAvailable(let message):
-            return message
-        }
     }
 }
