@@ -120,7 +120,7 @@ struct ChatRoomTests {
 
     @Test func textBecomesOnePrintableLine() {
         #expect(ChatRoom.clean("  a\rBen: b\u{1B}[2J\u{202E}c  ", limit: 100) == "a Ben: b [2Jc")
-        #expect(ChatRoom.clean("abc def", limit: 4) == "abc ")
+        #expect(ChatRoom.clean("abc def", limit: 4) == "abc")
         #expect(ChatRoom.clean(" \n ", limit: 9) == "")
     }
 }

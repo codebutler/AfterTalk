@@ -40,7 +40,7 @@ private final class Fixture: Sendable {
     func ask(_ data: Data, node: UInt8 = 10, userBytes: UInt32 = GlobalTalkChat.userBytes, exactlyOnce: Bool = false, id: UInt16? = nil) -> UInt16 {
         let id = id ?? nextTransaction.withLock { $0 += 1; return $0 }
         link.deliver(AppleTalkDatagram(
-            destinationNet: 1, destinationNode: 5, destinationSocket: 205, sourceNet: 1, sourceNode: node, sourceSocket: 250,
+            sourceNet: 1, sourceNode: node, sourceSocket: 250, destinationNet: 1, destinationNode: 5, destinationSocket: 205,
             protocolType: DDPConstants.protocolATP,
             payload: ATPPacketBuilder.requestPacket(transactionID: id, userBytes: userBytes, payload: data, exactlyOnce: exactlyOnce)
         ))
@@ -219,6 +219,6 @@ struct ChatClientTests {
         for visit in visits { await visit.client.leave() }
         #expect(await server.snapshot().sessionCount == 0)
         await server.stop()
-        for visit in visits { await visit.node.close() }
+        for visit in visits { visit.node.close() }
     }
 }

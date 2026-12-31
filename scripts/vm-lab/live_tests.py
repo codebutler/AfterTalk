@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.request
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
@@ -199,6 +200,7 @@ class Lab:
         self.shots = shots / name
         self.cache = cache
         self.mac = Mac(desktop.machine, self.network, self.dir, cache, self.shots, 70 + index)
+        self.more_macs: List[Mac] = []
         self.relay_port = 7700 + index
         self.servers: List[Server] = []
 
@@ -208,11 +210,25 @@ class Lab:
         return self
 
     def __exit__(self, *_exc) -> None:
-        self.mac.stop()
+        for mac in self.macs:
+            mac.stop()
         for server in self.servers:
             server.stop()
         self.network.__exit__()
-        self.mac.disk.unlink(missing_ok=True)  # Together the disks nearly fill a GitHub runner
+        for mac in self.macs:
+            mac.disk.unlink(missing_ok=True)  # Together the disks nearly fill a GitHub runner
+
+    @property
+    def macs(self) -> List[Mac]:
+        return [self.mac, *self.more_macs]
+
+    def add_mac(self, name: str, desktop: Desktop) -> Mac:
+        """Put one more Mac on the network."""
+        display = 170 + self.index + 40 * len(self.more_macs)
+        mac = Mac(desktop.machine, self.network, self.dir / name, self.cache, self.shots.with_name(f"{self.name}-{name}"), display)
+        self.more_macs.append(mac)
+        mac.prepare()
+        return mac
 
     def start_file_server(self, network: Optional[Network] = None) -> Server:
         server = Server("file server", [
@@ -348,10 +364,7 @@ class Lab:
         self.mac.screenshot(f"panel-{name.lower()}")
 
     def boot(self) -> None:
-        self.mac.boot()
-        wait_until("the desktop", lambda: self.mac.shows(*self.at.ready_pixel, STICKY_YELLOW), 90)
-        self.mac.wait_stable(3)
-        self.mac.screenshot("desktop")
+        boot_to_desktop(self.mac, self.at)
 
     def chooser_in_place(self) -> bool:
         return self.mac.shows(*self.at.chooser_moved_pixel, WHITE)
@@ -437,6 +450,13 @@ class Lab:
         self.mac.click(400, 400)
         self.mac.choose_menu(self.at.special_menu, self.at.shut_down_item, "special-menu")
         self.mac.wait_power_off()
+
+
+def boot_to_desktop(mac: Mac, at: Desktop, timeout: float = 90) -> None:
+    mac.boot()
+    wait_until("the desktop", lambda: mac.shows(*at.ready_pixel, STICKY_YELLOW), timeout)
+    mac.wait_stable(3)
+    mac.screenshot("desktop")
 
 
 def expect(condition: bool, message: str) -> None:
@@ -1105,6 +1125,91 @@ def dial_arap(lab: Lab, modem: Server) -> None:
     mac.wait_stable()
 
 
+CHAT_RELEASE = "https://github.com/kalleboo/GlobalTalk-Chat/releases/download/release-1.2/"
+CHAT_ROOM = "Test Room"
+
+
+def fetch_chat_app(lab: Lab) -> Path:
+    """Download the released GlobalTalk Chat and unpack it with `aft`. Returns a MacBinary file."""
+    with urllib.request.urlopen("https://api.github.com/repos/kalleboo/GlobalTalk-Chat/releases/tags/release-1.2", timeout=60) as reply:
+        names = [asset["name"] for asset in json.load(reply)["assets"]]
+    log(f"GlobalTalk Chat's files: {names}")
+    archive = fetch_asset(CHAT_RELEASE, next(name for name in names if ".sit" in name), lab.cache)
+    unpacked = lab.dir / "chat-app"
+    unpacked.mkdir()
+    done = subprocess.run([str(lab.aft), "mac", "decode", str(archive), "--output-dir", str(unpacked)], capture_output=True, text=True)
+    log(f"Unpacked GlobalTalk Chat ({done.returncode}): {done.stdout}{done.stderr}")
+    for file in sorted(path for path in unpacked.rglob("*") if path.is_file() and not path.name.startswith("._")):
+        packed = lab.dir / "chat-app.bin"
+        run([str(lab.aft), "mac", "encode", str(file), "--format", "macbinary", "--output", str(packed)])
+        kind = packed.read_bytes()[65:73]
+        log(f"{file.relative_to(unpacked)}: {kind!r}, {packed.stat().st_size} bytes")
+        if kind.startswith(b"APPL"):
+            return packed
+    raise LiveMacError("No application in GlobalTalk Chat's archive")
+
+
+def join_chat(mac: Mac, nickname: str) -> None:
+    """Open GlobalTalk Chat and join the first room in its list."""
+    mac.click(*EMPTY_DESKTOP)
+    mac.type("globaltalk")
+    time.sleep(2)
+    mac.key("alt+o")
+    time.sleep(8)
+    mac.screenshot("chat-opened")
+    mac.key("alt+n")
+    time.sleep(6)  # It looks for zones and rooms; the caret never lets the screen settle
+    mac.screenshot("rooms")
+    mac.click(*CHAT_FIRST_ROOM)
+    mac.type(nickname)
+    mac.screenshot("room-chosen")
+    mac.key("Return")
+    time.sleep(3)
+
+
+# The Join Room dialog is centered on the screen, and its list starts 68 pixels below its top.
+CHAT_FIRST_ROOM = (270, 180)
+
+
+def test_chat(lab: Lab) -> None:
+    """Three Macs and `aft` talk in one room with the real GlobalTalk Chat."""
+    app = fetch_chat_app(lab)
+    people = {"Ada": (lab.mac, SYSTEM_755), "Grace": (lab.add_mac("grace", SYSTEM_755), SYSTEM_755),
+              "Alan": (lab.add_mac("alan", MAC_OS_81), MAC_OS_81)}
+    for mac, _ in people.values():
+        with HFSDisk(mac.disk) as disk:
+            disk.add_macbinary(":Desktop Folder:", app)
+    room = Server("chat room", [
+        str(lab.aft), "--log-level", "debug", "chat", "serve", "--name", CHAT_ROOM, "--interface", lab.network.add_host_port("ch"),
+    ], lab.dir / "chat-room.log")
+    lab.servers.append(room)
+    room.wait_for(f"Chat room '{CHAT_ROOM}' is open", 30)
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        list(pool.map(lambda person: boot_to_desktop(*person, timeout=180), people.values()))
+
+    for name, (mac, _) in people.items():
+        join_chat(mac, name)
+        room.wait_for(f"{name} joined", 30)
+        mac.screenshot("joined")
+    for name, (mac, _) in people.items():
+        mac.type(f"Hello from {name}")
+        mac.key("Return")
+        room.wait_for(f"{name}: Hello from {name}", 30)
+    client = lab.network.add_host_port("cc")
+    run([str(lab.aft), "chat", "send", CHAT_ROOM, "Un caf\u00e9?", "--nickname", "Terminal", "--interface", client])
+    room.wait_for("Terminal: Un caf\u00e9?", 5)
+    time.sleep(10)  # Each Mac asks for new messages every few seconds
+    for mac, _ in people.values():
+        mac.screenshot("conversation")
+
+    lab.mac.key("alt+q")
+    room.wait_for("Ada left", 30)
+    people["Grace"][0].stop()  # A Mac that is switched off does not say goodbye
+    room.wait_for("Grace left", 150)
+    time.sleep(8)
+    people["Alan"][0].screenshot("others-left")
+
+
 TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "copy-7.5.5": (test_mount_and_copy, SYSTEM_755),
     "print-7.5.5": (test_print, SYSTEM_755),
@@ -1125,6 +1230,7 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "assistant-8.1": (test_assistant, MAC_OS_81),
     "assistant4-8.1": (test_assistant_4, MAC_OS_81),
     "arap-9.0.4": (test_arap, MAC_OS_904),
+    "chat-7.5.5": (test_chat, SYSTEM_755),
 }
 
 
@@ -1138,10 +1244,11 @@ def run_test(name: str, index: int, args: argparse.Namespace) -> bool:
             try:
                 test(lab)
             except Exception:
-                try:
-                    lab.mac.screenshot("failure")
-                except Exception as error:  # The guest may already be gone
-                    log(f"No failure screenshot: {error}")
+                for mac in lab.macs:
+                    try:
+                        mac.screenshot("failure")
+                    except Exception as error:  # The guest may already be gone
+                        log(f"No failure screenshot: {error}")
                 raise
     except Exception:
         log("FAILED\n" + traceback.format_exc())
