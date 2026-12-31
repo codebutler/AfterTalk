@@ -33,7 +33,7 @@ struct RemoteFolderBrowserDialog: Screen {
     )
 
     @UIBuilder var body: Void {
-        let browser = appState.remoteFolderBrowser
+        let browser = appState.remoteHost.folderBrowser
         let hostTitle = browser.hostName.isEmpty ? "Remote Host" : browser.hostName
         let title = "Choose Folder on \(hostTitle)\(AfterTalkWindowID.remoteFolderBrowser)"
 
@@ -78,7 +78,7 @@ struct RemoteFolderBrowserDialog: Screen {
                 Button("Up", size: ImVec2(upBtnW, 0)) { [self] in
                     if let parent = browser.parentPath {
                         browser.selectedIndex = -1
-                        appState.refreshRemoteFolderListing(path: parent)
+                        appState.remoteHost.refreshFolderListing(path: parent)
                     }
                 }
             }
@@ -93,7 +93,7 @@ struct RemoteFolderBrowserDialog: Screen {
             SameLine(spacing: 8)
             BeginDisabled(browser.isLoading) {
                 Button("Refresh", size: ImVec2(refreshBtnW, 0)) { [self] in
-                    appState.refreshRemoteFolderListing(path: browser.currentPath)
+                    appState.remoteHost.refreshFolderListing(path: browser.currentPath)
                 }
             }
 
@@ -220,12 +220,12 @@ struct RemoteFolderBrowserDialog: Screen {
     }
 
     private func openSubfolder(_ folder: RemoteHostDirectoryEntry) {
-        appState.remoteFolderBrowser.selectedIndex = -1
-        appState.refreshRemoteFolderListing(path: folder.fullPath)
+        appState.remoteHost.folderBrowser.selectedIndex = -1
+        appState.remoteHost.refreshFolderListing(path: folder.fullPath)
     }
 
     private func chooseCurrentFolder() {
-        let browser = appState.remoteFolderBrowser
+        let browser = appState.remoteHost.folderBrowser
         let chosen = browser.currentPath
         let callback = browser.onChoose
         browser.isOpen = false

@@ -52,10 +52,10 @@ struct AppleTalkToolsScreen: Screen {
 
             let ifaceBinding = Binding<String>(
                 get: {
-                    if !resolver.selectedInterface.isEmpty && appState.availableInterfaces.contains(resolver.selectedInterface) {
+                    if !resolver.selectedInterface.isEmpty && appState.links.interfaces.contains(resolver.selectedInterface) {
                         return resolver.selectedInterface
                     }
-                    return appState.selectedInterfaceName
+                    return appState.links.defaultInterface
                 },
                 set: { newBSD in
                     resolver.selectedInterface = newBSD
@@ -118,7 +118,7 @@ struct AppleTalkToolsScreen: Screen {
                 SameLine(spacing: 6)
                 NetworkInterfacePicker(
                     "##at_tool_iface",
-                    items: appState.interfaceItems,
+                    items: appState.links.interfaceItems,
                     selectedBSDName: ifaceBinding,
                     width: 240
                 )
@@ -1269,7 +1269,7 @@ struct AppleTalkToolsScreen: Screen {
     private func resolvedTransport(ifaceName: String) -> Result<AppleTalkToolTransportSpec, AppleTalkToolTransportError> {
         let result = resolver.buildTransportSpec(
             interface: ifaceName,
-            availableInterfaces: appState.availableInterfaces,
+            availableInterfaces: appState.links.interfaces,
             useXPC: appState.shouldUseHelper(forInterface: ifaceName)
         )
         if case .success(.aurp(let peerHost, _, _)) = result,
@@ -1352,7 +1352,7 @@ struct AppleTalkToolsScreen: Screen {
     private func startResolve(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
         case .success(let transport):
-            resolver.resolve(transport: transport, localNode: appState.parsedGlobalLocalNode)
+            resolver.resolve(transport: transport, localNode: appState.links.localNodeNumber)
         case .failure(let error):
             resolver.errorMessage = error.message
         }
@@ -1361,7 +1361,7 @@ struct AppleTalkToolsScreen: Screen {
     private func startPingTab(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
         case .success(let transport):
-            pingService.start(transport: transport, localNode: appState.parsedGlobalLocalNode)
+            pingService.start(transport: transport, localNode: appState.links.localNodeNumber)
         case .failure(let error):
             pingService.errorMessage = error.message
         }
@@ -1370,7 +1370,7 @@ struct AppleTalkToolsScreen: Screen {
     private func startPacketMonitor(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
         case .success(let transport):
-            monitor.start(transport: transport, localNode: appState.parsedGlobalLocalNode)
+            monitor.start(transport: transport, localNode: appState.links.localNodeNumber)
         case .failure(let error):
             monitor.errorMessage = error.message
         }
@@ -1434,6 +1434,6 @@ struct AppleTalkToolsScreen: Screen {
                 transport: .etherTalk(interface: iface, address: addr)
             )
         }
-        appState.beginLogin(for: selection)
+        appState.login.begin(for: selection)
     }
 }

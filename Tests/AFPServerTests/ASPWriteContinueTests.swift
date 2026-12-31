@@ -175,7 +175,7 @@ struct ASPWriteContinueTests {
         await io.inject(AppleTalkDatagram(
             sourceNet: 0, sourceNode: 127, sourceSocket: openSessSourceSocket,
             destinationNet: 0, destinationNode: 44, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: openATP
         ))
 
@@ -210,7 +210,7 @@ struct ASPWriteContinueTests {
         await io.inject(AppleTalkDatagram(
             sourceNet: 0, sourceNode: 127, sourceSocket: writeSourceSocket,
             destinationNet: 0, destinationNode: 44, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: writeATP
         ))
 
@@ -236,7 +236,7 @@ struct ASPWriteContinueTests {
         await io.inject(AppleTalkDatagram(
             sourceNet: 0, sourceNode: 127, sourceSocket: wssSocket,
             destinationNet: 0, destinationNode: 44, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: wrtContResp
         ))
 
@@ -249,7 +249,7 @@ struct ASPWriteContinueTests {
         #expect(gotTRel)
         let trelFrame = await io.sent[2]
         #expect(trelFrame.destination.socket == wssSocket)
-        #expect((trelFrame.payload[0] & ATPConstants.controlMask) == ATPConstants.releaseControl)
+        #expect((trelFrame.payload[0] & ATPPacketBuilder.controlMask) == ATPPacketBuilder.releaseControl)
 
         // 6. Final ASPWrite response MUST go back to the ephemeral request socket (139).
         try await session.sendResponse(AFPServerResponse(errorCode: 0, payload: Data()))
@@ -257,6 +257,6 @@ struct ASPWriteContinueTests {
         #expect(gotFinalResp)
         let finalResp = await io.sent[3]
         #expect(finalResp.destination.socket == writeSourceSocket)
-        #expect((finalResp.payload[0] & ATPConstants.controlMask) == ATPConstants.responseControl)
+        #expect((finalResp.payload[0] & ATPPacketBuilder.controlMask) == ATPPacketBuilder.responseControl)
     }
 }

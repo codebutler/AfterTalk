@@ -234,7 +234,7 @@ struct TransferSafetyTests {
 
     @Test("Dial-in is local and closed to guests by default")
     func dialInDefaults() {
-        let key = ARAPSharingService.defaultsKey
+        let key = ARAPSharingService.settings.key
         let saved = UserDefaults.standard.data(forKey: key)
         defer { UserDefaults.standard.set(saved, forKey: key) }
 

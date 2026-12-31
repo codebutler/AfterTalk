@@ -867,7 +867,7 @@ aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface ltoudp
 aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot \
   --interface tashtalk:/dev/cu.usbserial-FT1234 \
   --a2-volume-dir ~/NetBoot/a2boot/A2FILES \
-  --a2-volume-name "Apple II Boot"
+  --a2-volume-name A2BOOT
 
 # Optional: run PowerPC NetBoot + NetBoot 1.0 BOOTP (macnc) + Apple II a2boot simultaneously
 sudo aft netboot serve --images-dir ~/NetBoot \

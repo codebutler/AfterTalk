@@ -82,7 +82,7 @@ struct WidgetGalleryScreen: Screen {
                position: ImVec2(16, 16),
                positionCondition: windowCond) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .widgetGallery }
-            TextDisabled("AfterTalk Platinum CDEF / WDEF drawing — \(appState.activeScheme.name) scheme")
+            TextDisabled("AfterTalk Platinum CDEF / WDEF drawing — \(appState.appearance.activeScheme.name) scheme")
             Spacing()
             Group {
                 renderButtons()

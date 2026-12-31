@@ -77,7 +77,7 @@ struct SavedRemoteHost: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 }
 
-/// Active remote daemon session state attached to `AppState.hostSessionMode`.
+/// Active remote daemon session state attached to `RemoteHostController.sessionMode`.
 struct RemoteHostSession: Equatable, Sendable {
     var savedHostID: String
     var hostName: String

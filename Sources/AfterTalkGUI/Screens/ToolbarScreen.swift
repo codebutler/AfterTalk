@@ -414,7 +414,7 @@ struct MainToolbarStrip: Screen {
         }
         Separator()
         MenuItem("Switch Host...") {
-            appState.openHostSwitcherDialog()
+            appState.remoteHost.openSwitcher()
         }
         MenuItem("Customize Toolbar...") {
             appState.openCustomizeToolbarDialog()

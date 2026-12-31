@@ -61,9 +61,9 @@ struct TimeLordWireTests {
         #expect(rawReq[3] == 0x34)
         #expect(Array(rawReq[4..<8]) == [0x00, 0x00, 0x00, 0x00]) // TL_GETTIME = 0
 
-        let parsedATP = try #require(TimeLordATPHeader.parse(rawReq))
+        let parsedATP = try #require(ATPHeader(data: rawReq))
         #expect(parsedATP.isRequest)
-        #expect(!parsedATP.isXO)
+        #expect(!parsedATP.isExactlyOnce)
         #expect(parsedATP.transactionID == 0x1234)
         let req = TimeLordRequest.parse(atpHeader: parsedATP)
         #expect(req.command == TimeLordConstants.commandGetTime)
@@ -77,8 +77,8 @@ struct TimeLordWireTests {
             clientMacTime: 0x1122_3344,
             clientName: "Quadra 800"
         )
-        let tardisATP = try #require(TimeLordATPHeader.parse(tardisReqData))
-        #expect(tardisATP.controlInfo == 0x60) // TReq | XO (never EOM!)
+        let tardisATP = try #require(ATPHeader(data: tardisReqData))
+        #expect(tardisATP.control == 0x60) // TReq | XO (never EOM!)
         let tardisReq = TimeLordRequest.parse(atpHeader: tardisATP)
         #expect(tardisReq.command == TimeLordConstants.commandGetTime)
         #expect(tardisReq.context == .atBoot)
@@ -96,7 +96,7 @@ struct TimeLordWireTests {
         #expect(Array(okData[4..<8]) == [0x00, 0x00, 0x00, 0x0C]) // TL_OK = 12
         #expect(Array(okData[8..<12]) == [0xE5, 0x79, 0x8E, 0x80])
 
-        let okATP = try #require(TimeLordATPHeader.parse(okData))
+        let okATP = try #require(ATPHeader(data: okData))
         #expect(TimeLordResponse.parse(atpHeader: okATP) == .ok(macTimestamp: macTime))
 
         // TL_BAD response: userBytes = 10 + Pascal length + "Bad request!\0"
@@ -107,7 +107,7 @@ struct TimeLordWireTests {
         #expect(badData[8] == 12)
         #expect(badData.last == 0x00)
 
-        let badATP = try #require(TimeLordATPHeader.parse(badData))
+        let badATP = try #require(ATPHeader(data: badData))
         #expect(TimeLordResponse.parse(atpHeader: badATP) == .bad(message: "Bad request!"))
 
         // Verify tardis 1.6 context bytes: 0x00=Boot ("Boot"), 0x01=Chooser ("Chsr"), 0x02=Periodic ("Prdc")
@@ -135,7 +135,7 @@ struct TimeLordWireTests {
             clientName: "Power Mac 7100"
         )
         #expect(periodicReqData[8] == 0x02) // tardis 1.6 `NETW 128 @ 0x0268` periodic context byte
-        let periodicATP = try #require(TimeLordATPHeader.parse(periodicReqData))
+        let periodicATP = try #require(ATPHeader(data: periodicReqData))
         let periodicReq = TimeLordRequest.parse(atpHeader: periodicATP)
         #expect(periodicReq.command == TimeLordConstants.commandGetTime)
         #expect(periodicReq.context == .periodic)
@@ -143,19 +143,18 @@ struct TimeLordWireTests {
         #expect(periodicReq.clientName == "Power Mac 7100")
 
         // Verify ATP CI bits 2..0 TRel timeout decoding per Inside AppleTalk Ch. 9 p. 9-15
-        let expectedTimeouts: [(UInt8, TimeInterval)] = [
-            (0b000, 30.0), (0b001, 60.0), (0b010, 120.0),
-            (0b011, 240.0), (0b100, 480.0), (0b111, 30.0),
+        let expectedTimeouts: [(UInt8, Int)] = [
+            (0b000, 30), (0b001, 60), (0b010, 120),
+            (0b011, 240), (0b100, 480), (0b111, 30),
         ]
         for (bits, expected) in expectedTimeouts {
-            let hdr = TimeLordATPHeader(
-                controlInfo: TimeLordATPHeader.funcTReq | TimeLordATPHeader.flagXO | bits,
+            let hdr = ATPHeader(
+                control: ATPPacketBuilder.requestControlByte(exactlyOnce: true) | bits,
                 bitmapOrSeq: 0x01,
                 transactionID: 1,
-                userBytes: (0, 0, 0, 0),
-                data: Data()
+                userBytes: 0
             )
-            #expect(hdr.trelTimeoutSeconds == expected)
+            #expect(hdr.releaseTimeout.seconds == expected)
         }
     }
 }
@@ -440,14 +439,16 @@ struct TimeLordServerTests {
             destination: serverAddr,
             sourceSocket: clientAddr.socket,
             protocolType: DDPConstants.protocolATP,
-            payload: TimeLordATPHeader.buildRelease(transactionID: 202)
+            payload: ATPPacketBuilder.releasePacket(transactionID: 202)
         )
 
         // 4. Invalid command (99) returns TL_BAD + "Bad request!"
-        let badReq = TimeLordATPHeader.buildRequest(
+        let badReq = ATPPacketBuilder.requestPacket(
             transactionID: 303,
-            xo: false,
-            userBytes: TimeLordATPHeader.userBytes(from: 99)
+            userBytes: 99,
+            payload: Data(),
+            exactlyOnce: false,
+            bitmap: 0x01
         )
         try await clientIO.sendDDP(
             destination: serverAddr,
@@ -507,13 +508,13 @@ struct TimeLordServerTests {
         socket: UInt8,
         tid: UInt16,
         timeout: Duration = .seconds(5)
-    ) async throws -> TimeLordATPHeader {
+    ) async throws -> ATPHeader {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             if let dgram = try await io.readDDP(),
                dgram.protocolType == DDPConstants.protocolATP,
                dgram.destinationSocket == socket,
-               let atp = TimeLordATPHeader.parse(dgram.payload),
+               let atp = ATPHeader(data: dgram.payload),
                atp.isResponse,
                atp.transactionID == tid {
                 return atp

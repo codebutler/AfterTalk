@@ -1,5 +1,5 @@
 // ATPPacketBuilder.swift
-// AfterTalk
+// AppleTalkCore
 //
 // Pure functions for building ATP (AppleTalk Transaction Protocol) packets
 // These functions are network-independent and fully testable
@@ -21,6 +21,9 @@ public enum ATPPacketBuilder {
 
     /// Maximum user data per ATP packet
     public static let maxUserData = 578
+
+    /// Most packets in one response, numbered 0 to 7 (*Inside AppleTalk*, 2nd Ed., Ch. 9 p. 9-10).
+    public static let maxResponsePackets = 8
 
     /// Control byte for transaction request
     public static let requestControl: UInt8 = 0x40
@@ -163,6 +166,23 @@ public enum ATPPacketBuilder {
         var packet = headerData
         packet.append(payload)
         return packet
+    }
+
+    /// Split a response into packets of 578 bytes. The user bytes go into the first packet only, the
+    /// others have zeros. The last packet has EOM set (*Inside AppleTalk*, 2nd Ed., Ch. 9 p. 9-15).
+    /// - Precondition: The payload fits in 8 packets.
+    public static func responsePackets(transactionID: UInt16, userBytes: UInt32, payload: Data) -> [Data] {
+        let count = max(1, (payload.count + maxUserData - 1) / maxUserData)
+        precondition(count <= maxResponsePackets, "An ATP response has at most 8 packets")
+        return (0..<count).map { sequence in
+            responsePacket(
+                transactionID: transactionID,
+                sequenceNumber: UInt8(sequence),
+                userBytes: sequence == 0 ? userBytes : 0,
+                payload: Data(payload.dropFirst(sequence * maxUserData).prefix(maxUserData)),
+                endOfMessage: sequence == count - 1
+            )
+        }
     }
 
     /// Build a transaction release (TRel) packet

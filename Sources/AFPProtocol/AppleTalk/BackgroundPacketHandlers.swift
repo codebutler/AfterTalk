@@ -157,7 +157,7 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
             try await dispatcher.sendDDP(
                 destination: destination,
                 sourceSocket: sourceSocket,
-                protocolType: ATPConstants.protocolType,
+                protocolType: DDPConstants.protocolATP,
                 payload: response
             )
         } catch {
@@ -217,7 +217,7 @@ public struct AttentionHandler: BackgroundPacketHandler {
             try await dispatcher.sendDDP(
                 destination: destination,
                 sourceSocket: dispatcher.sourceSocket,
-                protocolType: ATPConstants.protocolType,
+                protocolType: DDPConstants.protocolATP,
                 payload: response
             )
         } catch {

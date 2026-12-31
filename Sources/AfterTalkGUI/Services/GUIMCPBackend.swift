@@ -608,124 +608,20 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         try await standalone.anaCommand(target: target, action: action, anaSessionID: anaSessionID, params: params, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
     }
 
-    func anaScreenshot(target: String?, anaSessionID: String?, controlMode: Bool, keepSession: Bool, refresh: Bool, useTileProtocol: Bool?, timeoutSeconds: Double, maxWidth: Int?, maxHeight: Int?, transport: TransportSpec?, credentials: CredentialRef?) async throws -> (payload: Value, pngData: Data) {
-        try await standalone.anaScreenshot(target: target, anaSessionID: anaSessionID, controlMode: controlMode, keepSession: keepSession, refresh: refresh, useTileProtocol: useTileProtocol, timeoutSeconds: timeoutSeconds, maxWidth: maxWidth, maxHeight: maxHeight, transport: transport, credentials: credentials)
+    func anaScreenshot(_ request: ANAScreenshotRequest) async throws -> (payload: Value, pngData: Data) {
+        try await standalone.anaScreenshot(request)
     }
 
-    func anaInput(
-        target: String?,
-        anaSessionID: String?,
-        action: String,
-        x: Int?,
-        y: Int?,
-        toX: Int?,
-        toY: Int?,
-        steps: Int?,
-        key: String?,
-        text: String?,
-        modifiers: [String]?,
-        captureScreenshot: Bool,
-        settleMilliseconds: Int?,
-        keepSession: Bool,
-        maxWidth: Int?,
-        maxHeight: Int?,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> (payload: Value, pngData: Data?) {
-        try await standalone.anaInput(
-            target: target,
-            anaSessionID: anaSessionID,
-            action: action,
-            x: x,
-            y: y,
-            toX: toX,
-            toY: toY,
-            steps: steps,
-            key: key,
-            text: text,
-            modifiers: modifiers,
-            captureScreenshot: captureScreenshot,
-            settleMilliseconds: settleMilliseconds,
-            keepSession: keepSession,
-            maxWidth: maxWidth,
-            maxHeight: maxHeight,
-            transport: transport,
-            credentials: credentials,
-            timeoutSeconds: timeoutSeconds
-        )
+    func anaInput(_ request: ANAInputRequest) async throws -> (payload: Value, pngData: Data?) {
+        try await standalone.anaInput(request)
     }
 
-    func anaShareScreen(
-        target: String?,
-        anaSessionID: String?,
-        source: String?,
-        listSources: Bool,
-        imagePath: String?,
-        imageBase64: String?,
-        displayIndex: Int?,
-        displayName: String?,
-        windowID: String?,
-        windowTitle: String?,
-        mode: String?,
-        fps: Double?,
-        durationSeconds: Double,
-        scaleToFit: Bool,
-        keepSession: Bool,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> Value {
-        try await standalone.anaShareScreen(
-            target: target,
-            anaSessionID: anaSessionID,
-            source: source,
-            listSources: listSources,
-            imagePath: imagePath,
-            imageBase64: imageBase64,
-            displayIndex: displayIndex,
-            displayName: displayName,
-            windowID: windowID,
-            windowTitle: windowTitle,
-            mode: mode,
-            fps: fps,
-            durationSeconds: durationSeconds,
-            scaleToFit: scaleToFit,
-            keepSession: keepSession,
-            transport: transport,
-            credentials: credentials,
-            timeoutSeconds: timeoutSeconds
-        )
+    func anaShareScreen(_ request: ANAShareScreenRequest) async throws -> Value {
+        try await standalone.anaShareScreen(request)
     }
 
-    func anaCopyItems(
-        target: String?,
-        anaSessionID: String?,
-        localPaths: [String],
-        destination: String?,
-        conflictPolicy: String?,
-        copyAndOpen: Bool,
-        unwrapArchives: Bool,
-        fileType: String?,
-        creator: String?,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> Value {
-        try await standalone.anaCopyItems(
-            target: target,
-            anaSessionID: anaSessionID,
-            localPaths: localPaths,
-            destination: destination,
-            conflictPolicy: conflictPolicy,
-            copyAndOpen: copyAndOpen,
-            unwrapArchives: unwrapArchives,
-            fileType: fileType,
-            creator: creator,
-            transport: transport,
-            credentials: credentials,
-            timeoutSeconds: timeoutSeconds
-        )
+    func anaCopyItems(_ request: ANACopyItemsRequest) async throws -> Value {
+        try await standalone.anaCopyItems(request)
     }
 
     func anaQuitApps(

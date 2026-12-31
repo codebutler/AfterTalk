@@ -20,12 +20,12 @@ import PPCToolbox
 
 extension ScreenshotCapture {
     static func runToolbarCaptureSequence(appState: AppState, outputDir: URL) async {
-        let initialAppearance = appState.appearanceOverride
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
-        appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.slpBrowser.clearResults()
-        appState.discoveryError = ""
+        let initialAppearance = appState.appearance.modeOverride
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.slp.clearResults()
+        appState.discovery.errorMessage = ""
         appState.showSettings = false
         appState.showCustomizeToolbar = false
 
@@ -55,11 +55,9 @@ extension ScreenshotCapture {
             ),
         ])
 
-        appState.appleTalkBrowsingMode = 1
-        appState.browseScope = .automatic
-        appState.availableInterfaces = ["en0", "vmenet0"]
-        appState.interfaceItems = NetworkInterfaceDisplay.items(for: appState.availableInterfaces)
-        appState.nbpBrowser.seedDemo(
+        appState.links.browseScope = .automatic
+        appState.links.interfaces = ["en0", "vmenet0"]
+        appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 200, node: 42, socket: 250, interface: "vmenet0"),
                 DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Engineering", network: 200, node: 88, socket: 254, interface: "vmenet0"),
@@ -75,13 +73,12 @@ extension ScreenshotCapture {
             zones: ["Accounting", "Engineering", "Media Lab", "Twilight"],
             selectedZone: "Engineering"
         )
-        if let q800Idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == "Quadra 800" }) {
-            appState.selectedChooserIndex = Int32(q800Idx)
+        if let q800Idx = appState.chooserServers.rows.firstIndex(where: { $0.liveDisplayName == "Quadra 800" }) {
+            appState.chooserServers.selectedIndex = Int32(q800Idx)
         }
-        appState.syncChooserSelectionIDFromIndex()
-        appState.selectedPrinterIndex = 0
-        appState.selectedPrinterID = appState.discoveredPrinters.first?.id
-        appState.selectedPrinterStatus = "status: idle; source: LaserWriter 16/600 PS"
+        appState.chooserPrinters.selectedIndex = 0
+        appState.chooserPrinters.selectedID = appState.chooserPrinters.printers.first?.id
+        appState.chooserPrinters.status = "status: idle; source: LaserWriter 16/600 PS"
 
         // Seed Remote Control demo machines (ANA/ARD + Program Linking)
         appState.anaService.seedDemoLab()
@@ -125,8 +122,8 @@ extension ScreenshotCapture {
         appState.mcpService.clearDemo()
 
         func capturePair(_ suffix: String, mode: AppearanceMode) async {
-            appState.appearanceOverride = mode
-            appState.applyCurrentAppearance()
+            appState.appearance.modeOverride = mode
+            appState.appearance.applyMode()
             await waitFrames(250)
 
             // 1. Expanded Main Window — AppleShare + AppleTalk Zones
@@ -141,14 +138,14 @@ extension ScreenshotCapture {
 
             // 2. Expanded Main Window — Printers
             appState.selectChooserService(.printers)
-            if let lwIdx = appState.discoveredPrinters.firstIndex(where: { $0.object.contains("LaserWriter") }) {
-                appState.selectedPrinterIndex = Int32(lwIdx)
-                appState.selectedPrinterID = appState.discoveredPrinters[lwIdx].id
+            if let lwIdx = appState.chooserPrinters.printers.firstIndex(where: { $0.object.contains("LaserWriter") }) {
+                appState.chooserPrinters.selectedIndex = Int32(lwIdx)
+                appState.chooserPrinters.selectedID = appState.chooserPrinters.printers[lwIdx].id
             } else {
-                appState.selectedPrinterIndex = 0
-                appState.selectedPrinterID = appState.discoveredPrinters.first?.id
+                appState.chooserPrinters.selectedIndex = 0
+                appState.chooserPrinters.selectedID = appState.chooserPrinters.printers.first?.id
             }
-            appState.selectedPrinterStatus = "status: idle; source: LaserWriter 16/600 PS"
+            appState.chooserPrinters.status = "status: idle; source: LaserWriter 16/600 PS"
             await waitFrames(300)
             await snap("02-unified-expanded-printers-\(suffix).png", in: outputDir, focusedOnly: true)
 
@@ -192,8 +189,8 @@ extension ScreenshotCapture {
         await capturePair("dark", mode: .dark)
 
         // Cleanup
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         appState.pinnedToolbarServices = savedPinned
         appState.fileSharingService.isRunning = false
         appState.retroProxyService.clearDemo()

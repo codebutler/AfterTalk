@@ -38,21 +38,21 @@ struct ChangePasswordDialog: Screen {
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .changePassword }
 
-            let trimmedUser = state.username.trimmingCharacters(in: .whitespacesAndNewlines)
-            let mismatch = !state.changePasswordVerify.isEmpty && state.changePasswordNew != state.changePasswordVerify
-            let canSubmit = !state.isChangingPassword
+            let trimmedUser = state.login.username.trimmingCharacters(in: .whitespacesAndNewlines)
+            let mismatch = !state.login.changePassword.verifyPassword.isEmpty && state.login.changePassword.newPassword != state.login.changePassword.verifyPassword
+            let canSubmit = !state.login.changePassword.isWorking
                 && !trimmedUser.isEmpty
-                && !state.changePasswordNew.isEmpty
-                && state.changePasswordNew == state.changePasswordVerify
+                && !state.login.changePassword.newPassword.isEmpty
+                && state.login.changePassword.newPassword == state.login.changePassword.verifyPassword
 
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
-                state.cancelChangePassword()
+                state.login.cancelChangePassword()
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
-                if canSubmit { state.submitChangePassword() }
+                if canSubmit { state.login.submitChangePassword() }
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
-                if canSubmit { state.submitChangePassword() }
+                if canSubmit { state.login.submitChangePassword() }
             }
 
             let contentStartX = UI.cursorPos.x
@@ -64,16 +64,16 @@ struct ChangePasswordDialog: Screen {
             SameLine(spacing: 12)
             Group {
                 TextWrapped("Change password for \"\(trimmedUser)\" on \"\(server.name)\":")
-                let subtitle = state.changePasswordPromptNote.isEmpty
+                let subtitle = state.login.changePassword.promptNote.isEmpty
                     ? server.subtitle
-                    : state.changePasswordPromptNote
+                    : state.login.changePassword.promptNote
                 Caption(subtitle, wrapped: true)
             }
 
             Spacing()
             Spacing()
 
-            BeginDisabled(state.isChangingPassword) { [self] in
+            BeginDisabled(state.login.changePassword.isWorking) { [self] in
                 FormGrid(
                     labels: ["Old Password:", "New Password:", "Verify Password:"],
                     startX: contentStartX,
@@ -82,43 +82,43 @@ struct ChangePasswordDialog: Screen {
                     minFieldWidth: 140
                 ) { [self] form in
                     form.row("Old Password:") {
-                        if UI.isWindowAppearing && state.changePasswordOld.isEmpty {
+                        if UI.isWindowAppearing && state.login.changePassword.oldPassword.isEmpty {
                             SetKeyboardFocusHere()
                         }
-                        InputText("##chgpwd_old", text: state.$changePasswordOld,
+                        InputText("##chgpwd_old", text: state.login.changePassword.$oldPassword,
                                   flags: Int32(ImGuiInputTextFlags_Password.rawValue))
                             .onSubmit { [self] in
-                                if canSubmit { state.submitChangePassword() }
+                                if canSubmit { state.login.submitChangePassword() }
                             }
                     }
 
                     form.row("New Password:") {
-                        if UI.isWindowAppearing && !state.changePasswordOld.isEmpty {
+                        if UI.isWindowAppearing && !state.login.changePassword.oldPassword.isEmpty {
                             SetKeyboardFocusHere()
                         }
-                        InputText("##chgpwd_new", text: state.$changePasswordNew,
+                        InputText("##chgpwd_new", text: state.login.changePassword.$newPassword,
                                   flags: Int32(ImGuiInputTextFlags_Password.rawValue))
                             .onSubmit { [self] in
-                                if canSubmit { state.submitChangePassword() }
+                                if canSubmit { state.login.submitChangePassword() }
                             }
                     }
 
                     form.row("Verify Password:") {
-                        InputText("##chgpwd_verify", text: state.$changePasswordVerify,
+                        InputText("##chgpwd_verify", text: state.login.changePassword.$verifyPassword,
                                   flags: Int32(ImGuiInputTextFlags_Password.rawValue))
                             .onSubmit { [self] in
-                                if canSubmit { state.submitChangePassword() }
+                                if canSubmit { state.login.submitChangePassword() }
                             }
                     }
                 }
             }
 
             // Classic Mac inline error / mismatch feedback (Stop icon + black Geneva text, no modern banners)
-            if !state.changePasswordError.isEmpty {
+            if !state.login.changePassword.errorMessage.isEmpty {
                 Spacing()
                 Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(16, 16))
                 SameLine(spacing: 8)
-                Caption(state.changePasswordError, wrapped: true)
+                Caption(state.login.changePassword.errorMessage, wrapped: true)
             } else if mismatch {
                 Spacing()
                 Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(16, 16))
@@ -128,11 +128,11 @@ struct ChangePasswordDialog: Screen {
 
             DialogButtonBar(
                 trailing: [
-                    DialogButton("Cancel", minWidth: 84, enabled: !state.isChangingPassword) { [self] in
-                        state.cancelChangePassword()
+                    DialogButton("Cancel", minWidth: 84, enabled: !state.login.changePassword.isWorking) { [self] in
+                        state.login.cancelChangePassword()
                     },
-                    DialogButton(state.isChangingPassword ? "Changing..." : "OK", minWidth: 88, enabled: canSubmit, isDefault: true) { [self] in
-                        state.submitChangePassword()
+                    DialogButton(state.login.changePassword.isWorking ? "Changing..." : "OK", minWidth: 88, enabled: canSubmit, isDefault: true) { [self] in
+                        state.login.submitChangePassword()
                     }
                 ],
                 width: availW

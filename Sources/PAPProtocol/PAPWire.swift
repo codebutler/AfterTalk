@@ -5,7 +5,7 @@
 // builders/parsers per Inside AppleTalk, 2nd Ed., Chapter 10 (pp. 10-1 to 10-21).
 
 public import Foundation
-import AppleTalkCore
+public import AppleTalkCore
 import Utilities
 
 // MARK: - Protocol Constants
@@ -102,39 +102,19 @@ public enum PAPResultCode: UInt16, Sendable, Equatable {
     case printerBusy = 0xFFFF
 }
 
-// MARK: - ATP Control Helpers
+// MARK: - Flow Quantum
 
-public enum PAPATPControl {
-    public static let tReq: UInt8 = 0x40
-    public static let tResp: UInt8 = 0x80
-    public static let tRel: UInt8 = 0xC0
-    public static let functionMask: UInt8 = 0xC0
-    public static let xoBit: UInt8 = 0x20
-    public static let eomBit: UInt8 = 0x10
-    public static let stsBit: UInt8 = 0x08
-
-    public static func requestControl(exactlyOnce: Bool) -> UInt8 {
-        tReq | (exactlyOnce ? xoBit : 0)
-    }
-
-    public static func responseControl(endOfMessage: Bool) -> UInt8 {
-        tResp | (endOfMessage ? eomBit : 0)
-    }
-
-    public static func releaseControl() -> UInt8 {
-        tRel
-    }
-
+/// How many packets the other side can take at once, 1 to 8 (*Inside AppleTalk*, 2nd Ed., Ch. 10).
+public enum PAPFlowQuantum {
     /// Clamp a flow quantum to 1...8.
-    public static func clampFlowQuantum(_ quantum: UInt8) -> UInt8 {
+    public static func clamp(_ quantum: UInt8) -> UInt8 {
         max(PAPConstants.minFlowQuantum, min(PAPConstants.maxFlowQuantum, quantum))
     }
 
     /// Build the ATP expected-response bitmap for a PAP flow quantum (`1..8`).
     /// For example, quantum 8 -> `0xFF`, quantum 1 -> `0x01`, quantum 4 -> `0x0F`.
     public static func bitmap(forFlowQuantum quantum: UInt8) -> UInt8 {
-        let q = Int(clampFlowQuantum(quantum))
-        return UInt8((1 << q) - 1)
+        UInt8(truncatingIfNeeded: (1 << Int(clamp(quantum))) - 1)
     }
 }
 
@@ -160,81 +140,14 @@ public enum PAPSequenceNumber {
     }
 }
 
-// MARK: - ATP Envelope
+// MARK: - ATP User Bytes
 
-public struct PAPATPHeader: Equatable, Sendable {
-    public let control: UInt8
-    public let bitmapOrSeq: UInt8
-    public let transactionID: UInt16
-    public let userByte0: UInt8
-    public let userByte1: UInt8
-    public let userByte2: UInt8
-    public let userByte3: UInt8
-    public let payload: Data
-
-    public init(
-        control: UInt8,
-        bitmapOrSeq: UInt8,
-        transactionID: UInt16,
-        userBytes: (UInt8, UInt8, UInt8, UInt8),
-        payload: Data = Data()
-    ) {
-        self.control = control
-        self.bitmapOrSeq = bitmapOrSeq
-        self.transactionID = transactionID
-        self.userByte0 = userBytes.0
-        self.userByte1 = userBytes.1
-        self.userByte2 = userBytes.2
-        self.userByte3 = userBytes.3
-        self.payload = payload
-    }
-
-    public var isRequest: Bool { (control & PAPATPControl.functionMask) == PAPATPControl.tReq }
-    public var isResponse: Bool { (control & PAPATPControl.functionMask) == PAPATPControl.tResp }
-    public var isRelease: Bool { (control & PAPATPControl.functionMask) == PAPATPControl.tRel }
-    public var isExactlyOnce: Bool { (control & PAPATPControl.xoBit) != 0 }
-    public var isEndOfMessage: Bool { (control & PAPATPControl.eomBit) != 0 }
-
-    /// PAP ConnID is always ATP user byte 0 (0 for SendStatus/Status).
-    public var connID: UInt8 { userByte0 }
-    /// PAP Function code is always ATP user byte 1.
-    public var papFunction: PAPFunction? { PAPFunction(rawValue: userByte1) }
-
-    public func encode() -> Data {
-        var out = Data(capacity: PAPConstants.atpHeaderSize + payload.count)
-        out.append(control)
-        out.append(bitmapOrSeq)
-        out.append(UInt8((transactionID >> 8) & 0xFF))
-        out.append(UInt8(transactionID & 0xFF))
-        out.append(userByte0)
-        out.append(userByte1)
-        out.append(userByte2)
-        out.append(userByte3)
-        out.append(payload)
-        return out
-    }
-
-    public static func parse(_ data: Data) -> PAPATPHeader? {
-        guard data.count >= PAPConstants.atpHeaderSize else { return nil }
-        let s = data.startIndex
-        let control = data[s]
-        let bitmapOrSeq = data[s + 1]
-        let tid = (UInt16(data[s + 2]) << 8) | UInt16(data[s + 3])
-        let u0 = data[s + 4]
-        let u1 = data[s + 5]
-        let u2 = data[s + 6]
-        let u3 = data[s + 7]
-        let body = data.count > PAPConstants.atpHeaderSize
-            ? Data(data[(s + PAPConstants.atpHeaderSize)..<data.endIndex])
-            : Data()
-        return PAPATPHeader(
-            control: control,
-            bitmapOrSeq: bitmapOrSeq,
-            transactionID: tid,
-            userBytes: (u0, u1, u2, u3),
-            payload: body
-        )
-    }
+extension ATPHeader {
+    /// The connection ID in the first user byte, 0 for SendStatus and Status
+    /// (*Inside AppleTalk*, 2nd Ed., Ch. 10).
+    public var connID: UInt8 { userByte(0) }
+    /// The PAP function in the second user byte.
+    public var papFunction: PAPFunction? { PAPFunction(rawValue: userByte(1)) }
 }
 
 // MARK: - Parsed PAP Messages
@@ -380,22 +293,22 @@ public enum PAPWire {
         waitTime: UInt16 = 0,
         exactlyOnce: Bool = false
     ) -> Data {
-        let q = PAPATPControl.clampFlowQuantum(flowQuantum)
+        let q = PAPFlowQuantum.clamp(flowQuantum)
         var payload = Data(capacity: 4)
         payload.append(workstationSocket)
         payload.append(q)
         payload.append(UInt8((waitTime >> 8) & 0xFF))
         payload.append(UInt8(waitTime & 0xFF))
-        return PAPATPHeader(
-            control: PAPATPControl.requestControl(exactlyOnce: exactlyOnce),
+        return ATPHeader(
+            control: ATPPacketBuilder.requestControlByte(exactlyOnce: exactlyOnce),
             bitmapOrSeq: 0x01,
             transactionID: transactionID,
-            userBytes: (connID, PAPFunction.openConn.rawValue, 0, 0),
+            userBytes: ATPHeader.userBytes(connID, PAPFunction.openConn.rawValue, 0, 0),
             payload: payload
         ).encode()
     }
 
-    public static func parseOpenConn(_ header: PAPATPHeader) -> PAPOpenConnRequest? {
+    public static func parseOpenConn(_ header: ATPHeader) -> PAPOpenConnRequest? {
         guard header.isRequest,
               header.papFunction == .openConn,
               header.payload.count >= 4 else {
@@ -408,7 +321,7 @@ public enum PAPWire {
         return PAPOpenConnRequest(
             connID: header.connID,
             workstationSocket: rw,
-            flowQuantum: PAPATPControl.clampFlowQuantum(q),
+            flowQuantum: PAPFlowQuantum.clamp(q),
             waitTime: waitTime
         )
     }
@@ -444,7 +357,7 @@ public enum PAPWire {
         result: PAPResultCode,
         statusBytes: Data
     ) -> Data {
-        let q = PAPATPControl.clampFlowQuantum(flowQuantum)
+        let q = PAPFlowQuantum.clamp(flowQuantum)
         let statusData = encodePascalStatusBytes(statusBytes)
         var payload = Data(capacity: 4 + statusData.count)
         payload.append(serverSocket)
@@ -452,16 +365,16 @@ public enum PAPWire {
         payload.append(UInt8((result.rawValue >> 8) & 0xFF))
         payload.append(UInt8(result.rawValue & 0xFF))
         payload.append(statusData)
-        return PAPATPHeader(
-            control: PAPATPControl.responseControl(endOfMessage: true),
+        return ATPHeader(
+            control: ATPPacketBuilder.responseControlByte(endOfMessage: true),
             bitmapOrSeq: 0,
             transactionID: transactionID,
-            userBytes: (connID, PAPFunction.openConnReply.rawValue, 0, 0),
+            userBytes: ATPHeader.userBytes(connID, PAPFunction.openConnReply.rawValue, 0, 0),
             payload: payload
         ).encode()
     }
 
-    public static func parseOpenConnReply(_ header: PAPATPHeader) -> PAPOpenConnReply? {
+    public static func parseOpenConnReply(_ header: ATPHeader) -> PAPOpenConnReply? {
         guard header.isResponse,
               header.papFunction == .openConnReply,
               header.payload.count >= 5 else {
@@ -482,7 +395,7 @@ public enum PAPWire {
         return PAPOpenConnReply(
             connID: header.connID,
             serverSocket: rs,
-            flowQuantum: PAPATPControl.clampFlowQuantum(q),
+            flowQuantum: PAPFlowQuantum.clamp(q),
             result: result,
             status: status,
             rawStatus: rawStatus
@@ -500,12 +413,12 @@ public enum PAPWire {
         flowQuantum: UInt8 = PAPConstants.defaultFlowQuantum,
         bitmapOverride: UInt8? = nil
     ) -> Data {
-        let bitmap = bitmapOverride ?? PAPATPControl.bitmap(forFlowQuantum: flowQuantum)
-        return PAPATPHeader(
-            control: PAPATPControl.requestControl(exactlyOnce: true),
+        let bitmap = bitmapOverride ?? PAPFlowQuantum.bitmap(forFlowQuantum: flowQuantum)
+        return ATPHeader(
+            control: ATPPacketBuilder.requestControlByte(exactlyOnce: true),
             bitmapOrSeq: bitmap,
             transactionID: transactionID,
-            userBytes: (
+            userBytes: ATPHeader.userBytes(
                 connID,
                 PAPFunction.sendData.rawValue,
                 UInt8((sequenceNumber >> 8) & 0xFF),
@@ -515,11 +428,11 @@ public enum PAPWire {
         ).encode()
     }
 
-    public static func parseSendData(_ header: PAPATPHeader) -> PAPSendDataRequest? {
+    public static func parseSendData(_ header: ATPHeader) -> PAPSendDataRequest? {
         guard header.isRequest, header.papFunction == .sendData else {
             return nil
         }
-        let seq = (UInt16(header.userByte2) << 8) | UInt16(header.userByte3)
+        let seq = (UInt16(header.userByte(2)) << 8) | UInt16(header.userByte(3))
         return PAPSendDataRequest(connID: header.connID, sequenceNumber: seq, bitmap: header.bitmapOrSeq)
     }
 
@@ -558,11 +471,11 @@ public enum PAPWire {
             guard (bitmap & bit) != 0 else { continue }
             let isLast = (index == chunks.count - 1)
             packets.append(
-                PAPATPHeader(
-                    control: PAPATPControl.responseControl(endOfMessage: isLast),
+                ATPHeader(
+                    control: ATPPacketBuilder.responseControlByte(endOfMessage: isLast),
                     bitmapOrSeq: UInt8(index),
                     transactionID: transactionID,
-                    userBytes: (connID, PAPFunction.data.rawValue, eofByte, 0),
+                    userBytes: ATPHeader.userBytes(connID, PAPFunction.data.rawValue, eofByte, 0),
                     payload: chunk
                 ).encode()
             )
@@ -570,7 +483,7 @@ public enum PAPWire {
         return packets
     }
 
-    public static func parseData(_ header: PAPATPHeader) -> PAPDataPacket? {
+    public static func parseData(_ header: ATPHeader) -> PAPDataPacket? {
         guard header.isResponse,
               header.papFunction == .data,
               header.bitmapOrSeq < PAPConstants.maxFlowQuantum,
@@ -580,7 +493,7 @@ public enum PAPWire {
         return PAPDataPacket(
             connID: header.connID,
             sequenceIndex: header.bitmapOrSeq,
-            eof: header.userByte2 != 0,
+            eof: header.userByte(2) != 0,
             endOfMessage: header.isEndOfMessage,
             payload: header.payload
         )
@@ -591,11 +504,11 @@ public enum PAPWire {
     /// Build `Tickle` (Function 5, TReq ALO, no response expected).
     /// U = [ConnID, 0x05, 0, 0], Data = 0B.
     public static func buildTickle(transactionID: UInt16, connID: UInt8) -> Data {
-        PAPATPHeader(
-            control: PAPATPControl.requestControl(exactlyOnce: false),
+        ATPHeader(
+            control: ATPPacketBuilder.requestControlByte(exactlyOnce: false),
             bitmapOrSeq: 0x00,
             transactionID: transactionID,
-            userBytes: (connID, PAPFunction.tickle.rawValue, 0, 0),
+            userBytes: ATPHeader.userBytes(connID, PAPFunction.tickle.rawValue, 0, 0),
             payload: Data()
         ).encode()
     }
@@ -605,11 +518,11 @@ public enum PAPWire {
     /// Build `CloseConn` (Function 6, TReq).
     /// U = [ConnID, 0x06, 0, 0], Data = 0B.
     public static func buildCloseConn(transactionID: UInt16, connID: UInt8) -> Data {
-        PAPATPHeader(
-            control: PAPATPControl.requestControl(exactlyOnce: false),
+        ATPHeader(
+            control: ATPPacketBuilder.requestControlByte(exactlyOnce: false),
             bitmapOrSeq: 0x01,
             transactionID: transactionID,
-            userBytes: (connID, PAPFunction.closeConn.rawValue, 0, 0),
+            userBytes: ATPHeader.userBytes(connID, PAPFunction.closeConn.rawValue, 0, 0),
             payload: Data()
         ).encode()
     }
@@ -617,11 +530,11 @@ public enum PAPWire {
     /// Build `CloseConnReply` (Function 7, TResp).
     /// U = [ConnID, 0x07, 0, 0], Data = 0B.
     public static func buildCloseConnReply(transactionID: UInt16, connID: UInt8) -> Data {
-        PAPATPHeader(
-            control: PAPATPControl.responseControl(endOfMessage: true),
+        ATPHeader(
+            control: ATPPacketBuilder.responseControlByte(endOfMessage: true),
             bitmapOrSeq: 0,
             transactionID: transactionID,
-            userBytes: (connID, PAPFunction.closeConnReply.rawValue, 0, 0),
+            userBytes: ATPHeader.userBytes(connID, PAPFunction.closeConnReply.rawValue, 0, 0),
             payload: Data()
         ).encode()
     }
@@ -631,11 +544,11 @@ public enum PAPWire {
     /// Build `SendStatus` (Function 8, connectionless TReq to SLS).
     /// U = [0x00, 0x08, 0, 0] (U0 MUST be 0), Data = 0B.
     public static func buildSendStatus(transactionID: UInt16) -> Data {
-        PAPATPHeader(
-            control: PAPATPControl.requestControl(exactlyOnce: false),
+        ATPHeader(
+            control: ATPPacketBuilder.requestControlByte(exactlyOnce: false),
             bitmapOrSeq: 0x01,
             transactionID: transactionID,
-            userBytes: (0x00, PAPFunction.sendStatus.rawValue, 0, 0),
+            userBytes: ATPHeader.userBytes(0x00, PAPFunction.sendStatus.rawValue, 0, 0),
             payload: Data()
         ).encode()
     }
@@ -657,18 +570,18 @@ public enum PAPWire {
         var payload = Data(capacity: 4 + statusData.count)
         payload.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
         payload.append(statusData)
-        return PAPATPHeader(
-            control: PAPATPControl.responseControl(endOfMessage: true),
+        return ATPHeader(
+            control: ATPPacketBuilder.responseControlByte(endOfMessage: true),
             bitmapOrSeq: 0,
             transactionID: transactionID,
-            userBytes: (0x00, PAPFunction.status.rawValue, 0, 0),
+            userBytes: ATPHeader.userBytes(0x00, PAPFunction.status.rawValue, 0, 0),
             payload: payload
         ).encode()
     }
 
-    public static func parseStatus(_ header: PAPATPHeader) -> PAPStatusReply? {
+    public static func parseStatus(_ header: ATPHeader) -> PAPStatusReply? {
         guard header.isResponse,
-              header.userByte0 == 0x00,
+              header.userByte(0) == 0x00,
               header.papFunction == .status,
               header.payload.count >= 5 else {
             return nil
@@ -684,11 +597,11 @@ public enum PAPWire {
     // MARK: ATP Release (TRel)
 
     public static func buildATPRelease(transactionID: UInt16) -> Data {
-        PAPATPHeader(
-            control: PAPATPControl.releaseControl(),
+        ATPHeader(
+            control: ATPPacketBuilder.releaseControl,
             bitmapOrSeq: 0,
             transactionID: transactionID,
-            userBytes: (0, 0, 0, 0),
+            userBytes: ATPHeader.userBytes(0, 0, 0, 0),
             payload: Data()
         ).encode()
     }

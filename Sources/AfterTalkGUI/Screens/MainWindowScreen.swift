@@ -97,9 +97,9 @@ struct MainWindowScreen: Screen {
 
             // When attached to a remote daemon, place the Platinum Remote Host banner ABOVE the toolbar
             // directly beneath the window titlebar so it scopes the entire toolbar + content below.
-            if case .remote(let remoteSession) = state.hostSessionMode {
+            if case .remote(let remoteSession) = state.remoteHost.sessionMode {
                 let barW = max(200, UI.contentRegionAvail.x)
-                let showSwitchHost = !PlatformBridge.isBrowserHosted || !state.savedRemoteHosts.isEmpty
+                let showSwitchHost = !PlatformBridge.isBrowserHosted || !state.remoteHost.savedHosts.isEmpty
                 let bannerH = RemoteHostHeaderBar.bannerHeight(
                     for: remoteSession,
                     width: barW,
@@ -109,10 +109,10 @@ struct MainWindowScreen: Screen {
                     session: remoteSession,
                     width: barW,
                     onSwitchHost: showSwitchHost ? { [self] in
-                        state.openHostSwitcherDialog()
+                        state.remoteHost.openSwitcher()
                     } : nil,
                     onDisconnect: { [self] in
-                        state.disconnectRemoteHost()
+                        state.remoteHost.disconnect()
                     }
                 )
                 offsetY += bannerH

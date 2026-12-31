@@ -21,18 +21,6 @@ import Shared
 /// Main application state container
 @MainActor
 final class AppState {
-    private static let schemeDefaultsKey = "AfterTalkGUI.PlatinumSchemeIndex"
-    private static let useSystemSchemeDefaultsKey = "AfterTalkGUI.UseSystemAccentScheme"
-    private static let appearanceModeDefaultsKey = "AfterTalkGUI.AppearanceMode"
-    private static let networkAccessDefaultsKey = "AfterTalkGUI.NetworkAccessMode"
-    private static let defaultInterfaceDefaultsKey = "AfterTalkGUI.DefaultInterface"
-    private static let browseScopeDefaultsKey = "AfterTalkGUI.BrowseScope"
-    private static let localNodeDefaultsKey = "AfterTalkGUI.LocalNode"
-    private static let browsingActiveDefaultsKey = "AfterTalkGUI.AppleTalkBrowsingActive"
-    private static let addressTransportDefaultsKey = "AfterTalkGUI.ServerAddressTransport"
-    private static let enableLToUDPDefaultsKey = "AfterTalkGUI.EnableLToUDP"
-    private static let enableTashTalkDefaultsKey = "AfterTalkGUI.EnableTashTalk"
-    private static let tashTalkDeviceDefaultsKey = "AfterTalkGUI.TashTalkDevice"
     private static let autoDecodeArchivesDefaultsKey = "AfterTalkGUI.AutoDecodeArchivesOnUpload"
     private static let openMainWindowOnLaunchDefaultsKey = "AfterTalkGUI.OpenMainWindowOnLaunch.v1"
     private static let mainWindowCompactModeDefaultsKey = "AfterTalkGUI.MainWindowCompactMode.v1"
@@ -50,6 +38,7 @@ final class AppState {
     @State var mainWindowViewMode: MainWindowViewMode = .map
     /// Live camera, selection, and traffic-pulse state for the interactive Network Map view.
     let networkMapState = NetworkMapViewState()
+    let gameLobbies = GameLobbyWatcher()
     /// Whether the unified main "AfterTalk" window is Zoom-collapsed to toolbar-only mode (persisted).
     @State var isMainWindowCompact: Bool = false
     /// Saved expanded window dimensions restored whenever un-zooming from compact toolbar mode.
@@ -109,45 +98,15 @@ final class AppState {
 
     // MARK: - Remote Daemon Host & Host Switcher State
 
-    var hostSessionMode: HostSessionMode = .local
-    var savedRemoteHosts: [SavedRemoteHost] = []
-    @State var showHostSwitcher: Bool = false
-    @State var showAddRemoteHostModal: Bool = false
-    @State var hostSwitcherSelectedIndex: Int32 = 0
-    @State var hostSwitcherKeyDraft: String = ""
-    @State var hostSwitcherShowAdvancedLAN: Bool = false
-    @State var hostSwitcherLANURLDraft: String = ""
-    @State var hostSwitcherError: String = ""
-    var pendingTLSTrustPrompt: PendingTLSTrustPrompt? = nil
-    @State var showTrustCertificateDetails: Bool = false
-    var pendingTLSTrustOnConnected: (() -> Void)? = nil
-    let remoteFolderBrowser = RemoteFolderBrowserState()
-    let remoteManagementService = RemoteManagementService()
-    #if !os(WASI)
-    var activeRemoteAdminClient: RemoteAdminClient? = nil
-    #endif
+    let remoteManagementService: RemoteManagementService
+    let remoteHost: RemoteHostController
 
-    /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
-    @State var showServerAddressModal: Bool = false
-    @State var addressDraftTransport: Int32 = ServerAddressTransport.tcp.rawValue
-    @State var addressDraftHost: String = ""
-    @State var addressDraftPort: String = "548"
-    @State var addressDraftInterface: String = ""
-    @State var addressDraftAppleTalk: String = ""
-    @State var addressDraftLToUDPGroup: String = LToUDPConstants.defaultMulticastGroup
-    @State var addressDraftLToUDPPort: String = "\(LToUDPConstants.defaultPort)"
-    @State var addressDraftLToUDPTarget: String = ""
-    @State var addressDraftAURPPeer: String = ""
-    @State var addressDraftAURPTarget: String = ""
-    @State var addressDraftTashTalkDevice: String = ""
-    @State var addressDraftUseCustomTashTalkPath: Bool = false
-    @State var addressDraftTashTalkTarget: String = ""
-    @State var addressDraftError: String = ""
+    /// Fields of the Server Address window, opened from the Chooser's "Server Address..." button.
+    let addressDraft = ServerAddressDraft()
 
     /// When set, the widget gallery captures itself to this path after a few frames.
     var widgetGalleryCapturePath: String?
     var widgetGalleryShouldExit: Bool = false
-    var loginServer: ServerSelection?
     var volumeSelectState: VolumeSelectState?
 
     /// When true, connecting via Chooser/File->"Mount in Finder..." defaults VolumeSelect to macOS Finder.
@@ -181,36 +140,15 @@ final class AppState {
     let updateService = UpdateService()
     private var hasSentLaunchTelemetry: Bool = false
     private var telemetryLaunchTask: Task<Void, Never>?
-    let nbpBrowser = NBPBrowseService()
-    let bonjourBrowser = BonjourAFPBrowser()
-    let slpBrowser = SLPAFPBrowser()
 
     // MARK: - Global AppleTalk & Network Settings (AppleTalk Control Panel)
 
-    @State var networkAccessMode: Int32 = NetworkAccessMode.automatic.rawValue
-    var browseScope: AppleTalkBrowseScope = .automatic
-    @State var selectedInterfaceName: String = ""
-    @State var nbpZone: String = "*"
-    @State var appleTalkBrowsingMode: Int32 = 1  // 1 = Active, 0 = Inactive
-    @State var enableLToUDP: Bool = true
-    @State var enableTashTalk: Bool = false
-    @State var tashTalkDevicePath: String = ""
-    @State var useCustomTashTalkPath: Bool = false
-    @State var availableSerialDevices: [SerialPortDevice] = []
+    let links = NetworkLinks()
     /// Unified AURP peer specs backed by `routerService`'s AURP tunnel ports (single source of truth).
     var aurpPeers: [String] {
         routerService.aurpPeerSpecs
     }
-    @State var globalLocalNode: String = "1"
-    @State var currentSchemeIndex: Int = 10  // Fallback when System variation is off: Lavender (index 10)
-    @State var useSystemAccentScheme: Bool = true
-    /// Cached Platinum scheme derived from the host OS accent color (Omarchy on Linux, NSColor.controlAccentColor on macOS).
-    var systemAccentScheme: PlatinumScheme = PlatinumScheme.fromSystemAccent(rgb: (0x00, 0x7A, 0xFF))
-    @State var omarchyThemeAccent: OmarchyThemeAccent? = nil
-    @State var appearanceMode: Int32 = AppearanceMode.system.rawValue
-    /// Optional CLI / env override for dark mode (e.g. `AFTERTALK_APPEARANCE=dark` or `--dark`).
-    var appearanceOverride: AppearanceMode?
-    private var appearanceObserverToken: AnyObject?
+    let appearance = AppearanceSettings()
     @State var autoDecodeArchivesOnUpload: Bool = true
     /// Opt-out anonymous launch telemetry preference (bind Settings checkbox here via ``setTelemetryEnabled(_:)``).
     @State var telemetryEnabled: Bool = true
@@ -220,62 +158,22 @@ final class AppState {
     // MARK: - Chooser State
 
     @State var selectedChooserService: ChooserServiceKind = .appleShare
-    @State var discoveredServers: [DiscoveredServer] = []
-    @State var discoveredPrinters: [DiscoveredServer] = []
-    @State var bonjourServers: [BonjourAFPServer] = []
-    @State var slpServers: [SLPAFPServer] = []
-    @State var selectedChooserIndex: Int32 = -1
-    var selectedChooserRowID: String?
-    @State var selectedPrinterIndex: Int32 = -1
-    var selectedPrinterID: String?
+    let discovery = ServerDiscovery()
+    let chooserServers: ChooserServers
+    /// Printers in the Chooser, their status, and printing to them.
+    let chooserPrinters = ChooserPrinters()
     @State var selectedRemoteControlHostID: String?
-    @State var selectedPrinterStatus: String = ""
-    @State var isQueryingPrinterStatus: Bool = false
-    @State var isSendingPrintJob: Bool = false
-    @State var printJobStatusText: String = ""
-    @State var isDiscovering: Bool = false
-    @State var isBonjourDiscovering: Bool = false
-    @State var isSLPDiscovering: Bool = false
-    @State var discoveryError: String = ""
-    @State var availableInterfaces: [String] = []
-    var interfaceItems: [NetworkInterfaceItem] = []
     var hasAutoStartedDiscovery: Bool = false
 
     // MARK: - Login State
 
-    @State var loginMode: Int32 = 1  // 0 = Guest, 1 = Registered User
-    @State var username: String = ""
-    @State var password: String = ""
-    @State var savePassword: Bool = false
-    @State var isConnecting: Bool = false
+    let login = LoginController()
     @State var connectionError: String = ""
     @State var errorAlertTitle: String = "The connection could not be made."
     @State var showErrorAlert: Bool = false
-    /// Login waiting for permission to send its password unencrypted.
-    @State var cleartextPasswordPrompt: CleartextPasswordPrompt?
     /// Windows waiting for permission to close although a transfer would stop.
     @State var closeDuringTransferPrompt: CloseDuringTransferPrompt?
     var pendingErrorAlerts: [(title: String, message: String)] = []
-    @State var connectingServerName: String = ""
-
-    // Classic AppleShare "Change Password..." capability & modal state (FPChangePassword 0x24)
-    @State var loginServerSupportsChangePassword: Bool = false
-    @State var showChangePasswordModal: Bool = false
-    @State var changePasswordOld: String = ""
-    @State var changePasswordNew: String = ""
-    @State var changePasswordVerify: String = ""
-    @State var changePasswordError: String = ""
-    @State var changePasswordPromptNote: String = ""
-    @State var isChangingPassword: Bool = false
-    @State var loginStatusNote: String = ""
-    var loginProbeTask: Task<Void, Never>?
-    var changePasswordTask: Task<Void, Never>?
-    /// Active authenticated/restricted AFPClient kept open when login returns -5041/-5042/-5045.
-    var pendingPasswordChangeClient: AFPClient?
-
-    // Pending password remembered across Login -> VolumeSelect for Keychain save
-    var pendingVolumePassword: String = ""
-
     // MARK: - Browser State
 
     @State var browserSessions: [BrowserSession] = []
@@ -300,17 +198,11 @@ final class AppState {
     var clientContexts: [ObjectIdentifier: ClientConnectionContext] = [:]
     var clientNoticeStates: [ObjectIdentifier: ClientNoticeState] = [:]
     var clientEventTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
-    var connectTask: Task<Void, Never>?
-    var connectGeneration: UInt64 = 0
     var openVolumeTask: Task<Void, Never>?
     var openVolumeGeneration: UInt64 = 0
-    var printerStatusTask: Task<Void, Never>?
-    var printJobTask: Task<Void, Never>?
 
     // MARK: - Discovery
 
-    var discoveryTask: Task<Void, Never>?
-    var discoveryGeneration: UInt64 = 0
     #if os(macOS)
     var networkMonitor: DarwinNetworkInterfaceMonitor?
     #endif
@@ -341,66 +233,25 @@ final class AppState {
 
     init(isInteractiveMockMode: Bool = false) {
         self.isInteractiveMockMode = isInteractiveMockMode
+        let management = RemoteManagementService()
+        remoteManagementService = management
+        remoteHost = RemoteHostController(management: management)
+        chooserServers = ChooserServers(discovery: discovery, saved: savedServerStore)
         let defaults = UserDefaults.standard
-        if let stored = defaults.object(forKey: Self.schemeDefaultsKey) as? Int,
-           stored >= 0, stored < platinumSchemes.count {
-            currentSchemeIndex = stored
-        }
-        #if os(Linux)
-        omarchyThemeAccent = OmarchyThemeParser.loadCurrentLinuxAccent()
-        #endif
-        if defaults.object(forKey: Self.useSystemSchemeDefaultsKey) != nil {
-            useSystemAccentScheme = defaults.bool(forKey: Self.useSystemSchemeDefaultsKey)
-        }
-        if ProcessInfo.processInfo.environment["AFTERTALK_SCHEME"]?.lowercased() == "system" {
-            useSystemAccentScheme = true
-        }
-        systemAccentScheme = resolveSystemAccentScheme()
-        if let storedAppearance = defaults.object(forKey: Self.appearanceModeDefaultsKey) as? Int,
-           let mode = AppearanceMode(rawValue: Int32(storedAppearance)) {
-            appearanceMode = mode.rawValue
-        }
-        if let envAppearance = ProcessInfo.processInfo.environment["AFTERTALK_APPEARANCE"]?.lowercased() {
-            if envAppearance == "dark" {
-                appearanceOverride = .dark
-            } else if envAppearance == "light" {
-                appearanceOverride = .light
-            }
-        }
-        if let storedAccess = defaults.object(forKey: Self.networkAccessDefaultsKey) as? Int,
-           let mode = NetworkAccessMode(rawValue: Int32(storedAccess)) {
-            networkAccessMode = mode.rawValue
-        }
-        if let storedIface = defaults.string(forKey: Self.defaultInterfaceDefaultsKey), !storedIface.isEmpty {
-            selectedInterfaceName = storedIface
-        }
-        browseScope = AppleTalkBrowseScope(persistedValue: defaults.string(forKey: Self.browseScopeDefaultsKey))
         macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         arapService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         timbuktuService.confirmReadablePassword = { [weak self] hostName in
-            await self?.confirmCleartextPassword(serverName: hostName) ?? false
+            await self?.login.confirmCleartextPassword(serverName: hostName) ?? false
         }
         p2pService.onConnectionFailure = { [weak self] title, message in
             self?.showError(title: title, message: message)
         }
-        if let storedNode = defaults.string(forKey: Self.localNodeDefaultsKey), !storedNode.isEmpty {
-            globalLocalNode = storedNode
-        }
-        // AppleTalk browsing is always active by default now that Chooser no longer exposes an Inactive toggle.
-        appleTalkBrowsingMode = 1
-        if defaults.object(forKey: Self.enableLToUDPDefaultsKey) != nil {
-            enableLToUDP = defaults.bool(forKey: Self.enableLToUDPDefaultsKey)
-        }
-        if defaults.object(forKey: Self.enableTashTalkDefaultsKey) != nil {
-            enableTashTalk = defaults.bool(forKey: Self.enableTashTalkDefaultsKey)
-        }
-        if let storedSerial = defaults.string(forKey: Self.tashTalkDeviceDefaultsKey) {
-            tashTalkDevicePath = storedSerial
-            addressDraftTashTalkDevice = storedSerial
-        }
-        if let storedTx = defaults.object(forKey: Self.addressTransportDefaultsKey) as? Int,
-           let tx = ServerAddressTransport(rawValue: Int32(storedTx)) {
-            addressDraftTransport = tx.rawValue
+        addressDraft.tashTalkDevice = links.tashTalkDevice
+        links.onChange = { [weak self] scopeChanged in
+            if scopeChanged {
+                self?.chooserServers.clearSelection()
+            }
+            self?.restartDiscoveryIfVisible()
         }
         if defaults.object(forKey: Self.autoDecodeArchivesDefaultsKey) != nil {
             autoDecodeArchivesOnUpload = defaults.bool(forKey: Self.autoDecodeArchivesDefaultsKey)
@@ -426,32 +277,17 @@ final class AppState {
         crashReportingEnabled = UserDefaultsCrashReportingPreferencesStore(defaults: defaults).isCrashReportingEnabled
         hasCompletedSetupWizard = defaults.bool(forKey: Self.hasCompletedSetupWizardDefaultsKey)
 
+        remoteHost.onAdminPageDisconnected = { [weak self] in self?.showMainWindow = false }
+        login.host = self
+        chooserPrinters.defaultInterface = { [weak self] in self?.links.defaultInterface ?? "" }
+        chooserPrinters.usesHelper = { [weak self] in self?.shouldUseHelper(forInterface: $0) ?? false }
+        chooserPrinters.onError = { [weak self] in self?.showError(title: $0, message: $1) }
+
         PlatformBridge.reportFileError = { [weak self] message in
             self?.showError(title: "The operation could not be completed.", message: message)
         }
 
-        nbpBrowser.onUpdate = { [weak self] in
-            guard let self else { return }
-            self.discoveredServers = self.nbpBrowser.afpServers
-            self.discoveredPrinters = self.nbpBrowser.laserWriters
-            self.isDiscovering = self.nbpBrowser.isBrowsing
-            self.reconcileChooserSelection()
-            self.reconcilePrinterSelection()
-        }
-
-        bonjourBrowser.onUpdate = { [weak self] in
-            guard let self else { return }
-            self.bonjourServers = self.bonjourBrowser.servers
-            self.isBonjourDiscovering = self.bonjourBrowser.isBrowsing
-            self.reconcileChooserSelection()
-        }
-
-        slpBrowser.onUpdate = { [weak self] in
-            guard let self else { return }
-            self.slpServers = self.slpBrowser.servers
-            self.isSLPDiscovering = self.slpBrowser.isBrowsing
-            self.reconcileChooserSelection()
-        }
+        discovery.onUpdate = { [weak self] in self?.discoveryDidUpdate() }
 
         #if os(macOS)
         // Observe macOS network interface/link changes automatically via SCDynamicStore
@@ -460,11 +296,11 @@ final class AppState {
             let monitor = DarwinNetworkInterfaceMonitor { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    let previous = self.availableInterfaces
+                    let previous = self.links.interfaces
                     NetworkInterfaceDisplay.invalidateCache()
                     self.refreshInterfaces()
-                    if self.availableInterfaces != previous && self.appleTalkBrowsingMode == 1 && self.isChooserBodyVisible {
-                        self.restartDiscovery()
+                    if self.links.interfaces != previous {
+                        self.restartDiscoveryIfVisible()
                     }
                 }
             }
@@ -472,24 +308,6 @@ final class AppState {
             networkMonitor = monitor
         }
         #endif
-    }
-
-    func persistAppleTalkPreferences() {
-        let defaults = UserDefaults.standard
-        defaults.set(Int(networkAccessMode), forKey: Self.networkAccessDefaultsKey)
-        defaults.set(browseScope.persistedValue, forKey: Self.browseScopeDefaultsKey)
-        if !selectedInterfaceName.isEmpty {
-            defaults.set(selectedInterfaceName, forKey: Self.defaultInterfaceDefaultsKey)
-        }
-        defaults.set(globalLocalNode, forKey: Self.localNodeDefaultsKey)
-        defaults.set(appleTalkBrowsingMode == 1, forKey: Self.browsingActiveDefaultsKey)
-        defaults.set(enableLToUDP, forKey: Self.enableLToUDPDefaultsKey)
-        defaults.set(enableTashTalk, forKey: Self.enableTashTalkDefaultsKey)
-        defaults.set(tashTalkDevicePath, forKey: Self.tashTalkDeviceDefaultsKey)
-    }
-
-    func persistAddressDraftTransport() {
-        UserDefaults.standard.set(Int(addressDraftTransport), forKey: Self.addressTransportDefaultsKey)
     }
 
     func setAutoDecodeArchivesOnUpload(_ enabled: Bool) {
@@ -613,7 +431,7 @@ final class AppState {
             isMainWindowCompact = true
             pendingMainWindowSizeRestore = false
             NativeWindowManager.shared.dismissAllPopups()
-            stopDiscovery()
+            discovery.stop()
         } else {
             isMainWindowCompact = false
             pendingMainWindowSizeRestore = true
@@ -773,7 +591,7 @@ final class AppState {
             || CommandLine.arguments.contains("--mock") {
             return
         }
-        if availableInterfaces.isEmpty {
+        if links.interfaces.isEmpty {
             refreshInterfaces()
         }
 
@@ -785,10 +603,10 @@ final class AppState {
         // File Sharing (AppleShare)
         if fileSharingService.autoStart && !fileSharingService.isRunning && !fileSharingService.isStarting {
             let iface = fileSharingService.selectedInterface.isEmpty
-                ? selectedInterfaceName
+                ? links.defaultInterface
                 : fileSharingService.selectedInterface
             fileSharingService.start(
-                availableInterfaces: availableInterfaces,
+                availableInterfaces: links.interfaces,
                 useXPC: shouldUseHelper(forInterface: iface)
             )
         }
@@ -798,7 +616,7 @@ final class AppState {
         if printSharingService.autoStart && !printSharingService.isRunning && !printSharingService.isStarting {
             let iface = (!printSharingService.selectedInterface.isEmpty && printIfaces.contains(printSharingService.selectedInterface))
                 ? printSharingService.selectedInterface
-                : (selectedInterfaceName.isEmpty ? (printIfaces.first ?? "") : selectedInterfaceName)
+                : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
             printSharingService.start(
                 availableInterfaces: printIfaces,
                 useXPC: shouldUseHelper(forInterface: iface)
@@ -808,7 +626,7 @@ final class AppState {
             && !printSharingService.isAirPrintRunning && !printSharingService.isAirPrintStarting {
             let iface = (!printSharingService.airPrintInterface.isEmpty && printIfaces.contains(printSharingService.airPrintInterface))
                 ? printSharingService.airPrintInterface
-                : (selectedInterfaceName.isEmpty ? (printIfaces.first ?? "") : selectedInterfaceName)
+                : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
             printSharingService.startAirPrintBridge(
                 availableInterfaces: printIfaces,
                 useXPC: shouldUseHelper(forInterface: iface)
@@ -822,7 +640,7 @@ final class AppState {
         if timeServerService.autoStart && !timeServerService.isRunning && !timeServerService.isStarting {
             let iface = (!timeServerService.selectedInterface.isEmpty && printIfaces.contains(timeServerService.selectedInterface))
                 ? timeServerService.selectedInterface
-                : (selectedInterfaceName.isEmpty ? (printIfaces.first ?? "") : selectedInterfaceName)
+                : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
             timeServerService.start(
                 availableInterfaces: printIfaces,
                 useXPC: shouldUseHelper(forInterface: iface)
@@ -833,7 +651,7 @@ final class AppState {
         if macIPGatewayService.autoStart && !macIPGatewayService.isRunning && !macIPGatewayService.isStarting {
             let iface = (!macIPGatewayService.selectedInterface.isEmpty && printIfaces.contains(macIPGatewayService.selectedInterface))
                 ? macIPGatewayService.selectedInterface
-                : (selectedInterfaceName.isEmpty ? (printIfaces.first ?? "") : selectedInterfaceName)
+                : (links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : links.defaultInterface)
             macIPGatewayService.start(
                 availableInterfaces: printIfaces,
                 useXPC: shouldUseHelper(forInterface: iface)
@@ -842,7 +660,7 @@ final class AppState {
 
         // AppleTalk Router
         if routerService.autoStart && !routerService.isRunning && !routerService.isStarting {
-            routerService.ensureDefaultPorts(defaultInterface: selectedInterfaceName)
+            routerService.ensureDefaultPorts(defaultInterface: links.defaultInterface)
             routerService.start()
         }
 
@@ -890,7 +708,7 @@ final class AppState {
                 return false
             }
         }
-        switch NetworkAccessMode(rawValue: networkAccessMode) ?? .automatic {
+        switch links.accessMode {
         case .direct:
             return false
         case .helper:
@@ -905,126 +723,7 @@ final class AppState {
         #endif
     }
 
-    var isGlobalLocalNodeValid: Bool {
-        let trimmed = globalLocalNode.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let value = Int(trimmed) else { return false }
-        return value >= 1 && value <= 254
-    }
-
-    var parsedGlobalLocalNode: UInt8 {
-        let trimmed = globalLocalNode.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let value = UInt8(trimmed), value >= 1, value <= 254 else { return 1 }
-        return value
-    }
-
     var hasActiveBackgroundServices: Bool {
         fileSharingService.isRunning || printSharingService.isAnyRunning || macIPGatewayService.isRunning || timeServerService.isRunning || netBootService.isRunning || arapService.isRunning || routerService.isRunning || retroProxyService.isAnyRunning
     }
-
-
-    // MARK: - Color Scheme & Appearance Persistence
-
-    var currentAppearanceMode: AppearanceMode {
-        AppearanceMode(rawValue: appearanceMode) ?? .system
-    }
-
-    var effectiveAppearanceMode: AppearanceMode {
-        appearanceOverride ?? currentAppearanceMode
-    }
-
-    var activeScheme: PlatinumScheme {
-        if useSystemAccentScheme {
-            return systemAccentScheme
-        }
-        guard currentSchemeIndex >= 0, currentSchemeIndex < platinumSchemes.count else {
-            return platinumSchemes[0]
-        }
-        return platinumSchemes[currentSchemeIndex]
-    }
-
-    private func resolveSystemAccentScheme() -> PlatinumScheme {
-        if let accent = omarchyThemeAccent {
-            return PlatinumScheme(name: "System", ramp: accent.platinumRamp)
-        }
-        return PlatinumScheme.fromSystemAccent(rgb: PlatformBridge.systemAccentRGB())
-    }
-
-    func selectScheme(_ index: Int, persist: Bool = true) {
-        guard index >= 0, index < platinumSchemes.count else { return }
-        useSystemAccentScheme = false
-        currentSchemeIndex = index
-        platinumSchemes[index].apply()
-        if persist {
-            UserDefaults.standard.set(false, forKey: Self.useSystemSchemeDefaultsKey)
-            UserDefaults.standard.set(index, forKey: Self.schemeDefaultsKey)
-        }
-    }
-
-    func selectSystemAccentScheme(persist: Bool = true) {
-        useSystemAccentScheme = true
-        systemAccentScheme = resolveSystemAccentScheme()
-        systemAccentScheme.apply()
-        if persist {
-            UserDefaults.standard.set(true, forKey: Self.useSystemSchemeDefaultsKey)
-        }
-    }
-
-    func refreshOmarchyThemeAccent(applyIfMatched: Bool = true) {
-        #if os(Linux)
-        omarchyThemeAccent = OmarchyThemeParser.loadCurrentLinuxAccent()
-        #endif
-        systemAccentScheme = resolveSystemAccentScheme()
-        if applyIfMatched && useSystemAccentScheme {
-            systemAccentScheme.apply()
-        }
-    }
-
-    func applyCurrentScheme() {
-        systemAccentScheme = resolveSystemAccentScheme()
-        if useSystemAccentScheme {
-            systemAccentScheme.apply()
-            return
-        }
-        guard currentSchemeIndex >= 0, currentSchemeIndex < platinumSchemes.count else { return }
-        platinumSchemes[currentSchemeIndex].apply()
-    }
-
-    func selectAppearanceMode(_ mode: AppearanceMode, persist: Bool = true) {
-        appearanceOverride = nil
-        appearanceMode = mode.rawValue
-        if persist {
-            UserDefaults.standard.set(Int(mode.rawValue), forKey: Self.appearanceModeDefaultsKey)
-        }
-        applyCurrentAppearance()
-    }
-
-    func applyCurrentAppearance() {
-        let effectiveMode = appearanceOverride ?? currentAppearanceMode
-        PlatformBridge.applyNativeAppearance(effectiveMode)
-        let isDark: Bool
-        switch effectiveMode {
-        case .system:
-            isDark = PlatformBridge.systemPrefersDarkMode()
-        case .light:
-            isDark = false
-        case .dark:
-            isDark = true
-        }
-        PlatinumSetDarkMode(isDark)
-    }
-
-    func startObservingSystemAppearance() {
-        guard appearanceObserverToken == nil else { return }
-        appearanceObserverToken = PlatformBridge.observeSystemAppearanceChanges { [weak self] in
-            guard let self else { return }
-            self.systemAccentScheme = self.resolveSystemAccentScheme()
-            if self.useSystemAccentScheme {
-                self.systemAccentScheme.apply()
-            }
-            if self.appearanceOverride == nil && self.currentAppearanceMode == .system {
-                self.applyCurrentAppearance()
-            }
-        }
-    }
-
 }

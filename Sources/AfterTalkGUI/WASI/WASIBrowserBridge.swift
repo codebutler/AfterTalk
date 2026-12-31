@@ -18,6 +18,7 @@ import AppleTalkP2P
 import ClassicMacArchives
 import Utilities
 @_spi(ExperimentalCustomExecutors) import _Concurrency
+import HostPolledExecutor
 
 // MARK: - Browser Host Imports ("aftertalk_gui")
 
@@ -496,23 +497,23 @@ private struct BrowserDesktopScene: Scene {
             }
             ImGui.Separator()
             if ImGui.BeginMenu("Appearance", true) {
-                let currentMode = appState.appearanceMode
+                let currentMode = appState.appearance.mode
                 if ImGui.MenuItem("Match Browser", nil, currentMode == AppearanceMode.system.rawValue, true) {
-                    appState.selectAppearanceMode(.system)
+                    appState.appearance.selectMode(.system)
                 }
                 if ImGui.MenuItem("Light Platinum", nil, currentMode == AppearanceMode.light.rawValue, true) {
-                    appState.selectAppearanceMode(.light)
+                    appState.appearance.selectMode(.light)
                 }
                 if ImGui.MenuItem("Dark Platinum", nil, currentMode == AppearanceMode.dark.rawValue, true) {
-                    appState.selectAppearanceMode(.dark)
+                    appState.appearance.selectMode(.dark)
                 }
                 ImGui.EndMenu()
             }
             if ImGui.BeginMenu("Color Scheme", true) {
                 for (index, scheme) in platinumSchemes.enumerated() {
-                    let selected = !appState.useSystemAccentScheme && appState.currentSchemeIndex == index
+                    let selected = !appState.appearance.usesSystemAccent && appState.appearance.schemeIndex == index
                     if ImGui.MenuItem(scheme.name, nil, selected, true) {
-                        appState.selectScheme(index)
+                        appState.appearance.selectScheme(index)
                     }
                 }
                 ImGui.EndMenu()
@@ -913,10 +914,10 @@ func wasi_gui_set_admin_prefill_key(_ ptr: UnsafeRawPointer?, _ len: Int32) {
     WASIAssetRegistry.pendingAdminPrefillKey = key
     MainActor.assumeIsolated {
         guard let state = wasiAppState else { return }
-        state.hostSwitcherKeyDraft = key
-        state.hostSwitcherError = ""
-        if !state.hostSessionMode.isRemote {
-            state.showHostSwitcher = true
+        state.remoteHost.keyDraft = key
+        state.remoteHost.errorMessage = ""
+        if !state.remoteHost.sessionMode.isRemote {
+            state.remoteHost.showSwitcher = true
             SetWindowFocus.now(AfterTalkWindowID.hostSwitcher)
         }
     }
@@ -930,7 +931,7 @@ func wasi_gui_admin_connect_key(_ ptr: UnsafeRawPointer?, _ len: Int32) -> Int32
     let key = wasiUTF8String(ptr, len)
     return MainActor.assumeIsolated {
         guard let state = wasiAppState else { return 0 }
-        return state.connectWithAdminKey(key) ? 1 : 0
+        return state.remoteHost.connectWithAdminKey(key) ? 1 : 0
     }
 }
 
@@ -940,7 +941,7 @@ func wasi_gui_admin_connect_key(_ ptr: UnsafeRawPointer?, _ len: Int32) -> Int32
 func wasi_gui_admin_is_connected() -> Int32 {
     MainActor.assumeIsolated {
         guard let state = wasiAppState else { return 0 }
-        return state.hostSessionMode.isRemote ? 1 : 0
+        return state.remoteHost.sessionMode.isRemote ? 1 : 0
     }
 }
 
@@ -951,7 +952,7 @@ func wasi_gui_admin_is_connected() -> Int32 {
 func wasi_gui_admin_set_advanced_lan(_ open: Int32) {
     MainActor.assumeIsolated {
         guard let state = wasiAppState else { return }
-        state.hostSwitcherShowAdvancedLAN = (open != 0)
+        state.remoteHost.showAdvancedLAN = (open != 0)
     }
 }
 
@@ -968,7 +969,7 @@ func wasi_gui_admin_set_lan_draft(
     _ = (fpPtr, fpLen)
     MainActor.assumeIsolated {
         guard let state = wasiAppState else { return }
-        state.hostSwitcherLANURLDraft = urlStr
+        state.remoteHost.lanURLDraft = urlStr
     }
 }
 
@@ -979,9 +980,9 @@ func wasi_gui_admin_set_lan_draft(
 func wasi_gui_admin_connect_lan() -> Int32 {
     MainActor.assumeIsolated {
         guard let state = wasiAppState else { return 0 }
-        return state.connectViaDirectLAN(
-            urlString: state.hostSwitcherLANURLDraft,
-            adminKey: state.hostSwitcherKeyDraft
+        return state.remoteHost.connectViaDirectLAN(
+            urlString: state.remoteHost.lanURLDraft,
+            adminKey: state.remoteHost.keyDraft
         ) ? 1 : 0
     }
 }
@@ -1037,7 +1038,7 @@ func wasi_gui_admin_apply_live_session(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: 
             preferredTransport: transport,
             lanAddress: payload.lanAddress
         )
-        state.upsertSavedRemoteHost(saved)
+        state.remoteHost.upsertSavedHost(saved)
         let caps = DaemonHostCapabilities(
             platform: payload.platform ?? "Linux",
             hostName: payload.hostName,
@@ -1057,7 +1058,7 @@ func wasi_gui_admin_apply_live_session(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: 
             let st = DaemonServiceState(rawValue: svc.state) ?? .running
             return DaemonServiceSummary(id: svc.id, kind: kind, state: st)
         }
-        state.attachRemoteSession(
+        state.remoteHost.attachSession(
             savedHost: saved,
             connectionState: .connected,
             capabilities: caps,
@@ -1076,10 +1077,10 @@ func wasi_gui_admin_apply_live_session(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: 
         state.remoteManagementService.allowMCPTunneling = caps.supportsMCPTunnel
         state.remoteManagementService.lanFallbackEnabled = caps.supportsLANFallback
 
-        state.hostSwitcherKeyDraft = ""
-        state.hostSwitcherLANURLDraft = ""
-        state.hostSwitcherError = ""
-        state.showHostSwitcher = false
+        state.remoteHost.keyDraft = ""
+        state.remoteHost.lanURLDraft = ""
+        state.remoteHost.errorMessage = ""
+        state.remoteHost.showSwitcher = false
         state.showMainWindow = true
         SetWindowFocus.now(AfterTalkWindowID.main)
     }
@@ -1105,7 +1106,7 @@ private struct WASIRemoteDirListingPayload: Decodable {
 }
 
 /// Applies a live `browseHostPath` directory listing received over WebRTC `"admin"`
-/// CBOR RPC directly into `appState.remoteFolderBrowser`.
+/// CBOR RPC directly into `appState.remoteHost.folderBrowser`.
 @_expose(wasm, "wasi_gui_admin_apply_directory_listing")
 @_cdecl("wasi_gui_admin_apply_directory_listing")
 func wasi_gui_admin_apply_directory_listing(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32) -> Int32 {
@@ -1117,14 +1118,14 @@ func wasi_gui_admin_apply_directory_listing(_ jsonPtr: UnsafeRawPointer?, _ json
     MainActor.assumeIsolated {
         guard let state = wasiAppState else { return }
         if let err = payload.error, !err.isEmpty {
-            state.remoteFolderBrowser.errorMessage = err
-            state.remoteFolderBrowser.isLoading = false
+            state.remoteHost.folderBrowser.errorMessage = err
+            state.remoteHost.folderBrowser.isLoading = false
             return
         }
-        state.remoteFolderBrowser.currentPath = payload.path
-        state.remoteFolderBrowser.parentPath = payload.parentPath
-        state.remoteFolderBrowser.allowedRoots = payload.allowedRoots ?? []
-        state.remoteFolderBrowser.entries = payload.entries.map { e in
+        state.remoteHost.folderBrowser.currentPath = payload.path
+        state.remoteHost.folderBrowser.parentPath = payload.parentPath
+        state.remoteHost.folderBrowser.allowedRoots = payload.allowedRoots ?? []
+        state.remoteHost.folderBrowser.entries = payload.entries.map { e in
             RemoteHostDirectoryEntry(
                 name: e.name,
                 fullPath: e.fullPath,
@@ -1134,10 +1135,10 @@ func wasi_gui_admin_apply_directory_listing(_ jsonPtr: UnsafeRawPointer?, _ json
                 isWritable: e.isWritable ?? true
             )
         }
-        state.remoteFolderBrowser.omittedEntries = payload.omittedEntries ?? 0
-        state.remoteFolderBrowser.selectedIndex = -1
-        state.remoteFolderBrowser.errorMessage = ""
-        state.remoteFolderBrowser.isLoading = false
+        state.remoteHost.folderBrowser.omittedEntries = payload.omittedEntries ?? 0
+        state.remoteHost.folderBrowser.selectedIndex = -1
+        state.remoteHost.folderBrowser.errorMessage = ""
+        state.remoteHost.folderBrowser.isLoading = false
     }
     return 1
 }
@@ -1162,7 +1163,7 @@ func wasi_gui_admin_open_settings(_ paneIndex: Int32) {
 func wasi_gui_admin_open_folder_browser() {
     MainActor.assumeIsolated {
         guard let state = wasiAppState else { return }
-        state.openRemoteFolderBrowser(initialPath: nil) { _ in }
+        state.remoteHost.openFolderBrowser(initialPath: nil) { _ in }
     }
 }
 
@@ -1173,8 +1174,8 @@ func wasi_gui_admin_set_error(_ ptr: UnsafeRawPointer?, _ len: Int32) {
     let msg = wasiUTF8String(ptr, len)
     MainActor.assumeIsolated {
         guard let state = wasiAppState else { return }
-        state.hostSwitcherError = msg
-        state.showHostSwitcher = true
+        state.remoteHost.errorMessage = msg
+        state.remoteHost.showSwitcher = true
         SetWindowFocus.now(AfterTalkWindowID.hostSwitcher)
     }
 }
@@ -1184,7 +1185,7 @@ func wasi_gui_admin_set_error(_ ptr: UnsafeRawPointer?, _ len: Int32) {
 @_cdecl("wasi_gui_admin_disconnect")
 func wasi_gui_admin_disconnect() {
     MainActor.assumeIsolated {
-        wasiAppState?.disconnectRemoteHost()
+        wasiAppState?.remoteHost.disconnect()
     }
 }
 
@@ -1200,7 +1201,7 @@ func wasi_gui_init(
     _ isMacOS: Int32
 ) -> Int32 {
     if !wasiRuntimeReady {
-        _createExecutors(factory: WASIReactorExecutorFactory.self)
+        _createExecutors(factory: ReactorExecutorFactory.self)
         LoggingSystem.bootstrap { label in WASIBrowserLogHandler(logLevel: .warning, label: label) }
         wasiRuntimeReady = true
     }
@@ -1219,9 +1220,9 @@ func wasi_gui_init(
             // Standalone Browser Admin (`/admin/`): start cleanly on the real Swift/ImGui
             // 3-line Platinum `Connect to Remote Host` dialog with zero local virtual Macs.
             appState.showMainWindow = false
-            appState.showHostSwitcher = true
+            appState.remoteHost.showSwitcher = true
             if let prefill = WASIAssetRegistry.pendingAdminPrefillKey, !prefill.isEmpty {
-                appState.hostSwitcherKeyDraft = prefill
+                appState.remoteHost.keyDraft = prefill
             }
         } else {
             appState.showMainWindow = true
@@ -1231,9 +1232,9 @@ func wasi_gui_init(
             if let savedMode = WASIAssetRegistry.readStorage("aftertalk.appearance"),
                let rawInt = Int32(savedMode),
                let mode = AppearanceMode(rawValue: rawInt) {
-                appState.appearanceMode = mode.rawValue
+                appState.appearance.mode = mode.rawValue
             } else {
-                appState.appearanceMode = AppearanceMode.system.rawValue
+                appState.appearance.mode = AppearanceMode.system.rawValue
             }
         }
         wasiAppState = appState
@@ -1253,8 +1254,8 @@ func wasi_gui_init(
             macOSBehaviors: isMacOS != 0,
             onConfigure: { scale in
                 AppFonts.load(dpiScale: scale)
-                appState.applyCurrentScheme()
-                appState.applyCurrentAppearance()
+                appState.appearance.applyScheme()
+                appState.appearance.applyMode()
             },
             onWillTerminate: {
                 // In the browser, "Quit AfterTalk" cleanly hides AfterTalk's floating
@@ -1280,7 +1281,7 @@ func wasi_gui_init(
                 appState.showNetBootActivity = false
                 appState.showARAPActivity = false
                 appState.showMCPActivity = false
-                appState.showServerAddressModal = false
+                appState.addressDraft.isOpen = false
                 for session in appState.browserSessions {
                     session.isOpen = false
                 }
@@ -1307,7 +1308,7 @@ func wasi_gui_init(
         g_statusBar = statusBar
     }
 
-    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    _ = ReactorExecutor.shared.poll(budget: 4_000)
     return 0
 }
 
@@ -1316,7 +1317,7 @@ func wasi_gui_init(
 @_cdecl("wasi_gui_poll")
 func wasi_gui_poll() -> Int32 {
     guard wasiRuntimeReady else { return -1 }
-    return WASIReactorExecutor.shared.poll(budget: 4_000)
+    return ReactorExecutor.shared.poll(budget: 4_000)
 }
 
 /// Renders one frame of `AfterTalkGUI` and returns the byte offset of `CImGui_WasiFrameHeader`
@@ -1330,7 +1331,7 @@ func wasi_gui_frame(
     _ dpiScale: Float
 ) -> UInt32 {
     guard wasiRuntimeReady else { return 0 }
-    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    _ = ReactorExecutor.shared.poll(budget: 4_000)
     WASIUserDefaultsPersistence.tick(dt: dt)
     return MainActor.assumeIsolated {
         guard let ptr = g_application?.stepFrame(dt: dt, width: width, height: height, dpiScale: dpiScale) else {
@@ -1369,7 +1370,7 @@ func wasi_gui_needs_animation_frame() -> Int32 {
 @_cdecl("aftertalk_flush_persistence")
 func aftertalk_flush_persistence() {
     guard wasiRuntimeReady else { return }
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
     WASIUserDefaultsPersistence.flushIfNeeded(force: true)
 }
 
@@ -1382,7 +1383,7 @@ func aftertalk_demo_shutdown() {
     MainActor.assumeIsolated {
         WASIVirtualEnvironment.shared.shutdownForHandoff(appState: wasiAppState)
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    _ = ReactorExecutor.shared.poll(budget: 4_000)
     WASIUserDefaultsPersistence.flushIfNeeded(force: true)
 }
 
@@ -1433,7 +1434,7 @@ func wasi_gui_set_clipboard_cache(_ utf8Ptr: UnsafePointer<CChar>?, _ len: Int32
 func wasi_gui_set_dark_mode(_ isDark: Int32) {
     WASIAssetRegistry.systemPrefersDark = (isDark != 0)
     MainActor.assumeIsolated {
-        wasiAppState?.applyCurrentAppearance()
+        wasiAppState?.appearance.applyMode()
     }
 }
 
@@ -1446,13 +1447,13 @@ func wasi_gui_set_appearance_mode(_ mode: Int32) {
         guard let appState = wasiAppState else { return }
         switch mode {
         case 1:
-            appState.selectAppearanceMode(.light)
+            appState.appearance.selectMode(.light)
             WASIAssetRegistry.writeStorage("aftertalk.appearance", value: "\(AppearanceMode.light.rawValue)")
         case 2:
-            appState.selectAppearanceMode(.dark)
+            appState.appearance.selectMode(.dark)
             WASIAssetRegistry.writeStorage("aftertalk.appearance", value: "\(AppearanceMode.dark.rawValue)")
         default:
-            appState.selectAppearanceMode(.system)
+            appState.appearance.selectMode(.system)
             WASIAssetRegistry.writeStorage("aftertalk.appearance", value: "\(AppearanceMode.system.rawValue)")
         }
     }
@@ -1545,7 +1546,7 @@ func wasi_gui_file_picker_complete(_ reqId: UInt32) {
     MainActor.assumeIsolated {
         WASIBrowserFilePicker.shared.complete(reqID: reqId)
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    _ = ReactorExecutor.shared.poll(budget: 4_000)
 }
 
 /// Completes an asynchronous browser image decode started by `wasi_gui_decode_image`,
@@ -1572,7 +1573,7 @@ func wasi_gui_complete_image_decode(
         decoded = nil
     }
     WASIBrowserImageDecoder.shared.complete(reqID: reqId, result: decoded)
-    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    _ = ReactorExecutor.shared.poll(budget: 4_000)
 }
 
 // MARK: - Multi-Window Host C-ABI Exports (Per-Window Draw Lists & Window Control)
@@ -1623,14 +1624,14 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
         appState.showCustomizeToolbar = false
         return true
     case AfterTalkWindowID.serverAddress:
-        appState.showServerAddressModal = false
-        appState.addressDraftError = ""
+        appState.addressDraft.isOpen = false
+        appState.addressDraft.error = ""
         return true
     case AfterTalkWindowID.login:
-        appState.cancelLogin()
+        appState.login.cancel()
         return true
     case AfterTalkWindowID.changePassword:
-        appState.cancelChangePassword()
+        appState.login.cancelChangePassword()
         return true
     case AfterTalkWindowID.volumeSelect:
         appState.dismissVolumeSelect()
@@ -1799,7 +1800,7 @@ func wasi_gui_close_window(_ id: UInt32) -> Int32 {
         return closeAfterTalkWindowByRawName(rawName, appState: appState)
     }
     if closed {
-        _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+        _ = ReactorExecutor.shared.poll(budget: 1_000)
     }
     return closed ? 1 : 0
 }
@@ -1838,7 +1839,7 @@ func aftertalk_open_chooser() {
     MainActor.assumeIsolated {
         wasiAppState?.openMainWindow(compact: false)
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
 /// Writes visible top-level AfterTalk window bounding boxes as a JSON array of
@@ -1901,7 +1902,7 @@ func wasi_tray_invoke_item(_ id: Int32) -> Int32 {
     let invoked = MainActor.assumeIsolated {
         SystemTray.invokeAction(id: id)
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
     return invoked ? 1 : 0
 }
 #endif

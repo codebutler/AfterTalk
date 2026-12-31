@@ -61,7 +61,7 @@ struct RouterActivityScreen: Screen {
                     headerTitle = "AppleTalk Router is off."
                     headerSubtitle = "Start the router here or configure ports in Settings > Router."
                     headerControl = .stopped(canStart: !router.ports.isEmpty) { [self] in
-                        router.ensureDefaultPorts(defaultInterface: appState.selectedInterfaceName)
+                        router.ensureDefaultPorts(defaultInterface: appState.links.defaultInterface)
                         router.start()
                     }
                 }

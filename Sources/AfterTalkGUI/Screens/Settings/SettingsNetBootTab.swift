@@ -19,8 +19,8 @@ extension SettingsScreen {
         if !netBoot.apple2Interface.isEmpty && interfaces.contains(netBoot.apple2Interface) {
             return netBoot.apple2Interface
         }
-        if !appState.selectedInterfaceName.isEmpty && interfaces.contains(appState.selectedInterfaceName) {
-            return appState.selectedInterfaceName
+        if !appState.links.defaultInterface.isEmpty && interfaces.contains(appState.links.defaultInterface) {
+            return appState.links.defaultInterface
         }
         return interfaces.first ?? ""
     }
@@ -589,7 +589,7 @@ extension SettingsScreen {
                     let guestW = UI.calcTextSize("Allow Guest").x + 30
                     SetNextItemWidth(max(130, fieldWidth - guestW - 10))
                     InputText("##netboot_a2_volname", text: volNameBinding)
-                        .tooltip("Startup volume served from <Boot Folder>/A2FILES (or <Boot Folder> if A2FILES is absent).", allowWhenDisabled: true)
+                        .tooltip("Startup volume served from <Boot Folder>/A2FILES (or <Boot Folder> if A2FILES is absent). ProDOS 8 needs a name of up to 15 letters, digits and periods.", allowWhenDisabled: true)
                     SameLine(spacing: 10)
                     Checkbox("Allow Guest", value: guestBinding)
                 }

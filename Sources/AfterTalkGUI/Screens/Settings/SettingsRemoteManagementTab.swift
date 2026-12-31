@@ -38,7 +38,7 @@ extension SettingsScreen {
             subtitle: rm.statusSubtitle,
             width: width,
             monitor: SettingsMonitorAction("Switch Host...", tooltip: "Switch between this computer and remote hosts") { [self] in
-                appState.openHostSwitcherDialog()
+                appState.remoteHost.openSwitcher()
             },
             serviceControl: control
         )

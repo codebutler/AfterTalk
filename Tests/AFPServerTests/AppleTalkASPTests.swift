@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import AFPProtocol
+import AppleTalkCore
 
 @Suite(.serialized) struct AppleTalkASPTests {
 
@@ -143,7 +144,7 @@ import Testing
     }
 
     @Test func atpProtocolType() {
-        #expect(ATPConstants.protocolType == 0x03)
+        #expect(DDPConstants.protocolATP == 0x03)
     }
 
     @Test func atpHeaderSize() {

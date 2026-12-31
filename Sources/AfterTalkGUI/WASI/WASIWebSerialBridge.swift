@@ -23,6 +23,7 @@ import ARAPServer
 import Logging
 import MacIPGateway
 import SwiftImGui
+import HostPolledExecutor
 
 private let wasiSerialLogger = Logger(label: "com.codebutler.aftertalk.wasi.webserial")
 
@@ -138,10 +139,10 @@ enum WASIWebSerialBridge {
             arap.serialDevicePath = virtualPortPath
             arap.useCustomSerialPath = false
         }
-        let trimmedTT = appState.tashTalkDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTT = appState.links.tashTalkDevice.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedTT.isEmpty || trimmedTT.hasPrefix("/dev/") {
-            appState.tashTalkDevicePath = virtualPortPath
-            appState.useCustomTashTalkPath = false
+            appState.links.tashTalkDevice = virtualPortPath
+            appState.links.useCustomTashTalkPath = false
         }
         appState.refreshSerialDevices()
     }
@@ -776,11 +777,11 @@ func aftertalk_serial_open_result(_ ok: Int32, _ textPtr: UnsafeRawPointer?, _ t
             cont.resume(throwing: WASIWebSerialError.openFailed(text))
         }
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 /// Delivers raw incoming WebSerial modem bytes from `port.readable` into the active
-/// `WASIWebSerialByteStream` and pumps `WASIReactorExecutor` so AT / AR2 / ARAP replies
+/// `WASIWebSerialByteStream` and pumps `ReactorExecutor` so AT / AR2 / ARAP replies
 /// leave promptly.
 @_expose(wasm, "aftertalk_serial_rx")
 @_cdecl("aftertalk_serial_rx")
@@ -788,7 +789,7 @@ func aftertalk_serial_rx(_ dataPtr: UnsafeRawPointer?, _ dataLen: Int32) {
     guard let dataPtr, dataLen > 0, let stream = WASIWebSerialBridge.activeArapStream else { return }
     let data = Data(bytes: dataPtr, count: Int(dataLen))
     stream.deliverIncoming(data)
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 /// Notifies WASI that the active ARAP WebSerial port disconnected or was unplugged.
@@ -801,7 +802,7 @@ func aftertalk_serial_disconnected(_ reasonPtr: UnsafeRawPointer?, _ reasonLen: 
         pending.resume(throwing: WASIWebSerialError.openFailed(reason.isEmpty ? "Serial port disconnected." : reason))
     }
     WASIWebSerialBridge.activeArapStream?.handleDisconnected(reason: reason)
-    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    _ = ReactorExecutor.shared.poll(budget: 2_000)
 }
 
 /// Resolves or rejects a pending `aftertalk_tashtalk_open` request from the browser host.
@@ -820,7 +821,7 @@ func aftertalk_tashtalk_open_result(_ ok: Int32, _ textPtr: UnsafeRawPointer?, _
             cont.resume(throwing: WASIWebSerialError.openFailed(text))
         }
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
 /// Synchronizes live TashTalk hardware bridge open state and byte/frame counters from
@@ -855,7 +856,7 @@ func aftertalk_open_arap_settings() {
     MainActor.assumeIsolated {
         WASIWebSerialBridge.appState?.openARAPSettingsWindow()
     }
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
 #endif // os(WASI)

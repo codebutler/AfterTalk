@@ -1,0 +1,230 @@
+// ChooserPrinters.swift
+// AfterTalkGUI
+//
+// Printers in the Chooser: the selection, asking a printer for its status, and printing a file.
+
+import Foundation
+import SwiftImGui
+import AppleTalkCore
+import PAPProtocol
+
+/// The Chooser's printer list and the print job started from it.
+@MainActor
+final class ChooserPrinters {
+    @State var printers: [DiscoveredServer] = []
+    @State var selectedIndex: Int32 = -1
+    var selectedID: String?
+    @State var status: String = ""
+    @State var isQueryingStatus: Bool = false
+    @State var isPrinting: Bool = false
+    @State var jobStatus: String = ""
+    private var statusTask: Task<Void, Never>?
+    private var jobTask: Task<Void, Never>?
+
+    /// Interface for printers that were found without one.
+    var defaultInterface: () -> String = { "" }
+    /// Whether packets on an interface go through the privileged helper.
+    var usesHelper: (String) -> Bool = { _ in false }
+    /// Shows an error, given as title and message.
+    var onError: (String, String) -> Void = { _, _ in }
+
+    var selected: DiscoveredServer? {
+        let idx = Int(selectedIndex)
+        guard idx >= 0, idx < printers.count else { return nil }
+        return printers[idx]
+    }
+
+    func select(at index: Int32) {
+        let i = Int(index)
+        guard i >= 0, i < printers.count else {
+            selectedIndex = -1
+            selectedID = nil
+            status = ""
+            statusTask?.cancel()
+            statusTask = nil
+            isQueryingStatus = false
+            return
+        }
+        let printer = printers[i]
+        let changed = (selectedID != printer.id)
+        selectedIndex = index
+        selectedID = printer.id
+        if changed {
+            status = ""
+            refreshStatus()
+        }
+    }
+
+    func reconcileSelection() {
+        if let targetID = selectedID,
+           let newIdx = printers.firstIndex(where: { $0.id == targetID }) {
+            selectedIndex = Int32(newIdx)
+        } else {
+            selectedID = nil
+            selectedIndex = -1
+            status = ""
+        }
+    }
+
+    func refreshStatus() {
+        guard let printer = selected else { return }
+        let iface = printer.interface.isEmpty ? defaultInterface() : printer.interface
+        guard !iface.isEmpty else {
+            status = "No network interface available."
+            return
+        }
+        let useXPC = usesHelper(iface)
+        let sls = AppleTalkAddress(network: printer.network, node: printer.node, socket: printer.socket)
+        let targetID = printer.id
+
+        statusTask?.cancel()
+        isQueryingStatus = true
+        status = "Checking status..."
+
+        statusTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let replySocket: UInt8 = 0x24
+            let io = PlatformBridge.makeAppleTalkDatagramIO(interface: iface, replySocket: replySocket, useXPC: useXPC)
+
+            do {
+                try await io.open(interface: iface, promiscuous: true)
+                _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: iface,
+                    io: io,
+                    replySocket: replySocket,
+                    fetchZoneList: false,
+                    probeTimeout: .milliseconds(300)
+                )
+                let client = PAPClient(io: io, localSocket: replySocket)
+                let reported = try await client.getStatus(at: sls)
+                await io.close()
+                guard !Task.isCancelled, self.selectedID == targetID else { return }
+                self.status = reported.isEmpty ? "Ready" : reported
+            } catch is CancellationError {
+                await io.close()
+                return
+            } catch {
+                await io.close()
+                guard !Task.isCancelled, self.selectedID == targetID else { return }
+                self.status = PlatinumForm.friendlyError(error)
+            }
+            if self.selectedID == targetID {
+                self.isQueryingStatus = false
+            }
+        }
+    }
+
+    func chooseAndPrintFile() {
+        guard !isPrinting, let printer = selected else { return }
+        PlatformBridge.chooseOpenURLsAsync(
+            title: "Print to \(printer.displayName)",
+            prompt: "Print",
+            canChooseFiles: true,
+            canChooseDirectories: false,
+            allowsMultipleSelection: false
+        ) { [weak self] urls in
+            guard let self, let fileURL = urls.first else { return }
+            self.printFile(fileURL, to: printer)
+        }
+    }
+
+    /// - Parameter fileRead: called when `fileURL` is no longer needed, also when nothing is printed.
+    func printFile(_ fileURL: URL, to printer: DiscoveredServer, fileRead: (@MainActor () -> Void)? = nil) {
+        guard !isPrinting else {
+            fileRead?()
+            return
+        }
+
+        let iface = printer.interface.isEmpty ? defaultInterface() : printer.interface
+        guard !iface.isEmpty else {
+            onError("No Network Interface", "No active network interface is available.")
+            fileRead?()
+            return
+        }
+        let useXPC = usesHelper(iface)
+        let sls = AppleTalkAddress(network: printer.network, node: printer.node, socket: printer.socket)
+        let printerName = printer.displayName
+        let printerType = ClassicPrinterType.from(nbpType: printer.type) ?? .laserWriter
+        let fileName = fileURL.lastPathComponent
+
+        jobTask?.cancel()
+        isPrinting = true
+        jobStatus = "Preparing \(fileName)..."
+
+        jobTask = Task { @MainActor [weak self] in
+            guard let self else {
+                fileRead?()
+                return
+            }
+            let jobData: Data
+            do {
+                jobData = try await PrintOutputBackend.prepareJobAsync(from: fileURL, for: printerType)
+                fileRead?()
+            } catch {
+                fileRead?()
+                self.isPrinting = false
+                self.jobStatus = ""
+                self.onError("Could Not Prepare File for Printing", "\(error)")
+                return
+            }
+
+            let replySocket: UInt8 = 0x25
+            let io = PlatformBridge.makeAppleTalkDatagramIO(interface: iface, replySocket: replySocket, useXPC: useXPC)
+
+            do {
+                self.jobStatus = "Connecting to \(printerName)..."
+                try await io.open(interface: iface, promiscuous: true)
+                _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: iface,
+                    io: io,
+                    replySocket: replySocket,
+                    fetchZoneList: false,
+                    probeTimeout: .milliseconds(300)
+                )
+                let client = PAPClient(io: io, localSocket: replySocket)
+                try await client.sendJob(
+                    jobData,
+                    to: sls,
+                    statusHandler: { [weak self] reported in
+                        guard !reported.isEmpty else { return }
+                        Task { @MainActor [weak self] in
+                            self?.status = reported
+                        }
+                    },
+                    progress: { [weak self] sent, total in
+                        let pct = total > 0 ? Int((Double(sent) / Double(total) * 100.0).rounded()) : 100
+                        Task { @MainActor [weak self] in
+                            self?.jobStatus = "Printing \(fileName)... \(pct)%"
+                        }
+                    }
+                )
+                await io.close()
+                self.isPrinting = false
+                self.jobStatus = ""
+                self.status = "Printed \(fileName) to \(printerName)."
+            } catch is CancellationError {
+                await io.close()
+                self.isPrinting = false
+                self.jobStatus = ""
+            } catch {
+                await io.close()
+                self.isPrinting = false
+                self.jobStatus = ""
+                self.onError("Print Failed", "\(error)")
+            }
+        }
+    }
+
+    func clearSelection() {
+        selectedID = nil
+        selectedIndex = -1
+        status = ""
+    }
+
+    func cancelTasks() {
+        statusTask?.cancel()
+        statusTask = nil
+        jobTask?.cancel()
+        jobTask = nil
+    }
+}

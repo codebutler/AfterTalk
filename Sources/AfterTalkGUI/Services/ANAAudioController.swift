@@ -8,6 +8,24 @@ import Foundation
 import SwiftImGui
 import AppleNetworkAssistant
 
+/// The microphone and speaker that Live Audio uses. `PlatformAudioDevices` is the real one:
+/// `Backends/ANAAudio+Native.swift` on macOS and Linux, `WASI/WASIWebAudioBridge.swift` in the
+/// browser demo.
+@MainActor
+protocol LiveAudioDevices {
+    /// Shown while the microphone is starting, when that can wait for the user.
+    var captureRequestStatus: String? { get }
+    /// Why the microphone stopped by itself, such as permission taken away in the browser.
+    var captureError: String? { get }
+
+    func startCapture(sampleRateHz: Double) async throws -> AsyncStream<[Float]>
+    func stopCapture()
+    /// - Returns: whether received audio can be heard; Talk goes on without a speaker.
+    func startPlayback(sampleRateHz: Double) -> Bool
+    func play(_ samples: [Float], sampleRateHz: Double)
+    func stopPlayback()
+}
+
 /// Dedicated MainActor controller for the Platinum Audio Announce / Talk dialog.
 @MainActor
 final class ANAAudioController {
@@ -28,9 +46,15 @@ final class ANAAudioController {
     @State var packetsReceived: Int = 0
     @State var statusLine: String = "Ready — choose Announce or Talk and click Start."
 
-    var platformRuntime: AnyObject?
+    let devices: any LiveAudioDevices
     var streamTask: Task<Void, Never>?
-    private var streamGeneration: UInt64 = 0
+    /// Counts starts and stops, so that a stream that is still ending can tell that the devices
+    /// and the status line are no longer its own.
+    private(set) var streamGeneration: UInt64 = 0
+
+    init(devices: any LiveAudioDevices = PlatformAudioDevices()) {
+        self.devices = devices
+    }
 
     var selectedMode: ANAAudioMode {
         modeIndex == 1 ? .talk : .announce
@@ -219,7 +243,8 @@ final class ANAAudioController {
         streamGeneration &+= 1
         streamTask?.cancel()
         streamTask = nil
-        stopNativeAudioDevices()
+        devices.stopCapture()
+        devices.stopPlayback()
         if isStreaming {
             isStreaming = false
             txLevel = 0

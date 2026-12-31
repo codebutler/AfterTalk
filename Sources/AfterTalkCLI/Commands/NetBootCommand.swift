@@ -208,7 +208,7 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, help: "ProDOS / GS/OS root folder exported via AppleTalk AFP 1.1/2.0 (default: <boot-dir>/A2FILES or <boot-dir>)")
         var a2VolumeDir: String?
 
-        @Option(name: .long, help: "AppleTalk AFP volume name for Apple II startup files (default: 'Apple II Boot', max 27 chars)")
+        @Option(name: .long, help: "AppleTalk AFP volume name for Apple II startup files (default: A2BOOT; ProDOS 8 needs a letter followed by up to 14 letters, digits or periods)")
         var a2VolumeName: String = A2BootConstants.defaultAFPVolumeName
 
         @Flag(inversion: .prefixedNo, help: "Allow AFP 'No User Authent' guest login for Apple II NetBoot clients (default: enabled)")
