@@ -240,16 +240,18 @@ extension SettingsScreen {
         let labels = appState.mountLabels
         let boxInnerWidth = max(240, innerWidth - 20)
 
-        PlatinumGroupBox("LocalTalk over UDP", width: innerWidth) { [self] in
-            let ltoUDPBinding = Binding<Bool>(
-                get: { appState.enableLToUDP },
-                set: { appState.setEnableLToUDP($0) }
-            )
-            Checkbox("Enable LocalTalk over UDP", value: ltoUDPBinding)
-            Caption(labels.ltoUDPCaption, wrapped: true)
-        }
+        if labels.supportsLToUDP {
+            PlatinumGroupBox("LocalTalk over UDP", width: innerWidth) { [self] in
+                let ltoUDPBinding = Binding<Bool>(
+                    get: { appState.enableLToUDP },
+                    set: { appState.setEnableLToUDP($0) }
+                )
+                Checkbox("Enable LocalTalk over UDP", value: ltoUDPBinding)
+                Caption(labels.ltoUDPCaption, wrapped: true)
+            }
 
-        Spacing()
+            Spacing()
+        }
 
         PlatinumGroupBox("TashTalk (USB LocalTalk)", width: innerWidth) { [self] in
             let tashTalkBinding = Binding<Bool>(

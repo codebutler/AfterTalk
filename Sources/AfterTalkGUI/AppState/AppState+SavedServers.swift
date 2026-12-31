@@ -187,7 +187,7 @@ extension AppState {
             }
             let device = (saved.interface?.isEmpty == false) ? saved.interface! : tashTalkDevicePath
             guard !device.isEmpty else {
-                showError(title: "No Serial Device", message: "Configure a TashTalk USB serial device in Settings → AppleTalk.")
+                showError(title: "No Serial Device", message: "Configure a TashTalk USB serial device in Settings > AppleTalk.")
                 return
             }
             selection = ServerSelection(

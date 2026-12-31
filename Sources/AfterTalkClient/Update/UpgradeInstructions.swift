@@ -70,7 +70,7 @@ public struct UpgradeInstructions: Codable, Sendable, Equatable {
             return UpgradeInstructions(
                 channel: channel,
                 headline: "Update with Sparkle",
-                detail: "Choose AfterTalk → Check for Updates… to download, verify, and install the update automatically, or download the notarized disk image.",
+                detail: "Choose AfterTalk > Check for Updates… to download, verify, and install the update automatically, or download the notarized disk image.",
                 commands: [],
                 downloadURL: download?.url,
                 releaseURL: releaseURL,

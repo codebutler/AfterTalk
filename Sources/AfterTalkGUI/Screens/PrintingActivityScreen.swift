@@ -102,7 +102,7 @@ struct PrintingActivityScreen: Screen {
                     if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual printers are off." {
                         headerSubtitle = printing.statusMessage
                     } else {
-                        headerSubtitle = "Start virtual printers or AirPrint Bridge here, or configure in Settings → Printing."
+                        headerSubtitle = "Start virtual printers or AirPrint Bridge here, or configure in Settings > Printing."
                     }
                     let canStart = printing.canStartVirtualPrinters(availableInterfaces: printInterfaces)
                         || printing.canStartAirPrintBridge(availableInterfaces: printInterfaces)
@@ -361,7 +361,7 @@ struct PrintingActivityScreen: Screen {
                                         return "LPR from \(sourceText), Queue: \(queueName)"
                                     case .airPrint:
                                         let targetName = (job.queue?.isEmpty == false) ? job.queue! : job.printerType.displayName
-                                        return "AirPrint (IPP 2.0) from \(sourceText) → \(targetName)"
+                                        return "AirPrint (IPP 2.0) from \(sourceText) to \(targetName)"
                                     case .pap:
                                         return "AppleTalk PAP from \(job.fromAddress)"
                                     }

@@ -621,7 +621,7 @@ extension SettingsScreen {
                 let peers = p2p.snapshot.trustedPeers
                 PlatinumGroupBox("Peer Overrides", width: modalW) {
                     if peers.isEmpty {
-                        TextDisabled("No trusted peers yet. Add peers in Settings → Peers.")
+                        TextDisabled("No trusted peers yet. Add peers in Settings > Peers.")
                     } else {
                         let innerW = modalW - 20
                         let comboW: Float = 144
@@ -818,7 +818,7 @@ extension SettingsScreen {
                     SetNextItemWidth(fldW)
                     InputTextWithHint(
                         "##fs_proxy_pass",
-                        hint: sharing.proxyHasSavedPassword ? "Saved in Keychain (leave blank to keep)" : "Stored in Keychain",
+                        hint: appState.mountLabels.storedPasswordHint(hasSavedPassword: sharing.proxyHasSavedPassword),
                         text: sharing.$proxyPassword
                     )
                     .flags(ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue))
