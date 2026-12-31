@@ -1,0 +1,334 @@
+// AppleTalkNetworksTests.swift
+// AppleTalkCoreTests
+//
+// Servers that run on every network of the computer, over transports that the test controls.
+
+import Foundation
+import Synchronization
+import Testing
+import TestSupport
+@testable import AppleTalkCore
+
+private struct NoSuchLuck: Error {}
+
+/// Cables that computers in the test are plugged into. A datagram reaches every other node of its cable.
+private final class Cables: Sendable {
+    /// An interface, by the name of its cable. Its name ends with the cable's: `en0@office`.
+    actor Port: AppleTalkSelfAddressingIO {
+        nonisolated let isNonExtendedLocalTalk = true
+        nonisolated let isSingleSocketBound = false
+        nonisolated let queue = DatagramQueue(capacity: 256)
+        nonisolated let address: AppleTalkAddress
+        nonisolated let cable: String
+        private let cables: Cables
+
+        init(cables: Cables, cable: String, node: UInt8) {
+            self.cables = cables
+            self.cable = cable
+            address = AppleTalkAddress(network: 42, node: node, socket: 0)
+        }
+
+        func open(interface: String, promiscuous: Bool) throws { try cables.plugIn(self) }
+        func close() {
+            cables.unplug(self)
+            queue.close()
+        }
+        func acquiredLocalAddress() -> AppleTalkAddress? { address }
+        func setLocalAddress(network: UInt16, node: UInt8) {}
+        func readDDP() async throws -> AppleTalkDatagram? { try await queue.pop() }
+        func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) {
+            cables.carry(AppleTalkDatagram(
+                sourceNet: address.network, sourceNode: address.node, sourceSocket: sourceSocket,
+                destinationNet: destination.network, destinationNode: destination.node,
+                destinationSocket: destination.socket, protocolType: protocolType, payload: payload
+            ), from: self)
+        }
+    }
+
+    private struct State {
+        var ports: [Port] = []
+        var broken: Set<String> = []
+        var opened = 0
+        var nextNode: UInt8 = 1
+    }
+    private let state = Mutex(State())
+
+    func port(on cable: String) -> Port {
+        Port(cables: self, cable: cable, node: state.withLock { state in
+            state.nextNode += 1
+            return state.nextNode
+        })
+    }
+
+    func plugIn(_ port: Port) throws {
+        try state.withLock { state in
+            guard !state.broken.contains(port.cable) else { throw NoSuchLuck() }
+            state.ports.append(port)
+            state.opened += 1
+        }
+    }
+
+    func unplug(_ port: Port) { state.withLock { $0.ports.removeAll { $0 === port } } }
+
+    func carry(_ datagram: AppleTalkDatagram, from sender: Port) {
+        for port in state.withLock({ $0.ports }) where port !== sender && port.cable == sender.cable {
+            port.queue.push(datagram)
+        }
+    }
+
+    func setBroken(_ cable: String, _ isBroken: Bool) {
+        state.withLock { state in _ = isBroken ? state.broken.insert(cable).inserted : state.broken.remove(cable) != nil }
+    }
+
+    var openPorts: Int { state.withLock { $0.ports.count } }
+    var opened: Int { state.withLock { $0.opened } }
+
+    /// Ends the connections on a cable, as when a device breaks.
+    func cut(_ cable: String) {
+        for port in state.withLock({ $0.ports }) where port.cable == cable {
+            unplug(port)
+            port.queue.close()
+        }
+    }
+}
+
+/// The interfaces that the computer has now.
+private final class Interfaces: Sendable {
+    private let state: Mutex<(names: [String], numbers: [String: UInt32])>
+    init(_ names: [String]) { state = Mutex((names, [:])) }
+    var names: [String] {
+        get { state.withLock { $0.names } }
+        set { state.withLock { $0.names = newValue } }
+    }
+    func number(_ name: String) -> UInt32 { state.withLock { $0.numbers[name] ?? 1 } }
+    func replug(_ name: String) { state.withLock { $0.numbers[name, default: 1] += 1 } }
+}
+
+@Suite("Servers on all networks", .timeLimit(.minutes(1)))
+struct AppleTalkNetworksTests {
+    private let cables = Cables()
+    private let time = ManualSleep()
+
+    private func networks(_ interfaces: Interfaces) -> AppleTalkNetworks {
+        AppleTalkNetworks(
+            find: { interfaces.names },
+            make: { [cables] interface in
+                let cable = interface.split(separator: "@").last.map(String.init) ?? interface
+                return AppleTalkNetwork(interface: interface, io: cables.port(on: cable))
+            },
+            systemNumber: { interfaces.number($0) },
+            sleep: time.sleep
+        )
+    }
+
+    /// A server that only has a name.
+    private func files(
+        on networks: AppleTalkNetworks, name: String = "Files", refusing: @escaping @Sendable (String) -> Bool = { _ in false }
+    ) -> AppleTalkNetworkService<any AppleTalkServerSocket> {
+        AppleTalkNetworkService(on: networks) { network in
+            guard !refusing(network.interface) else { throw NoSuchLuck() }
+            let socket = try await network.bindSocket(nil)
+            try socket.registerNBPName(object: name, type: "AFPServer", zone: "*")
+            return socket
+        } stop: { await $0.close() }
+    }
+
+    /// The servers that a Mac on `cable` lists.
+    private func chooser(on cable: String) async throws -> [String] {
+        try await withAppleTalkClient(cables.port(on: cable), interface: cable, replySocket: 200) {
+            try await $0.lookUp(type: "AFPServer", timeout: .milliseconds(150)).map(\.object)
+        }
+    }
+
+    private func interfaces(_ service: AppleTalkNetworkService<any AppleTalkServerSocket>) async -> [String] {
+        await service.servers.map(\.interface)
+    }
+
+    @Test("A server is on every network, and all servers share one node on each")
+    func allNetworks() async throws {
+        let networks = networks(Interfaces(["en0", "en1"]))
+        let first = files(on: networks), second = files(on: networks, name: "More")
+        try await first.start()
+        try await second.start()
+        #expect(await interfaces(first) == ["en0", "en1"])
+        #expect(await interfaces(second) == ["en0", "en1"])
+        #expect(cables.openPorts == 2)
+        // The second network answers lookups once it is known to be another one.
+        await networks.compare()
+        #expect(try await chooser(on: "en0") == ["Files", "More"])
+        #expect(try await chooser(on: "en1") == ["Files", "More"])
+
+        await first.stop()
+        #expect(try await chooser(on: "en1") == ["More"])
+        await second.stop()
+        #expect(cables.openPorts == 0)
+        #expect(await networks.statuses.isEmpty)
+    }
+
+    @Test("A network that comes later gets the servers, and one that goes loses them")
+    func networksComeAndGo() async throws {
+        let interfaces = Interfaces([])
+        let networks = networks(interfaces)
+        let service = files(on: networks)
+        try await service.start()
+        #expect(await service.servers.isEmpty)
+
+        interfaces.names = ["en5"]
+        #expect(await time.finish(AppleTalkNetworks.watchInterval))
+        #expect(await eventually { await self.interfaces(service) == ["en5"] })
+        #expect(try await chooser(on: "en5") == ["Files"])
+
+        interfaces.names = []
+        await networks.refresh()
+        #expect(await eventually { cables.openPorts == 0 })
+        #expect(await service.servers.isEmpty)
+
+        // Taken away and back between two looks: the old connection is dead.
+        interfaces.names = ["en5"]
+        await networks.refresh()
+        #expect(await eventually { await self.interfaces(service) == ["en5"] })
+        let before = cables.opened
+        interfaces.replug("en5")
+        await networks.refresh()
+        #expect(await eventually { cables.opened == before + 1 && cables.openPorts == 1 })
+        #expect(await eventually { await self.interfaces(service) == ["en5"] })
+        await service.stop()
+    }
+
+    @Test("A network that can't be used does not keep the server off another one, and is tried again")
+    func brokenNetwork() async throws {
+        cables.setBroken("en0", true)
+        let networks = networks(Interfaces(["en0", "en1"]))
+        let service = files(on: networks)
+        try await service.start()
+        #expect(await interfaces(service) == ["en1"])
+        guard case .failed = await networks.statuses.first?.state else {
+            Issue.record("en0 should have failed")
+            return
+        }
+        cables.setBroken("en0", false)
+        await networks.refresh()
+        #expect(await eventually { await self.interfaces(service) == ["en0", "en1"] })
+        await service.stop()
+    }
+
+    @Test("A connection that ends is opened again")
+    func endedConnection() async throws {
+        let networks = networks(Interfaces(["en0"]))
+        let service = files(on: networks)
+        try await service.start()
+        cables.cut("en0")
+        #expect(await eventually {
+            await networks.refresh()
+            return cables.opened == 2
+        })
+        #expect(await eventually { await self.interfaces(service) == ["en0"] })
+        #expect(try await chooser(on: "en0") == ["Files"])
+        await service.stop()
+    }
+
+    @Test("A server that fails on one network runs on the others, and reports it once")
+    func failingServer() async throws {
+        let fails = Mutex(true)
+        let failures = Mutex<[String]>([])
+        let networks = networks(Interfaces(["en0", "en1"]))
+        let service = AppleTalkNetworkService(on: networks) { network in
+            if network.interface == "en0", fails.withLock({ $0 }) { throw NoSuchLuck() }
+            return network.interface
+        } stop: { _ in } onEvent: { event in
+            if case .failed(let interface, _) = event { failures.withLock { $0.append(interface) } }
+        }
+        try await service.start()
+        #expect(await service.servers.map(\.server) == ["en1"])
+        #expect(await service.problems.map(\.interface) == ["en0"])
+        for _ in 0..<6 { await networks.refresh() }
+        fails.withLock { $0 = false }
+        #expect(await eventually {
+            await networks.refresh()
+            return await service.servers.map(\.server) == ["en0", "en1"]
+        })
+        #expect(await service.problems.isEmpty)
+        #expect(failures.withLock { $0 } == ["en0"])
+        await service.stop()
+    }
+
+    @Test("Two interfaces on one cable show each server once, and the second takes over from the first")
+    func sameCableTwice() async throws {
+        let interfaces = Interfaces(["en0@office", "en1@office", "en2@lab"])
+        let networks = networks(interfaces)
+        let service = files(on: networks)
+        try await service.start()
+        #expect(await self.interfaces(service).count == 3)
+        // Never listed twice, also before the networks are compared.
+        #expect(try await chooser(on: "office").count <= 1)
+        #expect(await eventually { await networks.statuses.map(\.sameNetworkAs) == [nil, "en0@office", nil] })
+        await networks.compare()
+        #expect(try await chooser(on: "office") == ["Files"])
+        #expect(try await chooser(on: "lab") == ["Files"])
+
+        interfaces.names = ["en1@office", "en2@lab"]
+        await networks.refresh()
+        #expect(await eventually { (try? await self.chooser(on: "office")) == ["Files"] })
+        #expect(await networks.statuses.map(\.sameNetworkAs) == [nil, nil])
+        await service.stop()
+    }
+
+    @Test("The mark that tells networks apart is not in a list of all names")
+    func markIsSecret() async throws {
+        let networks = networks(Interfaces(["en0"]))
+        let service = files(on: networks)
+        try await service.start()
+        let names = try await withAppleTalkClient(cables.port(on: "en0"), interface: "en0", replySocket: 200) {
+            try await $0.lookUp(type: "=", timeout: .milliseconds(150))
+        }
+        #expect(names.map(\.type) == ["AFPServer"])
+        await service.stop()
+    }
+
+    @Test("Stopping while a server starts stops that server too")
+    func stopDuringStart() async throws {
+        let started = Mutex(0), stopped = Mutex(0)
+        let gate = ManualSleep()
+        let networks = networks(Interfaces(["en0"]))
+        let service = AppleTalkNetworkService(on: networks) { _ in
+            started.withLock { $0 += 1 }
+            // Ends late, as a server does that can't be cancelled.
+            await Task { try? await gate.sleep(.seconds(1)) }.value
+        } stop: { stopped.withLock { $0 += 1 } }
+        async let start: Void = service.start()
+        #expect(await eventually { gate.pending.count == 1 })
+        let other = files(on: networks)
+        async let stop: Void = service.stop()
+        await gate.finish(.seconds(1))
+        await stop
+        _ = try? await start
+        #expect(started.withLock { $0 } == 1)
+        #expect(stopped.withLock { $0 } == 1)
+        await #expect(throws: CancellationError.self) { try await service.start() }
+        // The networks work for the next server.
+        try await other.start()
+        #expect(await interfaces(other) == ["en0"])
+        await other.stop()
+    }
+
+    @Test("Where each socket needs a connection of its own, each has a node, and all are closed at the end")
+    func oneConnectionPerSocket() async throws {
+        let networks = AppleTalkNetworks(
+            find: { ["en0", "en1"] },
+            make: { [cables] interface in
+                AppleTalkNetwork(interface: interface, openingEachSocket: { _ in cables.port(on: "office") })
+            },
+            sleep: time.sleep
+        )
+        let service = files(on: networks), other = files(on: networks, name: "More")
+        try await service.start()
+        try await other.start()
+        #expect(cables.openPorts == 6)
+        #expect(await eventually { await networks.statuses.map(\.sameNetworkAs) == [nil, "en0"] })
+        #expect(try await chooser(on: "office") == ["Files", "More"])
+        await other.stop()
+        #expect(cables.openPorts == 4)
+        await service.stop()
+        #expect(cables.openPorts == 0)
+    }
+}

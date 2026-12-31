@@ -111,6 +111,12 @@ public enum PlatformFactory {
         Platform.activeEthernetInterfaces()
     }
 
+    /// The system's number of an interface, or 0 if there is no such interface. An interface that is taken
+    /// away and comes back gets another number, and connections opened before no longer work.
+    public static func interfaceIndex(_ interface: String) -> UInt32 {
+        interface.withCString { unsafe if_nametoindex($0) }
+    }
+
     /// Get the interface used by the system's default route.
     public static func defaultRouteInterface() -> String? {
         Platform.defaultRouteInterface()
