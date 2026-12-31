@@ -299,7 +299,7 @@ class Lab:
         script = Path(__file__).with_name("tashtalk_cable.py")
         cable = Server("LocalTalk cable", ["python3", "-u", str(script), *map(str, paths)], self.dir / "cable.log")
         self.servers.append(cable)
-        cable.wait_for("ready", 10)
+        cable.wait_for("ready", 180)  # The first start builds the firmware and the simulator
         return cable
 
     def start_macip(self) -> Server:
