@@ -18,8 +18,8 @@ import SwiftImGui
 
 extension ScreenshotCapture {
     static func runRemoteManagementCaptureSequence(appState: AppState, outputDir: URL) async {
-        let initialAppearance = appState.appearanceOverride
-        appState.selectScheme(10, persist: false)
+        let initialAppearance = appState.appearance.modeOverride
+        appState.appearance.selectScheme(10, persist: false)
 
         // Seed deterministic host-side Remote Management state (no personal info)
         let rm = appState.remoteManagementService
@@ -76,7 +76,7 @@ extension ScreenshotCapture {
             preferredTransport: .lanHTTPS,
             lanAddress: "192.168.1.42:8749"
         )
-        appState.savedRemoteHosts = [studioPi, garageMacMini]
+        appState.remoteHost.savedHosts = [studioPi, garageMacMini]
 
         let studioPiCaps = DaemonHostCapabilities(
             platform: "Linux",
@@ -95,19 +95,19 @@ extension ScreenshotCapture {
 
         let themes: [(AppearanceMode, String)] = [(.light, "light"), (.dark, "dark")]
         for (mode, suffix) in themes {
-            appState.appearanceOverride = mode
-            appState.applyCurrentAppearance()
+            appState.appearance.modeOverride = mode
+            appState.appearance.applyMode()
             await waitFrames(200)
 
             // 1a. Settings -> Remote Management (Authorized Keys tab)
-            appState.hostSessionMode = .local
+            appState.remoteHost.sessionMode = .local
             appState.showMainWindow = false
-            appState.showHostSwitcher = false
-            appState.showAddRemoteHostModal = false
-            appState.remoteFolderBrowser.isOpen = false
+            appState.remoteHost.showSwitcher = false
+            appState.remoteHost.showAddHost = false
+            appState.remoteHost.folderBrowser.isOpen = false
             rm.showAddAdminKeyModal = false
-            appState.pendingTLSTrustPrompt = nil
-            appState.showTrustCertificateDetails = false
+            appState.remoteHost.trustPrompt = nil
+            appState.remoteHost.showTrustDetails = false
             rm.selectedSubTab = 0
             appState.selectedSettingsTab = SettingsPane.remoteManagement.rawValue
             appState.showSettings = true
@@ -135,7 +135,7 @@ extension ScreenshotCapture {
 
             // 2. Main Window in Remote-Client Mode ("AfterTalk — Studio Pi" + PlatinumBanner + Hub card)
             appState.showSettings = false
-            appState.attachRemoteSession(
+            appState.remoteHost.attachSession(
                 savedHost: studioPi,
                 connectionState: .connected,
                 capabilities: studioPiCaps
@@ -149,40 +149,40 @@ extension ScreenshotCapture {
 
             // 3a. Switch Host dialog (clean Saved Hosts list + Add.../Remove/Close/Connect)
             appState.showMainWindow = false
-            appState.hostSwitcherSelectedIndex = 1
-            appState.hostSwitcherShowAdvancedLAN = false
-            appState.hostSwitcherKeyDraft = ""
-            appState.hostSwitcherLANURLDraft = ""
-            appState.showAddRemoteHostModal = false
-            appState.showHostSwitcher = true
+            appState.remoteHost.selectedIndex = 1
+            appState.remoteHost.showAdvancedLAN = false
+            appState.remoteHost.keyDraft = ""
+            appState.remoteHost.lanURLDraft = ""
+            appState.remoteHost.showAddHost = false
+            appState.remoteHost.showSwitcher = true
             SetWindowFocus.now(AfterTalkWindowID.hostSwitcher)
             await waitFrames(350)
             await snap("host-switcher-\(suffix).png", in: outputDir, focusedOnly: true)
 
             // 3b. Connect to Remote Host modal (opened from Switch Host -> Add..., collapsed)
-            appState.showHostSwitcher = false
-            appState.hostSwitcherShowAdvancedLAN = false
-            appState.hostSwitcherKeyDraft = ""
-            appState.hostSwitcherLANURLDraft = ""
-            appState.showAddRemoteHostModal = true
+            appState.remoteHost.showSwitcher = false
+            appState.remoteHost.showAdvancedLAN = false
+            appState.remoteHost.keyDraft = ""
+            appState.remoteHost.lanURLDraft = ""
+            appState.remoteHost.showAddHost = true
             SetWindowFocus.now(AfterTalkWindowID.addRemoteHost)
             await waitFrames(350)
             await snap("host-switcher-add-\(suffix).png", in: outputDir, focusedOnly: true)
 
             // 3c. Connect to Remote Host modal with Direct LAN Connection (Advanced) expanded
-            appState.hostSwitcherShowAdvancedLAN = true
-            appState.hostSwitcherKeyDraft = "aftadmin1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgp8v4k9m"
-            appState.hostSwitcherLANURLDraft = "wss://192.168.1.50:8749/ws"
+            appState.remoteHost.showAdvancedLAN = true
+            appState.remoteHost.keyDraft = "aftadmin1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgp8v4k9m"
+            appState.remoteHost.lanURLDraft = "wss://192.168.1.50:8749/ws"
             SetWindowFocus.now(AfterTalkWindowID.addRemoteHost)
             await waitFrames(350)
             await snap("host-switcher-advanced-\(suffix).png", in: outputDir, focusedOnly: true)
-            appState.showAddRemoteHostModal = false
-            appState.hostSwitcherShowAdvancedLAN = false
-            appState.hostSwitcherKeyDraft = ""
-            appState.hostSwitcherLANURLDraft = ""
+            appState.remoteHost.showAddHost = false
+            appState.remoteHost.showAdvancedLAN = false
+            appState.remoteHost.keyDraft = ""
+            appState.remoteHost.lanURLDraft = ""
 
             // 3d. Native TOFU Trust Certificate modal (default collapsed state)
-            appState.pendingTLSTrustPrompt = PendingTLSTrustPrompt(
+            appState.remoteHost.trustPrompt = PendingTLSTrustPrompt(
                 host: "192.168.1.50",
                 port: 8749,
                 webSocketURL: "wss://192.168.1.50:8749/ws",
@@ -197,54 +197,54 @@ extension ScreenshotCapture {
                 serialNumber: "4B:18:E2:09:7C:3A:D1:55",
                 isSelfSigned: true
             )
-            appState.showTrustCertificateDetails = false
+            appState.remoteHost.showTrustDetails = false
             SetWindowFocus.now(AfterTalkWindowID.trustCertificate)
             await waitFrames(350)
             await snap("trust-certificate-tofu-\(suffix).png", in: outputDir, focusedOnly: true)
 
             // 3e. Native TOFU Trust Certificate modal (View Certificate details expanded)
-            appState.showTrustCertificateDetails = true
+            appState.remoteHost.showTrustDetails = true
             SetWindowFocus.now(AfterTalkWindowID.trustCertificate)
             await waitFrames(350)
             await snap("trust-certificate-details-\(suffix).png", in: outputDir, focusedOnly: true)
-            appState.showTrustCertificateDetails = false
-            appState.pendingTLSTrustPrompt = nil
+            appState.remoteHost.showTrustDetails = false
+            appState.remoteHost.trustPrompt = nil
 
             // 4a. Choose Folder on Studio Pi (subfolder selected -> Choose "shares" | Cancel | Open)
-            appState.remoteFolderBrowser.hostName = "Studio Pi"
-            appState.remoteFolderBrowser.currentPath = "/srv/shares"
-            appState.remoteFolderBrowser.parentPath = "/srv"
-            appState.remoteFolderBrowser.allowedRoots = ["/srv/shares", "/srv/netboot"]
-            appState.remoteFolderBrowser.entries = [
+            appState.remoteHost.folderBrowser.hostName = "Studio Pi"
+            appState.remoteHost.folderBrowser.currentPath = "/srv/shares"
+            appState.remoteHost.folderBrowser.parentPath = "/srv"
+            appState.remoteHost.folderBrowser.allowedRoots = ["/srv/shares", "/srv/netboot"]
+            appState.remoteHost.folderBrowser.entries = [
                 RemoteHostDirectoryEntry(name: "Macintosh Garden", fullPath: "/srv/shares/Macintosh Garden", isDirectory: true, isReadable: true, isWritable: true),
                 RemoteHostDirectoryEntry(name: "System 7.5.5 Disks", fullPath: "/srv/shares/System 7.5.5 Disks", isDirectory: true, isReadable: true, isWritable: true),
                 RemoteHostDirectoryEntry(name: "Printed PDFs", fullPath: "/srv/shares/Printed PDFs", isDirectory: true, isReadable: true, isWritable: true),
                 RemoteHostDirectoryEntry(name: "MacOS922.iso", fullPath: "/srv/shares/MacOS922.iso", isDirectory: false, sizeBytes: 640_000_000, isReadable: true, isWritable: false),
             ]
-            appState.remoteFolderBrowser.selectedIndex = 0
-            appState.remoteFolderBrowser.isLoading = false
-            appState.remoteFolderBrowser.errorMessage = ""
-            appState.remoteFolderBrowser.isOpen = true
+            appState.remoteHost.folderBrowser.selectedIndex = 0
+            appState.remoteHost.folderBrowser.isLoading = false
+            appState.remoteHost.folderBrowser.errorMessage = ""
+            appState.remoteHost.folderBrowser.isOpen = true
             SetWindowFocus.now(AfterTalkWindowID.remoteFolderBrowser)
             await waitFrames(350)
             await snap("remote-folder-browser-\(suffix).png", in: outputDir, focusedOnly: true)
 
             // 4b. Choose Folder on Studio Pi (no selection -> Cancel | Choose)
-            appState.remoteFolderBrowser.selectedIndex = -1
+            appState.remoteHost.folderBrowser.selectedIndex = -1
             SetWindowFocus.now(AfterTalkWindowID.remoteFolderBrowser)
             await waitFrames(300)
             await snap("remote-folder-browser-choose-\(suffix).png", in: outputDir, focusedOnly: true)
-            appState.remoteFolderBrowser.isOpen = false
+            appState.remoteHost.folderBrowser.isOpen = false
         }
 
         // Clean teardown
-        appState.remoteFolderBrowser.isOpen = false
-        appState.showAddRemoteHostModal = false
-        appState.showHostSwitcher = false
+        appState.remoteHost.folderBrowser.isOpen = false
+        appState.remoteHost.showAddHost = false
+        appState.remoteHost.showSwitcher = false
         appState.showSettings = false
-        appState.hostSessionMode = .local
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        appState.remoteHost.sessionMode = .local
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         await waitFrames(150)
         Application.quit()
     }

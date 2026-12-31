@@ -12,6 +12,7 @@ import Foundation
 import AFPProtocol
 import AFPServer
 import Utilities
+import HostPolledExecutor
 
 // MARK: - Async JS Bridge Models & Errors
 
@@ -114,11 +115,11 @@ private struct WASIFSWriteResponse: Decodable {
 
 // MARK: - Singleton WASI <-> JS Request/Response Coordinator
 
-/// Coordinates asynchronous File System Access API RPC requests between Swift (`WASIReactorExecutor`)
+/// Coordinates asynchronous File System Access API RPC requests between Swift (`ReactorExecutor`)
 /// and `scripts/wasm/demo/fs-access-bridge.mjs` over the two-import (`wasi_fs_is_supported`,
 /// `wasi_fs_request`) / one-export (`wasi_fs_complete`) WASM ABI.
 ///
-/// WASI executes single-threaded cooperatively on `WASIReactorExecutor`, so dictionary access
+/// WASI executes single-threaded cooperatively on `ReactorExecutor`, so dictionary access
 /// is race-free; JS always delivers `wasi_fs_complete` from a Promise continuation (never
 /// re-entrantly inside `wasi_fs_request`).
 final class WASIFSAccessBridge: @unchecked Sendable {
@@ -1008,7 +1009,7 @@ func wasi_fs_request(
 
 /// Delivers the asynchronous result of a `wasi_fs_request` call from
 /// `scripts/wasm/demo/fs-access-bridge.mjs`, resumes the awaiting Swift continuation,
-/// and pumps `WASIReactorExecutor` so AFP replies leave without waiting for the next rAF.
+/// and pumps `ReactorExecutor` so AFP replies leave without waiting for the next rAF.
 @_expose(wasm, "wasi_fs_complete")
 @_cdecl("wasi_fs_complete")
 func wasi_fs_complete(
@@ -1032,7 +1033,7 @@ func wasi_fs_complete(
         json: jsonData,
         payload: payloadData
     )
-    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    _ = ReactorExecutor.shared.poll(budget: 4_000)
 }
 
 #endif

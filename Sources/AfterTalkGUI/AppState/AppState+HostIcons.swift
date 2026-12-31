@@ -60,8 +60,8 @@ extension AppState {
                 tcpHost: srv.host,
                 hostname: srv.displayName
             )
-            let devModel = bonjourBrowser.deviceModel(forHostName: srv.displayName)
-                ?? bonjourBrowser.deviceModel(forHostName: srv.serviceName)
+            let devModel = discovery.bonjour.deviceModel(forHostName: srv.displayName)
+                ?? discovery.bonjour.deviceModel(forHostName: srv.serviceName)
             resolved = VintageHardwareIconOverrideStore.resolveOverride(for: identity, in: overrides)
                 ?? VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
                     isDedicatedPrinter: false,
@@ -150,7 +150,7 @@ extension AppState {
         let hint = networkMapState.demoDeviceHints[host.name.lowercased()]
         if let detected = VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
             isDedicatedPrinter: false,
-            bonjourModel: bonjourBrowser.deviceModel(forHostName: host.name),
+            bonjourModel: discovery.bonjour.deviceModel(forHostName: host.name),
             machineType: matchedANA?.inventory?.machineModel ?? hint?.machineType,
             displayName: host.name
         ) {

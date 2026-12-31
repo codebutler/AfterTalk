@@ -27,8 +27,8 @@ extension SettingsScreen {
         if !printing.selectedInterface.isEmpty && printInterfaces.contains(printing.selectedInterface) {
             return printing.selectedInterface
         }
-        if !appState.selectedInterfaceName.isEmpty && printInterfaces.contains(appState.selectedInterfaceName) {
-            return appState.selectedInterfaceName
+        if !appState.links.defaultInterface.isEmpty && printInterfaces.contains(appState.links.defaultInterface) {
+            return appState.links.defaultInterface
         }
         return printInterfaces.first ?? ""
     }
@@ -607,7 +607,7 @@ extension SettingsScreen {
                     BeginDisabled(printing.isScanningAirPrintPrinters) { [self] in
                         let scanLabel = printing.isScanningAirPrintPrinters ? "Scanning..." : "Refresh"
                         Button("\(scanLabel)###ap_refresh", size: ImVec2(refreshW, 0)) { [self] in
-                            printing.mergeDiscoveredPrinters(appState.discoveredPrinters)
+                            printing.mergeDiscoveredPrinters(appState.chooserPrinters.printers)
                             printing.refreshAirPrintPrinters(
                                 availableInterfaces: printInterfaces,
                                 useXPC: appState.shouldUseHelper(forInterface: apIface)

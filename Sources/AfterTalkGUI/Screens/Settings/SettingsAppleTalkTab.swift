@@ -19,9 +19,9 @@ extension SettingsScreen {
 
     @UIBuilder func renderAppleTalkHeader(width: Float) -> Void {
         let scopeText: String = {
-            switch appState.browseScope {
+            switch appState.links.browseScope {
             case .automatic:
-                let count = max(appState.nbpBrowser.interfaceStatuses.count, appState.interfaceItems.count)
+                let count = max(appState.discovery.nbp.interfaceStatuses.count, appState.links.interfaceItems.count)
                 return count > 0
                     ? "Automatic (\(PlatinumForm.plural(count, "interface")))"
                     : "Automatic (All Active)"
@@ -81,8 +81,8 @@ extension SettingsScreen {
 
     @UIBuilder private func renderNetworkInterfacesTab(innerWidth: Float) -> Void {
         let labels = appState.mountLabels
-        let isAutomaticScope = (appState.browseScope == .automatic)
-        let statuses = appState.nbpBrowser.interfaceStatuses
+        let isAutomaticScope = (appState.links.browseScope == .automatic)
+        let statuses = appState.discovery.nbp.interfaceStatuses
         let statusByInterface: [String: InterfaceBrowseStatus] = Dictionary(
             uniqueKeysWithValues: statuses.map { ($0.interface, $0) }
         )
@@ -96,7 +96,7 @@ extension SettingsScreen {
             get: { isAutomaticScope },
             set: { newVal in
                 guard newVal != isAutomaticScope else { return }
-                appState.setAutomaticBrowseScope(newVal)
+                appState.links.setBrowsesAutomatically(newVal)
             }
         )
         Checkbox("Automatically use all active interfaces", value: autoBinding)
@@ -113,7 +113,7 @@ extension SettingsScreen {
         ContentRegion { [self] rem in
             let helperReserve: Float = needsHelperRow ? 32 : 0
             let tableH = max(120, rem.y - helperReserve)
-            let items = appState.interfaceItems
+            let items = appState.links.interfaceItems
 
             BeginDisabled(isAutomaticScope) { [self] in
                 ListFontScope { [self] in
@@ -138,19 +138,12 @@ extension SettingsScreen {
                         } else {
                             ForEachIndex(items.indices) { i in
                                 let item = items[i]
-                                let isChecked: Bool = {
-                                    switch appState.browseScope {
-                                    case .automatic:
-                                        return true
-                                    case .interfaces(let set):
-                                        return set.contains(item.bsdName)
-                                    }
-                                }()
+                                let isChecked = appState.links.isBrowsed(item.bsdName)
                                 let checkBinding = Binding<Bool>(
                                     get: { isChecked },
                                     set: { newVal in
                                         guard newVal != isChecked else { return }
-                                        appState.setInterfaceEnabled(item.bsdName, enabled: newVal)
+                                        appState.links.setBrowsed(item.bsdName, newVal)
                                     }
                                 )
                                 let st = statusByInterface[item.bsdName]
@@ -173,7 +166,7 @@ extension SettingsScreen {
                                             let base = st.serverCount > 0
                                                 ? "Browsing (\(PlatinumForm.plural(st.serverCount, "server")))"
                                                 : "Browsing"
-                                            if let router = appState.nbpBrowser.routerInfo(for: st.interface) {
+                                            if let router = appState.discovery.nbp.routerInfo(for: st.interface) {
                                                 if let zone = router.defaultZone, !zone.isEmpty {
                                                     return "\(base), Zone: \(zone)"
                                                 }
@@ -243,8 +236,8 @@ extension SettingsScreen {
         if labels.supportsLToUDP {
             PlatinumGroupBox("LocalTalk over UDP", width: innerWidth) { [self] in
                 let ltoUDPBinding = Binding<Bool>(
-                    get: { appState.enableLToUDP },
-                    set: { appState.setEnableLToUDP($0) }
+                    get: { appState.links.enableLToUDP },
+                    set: { appState.links.setEnableLToUDP($0) }
                 )
                 Checkbox("Enable LocalTalk over UDP", value: ltoUDPBinding)
                 Caption(labels.ltoUDPCaption, wrapped: true)
@@ -255,18 +248,18 @@ extension SettingsScreen {
 
         PlatinumGroupBox("TashTalk (USB LocalTalk)", width: innerWidth) { [self] in
             let tashTalkBinding = Binding<Bool>(
-                get: { appState.enableTashTalk },
-                set: { appState.setEnableTashTalk($0) }
+                get: { appState.links.enableTashTalk },
+                set: { appState.links.setEnableTashTalk($0) }
             )
             Checkbox("Enable TashTalk USB LocalTalk", value: tashTalkBinding)
             Caption("1,000,000 baud, 8N1, RTS/CTS hardware flow control (direct USB serial, no Helper required).", wrapped: true)
 
             Spacing()
 
-            let devices = appState.availableSerialDevices
+            let devices = appState.links.serialDevices
             let devicePathBinding = Binding<String>(
-                get: { appState.tashTalkDevicePath },
-                set: { appState.setTashTalkDevicePath($0) }
+                get: { appState.links.tashTalkDevice },
+                set: { appState.links.setTashTalkDevice($0) }
             )
             SerialDevicePicker(
                 id: "at_tashtalk",
@@ -275,13 +268,13 @@ extension SettingsScreen {
                 unselectedPlaceholder: "Select USB serial device...",
                 devices: devices,
                 devicePath: devicePathBinding,
-                useCustomPath: appState.$useCustomTashTalkPath,
+                useCustomPath: appState.links.$useCustomTashTalkPath,
                 labelColX: labelColX,
                 fieldWidth: max(120, boxInnerWidth - labelColX),
                 refreshWidth: 72,
                 onRefresh: { [self] in
                     appState.refreshSerialDevices()
-                    return appState.availableSerialDevices
+                    return appState.links.serialDevices
                 }
             )
         }
@@ -295,10 +288,8 @@ extension SettingsScreen {
 
         if labels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper {
             let accessBinding = Binding<Int32>(
-                get: { appState.networkAccessMode },
-                set: { newValue in
-                    appState.setNetworkAccessMode(newValue)
-                }
+                get: { appState.links.accessMode.rawValue },
+                set: { appState.links.setAccessMode(NetworkAccessMode(rawValue: $0) ?? .automatic) }
             )
             Text("Network Access:").alignTextToFramePadding()
             SameLine(offsetFromStartX: labelColX)
@@ -317,21 +308,15 @@ extension SettingsScreen {
         }
 
         let localNodeBinding = Binding<String>(
-            get: { appState.globalLocalNode },
-            set: { newValue in
-                let digitsOnly = String(newValue.filter(\.isNumber).prefix(3))
-                appState.globalLocalNode = digitsOnly
-                if appState.isGlobalLocalNodeValid {
-                    appState.persistAppleTalkPreferences()
-                }
-            }
+            get: { appState.links.localNode },
+            set: { appState.links.setLocalNode($0) }
         )
         Text("Local Node:").alignTextToFramePadding()
         SameLine(offsetFromStartX: labelColX)
         SetNextItemWidth(72)
         InputText("##at_panel_node", text: localNodeBinding)
         SameLine(spacing: 8)
-        if appState.isGlobalLocalNodeValid {
+        if appState.links.isLocalNodeValid {
             Caption("1–254 (default 1)").alignTextToFramePadding()
         } else {
             Text("Enter 1–254")
@@ -341,7 +326,7 @@ extension SettingsScreen {
     }
 
     private var accessModeDescription: String {
-        switch NetworkAccessMode(rawValue: appState.networkAccessMode) ?? .automatic {
+        switch appState.links.accessMode {
         case .automatic:
             return "Automatically routes physical Ethernet through AfterTalk Helper and virtual interfaces directly."
         case .direct:

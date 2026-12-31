@@ -54,161 +54,93 @@ extension BrowserSession {
     func downloadItem(_ item: AFPFileInfo, to localURL: URL) {
         guard !item.isDirectory, !isTransferring else { return }
         let total = item.totalForkLength
-        isTransferring = true
-        operationError = ""
-        transferStatusLabel = "Downloading..."
-        transferFileName = item.name
-        transferProgress = 0
-        transferBytesDone = 0
-        transferBytesTotal = total
-        transferRateBytesPerSec = 0
-
         let client = self.client
         let volumeID = self.volumeID
         let dirID = directoryID(for: item)
-        let startTime = Date()
-        let onBytes: @Sendable (Int64) -> Void = { [weak self] done in
-            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
-            let rate = Double(done) / elapsed
-            let frac = total > 0 ? min(1.0, Float(done) / Float(total)) : 1.0
-            Task { @MainActor in
-                self?.transferBytesDone = done
-                self?.transferRateBytesPerSec = rate
-                self?.transferProgress = frac
-            }
-        }
 
-        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
-            do {
-                try await Self.downloadSingleFile(
-                    client: client,
-                    volumeID: volumeID,
-                    directoryID: dirID,
-                    item: item,
-                    to: localURL,
-                    onBytes: onBytes
-                )
-                PlatformBridge.finalizeExportFile(at: localURL)
-            } catch is CancellationError {
-                // User cancelled
-            } catch {
-                await MainActor.run { [weak self] in
-                    self?.operationError = error.localizedDescription
-                    self?.onError?(error.localizedDescription)
-                }
-            }
-            await MainActor.run { [weak self] in
-                self?.isTransferring = false
-                self?.transferTask = nil
-            }
+        startTransfer("Downloading...", fileName: item.name, totalBytes: total) { onStatus in
+            let onBytes: @Sendable (Int64) -> Void = { onStatus(item.name, $0, total) }
+            try await Self.downloadSingleFile(
+                client: client,
+                volumeID: volumeID,
+                directoryID: dirID,
+                item: item,
+                to: localURL,
+                onBytes: onBytes
+            )
+            PlatformBridge.finalizeExportFile(at: localURL)
         }
     }
 
     /// Download one or more files and/or folders into a chosen local destination directory
     func downloadItems(_ targetItems: [AFPFileInfo], to destinationDirectoryURL: URL) {
         guard !targetItems.isEmpty, !isTransferring else { return }
-        isTransferring = true
-        operationError = ""
-        transferStatusLabel = "Downloading..."
-        transferFileName = targetItems.first?.name ?? ""
-        transferProgress = 0
-        transferBytesDone = 0
-        transferBytesTotal = 0
-        transferRateBytesPerSec = 0
-
         let client = self.client
         let volumeID = self.volumeID
         let pairs: [(item: AFPFileInfo, parentDirID: UInt32)] = operationItems(targetItems).map {
             ($0, $0.parentDirectoryID)
         }
-        let startTime = Date()
 
-        let onStatus: @Sendable (String, Int64, Int64) -> Void = { [weak self] name, done, total in
-            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
-            let rate = Double(done) / elapsed
-            let frac = total > 0 ? min(1.0, Float(done) / Float(total)) : 0
-            Task { @MainActor in
-                self?.transferFileName = name
-                self?.transferBytesDone = done
-                self?.transferBytesTotal = total
-                self?.transferRateBytesPerSec = rate
-                self?.transferProgress = frac
-            }
-        }
+        startTransfer("Downloading...", fileName: targetItems.first?.name ?? "", totalBytes: 0) { onStatus in
+            try FileManager.default.createDirectory(at: destinationDirectoryURL, withIntermediateDirectories: true)
+            let canonicalRoot = destinationDirectoryURL.standardizedFileURL.resolvingSymlinksInPath().path
 
-        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
-            do {
-                try FileManager.default.createDirectory(at: destinationDirectoryURL, withIntermediateDirectories: true)
-                let canonicalRoot = destinationDirectoryURL.standardizedFileURL.resolvingSymlinksInPath().path
-
-                var totalBytes: Int64 = 0
-                var countVisited: Set<UInt32> = []
-                for pair in pairs {
-                    if pair.item.isDirectory {
-                        countVisited.insert(pair.item.nodeID)
-                        let folderBytes = try await Self.measureDirectoryBytes(
-                            client: client, volumeID: volumeID,
-                            directoryID: pair.item.nodeID, depth: 0, visited: &countVisited
-                        )
-                        totalBytes = ForkLengths.sum(totalBytes, folderBytes)
-                    } else {
-                        totalBytes = ForkLengths.sum(totalBytes, pair.item.totalForkLength)
-                    }
-                }
-
-                let finalTotalBytes = totalBytes
-                var doneBytes: Int64 = 0
-                var dlVisited: Set<UInt32> = []
-                for pair in pairs {
-                    try Task.checkCancellation()
-                    let targetURL = try Self.newDownloadURL(
-                        canonicalRootPath: canonicalRoot,
-                        parentURL: destinationDirectoryURL,
-                        remoteName: pair.item.name
+            var totalBytes: Int64 = 0
+            var countVisited: Set<UInt32> = []
+            for pair in pairs {
+                if pair.item.isDirectory {
+                    countVisited.insert(pair.item.nodeID)
+                    let folderBytes = try await Self.measureDirectoryBytes(
+                        client: client, volumeID: volumeID,
+                        directoryID: pair.item.nodeID, depth: 0, visited: &countVisited
                     )
-                    if pair.item.isDirectory {
-                        dlVisited.insert(pair.item.nodeID)
-                        try await Self.downloadDirectoryRecursive(
-                            client: client, volumeID: volumeID,
-                            directoryID: pair.item.nodeID,
-                            canonicalRoot: canonicalRoot,
-                            to: targetURL,
-                            depth: 0,
-                            visited: &dlVisited,
-                            totalBytes: finalTotalBytes,
-                            doneBytes: &doneBytes,
-                            onStatus: onStatus
-                        )
-                    } else {
-                        let baseDone = doneBytes
-                        let itemName = pair.item.name
-                        onStatus(itemName, doneBytes, finalTotalBytes)
-                        try await Self.downloadSingleFile(
-                            client: client, volumeID: volumeID,
-                            directoryID: pair.parentDirID,
-                            item: pair.item,
-                            to: targetURL,
-                            onBytes: { fileBytes in
-                                onStatus(itemName, ForkLengths.sum(baseDone, fileBytes), finalTotalBytes)
-                            }
-                        )
-                        doneBytes = ForkLengths.sum(doneBytes, pair.item.totalForkLength)
-                        onStatus(itemName, doneBytes, finalTotalBytes)
-                    }
-                }
-                PlatformBridge.finalizeExportDirectory(at: destinationDirectoryURL)
-            } catch is CancellationError {
-                // User cancelled
-            } catch {
-                await MainActor.run { [weak self] in
-                    self?.operationError = error.localizedDescription
-                    self?.onError?(error.localizedDescription)
+                    totalBytes = ForkLengths.sum(totalBytes, folderBytes)
+                } else {
+                    totalBytes = ForkLengths.sum(totalBytes, pair.item.totalForkLength)
                 }
             }
-            await MainActor.run { [weak self] in
-                self?.isTransferring = false
-                self?.transferTask = nil
+
+            let finalTotalBytes = totalBytes
+            var doneBytes: Int64 = 0
+            var dlVisited: Set<UInt32> = []
+            for pair in pairs {
+                try Task.checkCancellation()
+                let targetURL = try Self.newDownloadURL(
+                    canonicalRootPath: canonicalRoot,
+                    parentURL: destinationDirectoryURL,
+                    remoteName: pair.item.name
+                )
+                if pair.item.isDirectory {
+                    dlVisited.insert(pair.item.nodeID)
+                    try await Self.downloadDirectoryRecursive(
+                        client: client, volumeID: volumeID,
+                        directoryID: pair.item.nodeID,
+                        canonicalRoot: canonicalRoot,
+                        to: targetURL,
+                        depth: 0,
+                        visited: &dlVisited,
+                        totalBytes: finalTotalBytes,
+                        doneBytes: &doneBytes,
+                        onStatus: onStatus
+                    )
+                } else {
+                    let baseDone = doneBytes
+                    let itemName = pair.item.name
+                    onStatus(itemName, doneBytes, finalTotalBytes)
+                    try await Self.downloadSingleFile(
+                        client: client, volumeID: volumeID,
+                        directoryID: pair.parentDirID,
+                        item: pair.item,
+                        to: targetURL,
+                        onBytes: { fileBytes in
+                            onStatus(itemName, ForkLengths.sum(baseDone, fileBytes), finalTotalBytes)
+                        }
+                    )
+                    doneBytes = ForkLengths.sum(doneBytes, pair.item.totalForkLength)
+                    onStatus(itemName, doneBytes, finalTotalBytes)
+                }
             }
+            PlatformBridge.finalizeExportDirectory(at: destinationDirectoryURL)
         }
     }
 
@@ -285,34 +217,10 @@ extension BrowserSession {
     /// Upload one or more local files and/or directories recursively into `currentDirectoryID`
     func uploadURLs(_ urls: [URL], autoDecodeArchives: Bool = false) {
         guard !urls.isEmpty, !isTransferring, !refuseIfReadOnly() else { return }
-        isTransferring = true
-        operationError = ""
-        transferStatusLabel = "Uploading..."
-        transferFileName = urls.first?.lastPathComponent ?? ""
-        transferDetailText = ""
-        transferProgress = 0
-        transferBytesDone = 0
-        transferBytesTotal = 0
-        transferRateBytesPerSec = 0
-
         let client = self.client
         let volumeID = self.volumeID
         let rootDirID = self.currentDirectoryID
         let existingNames = Set(allItems.map { $0.name.lowercased() })
-        let startTime = Date()
-
-        let onStatus: @Sendable (String, Int64, Int64) -> Void = { [weak self] name, done, total in
-            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
-            let rate = Double(done) / elapsed
-            let frac = total > 0 ? min(1.0, Float(done) / Float(total)) : 1.0
-            Task { @MainActor in
-                self?.transferFileName = name
-                self?.transferBytesDone = done
-                self?.transferBytesTotal = total
-                self?.transferRateBytesPerSec = rate
-                self?.transferProgress = frac
-            }
-        }
 
         let onLayerSummary: @Sendable (String) -> Void = { [weak self] chain in
             Task { @MainActor in
@@ -327,42 +235,26 @@ extension BrowserSession {
             }
         }
 
-        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
-            do {
-                let totalBytes = Self.measureLocalURLs(urls, enclosing: [])
-                let longNames = await client.afpVersion >= .afp30
-                var doneBytes: Int64 = 0
-                var usedNames = existingNames
-                for url in urls {
-                    try Task.checkCancellation()
-                    try await Self.uploadURLRecursive(
-                        client: client, volumeID: volumeID,
-                        directoryID: rootDirID, localURL: url, enclosing: [],
-                        autoDecodeArchives: autoDecodeArchives, longNames: longNames,
-                        usedLowercasedNames: &usedNames,
-                        totalBytes: totalBytes, doneBytes: &doneBytes,
-                        onStatus: onStatus,
-                        onLayerSummary: onLayerSummary,
-                        onUnpackFinished: onUnpackFinished
-                    )
-                }
-                await MainActor.run { [weak self] in
-                    self?.refresh()
-                }
-            } catch is CancellationError {
-                await MainActor.run { [weak self] in
-                    self?.refresh()
-                }
-            } catch {
-                await MainActor.run { [weak self] in
-                    self?.operationError = error.localizedDescription
-                    self?.onError?(error.localizedDescription)
-                }
+        startTransfer("Uploading...", fileName: urls.first?.lastPathComponent ?? "", totalBytes: 0, refreshWhenCancelled: true) { [weak self] onStatus in
+            let totalBytes = Self.measureLocalURLs(urls, enclosing: [])
+            let longNames = await client.afpVersion >= .afp30
+            var doneBytes: Int64 = 0
+            var usedNames = existingNames
+            for url in urls {
+                try Task.checkCancellation()
+                try await Self.uploadURLRecursive(
+                    client: client, volumeID: volumeID,
+                    directoryID: rootDirID, localURL: url, enclosing: [],
+                    autoDecodeArchives: autoDecodeArchives, longNames: longNames,
+                    usedLowercasedNames: &usedNames,
+                    totalBytes: totalBytes, doneBytes: &doneBytes,
+                    onStatus: onStatus,
+                    onLayerSummary: onLayerSummary,
+                    onUnpackFinished: onUnpackFinished
+                )
             }
             await MainActor.run { [weak self] in
-                self?.isTransferring = false
-                self?.transferDetailText = ""
-                self?.transferTask = nil
+                self?.refresh()
             }
         }
     }

@@ -49,7 +49,7 @@ struct RemoteAdminKeyInputPanel: Screen {
 
     @UIBuilder var body: Void {
         let multilineHeight: Float = 58
-        let keyEmpty = appState.hostSwitcherKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let keyEmpty = appState.remoteHost.keyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let allowDirectLAN = !PlatformBridge.isBrowserHosted
 
         GenevaScope {
@@ -68,14 +68,14 @@ struct RemoteAdminKeyInputPanel: Screen {
         let boxOrigin = UI.cursorScreenPos
         InputTextMultiline(
             "##\(idPrefix)_admin_key",
-            text: appState.$hostSwitcherKeyDraft,
+            text: appState.remoteHost.$keyDraft,
             bufferSize: 1024,
             size: ImVec2(width, multilineHeight),
             flags: ImGuiInputTextFlags(ImGuiInputTextFlags_WordWrap.rawValue)
         )
 
         // Subtle Platinum placeholder text inside the 3-line well when empty
-        if appState.hostSwitcherKeyDraft.isEmpty {
+        if appState.remoteHost.keyDraft.isEmpty {
             let hintText = "aftadmin1..."
             let dark = UI.isDarkMode
             let hintCol: ImU32 = dark ? IM_COL32(0x88, 0x88, 0x98, 255) : IM_COL32(0x88, 0x88, 0x88, 255)
@@ -104,15 +104,15 @@ struct RemoteAdminKeyInputPanel: Screen {
         let connectBtnW: Float = 96
         if allowDirectLAN {
             SetCursorPos(ImVec2(rowOrigin.x, rowOrigin.y + 3))
-            DisclosureTriangle("\(idPrefix)_adv_lan_tri", isOpen: appState.hostSwitcherShowAdvancedLAN, size: 14) { [self] in
-                appState.hostSwitcherShowAdvancedLAN.toggle()
+            DisclosureTriangle("\(idPrefix)_adv_lan_tri", isOpen: appState.remoteHost.showAdvancedLAN, size: 14) { [self] in
+                appState.remoteHost.showAdvancedLAN.toggle()
             }
             SameLine(spacing: 6)
             TapArea("##\(idPrefix)_adv_lan_lbl", size: ImVec2(220, 16)) {
                 Caption("Direct LAN Connection (Advanced)")
             }
             .onTap { [self] in
-                appState.hostSwitcherShowAdvancedLAN.toggle()
+                appState.remoteHost.showAdvancedLAN.toggle()
             }
         }
 
@@ -120,7 +120,7 @@ struct RemoteAdminKeyInputPanel: Screen {
             SetCursorPos(ImVec2(rowOrigin.x + width - connectBtnW, rowOrigin.y))
             BeginDisabled(keyEmpty) {
                 Button("Connect##\(idPrefix)_connect", size: ImVec2(connectBtnW, 0)) { [self] in
-                    if appState.connectWithAdminKey(appState.hostSwitcherKeyDraft) {
+                    if appState.remoteHost.connectWithAdminKey(appState.remoteHost.keyDraft) {
                         onConnected?()
                     }
                 }
@@ -128,7 +128,7 @@ struct RemoteAdminKeyInputPanel: Screen {
         }
 
         // Hidden-by-default native-only direct LAN WebSocket URL input (TLS uses TOFU certificate verification)
-        if allowDirectLAN && appState.hostSwitcherShowAdvancedLAN {
+        if allowDirectLAN && appState.remoteHost.showAdvancedLAN {
             Spacing()
             let indentX = rowOrigin.x + 14
             let rightEdge = rowOrigin.x + width
@@ -153,16 +153,16 @@ struct RemoteAdminKeyInputPanel: Screen {
             InputTextWithHint(
                 "##\(idPrefix)_lan_url",
                 hint: "wss://192.168.1.50:8749/ws",
-                text: appState.$hostSwitcherLANURLDraft
+                text: appState.remoteHost.$lanURLDraft
             )
             if showConnectButton {
                 SameLine()
                 SetCursorPosX(rightEdge - lanBtnW)
-                BeginDisabled(appState.hostSwitcherLANURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                BeginDisabled(appState.remoteHost.lanURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                     Button("Connect##\(idPrefix)_connect_lan", size: ImVec2(lanBtnW, 0)) { [self] in
-                        if appState.connectViaDirectLAN(
-                            urlString: appState.hostSwitcherLANURLDraft,
-                            adminKey: appState.hostSwitcherKeyDraft,
+                        if appState.remoteHost.connectViaDirectLAN(
+                            urlString: appState.remoteHost.lanURLDraft,
+                            adminKey: appState.remoteHost.keyDraft,
                             onConnected: onConnected
                         ) {
                             onConnected?()
@@ -190,15 +190,15 @@ struct AddRemoteHostDialog: Screen {
     )
 
     @UIBuilder var body: Void {
-        let hasError = !appState.hostSwitcherError.isEmpty
-        let trimmedKey = appState.hostSwitcherKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedLAN = appState.hostSwitcherLANURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let useDirectLAN = appState.hostSwitcherShowAdvancedLAN && !trimmedLAN.isEmpty
+        let hasError = !appState.remoteHost.errorMessage.isEmpty
+        let trimmedKey = appState.remoteHost.keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLAN = appState.remoteHost.lanURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let useDirectLAN = appState.remoteHost.showAdvancedLAN && !trimmedLAN.isEmpty
         let canConnect = !trimmedKey.isEmpty || useDirectLAN
 
         Window(
             "Connect to Remote Host\(AfterTalkWindowID.addRemoteHost)",
-            open: appState.$showAddRemoteHostModal,
+            open: appState.remoteHost.$showAddHost,
             size: ImVec2(dialogWidth, 0),
             sizeCondition: .always,
             minSize: ImVec2(dialogWidth, 0),
@@ -207,7 +207,7 @@ struct AddRemoteHostDialog: Screen {
             flags: windowFlags
         ) { [self] in
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
-                appState.showAddRemoteHostModal = false
+                appState.remoteHost.showAddHost = false
             }
 
             let innerW = UI.contentRegionAvail.x
@@ -221,7 +221,7 @@ struct AddRemoteHostDialog: Screen {
 
             if hasError {
                 Spacing()
-                Text(appState.hostSwitcherError)
+                Text(appState.remoteHost.errorMessage)
                     .wrapped()
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
@@ -229,16 +229,16 @@ struct AddRemoteHostDialog: Screen {
             DialogButtonBar(
                 trailing: [
                     DialogButton("Cancel", minWidth: 82) { [self] in
-                        appState.showAddRemoteHostModal = false
+                        appState.remoteHost.showAddHost = false
                     },
                     DialogButton("Connect", minWidth: 96, enabled: canConnect, isDefault: true) { [self] in
                         if useDirectLAN {
-                            _ = appState.connectViaDirectLAN(
-                                urlString: appState.hostSwitcherLANURLDraft,
-                                adminKey: appState.hostSwitcherKeyDraft
+                            _ = appState.remoteHost.connectViaDirectLAN(
+                                urlString: appState.remoteHost.lanURLDraft,
+                                adminKey: appState.remoteHost.keyDraft
                             )
                         } else {
-                            _ = appState.connectWithAdminKey(appState.hostSwitcherKeyDraft)
+                            _ = appState.remoteHost.connectWithAdminKey(appState.remoteHost.keyDraft)
                         }
                     },
                 ],
@@ -264,7 +264,7 @@ struct HostSwitcherDialog: Screen {
 
     @UIBuilder var body: Void {
         let isStandaloneBrowserAdmin = PlatformBridge.isBrowserHosted && !appState.showMainWindow
-        let hasError = !appState.hostSwitcherError.isEmpty
+        let hasError = !appState.remoteHost.errorMessage.isEmpty
 
         let title = isStandaloneBrowserAdmin
             ? "Connect to Remote Host\(AfterTalkWindowID.hostSwitcher)"
@@ -280,7 +280,7 @@ struct HostSwitcherDialog: Screen {
 
         Window(
             title,
-            open: isStandaloneBrowserAdmin ? nil : appState.$showHostSwitcher,
+            open: isStandaloneBrowserAdmin ? nil : appState.remoteHost.$showSwitcher,
             size: ImVec2(dialogWidth, 0),
             sizeCondition: .always,
             position: centeredPos,
@@ -292,7 +292,7 @@ struct HostSwitcherDialog: Screen {
         ) { [self] in
             if !isStandaloneBrowserAdmin {
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) { [self] in
-                    appState.showHostSwitcher = false
+                    appState.remoteHost.showSwitcher = false
                 }
             }
 
@@ -309,17 +309,17 @@ struct HostSwitcherDialog: Screen {
                     )
                 }
 
-                if !appState.savedRemoteHosts.isEmpty {
+                if !appState.remoteHost.savedHosts.isEmpty {
                     Spacing()
                     PlatinumGroupBox("Saved Hosts", width: innerW) { [self] in
                         renderSavedHostsTable(width: innerW - 20, height: 122, isStandaloneBrowserAdmin: true)
                         Spacing()
-                        let selIdx = Int(appState.hostSwitcherSelectedIndex)
-                        let canConnectOrRemove = selIdx >= 0 && selIdx < appState.savedRemoteHosts.count
+                        let selIdx = Int(appState.remoteHost.selectedIndex)
+                        let canConnectOrRemove = selIdx >= 0 && selIdx < appState.remoteHost.savedHosts.count
                         BeginDisabled(!canConnectOrRemove) {
                             Button("Connect", size: ImVec2(96, 0)) { [self] in
                                 if canConnectOrRemove {
-                                    appState.connectSavedRemoteHost(appState.savedRemoteHosts[selIdx])
+                                    appState.remoteHost.connectSavedHost(appState.remoteHost.savedHosts[selIdx])
                                 }
                             }
                         }
@@ -327,9 +327,9 @@ struct HostSwitcherDialog: Screen {
                         BeginDisabled(!canConnectOrRemove) {
                             Button("Remove", size: ImVec2(84, 0)) { [self] in
                                 if canConnectOrRemove {
-                                    let id = appState.savedRemoteHosts[selIdx].id
-                                    appState.removeSavedRemoteHost(id: id)
-                                    appState.hostSwitcherSelectedIndex = 0
+                                    let id = appState.remoteHost.savedHosts[selIdx].id
+                                    appState.remoteHost.removeSavedHost(id: id)
+                                    appState.remoteHost.selectedIndex = 0
                                 }
                             }
                         }
@@ -338,15 +338,15 @@ struct HostSwitcherDialog: Screen {
 
                 if hasError {
                     Spacing()
-                    Text(appState.hostSwitcherError)
+                    Text(appState.remoteHost.errorMessage)
                         .wrapped()
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                 }
             } else {
                 // Native desktop Switch Host dialog: clean Saved Hosts list + Add... modal trigger
-                let selIdx = Int(appState.hostSwitcherSelectedIndex)
+                let selIdx = Int(appState.remoteHost.selectedIndex)
                 let remoteIdx = selIdx - 1
-                let canRemove = remoteIdx >= 0 && remoteIdx < appState.savedRemoteHosts.count
+                let canRemove = remoteIdx >= 0 && remoteIdx < appState.remoteHost.savedHosts.count
                 let canConnect = (selIdx == 0) || canRemove
 
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
@@ -360,7 +360,7 @@ struct HostSwitcherDialog: Screen {
 
                 if hasError {
                     Spacing()
-                    Text(appState.hostSwitcherError)
+                    Text(appState.remoteHost.errorMessage)
                         .wrapped()
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                 }
@@ -368,19 +368,19 @@ struct HostSwitcherDialog: Screen {
                 DialogButtonBar(
                     leading: [
                         DialogButton("Add...", minWidth: 82) { [self] in
-                            appState.openAddRemoteHostDialog()
+                            appState.remoteHost.openAddHost()
                         },
                         DialogButton("Remove", minWidth: 82, enabled: canRemove) { [self] in
                             if canRemove {
-                                let id = appState.savedRemoteHosts[remoteIdx].id
-                                appState.removeSavedRemoteHost(id: id)
-                                appState.hostSwitcherSelectedIndex = 0
+                                let id = appState.remoteHost.savedHosts[remoteIdx].id
+                                appState.remoteHost.removeSavedHost(id: id)
+                                appState.remoteHost.selectedIndex = 0
                             }
                         },
                     ],
                     trailing: [
                         DialogButton("Close", minWidth: 82) { [self] in
-                            appState.showHostSwitcher = false
+                            appState.remoteHost.showSwitcher = false
                         },
                         DialogButton("Connect", minWidth: 92, enabled: canConnect, isDefault: true) { [self] in
                             connectSelectedHost(selIdx: selIdx, remoteIdx: remoteIdx)
@@ -395,10 +395,10 @@ struct HostSwitcherDialog: Screen {
 
     private func connectSelectedHost(selIdx: Int, remoteIdx: Int) {
         if selIdx == 0 {
-            appState.disconnectRemoteHost()
-            appState.showHostSwitcher = false
-        } else if remoteIdx >= 0 && remoteIdx < appState.savedRemoteHosts.count {
-            appState.connectSavedRemoteHost(appState.savedRemoteHosts[remoteIdx])
+            appState.remoteHost.disconnect()
+            appState.remoteHost.showSwitcher = false
+        } else if remoteIdx >= 0 && remoteIdx < appState.remoteHost.savedHosts.count {
+            appState.remoteHost.connectSavedHost(appState.remoteHost.savedHosts[remoteIdx])
         }
     }
 
@@ -412,7 +412,7 @@ struct HostSwitcherDialog: Screen {
         #else
         let localLabel = "This Computer"
         #endif
-        let isLocalActive = !appState.hostSessionMode.isRemote
+        let isLocalActive = !appState.remoteHost.sessionMode.isRemote
 
         ListFontScope {
             Table(
@@ -429,7 +429,7 @@ struct HostSwitcherDialog: Screen {
 
                 if !isStandaloneBrowserAdmin {
                     // Row 0: Local machine
-                    let localSelected = (appState.hostSwitcherSelectedIndex == 0)
+                    let localSelected = (appState.remoteHost.selectedIndex == 0)
                     let localCol = UI.platinumRowTextColor(selected: localSelected)
                     TableNextRow()
                     if localSelected {
@@ -441,12 +441,12 @@ struct HostSwitcherDialog: Screen {
                     TableNextColumn()
                     let localDisplay = isLocalActive ? "\(localLabel) (Local, Active)" : "\(localLabel) (Local)"
                     Selectable("\(localDisplay)##host_local", selected: .constant(localSelected), flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue | ImGuiSelectableFlags_AllowDoubleClick.rawValue)) { [self] in
-                        appState.hostSwitcherSelectedIndex = 0
+                        appState.remoteHost.selectedIndex = 0
                     }
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), localCol)
                     .onDoubleClicked { [self] in
-                        appState.disconnectRemoteHost()
-                        appState.showHostSwitcher = false
+                        appState.remoteHost.disconnect()
+                        appState.remoteHost.showSwitcher = false
                     }
                     TableNextColumn()
                     Text("Local").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), localCol)
@@ -456,11 +456,11 @@ struct HostSwitcherDialog: Screen {
 
                 // Rows for saved remote hosts
                 let indexOffset = isStandaloneBrowserAdmin ? 0 : 1
-                ForEachIndex(0..<appState.savedRemoteHosts.count) { i in
-                    let host = appState.savedRemoteHosts[i]
+                ForEachIndex(0..<appState.remoteHost.savedHosts.count) { i in
+                    let host = appState.remoteHost.savedHosts[i]
                     let rowIdx = Int32(i + indexOffset)
-                    let isSelected = (appState.hostSwitcherSelectedIndex == rowIdx)
-                    let isActive = appState.hostSessionMode.remoteSession?.savedHostID == host.id
+                    let isSelected = (appState.remoteHost.selectedIndex == rowIdx)
+                    let isActive = appState.remoteHost.sessionMode.remoteSession?.savedHostID == host.id
                     let rowCol = UI.platinumRowTextColor(selected: isSelected)
                     TableNextRow()
                     if isSelected {
@@ -472,11 +472,11 @@ struct HostSwitcherDialog: Screen {
                     TableNextColumn()
                     let title = isActive ? "\(host.hostName) (Active)" : host.hostName
                     Selectable("\(title)##host_\(host.id)", selected: .constant(isSelected), flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue | ImGuiSelectableFlags_AllowDoubleClick.rawValue)) { [self] in
-                        appState.hostSwitcherSelectedIndex = rowIdx
+                        appState.remoteHost.selectedIndex = rowIdx
                     }
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
                     .onDoubleClicked { [self] in
-                        appState.connectSavedRemoteHost(host)
+                        appState.remoteHost.connectSavedHost(host)
                     }
                     TableNextColumn()
                     Text(host.preferredTransport.displayLabel).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)

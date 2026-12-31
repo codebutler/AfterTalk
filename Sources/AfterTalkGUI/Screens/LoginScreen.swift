@@ -32,25 +32,25 @@ struct LoginScreen: Screen {
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .login }
 
-            let trimmedUser = state.username.trimmingCharacters(in: .whitespacesAndNewlines)
-            let canConnect = !state.isConnecting
-                && !state.showChangePasswordModal
-                && (state.loginMode == 0 || !trimmedUser.isEmpty)
-            let canChangePassword = state.loginServerSupportsChangePassword
-                && state.loginMode == 1
+            let trimmedUser = state.login.username.trimmingCharacters(in: .whitespacesAndNewlines)
+            let canConnect = !state.login.isConnecting
+                && !state.login.changePassword.isOpen
+                && (state.login.mode == 0 || !trimmedUser.isEmpty)
+            let canChangePassword = state.login.supportsChangePassword
+                && state.login.mode == 1
                 && !trimmedUser.isEmpty
-                && !state.isConnecting
-                && !state.showChangePasswordModal
+                && !state.login.isConnecting
+                && !state.login.changePassword.isOpen
 
-            if !state.showChangePasswordModal {
+            if !state.login.changePassword.isOpen {
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
-                    state.cancelLogin()
+                    state.login.cancel()
                 }
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
-                    if canConnect { state.connectToServer(server) }
+                    if canConnect { state.login.connect(to: server) }
                 }
                 KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
-                    if canConnect { state.connectToServer(server) }
+                    if canConnect { state.login.connect(to: server) }
                 }
             }
 
@@ -68,34 +68,34 @@ struct LoginScreen: Screen {
 
             Spacing()
 
-            RadioButtonInt("Guest", value: state.$loginMode, buttonValue: 0)
-            RadioButtonInt("Registered User", value: state.$loginMode, buttonValue: 1)
+            RadioButtonInt("Guest", value: state.login.$mode, buttonValue: 0)
+            RadioButtonInt("Registered User", value: state.login.$mode, buttonValue: 1)
 
             Spacing()
 
             // Indented under Registered User, aligned to one right edge
             let indentX: Float = startX + 20
 
-            BeginDisabled(state.loginMode != 1 || state.showChangePasswordModal) { [self] in
+            BeginDisabled(state.login.mode != 1 || state.login.changePassword.isOpen) { [self] in
                 FormGrid(labels: ["Name:", "Password:"], startX: indentX, rightEdgeX: rightEdgeX, gap: 10, minFieldWidth: 120) { [self] form in
                     form.row("Name:") {
-                        if UI.isWindowAppearing && state.loginMode == 1 && state.username.isEmpty {
+                        if UI.isWindowAppearing && state.login.mode == 1 && state.login.username.isEmpty {
                             SetKeyboardFocusHere()
                         }
-                        InputText("##username", text: state.$username)
+                        InputText("##username", text: state.login.$username)
                             .onSubmit { [self] in
-                                if canConnect { state.connectToServer(server) }
+                                if canConnect { state.login.connect(to: server) }
                             }
                     }
 
                     form.row("Password:") {
-                        if UI.isWindowAppearing && state.loginMode == 1 && !state.username.isEmpty {
+                        if UI.isWindowAppearing && state.login.mode == 1 && !state.login.username.isEmpty {
                             SetKeyboardFocusHere()
                         }
-                        InputText("##password", text: state.$password,
+                        InputText("##password", text: state.login.$password,
                                   flags: Int32(ImGuiInputTextFlags_Password.rawValue))
                             .onSubmit { [self] in
-                                if canConnect { state.connectToServer(server) }
+                                if canConnect { state.login.connect(to: server) }
                             }
                     }
                 }
@@ -103,22 +103,22 @@ struct LoginScreen: Screen {
                 if let savePasswordLabel = state.mountLabels.savePasswordLabel {
                     Spacing()
                     SetCursorPosX(indentX)
-                    Checkbox(savePasswordLabel, value: state.$savePassword)
+                    Checkbox(savePasswordLabel, value: state.login.$savePassword)
                 }
             }
 
-            if !state.loginStatusNote.isEmpty {
+            if !state.login.statusNote.isEmpty {
                 Spacing()
                 SetCursorPosX(indentX)
-                Caption(state.loginStatusNote, wrapped: true)
+                Caption(state.login.statusNote, wrapped: true)
             }
 
             // Classic Mac OS 9 AppleShare Chooser layout: leading "Change Password..." when
             // server advertises SupportsChgPwd (0x0002), trailing "Cancel" & default "Connect".
-            let leadingButtons: [DialogButton] = state.loginServerSupportsChangePassword
+            let leadingButtons: [DialogButton] = state.login.supportsChangePassword
                 ? [
                     DialogButton("Change Password...", minWidth: 146, enabled: canChangePassword) { [self] in
-                        state.openChangePasswordDialog()
+                        state.login.openChangePassword()
                     }
                 ]
                 : []
@@ -126,11 +126,11 @@ struct LoginScreen: Screen {
             DialogButtonBar(
                 leading: leadingButtons,
                 trailing: [
-                    DialogButton("Cancel", minWidth: 84, enabled: !state.showChangePasswordModal) { [self] in
-                        state.cancelLogin()
+                    DialogButton("Cancel", minWidth: 84, enabled: !state.login.changePassword.isOpen) { [self] in
+                        state.login.cancel()
                     },
-                    DialogButton(state.isConnecting ? "Connecting..." : "Connect", minWidth: 92, enabled: canConnect, isDefault: !state.showChangePasswordModal) { [self] in
-                        state.connectToServer(server)
+                    DialogButton(state.login.isConnecting ? "Connecting..." : "Connect", minWidth: 92, enabled: canConnect, isDefault: !state.login.changePassword.isOpen) { [self] in
+                        state.login.connect(to: server)
                     }
                 ],
                 width: availW

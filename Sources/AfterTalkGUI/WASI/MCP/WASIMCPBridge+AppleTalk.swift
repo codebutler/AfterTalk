@@ -59,7 +59,7 @@ extension WASIMCPBridge {
                 queryTimeout: .milliseconds(450)
             ), !zoneRes.zones.isEmpty {
                 queryZones = zoneRes.zones
-            } else if let known = boundAppState?.nbpBrowser.availableZones, !known.isEmpty {
+            } else if let known = boundAppState?.discovery.nbp.availableZones, !known.isEmpty {
                 queryZones = known
             }
         }
@@ -107,7 +107,7 @@ extension WASIMCPBridge {
             )
         }
 
-        if let cached = boundAppState?.nbpBrowser.allEntries {
+        if let cached = boundAppState?.discovery.nbp.allEntries {
             for e in cached {
                 let objMatch = nbpObject == "=" || AppleTalkNameCodec.equalsCaseInsensitive(e.object, nbpObject)
                 let typeMatch = nbpType == "=" || AppleTalkNameCodec.equalsCaseInsensitive(e.type, nbpType)

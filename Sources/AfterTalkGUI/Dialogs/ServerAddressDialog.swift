@@ -24,9 +24,9 @@ struct ServerAddressDialog: Screen {
     )
 
     @UIBuilder var body: Void {
-        if state.showServerAddressModal {
+        if state.addressDraft.isOpen {
             Window("Connect To Server\(AfterTalkWindowID.serverAddress)",
-                   open: state.$showServerAddressModal,
+                   open: state.addressDraft.$isOpen,
                    size: ImVec2(dialogWidth, 0),
                    sizeCondition: .always,
                    isModal: true,
@@ -36,20 +36,17 @@ struct ServerAddressDialog: Screen {
                 }
 
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
-                    state.addressDraftError = ""
-                    state.showServerAddressModal = false
+                    state.addressDraft.close()
                 }
 
                 let transportBinding = Binding<Int32>(
-                    get: { state.addressDraftTransport },
+                    get: { state.addressDraft.transport },
                     set: { newValue in
-                        state.addressDraftTransport = newValue
-                        state.addressDraftError = ""
-                        state.persistAddressDraftTransport()
+                        state.addressDraft.selectTransport(newValue)
                     }
                 )
 
-                let transport = ServerAddressTransport(rawValue: state.addressDraftTransport) ?? .tcp
+                let transport = state.addressDraft.selectedTransport
                 let startX = UI.cursorPos.x
                 let availW = UI.contentRegionAvail.x
                 let labelColX = PlatinumForm.labelColumnX(
@@ -86,13 +83,13 @@ struct ServerAddressDialog: Screen {
                         SetKeyboardFocusHere()
                     }
                     SetNextItemWidth(fieldWidth)
-                    InputTextWithHint("##addr_tcp_host", hint: "192.168.1.10 or hostname", text: state.$addressDraftHost)
+                    InputTextWithHint("##addr_tcp_host", hint: "192.168.1.10 or hostname", text: state.addressDraft.$host)
                         .onSubmit { [self] in submitIfValid() }
 
                     Text("Port:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
                     SetNextItemWidth(84)
-                    InputTextWithHint("##addr_tcp_port", hint: "548", text: state.$addressDraftPort)
+                    InputTextWithHint("##addr_tcp_port", hint: "548", text: state.addressDraft.$port)
                         .onSubmit { [self] in submitIfValid() }
 
                     Spacing()
@@ -103,8 +100,8 @@ struct ServerAddressDialog: Screen {
                     SameLine(offsetFromStartX: labelColX)
                     NetworkInterfacePicker(
                         "##addr_at_iface",
-                        items: state.interfaceItems,
-                        selectedBSDName: state.$addressDraftInterface,
+                        items: state.links.interfaceItems,
+                        selectedBSDName: state.addressDraft.$interface,
                         width: fieldWidth
                     )
 
@@ -114,7 +111,7 @@ struct ServerAddressDialog: Screen {
                         SetKeyboardFocusHere()
                     }
                     SetNextItemWidth(fieldWidth)
-                    InputTextWithHint("##addr_at_target", hint: "65280.128.250", text: state.$addressDraftAppleTalk)
+                    InputTextWithHint("##addr_at_target", hint: "65280.128.250", text: state.addressDraft.$appleTalk)
                         .onSubmit { [self] in submitIfValid() }
 
                     Spacing()
@@ -127,20 +124,20 @@ struct ServerAddressDialog: Screen {
                         SetKeyboardFocusHere()
                     }
                     SetNextItemWidth(fieldWidth)
-                    InputTextWithHint("##addr_ltoudp_target", hint: "0.142.250", text: state.$addressDraftLToUDPTarget)
+                    InputTextWithHint("##addr_ltoudp_target", hint: "0.142.250", text: state.addressDraft.$ltoUDPTarget)
                         .onSubmit { [self] in submitIfValid() }
 
                     Text("Multicast Group:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
                     SetNextItemWidth(124)
-                    InputText("##addr_ltoudp_group", text: state.$addressDraftLToUDPGroup)
+                    InputText("##addr_ltoudp_group", text: state.addressDraft.$ltoUDPGroup)
                         .onSubmit { [self] in submitIfValid() }
                     SameLine(spacing: 10)
                     Text("Port:").alignTextToFramePadding()
                     SameLine(spacing: 6)
                     let portW = max(56, rightEdgeX - (labelColX + 124 + 10 + UI.calcTextSize("Port:").x + 6))
                     SetNextItemWidth(portW)
-                    InputTextWithHint("##addr_ltoudp_port", hint: "1954", text: state.$addressDraftLToUDPPort)
+                    InputTextWithHint("##addr_ltoudp_port", hint: "1954", text: state.addressDraft.$ltoUDPPort)
                         .onSubmit { [self] in submitIfValid() }
 
                     Spacing()
@@ -153,13 +150,13 @@ struct ServerAddressDialog: Screen {
                         SetKeyboardFocusHere()
                     }
                     SetNextItemWidth(fieldWidth)
-                    InputTextWithHint("##addr_aurp_peer", hint: "router.example.com or IP[:387]", text: state.$addressDraftAURPPeer)
+                    InputTextWithHint("##addr_aurp_peer", hint: "router.example.com or IP[:387]", text: state.addressDraft.$aurpPeer)
                         .onSubmit { [self] in submitIfValid() }
 
                     Text("Address:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
                     SetNextItemWidth(fieldWidth)
-                    InputTextWithHint("##addr_aurp_target", hint: "200.42.250", text: state.$addressDraftAURPTarget)
+                    InputTextWithHint("##addr_aurp_target", hint: "200.42.250", text: state.addressDraft.$aurpTarget)
                         .onSubmit { [self] in submitIfValid() }
 
                     Spacing()
@@ -171,15 +168,15 @@ struct ServerAddressDialog: Screen {
                         fieldLabel: "USB Device:",
                         emptyPlaceholder: "No USB serial devices detected",
                         unselectedPlaceholder: "Select USB serial device...",
-                        devices: state.availableSerialDevices,
-                        devicePath: state.$addressDraftTashTalkDevice,
-                        useCustomPath: state.$addressDraftUseCustomTashTalkPath,
+                        devices: state.links.serialDevices,
+                        devicePath: state.addressDraft.$tashTalkDevice,
+                        useCustomPath: state.addressDraft.$useCustomTashTalkPath,
                         labelColX: labelColX,
                         fieldWidth: fieldWidth,
                         refreshWidth: 68,
                         onRefresh: { [self] in
                             state.refreshSerialDevices()
-                            return state.availableSerialDevices
+                            return state.links.serialDevices
                         },
                         onSubmit: { [self] in submitIfValid() }
                     )
@@ -190,27 +187,26 @@ struct ServerAddressDialog: Screen {
                         SetKeyboardFocusHere()
                     }
                     SetNextItemWidth(fieldWidth)
-                    InputTextWithHint("##addr_tt_target", hint: "0.142.250", text: state.$addressDraftTashTalkTarget)
+                    InputTextWithHint("##addr_tt_target", hint: "0.142.250", text: state.addressDraft.$tashTalkTarget)
                         .onSubmit { [self] in submitIfValid() }
 
                     Spacing()
                     Caption("Direct TashTalk USB LocalTalk serial connection (1,000,000 baud, 8N1, RTS/CTS).", wrapped: true)
                 }
 
-                if !state.addressDraftError.isEmpty {
+                if !state.addressDraft.error.isEmpty {
                     Spacing()
                     GenevaScope {
-                        TextWrapped(state.addressDraftError)
+                        TextWrapped(state.addressDraft.error)
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                     }
                 }
 
-                let canSubmit = validatedSelection() != nil
+                let canSubmit = state.addressDraft.validatedSelection() != nil
                 DialogButtonBar(
                     trailing: [
                         DialogButton("Cancel", minWidth: 84) { [self] in
-                            state.addressDraftError = ""
-                            state.showServerAddressModal = false
+                            state.addressDraft.close()
                         },
                         DialogButton("Connect", minWidth: 92, enabled: canSubmit, isDefault: true) { [self] in
                             submitIfValid()
@@ -223,123 +219,16 @@ struct ServerAddressDialog: Screen {
         }
     }
 
-    private func validatedSelection() -> ServerSelection? {
-        let transport = ServerAddressTransport(rawValue: state.addressDraftTransport) ?? .tcp
-        switch transport {
-        case .tcp:
-            let host = state.addressDraftHost.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !host.isEmpty else { return nil }
-            let portText = state.addressDraftPort.trimmingCharacters(in: .whitespacesAndNewlines)
-            let port: UInt16
-            if portText.isEmpty {
-                port = 548
-            } else if let parsed = UInt16(portText), parsed > 0 {
-                port = parsed
-            } else {
-                return nil
-            }
-            return ServerSelection(name: host, transport: .tcp(host: host, port: port))
-
-        case .appleTalk:
-            let iface = state.addressDraftInterface
-            guard !iface.isEmpty, iface != "(none)" else { return nil }
-            guard let addr = try? PlatinumForm.parseAppleTalkAddress(state.addressDraftAppleTalk) else {
-                return nil
-            }
-            let label = "\(addr.network).\(addr.node).\(addr.socket)"
-            return ServerSelection(name: label, transport: .etherTalk(interface: iface, address: addr))
-
-        case .ltoUDP:
-            let group = state.addressDraftLToUDPGroup.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !group.isEmpty else { return nil }
-            let portText = state.addressDraftLToUDPPort.trimmingCharacters(in: .whitespacesAndNewlines)
-            let port: UInt16
-            if portText.isEmpty {
-                port = LToUDPConstants.defaultPort
-            } else if let parsed = UInt16(portText), parsed > 0 {
-                port = parsed
-            } else {
-                return nil
-            }
-            guard let addr = try? PlatinumForm.parseAppleTalkAddress(state.addressDraftLToUDPTarget) else {
-                return nil
-            }
-            let label = "\(addr.network).\(addr.node).\(addr.socket)"
-            return ServerSelection(name: label, transport: .ltoUDP(group: group, port: port, address: addr))
-
-        case .aurp:
-            guard let peer = AURPConstants.parseSpec(state.addressDraftAURPPeer) else { return nil }
-            guard let addr = try? PlatinumForm.parseAppleTalkAddress(state.addressDraftAURPTarget) else {
-                return nil
-            }
-            let label = "\(addr.network).\(addr.node).\(addr.socket)"
-            return ServerSelection(
-                name: label,
-                transport: .aurp(
-                    peerHost: peer.peerHost,
-                    peerPort: peer.peerPort,
-                    localPort: peer.localPort,
-                    address: addr
-                )
-            )
-
-        case .tashTalk:
-            let rawDev = state.addressDraftTashTalkDevice.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !rawDev.isEmpty else { return nil }
-            let devPath = TashTalkConstants.parseSpec(rawDev) ?? rawDev
-            guard let addr = try? PlatinumForm.parseAppleTalkAddress(state.addressDraftTashTalkTarget) else {
-                return nil
-            }
-            let label = "\(addr.network).\(addr.node).\(addr.socket)"
-            return ServerSelection(name: label, transport: .tashTalk(device: devPath, address: addr))
-        }
-    }
-
-    private func validationFailureMessage() -> String {
-        let transport = ServerAddressTransport(rawValue: state.addressDraftTransport) ?? .tcp
-        switch transport {
-        case .tcp:
-            let host = state.addressDraftHost.trimmingCharacters(in: .whitespacesAndNewlines)
-            if host.isEmpty { return "Enter a server name or IP address." }
-            return "Enter a valid TCP port (1-65535)."
-        case .appleTalk:
-            if state.addressDraftInterface.isEmpty || state.addressDraftInterface == "(none)" {
-                return "No Ethernet interface is available."
-            }
-            return "Enter a valid AppleTalk address (net.node.socket)."
-        case .ltoUDP:
-            if state.addressDraftLToUDPGroup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return "Enter a multicast group address (e.g. 239.192.76.84)."
-            }
-            let portText = state.addressDraftLToUDPPort.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !portText.isEmpty && (UInt16(portText) ?? 0) == 0 {
-                return "Enter a valid UDP port (1-65535)."
-            }
-            return "Enter a valid AppleTalk address (net.node.socket)."
-        case .aurp:
-            if AURPConstants.parseSpec(state.addressDraftAURPPeer) == nil {
-                return "Enter an AURP peer host or IP (optional :port)."
-            }
-            return "Enter a valid AppleTalk address (net.node.socket)."
-        case .tashTalk:
-            if state.addressDraftTashTalkDevice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return "Select a TashTalk USB serial device or enter its device path."
-            }
-            return "Enter a valid AppleTalk address (net.node.socket)."
-        }
-    }
-
     private func submitIfValid() {
-        guard let selection = validatedSelection() else {
-            state.addressDraftError = validationFailureMessage()
+        guard let selection = state.addressDraft.validatedSelection() else {
+            state.addressDraft.error = state.addressDraft.validationFailureMessage()
             return
         }
         if let reason = PlatformBridge.validateServerSelection(selection) {
-            state.addressDraftError = reason
+            state.addressDraft.error = reason
             return
         }
-        state.addressDraftError = ""
-        state.showServerAddressModal = false
-        state.beginLogin(for: selection)
+        state.addressDraft.close()
+        state.login.begin(for: selection)
     }
 }

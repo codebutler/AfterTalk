@@ -135,7 +135,7 @@ extension SettingsScreen {
             Button("Add Target...##bk_add", size: ImVec2(106, 0)) { [self] in
                 backups.openAddTargetModal(
                     savedServers: appState.savedServerStore.servers,
-                    defaultInterface: appState.selectedInterfaceName
+                    defaultInterface: appState.links.defaultInterface
                 )
             }
             SameLine(spacing: 8)
@@ -197,7 +197,7 @@ extension SettingsScreen {
                     }
                     Separator()
                     Selectable("Custom Server...##bk_srv_custom", selected: .constant(!usingSaved)) { [self] in
-                        backups.selectCustomServerInTargetModal(defaultInterface: appState.selectedInterfaceName)
+                        backups.selectCustomServerInTargetModal(defaultInterface: appState.links.defaultInterface)
                     }
                 }
             }

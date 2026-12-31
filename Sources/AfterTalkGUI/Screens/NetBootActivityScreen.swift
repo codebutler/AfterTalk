@@ -85,7 +85,7 @@ struct NetBootActivityScreen: Screen {
                     headerSubtitle = "Start the NetBoot server here or in Settings > NetBoot."
                     headerControl = .stopped(canStart: netBoot.canStart) { [self] in
                         let interfaces = appState.printSharingInterfaces
-                        let iface = netBoot.apple2Interface.isEmpty ? appState.selectedInterfaceName : netBoot.apple2Interface
+                        let iface = netBoot.apple2Interface.isEmpty ? appState.links.defaultInterface : netBoot.apple2Interface
                         netBoot.start(
                             availableInterfaces: interfaces,
                             useXPC: appState.shouldUseHelper(forInterface: iface)

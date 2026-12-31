@@ -10,22 +10,22 @@ import SwiftImGui
 
 extension ScreenshotCapture {
     static func runAboutCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
-        appState.stopDiscovery()
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.discovery.stop()
         appState.showMainWindow = false
         appState.showSettings = false
         appState.showSetupWizard = false
 
         // 1. Light Platinum About AfterTalk
-        appState.appearanceOverride = .light
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .light
+        appState.appearance.applyMode()
         appState.openAboutDialog()
         await waitFrames(300)
         await snap("about-light.png", in: outputDir, focusedOnly: true)
 
         // 2. Dark Platinum About AfterTalk
-        appState.appearanceOverride = .dark
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .dark
+        appState.appearance.applyMode()
         SetWindowFocus.now(AfterTalkWindowID.about)
         await waitFrames(300)
         await snap("about-dark.png", in: outputDir, focusedOnly: true)

@@ -20,8 +20,8 @@ extension SettingsScreen {
         if !macip.selectedInterface.isEmpty && macipInterfaces.contains(macip.selectedInterface) {
             return macip.selectedInterface
         }
-        if !appState.selectedInterfaceName.isEmpty && macipInterfaces.contains(appState.selectedInterfaceName) {
-            return appState.selectedInterfaceName
+        if !appState.links.defaultInterface.isEmpty && macipInterfaces.contains(appState.links.defaultInterface) {
+            return appState.links.defaultInterface
         }
         return macipInterfaces.first ?? ""
     }

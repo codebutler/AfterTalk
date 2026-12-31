@@ -8,7 +8,21 @@
 import Foundation
 import CImGui
 import SwiftImGui
+#if !os(WASI)
 import AfterTalkMCP
+#endif
+
+/// The parts of the MCP Activity window that differ between the desktop app's MCP server and
+/// the browser demo's WebMCP bridge. Each `MCPBridgeService` supplies its own.
+struct MCPActivityPresentation {
+    let title: String
+    let subtitle: String
+    let emptyMessage: String
+    let size: ImVec2
+    let position: ImVec2?
+    let minSize: ImVec2
+    let columnWidths: (time: Float, client: Float, tool: Float)
+}
 
 @MainActor
 struct MCPActivityScreen: Screen {
@@ -28,41 +42,29 @@ struct MCPActivityScreen: Screen {
     )
 
     @UIBuilder var body: Void {
+        let presentation = mcp.activityPresentation
         Window("MCP Activity\(AfterTalkWindowID.mcpActivity)",
                open: appState.$showMCPActivity,
-               size: ImVec2(760, 400),
+               size: presentation.size,
                sizeCondition: .firstUseEver,
-               minSize: ImVec2(560, 280),
+               position: presentation.position,
+               positionCondition: .firstUseEver,
+               minSize: presentation.minSize,
                maxSize: ImVec2(1400, 1000),
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .mcpActivity }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
             ContentRegion { [self] avail in
-                let headerTitle: String
-                let headerSubtitle: String
-                let headerControl: ServiceHeaderControl
-
-                if mcp.isListening {
-                    headerTitle = "MCP Server is on."
-                    let pendingPart = mcp.pendingApprovals.isEmpty
-                        ? ""
-                        : ", \(PlatinumForm.plural(mcp.pendingApprovals.count, "pending approval"))"
-                    headerSubtitle = "\(mcp.statusMessage), \(PlatinumForm.plural(mcp.approvedClients.count, "approved client"))\(pendingPart)"
-                    headerControl = .running { [self] in mcp.stop() }
-                } else {
-                    headerTitle = "MCP Server is off."
-                    headerSubtitle = "Start the MCP server here or in Settings > MCP."
-                    headerControl = .stopped(canStart: true) { [self] in
-                        mcp.start(appState: appState)
-                    }
-                }
+                let headerControl: ServiceHeaderControl = mcp.isListening
+                    ? .running { [self] in mcp.stop() }
+                    : .stopped(canStart: true) { [self] in mcp.start(appState: appState) }
 
                 ServiceHeaderBar(
                     id: "mcp_act",
                     icon: SystemIconTextures.shared.mcp32,
-                    title: headerTitle,
-                    subtitle: headerSubtitle,
+                    title: presentation.title,
+                    subtitle: presentation.subtitle,
                     width: avail.x,
                     secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open MCP Settings") { [self] in
                         appState.openMCPSettingsWindow()
@@ -86,9 +88,9 @@ struct MCPActivityScreen: Screen {
                         flags: PlatinumForm.tableFlags,
                         outerSize: ImVec2(tableW, tableH)
                     ) {
-                        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 62)
-                        TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 120)
-                        TableSetupColumn("Tool", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 148)
+                        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: presentation.columnWidths.time)
+                        TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: presentation.columnWidths.client)
+                        TableSetupColumn("Tool", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: presentation.columnWidths.tool)
                         TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
                         TableSetupScrollFreeze(cols: 0, rows: 1)
                         TableHeadersRow()
@@ -97,7 +99,7 @@ struct MCPActivityScreen: Screen {
                         if entries.isEmpty {
                             TableNextRow()
                             TableNextColumn()
-                            TextDisabled("No MCP tool calls recorded yet.")
+                            TextDisabled(presentation.emptyMessage)
                             TableNextColumn()
                             TableNextColumn()
                             TableNextColumn()
@@ -133,7 +135,7 @@ struct MCPActivityScreen: Screen {
                 Spacing()
                 let footerOriginX = UI.cursorPos.x
                 let summaryText = mcp.recentActivity.isEmpty
-                    ? "No MCP tool calls recorded yet."
+                    ? presentation.emptyMessage
                     : "Showing \(PlatinumForm.plural(mcp.recentActivity.count, "recent tool call"))."
                 Caption(summaryText).alignTextToFramePadding()
                 SameLine(spacing: 0)

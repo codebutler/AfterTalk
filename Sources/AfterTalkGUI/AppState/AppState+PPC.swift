@@ -12,7 +12,7 @@ import SwiftImGui
 extension AppState {
     /// Open (or bring to front) the Classic Mac OS 9 Program Linking / Remote Control window.
     func openProgramLinkingWindow() {
-        if availableInterfaces.isEmpty {
+        if links.interfaces.isEmpty {
             refreshInterfaces()
         }
         showProgramLinking = true
@@ -21,7 +21,7 @@ extension AppState {
 
     /// Open (or bring to front) the Classic Mac OS 9 Platinum Script Editor window.
     func openScriptEditorWindow() {
-        if availableInterfaces.isEmpty {
+        if links.interfaces.isEmpty {
             refreshInterfaces()
         }
         // Sync any live fetched 'aete' dictionaries from Program Linking into the highlighter.
@@ -75,7 +75,7 @@ extension AppState {
     /// Open the Program Linking window pre-selected on a specific Chooser Remote Control host
     /// and immediately trigger `IPCListPorts` to populate its running linkable applications.
     func openProgramLinkingWindow(for endpoint: RemoteControlProgramLinkingEndpoint) {
-        if availableInterfaces.isEmpty {
+        if links.interfaces.isEmpty {
             refreshInterfaces()
         }
 
@@ -116,20 +116,20 @@ extension AppState {
 
     /// AppleTalk interface(s) currently selected in Settings -> Network for Program Linking.
     ///
-    /// Uses `browseInterfaces` (respecting `browseScope` `.automatic` / `.interfaces(...)`
+    /// Uses `browseInterfaces` (respecting `links.browseScope` `.automatic` / `.interfaces(...)`
     /// plus enabled LToUDP, TashTalk, and AURP transports). Falls back to
-    /// `[selectedInterfaceName]` only when `browseInterfaces` is empty (and the user has
-    /// not explicitly disabled all interfaces) and `selectedInterfaceName` is non-empty.
+    /// `[links.defaultInterface]` only when `browseInterfaces` is empty (and the user has
+    /// not explicitly disabled all interfaces) and `links.defaultInterface` is non-empty.
     var programLinkingInterfaces: [String] {
         let configured = browseInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
         if !configured.isEmpty {
             return configured
         }
-        if case .interfaces(let selected) = browseScope, selected.isEmpty {
+        if case .interfaces(let selected) = links.browseScope, selected.isEmpty {
             return []
         }
-        if !selectedInterfaceName.isEmpty && selectedInterfaceName != "(none)" {
-            return [selectedInterfaceName]
+        if !links.defaultInterface.isEmpty && links.defaultInterface != "(none)" {
+            return [links.defaultInterface]
         }
         return []
     }

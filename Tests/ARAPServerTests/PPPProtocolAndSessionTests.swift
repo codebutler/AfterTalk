@@ -474,6 +474,15 @@ struct PPPProtocolAndSessionTests {
         let ipcpAckPkt = try #require(PPPControlPacket.decode(ipcpAckFrame.information))
         #expect(ipcpAckPkt.code == .configureAck)
 
+        // The server opens IPCP only after it has sent the ack. It handles frames in order, so its
+        // answer to an echo means that it is done with that.
+        try await peer.sendFrame(
+            protocolID: PPPProtocol.lcp,
+            information: PPPControlPacket(code: .echoRequest, identifier: 43, data: Data([0, 0, 0, 0])).encode()
+        )
+        let secondEcho = try #require(await peer.nextFrame())
+        #expect(PPPControlPacket.decode(secondEcho.information)?.code == .echoReply)
+
         let snap = await session.snapshot()
         #expect(snap.phase == .active)
         #expect(snap.dialInProtocol == .ppp)

@@ -68,17 +68,8 @@ final class NetworkMapViewState {
     /// Demo/mock-only FPGetSrvrInfo & OS metadata hints keyed by lowercased server name
     /// (empty in real live discovery; populated by `seedCanonicalMockTopology` so System 6 / 7 / OS 9 icons demo cleanly).
     var demoDeviceHints: [String: (osVersion: String?, machineType: String?, afpVersions: [String])] = [:]
-    /// Live AEP Echo RTT/jitter snapshots keyed by AppleTalk `"net.node"` string for active game lobbies.
-    var gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics] = [:]
-    /// Background zero-idle-CPU periodic AEP Echo pinger (created lazily and active ONLY when games exist).
-    var gameLatencyMonitor: NetworkMapGameLatencyMonitor?
     /// Last built map, reused while nothing it shows has changed.
     var builds = NetworkMapBuildCache()
-    /// True while offline demo/screenshot latency metrics are seeded (prevents live probing).
-    var isGameLatencyDemoSeeded: Bool = false
-    /// Change-detection keys so idle render frames perform zero work when game lobbies don't change.
-    var lastMonitoredGameTargetsKey: String = ""
-    var lastSyncedP2PGameKey: String = ""
 
     // Drag-and-drop state (#359): last rendered canvas transform/snapshot for drop hit-testing,
     // live hovered drop target action, and optional Platinum drop confirmation dialogs.
