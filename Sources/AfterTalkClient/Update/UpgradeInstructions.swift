@@ -6,6 +6,7 @@
 // all three frontends always give identical advice.
 
 import Foundation
+import Utilities
 
 /// Upgrade guidance for one ``InstallChannel``.
 public struct UpgradeInstructions: Codable, Sendable, Equatable {
@@ -119,7 +120,7 @@ public struct UpgradeInstructions: Codable, Sendable, Equatable {
             if let appImagePath, !appImagePath.isEmpty {
                 // AppImageUpdate reads the embedded gh-releases-zsync update information and
                 // downloads only the changed blocks described by the published .zsync file.
-                commands.append("appimageupdatetool \(shellQuoted(appImagePath))")
+                commands.append("appimageupdatetool \(appImagePath.shellSingleQuoted)")
             }
             return UpgradeInstructions(
                 channel: channel,
@@ -140,11 +141,6 @@ public struct UpgradeInstructions: Codable, Sendable, Equatable {
                 releaseURL: releaseURL
             )
         }
-    }
-
-    /// POSIX `sh` single-quote escaping (`'` → `'\''`), safe for paths with spaces or quotes.
-    static func shellQuoted(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }
 

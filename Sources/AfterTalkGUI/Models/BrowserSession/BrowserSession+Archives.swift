@@ -714,12 +714,18 @@ extension BrowserSession {
 
         startTransfer("Opening Disk Image...", fileName: item.name, totalBytes: item.dataForkLength) { onStatus in
             let onBytes: @Sendable (Int64) -> Void = { onStatus(item.name, $0, item.dataForkLength) }
-            let rawData = try await Self.readCompleteFork(
+            let dataFork = try await Self.readCompleteFork(
                 client: client, volumeID: volumeID, directoryID: dirID,
                 item: item, resourceFork: false, onBytes: onBytes
             )
+            // The chunk map of a Disk Copy 6 (NDIF) image is in the resource fork
+            // (docs/reverse-engineering/08-archives-media.md, section 3.2).
+            let resourceFork = try await Self.readCompleteFork(
+                client: client, volumeID: volumeID, directoryID: dirID,
+                item: item, resourceFork: true, onBytes: { _ in }
+            )
             try Task.checkCancellation()
-            let volume = try HFSVolume.parse(rawData)
+            let volume = try HFSVolume.parse(dataFork: dataFork, resourceFork: resourceFork)
             await MainActor.run {
                 appState.openDiskImage(volume: volume, sourceName: item.name, sourceLocation: srcLocation)
             }

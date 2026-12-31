@@ -45,7 +45,7 @@ extension AppState {
         Task { @MainActor [weak self] in
             // Reading a large image takes time, so it does not happen on the main actor.
             let result = await Task.detached { () -> Result<HFSVolume, any Error> in
-                Result { try HFSVolume.parse(Data(contentsOf: url, options: .mappedIfSafe)) }
+                Result { try HFSVolume.parse(fileURL: url) }
             }.value
             switch result {
             case .success(let volume):

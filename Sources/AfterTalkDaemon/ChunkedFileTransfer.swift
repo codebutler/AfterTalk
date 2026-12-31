@@ -268,7 +268,8 @@ public enum ChunkedFileTransfer {
         via mux: BinaryTunnelMultiplexer,
         onProgress: (@Sendable (UInt64, UInt64) -> Void)? = nil
     ) async throws -> ChunkedTransferSummary {
-        let totalBytes = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? NSNumber)?.uint64Value ?? 0
+        // The size of a symbolic link is that of its text, not of the file that is sent.
+        let totalBytes = try await runFileIO { try regularFileSize(at: localURL.resolvingSymlinksInPath()) }
         let (channel, _) = try await mux.openChannel(
             kind: .fileUpload,
             params: [

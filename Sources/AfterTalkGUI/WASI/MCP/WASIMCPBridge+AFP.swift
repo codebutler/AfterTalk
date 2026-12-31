@@ -329,7 +329,7 @@ extension WASIMCPBridge {
         let encoding = (args["encoding"]?.stringValue ?? "macroman").lowercased()
         let fileType = args["file_type"]?.stringValue
         let creator = args["creator"]?.stringValue
-        let resourceFork = try Self.optionalBase64(args, "resource_fork") ?? Data()
+        let resourceFork = try Self.optionalBase64(args, "resource_fork")
         let finderInfo = try Self.optionalFinderInfo(args)
         let overwrite = args["overwrite"]?.boolValue ?? false
         let createParents = args["create_parents"]?.boolValue ?? false
@@ -375,23 +375,22 @@ extension WASIMCPBridge {
         guard !name.isEmpty else {
             throw WASIMCPError.invalidArgument("The path must specify a file name.")
         }
-        let newInfo = finderInfo
-        if overwrite {
-            try await session.replaceFile(name, in: folder) {
-                try await session.upload(payloadData, resourceFork: resourceFork, finderInfo: newInfo, to: $0, in: folder)
-            }
-        } else {
-            try await session.upload(payloadData, resourceFork: resourceFork, finderInfo: newInfo, to: name, in: folder)
-        }
-        if let ft = fileType, ft.count == 4, let cr = creator, cr.count == 4 {
-            try await session.setTypeCreator(name, in: folder, type: ft, creator: cr)
-        }
+        let written = try await session.writeDataFork(
+            payloadData,
+            to: name,
+            in: folder,
+            resourceFork: resourceFork,
+            finderInfo: finderInfo,
+            type: fileType.flatMap { $0.isEmpty ? nil : FourCharCode($0) },
+            creator: creator.flatMap { $0.isEmpty ? nil : FourCharCode($0) },
+            overwrite: overwrite
+        )
 
         return .successJSON(.object([
             "session_id": .string(sid),
             "path": .string(path),
             "bytes_written": .int(payloadData.count),
-            "resource_fork_bytes_written": .int(resourceFork.count),
+            "resource_fork_bytes_written": .int(written.resourceForkLength),
             "encoding": .string(encoding),
         ]))
     }

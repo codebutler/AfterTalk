@@ -13,6 +13,7 @@ public import Foundation
 import Logging
 #if !os(WASI)
 import HybridCrypto
+import Utilities
 import NIOCore
 import NIOPosix
 import NIOSSL
@@ -988,29 +989,6 @@ extension UpstreamAccess.Refusal {
         case .proxyItself: return .destinationIsProxy
         case .localAddress: return .destinationNotAllowed(host)
         }
-    }
-}
-
-/// Counts client connections up to a limit.
-final class ConnectionLimiter: @unchecked Sendable {
-    private let limit: Int
-    private let lock = NSLock()
-    private var count = 0
-
-    init(limit: Int) {
-        self.limit = limit
-    }
-
-    func acquire() -> Bool {
-        lock.withLock {
-            guard count < limit else { return false }
-            count += 1
-            return true
-        }
-    }
-
-    func release() {
-        lock.withLock { count -= 1 }
     }
 }
 

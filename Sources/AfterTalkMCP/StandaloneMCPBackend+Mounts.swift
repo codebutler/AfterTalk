@@ -8,7 +8,9 @@
 import AFPFuse
 import AFPProtocol
 import AFPSession
+import AppleTalkCore
 public import AfterTalkDaemon
+import Shared
 import Utilities
 import Dispatch
 import Foundation
@@ -129,37 +131,64 @@ extension StandaloneMCPBackend {
             "mounted": .bool(true),
         ])
         #else
-        try Self.requireOneAFPTarget(savedServer: savedServer, transport: transport)
-        let saved = savedServer.flatMap { name in
-            loadSavedServersSafe().first { $0.name.caseInsensitiveCompare(name) == .orderedSame || $0.key == name }
-        }
-        let host = transport?.host ?? saved?.host ?? ""
-        guard !host.isEmpty else {
-            throw AfterTalkMCPError.invalidArgument("Provide 'saved_server' or 'transport.host' for macOS FSKit mount.")
-        }
-        let port = transport?.port ?? saved?.port ?? 548
-        try credentials?.requireUsername(savedUsername: saved?.username)
-        let resolvedCreds = credentials?.resolve(serverKey: saved?.key, savedUsername: saved?.username)
-        let user = resolvedCreds?.username ?? saved?.username ?? "guest"
-        let volPath = volume.map { "/\($0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? $0)" } ?? "/"
-        let urlStr = "aft://\(user)@\(host):\(port)\(volPath)"
+        let (request, login) = try finderMount(
+            savedServer: savedServer, transport: transport, credentials: credentials, volume: volume, readOnly: readOnly
+        )
+        // The extension reads the passwords from the Keychain.
+        let temporaryLogin = AFPTemporaryMountLogin(
+            serverKey: request.keychainKey,
+            username: login.username,
+            password: login.password,
+            volumeName: volume ?? "",
+            volumePassword: login.volumePassword
+        )
+        defer { temporaryLogin.restore() }
         var args = ["-F", "-t", "aft"]
         if readOnly {
             args.append(contentsOf: ["-o", "rdonly"])
         }
-        args.append(contentsOf: [urlStr, resolvedMP])
+        args.append(contentsOf: [request.url.absoluteString, resolvedMP])
         let procRes = await Self.runMountTool("/sbin/mount", args: args)
         if !procRes.succeeded {
             throw AfterTalkMCPError.operationFailed("FSKit mount failed (exit \(procRes.exitCode)): \(procRes.output.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
         return .object([
             "mount_point": .string(resolvedMP),
-            "url": .string(urlStr),
+            "url": .string(request.url.absoluteString),
             "backend": .string("fskit"),
             "mounted": .bool(true),
             "output": .string(procRes.output),
         ])
         #endif
+    }
+
+    /// What the file system extension on macOS needs to mount a volume.
+    func finderMount(
+        savedServer: String?, transport: TransportSpec?, credentials: CredentialRef?, volume: String?, readOnly: Bool
+    ) throws -> (request: AFPMountRequest, login: (username: String?, password: String?, volumePassword: String?)) {
+        let (spec, saved) = try resolveAFPTargetSpec(savedServer: savedServer, transport: transport)
+        try Self.requireStoredLogin(credentials, savedServer: saved)
+        let login = try Self.afpLogin(credentials, savedServer: saved)
+        if !login.isGuest, login.password?.isEmpty ?? true {
+            // The extension then looks for a password in the Keychain itself.
+            try MCPStoredSecrets.require(for: "the Keychain")
+        }
+        let volumePassword = credentials?.resolveVolumePassword(serverKey: saved?.key, volumeName: volume)
+            ?? saved.flatMap { $0.volumePassword.isEmpty ? nil : $0.volumePassword }
+        let (network, address) = try spec.resolveNetworkTransport(
+            defaultInterface: configuration.defaultInterface,
+            defaultTransportType: configuration.defaultTransportType
+        )
+        let username = login.isGuest ? nil : login.username
+        do {
+            let request = try AFPMountRequest(
+                network: network, address: address?.description, volumeName: volume ?? "", username: username,
+                readOnly: readOnly
+            )
+            return (request, (username, login.password, volumePassword))
+        } catch let error as AFPMountRequest.Failure {
+            throw AfterTalkMCPError.invalidArgument(error.localizedDescription)
+        }
     }
 
     public func unmountVolume(mountPoint: String) async throws -> Value {

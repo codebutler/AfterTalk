@@ -14,6 +14,7 @@
 public import Foundation
 import Logging
 import HybridCrypto
+import Utilities
 import NIOCore
 import NIOPosix
 import NIOSSL

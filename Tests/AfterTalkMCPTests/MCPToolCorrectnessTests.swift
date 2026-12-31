@@ -15,8 +15,10 @@ import Foundation
 import Logging
 import MCP
 import PAPProtocol
+import Shared
 import TestSupport
 import Testing
+import Utilities
 import AfterTalkDaemon
 @testable import AfterTalkMCP
 
@@ -273,6 +275,125 @@ struct ReplyDrainingTests {
         replies.sent(Data("{\"id\":5,\"method\":\"tools/call\"}\n".utf8))
         replies.sent(Data("{\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":5}}\n".utf8))
         #expect(replies.endInput())
+    }
+
+    @Test("Without a protocol, a host is asked with SNTP and a Mac with TimeLord", arguments: [
+        ("pool.ntp.org", "sntp"), ("127.0.0.1", "sntp"), ("localhost", "sntp"), ("fe80::1", "sntp"),
+        ("Clock Server", "timelord"), ("Clock:TimeLord@Zone 1.5", "timelord"), (nil, "timelord"),
+    ])
+    func timeProtocol(target: String?, expected: String) {
+        #expect(StandaloneMCPBackend.defaultTimeProtocol(target: target, transport: nil) == expected)
+    }
+
+    @Test("An AppleTalk transport means TimeLord, whatever the target looks like")
+    func timeProtocolByTransport() {
+        let ltoUDP = TransportSpec(type: "ltoudp"), tcp = TransportSpec(type: "tcp", host: "127.0.0.1")
+        #expect(StandaloneMCPBackend.defaultTimeProtocol(target: "a.b", transport: ltoUDP) == "timelord")
+        #expect(StandaloneMCPBackend.defaultTimeProtocol(target: nil, transport: tcp) == "sntp")
+    }
+
+    @Test("A Finder mount has the user, volume and network of the call")
+    func finderMountRequest() async throws {
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        let tcp = try await backend.finderMount(
+            savedServer: nil, transport: TransportSpec(type: "tcp", host: "10.0.0.7", port: 5480),
+            credentials: CredentialRef(username: "ann", password: "secret", volumePassword: "sesame"),
+            volume: "My Disk", readOnly: true
+        )
+        #expect(tcp.request.url.absoluteString == "aft://ann@10.0.0.7:5480/My%20Disk?readonly=1")
+        #expect(tcp.login.password == "secret" && tcp.login.volumePassword == "sesame")
+        // This was tried over TCP.
+        await #expect(throws: AfterTalkMCPError.self) {
+            _ = try await backend.finderMount(
+                savedServer: nil, transport: TransportSpec(type: "ltoudp", host: "65280.12.250"),
+                credentials: CredentialRef(mode: "guest"), volume: "Disk", readOnly: false
+            )
+        }
+    }
+}
+
+@Suite("MCP tools: writing files on a server", .timeLimit(.minutes(1)))
+struct AFPWriteFileTests {
+    /// Runs `body` with a session on a server that shares an application with a resource fork.
+    private func withApplication(
+        _ body: (StandaloneMCPBackend, String, _ file: URL) async throws -> Void
+    ) async throws {
+        let folder = try makeTempDir("mcp-write")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("App")
+        try Data("old".utf8).write(to: file)
+        var info = FinderInfo()
+        info.fileType = Utilities.FourCharCode("APPL")
+        info.creator = Utilities.FourCharCode("TeSt")
+        try MetadataPreserver.writeResourceFork(Data("resources".utf8), at: file.path, finderInfo: info)
+        let server = try await AFPServerCore(
+            config: AFPServerConfig.build(
+                serverName: "Write", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
+                enableBonjour: false, enableSLP: false, volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
+            ),
+            volumes: [LocalFilesystemVolume(name: "Disk", volumeID: 1, rootPath: folder)]
+        )
+        let running = Task { try? await server.start() }
+        await server.waitUntilListening()
+        let port = try #require(await server.boundTCPPort)
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        let connected = try await backend.connectAFP(
+            savedServer: nil, transport: TransportSpec(type: "tcp", host: "127.0.0.1", port: port),
+            credentials: CredentialRef(mode: "guest"), volume: "Disk", readOnly: false, openInGUI: false, uam: nil
+        )
+        try await body(backend, try #require(connected.objectValue?["session_id"]?.stringValue), file)
+        await backend.shutdown()
+        await server.stop()
+        running.cancel()
+    }
+
+    private func write(
+        _ content: String, to path: String, _ backend: StandaloneMCPBackend, _ session: String,
+        encoding: String = "utf8", type: String? = nil
+    ) async throws -> [String: Value] {
+        try #require(try await backend.writeFile(
+            sessionID: session, volume: nil, path: path, content: content, encoding: encoding, fileType: type,
+            creator: nil, overwrite: true, createParents: false
+        ).objectValue)
+    }
+
+    @Test("Overwriting a file keeps its resource fork, type and creator", arguments: ["utf8", "base64"])
+    func overwriteKeepsForks(encoding: String) async throws {
+        try await withApplication { backend, session, file in
+            let content = encoding == "utf8" ? "new" : Data("new".utf8).base64EncodedString()
+            let result = try await write(content, to: "/App", backend, session, encoding: encoding)
+            #expect(try Data(contentsOf: file) == Data("new".utf8))
+            #expect(MetadataPreserver.readResourceFork(at: file.path) == Data("resources".utf8))
+            let info = MetadataPreserver.getFinderInfo(at: file.path)
+            #expect(info?.fileType.stringValue == "APPL" && info?.creator.stringValue == "TeSt")
+            #expect(result["file_type"]?.stringValue == "APPL" && result["resource_fork_bytes"]?.intValue == 9)
+        }
+    }
+
+    @Test("A given type replaces only the type, and a new text file is a SimpleText document")
+    func types() async throws {
+        try await withApplication { backend, session, file in
+            _ = try await write("new", to: "/App", backend, session, type: "TEXT")
+            let info = MetadataPreserver.getFinderInfo(at: file.path)
+            #expect(info?.fileType.stringValue == "TEXT" && info?.creator.stringValue == "TeSt")
+            #expect(MetadataPreserver.readResourceFork(at: file.path) == Data("resources".utf8))
+
+            _ = try await write("hello", to: "/Notes", backend, session)
+            let notes = file.deletingLastPathComponent().appendingPathComponent("Notes").path
+            let notesInfo = MetadataPreserver.getFinderInfo(at: notes)
+            #expect(notesInfo?.fileType.stringValue == "TEXT" && notesInfo?.creator.stringValue == "ttxt")
+        }
+    }
+
+    @Test("The checks of an open session go to its own server")
+    func probeSession() async throws {
+        try await withApplication { backend, session, _ in
+            let result = try await backend.probeTarget(
+                target: session, transport: nil, checks: ["session", "afp"], pingCount: 1, payloadSize: 8
+            )
+            let answer = "\(result)"
+            #expect(answer.contains("Write"), "\(answer)")
+        }
     }
 }
 #endif

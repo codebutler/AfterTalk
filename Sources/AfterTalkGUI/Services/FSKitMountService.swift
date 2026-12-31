@@ -375,14 +375,10 @@ final class FSKitMountService {
     }
 
     #if os(macOS)
-    private static func shellSingleQuoted(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
     private static func copyAppWithAdminPrivileges(from sourcePath: String, to destPath: String) -> Bool {
-        let src = shellSingleQuoted(sourcePath)
-        let dst = shellSingleQuoted(destPath)
-        let tmp = shellSingleQuoted(destPath + ".partial-\(UUID().uuidString)")
+        let src = sourcePath.shellSingleQuoted
+        let dst = destPath.shellSingleQuoted
+        let tmp = (destPath + ".partial-\(UUID().uuidString)").shellSingleQuoted
         // Every step up to the final move must succeed. Only clearing the quarantine flag may fail.
         let shellCmd = "{ ditto \(src) \(tmp) && rm -rf \(dst) && mv \(tmp) \(dst); } || { rm -rf \(tmp); exit 1; }; "
             + "xattr -dr com.apple.quarantine \(dst) 2>/dev/null || true"
@@ -401,9 +397,9 @@ final class FSKitMountService {
     }
 
     private static func installSymlinkWithAdminPrivileges(from sourcePath: String, to symlinkPath: String) -> Bool {
-        let src = shellSingleQuoted(sourcePath)
-        let dst = shellSingleQuoted(symlinkPath)
-        let parent = shellSingleQuoted(URL(fileURLWithPath: symlinkPath).deletingLastPathComponent().path)
+        let src = sourcePath.shellSingleQuoted
+        let dst = symlinkPath.shellSingleQuoted
+        let parent = URL(fileURLWithPath: symlinkPath).deletingLastPathComponent().path.shellSingleQuoted
         let shellCmd = "mkdir -p \(parent) && ln -sf \(src) \(dst)"
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -438,37 +434,28 @@ final class FSKitMountService {
     #endif
 
     func refreshMountedVolumes() {
-        #if os(macOS)
-        Task { @MainActor [weak self] in
-            // Run blocking `getfsstat`/VFS resource probes on a non-cooperative GCD queue
-            // so stalled remote AFP mounts never starve Swift's cooperative thread pool.
-            let scanned: [MountedVolumeEntry] = await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .utility).async {
-                    continuation.resume(returning: Self.scanMountedVolumes())
-                }
-            }
-            guard let self else { return }
-            self.mountedVolumes = scanned
-            if let currentID = self.selectedMountID,
-               !scanned.contains(where: { $0.id == currentID }) {
-                self.selectedMountID = nil
+        #if os(macOS) || os(Linux)
+        Task { [weak self] in await self?.scanMounts() }
+        #endif
+    }
+
+    /// Reads the list of mounts anew into ``mountedVolumes``.
+    func scanMounts() async {
+        #if os(macOS) || os(Linux)
+        // The scan asks the file systems, among them our own FUSE mounts, so it must not block a thread
+        // that they need: a mount that hangs would otherwise stop everything.
+        let scanned: [MountedVolumeEntry] = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                #if os(macOS)
+                continuation.resume(returning: Self.scanMountedVolumes())
+                #else
+                continuation.resume(returning: Self.scanLinuxFuseMounts())
+                #endif
             }
         }
-        #elseif os(Linux)
-        Task { @MainActor [weak self] in
-            // Run blocking `statvfs(2)` on a non-cooperative GCD queue so probing our own
-            // in-process FUSE mountpoint cannot self-deadlock Swift's cooperative pool.
-            let scanned: [MountedVolumeEntry] = await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .utility).async {
-                    continuation.resume(returning: Self.scanLinuxFuseMounts())
-                }
-            }
-            guard let self else { return }
-            self.mountedVolumes = scanned
-            if let currentID = self.selectedMountID,
-               !scanned.contains(where: { $0.id == currentID }) {
-                self.selectedMountID = nil
-            }
+        mountedVolumes = scanned
+        if let currentID = selectedMountID, !scanned.contains(where: { $0.id == currentID }) {
+            selectedMountID = nil
         }
         #endif
     }
@@ -490,99 +477,44 @@ final class FSKitMountService {
         errorMessage = ""
         statusMessage = "Mounting \"\(volumeName)\"..."
 
-        var comps = URLComponents()
-        let keychainKey: String
-        switch selection.transport {
-        case .tcp(let host, let port):
-            comps.scheme = "aft"
-            comps.host = host
-            if port != 548 { comps.port = Int(port) }
-            comps.path = "/\(volumeName)"
-            keychainKey = "\(host):\(port)"
-        case .etherTalk(let interface, _) where PeerAppleTalkNode.isPeerInterface(interface):
+        if case .etherTalk(let interface, _) = selection.transport, PeerAppleTalkNode.isPeerInterface(interface) {
             // Only this program has the link to the peer, and mounts run in another one.
             isMounting = false
             errorMessage = "Finder mounting is not supported for servers of peers; open this volume in AfterTalk instead."
             statusMessage = ""
             return
-        case .etherTalk(let interface, let address):
-            let addrStr = "\(address.network).\(address.node).\(address.socket)"
-            comps.scheme = "aft+at"
-            comps.host = interface
-            comps.path = "/\(addrStr)/\(volumeName)"
-            keychainKey = addrStr
-        case .ltoUDP:
+        }
+        let request: AFPMountRequest
+        do {
+            request = try AFPMountRequest(
+                network: selection.transport.network,
+                address: selection.transport.address?.description,
+                volumeName: volumeName,
+                username: isGuest ? nil : username,
+                readOnly: readOnly
+            )
+        } catch {
             isMounting = false
-            errorMessage = "Finder mounting is not supported for LToUDP servers; open this volume in AfterTalk instead."
-            statusMessage = ""
-            return
-        case .aurp:
-            isMounting = false
-            errorMessage = "Finder mounting is not supported for AURP tunnel servers; open this volume in AfterTalk instead."
-            statusMessage = ""
-            return
-        case .tashTalk:
-            isMounting = false
-            errorMessage = "Finder mounting is not supported for TashTalk serial servers; open this volume in AfterTalk instead."
+            errorMessage = error.localizedDescription
             statusMessage = ""
             return
         }
-
-        if readOnly {
-            comps.queryItems = [URLQueryItem(name: "readonly", value: "1")]
-        }
-
-        // The mount helper reads passwords from the Keychain. Without "keep password" they are put
-        // there only for the mount, and whatever was saved before has to come back afterwards.
-        let storesLogin = !isGuest && !username.isEmpty && !password.isEmpty
-        let previousLogin = storesLogin
-            ? AFPKeychainStore.loadPassword(serverKey: keychainKey, username: username) : nil
-        let previousVolumePassword = volumePassword?.isEmpty == false
-            ? AFPKeychainStore.loadVolumePassword(serverKey: keychainKey, volumeName: volumeName) : nil
-        let storesVolumePassword = volumePassword?.isEmpty == false
+        // Without "keep password" they are saved only for the mount.
+        let temporaryLogin = AFPTemporaryMountLogin(
+            serverKey: request.keychainKey,
+            username: isGuest ? nil : username,
+            password: password,
+            volumeName: volumeName,
+            volumePassword: volumePassword
+        )
         func restoreKeychain() {
-            guard !keepPasswordInKeychain else { return }
-            if storesLogin {
-                if let previousLogin {
-                    AFPKeychainStore.savePassword(previousLogin, serverKey: keychainKey, username: username)
-                } else {
-                    AFPKeychainStore.deletePassword(serverKey: keychainKey, username: username)
-                }
-            }
-            if storesVolumePassword {
-                if let previousVolumePassword {
-                    AFPKeychainStore.saveVolumePassword(
-                        previousVolumePassword, serverKey: keychainKey, volumeName: volumeName
-                    )
-                } else {
-                    AFPKeychainStore.deleteVolumePassword(serverKey: keychainKey, volumeName: volumeName)
-                }
-            }
-        }
-
-        if !isGuest && !username.isEmpty {
-            comps.user = username
-            if storesLogin {
-                AFPKeychainStore.savePassword(password, serverKey: keychainKey, username: username)
-            }
-        }
-
-        if let volPass = volumePassword, !volPass.isEmpty {
-            AFPKeychainStore.saveVolumePassword(volPass, serverKey: keychainKey, volumeName: volumeName)
-        }
-
-        guard let mountURL = comps.url else {
-            restoreKeychain()
-            isMounting = false
-            errorMessage = "Could not construct a valid AFP mount address."
-            statusMessage = ""
-            return
+            if !keepPasswordInKeychain { temporaryLogin.restore() }
         }
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let mountPoint = try await Self.performMount(url: mountURL, volumeName: volumeName, readOnly: readOnly)
+                let mountPoint = try await Self.performMount(url: request.url, volumeName: volumeName, readOnly: readOnly)
                 restoreKeychain()
                 self.statusMessage = readOnly
                     ? "Mounted \"\(volumeName)\" read-only in Finder."

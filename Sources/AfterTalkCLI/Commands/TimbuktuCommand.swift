@@ -17,8 +17,8 @@
 import ArgumentParser
 import Foundation
 import AFPSession
+import AfterTalkClient
 import AppleTalkCore
-import AFPProtocol
 import TimbuktuProtocol
 import Shared
 import Utilities
@@ -62,7 +62,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
         @Option(name: .long, help: "AURP exterior router peer (host or host:port)")
         var aurp: String?
 
-        @Option(name: .long, help: "AppleTalk zone for NBP lookup (default: '*')")
+        @Option(name: .long, help: "AppleTalk zone for NBP lookup (default: '*', all zones)")
         var zone: String = "*"
 
         @Option(name: .long, help: "UDP transaction port for --transport tcp (default: 407)")
@@ -89,103 +89,17 @@ struct TimbuktuCommand: AsyncParsableCommand {
                 return (provider, {})
             }
 
-            let resolvedTransport = try resolve()
-
-            // Prefer full AppleTalkNode on direct EtherTalk / rootless udp:// interfaces so ATP and ADSP
-            // get clean multi-socket demultiplexing on a single acquired AppleTalk node address.
-            if case .etherTalk(let iface) = resolvedTransport, mode == .standalone {
-                let device = try await PlatformFactory.createRawEthernetDeviceAsync(
-                    interface: iface,
-                    promiscuous: true,
-                    enableSNAPFilter: true
-                )
-                let mac = try PlatformFactory.macAddress(for: iface)
-                let node = AppleTalkNode(device: device, mac: mac)
-                do {
-                    _ = try await node.start()
-                    let targetAddr = try await resolveAppleTalkAddress(host: host, on: node)
-                    let provider = TimbuktuAppleTalkTransportProvider(node: node, hostAddress: targetAddr)
-                    return (provider, {
-                        node.close()
-                        device.close()
-                    })
-                } catch {
-                    node.close()
-                    device.close()
-                    throw error
-                }
+            let connector = try connector(mode: mode)
+            let limit: Duration = .seconds(max(1.0, min(timeout, 3.0)))
+            guard let address = try await connector.address(of: host, zone: zone, timeout: limit) else {
+                throw ValidationError("Could not find Timbuktu host '\(host)' in zone '\(zone)'. Run 'aft timbuktu list' first.")
             }
-
-            // Fallback for LToUDP / TashTalk / AURP / XPC Helper via generic AppleTalkDatagramIO.
-            let replySocket = UInt8.random(in: 140...240)
-            let (opened, localAddr) = try await AppleTalkDatagramOpener.openNode(
-                transport: resolvedTransport,
-                mode: mode,
-                replySocket: replySocket
-            )
-            let io = opened.io
-
-            do {
-                let targetAddr = try await resolveAppleTalkAddress(
-                    host: host,
-                    io: io,
-                    localAddress: localAddr,
-                    replySocket: replySocket,
-                    interface: opened.interface
-                )
-                let provider = TimbuktuAppleTalkIOTransportProvider(
-                    io: io,
-                    localSocket: replySocket,
-                    hostAddress: targetAddr
-                )
-                return (provider, { await io.close() })
-            } catch {
-                await io.close()
-                throw error
-            }
+            let connection = try await connector.connect(to: address)
+            return (connection.provider, connection.close)
         }
 
-        private func resolveAppleTalkAddress(host: String, on node: AppleTalkNode) async throws -> AppleTalkAddress {
-            if let direct = try? AddressParser.parseAddress(host) {
-                return direct
-            }
-            let hosts = try await TimbuktuClient.discoverHosts(
-                on: node,
-                zone: zone,
-                timeout: .seconds(max(1.0, min(timeout, 3.0)))
-            )
-            if let match = hosts.first(where: { $0.name.lowercased() == host.lowercased() }),
-               case .appleTalk(let addr) = match.address {
-                return addr
-            }
-            throw ValidationError("Could not find Timbuktu host '\(host)' in zone '\(zone)'. Run 'aft timbuktu list' first.")
-        }
-
-        private func resolveAppleTalkAddress(
-            host: String,
-            io: any AppleTalkDatagramIO,
-            localAddress: AppleTalkAddress,
-            replySocket: UInt8,
-            interface: String
-        ) async throws -> AppleTalkAddress {
-            if let direct = try? AddressParser.parseAddress(host) {
-                return direct
-            }
-            let hosts = try await TimbuktuClient.discoverHosts(
-                io: io,
-                localAddress: localAddress,
-                replySocket: replySocket,
-                router: nil,
-                zones: [zone],
-                targetZone: zone,
-                interface: interface,
-                timeout: .seconds(max(1.0, min(timeout, 3.0)))
-            )
-            if let match = hosts.first(where: { $0.name.lowercased() == host.lowercased() }),
-               case .appleTalk(let addr) = match.address {
-                return addr
-            }
-            throw ValidationError("Could not find Timbuktu host '\(host)' in zone '\(zone)'. Run 'aft timbuktu list' first.")
+        func connector(mode: RuntimeMode) throws -> TimbuktuAppleTalkConnector {
+            TimbuktuAppleTalkConnector(transport: try resolve(), mode: mode)
         }
     }
 
@@ -252,49 +166,9 @@ struct TimbuktuCommand: AsyncParsableCommand {
 
         func run() async throws {
             root.globalOptions.configureLogging()
-            let resolvedTransport = try transport.resolve()
-
-            let endpoints: [TimbuktuEndpoint]
-            if case .etherTalk(let iface) = resolvedTransport, root.globalOptions.mode == .standalone {
-                let device = try await PlatformFactory.createRawEthernetDeviceAsync(
-                    interface: iface,
-                    promiscuous: true,
-                    enableSNAPFilter: true
-                )
-                let mac = try PlatformFactory.macAddress(for: iface)
-                let node = AppleTalkNode(device: device, mac: mac)
-                defer {
-                    node.close()
-                    device.close()
-                }
-                _ = try await node.start()
-                endpoints = try await TimbuktuClient.discoverHosts(
-                    on: node,
-                    zone: transport.zone,
-                    interface: iface,
-                    timeout: .seconds(max(0.5, transport.timeout))
-                )
-            } else {
-                let replySocket = UInt8.random(in: 140...240)
-                let (opened, localAddr) = try await AppleTalkDatagramOpener.openNode(
-                    transport: resolvedTransport,
-                    mode: root.globalOptions.mode,
-                    replySocket: replySocket
-                )
-                let io = opened.io
-                endpoints = try await withCleanup({ await io.close() }) {
-                    try await TimbuktuClient.discoverHosts(
-                        io: io,
-                        localAddress: localAddr,
-                        replySocket: replySocket,
-                        router: nil,
-                        zones: [transport.zone],
-                        targetZone: transport.zone,
-                        interface: opened.interface,
-                        timeout: .seconds(max(0.5, transport.timeout))
-                    )
-                }
-            }
+            let endpoints = try await transport.connector(mode: root.globalOptions.mode).discoverHosts(
+                zone: transport.zone, timeout: .seconds(max(0.5, transport.timeout))
+            )
 
             if endpoints.isEmpty {
                 printLine("No Timbuktu hosts found in zone '\(transport.zone)'.")
@@ -564,15 +438,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
 
         func run() async throws {
             root.globalOptions.configureLogging()
-            var attachments: [TimbuktuFileAttachment] = []
-            for path in attach {
-                let url = URL(fileURLWithPath: path)
-                let data = try Data(contentsOf: url)
-                attachments.append(TimbuktuFileAttachment(
-                    filename: url.lastPathComponent,
-                    dataFork: data
-                ))
-            }
+            let attachments = try attach.map { try TimbuktuFileAttachment(contentsOf: URL(fileURLWithPath: $0)) }
 
             let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
             try await withCleanup(cleanup) {
@@ -642,6 +508,8 @@ struct TimbuktuCommand: AsyncParsableCommand {
                         } else if let png = content.pngImage {
                             try png.write(to: url)
                             printLine("Saved PNG image (\(png.count) bytes) -> \(outPath)")
+                        } else {
+                            throw CLIError.nothingToSave(clipboard: content)
                         }
                     } else if let text = content.text {
                         printText(text)

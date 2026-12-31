@@ -934,7 +934,9 @@ public enum StuffItDecompressor {
         var output = Data()
         output.reserveCapacity(expectedLength)
 
-        // RLE4 final decoder state (persists across block boundaries, identical to bzip2/Arsenic).
+        // RLE4 final decoder state. It is kept from one block to the next. bzip2 starts afresh in each block,
+        // and whether StuffIt does is not known: it matters only for a run of equal bytes across the end of a
+        // block, and none of the 26 block ends in 16 real disk images has one. A wrong guess fails the checksum.
         var repeatByte: UInt8 = 0
         var repeatCount = 0
         var expectRepeatCount = false

@@ -11,6 +11,7 @@
 
 public import Foundation
 public import AppleTalkCore
+import Utilities
 
 // MARK: - Protocol Constants
 
@@ -561,6 +562,24 @@ public struct TimbuktuFileAttachment: Sendable, Equatable {
         self.dataFork = dataFork
         self.resourceFork = resourceFork
     }
+
+    #if !os(WASI)
+    /// Reads a local file with its resource fork, type, creator and Finder flags.
+    ///
+    /// A file without a type and creator is sent as a SimpleText document.
+    public init(contentsOf url: URL) throws {
+        let info = MetadataPreserver.getFinderInfo(at: url.path)
+        let hasType = info.map { $0.fileType.value != 0 || $0.creator.value != 0 } ?? false
+        self.init(
+            filename: url.lastPathComponent,
+            fileType: hasType ? info!.fileType.value : 0x5445_5854,    // 'TEXT'
+            fileCreator: hasType ? info!.creator.value : 0x7474_7874,  // 'ttxt'
+            finderFlags: info?.finderFlags.rawValue ?? 0,
+            dataFork: try Data(contentsOf: url),
+            resourceFork: MetadataPreserver.readResourceFork(at: url.path) ?? Data()
+        )
+    }
+    #endif
 }
 
 /// A FlashNote instant message (with optional file attachments) delivered over Service ID `2`

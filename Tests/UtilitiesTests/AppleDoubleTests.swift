@@ -64,6 +64,25 @@ import Testing
         #expect(!MetadataPreserver.setFinderInfo(info, at: path))
         #expect(try Data(contentsOf: sidecar) == Data("something else".utf8))
     }
+
+    /// macOS keeps the extended attributes of a file after the 32 bytes of Finder information, in the same entry.
+    @Test("A new type keeps the extended attributes that macOS wrote in the same entry")
+    func sidecarWithAttributes() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sidecar-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sidecar = folder.appendingPathComponent("._Notes")
+        let attributes = Data([0, 0]) + Data("ATTR com.apple.metadata:tags".utf8)
+        var file = Data([0, 5, 0x16, 7, 0, 2, 0, 0]) + Data(count: 16) + Data([0, 1])
+        file += Data([0, 0, 0, 9, 0, 0, 0, 38, 0, 0, 0, UInt8(32 + attributes.count)]) + Data(count: 32) + attributes
+        try file.write(to: sidecar)
+
+        let info = FinderInfo(data: Data("TEXTttxt".utf8) + Data(count: 24))
+        #expect(MetadataPreserver.setFinderInfo(info, at: folder.appendingPathComponent("Notes").path))
+        let changed = try Data(contentsOf: sidecar)
+        #expect(changed.suffix(attributes.count) == attributes)
+        #expect(AppleDouble.parse(changed)?.finderInfo?.prefix(8) == Data("TEXTttxt".utf8))
+    }
     #endif
 
     @Test func buildWithFinderInfoOnly() {

@@ -22,6 +22,8 @@ import AfterTalkClient
 import AfterTalkDaemon
 import MacIPGateway
 import NetBootServer
+import NIOCore
+import NIOPosix
 import PPCToolbox
 import Utilities
 @testable import AfterTalkMCP
@@ -709,6 +711,30 @@ struct MCPHardeningTests {
 
         try await Task.sleep(for: .seconds(4))
         #expect(try await post(port, Self.ping, session: secondID).statusCode == 404)
+        await server.stop()
+        await backend.shutdown()
+    }
+
+    @Test("HTTP connections that send no request are limited and closed")
+    func httpIdleConnections() async throws {
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        let server = LocalMCPHTTPServer(
+            bindHost: "127.0.0.1", port: 0, bearerToken: Self.token, maxConnections: 2, requestTimeout: .seconds(2)
+        ) { _ in await MCPServerFactory.makeServer(backend: backend).0 }
+        try await server.start()
+        let port = await server.boundPort
+        let group = MultiThreadedEventLoopGroup.singleton
+        let connect = { try await ClientBootstrap(group: group).connect(host: "127.0.0.1", port: port).get() }
+        let first = try await connect(), second = try await connect()
+        // Half a request does not count.
+        try await first.writeAndFlush(ByteBuffer(string: "POST /mcp HTTP/1.1\r\nHost: x\r\n"))
+        try await Task.sleep(for: .milliseconds(200))
+        let third = try await connect()
+        try await third.closeFuture.get()
+        #expect(first.isActive && second.isActive)
+        try await first.closeFuture.get()
+        try await second.closeFuture.get()
+        #expect(try await post(port, Self.initialize).statusCode == 200)
         await server.stop()
         await backend.shutdown()
     }

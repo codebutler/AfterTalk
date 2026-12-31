@@ -98,6 +98,17 @@ struct UnfinishedWorkTests {
         return store
     }
 
+    /// A Mac opens a volume by its name, so it could never open the second of two equal ones.
+    @Test("Folders of one name are shared under different names")
+    func equalShareNames() {
+        let sharing = FileSharingService(persistsSettings: false)
+        sharing.volumes = []
+        sharing.addVolume(url: URL(fileURLWithPath: "/tmp/a/Files"))
+        sharing.addVolume(url: URL(fileURLWithPath: "/tmp/b/files"))
+        sharing.addVolume(name: "Files", path: "/tmp/c")
+        #expect(sharing.volumes.map(\.name) == ["Files", "files 2", "Files 3"])
+    }
+
     @Test("A renamed share keeps the access set for single peers, and never takes a used name")
     func renamedShare() async throws {
         try await keepingSettings {

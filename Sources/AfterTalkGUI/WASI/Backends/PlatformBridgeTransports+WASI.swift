@@ -485,7 +485,7 @@ extension PlatformBridge {
     }
 
     nonisolated static func discoverTimbuktuAppleTalkHosts(
-        interfaces: [String],
+        interfaces: [(interface: String, useXPC: Bool)],
         zone: String
     ) async -> [TimbuktuEndpoint] {
         guard interfaces.isEmpty || interfaces.contains("wasm0") else {
@@ -506,7 +506,8 @@ extension PlatformBridge {
     }
 
     nonisolated static func makeTimbuktuTransportProvider(
-        for endpoint: TimbuktuEndpoint
+        for endpoint: TimbuktuEndpoint,
+        useXPC: Bool
     ) async throws -> (any TimbuktuTransportProvider, @Sendable () async -> Void) {
         switch endpoint.address {
         case .ip(let host, let port):

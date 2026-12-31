@@ -290,6 +290,10 @@ public actor BinaryTunnelChannel {
     private var closed = false
     private var remoteEOF = false
     private var remoteError: String?
+    /// Whether a ``send(_:)`` or ``sendEOF()`` is in progress.
+    private var isSending = false
+    /// Later sends, in the order they were asked for.
+    private var sendWaiters: [CheckedContinuation<Void, Never>] = []
     /// Frames sent before the peer was told that the channel is open, or `nil` afterwards.
     private var heldFrames: [Data]?
 
@@ -351,8 +355,35 @@ public actor BinaryTunnelChannel {
         heldFrames = nil
     }
 
+    /// Waits until the sends that were asked for earlier are done, then runs `body`.
+    ///
+    /// The channel is one byte stream. A send of several chunks suspends between them, and an actor
+    /// lets other calls run then, whose bytes would end up in the middle of the message.
+    private func inTurn(_ body: () async throws -> Void) async throws {
+        if isSending {
+            // `isSending` stays set while the turn passes on, so nobody can get in between.
+            await withCheckedContinuation { sendWaiters.append($0) }
+        } else {
+            isSending = true
+        }
+        defer {
+            if sendWaiters.isEmpty {
+                isSending = false
+            } else {
+                sendWaiters.removeFirst().resume()
+            }
+        }
+        try await body()
+    }
+
     /// Sends raw bytes in flow-controlled chunks (default ≤ 32 KiB per SCTP/WS frame).
+    ///
+    /// The bytes of one call arrive together, also when several tasks send at once.
     public func send(_ data: Data) async throws {
+        try await inTurn { try await sendChunks(data) }
+    }
+
+    private func sendChunks(_ data: Data) async throws {
         guard !closed else {
             throw DaemonError.operationFailed(remoteError ?? "Binary tunnel channel \(channelID) is closed.")
         }
@@ -391,10 +422,12 @@ public actor BinaryTunnelChannel {
         }
     }
 
-    /// Sends an explicit `.eof` half-close marker indicating no more outgoing data.
+    /// Sends an explicit `.eof` half-close marker indicating no more outgoing data, after all data sent before.
     public func sendEOF() async throws {
-        guard !closed else { return }
-        try await sendFrame(BinaryTunnelFrame(channelID: channelID, opcode: .eof).encode())
+        try await inTurn {
+            guard !closed else { return }
+            try await sendFrame(BinaryTunnelFrame(channelID: channelID, opcode: .eof).encode())
+        }
     }
 
     /// Sends an explicit `.error` frame and closes the channel.

@@ -34,6 +34,7 @@ public actor LocalMCPHTTPServer {
 
     public static let defaultPort: Int = 8748
     public static let defaultMaxSessions = 64
+    public static let defaultMaxConnections = 256
     fileprivate static let maxBodyBytes = 4 * 1024 * 1024
 
     private let bindHost: String
@@ -41,6 +42,8 @@ public actor LocalMCPHTTPServer {
     private let bearerToken: String
     private let maxSessions: Int
     private let idleTimeout: Duration
+    private let maxConnections: Int
+    private let requestTimeout: Duration
     private var idleSweepTask: Task<Void, Never>?
     private let makeServer: @Sendable (String) async -> Server
     private let logger = Logger(label: "com.codebutler.aftertalk.mcp.http")
@@ -69,12 +72,17 @@ public actor LocalMCPHTTPServer {
     ///     been idle longest.
     ///   - idleTimeout: How long a session without requests or an open event stream is kept. The client
     ///     then gets `404` and starts a new session.
+    ///   - maxConnections: Most open connections at once. More are closed at once.
+    ///   - requestTimeout: How long a connection may take to send a request, and how long it may wait for the
+    ///     next one. It is closed after that (RFC 9112 §9.5).
     public init(
         bindHost: String = "127.0.0.1",
         port: Int = LocalMCPHTTPServer.defaultPort,
         bearerToken: String,
         maxSessions: Int = LocalMCPHTTPServer.defaultMaxSessions,
         idleTimeout: Duration = .seconds(900),
+        maxConnections: Int = LocalMCPHTTPServer.defaultMaxConnections,
+        requestTimeout: Duration = .seconds(60),
         makeServer: @escaping @Sendable (String) async -> Server
     ) {
         self.bindHost = bindHost
@@ -82,6 +90,8 @@ public actor LocalMCPHTTPServer {
         self.bearerToken = bearerToken
         self.maxSessions = max(1, maxSessions)
         self.idleTimeout = idleTimeout
+        self.maxConnections = max(1, maxConnections)
+        self.requestTimeout = requestTimeout
         self.makeServer = makeServer
     }
 
@@ -125,12 +135,16 @@ public actor LocalMCPHTTPServer {
 
         let elg = MultiThreadedEventLoopGroup(numberOfThreads: 2)
         let hostRef = self
+        let limiter = ConnectionLimiter(limit: maxConnections)
+        let requestTimeout = TimeAmount(requestTimeout)
         let bootstrap = ServerBootstrap(group: elg)
             .serverChannelOption(ChannelOptions.backlog, value: 64)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
-                channel.pipeline.configureHTTPServerPipeline().flatMap {
-                    channel.pipeline.addHandler(MCPNIOHTTPHandler(server: hostRef))
+                guard limiter.acquire() else { return channel.close() }
+                channel.closeFuture.whenComplete { _ in limiter.release() }
+                return channel.pipeline.configureHTTPServerPipeline().flatMap {
+                    channel.pipeline.addHandler(MCPNIOHTTPHandler(server: hostRef, requestTimeout: requestTimeout))
                 }
             }
 
@@ -359,9 +373,42 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
     private var requestHead: HTTPRequestHead?
     private var body = Data()
     private var isBodyTooLarge = false
+    private let requestTimeout: TimeAmount
+    /// Closes the connection when no complete request arrives. `nil` while a request is answered, which
+    /// may take long: an event stream stays open.
+    private var requestDeadline: Scheduled<Void>?
 
-    init(server: LocalMCPHTTPServer) {
+    init(server: LocalMCPHTTPServer, requestTimeout: TimeAmount) {
         self.server = server
+        self.requestTimeout = requestTimeout
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        waitForRequest(on: context.channel)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        requestDeadline?.cancel()
+        context.fireChannelInactive()
+    }
+
+    private func waitForRequest(on channel: any Channel) {
+        requestDeadline?.cancel()
+        requestDeadline = channel.eventLoop.scheduleTask(in: requestTimeout) {
+            channel.close(promise: nil)
+        }
+    }
+
+    /// Runs `answer`, then waits for the next request.
+    private func respond(on channel: any Channel, _ answer: @escaping @Sendable () async -> Void) {
+        requestDeadline?.cancel()
+        requestDeadline = nil
+        Task {
+            await answer()
+            channel.eventLoop.execute {
+                if channel.isActive { self.waitForRequest(on: channel) }
+            }
+        }
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -386,7 +433,7 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
             requestHead = nil
             if isBodyTooLarge {
                 let channel = context.channel
-                Task {
+                respond(on: channel) {
                     await Self.writeResponse(
                         .error(statusCode: 413, .invalidRequest("Request body exceeds \(LocalMCPHTTPServer.maxBodyBytes) bytes.")),
                         to: channel,
@@ -410,7 +457,7 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
             let uri = head.uri
             let srv = server
 
-            Task {
+            respond(on: channel) {
                 let response = await srv.handleHTTPRequest(mcpReq, path: uri)
                 await Self.writeResponse(response, to: channel, version: head.version)
             }

@@ -829,6 +829,69 @@ public actor AFPSession {
         }
     }
 
+    /// Writes the data fork of a file, for callers that have only that. Replacing a file keeps its resource
+    /// fork, Finder information and creation date, except for what is given.
+    ///
+    /// - Parameters:
+    ///   - resourceFork: Replaces the resource fork.
+    ///   - finderInfo: Replaces the Finder information, before `type` and `creator` are applied.
+    ///   - newFileInfo: The Finder information of a file that did not exist.
+    ///   - overwrite: Without it, an existing file is an error.
+    /// - Returns: What the file has now.
+    public func writeDataFork(
+        _ dataFork: Data,
+        to name: String,
+        in directoryID: UInt32? = nil,
+        resourceFork: Data? = nil,
+        finderInfo: FinderInfo? = nil,
+        type: FourCharCode? = nil,
+        creator: FourCharCode? = nil,
+        newFileInfo: FinderInfo? = nil,
+        overwrite: Bool
+    ) async throws -> (finderInfo: FinderInfo?, resourceForkLength: Int) {
+        let (volume, _) = try requireVolume()
+        let directoryID = directoryID ?? currentDirectoryID
+        var existing: AFPFileInfo?
+        if overwrite {
+            do {
+                existing = try await getFileInfo(name, in: directoryID)
+            } catch let error as AFPError where error.isNotFound {
+                // A new file. After any other error, what the file has is not known, so nothing is replaced.
+            }
+        }
+
+        var info = finderInfo ?? (existing == nil ? newFileInfo : existing?.finderInfo)
+        if type != nil || creator != nil {
+            var changed = info ?? FinderInfo()
+            if let type { changed.fileType = type }
+            if let creator { changed.creator = creator }
+            info = changed
+        }
+        var fork = resourceFork ?? Data()
+        if resourceFork == nil, let existing, !existing.isDirectory, existing.resourceForkLength > 0 {
+            fork = try await Self.readWholeFork(
+                client: client, volumeID: volume.volumeID, directoryID: directoryID, path: name,
+                resourceFork: true, size: existing.resourceForkLength
+            )
+        }
+
+        let (newInfo, newFork, creationDate) = (info, fork, existing?.creationDate)
+        let write: @Sendable (String) async throws -> Void = { [self] target in
+            try await upload(dataFork, resourceFork: newFork, finderInfo: newInfo, to: target, in: directoryID)
+            if let creationDate {
+                try? await client.setFileDirParams(
+                    volumeID: volume.volumeID, directoryID: directoryID, path: target, creationDate: creationDate
+                )
+            }
+        }
+        if existing != nil {
+            try await replaceFile(name, in: directoryID, upload: write)
+        } else {
+            try await write(name)
+        }
+        return (newInfo, newFork.count)
+    }
+
     /// Moves an item to another folder of the open volume, on the server (FPMoveAndRename;
     /// *Inside AppleTalk, 2nd Ed.*, Ch. 13).
     public func move(
