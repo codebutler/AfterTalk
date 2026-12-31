@@ -545,15 +545,22 @@ function createVNetImports({ vnetRouter, getMemory, getExports, readUTF8, withWa
       queueMicrotask(() => vnetRouter.injectRawIPv4(copy));
       return pktLen;
     },
-    aftertalk_vnet_http_fetch(reqId, methodPtr, methodLen, urlPtr, urlLen) {
+    aftertalk_vnet_http_fetch(reqId, methodPtr, methodLen, urlPtr, urlLen, typePtr, typeLen, bodyPtr, bodyLen) {
       const method = readUTF8(methodPtr, methodLen) || 'GET';
       const url = readUTF8(urlPtr, urlLen);
       if (!url) return -1;
+      const init = { method, mode: 'cors', credentials: 'omit' };
+      // fetch() refuses a body on GET and HEAD.
+      if (bodyLen > 0 && method !== 'GET' && method !== 'HEAD') {
+        init.body = new Uint8Array(getMemory().buffer, bodyPtr, bodyLen).slice();
+        const contentType = readUTF8(typePtr, typeLen);
+        if (contentType) init.headers = { 'Content-Type': contentType };
+      }
       (async () => {
         try {
-          const res = await fetch(url, { method, mode: 'cors', credentials: 'omit' });
+          const res = await fetch(url, init);
           const ct = res.headers.get('content-type') || 'text/html; charset=utf-8';
-          const body = new Uint8Array(await res.arrayBuffer());
+          const body = await readBodyUpTo(res, MAX_FETCH_BODY_BYTES);
           const ctBytes = encoder.encode(ct);
           const errBytes = new Uint8Array(0);
           withWasmBytes(ctBytes, (cPtr, cLen) => {
@@ -579,6 +586,34 @@ function createVNetImports({ vnetRouter, getMemory, getExports, readUTF8, withWa
       return 0;
     },
   };
+}
+
+/** Same limit as `BrowserProxyExchange.maxBodyBytes`. */
+export const MAX_FETCH_BODY_BYTES = 16 * 1024 * 1024;
+
+/** Reads the body of a `Response`, and stops the download when it has more than `limit` bytes. */
+export async function readBodyUpTo(response, limit) {
+  if (!response.body) return new Uint8Array(0);
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      reader.cancel().catch(() => {});
+      throw new Error(`The page or file is larger than ${Math.floor(limit / (1024 * 1024))} MB.`);
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
 }
 
 function createP2PImports({ p2pBridge, getMemory, readUTF8 }) {
@@ -1630,6 +1665,7 @@ export async function startAfterTalkHost({
             return;
           }
           if (performance.now() >= deadline) {
+            exports.aftertalk_mcp_call_abandon?.(callId);
             resolve({
               content: [{ type: 'text', text: JSON.stringify({ error: `MCP tool '${name}' timed out after ${timeoutMs}ms.` }) }],
               isError: true,
@@ -1680,12 +1716,18 @@ export async function startAfterTalkHost({
         exports.wasi_gui_free(ptr);
       }
     },
-    dropFile(name, bytes) {
+    /** `point` is where on the page the file was dropped, to find the window there. */
+    dropFile(name, bytes, point = null) {
       const nameBytes = encoder.encode(name);
       const dataBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
       withWasmBytes(nameBytes, (nPtr, nLen) => {
         withWasmBytes(dataBytes, (dPtr, dLen) => {
-          exports.wasi_gui_drop_file(nPtr, nLen, dPtr, dLen);
+          if (point && typeof exports.wasi_gui_drop_file_at === 'function') {
+            const rect = canvas.getBoundingClientRect();
+            exports.wasi_gui_drop_file_at(nPtr, nLen, dPtr, dLen, point.x - rect.left, point.y - rect.top);
+          } else {
+            exports.wasi_gui_drop_file(nPtr, nLen, dPtr, dLen);
+          }
         });
       });
     },
@@ -1708,17 +1750,21 @@ export async function startAfterTalkHost({
     },
     getStatus() {
       if (typeof exports.aftertalk_demo_status_json !== 'function') return null;
-      const cap = 65536;
-      const ptr = exports.wasi_gui_alloc(cap);
-      try {
-        const n = exports.aftertalk_demo_status_json(ptr, cap);
-        if (n <= 0) return null;
-        return JSON.parse(readUTF8(ptr, n));
-      } catch {
-        return null;
-      } finally {
-        exports.wasi_gui_free(ptr);
+      // The status can grow between two calls, so ask again with some room when it did not fit.
+      for (let cap = 65536, attempt = 0; attempt < 3; attempt++) {
+        const ptr = exports.wasi_gui_alloc(cap);
+        try {
+          const n = exports.aftertalk_demo_status_json(ptr, cap);
+          if (n > 0) return JSON.parse(readUTF8(ptr, n));
+          if (n >= -1) return null;
+          cap = -n + 65536;
+        } catch {
+          return null;
+        } finally {
+          exports.wasi_gui_free(ptr);
+        }
       }
+      return null;
     },
     getAnaAudioStats() {
       return anaAudioBridge.getStats();

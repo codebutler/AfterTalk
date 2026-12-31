@@ -1300,6 +1300,8 @@ Or configure per browser:
 
 Pages that depend on modern client-side JavaScript may still render blank.
 
+In **Retro (Simplify)** mode, pages in Cyrillic, Japanese, and other older character sets are converted so that the browser shows the right letters if it has the fonts, and pages built from frames keep their frames.
+
 ### What the proxy refuses
 
 - **Clients outside your network:** Only computers with a private address, or on a network your computer is directly connected to, can use the proxy.
@@ -2814,7 +2816,7 @@ Pass `--profile <all|core|services|p2p|mounts|remote|gui>` to restrict which too
 - **10 static `aftertalk://` resources:** `capabilities`, `interfaces`, `saved-servers`, `sessions`, `transfers`, `services`, `packets`, `network/topology`, `p2p/state`, and `gui/state`.
 - **6 parameterized URI templates:** `sessions/{session_id}/messages`, `services/{service_id}/snapshot`, `packets/{packet_id}`, `gui/state/{+path}`, `afp/{session_id}/{volume}/{+path}`, and `diskimage/{encoded_path}/{+inner_path}`.
 - **7 guided prompts:** `explore_appletalk_network`, `inspect_classic_mac_app`, `diagnose_appletalk_issue`, `install_vintage_software`, `bridge_local_macs_with_peer`, `script_classic_mac_app`, and `test_classic_mac_build`.
-- **Browser WebMCP (`/demo/`):** The interactive WebAssembly demo also exposes a 20-tool subset (`navigator.modelContext`), including `ppc_list_ports`, `gui_state`, and `gui_action` (with Network Map, Quick Look, and LaserWriter Utility support).
+- **Browser WebMCP (`/demo/`):** The interactive WebAssembly demo also exposes a 20-tool subset (`navigator.modelContext`), including `ppc_list_ports`, `gui_state`, and `gui_action` (with Network Map, Quick Look, and LaserWriter Utility support). Its `afp_manage_entry` can create a folder, rename, `move` an entry to another folder of the volume, or delete, and `afp_write_file` also takes a `resource_fork` and `finder_info` (base64, the latter as `afp_stat` returns it) so that a copied Mac file stays complete.
 
 ## Classic Mac resource inspection & 68K disassembly
 
@@ -2896,6 +2898,7 @@ When managing services and transports through MCP tools (`talk_list_interfaces`,
 - **Zero-root UDP Ethernet (QEMU) router ports (`router`):** Pass string specs (`"udp-eth://127.0.0.1:15000:110-115:QEMU Lab"` or `"udp://127.0.0.1:15000:nonseed"`) or structured port objects (`{kind: "udp-eth", interface: "127.0.0.1:15000", seed_mode: "seed", network_range: "110-115", zones: ["QEMU Lab"]}`) in `service_start(kind: "router")` to bridge QEMU `-netdev dgram` Classic Mac VMs to P2P, EtherTalk, LToUDP, TashTalk, ARAP, and AURP without elevated privileges.
 - **TashTalk v2 Self-ID & hotplug:** Pass `probe_tashtalk: true` to `talk_list_interfaces` to probe USB serial bridges via Self-ID (`0x04`), omit `serial_device` (or pass `"auto"`) on `type: "tashtalk"` transports, and configure `tashtalk@auto:<net>:<zone>` plus optional `tashtalk_hotplug: false` on `router` services (whose `service_status` counters include `bogus_source_drops`).
 - **Passwords from the environment (`password_env` and the other `…_env` arguments):** The variable's name must begin with `AFTERTALK_`, so an assistant cannot send any other secret of this computer to a server. `credentials.mode: "env"` without `password_env` uses `AFTERTALK_PASSWORD`; nothing is taken from the environment unless a call asks for it. For AFP servers that accept passwords only unencrypted, pass `uam: "cleartext"` where the tool has it, or `allow_cleartext_password: true` in `credentials`. Timbuktu Pro 1.x–2.x hosts need the same argument, because their passwords can be read by others on the network.
+- **Settings of a service (`config`):** When an assistant passes `config`, the service runs with those settings, beside the services set up in the app, until it is stopped or AfterTalk quits. The settings you saved in AfterTalk stay as they are. Without `config`, `service_start` starts the service you set up in the app.
 - **Saved servers:** With `saved_server`, the server signs in with the user name and password that the AfterTalk desktop app saved for that entry, on macOS and on Linux. If you give another `username`, it uses the password saved for that user. On macOS, the Keychain may ask you to allow access.
 - **Passwords in service configurations:** The `netboot` service takes `afp_password_env`, and a bridged volume takes `password_env` and `volume_password_env`, in place of the password itself. The settings are the same as in [`daemon.json`](https://codebutler.github.io/AfterTalk/pr-preview/pr-524/docs/remote-daemon/), and a number outside its range is an error. Here too, a variable's name must begin with `AFTERTALK_`; only `daemon.json` itself may name any variable.
 - **Read-only clients and captured passwords:** `talk_sniff` and `talk_packets` always hide passwords from read-only clients. `redact_credentials: false` has no effect for them.
