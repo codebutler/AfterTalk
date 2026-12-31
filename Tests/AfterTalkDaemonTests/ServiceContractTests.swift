@@ -136,6 +136,17 @@ struct ServiceContract: Sendable, CustomTestStringConvertible {
             }
         ),
         ServiceContract(
+            kind: "chat",
+            config: { here in ["transport": here.transport, "room": .string("Lounge"), "nickname": .string("Host")] },
+            actions: [
+                Request("send_message", { _ in ["text": .string("/me waves")] }),
+                Request("send_message", { _ in ["text": .string(" ")] }),
+                Request("send_message", { _ in [:] }),
+                Request("list_messages", { _ in ["after": .int(1)] }),
+                Request("list_messages", { _ in ["limit": .int(0)] }),
+            ]
+        ),
+        ServiceContract(
             kind: "netboot",
             config: { here in
                 [
@@ -233,7 +244,7 @@ private func makeSupervisor() throws -> DaemonSupervisor {
 private func lines(_ value: DaemonValue, at path: String = "", _ here: ServiceContract.Surroundings) -> [String] {
     let changing: Set<String> = [
         "address", "bound_address", "started_at", "fingerprint", "peer_code", "uuid", "advertised_host", "ipp_uri",
-        "tcp_bound_address", "nextRunDate", "nextScheduledAt", "createdAt", "bound_port", "tx_packets",
+        "tcp_bound_address", "nextRunDate", "nextScheduledAt", "createdAt", "bound_port", "tx_packets", "last_active", "date",
     ]
     let key = path.split(separator: ".").last.map(String.init) ?? ""
     switch value {

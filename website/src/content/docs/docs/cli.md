@@ -239,8 +239,8 @@ Discover classic AppleTalk printers, send files to vintage printers, host virtua
 | `aft print status <printer>` | Query PAP status string from a printer | `--type <kind>`, `--zone <zone>` |
 | `aft print send <file>` | Send `.ps`, `.pdf`, `.txt`, image, or raw stream to a vintage printer | `-p, --printer <name\|addr>` (required), `--type <kind>`, `--color`, `--zone <zone>` |
 | `aft print serve` | Host virtual AppleTalk printers and/or RFC 1179 LPR spooler | `--name <name>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|all>`, `--green-bar`, `--output-dir <dir>`, `--output-format <pdf\|png\|raw>`, `--cups-printer <queue>`, `--pdf` / `--no-pdf`, `--zone <zone>`, `--max-jobs <n>`, `--lpr`, `--lpr-only`, `--lpr-host <ip>`, `--lpr-port <515>` |
-| `aft print airprint` *(default: `start`)* | Bridge AppleTalk printers to AirPrint / IPP 2.0 & IPP Everywhere over HTTP & Bonjour (`_ipp._tcp`) | `--bind <0.0.0.0>`, `--port <8631>`, `-p, --printer <name\|object:Type\|net.node.socket>` (repeatable; skips auto-discovery unless `--all` is passed), `--all`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter>` (repeatable), `--name <name>`, `--color` / `--no-color`, `--bonjour` / `--no-bonjour`, `--zone <*>`, `--timeout <3.0>` |
-| `aft print airprint list` | Discover AppleTalk printers and preview their AirPrint URIs and Bonjour TXT keys | `--zone <*>`, `--timeout <3.0>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter>`, `--port <8631>` |
+| `aft print airprint` *(default: `start`)* | Bridge AppleTalk printers to AirPrint / IPP 2.0 & IPP Everywhere over HTTP & Bonjour (`_ipp._tcp`) | `--bind <0.0.0.0>`, `--port <8631>`, `-p, --printer <name\|object:Type\|net.node.socket>` (repeatable; skips auto-discovery unless `--all` is passed), `--all`, `--type <laserwriter\|imagewriter\|lq\|deskwriter>` (repeatable), `--name <name>`, `--color` / `--no-color`, `--bonjour` / `--no-bonjour`, `--zone <*>`, `--timeout <3.0>` |
+| `aft print airprint list` | Discover AppleTalk printers and preview their AirPrint URIs and Bonjour TXT keys | `--zone <*>`, `--timeout <3.0>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter>`, `--port <8631>` |
 | `aft print cups` | List local CUPS printer queues available for `--cups-printer` | *(global options only)* |
 | `aft print utility info [<target>]` | Query PostScript LaserWriter diagnostics (product, PS version, page count, VM, startup page, PAP status) | `-p/--printer <name\|addr>`, `--zone <zone>`, `--password <0>`, `--json` |
 | `aft print utility fonts [<target>]` | List installed ROM, RAM, and disk PostScript fonts on a LaserWriter | `-p/--printer <name\|addr>`, `--zone <zone>`, `--password <0>`, `--json` |
@@ -419,6 +419,24 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 aft time serve --interface en0 --sntp-port 123
 aft time query --sntp 127.0.0.1 --port 123
 ```
+
+---
+
+## `aft chat` — Chat rooms for classic Macs
+
+| Subcommand | Description | Key flags |
+| --- | --- | --- |
+| `aft chat serve` | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `-n/--nickname <name>` (to write in it), `--zone <*>`, `-i/--interface <iface>`, `--transport <ethertalk\|ltoudp\|aurp>`, `--socket <205>` |
+| `aft chat rooms` | List the chat rooms on the network | `--zone <*>`, `-i/--interface <iface>`, `--transport` |
+| `aft chat join <room>` | Take part in a room, one message per line | `-n/--nickname <name>` (required), `--zone <*>`, `-i/--interface <iface>`, `--transport` |
+| `aft chat send <room> <message>` | Send one message and leave | the same as `join` |
+
+```bash
+aft chat serve --interface en0 --name "Lounge" --nickname Ada
+aft chat join "Lounge" --nickname Ben --interface en0
+```
+
+See [Chat Rooms](/AfterTalk/docs/chat/) for how to join from a vintage Mac.
 
 ---
 

@@ -237,6 +237,9 @@ public struct AirPrintBridgeConfiguration: Codable, Equatable, Sendable {
     }
 
     /// Build a validated ``AirPrintBridgeConfiguration`` from optional fields.
+    ///
+    /// Throws for an enabled printer that AfterTalk has no driver for (``PrinterDrivers``), so that
+    /// AirPrint never offers a printer whose jobs would all fail.
     public static func build(
         bindHost: String? = nil,
         port: UInt16 = Defaults.port,
@@ -256,6 +259,9 @@ public struct AirPrintBridgeConfiguration: Codable, Equatable, Sendable {
         )
         if requireActivePrinters && cfg.activePrinters.isEmpty {
             throw AirPrintConfigError.noPrintersConfigured
+        }
+        for printer in cfg.activePrinters {
+            _ = try PrinterDrivers.driver(for: printer.printerType)
         }
         return cfg
     }
