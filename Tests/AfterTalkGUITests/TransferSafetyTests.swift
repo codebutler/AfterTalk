@@ -459,4 +459,21 @@ struct TransferSafetyTests {
         service.applyManagerSnapshot(snapshot)
         #expect(service.draftJobID == "First")
     }
+
+    @Test("A folder that is chosen after the backup dialog has closed changes nothing")
+    func lateBackupFolder() {
+        let service = BackupService()
+        let folder = URL(fileURLWithPath: "/tmp/Chosen")
+        service.showTargetModal = true
+        service.draftJobID = "A"
+        service.draftDestinationPath = "/tmp/A"
+        service.applyChosenDestination(folder, forDraft: "B")
+        #expect(service.draftDestinationPath == "/tmp/A")
+        service.showTargetModal = false
+        service.applyChosenDestination(folder, forDraft: "A")
+        #expect(service.draftDestinationPath == "/tmp/A")
+        service.showTargetModal = true
+        service.applyChosenDestination(folder, forDraft: "A")
+        #expect(service.draftDestinationPath == "/tmp/Chosen")
+    }
 }
