@@ -8,7 +8,8 @@
 //   3. Real emulated Classic Mac(s) boot onto the shared browser L2 switch and appear on AfterTalk's
 //      Network Map (deviceCount >= 1, activeFabrics includes "etherTalk", packet counters advancing)
 //   4. Zero requestAnimationFrame loop multiplication during live ethTx traffic (PR #401 regression guard)
-//   5. Clean idle settling after stopping emulators (pulses, peer pulses, LEDs, and needsAnimationFrame drain)
+//   5. Titlebar buttons show only on the focused emulator window
+//   6. Clean idle settling after stopping emulators (pulses, peer pulses, LEDs, and needsAnimationFrame drain)
 //
 // Usage:
 //   node scripts/wasm/demo/smoke-test.mjs --url https://codebutler.github.io/AfterTalk/demo/
@@ -618,6 +619,7 @@ export async function runSmokeTest(opts) {
     canvas: null,
     etherTalk: null,
     rafGuard: null,
+    titlebarButtons: null,
     idleSettling: null,
     errors: {
       consoleErrors: [],
@@ -1074,7 +1076,41 @@ export async function runSmokeTest(opts) {
       `maxFramesPerRaf=${rafVerdict.summary.maxFramesPerRaf}, totalDeltaEthTx=${rafVerdict.summary.totalDeltaEthTx})`,
     );
 
-    // 5. Clean idle settling: stop all emulators and verify pulses/LEDs/needsAnimationFrame
+    // 5. Titlebar buttons (close, zoom, collapse) show only on the focused emulator window
+    currentPhase = 'titlebar-buttons';
+    const titlebarStates = await page.evaluate(() => {
+      const api = window.afterTalkDemo;
+      const windows = [...document.querySelectorAll('.machine-window')]
+        .map((el) => ({ id: `machine-${el.dataset.machineId}`, el }));
+      return ['aftertalk', ...windows.map((w) => w.id)].map((focusedId) => {
+        api.focusWindow(focusedId);
+        return {
+          focusedId,
+          visibleButtons: Object.fromEntries(windows.map(({ id, el }) => [
+            id,
+            [...el.querySelectorAll('.mac-titlebar button')]
+              .filter((btn) => getComputedStyle(btn).visibility === 'visible').length,
+          ])),
+        };
+      });
+    });
+    telemetry.titlebarButtons = titlebarStates;
+    if (titlebarStates.length < 2) {
+      throw new Error('No emulator window was open for the titlebar button check');
+    }
+    for (const { focusedId, visibleButtons } of titlebarStates) {
+      for (const [id, count] of Object.entries(visibleButtons)) {
+        const expected = id === focusedId ? 3 : 0;
+        if (count !== expected) {
+          throw new Error(
+            `${id} shows ${count} titlebar button(s) while ${focusedId} is focused (expected ${expected})`,
+          );
+        }
+      }
+    }
+    console.log(`==> Titlebar buttons verified (${JSON.stringify(titlebarStates)})`);
+
+    // 6. Clean idle settling: stop all emulators and verify pulses/LEDs/needsAnimationFrame
     // drain completely and stay continuously idle across consecutive samples (handling any
     // transient periodic NBP lookup pulse that may fire right after port detach).
     currentPhase = 'idle-settling';
@@ -1165,7 +1201,7 @@ export async function runSmokeTest(opts) {
       `drained in ${drainedAtMs}ms, held ${settledStreak.length} consecutive quiet samples cleanly)`,
     );
 
-    // 6. Final zero-error audit (console.error, pageerror, failed local HTTP, WebGL errors)
+    // 7. Final zero-error audit (console.error, pageerror, failed local HTTP, WebGL errors)
     currentPhase = 'final-health-audit';
     const finalHealth = await page.evaluate(() => {
       const stats = window.afterTalkDemo?.getAfterTalkStats?.() || {};

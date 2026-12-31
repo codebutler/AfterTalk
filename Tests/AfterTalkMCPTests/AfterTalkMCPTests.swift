@@ -1588,6 +1588,34 @@ struct AfterTalkMCPTests {
         #expect(!schemaJSON.contains("hub_mode"))
     }
 
+    @Test("p2p_status says why a peer on another protocol version cannot be reached")
+    func p2pStatusReportsVersionProblems() throws {
+        let trusted = try NodeIdentity(), requested = try NodeIdentity()
+        let listed = [P2PProtocol.version - 1, P2PProtocol.version, P2PProtocol.version + 1].map {
+            DirectoryPeerCard(peerID: String(repeating: "\($0)", count: 64), displayName: "v\($0)", zoneName: "Z", protocolVersion: $0)
+        }
+        let status = StandaloneMCPBackend.encodeP2PSnapshot(
+            P2PSnapshot(
+                trustedPeers: [TrustedPeerRecord(peerID: trusted.peerID, displayName: "Trusted")],
+                outgoingRequests: [PendingTrustRequest(direction: .outgoing, peerID: requested.peerID, displayName: "Requested")],
+                directoryPeers: listed,
+                connectionStates: [
+                    trusted.peerID: .incompatible(.peerIsOutdated),
+                    requested.peerID: .incompatible(.thisSideIsOutdated),
+                ]
+            ),
+            config: P2PNodeConfig(), includeDirectory: true, query: nil, accessFilter: nil
+        )
+        func problems(_ list: String) throws -> [String?] {
+            try #require(status.objectValue?[list]?.arrayValue).map { $0.objectValue?["version_problem"]?.stringValue }
+        }
+        let peerIsOld = P2PVersionProblem.peerIsOutdated.message
+        let thisSideIsOld = P2PVersionProblem.thisSideIsOutdated.message
+        #expect(try problems("trusted_peers") == [peerIsOld])
+        #expect(try problems("outgoing_requests") == [thisSideIsOld])
+        #expect(try problems("directory") == [peerIsOld, nil, thisSideIsOld])
+    }
+
     @Test("mac_decode_media decodes MacPaint ('PNTG') and HyperCard ('STAK') files with inline PNG and HyperTalk scripts")
     func testMacDecodeMediaMacPaintAndHyperCard() async throws {
         let tmpDir = FileManager.default.temporaryDirectory
