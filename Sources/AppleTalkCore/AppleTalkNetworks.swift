@@ -375,7 +375,7 @@ public actor AppleTalkNetworks {
         switch await start.result {
         case .success(let server):
             member.servers[service] = (server, joining)
-            member.problems[service] = nil
+            if member.problems.removeValue(forKey: service) != nil { startComparing() }
             member.cancelStep = nil
             settled()
             await joining.changed(.started(interface: member.interface, server: server))
@@ -385,7 +385,10 @@ public actor AppleTalkNetworks {
             // A server that was stopped meanwhile has no problem.
             if services[service] != nil, member.isWanted, !network.isClosed {
                 member.problems[service] = (error, member.rounds + 2)
-                if isNew { await joining.changed(.failed(interface: member.interface, error: error)) }
+                if isNew {
+                    startComparing()
+                    await joining.changed(.failed(interface: member.interface, error: error))
+                }
             }
             settled()
         }
@@ -416,7 +419,9 @@ public actor AppleTalkNetworks {
 
     /// Finds out which networks are the same, and lets only the first of them answer name lookups.
     func compare() async {
-        let open = members.filter { $0.network != nil }.sorted { $0.order < $1.order }
+        // One on which a server can't start comes later, so that it does not hide where the server runs.
+        let open = members.filter { $0.network != nil }
+            .sorted { ($0.problems.count, $0.order) < ($1.problems.count, $1.order) }
         var inReach: [Int: Set<String>] = [:]
         if open.count > 1 {
             await withTaskGroup(of: (Int, Set<String>).self) { group in
@@ -443,7 +448,8 @@ public actor AppleTalkNetworks {
                 }
                 member.hiddenBehind = first.order
                 member.misses = 0
-            } else if let behind = member.hiddenBehind, still.contains(where: { $0.order == behind }), member.misses == 0 {
+            } else if let behind = member.hiddenBehind, still[..<index].contains(where: { $0.order == behind }),
+                      member.misses == 0 {
                 // One comparison can fail because packets were lost.
                 member.misses = 1
             } else {

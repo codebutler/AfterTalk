@@ -273,6 +273,21 @@ struct AppleTalkNetworksTests {
         await service.stop()
     }
 
+    @Test("Of two interfaces on one cable, the one where the server runs shows it")
+    func sameCableWithFailure() async throws {
+        let fails = Mutex(true)
+        let networks = networks(Interfaces(["en0@office", "en1@office"]))
+        let service = files(on: networks) { $0 == "en0@office" && fails.withLock { $0 } }
+        try await service.start()
+        #expect(await eventually { await networks.statuses.map(\.sameNetworkAs) == ["en1@office", nil] })
+        #expect(try await chooser(on: "office") == ["Files"])
+        fails.withLock { $0 = false }
+        for _ in 0..<3 { await networks.refresh() }
+        #expect(await eventually { await networks.statuses.map(\.sameNetworkAs) == [nil, "en0@office"] })
+        #expect(try await chooser(on: "office") == ["Files"])
+        await service.stop()
+    }
+
     @Test("The mark that tells networks apart is not in a list of all names")
     func markIsSecret() async throws {
         let networks = networks(Interfaces(["en0"]))
