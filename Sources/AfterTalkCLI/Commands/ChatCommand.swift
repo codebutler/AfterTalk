@@ -10,6 +10,7 @@ import AppleTalkCore
 import ArgumentParser
 import Foundation
 import Shared
+import Utilities
 
 struct ChatCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -113,9 +114,8 @@ struct ChatCommand: AsyncParsableCommand {
             }
             do {
                 let address = try await server.start()
-                printLine("Chat room '\(config.roomName)' is open at \(address.network).\(address.node).\(address.socket) on \(network.interface)")
-                print("Join it on a Mac with GlobalTalk Chat, or with 'aft chat join'. Press Ctrl+C to stop.")
-                fflush(nil)
+                printAtOnce("Chat room '\(config.roomName)' is open at \(address.network).\(address.node).\(address.socket) on \(network.interface)")
+                printAtOnce("Join it on a Mac with GlobalTalk Chat, or with 'aft chat join'. Press Ctrl+C to stop.")
             } catch {
                 await server.stop()
                 await network.io.close()
@@ -172,8 +172,7 @@ struct ChatCommand: AsyncParsableCommand {
             try await withClient(parent, network) { client in
                 let chat = ChatClient(io: client.io, socket: client.socket, room: try await visit.address(using: client))
                 let lines = try await chat.join(as: visit.nickname)
-                printLine("Joined \(visit.room). Here now: \(await chat.users.filter { $0.presence == .online }.map(\.nickname).joined(separator: ", "))")
-                fflush(nil)
+                printAtOnce("Joined \(visit.room). Here now: \(await chat.users.filter { $0.presence == .online }.map(\.nickname).joined(separator: ", "))")
                 // Whatever ends first ends the visit: the room, the input or a signal.
                 let ended = AsyncThrowingStream<Void, any Error> { continuation in
                     let tasks = [
@@ -252,8 +251,13 @@ private func withClient<Result>(
 
 /// Prints a line of the room with its time.
 private func show(_ line: ChatLine) {
-    printLine("[\(line.date.formatted(date: .omitted, time: .shortened))] \(line.summary)")
-    fflush(nil)
+    printAtOnce("[\(line.date.formatted(date: .omitted, time: .shortened))] \(line.summary)")
+}
+
+/// Prints a line without C's output buffer. `fflush(nil)` would flush all files, and wait for ever for
+/// standard input, which belongs to the thread that waits for the next message.
+private func printAtOnce(_ line: String) {
+    FileHandle.standardOutput.write(Data((line.sanitizedForDisplay() + "\n").utf8))
 }
 
 private func complain(_ error: any Error) {
