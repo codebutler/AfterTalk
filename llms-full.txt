@@ -1416,8 +1416,9 @@ The interactive browser [Web Demo](https://codebutler.github.io/AfterTalk/demo/)
 ## Share folders and play LAN games
 
 1. To share a folder, set up [file sharing](https://codebutler.github.io/AfterTalk/docs/file-sharing/). In **Settings → AppleShare**, select the folder, click **Edit…** and choose a **Peer Access** level (read-only or read & write). New shared folders are for your local network only until you do. Friends can reach your folders with any **Share on** setting, including **TCP/IP Only**.
-2. Ask your friend to open **Settings → Peers → Trusted**, double-click your name and click **Open in Chooser** once connected — or open the Chooser on their vintage Mac to see your zone, servers, printers, and games directly.
-3. To change permissions later, double-click your friend in **Trusted**. Adjust what’s shared, or click **Remove** to revoke trust.
+2. To share a printer, turn on [virtual printers](https://codebutler.github.io/AfterTalk/docs/printing/). In **Settings → Peers → Trusted**, double-click your friend and check **Printing**. Friends without it don't see your printers.
+3. Ask your friend to open **Settings → Peers → Trusted**, double-click your name and click **Open in Chooser** once connected — or open the Chooser on their vintage Mac to see your zone, servers, printers, and games directly.
+4. To change permissions later, double-click your friend in **Trusted**. Adjust what’s shared, or click **Remove** to revoke trust.
 
 If a peer appears offline, click **Activity…** in Peers settings to check direct UDP connectivity and relay status.
 
@@ -1505,6 +1506,17 @@ sudo ./deploy/raspberry-pi/install-pi-daemon.sh --host-name "Studio Pi" --interf
 ```
 
 **Safe defaults:** Guests can only read. Set `"guest_write": true` on the server, or on one volume, to let them change files. A user without a password, or whose `auth_pass_secret` or `auth_pass_env` has no value, is a configuration error, and the service does not start. So is a port or other number outside its range. For a bridged AFP server that accepts only unencrypted passwords, set `"allow_cleartext_password": true` on that volume.
+
+**Share with peers:** Add a `p2p` service, and friends you trust can use this computer's folders and printers over the internet, without a local network link. Folders are for the local network only until you give a volume a `p2p_audience`: `trusted_ro` (trusted peers read), `trusted_rw` (trusted peers read and write), or `public_ro` (anyone who may connect reads). Printers of the `print_server` service are open to the peers whose **Printing** permission is on: `aft p2p permissions <peer> --printing`. If this computer has no access to a local AppleTalk network, set `"transport": { "type": "p2p" }` on the `print_server` service, and it offers the printers over AppleTalk to peers only. LPR, which is off by default, stays a separate choice.
+
+```bash
+aft daemon config add-service p2p --config-json '{"display_name": "Studio Pi"}'
+aft daemon config add-service afp_server --config-json '{
+  "server_name": "Studio Pi",
+  "enable_tcp": true,
+  "volumes": [{"local_path": "/srv/shares/Vintage", "name": "Vintage", "p2p_audience": "trusted_rw"}]
+}'
+```
 
 Reference templates for Linux (`systemd`), macOS (`launchd`), Docker (`Dockerfile` & `docker-compose.yml`), and Debian `.deb` appliance builds live in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy).
 
@@ -2911,7 +2923,7 @@ When managing services and transports through MCP tools (`talk_list_interfaces`,
 - **Read-only clients and stored passwords:** A read-only client chooses which server it signs in to, so it cannot use passwords that this computer holds: `password_env` and the other `…_env` arguments, `credentials.mode` `env`, `saved` or `keychain`, and saved servers with a password. The call fails with "Read-only clients cannot use passwords stored on this computer". Such a client can sign in as guest or with a `password` it was given. This also applies to every client of a server started with `--read-only`.
 - **Saved servers:** Pass either `saved_server` or `transport`. A saved password is only sent to the saved address.
 - **Ports that dial-in and MacIP clients may reach (`arap`, `macip`):** Clients reach the standard ports of AfterTalk's services on this computer. List others in `additional_host_ports` (for example `[8080]`).
-- **Classic AFP server quirk guards & bridged TCP proxy volumes (`afp_server` / `file_sharing`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` (boolean, server-wide or per-volume), `guest_write` (boolean, default `false`, server-wide or per-volume: lets guests change files), `uam_policy` (`"uniform"`, `"all"`, `"strict-tcp"`, `"modern-tcp"`; only `"all"` or an explicit list offers Cleartext on TCP/IP), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Bridge upstream AFP-over-TCP servers directly without host mounting by passing `proxy_volumes: [{ host, port?, volume, display_name?, username?, password?, password_env?, volume_password_env?, guest?, read_only?, guest_write?, allow_cleartext_password? }]` (or `afp://...` URLs) in `service_start` or live via `service_action(action: "add_volume", params: { kind: "remote_afp", ... })`; `service_status` and `list_volumes` report bridged volume metadata with passwords redacted. Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
+- **Classic AFP server quirk guards & bridged TCP proxy volumes (`afp_server` / `file_sharing`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` (boolean, server-wide or per-volume), `guest_write` (boolean, default `false`, server-wide or per-volume: lets guests change files), `p2p_audience` (per volume: `local_only`, `trusted_ro`, `trusted_rw` or `public_ro`; default `local_only`: which peers may open it), `uam_policy` (`"uniform"`, `"all"`, `"strict-tcp"`, `"modern-tcp"`; only `"all"` or an explicit list offers Cleartext on TCP/IP), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Bridge upstream AFP-over-TCP servers directly without host mounting by passing `proxy_volumes: [{ host, port?, volume, display_name?, username?, password?, password_env?, volume_password_env?, guest?, read_only?, guest_write?, allow_cleartext_password? }]` (or `afp://...` URLs) in `service_start` or live via `service_action(action: "add_volume", params: { kind: "remote_afp", ... })`; `service_status` and `list_volumes` report bridged volume metadata with passwords redacted. Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
 
 # WebAssembly
 
