@@ -41,6 +41,24 @@ public protocol AppleTalkDatagramIO: Sendable {
 extension AppleTalkDatagramIO {
     public nonisolated var isNonExtendedLocalTalk: Bool { false }
     public nonisolated var isSingleSocketBound: Bool { false }
+
+    /// Sends one packet after the other. A transport that can do better, such as by resolving the
+    /// link address once, has its own.
+    public func sendDDPBatch(
+        destination: AppleTalkAddress,
+        sourceSocket: UInt8,
+        protocolType: UInt8,
+        payloads: [Data]
+    ) async throws {
+        for payload in payloads {
+            try await sendDDP(
+                destination: destination,
+                sourceSocket: sourceSocket,
+                protocolType: protocolType,
+                payload: payload
+            )
+        }
+    }
 }
 
 /// Datagram I/O that acquires its own AppleTalk local address during

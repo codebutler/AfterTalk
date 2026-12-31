@@ -208,6 +208,74 @@ struct LLAPNodeProberTests {
     }
 }
 
+@Suite("LocalTalk station")
+struct LocalTalkStationTests {
+    private static let elsewhere = AppleTalkAddress(network: 200, node: 55, socket: 9)
+
+    private func router(node: UInt8, zone: String?) -> AppleTalkRouterInfo {
+        AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: 100, node: node, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 100, end: 100), isExtended: false, defaultZone: zone
+        )
+    }
+
+    /// RTMP Data from node 254 of network 100.
+    private static let routerData = LLAPFrame.fromDDP(
+        destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
+        source: AppleTalkAddress(network: 100, node: 254, socket: RTMPConstants.socket),
+        nextHopNode: 0xFF, protocolType: RTMPConstants.dataProtocolType,
+        payload: Data([0, 100, 8, 254, 0, 0, RTMPConstants.version])
+    )
+
+    @Test("A silent router is no longer used, and its zone is not passed on to the next one")
+    func routerAges() {
+        var station = LocalTalkStation()
+        station.claim(node: 33)
+        station.setRouter(router(node: 253, zone: "Old"), lifetime: .zero)
+        #expect(station.activeRouter == nil)
+        #expect(station.nextHopNode(for: Self.elsewhere) == 55)
+        #expect(station.address?.network == 100)
+
+        #expect(station.receive(Self.routerData) != nil)
+        #expect(station.activeRouter == router(node: 254, zone: nil))
+        #expect(station.nextHopNode(for: Self.elsewhere) == 254)
+    }
+
+    @Test("RTMP Data keeps the zone of a router that was not lost")
+    func zoneStays() {
+        var station = LocalTalkStation()
+        station.claim(node: 33)
+        station.setRouter(router(node: 254, zone: "Office"), lifetime: nil)
+        #expect(station.receive(Self.routerData) != nil)
+        #expect(station.activeRouter?.defaultZone == "Office")
+        station.setRouter(nil, lifetime: nil)
+        #expect(station.nextHopNode(for: Self.elsewhere) == 55)
+    }
+
+    @Test("Without a node ID, a station learns from broadcasts but delivers nothing")
+    func beforeNodeID() {
+        var station = LocalTalkStation()
+        #expect(station.receive(Self.routerData) == nil)
+        station.claim(node: 33)
+        #expect(station.address == AppleTalkAddress(network: 100, node: 33, socket: 0))
+    }
+
+    @Test("Packets for another node that the adapter claims are delivered")
+    func claimedNodes() {
+        var station = LocalTalkStation()
+        station.claim(node: 33)
+        let destination = AppleTalkAddress(network: 0, node: 77, socket: 9)
+        for short in [true, false] {
+            let frame = LLAPFrame.fromDDP(
+                destination: destination, source: AppleTalkAddress(network: 0, node: 41, socket: 9),
+                nextHopNode: 77, protocolType: 3, payload: Data([1]), preferShortDDP: short
+            )
+            #expect(station.receive(frame) == nil)
+            #expect(station.receive(frame, isClaimed: { $0 == 77 })?.destinationNode == 77)
+        }
+    }
+}
+
 @Suite("TashTalk link recovery")
 struct TashTalkSerialLinkTests {
     /// Plugs a new adapter into the bus for each connection, or none while `isPluggedIn` is false.
