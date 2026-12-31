@@ -1,32 +1,27 @@
 // ToolbarAndMenuBarTests.swift
 // AfterTalkClientTests
 
-import XCTest
+import Foundation
+import Testing
 @testable import AfterTalkClient
 
-final class ToolbarAndMenuBarTests: XCTestCase {
+struct ToolbarAndMenuBarTests {
     // MARK: - ToolbarServiceButton Visibility Logic
 
-    func testDefaultPinnedSetContainsCoreServicesOnly() {
-        XCTAssertEqual(
-            ToolbarServiceButton.defaultPinned,
-            [.appleShare, .printing, .peers]
-        )
+    @Test func defaultPinnedSetContainsCoreServicesOnly() {
+        #expect(ToolbarServiceButton.defaultPinned == [.appleShare, .printing, .peers])
 
         let visibleWhenAllStopped = ToolbarServiceButton.visibleServices(
             pinned: ToolbarServiceButton.defaultPinned,
             states: [:]
         )
-        XCTAssertEqual(visibleWhenAllStopped, [.appleShare, .printing, .peers])
+        #expect(visibleWhenAllStopped == [.appleShare, .printing, .peers])
     }
 
-    func testSetupWizardEnabledServicesPinning() {
+    @Test func setupWizardEnabledServicesPinning() {
         // Default Setup Assistant draft enables AppleShare, Printing, Proxy (HTTP), Peers, and MCP
         let recommended = SetupWizardDefaults.makeRecommendedDraft(hostName: "Quadra 800")
-        XCTAssertEqual(
-            ToolbarServiceButton.servicesEnabled(in: recommended),
-            [.appleShare, .printing, .peers, .proxy, .mcp]
-        )
+        #expect(ToolbarServiceButton.servicesEnabled(in: recommended) == [.appleShare, .printing, .peers, .proxy, .mcp])
 
         // Enabling optional extras + TLS bridge pins those services too
         var allEnabled = recommended
@@ -37,10 +32,7 @@ final class ToolbarAndMenuBarTests: XCTestCase {
         allEnabled.enableARAPServer = true
         allEnabled.enableHTTPProxy = false
         allEnabled.enableTLSBridge = true
-        XCTAssertEqual(
-            ToolbarServiceButton.servicesEnabled(in: allEnabled),
-            Set(ToolbarServiceButton.allCases)
-        )
+        #expect(ToolbarServiceButton.servicesEnabled(in: allEnabled) == Set(ToolbarServiceButton.allCases))
 
         // Disabling everything yields an empty set
         var allDisabled = recommended
@@ -50,10 +42,10 @@ final class ToolbarAndMenuBarTests: XCTestCase {
         allDisabled.enableHTTPProxy = false
         allDisabled.enableTLSBridge = false
         allDisabled.enableMCP = false
-        XCTAssertTrue(ToolbarServiceButton.servicesEnabled(in: allDisabled).isEmpty)
+        #expect(ToolbarServiceButton.servicesEnabled(in: allDisabled).isEmpty)
     }
 
-    func testAutoShowWhenRunningStartingErrorOrPendingBadge() {
+    @Test func autoShowWhenRunningStartingErrorOrPendingBadge() {
         let pinned = ToolbarServiceButton.defaultPinned
 
         // Unpinned services appear automatically while active, starting, errored, or badged
@@ -65,13 +57,13 @@ final class ToolbarAndMenuBarTests: XCTestCase {
         ]
 
         let visible = ToolbarServiceButton.visibleServices(pinned: pinned, states: states)
-        XCTAssertEqual(visible, [.appleShare, .printing, .peers, .proxy, .router, .dialIn, .mcp])
+        #expect(visible == [.appleShare, .printing, .peers, .proxy, .router, .dialIn, .mcp])
 
         // Full-color icon applies only while running or starting (not errored/stopped)
-        XCTAssertTrue(states[.proxy]!.isActiveForIcon)
-        XCTAssertTrue(states[.router]!.isActiveForIcon)
-        XCTAssertFalse(states[.dialIn]!.isActiveForIcon)
-        XCTAssertFalse(states[.mcp]!.isActiveForIcon)
+        #expect(states[.proxy]!.isActiveForIcon)
+        #expect(states[.router]!.isActiveForIcon)
+        #expect(!states[.dialIn]!.isActiveForIcon)
+        #expect(!states[.mcp]!.isActiveForIcon)
 
         // Once stopped with no error or badge, unpinned services disappear again
         let stoppedStates: [ToolbarServiceButton: ToolbarServiceRuntimeState] = [
@@ -80,39 +72,33 @@ final class ToolbarAndMenuBarTests: XCTestCase {
             .dialIn: .stopped,
             .mcp: .stopped,
         ]
-        XCTAssertEqual(
-            ToolbarServiceButton.visibleServices(pinned: pinned, states: stoppedStates),
-            [.appleShare, .printing, .peers]
-        )
+        #expect(ToolbarServiceButton.visibleServices(pinned: pinned, states: stoppedStates) == [.appleShare, .printing, .peers])
     }
 
-    func testPinnedToolbarServicesUserDefaultsPersistence() {
+    @Test func pinnedToolbarServicesUserDefaultsPersistence() {
         let suiteName = "AfterTalkTests.ToolbarPinned.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
-            XCTFail("Failed to create isolated UserDefaults suite")
+            Issue.record("Failed to create isolated UserDefaults suite")
             return
         }
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         // Missing key returns defaultPinned
-        XCTAssertEqual(
-            ToolbarServiceButton.loadPinned(from: defaults),
-            ToolbarServiceButton.defaultPinned
-        )
+        #expect(ToolbarServiceButton.loadPinned(from: defaults) == ToolbarServiceButton.defaultPinned)
 
         // Saving custom set round-trips cleanly
         let custom: Set<ToolbarServiceButton> = [.appleShare, .proxy, .router, .mcp]
         ToolbarServiceButton.savePinned(custom, to: defaults)
-        XCTAssertEqual(ToolbarServiceButton.loadPinned(from: defaults), custom)
+        #expect(ToolbarServiceButton.loadPinned(from: defaults) == custom)
 
         // Saving an explicitly empty set is preserved (does not silently revert to defaults)
         ToolbarServiceButton.savePinned([], to: defaults)
-        XCTAssertEqual(ToolbarServiceButton.loadPinned(from: defaults), [])
+        #expect(ToolbarServiceButton.loadPinned(from: defaults) == [])
     }
 
     // MARK: - StatusBarMenuBuilder Section Headers & Flat Layout
 
-    func testStatusBarMenuOmitsSavedServersSectionWhenEmpty() {
+    @Test func statusBarMenuOmitsSavedServersSectionWhenEmpty() {
         let snapshot = StatusBarMenuSnapshot(
             isMainWindowVisible: true,
             savedServers: [],
@@ -131,16 +117,16 @@ final class ToolbarAndMenuBarTests: XCTestCase {
             if case .sectionHeader(let title) = item { return title }
             return nil
         }
-        XCTAssertEqual(headers, ["Services"])
+        #expect(headers == ["Services"])
 
         // Top Show AfterTalk toggle item with checkmark when shown
-        XCTAssertEqual(items[0], .action(id: .toggleMainWindow, title: "Show AfterTalk", isChecked: true, isEnabled: true))
-        XCTAssertEqual(items[1], .sectionHeader(title: "Services"))
+        #expect(items[0] == .action(id: .toggleMainWindow, title: "Show AfterTalk", isChecked: true, isEnabled: true))
+        #expect(items[1] == .sectionHeader(title: "Services"))
 
         // Services section mirrors toolbar list with running checkmark & starting suffix
-        XCTAssertTrue(items.contains(.action(id: .toggleService(.appleShare), title: "AppleShare", isChecked: true, isEnabled: true)))
-        XCTAssertTrue(items.contains(.action(id: .toggleService(.printing), title: "Virtual Printers (Starting...)", isChecked: false, isEnabled: true)))
-        XCTAssertTrue(items.contains(.action(id: .toggleService(.peers), title: "Peer Sharing", isChecked: false, isEnabled: true)))
+        #expect(items.contains(.action(id: .toggleService(.appleShare), title: "AppleShare", isChecked: true, isEnabled: true)))
+        #expect(items.contains(.action(id: .toggleService(.printing), title: "Virtual Printers (Starting...)", isChecked: false, isEnabled: true)))
+        #expect(items.contains(.action(id: .toggleService(.peers), title: "Peer Sharing", isChecked: false, isEnabled: true)))
 
         let allTitles = items.compactMap { item -> String? in
             switch item {
@@ -167,22 +153,19 @@ final class ToolbarAndMenuBarTests: XCTestCase {
             "Check for Updates...",
             "Network Assistant",
         ] {
-            XCTAssertFalse(
-                allTitles.contains(where: { $0.contains(removed) }),
-                "Removed or empty tray menu item \"\(removed)\" should not appear in descriptors"
-            )
+            #expect(!allTitles.contains(where: { $0.contains(removed) }), "Removed or empty tray menu item \"\(removed)\" should not appear in descriptors")
         }
 
         // Footer items after separator
         let tail = Array(items.suffix(3))
-        XCTAssertEqual(tail, [
+        #expect(tail == [
             .separator,
             .action(id: .openSettings, title: "Settings...", isChecked: nil, isEnabled: true),
             .action(id: .quit, title: "Quit AfterTalk", isChecked: nil, isEnabled: true),
         ])
     }
 
-    func testStatusBarMenuIncludesSavedServersSectionAllTenServicesAndUncheckedShowAfterTalk() {
+    @Test func statusBarMenuIncludesSavedServersSectionAllTenServicesAndUncheckedShowAfterTalk() {
         let allStates = Dictionary(
             uniqueKeysWithValues: ToolbarServiceButton.allCases.map {
                 ($0, ToolbarServiceRuntimeState(isRunning: $0 == .mcp, canToggle: true))
@@ -203,21 +186,21 @@ final class ToolbarAndMenuBarTests: XCTestCase {
             if case .sectionHeader(let title) = item { return title }
             return nil
         }
-        XCTAssertEqual(headers, ["Saved Servers", "Services"])
+        #expect(headers == ["Saved Servers", "Services"])
 
         // Show AfterTalk is unchecked when main window is hidden
-        XCTAssertEqual(items[0], .action(id: .toggleMainWindow, title: "Show AfterTalk", isChecked: false, isEnabled: true))
+        #expect(items[0] == .action(id: .toggleMainWindow, title: "Show AfterTalk", isChecked: false, isEnabled: true))
 
         // Direct 1-click saved server items (flat top-level section)
-        XCTAssertEqual(items[1], .sectionHeader(title: "Saved Servers"))
-        XCTAssertEqual(items[2], .action(id: .connectSavedServer(index: 0), title: "Quadra 800", isChecked: nil, isEnabled: true))
-        XCTAssertEqual(items[3], .action(id: .connectSavedServer(index: 1), title: "PowerMac G4", isChecked: nil, isEnabled: true))
+        #expect(items[1] == .sectionHeader(title: "Saved Servers"))
+        #expect(items[2] == .action(id: .connectSavedServer(index: 0), title: "Quadra 800", isChecked: nil, isEnabled: true))
+        #expect(items[3] == .action(id: .connectSavedServer(index: 1), title: "PowerMac G4", isChecked: nil, isEnabled: true))
 
         // All 10 services present in canonical order
         let serviceActions = items.compactMap { item -> ToolbarServiceButton? in
             if case .action(.toggleService(let service), _, _, _) = item { return service }
             return nil
         }
-        XCTAssertEqual(serviceActions, ToolbarServiceButton.allCases)
+        #expect(serviceActions == ToolbarServiceButton.allCases)
     }
 }

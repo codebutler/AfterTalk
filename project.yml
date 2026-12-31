@@ -192,6 +192,7 @@ targetTemplates:
           - "-lAirPrintBridge"
           - "-lPPCToolbox"
           - "-lAppleScriptEngine"
+          - "-lAfterTalkChat"
           - "-lTimeServer"
           - "-lARAPServer"
           - "-lNetBootServer"
@@ -227,6 +228,7 @@ targetTemplates:
       - target: AirPrintBridge
       - target: PPCToolbox
       - target: AppleScriptEngine
+      - target: AfterTalkChat
       - target: TimeServer
       - target: ARAPServer
       - target: NetBootServer
@@ -540,6 +542,7 @@ targets:
       - target: AppleScriptEngine
       - target: RetroProxy
       - target: Shared
+      - target: AfterTalkChat
       - target: TimeServer
       - target: Utilities
       - package: swift-log
@@ -590,6 +593,7 @@ targets:
       - target: AppleScriptEngine
       - target: RetroProxy
       - target: Shared
+      - target: AfterTalkChat
       - target: TimeServer
       - target: Utilities
       - package: swift-log
@@ -908,6 +912,28 @@ targets:
       - package: swift-log
         product: Logging
 
+  AfterTalkChat:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/AfterTalkChat
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: AfterTalkChat
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-enable-upcoming-feature"
+          - "NonisolatedNonsendingByDefault"
+    dependencies:
+      - target: AppleTalkCore
+      - target: TimeServer
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+
   TimeServer:
     type: library.static
     platform: macOS
@@ -1169,6 +1195,7 @@ schemes:
         AirPrintBridge: all
         PPCToolbox: all
         AppleScriptEngine: all
+        AfterTalkChat: all
         TimeServer: all
         ARAPServer: all
         NetBootServer: all
@@ -1210,6 +1237,7 @@ schemes:
         AirPrintBridge: all
         PPCToolbox: all
         AppleScriptEngine: all
+        AfterTalkChat: all
         TimeServer: all
         ARAPServer: all
         NetBootServer: all

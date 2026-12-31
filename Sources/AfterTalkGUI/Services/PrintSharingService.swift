@@ -323,7 +323,7 @@ final class PrintSharingService {
         let target = airPrintDraftTarget.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty else { return }
         let name = airPrintDraftName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let types = ClassicPrinterType.allCases
+        let types = PrinterDrivers.supportedTypes
         let idx = max(0, min(types.count - 1, Int(airPrintDraftTypeIndex)))
         let pType = types[idx]
         let isAddr = (try? AddressParser.parseAddress(target)) != nil

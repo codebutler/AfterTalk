@@ -3,6 +3,7 @@
 //
 // Tests for AFPClient (using mock AFPTransport), DSIFramer safety, and ATPResponseAssembler bounds
 
+import AppleTalkCore
 import Testing
 import Foundation
 @testable import AFPProtocol

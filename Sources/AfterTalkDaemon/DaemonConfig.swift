@@ -61,6 +61,7 @@ public enum DaemonServiceKind: String, CaseIterable, Codable, Hashable, Sendable
     case macip = "macip"
     case arap = "arap"
     case timeServer = "time_server"
+    case chat = "chat"
     case packetMonitor = "packet_monitor"
     case mcp = "mcp"
 
@@ -78,6 +79,7 @@ public enum DaemonServiceKind: String, CaseIterable, Codable, Hashable, Sendable
         case .macip: return "MacIP Gateway"
         case .arap: return "ARAP / PPP Dial-In"
         case .timeServer: return "Network Time Server"
+        case .chat: return "Chat Room"
         case .packetMonitor: return "Packet Monitor"
         case .mcp: return "MCP Server"
         }

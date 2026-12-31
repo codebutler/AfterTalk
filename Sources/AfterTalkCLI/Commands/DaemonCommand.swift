@@ -1064,7 +1064,7 @@ struct DaemonCommand: AsyncParsableCommand {
         struct AddService: AsyncParsableCommand {
             static let configuration = CommandConfiguration(commandName: "add-service", abstract: "Add or update a supervised service entry in daemon.json")
             @OptionGroup var root: AFTCommand
-            @Argument(help: "Service kind (afp_server, print_server, airprint_bridge, router, p2p, backup, netboot, retro_proxy, macip, arap, time_server, packet_monitor)")
+            @Argument(help: "Service kind (afp_server, print_server, airprint_bridge, router, p2p, backup, netboot, retro_proxy, macip, arap, time_server, chat, packet_monitor)")
             var kind: String
             @Option(name: .long, help: "Service ID (defaults to the service kind)") var id: String?
             @Option(name: .long, help: "JSON object of kind-specific configuration") var configJson: String = "{}"

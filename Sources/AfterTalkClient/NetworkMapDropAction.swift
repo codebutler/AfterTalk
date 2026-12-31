@@ -277,13 +277,13 @@ public enum NetworkMapDropResolver {
             return false
         case .p2pPeer:
             // Connected P2P peers can host AFP or PAP directly on their card.
-            return node.supportsAFP || node.supportsPrinting
+            return node.supportsAFP || node.canPrint
         case .localDevice, .remoteDevice, .arapClient:
-            if context.isSourceSameAFPNode && !node.supportsPrinting {
+            if context.isSourceSameAFPNode && !node.canPrint {
                 return false
             }
             return node.supportsAFP
-                || node.supportsPrinting
+                || node.canPrint
                 || node.services.contains(.ana)
                 || node.services.contains(.timbuktu)
         }
@@ -329,8 +329,8 @@ public enum NetworkMapDropResolver {
 
         case .p2pPeer, .localDevice, .remoteDevice, .arapClient:
             // 1. Dedicated printer (or PAP-only device): strictly accepts printable candidates.
-            if node.isDedicatedPrinter || (node.supportsPrinting && !node.supportsAFP && !node.services.contains(.ana) && !node.services.contains(.timbuktu)) {
-                guard payload.hasPrintableCandidate else { return nil }
+            if node.isDedicatedPrinter || (node.canPrint && !node.supportsAFP && !node.services.contains(.ana) && !node.services.contains(.timbuktu)) {
+                guard node.canPrint, payload.hasPrintableCandidate else { return nil }
                 return .printToPrinter(nodeID: node.id, printerName: node.title)
             }
 
@@ -338,7 +338,7 @@ public enum NetworkMapDropResolver {
             if node.supportsAFP {
                 if context.isSourceSameAFPNode {
                     // Don't offer uploading a Mac's own files straight back to the same Mac unless it also shares a printer!
-                    if node.supportsPrinting && payload.hasPrintableCandidate {
+                    if node.canPrint && payload.hasPrintableCandidate {
                         return .printToPrinter(nodeID: node.id, printerName: node.title)
                     }
                     return nil
@@ -369,7 +369,7 @@ public enum NetworkMapDropResolver {
             }
 
             // 5. Fallback printer capability if present.
-            if node.supportsPrinting && payload.hasPrintableCandidate {
+            if node.canPrint && payload.hasPrintableCandidate {
                 return .printToPrinter(nodeID: node.id, printerName: node.title)
             }
 

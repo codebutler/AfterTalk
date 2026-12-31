@@ -308,6 +308,7 @@ public actor AirPrintBridge {
             throw AirPrintServerError.notStarted
         }
 
+        let driver = try PrinterDrivers.driver(for: job.printer.printerType)
         let rendered = try await AirPrintJobRenderer.renderAsync(
             documentData: job.documentData,
             declaredMimeType: job.documentFormat,
@@ -317,14 +318,15 @@ public actor AirPrintBridge {
         )
 
         return try await withPAPAccess {
-            try await sendRenderedJob(rendered, for: job, io: io, localAddr: localAddr)
+            try await sendRenderedJob(rendered, for: job, with: driver, io: io, localAddr: localAddr)
         }
     }
 
-    /// Resolve the job's printer and stream all copies to it over PAP.
+    /// Resolve the job's printer and send all copies to it.
     private func sendRenderedJob(
         _ rendered: AirPrintRenderedJob,
         for job: AirPrintSubmittedJob,
+        with driver: any PrinterDriver,
         io: any AppleTalkDatagramIO,
         localAddr: AppleTalkAddress
     ) async throws -> (forwardedBytes: Int, detail: String) {
@@ -338,11 +340,11 @@ public actor AirPrintBridge {
             router: routerInfo
         )
 
-        let client = PAPClient(io: io, localSocket: replySocket)
+        let link = printerLink(io, localAddr)
         let copyCount = max(1, job.copies)
         for copyIdx in 0..<copyCount {
             try Task.checkCancellation()
-            try await client.sendJob(rendered.wireData, to: resolved.address)
+            try await driver.send(rendered.wireData, to: resolved.address, over: link, status: nil, progress: nil)
             logger.info("Forwarded AirPrint job #\(job.jobID) copy \(copyIdx + 1)/\(copyCount) (\(rendered.wireData.count) B) -> \(resolved.name) (\(resolved.address.network).\(resolved.address.node).\(resolved.address.socket))")
         }
 
@@ -396,11 +398,18 @@ public actor AirPrintBridge {
             return AirPrintLivePrinterStatus(state: 5, reasons: ["offline-report"], message: "Printer not found on AppleTalk")
         }
 
-        let client = PAPClient(io: io, localSocket: replySocket)
-        guard let reply = try? await client.getStatusReply(at: resolved.address) else {
+        guard let driver = try? PrinterDrivers.driver(for: printer.printerType),
+              let status = try? await driver.status(of: resolved.address, over: printerLink(io, localAddr)) else {
             return .idle
         }
-        return Self.mapPAPStatusToIPP(rawStatus: reply.rawStatus, textStatus: reply.status, printerType: printer.printerType)
+        return Self.mapPAPStatusToIPP(rawStatus: status.flags, textStatus: status.text, printerType: printer.printerType)
+    }
+
+    /// Printers answer to the bridge's reply socket.
+    private func printerLink(_ io: any AppleTalkDatagramIO, _ localAddr: AppleTalkAddress) -> PrinterLink {
+        PrinterLink(io: io, localAddress: AppleTalkAddress(
+            network: localAddr.network, node: localAddr.node, socket: replySocket
+        ))
     }
 
     /// Translate raw PAP status bytes into RFC 8011 `printer-state` & `printer-state-reasons`.
@@ -471,7 +480,8 @@ public actor AirPrintBridge {
     // MARK: - NBP Discovery Helper
 
     /// Discover all Classic AppleTalk printers via NBP and convert them into ready-to-share
-    /// ``AirPrintBridgedPrinterConfig`` descriptors.
+    /// ``AirPrintBridgedPrinterConfig`` descriptors. Printers without a driver
+    /// (``PrinterDrivers``) are left out.
     public static func discoverAppleTalkPrinters(
         with client: AppleTalkClient,
         zone: String = "*",
@@ -482,7 +492,8 @@ public actor AirPrintBridge {
 
         var discovered: [AirPrintBridgedPrinterConfig] = []
         for tuple in tuples {
-            guard let kind = ClassicPrinterType.from(nbpType: tuple.type) else { continue }
+            guard let kind = ClassicPrinterType.from(nbpType: tuple.type),
+                  PrinterDrivers.driver(forNBPType: tuple.type) != nil else { continue }
             if let filter = typeFilter, !filter.contains(kind) { continue }
             let addr = "\(tuple.network).\(tuple.node).\(tuple.socket)"
             discovered.append(AirPrintBridgedPrinterConfig(
