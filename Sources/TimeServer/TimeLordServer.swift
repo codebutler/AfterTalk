@@ -190,22 +190,7 @@ public actor TimeLordServer {
         case standalone(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
     }
 
-    /// ATP RspCB lookup key per *Inside AppleTalk*, Ch. 9 p. 9-24 (requester socket address + TID).
-    private struct XOKey: Hashable {
-        let requester: AppleTalkAddress
-        let transactionID: UInt16
-    }
-
-    /// Cached ATP XO response buffer (RspCB) with its release-timer timestamp and negotiated TTL.
-    private struct CachedXOReply {
-        let payload: Data
-        var lastActivityAt: Date
-        let releaseTimeout: TimeInterval
-    }
-
     private static let maxRecentSyncs = 50
-    /// Most `RspCB` entries kept for exactly-once replies.
-    private static let maxCachedReplies = 256
 
     /// Immutable server configuration provided at initialization.
     public let configuration: TimeLordServerConfiguration
@@ -223,7 +208,7 @@ public actor TimeLordServer {
     private var startedAt: Date?
 
     private var readerTask: Task<Void, Never>?
-    private var xoCache: [XOKey: CachedXOReply] = [:]
+    private var responder = ATPResponder()
 
     private var nextSyncID: UInt64 = 1
     private var requestsServed: UInt64 = 0
@@ -379,7 +364,7 @@ public actor TimeLordServer {
 
         readerTask?.cancel()
         readerTask = nil
-        xoCache.removeAll()
+        responder.removeAll()
 
         switch mode {
         case .node:
@@ -487,39 +472,21 @@ public actor TimeLordServer {
     /// Process a single ATP packet (`TReq` or `TRel`) for TimeLord per *Inside AppleTalk, 2nd Ed.*,
     /// Ch. 9 (pp. 9-5–9-8, 9-15, 9-24–9-25) and Netatalk `timelord.c`.
     private func handleATPDatagram(_ datagram: AppleTalkDatagram) async {
-        guard let atp = ATPHeader(data: datagram.payload) else { return }
-        let requester = AppleTalkAddress(
-            network: datagram.sourceNet,
-            node: datagram.sourceNode,
-            socket: datagram.sourceSocket
-        )
-
-        // Ch. 9 pp. 9-6, 9-25: on receiving TRel, remove the matching RspCB and free cached response.
-        if atp.isRelease {
-            xoCache.removeValue(forKey: XOKey(requester: requester, transactionID: atp.transactionID))
+        let transaction: ATPRequest
+        switch responder.receive(datagram) {
+        case .request(let new):
+            transaction = new
+        case .repeated(let old, packets: let packets):
+            // Ch. 9 p. 9-24: answered from the kept reply, without doing the work again.
+            await sendReply(packets, to: old)
+            return
+        case nil:
             return
         }
-
-        // Ignore TResp or malformed control codes sent to the server socket.
-        guard atp.isRequest else { return }
-
+        let requester = transaction.requester
         let now = clock()
-        // Ch. 9 p. 9-25: expire any RspCB whose release timer has elapsed since last activity.
-        if !xoCache.isEmpty {
-            xoCache = xoCache.filter { now.timeIntervalSince($0.value.lastActivityAt) < $0.value.releaseTimeout }
-        }
 
-        // Ch. 9 pp. 9-6–9-7, 9-24–9-25: if an XO TReq matches an active RspCB, retransmit the
-        // cached TResp without re-executing the command and reset the RspCB release timer.
-        let xoKey = XOKey(requester: requester, transactionID: atp.transactionID)
-        if atp.isExactlyOnce, var cached = xoCache[xoKey] {
-            cached.lastActivityAt = now
-            xoCache[xoKey] = cached
-            await sendReply(cached.payload, to: requester, replyingTo: datagram.linkSource)
-            return
-        }
-
-        let request = TimeLordRequest.parse(atpHeader: atp)
+        let request = TimeLordRequest.parse(atpHeader: transaction.packet)
         let response: TimeLordResponse
         let clientAddrStr = "\(requester.network).\(requester.node).\(requester.socket)"
 
@@ -555,23 +522,8 @@ public actor TimeLordServer {
             await onEvent?(.invalidRequest(command: request.command, client: requester))
         }
 
-        let replyPayload = response.encodeATPResponse(transactionID: atp.transactionID)
-        if atp.isExactlyOnce {
-            // Requester addresses are unauthenticated, so bound the RspCBs that lost or missing
-            // TRels leave behind. Losing one is harmless: every request here is read-only.
-            if xoCache.count >= Self.maxCachedReplies,
-               let oldest = xoCache.min(by: { $0.value.lastActivityAt < $1.value.lastActivityAt }) {
-                xoCache.removeValue(forKey: oldest.key)
-            }
-            // Ch. 9 pp. 9-15, 9-24: store RspCB with release timer from TReq CI bits 2..0 (30s..8m).
-            xoCache[xoKey] = CachedXOReply(
-                payload: replyPayload,
-                lastActivityAt: now,
-                releaseTimeout: TimeInterval(atp.releaseTimeout.seconds)
-            )
-        }
-
-        await sendReply(replyPayload, to: requester, replyingTo: datagram.linkSource)
+        let packet = response.encodeATPResponse(transactionID: transaction.packet.transactionID)
+        await sendReply(responder.reply(to: transaction, packets: [packet]), to: transaction)
     }
 
     /// Prepend a sync record to the bounded `recentSyncs` ring (max 50 entries).
@@ -583,35 +535,16 @@ public actor TimeLordServer {
     }
 
     /// Transmit an ATP `TResp` back to `destination`, reusing direct link MAC when supported.
-    private func sendReply(
-        _ payload: Data,
-        to destination: AppleTalkAddress,
-        replyingTo linkSource: [UInt8]?
-    ) async {
-        guard let srvAddr = serverAddress, let io = serverIO else { return }
-        if let direct = io as? any AppleTalkDirectReplying, let mac = linkSource {
-            try? await direct.sendDDPReplies(
-                destination: destination,
-                protocolType: DDPConstants.protocolATP,
-                payloads: [payload],
-                replyingTo: mac
-            )
-        } else if let local = io as? LocalAppleTalkService, let mac = linkSource {
-            try? await local.sendDDP(
-                destination: destination,
-                sourceSocket: srvAddr.socket,
-                protocolType: DDPConstants.protocolATP,
-                payload: payload,
-                replyingTo: mac
-            )
-        } else {
-            try? await io.sendDDP(
-                destination: destination,
-                sourceSocket: srvAddr.socket,
-                protocolType: DDPConstants.protocolATP,
-                payload: payload
-            )
-        }
+    /// Send an answer to the socket that asked.
+    private func sendReply(_ packets: [Data], to transaction: ATPRequest) async {
+        guard let io = serverIO, let address = serverAddress else { return }
+        try? await io.sendReply(
+            packets,
+            to: transaction.requester,
+            from: address.socket,
+            protocolType: DDPConstants.protocolATP,
+            replyingTo: transaction.linkSource
+        )
     }
 }
 

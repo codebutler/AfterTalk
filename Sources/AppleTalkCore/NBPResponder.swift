@@ -189,7 +189,7 @@ extension AppleTalkDatagramIO {
 
         for packet in reply.packets {
             do {
-                if let local = self as? LocalAppleTalkService, let hardwareAddress = reply.linkDestination {
+                if let local = self as? any AppleTalkSocketDirectReplying, let hardwareAddress = reply.linkDestination {
                     try await local.sendDDP(
                         destination: reply.destination,
                         sourceSocket: NBPConstants.nisSocket,

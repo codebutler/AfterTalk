@@ -168,6 +168,23 @@ public enum ATPPacketBuilder {
         return packet
     }
 
+    /// Split a response into packets of 578 bytes. The user bytes go into the first packet only, the
+    /// others have zeros. The last packet has EOM set (*Inside AppleTalk*, 2nd Ed., Ch. 9 p. 9-15).
+    /// - Precondition: The payload fits in 8 packets.
+    public static func responsePackets(transactionID: UInt16, userBytes: UInt32, payload: Data) -> [Data] {
+        let count = max(1, (payload.count + maxUserData - 1) / maxUserData)
+        precondition(count <= maxResponsePackets, "An ATP response has at most 8 packets")
+        return (0..<count).map { sequence in
+            responsePacket(
+                transactionID: transactionID,
+                sequenceNumber: UInt8(sequence),
+                userBytes: sequence == 0 ? userBytes : 0,
+                payload: Data(payload.dropFirst(sequence * maxUserData).prefix(maxUserData)),
+                endOfMessage: sequence == count - 1
+            )
+        }
+    }
+
     /// Build a transaction release (TRel) packet
     /// - Parameter transactionID: Transaction identifier to release
     /// - Returns: TRel packet (header only, no payload)

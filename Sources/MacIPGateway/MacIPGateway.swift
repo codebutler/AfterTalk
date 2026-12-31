@@ -277,22 +277,6 @@ public actor MacIPGateway {
         case standalone(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
     }
 
-    private struct XOKey: Hashable {
-        let requester: AppleTalkAddress
-        let transactionID: UInt16
-    }
-
-    private struct CachedXOReply {
-        let payload: Data
-        var lastActivityAt: Date
-        /// How long the client asked the reply to be kept (Ch. 9 p. 9-15, TRel timeout).
-        let releaseTimeout: TimeInterval
-    }
-
-    /// Most exactly-once replies kept at a time. Clients whose TRel is lost, or never sent, would
-    /// otherwise fill memory. Losing one only means that the request is answered again.
-    private static let maxCachedReplies = 256
-
     public let configuration: MacIPGatewayConfiguration
     private let mode: Mode
     private let hostnameResolver: @Sendable (String) async -> IPv4Address?
@@ -311,13 +295,13 @@ public actor MacIPGateway {
     private var startedAt: Date?
 
     private var readerTask: Task<Void, Never>?
-    private var xoCache: [XOKey: CachedXOReply] = [:]
-    var keptReplyCount: Int { xoCache.count }
+    private var responder = ATPResponder()
+    var keptReplyCount: Int { responder.keptReplyCount }
     private var pendingNBPPackets: [IPv4Address: [(data: Data, queuedAt: Date)]] = [:]
     private var lastNBPLookupSent: [IPv4Address: Date] = [:]
     private var nextNBPID: UInt8 = 1
     /// `IPGP_NAME` requests whose hostname is being resolved.
-    private var nameLookups: Set<XOKey> = []
+    private var nameLookups: Set<ATPRequest.ID> = []
     private static let maxNameLookups = 16
 
     private var totalPacketsRx: UInt64 = 0
@@ -522,7 +506,7 @@ public actor MacIPGateway {
             await nat.stop()
         }
 
-        xoCache.removeAll()
+        responder.removeAll()
         pendingNBPPackets.removeAll()
         lastNBPLookupSent.removeAll()
 
@@ -751,101 +735,68 @@ public actor MacIPGateway {
     // MARK: - KIP / MacIPGP ATP Control Plane
 
     private func handleKIPATPDatagram(_ datagram: AppleTalkDatagram) async {
-        guard let atp = ATPHeader(data: datagram.payload) else { return }
-        let requester = AppleTalkAddress(
-            network: datagram.sourceNet,
-            node: datagram.sourceNode,
-            socket: datagram.sourceSocket
-        )
-
-        // Handle ATP TRel (releases cached XO response).
-        if atp.isRelease {
-            xoCache.removeValue(forKey: XOKey(requester: requester, transactionID: atp.transactionID))
+        let transaction: ATPRequest
+        switch responder.receive(datagram) {
+        case .request(let new):
+            transaction = new
+        case .repeated(let old, packets: let packets):
+            // Ch. 9 p. 9-24: answered from the kept reply, without doing the work again.
+            await sendKIPReply(packets, to: old)
+            return
+        case nil:
             return
         }
 
-        guard atp.isRequest else { return }
-
-        // Ch. 9 p. 9-25: a kept reply expires when its release timer runs out.
-        let now = Date()
-        if !xoCache.isEmpty {
-            xoCache = xoCache.filter { now.timeIntervalSince($0.value.lastActivityAt) < $0.value.releaseTimeout }
-        }
-
-        // If XO duplicate TReq, re-send cached reply without re-executing!
-        let xoKey = XOKey(requester: requester, transactionID: atp.transactionID)
-        if atp.isExactlyOnce, var cached = xoCache[xoKey] {
-            // Ch. 9 pp. 9-24 to 9-25: each retransmission restarts the release timer.
-            cached.lastActivityAt = now
-            xoCache[xoKey] = cached
-            await sendGatewayReply(
-                cached.payload,
-                protocolType: DDPConstants.protocolATP,
-                to: requester,
-                replyingTo: datagram.linkSource
-            )
+        guard let request = KIPControlMessage.parse(transaction.packet.payload) else {
+            responder.abandon(transaction)
             return
         }
-
-        guard let request = KIPControlMessage.parse(atp.payload) else { return }
         if request.knownOpcode == .ipName {
             // A resolver may take many seconds to give up, and the receive loop carries all IP
             // traffic. Repeats of a request being answered, and ones past the limit, are dropped:
             // the client asks again.
-            guard nameLookups.count < Self.maxNameLookups, nameLookups.insert(xoKey).inserted else { return }
+            guard nameLookups.count < Self.maxNameLookups, nameLookups.insert(transaction.id).inserted else {
+                responder.abandon(transaction)
+                return
+            }
             let generation = lifecycleGeneration
             Task { [weak self] in
-                await self?.answerNameRequest(request, atp: atp, key: xoKey, linkSource: datagram.linkSource, generation: generation)
+                await self?.answerNameRequest(request, transaction: transaction, generation: generation)
             }
             return
         }
-        let responseMessage = await processKIPRequest(request, from: requester, linkSource: datagram.linkSource)
-        await sendKIPReply(responseMessage, to: atp, key: xoKey, linkSource: datagram.linkSource)
+        let response = await processKIPRequest(
+            request, from: transaction.requester, linkSource: transaction.linkSource
+        )
+        await finish(transaction, with: response)
     }
 
     private func answerNameRequest(
-        _ request: KIPControlMessage,
-        atp: ATPHeader,
-        key: XOKey,
-        linkSource: [UInt8]?,
-        generation: UInt64
+        _ request: KIPControlMessage, transaction: ATPRequest, generation: UInt64
     ) async {
-        let response = await processKIPRequest(request, from: key.requester, linkSource: linkSource)
-        nameLookups.remove(key)
-        guard isRunning, lifecycleGeneration == generation else { return }
-        await sendKIPReply(response, to: atp, key: key, linkSource: linkSource)
+        let response = await processKIPRequest(request, from: transaction.requester, linkSource: transaction.linkSource)
+        nameLookups.remove(transaction.id)
+        guard isRunning, lifecycleGeneration == generation else {
+            responder.abandon(transaction)
+            return
+        }
+        await finish(transaction, with: response)
     }
 
-    private func sendKIPReply(
-        _ responseMessage: KIPControlMessage,
-        to atp: ATPHeader,
-        key: XOKey,
-        linkSource: [UInt8]?
-    ) async {
-        let atpReply = ATPPacketBuilder.responsePacket(
-            transactionID: atp.transactionID,
-            sequenceNumber: 0,
-            userBytes: MacIPConstants.atpUserBytes,
-            payload: responseMessage.encode()
+    /// Answer a request in one packet, and keep the answer if the request is exactly-once.
+    private func finish(_ transaction: ATPRequest, with response: KIPControlMessage) async {
+        let packets = responder.reply(
+            to: transaction, userBytes: MacIPConstants.atpUserBytes, payload: response.encode()
         )
+        await sendKIPReply(packets, to: transaction)
+    }
 
-        if atp.isExactlyOnce {
-            if xoCache.count >= Self.maxCachedReplies,
-               let oldest = xoCache.min(by: { $0.value.lastActivityAt < $1.value.lastActivityAt }) {
-                xoCache.removeValue(forKey: oldest.key)
-            }
-            xoCache[key] = CachedXOReply(
-                payload: atpReply,
-                lastActivityAt: Date(),
-                releaseTimeout: TimeInterval(atp.releaseTimeout.seconds)
-            )
-        }
-
+    private func sendKIPReply(_ packets: [Data], to transaction: ATPRequest) async {
         await sendGatewayReply(
-            atpReply,
+            packets,
             protocolType: DDPConstants.protocolATP,
-            to: key.requester,
-            replyingTo: linkSource
+            to: transaction.requester,
+            replyingTo: transaction.linkSource
         )
     }
 
@@ -1039,7 +990,7 @@ public actor MacIPGateway {
     ) async {
         guard ipv4Data.count <= MacIPMTU.maxDDPPayload else { return }
         await sendGatewayReply(
-            ipv4Data,
+            [ipv4Data],
             protocolType: MacIPConstants.ddpProtocolIP,
             to: appleTalkAddress,
             replyingTo: linkSource
@@ -1050,35 +1001,15 @@ public actor MacIPGateway {
     }
 
     private func sendGatewayReply(
-        _ payload: Data,
+        _ payloads: [Data],
         protocolType: UInt8,
         to destination: AppleTalkAddress,
         replyingTo linkSource: [UInt8]?
     ) async {
         guard let io = gatewayIO, let gwAddr = gatewayAddress else { return }
-        if let local = io as? LocalAppleTalkService, let mac = linkSource {
-            try? await local.sendDDP(
-                destination: destination,
-                sourceSocket: gwAddr.socket,
-                protocolType: protocolType,
-                payload: payload,
-                replyingTo: mac
-            )
-        } else if let direct = io as? any AppleTalkDirectReplying, linkSource != nil {
-            try? await direct.sendDDPReplies(
-                destination: destination,
-                protocolType: protocolType,
-                payloads: [payload],
-                replyingTo: linkSource
-            )
-        } else {
-            try? await io.sendDDP(
-                destination: destination,
-                sourceSocket: gwAddr.socket,
-                protocolType: protocolType,
-                payload: payload
-            )
-        }
+        try? await io.sendReply(
+            payloads, to: destination, from: gwAddr.socket, protocolType: protocolType, replyingTo: linkSource
+        )
     }
 }
 

@@ -147,7 +147,8 @@ public actor AppleTalkDatagramMultiplexer {
 
     /// Virtual child socket conforming to `AppleTalkBoundSocketIO`, `AppleTalkSelfAddressingIO`,
     /// and `AppleTalkNameRegistering`, compatible with both `A2BootServer` and `ASPServer`/`AFPServerCore`.
-    public final class ChildSocket: AppleTalkBoundSocketIO, AppleTalkSelfAddressingIO, AppleTalkNameRegistering, @unchecked Sendable {
+    public final class ChildSocket: AppleTalkBoundSocketIO, AppleTalkSelfAddressingIO, AppleTalkNameRegistering, AppleTalkSocketDirectReplying,
+        @unchecked Sendable {
         public let boundAddress: AppleTalkAddress
         public let isNonExtendedLocalTalk: Bool
 
@@ -558,19 +559,6 @@ public actor A2BootServer {
         case standalone(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
     }
 
-    /// ATP RspCB cache key (*Inside AppleTalk*, Ch. 9 p. 9-24).
-    private struct XOKey: Hashable {
-        let requester: AppleTalkAddress
-        let transactionID: UInt16
-    }
-
-    /// Cached ATP XO response buffer with release-timer state.
-    private struct CachedXOReply {
-        let payload: Data
-        var lastActivityAt: Date
-        let releaseTimeout: TimeInterval
-    }
-
     /// Tracks an in-progress multi-block boot stage download for a single client so activity
     /// logging summarizes each stage cleanly rather than emitting hundreds of per-block rows.
     private struct ClientStageKey: Hashable {
@@ -585,8 +573,6 @@ public actor A2BootServer {
     }
 
     private static let maxRecentActivity = 50
-    /// Most `RspCB` entries kept for exactly-once replies.
-    private static let maxCachedReplies = 256
     /// Most boot stages tracked at once. A client that stops mid-stage never ends its entry.
     private static let maxActiveStages = 256
 
@@ -605,7 +591,7 @@ public actor A2BootServer {
     private var isRunning = false
 
     private var readerTask: Task<Void, Never>?
-    private var xoCache: [XOKey: CachedXOReply] = [:]
+    private var responder = ATPResponder()
     private var activeStages: [ClientStageKey: ClientStageProgress] = [:]
 
     private var nextActivityID: UInt64 = 1
@@ -786,7 +772,7 @@ public actor A2BootServer {
 
         readerTask?.cancel()
         readerTask = nil
-        xoCache.removeAll()
+        responder.removeAll()
         activeStages.removeAll()
 
         switch mode {
@@ -920,36 +906,21 @@ public actor A2BootServer {
 
     /// Handle an incoming ATP `TReq` or `TRel` packet for Apple II boot-block delivery.
     private func handleATPDatagram(_ datagram: AppleTalkDatagram) async {
-        guard let atp = ATPHeader(data: datagram.payload) else { return }
-        let requester = AppleTalkAddress(
-            network: datagram.sourceNet,
-            node: datagram.sourceNode,
-            socket: datagram.sourceSocket
-        )
-
-        // Inside AppleTalk Ch. 9 pp. 9-6, 9-25: TRel frees the matching XO RspCB entry.
-        if atp.isRelease {
-            xoCache.removeValue(forKey: XOKey(requester: requester, transactionID: atp.transactionID))
+        let transaction: ATPRequest
+        switch responder.receive(datagram) {
+        case .request(let new):
+            transaction = new
+        case .repeated(let old, packets: let packets):
+            // Ch. 9 p. 9-24: answered from the kept reply, without doing the work again.
+            await sendReply(packets, to: old)
+            return
+        case nil:
             return
         }
-
-        guard atp.isRequest else { return }
-
+        let requester = transaction.requester
         let now = clock()
-        if !xoCache.isEmpty {
-            xoCache = xoCache.filter { now.timeIntervalSince($0.value.lastActivityAt) < $0.value.releaseTimeout }
-        }
 
-        // Inside AppleTalk Ch. 9 pp. 9-6–9-7, 9-24–9-25: replay cached XO TResp on duplicate TReq.
-        let xoKey = XOKey(requester: requester, transactionID: atp.transactionID)
-        if atp.isExactlyOnce, var cached = xoCache[xoKey] {
-            cached.lastActivityAt = now
-            xoCache[xoKey] = cached
-            await sendReply(cached.payload, to: requester, replyingTo: datagram.linkSource)
-            return
-        }
-
-        let request = A2BootRequest(atp: atp)
+        let request = A2BootRequest(atp: transaction.packet)
         let response = store.handle(request: request)
         let clientAddrStr = "\(requester.network).\(requester.node).\(requester.socket)"
 
@@ -1046,49 +1017,20 @@ public actor A2BootServer {
 
         // Single-packet 512B ATP TResp with seq=0 and EOM=1 (Inside AppleTalk Ch. 9 pp. 9-10, 9-15;
         // Netatalk `a2boot.c`: `atp_sresiovcnt = 1`, `iov_len = 4 + 512`).
-        let replyPayload = response.encodeATPPacket(transactionID: atp.transactionID, sequence: 0, endOfMessage: true)
-        if atp.isExactlyOnce {
-            // Requester addresses are unauthenticated, so bound the RspCBs that lost or missing
-            // TRels leave behind. Losing one is harmless: every request here is read-only.
-            if xoCache.count >= Self.maxCachedReplies,
-               let oldest = xoCache.min(by: { $0.value.lastActivityAt < $1.value.lastActivityAt }) {
-                xoCache.removeValue(forKey: oldest.key)
-            }
-            xoCache[xoKey] = CachedXOReply(
-                payload: replyPayload,
-                lastActivityAt: now,
-                releaseTimeout: TimeInterval(atp.releaseTimeout.seconds)
-            )
-        }
-        await sendReply(replyPayload, to: requester, replyingTo: datagram.linkSource)
+        let packet = response.encodeATPPacket(transactionID: transaction.packet.transactionID)
+        await sendReply(responder.reply(to: transaction, packets: [packet]), to: transaction)
     }
 
-    private func sendReply(_ payload: Data, to requester: AppleTalkAddress, replyingTo mac: [UInt8]?) async {
-        guard let io = serverIO, let srvAddr = serverAddress else { return }
-        if let local = io as? LocalAppleTalkService, let mac {
-            try? await local.sendDDP(
-                destination: requester,
-                sourceSocket: srvAddr.socket,
-                protocolType: DDPConstants.protocolATP,
-                payload: payload,
-                replyingTo: mac
-            )
-        } else if let muxChild = io as? AppleTalkDatagramMultiplexer.ChildSocket, let mac {
-            try? await muxChild.sendDDP(
-                destination: requester,
-                sourceSocket: srvAddr.socket,
-                protocolType: DDPConstants.protocolATP,
-                payload: payload,
-                replyingTo: mac
-            )
-        } else {
-            try? await io.sendDDP(
-                destination: requester,
-                sourceSocket: srvAddr.socket,
-                protocolType: DDPConstants.protocolATP,
-                payload: payload
-            )
-        }
+    /// Send an answer to the socket that asked.
+    private func sendReply(_ packets: [Data], to transaction: ATPRequest) async {
+        guard let io = serverIO, let address = serverAddress else { return }
+        try? await io.sendReply(
+            packets,
+            to: transaction.requester,
+            from: address.socket,
+            protocolType: DDPConstants.protocolATP,
+            replyingTo: transaction.linkSource
+        )
     }
 
     private func recordActivity(_ record: A2BootActivityRecord) {

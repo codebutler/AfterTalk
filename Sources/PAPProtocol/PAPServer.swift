@@ -1105,29 +1105,9 @@ public actor PAPServer {
 
     private func sendSLSPacket(_ payload: Data, to destination: AppleTalkAddress, replyingTo mac: [UInt8]?) async {
         guard let io = slsIO, let slsSock = slsAddress?.socket else { return }
-        if let direct = io as? any AppleTalkDirectReplying, mac != nil {
-            try? await direct.sendDDPReplies(
-                destination: destination,
-                protocolType: PAPConstants.ddpProtocolType,
-                payloads: [payload],
-                replyingTo: mac
-            )
-        } else if let local = io as? LocalAppleTalkService, let mac {
-            try? await local.sendDDP(
-                destination: destination,
-                sourceSocket: slsSock,
-                protocolType: PAPConstants.ddpProtocolType,
-                payload: payload,
-                replyingTo: mac
-            )
-        } else {
-            try? await io.sendDDP(
-                destination: destination,
-                sourceSocket: slsSock,
-                protocolType: PAPConstants.ddpProtocolType,
-                payload: payload
-            )
-        }
+        try? await io.sendReply(
+            [payload], to: destination, from: slsSock, protocolType: DDPConstants.protocolATP, replyingTo: mac
+        )
     }
 
     // MARK: - Job Execution (DSC Query + Print Job)

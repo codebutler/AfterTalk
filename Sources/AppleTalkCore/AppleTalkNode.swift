@@ -78,6 +78,47 @@ public protocol AppleTalkDirectReplying: Sendable {
     ) async throws
 }
 
+/// An IO that can do the same as ``AppleTalkDirectReplying`` from any of its sockets.
+public protocol AppleTalkSocketDirectReplying: Sendable {
+    func sendDDP(
+        destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data,
+        replyingTo hardwareAddress: [UInt8]
+    ) async throws
+}
+
+extension AppleTalkDatagramIO {
+    /// Send the reply to one received datagram: straight to the hardware address that it came from
+    /// (its `linkSource`) if this IO can, and else as any other datagram.
+    public func sendReply(
+        _ payloads: [Data],
+        to destination: AppleTalkAddress,
+        from sourceSocket: UInt8,
+        protocolType: UInt8,
+        replyingTo linkSource: [UInt8]?
+    ) async throws {
+        if let linkSource, let direct = self as? any AppleTalkDirectReplying {
+            try await direct.sendDDPReplies(
+                destination: destination, protocolType: protocolType, payloads: payloads, replyingTo: linkSource
+            )
+        } else if let linkSource, let direct = self as? any AppleTalkSocketDirectReplying {
+            for payload in payloads {
+                try await direct.sendDDP(
+                    destination: destination, sourceSocket: sourceSocket, protocolType: protocolType,
+                    payload: payload, replyingTo: linkSource
+                )
+            }
+        } else if payloads.count == 1 {
+            try await sendDDP(
+                destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payloads[0]
+            )
+        } else {
+            try await sendDDPBatch(
+                destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payloads: payloads
+            )
+        }
+    }
+}
+
 /// Where datagrams to an address go on the link.
 public enum AppleTalkLinkTarget: Sendable, Equatable {
     /// This node (intranode delivery: no hardware address).

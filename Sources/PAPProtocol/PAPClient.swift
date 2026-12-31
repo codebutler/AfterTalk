@@ -397,31 +397,9 @@ public actor PAPConnection {
     }
 
     private func sendReplies(_ packets: [Data], to destination: AppleTalkAddress, replyingTo mac: [UInt8]?) async throws {
-        if let direct = io as? any AppleTalkDirectReplying, mac != nil {
-            try await direct.sendDDPReplies(
-                destination: destination,
-                protocolType: PAPConstants.ddpProtocolType,
-                payloads: packets,
-                replyingTo: mac
-            )
-        } else if let local = io as? LocalAppleTalkService, let mac {
-            for packet in packets {
-                try await local.sendDDP(
-                    destination: destination,
-                    sourceSocket: localSocket,
-                    protocolType: PAPConstants.ddpProtocolType,
-                    payload: packet,
-                    replyingTo: mac
-                )
-            }
-        } else {
-            try await io.sendDDPBatch(
-                destination: destination,
-                sourceSocket: localSocket,
-                protocolType: PAPConstants.ddpProtocolType,
-                payloads: packets
-            )
-        }
+        try await io.sendReply(
+            packets, to: destination, from: localSocket, protocolType: DDPConstants.protocolATP, replyingTo: mac
+        )
     }
 
     private func acquireSendCredit() async throws -> SendCredit {
