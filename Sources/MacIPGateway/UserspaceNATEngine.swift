@@ -290,11 +290,11 @@ public actor UserspaceNATEngine {
 
         // Retransmission timer (RFC 6298). A Mac may be behind a modem that needs half a second for
         // one packet, so the timer follows the round-trip time that the connection really has.
-        private var smoothedRTT: TimeInterval?
-        private var rttVariation: TimeInterval = 0
+        var smoothedRTT: TimeInterval?
+        var rttVariation: TimeInterval = 0
         /// How long the oldest segment may stay unacknowledged; one second until something was
         /// measured, and never less (RFC 6298 rules 2.1 and 2.4).
-        private(set) var retransmitTimeout: TimeInterval = 1
+        var retransmitTimeout: TimeInterval = 1
         /// When the timer last started.
         var timerStart = Date()
 
