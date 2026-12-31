@@ -355,6 +355,10 @@ struct RetroProxyAccessControlTests {
                 #expect(answer.contains(" 200 ") && answer.contains("origin"))
             }
             #expect(log.text.components(separatedBy: "GET /page").count == 3)
+            // Only that page is known to be on HTTP. A form elsewhere on the site still goes out encrypted.
+            _ = try await send("POST http://\(host)/login HTTP/1.0\r\nX-Origin: \(host)\r\nContent-Length: 0\r\n\r\n")
+            #expect(!log.text.contains("POST"))
+            #expect(tlsLog.text.contains("POST /login"))
         }
         // The second request went straight to HTTP.
         #expect(tlsLog.text.components(separatedBy: "GET /page").count == 2)

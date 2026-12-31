@@ -37,7 +37,12 @@ public struct MacZipWriter {
     private var centralDirectory = Data()
     private var recordCount = 0
     private var emittedMacOSXDirs: Set<String> = []
-    private var emittedRegularPaths: Set<String> = []
+    /// Every path used by a file or folder, without the `/` a folder's record name ends in: on disk,
+    /// `Note` and `Note/` cannot exist side by side.
+    private var takenPaths: Set<String> = []
+    /// The path each folder is written under. It differs from the key when a file already had that path.
+    private var folderPaths: [String: [String]] = [:]
+    private var emittedFolders: Set<String> = []
 
     /// Bytes passed to the sink so far. 64-bit so the 4 GiB check also works on wasm32.
     public private(set) var bytesWritten: Int64 = 0
@@ -85,29 +90,45 @@ public struct MacZipWriter {
         bytesWritten += Int64(bytes.count)
     }
 
+    /// Reserve the path of a new item in the folder `parent`, with a number in its name if the path is taken.
+    private mutating func reservePath(_ name: String, in parent: [String]) -> [String] {
+        let dot = name.lastIndex(of: ".").flatMap { $0 == name.startIndex ? nil : $0 } ?? name.endIndex
+        var path = parent + [name]
+        var number = 2
+        while !takenPaths.insert(path.joined(separator: "/")).inserted {
+            path = parent + ["\(name[..<dot]) \(number)\(name[dot...])"]
+            number += 1
+        }
+        return path
+    }
+
+    /// The path a folder is written under, the same one for everything inside it.
+    private mutating func folderPath(for components: [String]) -> [String] {
+        guard let name = components.last else { return [] }
+        let key = components.joined(separator: "/")
+        if let known = folderPaths[key] { return known }
+        let path = reservePath(name, in: folderPath(for: Array(components.dropLast())))
+        folderPaths[key] = path
+        return path
+    }
+
     /// Turn one entry into its physical records. A folder that was already written is dropped, a
-    /// file whose path is taken gets a number, and
+    /// file or folder whose path is taken by another item gets a number, and
     /// each `__MACOSX` parent folder is produced once per archive.
     mutating func expand(_ entry: MacZipEntry) throws -> (regular: [ZipRecord], sidecars: [ZipRecord]) {
         var records: [ZipRecord] = []
         var sidecarRecords: [ZipRecord] = []
-        var cleanComponents = try MacZipArchive.validateEncodeComponents(entry.pathComponents)
-        // Two Mac files can end up with one path here, for example when a character is replaced. Keep both.
-        if !entry.isDirectory, emittedRegularPaths.contains(cleanComponents.joined(separator: "/")) {
-            let name = cleanComponents.removeLast()
-            let dot = name.lastIndex(of: ".").flatMap { $0 == name.startIndex ? nil : $0 } ?? name.endIndex
-            var number = 2
-            var candidate: String
-            repeat {
-                candidate = "\(name[..<dot]) \(number)\(name[dot...])"
-                number += 1
-            } while emittedRegularPaths.contains((cleanComponents + [candidate]).joined(separator: "/"))
-            cleanComponents.append(candidate)
+        let validated = try MacZipArchive.validateEncodeComponents(entry.pathComponents)
+        // Two Mac items can end up with one path here, for example when a character is replaced. Keep both.
+        let cleanComponents = if entry.isDirectory {
+            folderPath(for: validated)
+        } else {
+            reservePath(validated[validated.count - 1], in: folderPath(for: Array(validated.dropLast())))
         }
         let basePath = cleanComponents.joined(separator: "/")
         let zipName = entry.isDirectory ? "\(basePath)/" : basePath
 
-        if emittedRegularPaths.insert(zipName).inserted {
+        if !entry.isDirectory || emittedFolders.insert(basePath).inserted {
             records.append(ZipRecord(
                 entryName: zipName,
                 isDirectory: entry.isDirectory,

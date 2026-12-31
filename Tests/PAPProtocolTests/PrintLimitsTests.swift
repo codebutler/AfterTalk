@@ -150,6 +150,9 @@ struct PrintLimitsTests {
         #expect(one.count == 1 && one[0].rgba == same[0].rgba)
         let crlf = decoder.decode(Data("one\r\ntwo\r\nthree".utf8)).pages
         #expect(crlf.count == 1 && crlf[0].rgba == one[0].rgba)
+        // A blank first page is left out, and what follows it is printed.
+        let late = decoder.decode(Data((String(repeating: "\r", count: 200) + "Hi").utf8)).pages
+        #expect(late.count == 1 && late[0].rgba.contains { $0 < 128 })
         // One paragraph without any line end.
         #expect(decoder.decode(Data(String(repeating: "word ", count: 4_000).utf8)).pages.count > 1)
     }
