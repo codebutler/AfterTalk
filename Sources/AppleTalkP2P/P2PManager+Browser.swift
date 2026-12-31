@@ -733,12 +733,20 @@ extension P2PManager {
     /// Detaches a peer that became trusted, or stopped being so, since it was attached.
     private func reattachIfTrustChanged(peerID key: String) async {
         guard var session = activeSessions[key], session.isTrusted != trustStore.isTrusted(key) else { return }
-        let service = session.serviceLink
-        let port = session.routerPort
         session.isTrusted.toggle()
-        session.serviceLink = nil
-        session.routerPort = nil
         activeSessions[key] = session
+        // A login from now on gets the new rights. Open AFP sessions keep the old ones, so they
+        // end, and before the detach below: it releases the peer's networks, and without those
+        // the server takes its sessions for local ones.
+        updateOrigin(of: session)
+        await attachedAFPServer?.disconnectPeer(peerID: key)
+
+        guard var latest = activeSessions[key] else { return }
+        let service = latest.serviceLink
+        let port = latest.routerPort
+        latest.serviceLink = nil
+        latest.routerPort = nil
+        activeSessions[key] = latest
         if let service {
             standaloneNetworkCache.removePeer(key)
             await datagramService.detachPeer(peerID: key)
@@ -751,7 +759,6 @@ extension P2PManager {
                 await port.close()
             }
         }
-        await attachedAFPServer?.disconnectPeer(peerID: key)
     }
 
     /// Synchronizes one connected browser peer between router-bridged (`P2PRouterPort` on
