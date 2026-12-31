@@ -50,9 +50,11 @@ import Utilities
         #expect(file.pages.count == 3)
         file.appendText("One\u{0C}Two\n")
         #expect(file.pages.count == 5)
-        file.appendText("")
-        #expect(file.pages.count == 6)
         #expect(StyleWriterPrintFile(dataFork: file.dataFork()) == file)
+
+        var empty = StyleWriterPrintFile()
+        empty.appendText("")
+        #expect(empty.pages.count == 1, "An empty document prints a blank page")
     }
 
     @Test("Images arrive in the picture with their grays or colors", arguments: [false, true])
