@@ -3,7 +3,7 @@
 //
 // The TCP connection to a file server, against a server on this computer that sends chosen bytes.
 
-import AFPProtocol
+@testable import AFPProtocol
 import Foundation
 import NIOCore
 import NIOPosix
@@ -92,5 +92,22 @@ struct NIODSIFrameTransportTests {
             await #expect(throws: DSIError.notConnected) { try await transport.send(bytes) }
             #expect(lossCount() == 1)
         }
+    }
+}
+
+@Suite("DSI receive backlog")
+struct FrameBacklogTests {
+    @Test("Reading pauses at the frame or byte limit and goes on once most is taken")
+    func limits() {
+        let frames = FrameBacklog()
+        for _ in 1..<FrameBacklog.maxFrames { #expect(!frames.add(bytes: 16)) }
+        #expect(frames.add(bytes: 16))
+        #expect(!frames.add(bytes: 16), "reading is paused only once")
+        for _ in 0..<(FrameBacklog.maxFrames - FrameBacklog.resumeFrames) { #expect(!frames.remove(bytes: 16)) }
+        #expect(frames.remove(bytes: 16))
+
+        let bytes = FrameBacklog()
+        #expect(bytes.add(bytes: FrameBacklog.maxBytes))
+        #expect(bytes.remove(bytes: FrameBacklog.maxBytes))
     }
 }

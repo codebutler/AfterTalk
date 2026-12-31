@@ -298,6 +298,12 @@ struct AFPErrorTests {
         #expect(error.posixError == ENOTSUP)
     }
 
+    @Test("POSIX error mapping: sessClsd to ENOTCONN and diffVolErr to EXDEV")
+    func posixSessionClosedAndDifferentVolume() {
+        #expect(AFPError.afpError(code: AFPResultCode.sessClsd.rawValue).posixError == ENOTCONN)
+        #expect(AFPError.afpError(code: AFPResultCode.diffVolErr.rawValue).posixError == EXDEV)
+    }
+
     @Test("POSIX error mapping: objectTypeErr to platform-specific errno")
     func posixObjectTypeErr() {
         let error = AFPError.afpError(code: AFPResultCode.objectTypeErr.rawValue)
