@@ -497,6 +497,8 @@ struct NATAndGatewayRobustnessTests {
             }
         }
         let server = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            // macOS refuses a datagram larger than the socket's send buffer, which is 9,216 bytes by default.
+            .channelOption(.socketOption(.so_sndbuf), value: 65_535)
             .channelInitializer { $0.pipeline.addHandler(Server(size: size)) }
             .bind(host: "127.0.0.1", port: 0).get()
         let port = UInt16(server.localAddress!.port!)
