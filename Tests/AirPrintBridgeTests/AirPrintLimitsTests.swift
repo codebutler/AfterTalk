@@ -14,7 +14,7 @@ import Testing
 struct AirPrintLimitsTests {
 
     /// An IPP server that is not listening; requests go straight to its HTTP dispatcher.
-    private func makeServer(holdTimeout: Int32 = 60) throws -> AirPrintIPPServer {
+    private func makeServer(holdTimeout: Int32 = 60, printing: Duration = .zero) throws -> AirPrintIPPServer {
         let printer = AirPrintBridgedPrinterConfig(
             displayName: "Lab", appleTalkTarget: "Lab:LaserWriter", printerType: .laserWriter,
             address: "65280.50.251", colorSupported: false, enabled: true
@@ -23,7 +23,8 @@ struct AirPrintLimitsTests {
             bindHost: "127.0.0.1", port: 0, enableBonjour: false, printers: [printer]
         )
         return AirPrintIPPServer(configuration: configuration, multipleOperationTimeout: holdTimeout, deliverJob: { job in
-            (job.documentData.count, "ok")
+            try await Task.sleep(for: printing)
+            return (job.documentData.count, "ok")
         })
     }
 
@@ -74,6 +75,23 @@ struct AirPrintLimitsTests {
         // The computer that runs the bridge may cancel any job.
         let second = try await createJob(on: server, user: "alice")
         #expect(try await send(.cancelJob, to: server, from: "127.0.0.1", jobID: second).statusCode == .successfulOK)
+    }
+
+    @Test("Shutting down prints the accepted jobs, waiting ones too, and takes no new ones", .timeLimit(.minutes(1)))
+    func finishAcceptedJobs() async throws {
+        let server = try makeServer(printing: .milliseconds(300))
+        _ = try await server.start()
+        let format = [IPPAttribute(name: "document-format", value: .mimeMediaType("text/plain"))]
+        for _ in 0..<2 {
+            #expect(try await send(.printJob, to: server, extra: format, data: Data("x".utf8)).statusCode == .successfulOK)
+        }
+        let finishing = Task { await server.finishAcceptedJobs() }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(try await send(.printJob, to: server, extra: format, data: Data("x".utf8)).statusCode == .serverErrorNotAcceptingJobs)
+        await finishing.value
+        let states = await server.listTrackedJobs().map(\.state)
+        await server.stop()
+        #expect(states == [.completed, .completed])
     }
 
     @Test("A finished job accepts no more documents")

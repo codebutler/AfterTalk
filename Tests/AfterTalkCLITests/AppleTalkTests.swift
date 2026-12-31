@@ -77,8 +77,6 @@ struct AppleTalkTests {
                 "print", "serve", "--interface", network, "--name", "Attic Printer",
                 "--output-dir", printouts.path, "--output-format", "raw",
             ],
-            // `aft print serve` does not handle SIGTERM yet, so the signal itself ends it.
-            exitCode: nil,
             isReady: { try await discover(["--type", "LaserWriter"]).contains("Attic Printer") }
         ) {
             let list = try await computer.aft(["print", "list", "--interface", network, "--timeout", "1"])
@@ -98,7 +96,39 @@ struct AppleTalkTests {
             let file = try #require(saved.first)
             let printed = try Data(contentsOf: printouts.appendingPathComponent(file))
             #expect(printed.range(of: Data("(Party) show".utf8)) != nil)
+
+            // The AirPrint bridge offers the same printer to phones, and also stops cleanly.
+            let port = try unusedPort()
+            try await computer.whileRunning(
+                [
+                    "print", "airprint", "--interface", network, "--printer", "Attic Printer",
+                    "--bind", "127.0.0.1", "--port", "\(port)", "--no-bonjour",
+                ],
+                isReady: { await accepts(port: port) },
+                body: {}
+            )
         }
+    }
+
+    @Test("A document that a virtual printer accepted just before it was stopped is still saved")
+    func printerStoppedAfterJob() async throws {
+        defer { finish() }
+        let printouts = try computer.folder("Printouts")
+        try Data("%!PS-Adobe-3.0\n%%Title: Invitation\nshowpage\n%%EOF\n".utf8)
+            .write(to: computer.home.appendingPathComponent("invitation.ps"))
+        try await computer.whileRunning(
+            [
+                "print", "serve", "--interface", network, "--name", "Attic Printer",
+                "--output-dir", printouts.path, "--output-format", "raw",
+            ],
+            isReady: { try await discover(["--type", "LaserWriter"]).contains("Attic Printer") }
+        ) {
+            let send = try await computer.aft(
+                ["print", "send", "invitation.ps", "--interface", network, "--printer", "Attic Printer"]
+            )
+            #expect(send.exitCode == 0, "\(send)")
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: printouts.path).count == 1)
     }
 
     @Test("A time server gives the right time to old and new computers")
