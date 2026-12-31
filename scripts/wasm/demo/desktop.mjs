@@ -536,6 +536,8 @@ export async function bootDesktop(bootOptions = {}) {
   }
 
   async function openTerminalWindow() {
+    // After `exit` the window only shows old output.
+    if (terminalState?.host?.hasExited) closeTerminalWindow();
     if (terminalState?.host) {
       wm.focus('terminal');
       terminalState.host.focus();

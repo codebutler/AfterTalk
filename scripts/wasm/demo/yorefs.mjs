@@ -28,13 +28,14 @@ function makeFsError(code, message) {
 
 /**
  * Normalizes a POSIX path, resolving `.`, `..`, duplicate slashes, and leading `~`.
+ * White space stays: a Classic Mac name may start or end with it, as `Icon\\r` does.
  *
  * @param {string} rawPath
  * @param {string} [cwd='/']
  * @param {string} [home='/home/aftertalk']
  */
 export function normalizePath(rawPath, cwd = '/', home = '/home/aftertalk') {
-  let input = String(rawPath ?? '').trim();
+  let input = String(rawPath ?? '');
   if (!input) return normalizePath(cwd, '/', home);
   if (input === '~') {
     input = home;

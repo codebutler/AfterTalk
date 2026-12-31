@@ -157,6 +157,16 @@ function errnoOf(err) {
   return WASI_ERRNO[code] ?? WASI_ERRNO.IO;
 }
 
+/** What a program would print for one of the errors that storing a file can give. */
+function errnoText(errno) {
+  switch (errno) {
+    case WASI_ERRNO.ACCES: return 'Permission denied';
+    case WASI_ERRNO.NOENT: return 'No such file or directory';
+    case WASI_ERRNO.ROFS: return 'Read-only file system';
+    default: return 'I/O error';
+  }
+}
+
 export function joinVfs(base, rel) {
   const abs = rel.startsWith('/') ? rel : (base === '/' ? '' : base) + '/' + rel;
   const parts = [];
@@ -348,14 +358,27 @@ export class TerminalFd {
 }
 
 class SyncVfsFile {
-  constructor(vfs, path, append = false) {
+  constructor(vfs, path, append = false, wrote = false) {
     this.vfs = vfs;
     this.path = path;
     this.append = append;
     this.pos = append ? BigInt(vfs.stat(path)?.size ?? 0) : 0n;
+    /** Whether there are changes that `store()` must store. */
+    this.wrote = wrote;
   }
   _size() {
     return BigInt(this.vfs.stat(this.path)?.size ?? 0);
+  }
+  /** Stores what was written. The file system holds writes back until then, so this can fail. */
+  store() {
+    if (!this.wrote || !this.vfs.close) return 0;
+    this.wrote = false;
+    try {
+      this.vfs.close(this.path);
+      return 0;
+    } catch (e) {
+      return errnoOf(e);
+    }
   }
   fd_fdstat_get() {
     return {
@@ -403,6 +426,7 @@ class SyncVfsFile {
       let written = 0;
       while (written < data.length) {
         const chunk = data.subarray(written, Math.min(data.length, written + maxChunk));
+        this.wrote = true;
         const n = this.vfs.write(this.path, Number(this.pos), chunk);
         this.pos += BigInt(n);
         written += n;
@@ -420,6 +444,7 @@ class SyncVfsFile {
       let curOff = Number(offset);
       while (written < data.length) {
         const chunk = data.subarray(written, Math.min(data.length, written + maxChunk));
+        this.wrote = true;
         const n = this.vfs.write(this.path, curOff, chunk);
         curOff += n;
         written += n;
@@ -445,6 +470,7 @@ class SyncVfsFile {
   }
   fd_filestat_set_size(size) {
     try {
+      this.wrote = true;
       this.vfs.truncate(this.path, Number(size));
       return 0;
     } catch (e) {
@@ -454,7 +480,10 @@ class SyncVfsFile {
   fd_allocate(offset, len) {
     const need = Number(offset + len);
     try {
-      if (Number(this._size()) < need) this.vfs.truncate(this.path, need);
+      if (Number(this._size()) < need) {
+        this.wrote = true;
+        this.vfs.truncate(this.path, need);
+      }
       return 0;
     } catch (e) {
       return errnoOf(e);
@@ -469,7 +498,7 @@ class SyncVfsFile {
       return errnoOf(e);
     }
   }
-  fd_close() { return 0; }
+  fd_close() { return this.store(); }
 }
 
 class SyncVfsDir {
@@ -478,6 +507,8 @@ class SyncVfsDir {
     this.path = path;
     this.prestatName = prestatName;
     this.terminal = terminal;
+    /** What `fd_readdir` is going through. */
+    this.listing = null;
   }
   fd_fdstat_get() {
     return { ret: 0, filetype: FILETYPE_DIRECTORY, flags: 0, rightsBase: DIR_RIGHTS, rightsInh: DIR_RIGHTS };
@@ -566,7 +597,7 @@ class SyncVfsDir {
       }
     }
     const append = (fdFlags & FDFLAGS_APPEND) === FDFLAGS_APPEND;
-    return { ret: 0, fd_obj: new SyncVfsFile(this.vfs, p, append) };
+    return { ret: 0, fd_obj: new SyncVfsFile(this.vfs, p, append, trunc) };
   }
   path_create_directory(pathStr) {
     try {
@@ -677,6 +708,14 @@ export function runWasi({
       });
     }
     return out;
+  }
+
+  /** Stores a file and tells the user when that fails, for callers that can't pass the error on. */
+  function storeFailed(file) {
+    const errno = file.store();
+    if (errno === 0) return false;
+    onStderr?.(enc.encode(`${argv.at(argv[0] === 'busybox' ? 1 : 0)}: can't save '${file.path}': ${errnoText(errno)}\n`));
+    return true;
   }
 
   const wasiRuntime = { fds };
@@ -816,6 +855,8 @@ export function runWasi({
     fd_close(fd) {
       const entry = fds[fd];
       if (!entry) return WASI_ERRNO.BADF;
+      // The shell ignores errors when it closes what `>` opened.
+      if (argv[0] === 'sh' && entry instanceof SyncVfsFile) storeFailed(entry);
       const ret = entry.fd_close?.() ?? 0;
       fds[fd] = null;
       return ret;
@@ -823,9 +864,8 @@ export function runWasi({
     fd_renumber(from, to) {
       if (!fds[from]) return WASI_ERRNO.BADF;
       if (from === to) return 0;
-      if (fds[to]) {
-        fds[to].fd_close?.();
-      }
+      if (fds[to] instanceof SyncVfsFile) storeFailed(fds[to]);
+      else fds[to]?.fd_close?.();
       fds[to] = fds[from];
       fds[from] = null;
       return 0;
@@ -926,17 +966,22 @@ export function runWasi({
       memView().setUint32(nwrittenPtr, totalWritten, true);
       return 0;
     },
-    fd_readdir(fd, bufPtr, bufLen, cookie, bufUsedPtr) {
+    fd_readdir(fd, bufPtr, bufLen, rawCookie, bufUsedPtr) {
+      const cookie = BigInt(rawCookie);
       const entry = fds[fd];
       if (!entry) return WASI_ERRNO.BADF;
       if (!(entry instanceof SyncVfsDir)) return WASI_ERRNO.NOTDIR;
 
-      let entries;
-      try {
-        entries = entry.getEntries();
-      } catch (e) {
-        return errnoOf(e);
+      // One listing serves the whole walk. Entries are found by position, so a new listing after
+      // `rm -r` has deleted some would skip others.
+      if (cookie === 0n || !entry.listing) {
+        try {
+          entry.listing = entry.getEntries();
+        } catch (e) {
+          return errnoOf(e);
+        }
       }
+      const entries = entry.listing;
 
       const items = [
         { next: 1n, ino: inoFor(entry.path), name: '.', type: FILETYPE_DIRECTORY },
@@ -1184,13 +1229,19 @@ export function runWasi({
   memory = inst.exports.memory;
   onInstance?.(inst);
 
+  let code = 0;
   try {
     inst.exports._start();
-    return 0;
   } catch (err) {
-    if (err instanceof WasiExit) return err.code;
-    throw err;
+    if (!(err instanceof WasiExit)) throw err;
+    code = err.code;
+  } finally {
+    // Files that the program left open.
+    for (const entry of fds) {
+      if (entry instanceof SyncVfsFile && storeFailed(entry) && code === 0) code = 1;
+    }
   }
+  return code;
 }
 
 // ── Worker Message Handler (Browser Web Worker + Node worker_threads) ───────

@@ -52,7 +52,7 @@ const ASH_BUILTINS = [
   'true', 'type', 'ulimit', 'umask', 'unalias', 'unset', 'wait',
 ];
 
-const HOST_COMMANDS = ['aft', 'mount', 'umount', 'xattr', 'clear'];
+const HOST_COMMANDS = ['aft', 'mount', 'umount', 'unmount', 'xattr', 'clear'];
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -333,6 +333,13 @@ class OscMarkerFilter {
   }
 }
 
+/** The answer to a command for a shell that has ended. */
+const SHELL_EXITED = {
+  exitCode: 1,
+  stdout: '',
+  stderr: 'The shell has exited. Close this Terminal window and open a new one.\n',
+};
+
 // ── Helper Utilities ────────────────────────────────────────────────────────
 
 function commonPrefix(list) {
@@ -344,9 +351,47 @@ function commonPrefix(list) {
   return p;
 }
 
-function quoteIfNeeded(str) {
-  if (!/[\s'"\\|<>;&$()`]/.test(str)) return str;
-  return `"${str.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+/** Quotes `str` so that the shell takes every character of it as it is. */
+export function shellQuote(str) {
+  if (str !== '' && !/[^\w@%+=:,./-]/.test(str)) return str;
+  return `'${str.replaceAll("'", "'\\''")}'`;
+}
+
+/** As `shellQuote()`, but leaves a leading `~/` outside the quotes, where it still means home. */
+function quoteTyped(str) {
+  return str.startsWith('~/') ? `~/${str.length > 2 ? shellQuote(str.slice(2)) : ''}` : shellQuote(str);
+}
+
+/**
+ * The last word of `text` as the shell reads it: where it starts, and its value without quotes
+ * and backslashes. *POSIX.1-2017, Shell Command Language*, section 2.2 (Quoting).
+ */
+function lastShellWord(text) {
+  let start = 0;
+  let value = '';
+  let quote = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (quote === "'") {
+      if (ch === "'") quote = '';
+      else value += ch;
+    } else if (ch === '\\' && next !== undefined && (!quote || '$`"\\'.includes(next))) {
+      value += next;
+      i++;
+    } else if (quote) {
+      if (ch === '"') quote = '';
+      else value += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (/[\s;|&<>()]/.test(ch)) {
+      start = i + 1;
+      value = '';
+    } else {
+      value += ch;
+    }
+  }
+  return { start, value };
 }
 
 function concatBytes(chunks) {
@@ -426,11 +471,14 @@ export class BusyBoxShell {
     this._promptMode = 'ps1'; // 'ps1' | 'ps2'
     this._atPrompt = false;
     this._promptPainted = false;
+    /** What was typed or pasted while a command started. It is taken as input at the next prompt. */
+    this._typeAhead = '';
 
     // Runtime state
     this._disposed = false;
     this._started = false;
     this._booted = false;
+    this._exited = false;
     this._readyPromise = null;
     this._resolveReady = null;
     this._assets = null;
@@ -625,6 +673,7 @@ export class BusyBoxShell {
           this._rejectReady = null;
           res();
         }
+        this._replayTypeAhead();
         return this._ashQueue.read();
       },
       stdinReadable: (ms) => this._ashQueue.waitReadable(ms),
@@ -644,18 +693,8 @@ export class BusyBoxShell {
       } else if (m.t === 'err') {
         oscFilter.feed(m.b);
       } else if (m.t === 'exit') {
-        if (this._activeCapture) {
-          const cap = this._activeCapture;
-          this._activeCapture = null;
-          cap.resolve({
-            exitCode: m.code ?? 0,
-            stdout: dec.decode(concatBytes(cap.stdoutChunks)),
-            stderr: dec.decode(concatBytes(cap.stderrChunks)),
-          });
-        }
-        if (!this._disposed) {
-          this._emitStr(`\r\n[ash exited ${m.code}]\r\n`);
-        }
+        this._emitStr(`\r\n[ash exited ${m.code}]\r\n`);
+        this._shellExited(m.code ?? 0);
         worker.terminate();
       }
     });
@@ -663,6 +702,7 @@ export class BusyBoxShell {
     worker.onError((err) => {
       const detail = err?.message || err?.error?.message || String(err);
       this._emitStr(`\r\n[sh.wasm error: ${detail}]\r\n`);
+      this._shellExited(1);
       if (this._rejectReady) {
         const rej = this._rejectReady;
         this._rejectReady = null;
@@ -694,17 +734,35 @@ export class BusyBoxShell {
     return this._readyPromise;
   }
 
+  /** Whether `ash` has ended, after `exit`, Ctrl-D or a crash. This shell can't run anything more. */
+  get hasExited() {
+    return this._exited;
+  }
+
+  /** Answers the commands that wait for a shell that is gone. */
+  _shellExited(exitCode) {
+    if (this._exited) return;
+    this._exited = true;
+    this._atPrompt = false;
+    this._typeAhead = '';
+    this._finishCapture(exitCode);
+    for (const { resolve } of this._pendingCommandQueue.splice(0)) resolve({ ...SHELL_EXITED });
+  }
+
+  _finishCapture(exitCode) {
+    const cap = this._activeCapture;
+    if (!cap) return false;
+    this._activeCapture = null;
+    cap.resolve({
+      exitCode,
+      stdout: dec.decode(concatBytes(cap.stdoutChunks)),
+      stderr: dec.decode(concatBytes(cap.stderrChunks)),
+    });
+    return true;
+  }
+
   _onShellReturnedToPrompt(exitCode) {
-    if (this._activeCapture) {
-      const cap = this._activeCapture;
-      this._activeCapture = null;
-      cap.resolve({
-        exitCode,
-        stdout: dec.decode(concatBytes(cap.stdoutChunks)),
-        stderr: dec.decode(concatBytes(cap.stderrChunks)),
-      });
-      this._drainPendingCommands();
-    }
+    if (this._finishCapture(exitCode)) this._drainPendingCommands();
   }
 
   // ── Foreground / Spawn / Fork Engine ──────────────────────────────────────
@@ -736,9 +794,17 @@ export class BusyBoxShell {
     }
   }
 
+  /** Stores what programs wrote. One that is still running gets errors when it closes its file. */
+  async _storeWrites() {
+    await this._vfsAdapter.sync().catch(() => {});
+  }
+
   async _runCommand(ctx) {
     const cmd = ctx.argv[0];
     if (!cmd) return 0;
+
+    // These use YoreFS directly, so what programs wrote before must be stored.
+    if (HOST_COMMANDS.includes(cmd)) await this._storeWrites();
 
     // 1. Live AfterTalk `aft` CLI
     if (cmd === 'aft') {
@@ -871,7 +937,10 @@ export class BusyBoxShell {
         worker.terminate();
         resolve(code);
       };
-      const onAbort = () => finish(130);
+      const onAbort = () => {
+        finish(130);
+        void this._storeWrites(); // It had no chance to close its files.
+      };
       ctx.signal?.addEventListener?.('abort', onAbort);
       ac.signal.addEventListener('abort', onAbort);
 
@@ -1011,6 +1080,7 @@ export class BusyBoxShell {
               stageStdinRead = eofRead;
             } else {
               try {
+                await this._storeWrites();
                 const buf = await this.yorefs.readFile(targetPath);
                 let off = 0;
                 stageStdinRead = () => {
@@ -1066,6 +1136,7 @@ export class BusyBoxShell {
           if (!col || col.path === '/dev/null') continue;
           const combined = concatBytes(col.chunks);
           try {
+            await this._storeWrites();
             if (col.append) await this.yorefs.appendFile(col.path, combined);
             else await this.yorefs.writeFile(col.path, combined);
           } catch (err) {
@@ -1127,7 +1198,10 @@ export class BusyBoxShell {
             w.terminate();
             resolve(code);
           };
-          const onAbort = () => done(130);
+          const onAbort = () => {
+            done(130);
+            void this._storeWrites();
+          };
           ac.signal.addEventListener('abort', onAbort);
 
           w.onMessage((m) => {
@@ -1241,10 +1315,19 @@ export class BusyBoxShell {
     };
   }
 
+  /** Takes what was typed while the last command ran as input for this prompt. */
+  _replayTypeAhead() {
+    if (!this._typeAhead || this._activeCapture || this._pendingCommandQueue.length > 0) return;
+    const typed = this._typeAhead;
+    this._typeAhead = '';
+    // Stops at the first Enter: the rest goes back into `_typeAhead` until the next prompt.
+    this.handleInput(typed);
+  }
+
   // ── Interactive Keyboard Input (Ghostty `onData`) ─────────────────────────
 
   handleInput(data) {
-    if (!data || this._disposed) return;
+    if (!data || this._disposed || this._exited) return;
     const rawBytes = typeof data === 'string' ? enc.encode(data) : data;
 
     // Foreground applet or raw TUI owns keystrokes via the LineDiscipline
@@ -1256,6 +1339,10 @@ export class BusyBoxShell {
     const str = typeof data === 'string' ? data : dec.decode(data);
     let i = 0;
     while (i < str.length) {
+      if (!this._atPrompt && !this._escBuf && !'\x03\x0c'.includes(str[i])) {
+        this._typeAhead += str[i++];
+        continue;
+      }
       if (this._escBuf) {
         this._escBuf += str[i++];
         this._consumeEscapeBuffer();
@@ -1273,6 +1360,7 @@ export class BusyBoxShell {
       // Ctrl-C
       if (code === 0x03) {
         if (!this._atPrompt) {
+          this._typeAhead = '';
           this._emitStr('^C\r\n');
           this._interruptForeground();
         } else {
@@ -1304,7 +1392,6 @@ export class BusyBoxShell {
 
       // Ctrl-D
       if (code === 0x04) {
-        if (!this._atPrompt) continue;
         if (this.line.length === 0) {
           this._emitStr('\r\n');
           this._ashQueue.eof();
@@ -1315,8 +1402,6 @@ export class BusyBoxShell {
         continue;
       }
 
-      if (!this._atPrompt) continue;
-
       // Enter
       if (ch === '\r' || ch === '\n') {
         const submitted = this.line;
@@ -1325,10 +1410,7 @@ export class BusyBoxShell {
         this.historyIdx = -1;
         this.historyDraft = '';
         this._emitStr('\r\n');
-        if (submitted.trim() && this.history[this.history.length - 1] !== submitted.trim()) {
-          this.history.push(submitted.trim());
-          if (this.history.length > 200) this.history.shift();
-        }
+        this._remember(submitted);
         this._atPrompt = false;
         this._promptPainted = false;
         this._ashQueue.push(enc.encode(submitted + '\n'));
@@ -1440,6 +1522,13 @@ export class BusyBoxShell {
     if (buf.length >= 2) this._escBuf = '';
   }
 
+  /** Adds a line to the history as it was typed, because a name may end in an escaped space. */
+  _remember(line) {
+    if (!line.trim() || this.history.at(-1) === line) return;
+    this.history.push(line);
+    if (this.history.length > 200) this.history.shift();
+  }
+
   _historyUp() {
     if (this.history.length === 0) return;
     if (this.historyIdx === -1) {
@@ -1467,43 +1556,35 @@ export class BusyBoxShell {
   }
 
   async _handleTabComplete() {
-    const before = this.line.slice(0, this.cursor);
-    const after = this.line.slice(this.cursor);
-
-    let tokenStart = 0;
-    let inQuote = null;
-    for (let i = 0; i < before.length; i++) {
-      const ch = before[i];
-      if (!inQuote && (ch === ' ' || ch === '\t')) tokenStart = i + 1;
-      else if (!inQuote && (ch === '"' || ch === "'")) inQuote = ch;
-      else if (inQuote && ch === inQuote) inQuote = null;
-    }
-
-    const rawPartial = before.slice(tokenStart);
-    const partial = rawPartial.replace(/^["']/, '');
-    const prefixBeforeToken = before.slice(0, tokenStart);
-    const prevWords = prefixBeforeToken.trim().split(/\s+/).filter(Boolean);
+    const { line, cursor } = this;
+    const before = line.slice(0, cursor);
+    const after = line.slice(cursor);
+    const { start, value: partial } = lastShellWord(before);
+    const prefixBeforeToken = before.slice(0, start);
+    // Only the words of the command that the cursor is in.
+    const command = prefixBeforeToken.split(/[;|&()]/).at(-1);
+    const prevWords = command.trim().split(/\s+/).filter(Boolean);
 
     const candidates = await this._getCompletions(prevWords, partial);
     if (candidates.length === 0) return;
+    // The user went on typing, or submitted the line, while a server was asked.
+    if (!this._atPrompt || this.line !== line || this.cursor !== cursor) return;
 
-    if (candidates.length === 1) {
-      const chosen = candidates[0];
-      const replacement = chosen.isDir
-        ? quoteIfNeeded(chosen.value)
-        : `${quoteIfNeeded(chosen.value)} `;
+    const complete = (replacement) => {
       this.line = prefixBeforeToken + replacement + after;
       this.cursor = prefixBeforeToken.length + replacement.length;
       this._redrawLine();
+    };
+
+    if (candidates.length === 1) {
+      const chosen = candidates[0];
+      complete(chosen.isDir ? quoteTyped(chosen.value) : `${quoteTyped(chosen.value)} `);
       return;
     }
 
     const common = commonPrefix(candidates.map((c) => c.value));
     if (common.length > partial.length) {
-      const replacement = quoteIfNeeded(common);
-      this.line = prefixBeforeToken + replacement + after;
-      this.cursor = prefixBeforeToken.length + replacement.length;
-      this._redrawLine();
+      complete(quoteTyped(common));
     } else {
       this._emitStr('\r\n' + candidates.map((c) => c.display || c.value).join('  ') + '\r\n');
       this._redrawLine();
@@ -1568,11 +1649,13 @@ export class BusyBoxShell {
    */
   async runInteractiveCommand(line, { silent = false } = {}) {
     await this.start();
-    const trimmed = String(line ?? '').trim();
-    if (!trimmed) return { exitCode: 0, stdout: '', stderr: '' };
+    if (this._exited) return { ...SHELL_EXITED };
+    // Keeps white space at the end: it may belong to a name, as in `cat Icon\ `.
+    const command = String(line ?? '').replace(/^\s+|[\r\n]+$/g, '');
+    if (!command) return { exitCode: 0, stdout: '', stderr: '' };
 
     return new Promise((resolve) => {
-      this._pendingCommandQueue.push({ line: trimmed, silent, resolve });
+      this._pendingCommandQueue.push({ line: command, silent, resolve });
       this._drainPendingCommands();
     });
   }
@@ -1601,9 +1684,7 @@ export class BusyBoxShell {
       if (!this._promptPainted) this._paintPrompt();
       this._emitStr(`${next.line}\r\n`);
     }
-    if (next.line && this.history[this.history.length - 1] !== next.line) {
-      this.history.push(next.line);
-    }
+    this._remember(next.line);
     this._atPrompt = false;
     this._promptPainted = false;
     this._ashQueue.push(enc.encode(next.line + '\n'));
@@ -1613,6 +1694,7 @@ export class BusyBoxShell {
     if (this._disposed) return;
     this._disposed = true;
     this._ashQueue.eof();
+    void this._storeWrites();
     for (const ac of Array.from(this._fgAborters)) {
       try { ac.abort(); } catch {}
     }
