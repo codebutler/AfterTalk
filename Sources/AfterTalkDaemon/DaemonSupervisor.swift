@@ -477,10 +477,15 @@ public actor DaemonSupervisor {
         ])
     }
 
+    /// Starts a service.
+    ///
+    /// - Parameter secrets: Where the passwords named in `config` may come from. Without it, the
+    ///   rules for the owner of this computer apply.
     public func startService(
         kind: String,
         config rawCfg: [String: DaemonValue]? = nil,
-        serviceID: String? = nil
+        serviceID: String? = nil,
+        secrets: ServiceSecretSource? = nil
     ) async throws -> DaemonValue {
         guard !isShuttingDown else {
             throw DaemonError.operationFailed("Daemon supervisor is shutting down.")
@@ -518,6 +523,7 @@ public actor DaemonSupervisor {
                 config: cfg,
                 serviceID: sid,
                 defaultInterface: effectiveDefaultInterface,
+                secrets: secrets ?? .owner(credentialStore: credentialStore),
                 started: &started
             )
         } catch {
@@ -543,12 +549,13 @@ public actor DaemonSupervisor {
         config cfg: [String: DaemonValue],
         serviceID sid: String,
         defaultInterface effectiveDefaultInterface: String?,
+        secrets: ServiceSecretSource,
         started: inout [@Sendable () async -> Void]
     ) async throws {
         let lowerKind = kind.lowercased()
         switch lowerKind {
         case "packet_monitor":
-            let txSpec = DaemonTransportSpec.decode(from: cfg["transport"])
+            let txSpec = try DaemonTransportSpec.decodeChecked(from: cfg["transport"])
             let tx = try resolveAppleTalkTransport(txSpec)
             let opened = try await openDatagramIO(transport: tx, replySocket: 0x20)
             packetBuffer.task?.cancel()
@@ -608,7 +615,7 @@ public actor DaemonSupervisor {
             let parsed = try DaemonServiceConfigParser.parseAFPServer(
                 cfg,
                 defaultInterface: effectiveDefaultInterface,
-                credentialStore: credentialStore
+                secrets: secrets
             )
             let volumes: [any AFPServerVolume] = try parsed.volumes.enumerated().map { idx, vol in
                 let vid = UInt16(idx + 1)
@@ -908,7 +915,7 @@ public actor DaemonSupervisor {
             )
 
         case "netboot":
-            let nbCfg = try DaemonServiceConfigParser.parseNetBoot(cfg, credentialStore: credentialStore)
+            let nbCfg = try DaemonServiceConfigParser.parseNetBoot(cfg, secrets: secrets)
             let nb = NetBootServerCoordinator(configuration: nbCfg)
             _ = try await nb.start()
             services[sid] = ManagedServiceEntry(
@@ -951,7 +958,7 @@ public actor DaemonSupervisor {
 
         case "arap":
             let parsed = try DaemonServiceConfigParser.parseARAP(
-                cfg, credentialStore: credentialStore, serviceHostPorts: await macServicePorts()
+                cfg, secrets: secrets, serviceHostPorts: await macServicePorts()
             )
             var attachedRouter: AppleTalkRouter? = nil
             if let routerID = parsed.routerServiceID,
@@ -1026,9 +1033,11 @@ public actor DaemonSupervisor {
             }()
             let manager = AFPBackupManager(configURL: configURL)
             if let rawJobs = cfg["jobs"]?.arrayValue {
-                for rawJob in rawJobs {
-                    guard let jobObj = rawJob.objectValue else { continue }
-                    let parsed = try DaemonServiceConfigParser.parseBackupJob(jobObj, credentialStore: credentialStore)
+                // Read all jobs before saving the first, so a mistake in one leaves the saved jobs alone.
+                let parsedJobs = try rawJobs.compactMap(\.objectValue).map {
+                    try DaemonServiceConfigParser.parseBackupJob($0, secrets: secrets)
+                }
+                for parsed in parsedJobs {
                     _ = try await manager.upsertJob(parsed.job, credentials: parsed.credentials)
                 }
             }
@@ -1287,11 +1296,17 @@ public actor DaemonSupervisor {
         }
     }
 
+    /// Runs an action on a running service.
+    ///
+    /// - Parameter secrets: Where the passwords named in `params` may come from, as in
+    ///   ``startService(kind:config:serviceID:secrets:)``.
     public func serviceAction(
         serviceID: String,
         action: String,
-        params: [String: DaemonValue]? = nil
+        params: [String: DaemonValue]? = nil,
+        secrets: ServiceSecretSource? = nil
     ) async throws -> DaemonValue {
+        let secrets = secrets ?? .owner(credentialStore: credentialStore)
         let lowerAction = action.lowercased()
         let p = params ?? [:]
 
@@ -1416,27 +1431,21 @@ public actor DaemonSupervisor {
             return .object(["service_id": .string(serviceID), "count": .int(vols.count), "volumes": .array(vols)])
 
         case (.afpServer(let server, _, _), "add_volume"):
-            let explicitKind = p["kind"]?.stringValue?.lowercased()
             let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
             let allowGuest = await server.config.allowGuest
-            // Guests can only read unless the caller asks for more, as in the configuration file.
-            let guestWrite = p["guest_write"]?.boolValue ?? false
+            let spec = try DaemonServiceConfigParser.parseVolume(p, secrets: secrets)
 
-            if explicitKind == "remote_afp" || explicitKind == "proxy" || p["host"] != nil || p["url"] != nil {
-                let parsedProxy = try DaemonServiceConfigParser.parseProxyVolumeValue(.object(p), credentialStore: credentialStore)
-                guard let proxyCfg = parsedProxy.remoteAFPConfig else {
-                    throw DaemonError.invalidArgument("Invalid remote_afp proxy volume parameters.")
-                }
+            if let proxyCfg = spec.remoteAFPConfig {
                 let vid = await server.allocateVolumeID()
                 let proxyVol = RemoteAFPProxyVolume(
                     config: proxyCfg,
                     volumeID: vid,
-                    forceReadOnly: parsedProxy.readOnly,
-                    legacyVolumeSizeCap: parsedProxy.legacyVolumeSizeCap,
+                    forceReadOnly: spec.readOnly,
+                    legacyVolumeSizeCap: spec.legacyVolumeSizeCap,
                     macEncoding: await server.config.macEncoding,
                     unicodeNormalization: await server.config.unicodeNormalization
                 )
-                let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: proxyVol.isReadOnly || !guestWrite, p2pAudience: audience)
+                let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: proxyVol.isReadOnly || !spec.guestWrite, p2pAudience: audience)
                 await server.addVolume(proxyVol, access: access)
                 return .object([
                     "service_id": .string(serviceID),
@@ -1458,28 +1467,15 @@ public actor DaemonSupervisor {
                 ])
             }
 
-            let explicitImagePath = p["image_path"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let rawPath = (explicitImagePath ?? p["local_path"]?.stringValue ?? p["path"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !rawPath.isEmpty else {
-                throw DaemonError.invalidArgument("'local_path', 'image_path', or remote AFP 'host'+'volume'/'url' is required for add_volume.")
-            }
-            let localPath = DaemonConfigStore.expandPath(rawPath)
-            let wantsDiskImage = (explicitImagePath != nil && !explicitImagePath!.isEmpty)
-                || explicitKind == "disk_image"
-                || explicitKind == "image"
-                || p["image"]?.boolValue == true
-                || p["is_disk_image"]?.boolValue == true
-                || AFPVolumeFactory.isDiskImageFile(at: localPath)
-
-            if wantsDiskImage {
-                let rawName = p["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let localPath = spec.localPath
+            if spec.isDiskImage {
                 let vid = await server.allocateVolumeID()
                 let diskVol: DiskImageVolume
                 do {
                     diskVol = try AFPVolumeFactory.makeDiskImageVolume(
                         at: localPath,
                         volumeID: vid,
-                        name: (rawName?.isEmpty == false) ? rawName : nil
+                        name: spec.name.isEmpty ? nil : spec.name
                     )
                 } catch {
                     throw DaemonError.invalidArgument("Failed to open classic disk image '\(localPath)': \(error)")
@@ -1505,36 +1501,22 @@ public actor DaemonSupervisor {
             guard FileManager.default.fileExists(atPath: localPath, isDirectory: &isDir), isDir.boolValue else {
                 throw DaemonError.invalidArgument("Directory does not exist: \(localPath)")
             }
-            let rawName = p["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let fallbackName = URL(fileURLWithPath: localPath).lastPathComponent
-            let name = rawName.isEmpty ? (fallbackName.isEmpty ? "Shared" : fallbackName) : rawName
-            let readOnly = p["read_only"]?.boolValue ?? false
-            let timeMachine = (p["time_machine"]?.boolValue ?? false) && !readOnly
-            let quotaMB: UInt64? = try DaemonServiceConfigParser.quotaMegabytes(p["quota_mb"])
-            let legacyCap: AFPLegacyVolumeSizeCap
-            if let rawCap = p["legacy_volume_cap"]?.stringValue {
-                guard let parsedCap = AFPLegacyVolumeSizeCap.parse(rawCap) else {
-                    throw DaemonError.invalidArgument("Invalid legacy_volume_cap '\(rawCap)'. Expected 'none', '2gb', or '4gb'.")
-                }
-                legacyCap = parsedCap
-            } else {
-                legacyCap = .none
-            }
-            let fixAFork = p["fix_a_fork"]?.boolValue ?? false
+            let folderName = URL(fileURLWithPath: localPath).lastPathComponent
+            let name = !spec.name.isEmpty ? spec.name : (folderName.isEmpty ? "Shared" : folderName)
             let vid = await server.allocateVolumeID()
             let vol = LocalFilesystemVolume(
                 name: name,
                 volumeID: vid,
                 rootPath: URL(fileURLWithPath: localPath),
-                readOnly: readOnly,
-                isTimeMachineTarget: timeMachine,
-                quotaMegabytes: quotaMB,
-                legacyVolumeSizeCap: legacyCap,
+                readOnly: spec.readOnly,
+                isTimeMachineTarget: spec.isTimeMachineTarget,
+                quotaMegabytes: spec.quotaMegabytes,
+                legacyVolumeSizeCap: spec.legacyVolumeSizeCap,
                 macEncoding: await server.config.macEncoding,
                 unicodeNormalization: await server.config.unicodeNormalization,
-                autoRestoreTypeCreator: fixAFork
+                autoRestoreTypeCreator: spec.autoRestoreTypeCreator
             )
-            let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: readOnly || !guestWrite, p2pAudience: audience)
+            let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: spec.guestReadOnly, p2pAudience: audience)
             await server.addVolume(vol, access: access)
             return .object([
                 "service_id": .string(serviceID),
@@ -1542,11 +1524,11 @@ public actor DaemonSupervisor {
                 "name": .string(name),
                 "kind": .string(AFPSharedVolumeKind.folder.rawValue),
                 "is_disk_image": .bool(false),
-                "is_read_only": .bool(readOnly),
-                "time_machine": .bool(timeMachine),
-                "quota_mb": quotaMB.map { .int(Int(clamping: $0)) } ?? .null,
-                "legacy_volume_cap": .string(legacyCap.rawValue),
-                "fix_a_fork": .bool(fixAFork),
+                "is_read_only": .bool(spec.readOnly),
+                "time_machine": .bool(spec.isTimeMachineTarget),
+                "quota_mb": spec.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
+                "legacy_volume_cap": .string(spec.legacyVolumeSizeCap.rawValue),
+                "fix_a_fork": .bool(spec.autoRestoreTypeCreator),
                 "p2p_audience": .string(audience.rawValue),
                 "ok": .bool(true),
             ])
@@ -1589,15 +1571,7 @@ public actor DaemonSupervisor {
             } else {
                 newQuotaMB = nil
             }
-            let newLegacyCap: AFPLegacyVolumeSizeCap?
-            if let rawCap = p["legacy_volume_cap"]?.stringValue {
-                guard let parsedCap = AFPLegacyVolumeSizeCap.parse(rawCap) else {
-                    throw DaemonError.invalidArgument("Invalid legacy_volume_cap '\(rawCap)'. Expected 'none', '2gb', or '4gb'.")
-                }
-                newLegacyCap = parsedCap
-            } else {
-                newLegacyCap = nil
-            }
+            let newLegacyCap = try DaemonServiceConfigParser.legacyVolumeCap(p["legacy_volume_cap"])
             let newFixAFork = p["fix_a_fork"]?.boolValue
             let newAudience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:))
             var access = snap.access
@@ -1777,7 +1751,7 @@ public actor DaemonSupervisor {
             ])
 
         case (.backup(let manager), "add_job"):
-            let parsed = try DaemonServiceConfigParser.parseBackupJob(p, credentialStore: credentialStore)
+            let parsed = try DaemonServiceConfigParser.parseBackupJob(p, secrets: secrets)
             let saved = try await manager.upsertJob(parsed.job, credentials: parsed.credentials)
             return .object([
                 "service_id": .string(serviceID),
@@ -1797,20 +1771,8 @@ public actor DaemonSupervisor {
                 throw DaemonError.invalidArgument("'job_id' is required for run_now.")
             }
             let dryRun = p["dry_run"]?.boolValue ?? false
-            let pw = try DaemonServiceConfigParser.resolveConfiguredSecret(
-                literal: p["password"]?.stringValue,
-                secretKey: p["password_secret"]?.stringValue,
-                envVar: p["password_env"]?.stringValue,
-                credentialStore: credentialStore,
-                field: "password"
-            )
-            let vpw = try DaemonServiceConfigParser.resolveConfiguredSecret(
-                literal: p["volume_password"]?.stringValue,
-                secretKey: p["volume_password_secret"]?.stringValue,
-                envVar: p["volume_password_env"]?.stringValue,
-                credentialStore: credentialStore,
-                field: "volume_password"
-            )
+            let pw = try secrets.value(of: "password", in: p)
+            let vpw = try secrets.value(of: "volume_password", in: p)
             let creds: AFPBackupCredentials? = (pw != nil || vpw != nil)
                 ? AFPBackupCredentials(password: pw, volumePassword: vpw)
                 : nil

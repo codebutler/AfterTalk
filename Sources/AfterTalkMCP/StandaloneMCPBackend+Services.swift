@@ -28,7 +28,8 @@ extension StandaloneMCPBackend {
             let started = try await daemonSupervisor.startService(
                 kind: kind,
                 config: daemonCfg,
-                serviceID: serviceID
+                serviceID: serviceID,
+                secrets: .mcpClient(credentialStore: daemonSupervisor.credentialStore)
             )
             if isShuttingDown {
                 if let sid = started["service_id"]?.stringValue {
@@ -68,7 +69,8 @@ extension StandaloneMCPBackend {
             return try await daemonSupervisor.serviceAction(
                 serviceID: serviceID,
                 action: action,
-                params: daemonParams
+                params: daemonParams,
+                secrets: .mcpClient(credentialStore: daemonSupervisor.credentialStore)
             ).toMCPValue()
         } catch {
             throw mapDaemonErrorToMCP(error)

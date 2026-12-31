@@ -6,6 +6,7 @@
 // and Mac OS 9 `eppc://` TCP 3031.
 
 #if !os(WASI)
+public import AfterTalkDaemon
 public import Foundation
 public import MCP
 import AFPSession

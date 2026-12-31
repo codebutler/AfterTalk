@@ -5,6 +5,7 @@
 // (`ana_*`), and Platinum GUI bridge (`gui_*`) tools under the `remote` and `gui` profiles.
 
 #if !os(WASI)
+import AfterTalkDaemon
 import Foundation
 import MCP
 

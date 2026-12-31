@@ -8,6 +8,7 @@
 import AFPFuse
 import AFPProtocol
 import AFPSession
+public import AfterTalkDaemon
 import Utilities
 import Dispatch
 import Foundation
