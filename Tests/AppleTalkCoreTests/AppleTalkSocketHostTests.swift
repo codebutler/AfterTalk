@@ -454,4 +454,80 @@ struct NodeTableTests {
         table.removeAll(socket: 200)
         try table.register(NBPName(object: "more", type: "x"), socket: 202)
     }
+
+    @Test("Single-socket DDP filter isolates two bindings on socket 250 at different nodes while passing broadcasts")
+    func singleSocketFilterIsolatesUnicastAcrossNodes() {
+        let serverA = AppleTalkAddress(network: 65280, node: 10, socket: 250)
+        let serverB = AppleTalkAddress(network: 65280, node: 20, socket: 250)
+
+        // Unicast AFP/ASP packet to serverA (65280.10.250): ONLY serverA accepts it.
+        let toA = AppleTalkDatagram(
+            sourceNet: 65280, sourceNode: 5, sourceSocket: 130,
+            destinationNet: 65280, destinationNode: 10, destinationSocket: 250,
+            protocolType: DDPConstants.protocolATP, payload: Data([0x40, 0x04])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(toA, at: serverA) == true)
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(toA, at: serverB) == false)
+
+        // Unicast AFP/ASP packet to serverB (65280.20.250): ONLY serverB accepts it.
+        let toB = AppleTalkDatagram(
+            sourceNet: 65280, sourceNode: 5, sourceSocket: 130,
+            destinationNet: 65280, destinationNode: 20, destinationSocket: 250,
+            protocolType: DDPConstants.protocolATP, payload: Data([0x40, 0x04])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(toB, at: serverA) == false)
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(toB, at: serverB) == true)
+
+        // Unicast with destination network 0 ("this network") still matches by node + socket.
+        let toAThisNet = AppleTalkDatagram(
+            sourceNet: 0, sourceNode: 5, sourceSocket: 130,
+            destinationNet: 0, destinationNode: 10, destinationSocket: 250,
+            protocolType: DDPConstants.protocolATP, payload: Data([0x40, 0x04])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(toAThisNet, at: serverA) == true)
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(toAThisNet, at: serverB) == false)
+
+        // Unicast to the same node & socket on a DIFFERENT network is rejected.
+        let wrongNet = AppleTalkDatagram(
+            sourceNet: 100, sourceNode: 5, sourceSocket: 130,
+            destinationNet: 100, destinationNode: 10, destinationSocket: 250,
+            protocolType: DDPConstants.protocolATP, payload: Data([0x40, 0x04])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(wrongNet, at: serverA) == false)
+
+        // Unicast to the same node & network on a DIFFERENT socket is rejected.
+        let wrongSocket = AppleTalkDatagram(
+            sourceNet: 65280, sourceNode: 5, sourceSocket: 130,
+            destinationNet: 65280, destinationNode: 10, destinationSocket: 3,
+            protocolType: DDPConstants.protocolATP, payload: Data([0x40, 0x04])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(wrongSocket, at: serverA) == false)
+
+        // Broadcast NBP lookup (destNode == 0xFF) is accepted by BOTH bindings.
+        let broadcastNBP = AppleTalkDatagram(
+            sourceNet: 65280, sourceNode: 5, sourceSocket: 0x20,
+            destinationNet: 0, destinationNode: 0xFF, destinationSocket: NBPConstants.nisSocket,
+            protocolType: DDPConstants.protocolNBP, payload: Data([0x21, 0x01])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(broadcastNBP, at: serverA) == true)
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(broadcastNBP, at: serverB) == true)
+
+        // Routed NBP FwdReq (destNet == 65280, destNode == 0, NIS socket 2) is accepted by BOTH.
+        let fwdReqNBP = AppleTalkDatagram(
+            sourceNet: 100, sourceNode: 1, sourceSocket: NBPConstants.nisSocket,
+            destinationNet: 65280, destinationNode: 0, destinationSocket: NBPConstants.nisSocket,
+            protocolType: DDPConstants.protocolNBP, payload: Data([0x41, 0x01])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(fwdReqNBP, at: serverA) == true)
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(fwdReqNBP, at: serverB) == true)
+
+        // Self-originated packet is rejected by its sender but visible to other bindings.
+        let selfEcho = AppleTalkDatagram(
+            sourceNet: 65280, sourceNode: 10, sourceSocket: 250,
+            destinationNet: 0, destinationNode: 0xFF, destinationSocket: NBPConstants.nisSocket,
+            protocolType: DDPConstants.protocolNBP, payload: Data([0x21, 0x01])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(selfEcho, at: serverA) == false)
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(selfEcho, at: serverB) == true)
+    }
 }

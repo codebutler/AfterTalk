@@ -963,16 +963,16 @@ struct A2BootLoopbackTests {
 
         func readDDP() async throws -> AppleTalkDatagram? {
             guard let dgm = try await inner.readDDP() else { return nil }
-            guard dgm.destinationSocket == boundSocket || dgm.destinationNode == 0xFF else {
+            guard let own = await acquiredLocalAddress() else { return nil }
+            guard AppleTalkSocketHost.acceptsSingleSocket(dgm, at: own) else {
                 return nil
             }
-            let own = await acquiredLocalAddress()
             return AppleTalkDatagram(
                 sourceNet: dgm.sourceNet,
                 sourceNode: dgm.sourceNode,
                 sourceSocket: dgm.sourceSocket,
-                destinationNet: own?.network ?? 0,
-                destinationNode: own?.node ?? 0,
+                destinationNet: own.network,
+                destinationNode: own.node,
                 destinationSocket: boundSocket,
                 protocolType: dgm.protocolType,
                 payload: dgm.payload

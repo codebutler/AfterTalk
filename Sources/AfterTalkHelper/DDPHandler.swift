@@ -238,18 +238,20 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
             guard let self else { return }
 
             while !Task.isCancelled {
-                let snapshot = self.lock.withLock { () -> (any AppleTalkDatagramIO, UInt8)? in
-                    guard self.generation == gen, self.isBound, let io = self.io else { return nil }
-                    return (io, self.boundSocket)
+                let snapshot = self.lock.withLock { () -> (any AppleTalkDatagramIO, AppleTalkAddress)? in
+                    guard self.generation == gen, self.isBound, let io = self.io, let local = self.localAddress else { return nil }
+                    return (io, AppleTalkAddress(network: local.network, node: local.node, socket: self.boundSocket))
                 }
-                guard let (io, boundSocket) = snapshot else { break }
+                guard let (io, boundAddress) = snapshot else { break }
 
                 do {
                     if let datagram = try await io.readDDP() {
                         guard self.lock.withLock({ self.generation == gen }) else { break }
-                        // Filter to our bound socket
-                        guard datagram.destinationSocket == boundSocket ||
-                              datagram.destinationNode == 0xFF else {
+                        // Inside AppleTalk, 2nd Ed., Ch. 4 & Ch. 7: deliver broadcasts and routed
+                        // NBP lookups, and filter unicast datagrams by destination network, node,
+                        // and bound socket so multiple XPC bindings on the same socket at different
+                        // nodes never cross-receive unicast traffic.
+                        guard AppleTalkSocketHost.acceptsSingleSocket(datagram, at: boundAddress) else {
                             continue
                         }
 

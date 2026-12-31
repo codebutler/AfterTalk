@@ -576,6 +576,26 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         return datagram.destinationNode == local.node
     }
 
+    /// Whether a single-socket DDP forwarder (such as macOS `AfterTalkHelper`'s `DDPHandler`)
+    /// bound to `local` (`network.node.socket`) should deliver `datagram` to its client.
+    ///
+    /// Follows *Inside AppleTalk, 2nd Ed.* Ch. 4 (DDP delivery), Ch. 7 (NBP), and Ch. 8 p. 8-20:
+    /// - Drops self-originated echoes from `local.network.local.node` (or network `0`).
+    /// - Delivers cable broadcasts (`destinationNode == 0xFF`) and routed NBP `FwdReq` packets
+    ///   addressed to node `0` on `local`'s network (NIS socket `2`) so clients can answer NBP
+    ///   lookups and observe router broadcasts.
+    /// - For unicast datagrams, requires exact match on `local.socket`, `local.node`, and
+    ///   `local.network` (treating network `0` on either side as "this network"), preventing
+    ///   cross-delivery when multiple bindings share the same socket number at different nodes on
+    ///   a promiscuous interface.
+    public static func acceptsSingleSocket(_ datagram: AppleTalkDatagram, at local: AppleTalkAddress) -> Bool {
+        guard accepts(datagram, at: local) else { return false }
+        if datagram.destinationNode == 0xFF || datagram.destinationNode == 0 {
+            return true
+        }
+        return datagram.destinationSocket == local.socket
+    }
+
     // MARK: - NBP and AEP
 
     /// Answers lookups and echoes. A task of its own, so that a reply that cannot be sent yet does not
