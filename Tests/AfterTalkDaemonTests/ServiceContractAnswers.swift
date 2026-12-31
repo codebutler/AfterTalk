@@ -701,7 +701,7 @@ let serviceContractAnswers: [String: String] = [
         """#,
     "p2p": #"""
         # start
-        connected_relays = 0
+        connected_relays = 1
         display_name = "Peer"
         fingerprint = *
         is_running = true
@@ -713,7 +713,7 @@ let serviceContractAnswers: [String: String] = [
         # dance
         error: Unsupported action 'dance' for service kind 'p2p'.
         # status
-        connected_relays = 0
+        connected_relays = 1
         display_name = "Peer"
         fingerprint = *
         is_running = true

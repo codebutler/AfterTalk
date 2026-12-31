@@ -225,6 +225,7 @@ private func makeSupervisor() async throws -> DaemonSupervisor {
     let supervisor = DaemonSupervisor(config: DaemonConfig(hostName: "Contract"))
     let peers = P2PManager(
         identity: try NodeIdentity(), trustStore: TrustStore(storageURL: nil),
+        signaling: InMemorySignalingClient(hub: InMemorySignalingHub()),
         inMemoryPeerNetwork: InMemoryPeerNetwork(), enableSTUN: false
     )
     await supervisor.setP2PManager(peers, started: false)
