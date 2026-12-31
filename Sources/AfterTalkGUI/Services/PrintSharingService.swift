@@ -441,7 +441,7 @@ final class PrintSharingService {
         return value
     }
 
-    // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/Backends/PrintSharing+WASI.swift`.
+    // Platform lifecycle lives in `Backends/PrintSharing+Native.swift` and `WASI/Backends/PrintSharing+WASI.swift`.
 
     func recordReceivedJob(_ record: ReceivedPrintJobRecord) {
         receivedJobs.insert(record, at: 0)

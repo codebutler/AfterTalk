@@ -142,7 +142,7 @@ final class MacIPGatewayService {
         autoStart = cfg.autoStart
     }
 
-    // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.
+    // Platform lifecycle lives in `Backends/MacIP+Native.swift` and `WASI/Backends/MacIP+WASI.swift`.
 
     func applySnapshot(_ snap: MacIPGatewaySnapshot) {
         leases = snap.leases
