@@ -339,9 +339,7 @@ struct SetupWizardScreen: Screen {
                         Button("Install Helper", size: ImVec2(btnW, 0)) {}
                     }
                     Caption(
-                        PlatformBridge.isBrowserHosted
-                            ? "Not available in the browser demo."
-                            : "Only available in the macOS desktop app."
+                        "Only available in the macOS desktop app."
                     )
 
                     Spacing()
@@ -352,9 +350,7 @@ struct SetupWizardScreen: Screen {
                         Button("Enable Driver...", size: ImVec2(btnW, 0)) {}
                     }
                     Caption(
-                        PlatformBridge.isBrowserHosted
-                            ? "Not available in the browser demo."
-                            : "Requires macOS 15.4 or later."
+                        "Requires macOS 15.4 or later."
                     )
                 } else if !inApps && (helperStatus != .enabled || (extStatus != .enabled && extStatus != .unavailable)) {
                     Text("Move AfterTalk to /Applications to install the Helper and Finder Driver.")
@@ -930,7 +926,7 @@ struct SetupWizardScreen: Screen {
             : []
 
         if !isFirst {
-            let stepNum = isRemoteStep ? 2 : (step.rawValue + 1)
+            let stepNum = isRemoteStep ? 2 : ((SetupWizardStep.localSteps.firstIndex(of: step) ?? 0) + 1)
             let totalSteps = isRemoteStep ? 2 : SetupWizardStep.localSteps.count
             GenevaScope {
                 Text("Step \(stepNum) of \(totalSteps)")

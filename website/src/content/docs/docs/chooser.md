@@ -31,7 +31,7 @@ Select a service icon in the top-left well to filter the right-hand browser:
 
 ## Saved Servers
 
-Save frequently used Macs (over AppleTalk or TCP/IP) with their transport, username, Keychain password, and last mounted volume:
+Save frequently used Macs (over AppleTalk or TCP/IP) with their transport, username, saved password, and last mounted volume:
 
 - Right-click any discovered server in **Chooser → AppleShare** and choose **Save Server…**, or save directly from the login dialog.
 - **Saved Servers** appear right below **On Network** in **Chooser → AppleShare**, and compatible TCP saved servers can also be picked directly in **Settings → AppleShare → Add… → Remote AFP Server…** to bridge a modern AFP-over-TCP server onto AppleTalk with zero host mounting, or imported directly into **Settings → Backups** for [Scheduled Backups](/AfterTalk/docs/file-sharing/#scheduled-incremental-backups).

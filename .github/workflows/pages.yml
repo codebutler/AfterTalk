@@ -267,7 +267,7 @@ jobs:
       (needs.changes.outputs.website == 'true' || needs.changes.outputs.app == 'true') &&
       needs.build.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
@@ -297,6 +297,26 @@ jobs:
           node scripts/wasm/demo/smoke-test.mjs \
             --dist website/dist \
             --out-dir /tmp/web-demo-smoke
+
+      # The standalone page and /admin/ start the same AfterTalkGUI.wasm with other host scripts.
+      - name: Verify the standalone page
+        if: ${{ !cancelled() }}
+        env:
+          NODE_PATH: /tmp/playwright-smoke/node_modules
+        run: |
+          mkdir -p /tmp/standalone-dist
+          cp -R website/dist/demo/AfterTalkGUI.wasm website/dist/demo/assets /tmp/standalone-dist/
+          cp scripts/wasm/gui/{index.html,main.js,webgl-imgui.js,wasi-shim.js} /tmp/standalone-dist/
+          CHROME_PATH="$(node -p "require('playwright').chromium.executablePath()")" \
+            node scripts/wasm/gui/verify-browser.mjs /tmp/standalone-dist /tmp/web-demo-smoke/standalone
+
+      - name: Verify the admin page
+        if: ${{ !cancelled() }}
+        env:
+          NODE_PATH: /tmp/playwright-smoke/node_modules
+          DEMO_DIST_DIR: website/dist/demo
+          ADMIN_SHOT_DIR: /tmp/web-demo-smoke/admin
+        run: node scripts/wasm/admin/verify-admin-browser.mjs
 
       - name: Upload failure screenshot & telemetry
         if: failure()

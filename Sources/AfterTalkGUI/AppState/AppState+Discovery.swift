@@ -72,7 +72,9 @@ extension AppState {
     /// active Ethernet interfaces, LocalTalk over UDP (LToUDP), TashTalk, and configured AURP peers.
     var printSharingInterfaces: [String] {
         var list = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
-        list.append(LToUDPConstants.interfaceString())
+        if mountLabels.supportsLToUDP {
+            list.append(LToUDPConstants.interfaceString())
+        }
         let trimmedSerial = tashTalkDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)
         if enableTashTalk && !trimmedSerial.isEmpty {
             list.append(TashTalkConstants.interfaceString(device: trimmedSerial))
@@ -103,7 +105,7 @@ extension AppState {
         case .interfaces(let selected):
             targets = valid.filter { selected.contains($0) }
         }
-        if enableLToUDP {
+        if enableLToUDP && mountLabels.supportsLToUDP {
             targets.append(LToUDPConstants.interfaceString())
         }
         let trimmedSerial = tashTalkDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)

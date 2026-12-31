@@ -281,7 +281,7 @@ extension SettingsScreen {
         }
         switch fskit.extensionStatus {
         case .disabled:
-            return "Enable AfterTalk in System Settings → Login Items & Extensions."
+            return "Enable AfterTalk in System Settings > Login Items & Extensions."
         case .notInstalled:
             return fskit.isRunningFromApplications
                 ? "Reopen AfterTalk from /Applications to finish registering the Finder extension."
@@ -317,7 +317,7 @@ extension SettingsScreen {
         }
         switch fskit.helperStatus {
         case .requiresApproval:
-            return "Approve AfterTalk Helper in System Settings → Login Items & Extensions."
+            return "Approve AfterTalk Helper in System Settings > Login Items & Extensions."
         case .notRegistered:
             return "Click Enable Helper to register the background service."
         case .notFound:
