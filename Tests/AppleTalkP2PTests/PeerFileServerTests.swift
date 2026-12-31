@@ -144,7 +144,15 @@ struct PeerFileServerTests {
         let writeFork = try await client.openFork(
             volumeID: volume, directoryID: 2, path: "From Alice", resourceFork: false, accessMode: .readWrite
         )
-        _ = try await client.write(forkRefNum: writeFork, offset: 0, data: payload)
+        // One FPWrite takes at most one ASP quantum, and returns where the next one starts.
+        var written: Int32 = 0
+        while Int(written) < payload.count {
+            let end = try await client.write(
+                forkRefNum: writeFork, offset: written, data: Data(payload.dropFirst(Int(written)))
+            )
+            try #require(end > written)
+            written = end
+        }
         try await client.closeFork(writeFork)
         #expect(try Data(contentsOf: root.appendingPathComponent("From Alice")) == payload)
         await client.disconnect()
