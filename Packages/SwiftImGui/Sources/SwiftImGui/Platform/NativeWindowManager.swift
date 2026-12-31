@@ -985,12 +985,23 @@ public final class NativeWindowManager {
         ))
     }
 
-    /// Enqueues a native non-activating tooltip popup anchored near the pointer.
-    public func enqueueTooltip(anchor: ImVec2, content: @escaping () -> Void) {
+    /// Whether the window or modal dialog being rendered has the keyboard focus.
+    var isRenderingFocusedWindow: Bool {
+        guard let host, let key = currentRenderingWindowKey ?? currentRenderingOverlayKey else { return false }
+        return computeWindowActiveState(windowKey: key, host: host)
+    }
+
+    /// Enqueues a native non-activating tooltip popup. Only `Tooltip` calls this.
+    /// - Parameter item: Identifies what the tooltip is for. Moving to another item opens a new popup,
+    ///   because an open Wayland popup can't always be moved.
+    func enqueueTooltip(item: String, anchor: ImVec2, content: @escaping () -> Void) {
         guard isEnabled, let parentKey = currentRenderingWindowKey else { return }
         guard activePopups.isEmpty else { return } // Don't show tooltips over open menus
         activeTooltipThisFrame = true
-        let key = "__tooltip::\(parentKey)"
+        // A window shows one tooltip at a time, and may render twice per frame while it resizes.
+        let prefix = "__tooltip::\(parentKey)::"
+        guard !queuedOverlays.contains(where: { $0.overlayKey.hasPrefix(prefix) }) else { return }
+        let key = prefix + item
         queuedOverlays.append(QueuedOverlay(
             overlayKey: key,
             parentKey: parentKey,
@@ -1237,11 +1248,13 @@ public final class NativeWindowManager {
                     ImGuiWindowFlags_NoSavedSettings.rawValue |
                     ImGuiWindowFlags_NoInputs.rawValue
                 )
-                if ImGui.Begin("##native_tooltip", nil, tipFlags) {
-                    content()
-                    measuredSize = CImGui_GetCurrentWindowIdealSize()
+                Tooltip.withWindowStyle {
+                    if ImGui.Begin("##native_tooltip", nil, tipFlags) {
+                        content()
+                        measuredSize = CImGui_GetCurrentWindowIdealSize()
+                    }
+                    ImGui.End()
                 }
-                ImGui.End()
             } else if isCombo {
                 let comboPopupId = "##Combo_00"
                 if CImGui_BeginNativeComboPopup(comboPopupId, minWidth, maxHeight) {
