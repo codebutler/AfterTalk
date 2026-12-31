@@ -535,4 +535,56 @@ def variant():
     in_lab("variant-" + kind, work)
 
 
-{"disks": disks, "facts": facts, "share": share, "to-mac": to_mac, "from-mac": from_mac, "variant": variant}[sys.argv[1]]()
+def watch():
+    kind = sys.argv[2]
+
+    def work(lab):
+        index = 0
+        def spool(tag):
+            img=lab.dir/"look.dsk"; shutil.copy(lab.mac.disk,img)
+            with HFSDisk(img) as disk:
+                for f in (":System Folder:PrintMonitor Documents:",":System Folder:Printer Share Documents:"):
+                    try: print(tag,f,disk.listing(f))
+                    except Exception as e: print(tag,"no",f,str(e)[:80])
+                try:
+                    d,r=disk.read_file(":System Folder:PrintMonitor Documents:Spool File 1")
+                    (lab.dir/f"{tag}.data").write_bytes(d);(lab.dir/f"{tag}.rsrc").write_bytes(r)
+                except Exception as e: print("spool",str(e)[:90])
+        lab.boot(); share_printer(lab)
+        host=lab.mac
+        tap=(host.dir/"tap").read_text().strip(); pcap=lab.dir/"wire.pcap"
+        td=subprocess.Popen(["tcpdump","-i",tap,"-s0","-U","-w",str(pcap)],stderr=subprocess.DEVNULL)
+        client=None
+        try:
+            if kind=="apple":
+                client=copy.copy(lab)
+                client.mac=Mac("system-7.5.5",lab.network,lab.dir/"client",lt.ROOT/"assets",lab.shots/"client",90+index)
+                client.mac.prepare()
+                with HFSDisk(client.mac.disk) as disk:
+                    for n,d in documents().items():
+                        l=client.mac.dir/"document"; l.write_bytes(desktop_file(n,b"PICT",b"ttxt",d)); disk.add_macbinary(":Desktop Folder:",l)
+                mac=client.mac; mac.boot()
+                for w in range(6):
+                    time.sleep(10)
+                    if mac.shows(*lab.at.ready_pixel, lt.STICKY_YELLOW): break
+                    if w>1: mac.key("Return")
+                time.sleep(4); choose_stylewriter(client)
+                mac.click(420,144); time.sleep(3); mac.click(*lab.at.chooser_close); time.sleep(4); mac.key("Return"); time.sleep(2)
+                mac.click(400,400); mac.type("aSha"); time.sleep(1); mac.key("alt+o"); time.sleep(6); mac.key("alt+p"); time.sleep(4); mac.key("Return")
+            else:
+                port=lab.network.add_host_port("li")
+                aft(lab,"print","--interface",port,"send",samples(lab.dir/"samples")[0],"-p",SHARED)
+            log("job sent")
+            for n in range(16):
+                time.sleep(8); host.screenshot(f"w{n:02}")
+                if n in(1,4,9,15): spool(f"t{n}")
+        finally:
+            td.terminate(); td.wait()
+            if client: client.mac.stop()
+        for f in sorted(lab.dir.glob("t*.*src")) + sorted(lab.dir.glob("t*.data")):
+            print("@@SPOOL", f.name, base64.b64encode(f.read_bytes()).decode())
+        show(pcap.read_bytes())
+    in_lab("watch-" + kind, work)
+
+
+{"disks": disks, "facts": facts, "share": share, "to-mac": to_mac, "from-mac": from_mac, "variant": variant, "watch": watch}[sys.argv[1]]()
