@@ -301,7 +301,7 @@ struct AFP11ServerTests {
                 to: handler,
                 session: session
             )
-            #expect(step1.errorCode == AFPServerResultCode.authContinue.rawValue)
+            #expect(step1.errorCode == AFPResultCode.authContinue.rawValue)
             #expect(step1.payload.count == 10)
             let idBytes = Array(step1.payload.prefix(2))
             let challenge = Data(step1.payload.dropFirst(2))
@@ -324,14 +324,14 @@ struct AFP11ServerTests {
                 to: handler,
                 session: session
             )
-            #expect(rTwoWay.errorCode == AFPServerResultCode.badUAM.rawValue)
+            #expect(rTwoWay.errorCode == AFPResultCode.badUAM.rawValue)
 
             let rDHX = await send(
                 buildLogin(version: "AFPVersion 1.1", uam: "DHCAST128", user: "Sys6User"),
                 to: handler,
                 session: session
             )
-            #expect(rDHX.errorCode == AFPServerResultCode.badUAM.rawValue)
+            #expect(rDHX.errorCode == AFPResultCode.badUAM.rawValue)
 
             // Unsupported version -> kFPBadVersNum (-5003)
             let rBadVer = await send(
@@ -339,7 +339,7 @@ struct AFP11ServerTests {
                 to: handler,
                 session: session
             )
-            #expect(rBadVer.errorCode == AFPServerResultCode.badVersNum.rawValue)
+            #expect(rBadVer.errorCode == AFPResultCode.badVersNum.rawValue)
         }
     }
 
@@ -376,19 +376,19 @@ struct AFP11ServerTests {
             to: handler,
             session: session
         )
-        #expect(chgPwd.errorCode == AFPServerResultCode.callNotSupported.rawValue)
+        #expect(chgPwd.errorCode == AFPResultCode.callNotSupported.rawValue)
 
         let getUserInfo = await send(Data([0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]), to: handler, session: session)
-        #expect(getUserInfo.errorCode == AFPServerResultCode.callNotSupported.rawValue)
+        #expect(getUserInfo.errorCode == AFPResultCode.callNotSupported.rawValue)
 
         // AFP 2.1 commands: FPGetSrvrMsg (0x26), FPCreateID (0x27), FPDeleteID (0x28),
         // FPResolveID (0x29), FPExchangeFiles (0x2A), FPCatSearch (0x2B)
         let getSrvrMsg = await send(Data([0x26, 0x00, 0x00, 0x00, 0x00, 0x01]), to: handler, session: session)
-        #expect(getSrvrMsg.errorCode == AFPServerResultCode.callNotSupported.rawValue)
+        #expect(getSrvrMsg.errorCode == AFPResultCode.callNotSupported.rawValue)
 
         for cmd: UInt8 in [0x27, 0x28, 0x29, 0x2A, 0x2B] {
             let resp = await send(Data([cmd, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02]), to: handler, session: session)
-            #expect(resp.errorCode == AFPServerResultCode.callNotSupported.rawValue, "cmd 0x\(String(cmd, radix: 16)) must return -5024 on AFP 1.1")
+            #expect(resp.errorCode == AFPResultCode.callNotSupported.rawValue, "cmd 0x\(String(cmd, radix: 16)) must return -5024 on AFP 1.1")
         }
 
         // Verify AFP 2.0 STILL allows FPGetUserInfo (0x25) and rejects FPGetSrvrMsg (0x26)
@@ -396,7 +396,7 @@ struct AFP11ServerTests {
         let handler20 = AFPSessionHandler(session: session20, id: 2, config: config, volumes: [volume], shared: AFPServerSharedState())
         #expect(await send(buildLogin(version: "AFPVersion 2.0", uam: "Cleartxt Passwrd", user: "alice", password: "secret"), to: handler20, session: session20).errorCode == 0)
         #expect(await send(Data([0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]), to: handler20, session: session20).errorCode == 0)
-        #expect(await send(Data([0x26, 0x00, 0x00, 0x00, 0x00, 0x01]), to: handler20, session: session20).errorCode == AFPServerResultCode.callNotSupported.rawValue)
+        #expect(await send(Data([0x26, 0x00, 0x00, 0x00, 0x00, 0x01]), to: handler20, session: session20).errorCode == AFPResultCode.callNotSupported.rawValue)
     }
 
     // MARK: - 4. Volume Attributes, Bitmaps, and Read-Only Error Downgrade
@@ -439,11 +439,11 @@ struct AFP11ServerTests {
         #expect(openRO11.payload.readUInt16(at: 2) == 0x0001)
 
         // AFP 2.2 volume bits (0x0200, 0x0400, 0x0800) rejected with kFPBitmapErr (-5004)
-        #expect(await send(buildGetVolParms(volID: 1, bitmap: 0x0600), to: h11, session: s11).errorCode == AFPServerResultCode.bitmapErr.rawValue)
-        #expect(await send(buildGetVolParms(volID: 1, bitmap: 0x0800), to: h11, session: s11).errorCode == AFPServerResultCode.bitmapErr.rawValue)
+        #expect(await send(buildGetVolParms(volID: 1, bitmap: 0x0600), to: h11, session: s11).errorCode == AFPResultCode.bitmapErr.rawValue)
+        #expect(await send(buildGetVolParms(volID: 1, bitmap: 0x0800), to: h11, session: s11).errorCode == AFPResultCode.bitmapErr.rawValue)
 
         // All read-only volume mutations on AFP 1.1 MUST return kFPAccessDenied (-5000), NOT kFPVolLocked (-5031)
-        let denied = AFPServerResultCode.accessDenied.rawValue
+        let denied = AFPResultCode.accessDenied.rawValue
         #expect(await send(AFPCommandBuilder.createFile(volumeID: 2, directoryID: 2, name: "A"), to: h11, session: s11).errorCode == denied)
         #expect(await send(AFPCommandBuilder.createDirectory(volumeID: 2, directoryID: 2, name: "D"), to: h11, session: s11).errorCode == denied)
         #expect(await send(AFPCommandBuilder.delete(volumeID: 2, directoryID: 2, path: "Locked.txt"), to: h11, session: s11).errorCode == denied)
@@ -464,7 +464,7 @@ struct AFP11ServerTests {
         #expect(openRW21.errorCode == 0)
         #expect(openRW21.payload.readUInt16(at: 2) == (AFPVolumeAttributes.hasVolumePassword | AFPVolumeAttributes.supportsCatSearch)) // HasVolumePassword (0x0002) | SupportsCatSearch (0x0008) on AFP 2.1!
         #expect(await send(buildOpenVol(bitmap: 0x0021, name: "ROVol"), to: h21, session: s21).errorCode == 0)
-        #expect(await send(AFPCommandBuilder.createFile(volumeID: 2, directoryID: 2, name: "A"), to: h21, session: s21).errorCode == AFPServerResultCode.volLocked.rawValue)
+        #expect(await send(AFPCommandBuilder.createFile(volumeID: 2, directoryID: 2, name: "A"), to: h21, session: s21).errorCode == AFPResultCode.volLocked.rawValue)
     }
 
     // MARK: - 5. Bitmaps, Attributes, & AFP 1.1 ReadOnly Consistency Rule
@@ -491,14 +491,14 @@ struct AFP11ServerTests {
         #expect(enum11.payload.readUInt16(at: 4) == 2) // ReadMe + Folder
 
         // Null bitmaps on FPEnumerate -> kFPBitmapErr (-5004)
-        #expect(await send(buildEnumerate(volID: 1, dirID: 2, fileBitmap: 0, dirBitmap: 0), to: h11, session: s11).errorCode == AFPServerResultCode.bitmapErr.rawValue)
+        #expect(await send(buildEnumerate(volID: 1, dirID: 2, fileBitmap: 0, dirBitmap: 0), to: h11, session: s11).errorCode == AFPResultCode.bitmapErr.rawValue)
 
         // Null bitmaps on FPGetFileDirParms -> allowed (Inside AppleTalk p. 13-85)
         let probe11 = await send(buildGetFileDirParms(volID: 1, dirID: 2, fileBitmap: 0, dirBitmap: 0, path: "ReadMe"), to: h11, session: s11)
         #expect(probe11.errorCode == 0)
 
         // Bit 13 (ProDOSInfo 0x2000) MUST be rejected with kFPBitmapErr (-5004) on AFP 1.1 across all bitmap calls!
-        let bmErr = AFPServerResultCode.bitmapErr.rawValue
+        let bmErr = AFPResultCode.bitmapErr.rawValue
         #expect(await send(buildEnumerate(volID: 1, dirID: 2, fileBitmap: 0x2000, dirBitmap: 0x0040), to: h11, session: s11).errorCode == bmErr)
         #expect(await send(buildEnumerate(volID: 1, dirID: 2, fileBitmap: 0x0040, dirBitmap: 0x2000), to: h11, session: s11).errorCode == bmErr)
         #expect(await send(buildGetFileDirParms(volID: 1, dirID: 2, fileBitmap: 0x2040, dirBitmap: 0, path: "ReadMe"), to: h11, session: s11).errorCode == bmErr)
@@ -529,13 +529,13 @@ struct AFP11ServerTests {
         #expect(attrs20Resp.payload.readUInt16(at: 6) == 0x01A0)
 
         // Inhibited operations return kFPAccessDenied (-5000) on AFP 1.1 and kFPObjectLocked (-5032) on AFP 2.0!
-        #expect(await send(AFPCommandBuilder.delete(volumeID: 1, directoryID: 2, path: "ReadMe"), to: h11, session: s11).errorCode == AFPServerResultCode.accessDenied.rawValue)
-        #expect(await send(AFPCommandBuilder.rename(volumeID: 1, directoryID: 2, oldPath: "ReadMe", newName: "X"), to: h11, session: s11).errorCode == AFPServerResultCode.accessDenied.rawValue)
-        #expect(await send(buildOpenFork(volID: 1, dirID: 2, bitmap: 0, accessMode: 0x0003, path: "ReadMe"), to: h11, session: s11).errorCode == AFPServerResultCode.accessDenied.rawValue)
+        #expect(await send(AFPCommandBuilder.delete(volumeID: 1, directoryID: 2, path: "ReadMe"), to: h11, session: s11).errorCode == AFPResultCode.accessDenied.rawValue)
+        #expect(await send(AFPCommandBuilder.rename(volumeID: 1, directoryID: 2, oldPath: "ReadMe", newName: "X"), to: h11, session: s11).errorCode == AFPResultCode.accessDenied.rawValue)
+        #expect(await send(buildOpenFork(volID: 1, dirID: 2, bitmap: 0, accessMode: 0x0003, path: "ReadMe"), to: h11, session: s11).errorCode == AFPResultCode.accessDenied.rawValue)
 
-        #expect(await send(AFPCommandBuilder.delete(volumeID: 1, directoryID: 2, path: "ReadMe"), to: h20, session: s20).errorCode == AFPServerResultCode.objectLocked.rawValue)
-        #expect(await send(AFPCommandBuilder.rename(volumeID: 1, directoryID: 2, oldPath: "ReadMe", newName: "X"), to: h20, session: s20).errorCode == AFPServerResultCode.objectLocked.rawValue)
-        #expect(await send(buildOpenFork(volID: 1, dirID: 2, bitmap: 0, accessMode: 0x0003, path: "ReadMe"), to: h20, session: s20).errorCode == AFPServerResultCode.objectLocked.rawValue)
+        #expect(await send(AFPCommandBuilder.delete(volumeID: 1, directoryID: 2, path: "ReadMe"), to: h20, session: s20).errorCode == AFPResultCode.objectLocked.rawValue)
+        #expect(await send(AFPCommandBuilder.rename(volumeID: 1, directoryID: 2, oldPath: "ReadMe", newName: "X"), to: h20, session: s20).errorCode == AFPResultCode.objectLocked.rawValue)
+        #expect(await send(buildOpenFork(volID: 1, dirID: 2, bitmap: 0, accessMode: 0x0003, path: "ReadMe"), to: h20, session: s20).errorCode == AFPResultCode.objectLocked.rawValue)
 
         // Clearing ReadOnly (0x0020, bit 15 = 0) on AFP 1.1 clears all three inhibit bits!
         #expect(await send(buildSetParms(cmd: 0x1E, volID: 1, dirID: 2, bitmap: 0x0001, path: "ReadMe", params: be16(0x0020)), to: h11, session: s11).errorCode == 0)
@@ -656,7 +656,7 @@ struct AFP11ServerTests {
             to: handler,
             session: session
         )
-        #expect(badDirSet.errorCode == AFPServerResultCode.accessDenied.rawValue)
+        #expect(badDirSet.errorCode == AFPResultCode.accessDenied.rawValue)
 
         let goodDirSet = await send(
             buildSetParms(cmd: 0x1D, volID: 1, dirID: 2, bitmap: 0x2000, path: "SYSTEM", params: [0x0F, 0x00, 0x34, 0x12, 0x00, 0x00]),
@@ -689,7 +689,7 @@ struct AFP11ServerTests {
         )
         #expect(openWO.errorCode == 0)
         let woRef = openWO.payload.readUInt16(at: 2)
-        #expect(await send(buildGetForkParms(forkRef: woRef, bitmap: 0x0200), to: h11, session: s11).errorCode == AFPServerResultCode.accessDenied.rawValue)
+        #expect(await send(buildGetForkParms(forkRef: woRef, bitmap: 0x0200), to: h11, session: s11).errorCode == AFPResultCode.accessDenied.rawValue)
         #expect(await send(AFPCommandBuilder.closeFork(forkRefNum: woRef), to: h11, session: s11).errorCode == 0)
 
         // Open read-write fork (accessMode = 0x0003): FPGetForkParms succeeds, FPRead newline $FF works, $7F fails with -5019
@@ -711,13 +711,13 @@ struct AFP11ServerTests {
 
         // FPRead with NewlineMask = $7F -> kFPParamErr (-5019) on AFP 1.1 (Inside AppleTalk p. 13-124)
         let badNL = await send(buildRead(forkRef: rwRef, offset: 0, reqCount: 100, newlineMask: 0x7F, newlineChar: 0x0D), to: h11, session: s11)
-        #expect(badNL.errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(badNL.errorCode == AFPResultCode.paramErr.rawValue)
 
         // FPByteRangeLock lock -> rangeOverlap (-5021) -> unlock -> closeFork
         let lockResp = await send(buildByteRangeLock(forkRef: rwRef, offset: 0, length: 6), to: h11, session: s11)
         #expect(lockResp.errorCode == 0)
         #expect(lockResp.payload.readInt32(at: 0) == 0)
-        #expect(await send(buildByteRangeLock(forkRef: rwRef, offset: 2, length: 4), to: h11, session: s11).errorCode == AFPServerResultCode.rangeOverlap.rawValue)
+        #expect(await send(buildByteRangeLock(forkRef: rwRef, offset: 2, length: 4), to: h11, session: s11).errorCode == AFPResultCode.rangeOverlap.rawValue)
         #expect(await send(buildByteRangeLock(forkRef: rwRef, offset: 0, length: 6, unlock: true), to: h11, session: s11).errorCode == 0)
         #expect(await send(AFPCommandBuilder.closeFork(forkRefNum: rwRef), to: h11, session: s11).errorCode == 0)
 
@@ -730,7 +730,7 @@ struct AFP11ServerTests {
         let woRef20 = openWO20.payload.readUInt16(at: 2)
         #expect(await send(buildGetForkParms(forkRef: woRef20, bitmap: 0x0200), to: h20, session: s20).errorCode == 0)
         // Reading needs read access (p. 13-123), so NewlineMask = $7F is tried on a readable fork.
-        #expect(await send(buildRead(forkRef: woRef20, offset: 0, reqCount: 100, newlineMask: 0, newlineChar: 0), to: h20, session: s20).errorCode == AFPServerResultCode.accessDenied.rawValue)
+        #expect(await send(buildRead(forkRef: woRef20, offset: 0, reqCount: 100, newlineMask: 0, newlineChar: 0), to: h20, session: s20).errorCode == AFPResultCode.accessDenied.rawValue)
         let openRO20 = await send(buildOpenFork(volID: 1, dirID: 2, bitmap: 0, accessMode: 0x0001, path: "NOTES.TXT"), to: h20, session: s20)
         let roRef20 = openRO20.payload.readUInt16(at: 2)
         let nlRead20 = await send(buildRead(forkRef: roRef20, offset: 0, reqCount: 100, newlineMask: 0x7F, newlineChar: 0x0D), to: h20, session: s20)
@@ -792,7 +792,7 @@ struct AFP11ServerTests {
         badApplBytes.append(contentsOf: be16(0))
         badApplBytes.append(contentsOf: be16(0x2040))
         let badAppl = await send(Data(badApplBytes), to: handler, session: session)
-        #expect(badAppl.errorCode == AFPServerResultCode.bitmapErr.rawValue)
+        #expect(badAppl.errorCode == AFPResultCode.bitmapErr.rawValue)
 
         #expect(await send(AFPCommandBuilder.closeDT(dtRefNum: dtRef), to: handler, session: session).errorCode == 0)
 

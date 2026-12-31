@@ -374,7 +374,7 @@ public actor DSIServer: AFPServerTransport {
             let errReply = DSIPacketBuilder.replyHeader(
                 command: .openSession,
                 requestID: requestID,
-                errorCode: UInt32(bitPattern: AFPServerResultCode.serverGoingDown.rawValue),
+                errorCode: UInt32(bitPattern: AFPResultCode.serverGoingDown.rawValue),
                 payloadLength: 0
             )
             Self.writeToChannel(channel, data: errReply)
@@ -386,7 +386,7 @@ public actor DSIServer: AFPServerTransport {
             let errReply = DSIPacketBuilder.replyHeader(
                 command: .openSession,
                 requestID: requestID,
-                errorCode: UInt32(bitPattern: AFPServerResultCode.miscErr.rawValue),
+                errorCode: UInt32(bitPattern: AFPResultCode.miscErr.rawValue),
                 payloadLength: 0
             )
             Self.writeToChannel(channel, data: errReply)
@@ -668,7 +668,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
                 let errReply = DSIPacketBuilder.replyHeader(
                     command: .openSession,
                     requestID: packet.header.requestID,
-                    errorCode: UInt32(bitPattern: AFPServerResultCode.miscErr.rawValue),
+                    errorCode: UInt32(bitPattern: AFPResultCode.miscErr.rawValue),
                     payloadLength: 0
                 )
                 DSIServer.writeToChannel(channel, data: errReply)
@@ -764,7 +764,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
                 let errReply = DSIPacketBuilder.replyHeader(
                     command: .write,
                     requestID: reqID,
-                    errorCode: UInt32(bitPattern: AFPServerResultCode.paramErr.rawValue),
+                    errorCode: UInt32(bitPattern: AFPResultCode.paramErr.rawValue),
                     payloadLength: 0
                 )
                 DSIServer.writeToChannel(channel, data: errReply)
@@ -819,7 +819,7 @@ actor DSIServerSessionImpl: AFPServerSession {
     private var isClosed = false
     private var endReason: AFPServerSessionEndReason = .clientClosed
     private var draining = false
-    private var drainReply: Int32 = AFPServerResultCode.serverGoingDown.rawValue
+    private var drainReply: Int32 = AFPResultCode.serverGoingDown.rawValue
 
     private var lastActivity: ContinuousClock.Instant = .now
     /// Deadline until which this session is exempt from DSI tickle/idle timeout after `FPZzzzz` (`0x7A`).
@@ -910,7 +910,7 @@ actor DSIServerSessionImpl: AFPServerSession {
         guard !isClosed else { return }
 
         guard let afpCode = afpPayload.first else {
-            sendWireReply(dsiCommand: dsiCommand, requestID: requestID, errorCode: AFPServerResultCode.paramErr.rawValue, payload: Data(), answered: answered)
+            sendWireReply(dsiCommand: dsiCommand, requestID: requestID, errorCode: AFPResultCode.paramErr.rawValue, payload: Data(), answered: answered)
             return
         }
 

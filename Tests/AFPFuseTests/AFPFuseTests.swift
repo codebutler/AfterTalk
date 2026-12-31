@@ -868,6 +868,8 @@ struct LocalForkDescriptorTests {
             let fork = LocalForkHandle(
                 url: URL(fileURLWithPath: "/tmp/aftertalk-no-such-file-\(UUID().uuidString)"), readOnly: true, isResourceFork: true
             )
+            // libdispatch opens its own descriptors at the first timer and crashes when it can't.
+            try await Task.sleep(for: .milliseconds(1))
             var limit = rlimit(rlim_cur: 0, rlim_max: 0)
             #if canImport(Glibc)
             let resource = __rlimit_resource_t(RLIMIT_NOFILE.rawValue)
