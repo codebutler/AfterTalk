@@ -642,7 +642,7 @@ For real vintage hardware deployments, `aft afp serve` also includes built-in cl
 
 - **Legacy free-space caps (`--legacy-volume-cap 2gb|4gb`):** Cap reported volume capacity for System 7 (`2gb`) or System 7.5–Mac OS 9 / AppleShare 3.7.4 (`4gb`), alongside automatic AppleShare 3.7.4 single-packet ASP `FPGetSrvrInfo` (`<= 578B`) and `ICN#` icon safety.
 - **Per-transport UAM policies (`--uam-policy strict-tcp`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest, Cleartext, or 2-Way Randnum on LocalTalk/EtherTalk while requiring `DHX2` on TCP/IP. By default, unencrypted passwords are not accepted over TCP/IP; `--uam-policy all` accepts them.
-- **Aliases, comments and locked files:** AfterTalk remembers file IDs, Finder comments, locks, backup dates and application icons of a shared folder when it restarts, so aliases on your Macs keep working. It cannot when you share a folder that contains AfterTalk's own data, such as your whole home folder: share a folder inside it instead.
+- **Aliases, comments and locked files:** AfterTalk remembers file IDs, Finder comments, locks, backup dates and application icons of a shared folder when it restarts, so aliases on your Macs keep working. When you share a folder that contains AfterTalk's own data, such as your whole home folder, your Macs do not see that data and cannot rename or move the folders around it.
 - **Guest access:** Guests can open and copy files but not change them. To let them write, turn on **Guests can change files** for the volume (**Settings → AppleShare**, select it, **Edit…**), or add `--guest-write` to `aft afp serve`.
 - **Long names, scripts & Fix-a-Fork (`--mac-encoding shift-jis`, `--unicode-normalization nfc|nfd|preserve`, `--fix-a-fork`):** Preserve host filenames longer than 31 characters across AFP 2.x Finder drag-moves via CNID mangling, support MacRoman and Shift-JIS encodings with NFC/NFD normalization, and optionally restore missing HFS Type/Creator codes automatically without overwriting existing Finder metadata.
 
@@ -2187,6 +2187,8 @@ Inside `aft afp connect` (or passed to `--command`), the following commands are 
 | `dtdb`                   | `dtdb <creator> [type]`           | Query the volume’s Desktop Database for app/icon records                                                                |
 | `passwd`                 | `passwd [-u user] [--uam ...]`    | Change AFP account password via `FPChangePassword`                                                                      |
 | `help` / `quit` / `exit` | `help [cmd]`                      | Show command help or disconnect                                                                                         |
+
+In a path, `/` separates folders. For a `/` that is part of a Mac name, type `:`, which no Mac name contains: `get "Reports/May 1:2"` downloads the file `May 1/2` in the folder `Reports`. Files are saved under the same spelling on your computer.
 
 ### `aft afp serve`
 
