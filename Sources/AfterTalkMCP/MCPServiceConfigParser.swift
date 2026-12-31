@@ -49,6 +49,13 @@ public enum MCPServiceConfigParser {
         }
     }
 
+    /// Reads a `legacy_volume_cap` field. `nil` when it is absent.
+    public static func legacyVolumeCap(_ value: Value?) throws -> AFPLegacyVolumeSizeCap? {
+        try parse(["legacy_volume_cap": value ?? .null]) { cfg, _ in
+            try DaemonServiceConfigParser.legacyVolumeCap(cfg["legacy_volume_cap"])
+        }
+    }
+
     public static func parseRetroProxy(_ cfg: [String: Value]) throws -> DaemonServiceConfigParser.ParsedRetroProxyConfig {
         try parse(cfg) { cfg, _ in try DaemonServiceConfigParser.parseRetroProxy(cfg) }
     }

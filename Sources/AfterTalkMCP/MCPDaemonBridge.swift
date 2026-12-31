@@ -8,12 +8,12 @@
 #if !os(WASI)
 
 import Foundation
-import MCP
-import AfterTalkDaemon
+public import MCP
+public import AfterTalkDaemon
 
 extension DaemonValue {
     /// Converts an `MCP.Value` into a ``DaemonValue``.
-    static func fromMCPValue(_ value: MCP.Value) -> DaemonValue {
+    public static func fromMCPValue(_ value: MCP.Value) -> DaemonValue {
         switch value {
         case .null:
             return .null
@@ -33,7 +33,7 @@ extension DaemonValue {
     }
 
     /// Converts a ``DaemonValue`` into an `MCP.Value`.
-    func toMCPValue() -> MCP.Value {
+    public func toMCPValue() -> MCP.Value {
         switch self {
         case .null:
             return .null
