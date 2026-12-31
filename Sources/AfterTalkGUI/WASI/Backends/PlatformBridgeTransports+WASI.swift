@@ -104,7 +104,11 @@ extension PlatformBridge {
                     localPort: cfg.localPort
                 )
                 built.append(AURPRouterPort(config: cfg, link: link, passiveOnly: cfg.passiveOnly))
-            case .udpEthernet, .ltoUDP, .tashTalk, .p2p, .arap:
+            case .udpEthernet, .ltoUDP, .tashTalk:
+                // `AppleTalkRouterService.start` refuses these (`routerPortProblem`).
+                break
+            case .p2p, .arap:
+                // Attached to the running router later.
                 break
             }
         }

@@ -11,7 +11,7 @@ AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac ut
 - **Toolbar:** Click **Utilities** and choose **Network Inspector…**, **Packet Monitor…**, or **Helper Monitor…**.
 - **Settings:** Click **Tools…** in **Settings → Network**.
 
-Network Inspector and Packet Monitor share a single **AppleTalk Tools** window with a transport selector at the top (**EtherTalk**, **LocalTalk over UDP**, or **AURP**).
+Network Inspector and Packet Monitor share a single **AppleTalk Tools** window with a transport selector at the top (**EtherTalk**, **LocalTalk over UDP**, or **AURP**). The Web Demo leaves out **LocalTalk over UDP**, which browsers can’t open.
 
 ## Network Inspector
 

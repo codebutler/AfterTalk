@@ -105,11 +105,15 @@ struct AppleTalkToolsScreen: Screen {
     @UIBuilder private func renderTransportBar(ifaceBinding: Binding<String>) -> Void {
         ContentRegion { [self] avail in
             let originX = UI.cursorPos.x
-            let transportItems = AppleTalkToolTransportMode.allCases.map(\.label)
+            let transports = AppleTalkToolTransportMode.available(on: appState.mountLabels)
+            let transportIndex = Binding<Int32>(
+                get: { Int32(transports.firstIndex(of: resolver.activeTransportMode) ?? 0) },
+                set: { resolver.transportMode = transports[max(0, min(Int($0), transports.count - 1))].rawValue }
+            )
             Text("Transport:").alignTextToFramePadding()
             SameLine(spacing: 6)
             SetNextItemWidth(104)
-            Combo("##at_tool_transport", currentItem: resolver.$transportMode, items: transportItems)
+            Combo("##at_tool_transport", currentItem: transportIndex, items: transports.map(\.label))
             SameLine(spacing: 12)
 
             switch resolver.activeTransportMode {

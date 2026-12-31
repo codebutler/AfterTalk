@@ -493,7 +493,8 @@ struct NATAndGatewayRobustnessTests {
 
         /// Waits until `count` datagrams of `type` were sent to `node`.
         nonisolated func payloads(to node: UInt8, type: UInt8, count: Int) async throws -> [Data] {
-            let deadline = ContinuousClock.now + .seconds(5)
+            // A stalled macOS runner can freeze the whole process for more than 10 seconds.
+            let deadline = ContinuousClock.now + .seconds(60)
             var found: [Data] = []
             while ContinuousClock.now < deadline {
                 found = await sentPayloads(to: node, type: type)
@@ -502,7 +503,7 @@ struct NATAndGatewayRobustnessTests {
             }
             return found
         }
-        private func sentPayloads(to node: UInt8, type: UInt8) -> [Data] {
+        func sentPayloads(to node: UInt8, type: UInt8) -> [Data] {
             sent.filter { $0.destination.node == node && $0.type == type }.map(\.payload)
         }
     }
@@ -512,15 +513,16 @@ struct NATAndGatewayRobustnessTests {
     @Test("A slow name lookup does not hold up other requests")
     func slowNameLookup() async throws {
         let io = TestIO()
+        // The lookup ends only when the test says so, so a slow machine cannot change the result.
+        let (lookupMayEnd, endLookup) = AsyncStream<Void>.makeStream()
         let gateway = MacIPGateway(
             io: io, interface: "test", localAddress: Self.address,
             hostnameResolver: { _ in
-                try? await Task.sleep(for: .seconds(2))
+                for await _ in lookupMayEnd {}
                 return IPv4Address(10, 1, 2, 3)
             }
         )
         try await gateway.start()
-        let start = ContinuousClock.now
         await io.receive(from: 5, type: DDPConstants.protocolATP, ATPPacketBuilder.requestPacket(
             transactionID: 1,
             userBytes: MacIPConstants.atpUserBytes,
@@ -536,8 +538,9 @@ struct NATAndGatewayRobustnessTests {
             bitmap: 0x01
         ))
         #expect(try await io.payloads(to: 6, type: DDPConstants.protocolATP, count: 1).count == 1)
-        #expect(ContinuousClock.now - start < .seconds(1.5))
+        #expect(await io.sentPayloads(to: 5, type: DDPConstants.protocolATP).isEmpty)
 
+        endLookup.finish()
         let answer = try #require(try await io.payloads(to: 5, type: DDPConstants.protocolATP, count: 1).first)
         let atp = try #require(ATPHeader(data: answer))
         #expect(KIPControlMessage.parse(atp.payload)?.ipAddress == IPv4Address(10, 1, 2, 3))

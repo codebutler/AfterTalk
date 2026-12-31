@@ -10,6 +10,7 @@
 
 import Foundation
 import AFPSession
+import AfterTalkClient
 import AppleTalkCore
 import AFPProtocol
 import Shared
@@ -26,6 +27,11 @@ enum AppleTalkToolTransportMode: Int32, CaseIterable {
         case .ltoUDP: return "LToUDP"
         case .aurp: return "AURP"
         }
+    }
+
+    /// Transports the tools can use. Browsers have no UDP multicast sockets for LToUDP.
+    static func available(on labels: MountPlatformLabels) -> [AppleTalkToolTransportMode] {
+        allCases.filter { $0 != .ltoUDP || labels.supportsLToUDP }
     }
 }
 
