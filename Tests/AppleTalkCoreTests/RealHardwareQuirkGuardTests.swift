@@ -185,7 +185,8 @@ struct RealHardwareQuirkGuardTests {
 
         var received: AppleTalkDatagram?
         for _ in 0..<25 {
-            if let dg = try await peer.readDDP() {
+            // The host's own RTMP Request, sent when it started, may come first.
+            if let dg = try await peer.readDDP(), dg.protocolType == DDPConstants.protocolATP {
                 received = dg
                 break
             }
