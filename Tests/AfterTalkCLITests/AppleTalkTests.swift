@@ -1,0 +1,167 @@
+// AppleTalkTests.swift
+// AfterTalkCLITests
+//
+// Several `aft` processes on one AppleTalk network. The network is a UDP hub on this computer that
+// carries Ethernet frames, the same link that the emulated Macs in scripts/vm-lab use.
+
+#if !os(WASI)
+
+import Foundation
+import TestSupport
+import Testing
+
+@Suite("aft: AppleTalk network", .timeLimit(.minutes(3)))
+struct AppleTalkTests {
+    let computer: AftComputer
+    let hub: LoopbackUDPL2Hub
+    let network: String
+
+    init() throws {
+        computer = try AftComputer("appletalk")
+        hub = try LoopbackUDPL2Hub()
+        network = "udp://127.0.0.1:\(hub.port)"
+    }
+
+    func finish() {
+        hub.stop()
+        computer.remove()
+    }
+
+    /// The AppleTalk address on the line that names `service`.
+    func address(of service: String, in output: String) -> String? {
+        output.split(separator: "\n").first { $0.contains(service) }?
+            .split { !($0.isNumber || $0 == ".") }
+            .map(String.init)
+            .last { $0.split(separator: ".").count == 3 && $0.allSatisfy { $0.isNumber || $0 == "." } }
+    }
+
+    func discover(_ options: [String] = []) async throws -> String {
+        try await computer.aft(["talk", "discover", "--interface", network, "--timeout", "1"] + options).output
+    }
+
+    @Test("A file server is found by name, answers a ping, and shares its files")
+    func fileServer() async throws {
+        defer { finish() }
+        let share = try computer.folder("Shared")
+        try Data("Hello from 1994\n".utf8).write(to: share.appendingPathComponent("Read Me"))
+        try await computer.whileRunning(
+            ["afp", "serve", "--interface", network, "--name", "Attic Mac", "--volume", "\(share.path):Projects"],
+            isReady: { try await discover().contains("Attic Mac") }
+        ) {
+            let found = try await discover()
+            let serverAddress = try #require(address(of: "Attic Mac", in: found), "\(found)")
+
+            let ping = try await computer.aft(
+                ["talk", "ping", "Attic Mac:AFPServer", "--interface", network, "--count", "2", "--interval", "0.1"]
+            )
+            #expect(ping.exitCode == 0, "\(ping)")
+
+            let text = try await computer.aft([
+                "afp", "connect", "--transport", "ethertalk", "--interface", network, "--host", serverAddress,
+                "--guest", "--volume", "Projects", "--command", "cat \"Read Me\"",
+            ])
+            #expect(text.exitCode == 0, "\(text)")
+            #expect(text.output.contains("Hello from 1994"))
+        }
+        #expect(try await !discover().contains("Attic Mac"), "A stopped server should be gone")
+    }
+
+    @Test("A document sent to a virtual LaserWriter is saved")
+    func printer() async throws {
+        defer { finish() }
+        let printouts = try computer.folder("Printouts")
+        let document = "%!PS-Adobe-3.0\n%%Title: Invitation\n/Times-Roman findfont 12 scalefont setfont\n72 720 moveto (Party) show\nshowpage\n%%EOF\n"
+        try Data(document.utf8).write(to: computer.home.appendingPathComponent("invitation.ps"))
+        try await computer.whileRunning(
+            [
+                "print", "serve", "--interface", network, "--name", "Attic Printer",
+                "--output-dir", printouts.path, "--output-format", "raw",
+            ],
+            isReady: { try await discover(["--type", "LaserWriter"]).contains("Attic Printer") }
+        ) {
+            let list = try await computer.aft(["print", "list", "--interface", network, "--timeout", "1"])
+            #expect(list.output.contains("Attic Printer"), "\(list)")
+
+            let send = try await computer.aft(
+                ["print", "send", "invitation.ps", "--interface", network, "--printer", "Attic Printer"]
+            )
+            #expect(send.exitCode == 0, "\(send)")
+
+            // The printer saves the job after it has told the sender that all of it arrived.
+            var saved: [String] = []
+            for _ in 0..<100 where saved.isEmpty {
+                try await Task.sleep(for: .milliseconds(100))
+                saved = try FileManager.default.contentsOfDirectory(atPath: printouts.path)
+            }
+            let file = try #require(saved.first)
+            let printed = try Data(contentsOf: printouts.appendingPathComponent(file))
+            #expect(printed.range(of: Data("(Party) show".utf8)) != nil)
+
+            // The AirPrint bridge offers the same printer to phones, and also stops cleanly.
+            let port = try unusedPort()
+            try await computer.whileRunning(
+                [
+                    "print", "airprint", "--interface", network, "--printer", "Attic Printer",
+                    "--bind", "127.0.0.1", "--port", "\(port)", "--no-bonjour",
+                ],
+                isReady: { await accepts(port: port) },
+                body: {}
+            )
+        }
+    }
+
+    @Test("A document that a virtual printer accepted just before it was stopped is still saved")
+    func printerStoppedAfterJob() async throws {
+        defer { finish() }
+        let printouts = try computer.folder("Printouts")
+        try Data("%!PS-Adobe-3.0\n%%Title: Invitation\nshowpage\n%%EOF\n".utf8)
+            .write(to: computer.home.appendingPathComponent("invitation.ps"))
+        try await computer.whileRunning(
+            [
+                "print", "serve", "--interface", network, "--name", "Attic Printer",
+                "--output-dir", printouts.path, "--output-format", "raw",
+            ],
+            isReady: { try await discover(["--type", "LaserWriter"]).contains("Attic Printer") }
+        ) {
+            let send = try await computer.aft(
+                ["print", "send", "invitation.ps", "--interface", network, "--printer", "Attic Printer"]
+            )
+            #expect(send.exitCode == 0, "\(send)")
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: printouts.path).count == 1)
+    }
+
+    @Test("A time server gives the right time to old and new computers")
+    func time() async throws {
+        defer { finish() }
+        let port = try unusedPort()
+        try await computer.whileRunning(
+            [
+                "time", "serve", "--interface", network, "--name", "Attic Clock", "--gmt",
+                "--sntp-host", "127.0.0.1", "--sntp-port", "\(port)",
+            ],
+            isReady: { try await discover(["--type", "TimeLord"]).contains("Attic Clock") }
+        ) {
+            let queries = [
+                ["--interface", network, "--timeout", "2"],
+                ["--sntp", "127.0.0.1", "--port", "\(port)"],
+            ]
+            for query in queries {
+                let before = Date()
+                let result = try await computer.aft(["time", "query"] + query)
+                #expect(result.exitCode == 0, "\(result)")
+                let time = try #require(utcTime(in: result.output), "\(result)")
+                // TimeLord counts whole seconds.
+                #expect(time > before.addingTimeInterval(-2) && time < Date().addingTimeInterval(2), "\(result)")
+            }
+        }
+    }
+
+    /// The ISO 8601 time in the output of `aft time query`.
+    func utcTime(in output: String) -> Date? {
+        let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        return output.split(whereSeparator: \.isWhitespace).lazy.compactMap { try? style.parse(String($0)) }.first
+    }
+}
+
+#endif

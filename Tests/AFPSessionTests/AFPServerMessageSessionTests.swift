@@ -6,6 +6,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPServer
 import AFPProtocol
 import AFPSession
@@ -97,11 +98,11 @@ struct AFPServerMessageSessionTests {
 
     @Test("AppleTalk/ASP: AFPSession receives login greeting and live ASP Attention server message", .timeLimit(.minutes(1)))
     func appleTalkASPLoginGreetingAndLiveBroadcast() async throws {
-        let lan = TestEthernetSwitch()
+        let lan = VirtualEthernet()
         let serverMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x10, 0x01]
         let clientMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x10, 0x02]
 
-        let serverIO = LocalAppleTalkService(device: lan.port(mac: serverMac), mac: serverMac)
+        let serverIO = LocalAppleTalkService(device: lan.attach(mac: serverMac), mac: serverMac)
         let serverAddress = try await AppleTalkAddressAcquirer.acquire(interface: "lan", io: serverIO)
         let volume = MemoryVolume(name: "Share", volumeID: 1, files: [:])
         let config = AFPServerConfig(
@@ -128,7 +129,7 @@ struct AFPServerMessageSessionTests {
         }
 
         // Discover server SLS via NBP lookup
-        let clientIO = LocalAppleTalkService(device: lan.port(mac: clientMac), mac: clientMac)
+        let clientIO = LocalAppleTalkService(device: lan.attach(mac: clientMac), mac: clientMac)
         let clientAddress = try await AppleTalkAddressAcquirer.acquire(interface: "lan", io: clientIO)
         try await clientIO.setLocalAddress(network: clientAddress.network, node: clientAddress.node)
         let lookup = NBPBuilder.lookupPacket(

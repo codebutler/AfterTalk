@@ -167,7 +167,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
     public var mountUnavailableAlertMessage: String {
         switch platform {
         case .macOS:
-            return "Enable AfterTalk File System in System Settings → Login Items & Extensions to mount volumes in macOS Finder."
+            return "Enable AfterTalk File System in System Settings > Login Items & Extensions to mount volumes in macOS Finder."
         case .linux:
             return "Install fuse3 (fusermount3) and ensure /dev/fuse is accessible to mount AFP volumes via FUSE."
         case .web:
@@ -187,11 +187,34 @@ public struct MountPlatformLabels: Sendable, Equatable {
         }
     }
 
+    /// Whether LocalTalk over UDP can run. Browsers have no UDP multicast sockets.
+    public var supportsLToUDP: Bool { platform != .web }
+
+    /// Checkbox that stores the login password, or `nil` where ``SavedPasswordStore`` stores nothing.
+    public var savePasswordLabel: String? {
+        switch platform {
+        case .macOS: return "Add to Keychain"
+        case .linux: return "Remember password"
+        case .web: return nil
+        }
+    }
+
+    /// Hint in an empty password field of a saved item.
+    ///
+    /// - Parameter hasSavedPassword: A password is already stored, so an empty field keeps it.
+    public func storedPasswordHint(hasSavedPassword: Bool = false) -> String {
+        switch platform {
+        case .macOS: return hasSavedPassword ? "Saved in Keychain (leave blank to keep)" : "Stored in Keychain"
+        case .linux: return hasSavedPassword ? "Saved (leave blank to keep)" : "Stored encrypted"
+        case .web: return "Not saved in the browser"
+        }
+    }
+
     /// Plain-English permission error message for raw EtherTalk access failures.
     public var permissionDeniedError: String {
         switch platform {
         case .macOS:
-            return "AfterTalk Helper is needed to access this network interface. Enable it in Settings → Finder."
+            return "AfterTalk Helper is needed to access this network interface. Enable it in Settings > Finder."
         case .linux:
             return "Permission denied accessing this network interface. Raw EtherTalk on Linux requires root or CAP_NET_RAW (LToUDP, AURP, and TCP/IP work without elevated privileges)."
         case .web:
@@ -203,7 +226,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
     public var helperUnavailableError: String {
         switch platform {
         case .macOS:
-            return "Could not reach AfterTalk Helper. Make sure it is enabled in Settings → Finder."
+            return "Could not reach AfterTalk Helper. Make sure it is enabled in Settings > Finder."
         case .linux:
             return "Could not access the network transport. Check interface permissions and try again."
         case .web:

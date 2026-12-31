@@ -449,10 +449,17 @@ var packageTargets: [Target] = [
         ]
     ),
 
+    // Helpers shared by the test targets below. Not a product, so nothing ships it.
+    .target(
+        name: "TestSupport",
+        dependencies: ["AFPServer", "AppleTalkCore", "ClassicMacArchives", "Utilities"],
+        path: "Tests/TestSupport"
+    ),
+
     // Tests - organized by library
     .testTarget(
         name: "AppleTalkCoreTests",
-        dependencies: ["AppleTalkCore", "AFPProtocol"]
+        dependencies: ["TestSupport", "AppleTalkCore", "AFPProtocol"]
     ),
     .testTarget(
         name: "UtilitiesTests",
@@ -460,7 +467,7 @@ var packageTargets: [Target] = [
     ),
     .testTarget(
         name: "ClassicMacArchivesTests",
-        dependencies: ["ClassicMacArchives", "Utilities"]
+        dependencies: ["TestSupport", "ClassicMacArchives", "Utilities"]
     ),
     .testTarget(
         name: "SharedTests",
@@ -473,6 +480,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AfterTalkClientTests",
         dependencies: [
+            "TestSupport",
             "AfterTalkClient",
             "AFPProtocol",
             "AFPSession",
@@ -499,11 +507,12 @@ var packageTargets: [Target] = [
     ),
     .testTarget(
         name: "AFPServerTests",
-        dependencies: ["AFPServer", "AFPProtocol", "AppleTalkCore", "ClassicMacArchives", "Utilities"]
+        dependencies: ["TestSupport", "AFPServer", "AFPProtocol", "AppleTalkCore", "ClassicMacArchives", "Utilities"]
     ),
     .testTarget(
         name: "AFPSessionTests",
         dependencies: [
+            "TestSupport",
             "AFPSession", "AFPProtocol", "AFPServer", "AppleTalkCore", "Shared", "AfterTalkEmbedKit",
             .product(name: "Logging", package: "swift-log"),
         ]
@@ -517,6 +526,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "PAPProtocolTests",
         dependencies: [
+            "TestSupport",
             "PAPProtocol", "AppleTalkCore", "ClassicMacArchives", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -534,6 +544,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "MacIPGatewayTests",
         dependencies: [
+            "TestSupport",
             "MacIPGateway", "AppleTalkCore", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -542,6 +553,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "PPCToolboxTests",
         dependencies: [
+            "TestSupport",
             "PPCToolbox", "AppleTalkCore", "AFPProtocol", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -581,6 +593,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AppleTalkRouterTests",
         dependencies: [
+            "TestSupport",
             "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
             .product(name: "Logging", package: "swift-log"),
         ]
@@ -588,6 +601,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AppleTalkP2PTests",
         dependencies: [
+            "TestSupport",
             "AppleTalkP2P", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
@@ -600,6 +614,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AppleNetworkAssistantTests",
         dependencies: [
+            "TestSupport",
             "AppleNetworkAssistant",
             "AppleTalkCore",
             "Utilities",
@@ -627,6 +642,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AfterTalkDaemonTests",
         dependencies: [
+            "TestSupport",
             "AfterTalkDaemon",
             "AfterTalkClient",
             "AFPProtocol",
@@ -647,9 +663,15 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
         ]
     ),
+    // Runs the built `aft` executable. The dependency on it makes sure that it is built first.
+    .testTarget(
+        name: "AfterTalkCLITests",
+        dependencies: ["TestSupport", "AfterTalkCLI", "ClassicMacArchives", "Utilities"]
+    ),
     .testTarget(
         name: "AfterTalkMCPTests",
         dependencies: [
+            "TestSupport",
             "AfterTalkMCP",
             "AFPProtocol",
             "AFPServer",
@@ -856,6 +878,38 @@ if enableGUI {
     )
 }
 
+#if os(macOS)
+// The privileged helper. The one that ships comes from project.yml, which also signs it. This
+// target exists for its tests.
+packageTargets.append(
+    .executableTarget(
+        name: "AfterTalkHelper",
+        dependencies: [
+            "AFPProtocol",
+            "AppleTalkCore",
+            "CrashReporting",
+            "Shared",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio"),
+            .product(name: "NIOPosix", package: "swift-nio"),
+        ],
+        exclude: [
+            "Info.plist",
+            "AfterTalkHelper.entitlements",
+            "com.codebutler.aftertalk.helper.plist",
+        ],
+        swiftSettings: [.define("SWIFT_LOG_WITHOUT_EVENTS")]
+    )
+)
+packageTargets.append(
+    .testTarget(
+        name: "AfterTalkHelperTests",
+        dependencies: ["TestSupport", "AfterTalkHelper", "AFPProtocol", "AFPServer"]
+    )
+)
+#endif
+
 /// Pure-Swift protocol, codec, and archive libraries hardened with SE-0458
 /// strict memory safety (`.strictMemorySafety()`).
 let strictMemorySafetyTargets: Set<String> = [
@@ -893,7 +947,9 @@ let nonisolatedNonsendingTargets: Set<String> = [
 /// `swift test --filter SwiftImGuiTests` does not spend ~4.5 minutes building unrelated
 /// test bundles just to run `SwiftImGuiTests`.
 if ProcessInfo.processInfo.environment["AFTERTALK_ONLY_GUI_TESTS"] == "1" {
-    packageTargets.removeAll { $0.type == .test && !["SwiftImGuiTests", "AfterTalkGUITests"].contains($0.name) }
+    packageTargets.removeAll {
+        $0.name == "TestSupport" || $0.type == .test && !["SwiftImGuiTests", "AfterTalkGUITests"].contains($0.name)
+    }
 }
 
 // Enforce warnings-as-errors (SE-0443) and Swift 6.2 compile-time hardening

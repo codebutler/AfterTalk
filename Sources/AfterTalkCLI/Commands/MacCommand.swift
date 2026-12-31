@@ -359,10 +359,9 @@ struct MacCommand: AsyncParsableCommand {
                 for entry in archive.entries {
                     let safeComponents = entry.pathComponents.map(MacCommandHelpers.sanitizePathComponent)
                     guard !safeComponents.isEmpty else { continue }
-                    let targetURL = safeComponents.reduce(destDir) { $0.appendingPathComponent($1) }
-                    guard MacCommandHelpers.isInsideDirectory(targetURL, directory: destDir) else {
-                        throw ValidationError("Refusing to extract unsafe archive path '\(entry.relativePath)'.")
-                    }
+                    let targetURL = try MacCommandHelpers.extractionURL(
+                        safeComponents, in: destDir, isDirectory: entry.isDirectory
+                    )
 
                     if entry.isDirectory {
                         try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
@@ -388,10 +387,9 @@ struct MacCommand: AsyncParsableCommand {
                 for entry in archive.entries {
                     let safeComponents = entry.pathComponents.map(MacCommandHelpers.sanitizePathComponent)
                     guard !safeComponents.isEmpty else { continue }
-                    let targetURL = safeComponents.reduce(destDir) { $0.appendingPathComponent($1) }
-                    guard MacCommandHelpers.isInsideDirectory(targetURL, directory: destDir) else {
-                        throw ValidationError("Refusing to extract unsafe archive path '\(entry.relativePath)'.")
-                    }
+                    let targetURL = try MacCommandHelpers.extractionURL(
+                        safeComponents, in: destDir, isDirectory: entry.isDirectory
+                    )
                     if entry.isDirectory {
                         try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
                     } else {
@@ -423,7 +421,7 @@ struct MacCommand: AsyncParsableCommand {
             }
 
             let safeName = MacCommandHelpers.sanitizePathComponent(decoded.filename)
-            let targetURL = destDir.appendingPathComponent(safeName)
+            let targetURL = try MacCommandHelpers.extractionURL([safeName], in: destDir)
             try MacCommandHelpers.writeClassicMacFile(decoded, to: targetURL)
             print("Decoded [\(formatLabel)] -> \(targetURL.path)")
             print("  Type/Creator: \(MacCommandHelpers.formatFourCC(decoded.fileType)) / \(MacCommandHelpers.formatFourCC(decoded.creator))  data=\(decoded.dataFork.count)B  rsrc=\(decoded.resourceFork.count)B")
@@ -1050,12 +1048,41 @@ enum MacCommandHelpers {
         return cleaned
     }
 
+    /// Where an archive entry goes below `directory`, or an error when it could end up elsewhere.
+    ///
+    /// `directory` itself may be a link, because the user chose it. A link below it is refused: the
+    /// archive picks the names there, so writing through one could change a file the user did not expect.
+    static func extractionURL(_ components: [String], in directory: URL, isDirectory: Bool = false) throws -> URL {
+        var url = directory
+        for component in components {
+            url.appendPathComponent(component)
+            try refuseLink(at: url)
+        }
+        #if !canImport(Darwin)
+        // Here the resource fork and Finder info go to an AppleDouble file next to the file (RFC 1740).
+        if !isDirectory { try refuseLink(at: MetadataWriter.appleDoubleURL(for: url)) }
+        #endif
+        guard isInsideDirectory(url, directory: directory) else {
+            throw ValidationError("Refusing to extract unsafe archive path '\(components.joined(separator: "/").sanitizedForDisplay())'.")
+        }
+        return url
+    }
+
+    private static func refuseLink(at url: URL) throws {
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
+            throw ValidationError("Refusing to write through the link '\(url.path.sanitizedForDisplay())'.")
+        }
+    }
+
+    /// True when `fileURL` is `directory` or something below it. Both must start from the same base path.
+    ///
+    /// This compares the paths as written. `standardizedFileURL` is no help: on macOS it shortens
+    /// `/private/var` to `/var` only for a path that exists, so a file that is still to be written
+    /// looked as if it were outside its folder.
     static func isInsideDirectory(_ fileURL: URL, directory: URL) -> Bool {
-        let dirPath = directory.standardizedFileURL.path
-        let filePath = fileURL.standardizedFileURL.path
-        if filePath == dirPath { return true }
-        let prefix = dirPath.hasSuffix("/") ? dirPath : (dirPath + "/")
-        return filePath.hasPrefix(prefix)
+        let base = directory.pathComponents
+        let path = fileURL.pathComponents
+        return path.starts(with: base) && !path.dropFirst(base.count).contains("..")
     }
 
     static func romanVersion(_ version: MacBinaryVersion) -> String {

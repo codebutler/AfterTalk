@@ -7,41 +7,11 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleTalkCore
 @testable import PAPProtocol
 
 // MARK: - In-Process Virtual Ethernet Hub & Router Helpers
-
-private final class VirtualHub: @unchecked Sendable {
-    private let lock = NSLock()
-    private var nextID = 0
-    private var devices: [(id: Int, device: QueuedFrameDevice)] = []
-
-    func attach() -> QueuedFrameDevice {
-        let myID = lock.withLock {
-            nextID += 1
-            return nextID
-        }
-        let device = QueuedFrameDevice { [weak self] frame in
-            guard let self else { return }
-            let targets: [QueuedFrameDevice] = self.lock.withLock {
-                self.devices.compactMap { $0.id == myID ? nil : $0.device }
-            }
-            for target in targets {
-                target.deliver(frame)
-            }
-        }
-        lock.withLock { devices.append((myID, device)) }
-        return device
-    }
-
-    func closeAll() {
-        let all = lock.withLock { devices.map(\.device) }
-        for dev in all {
-            dev.close()
-        }
-    }
-}
 
 /// Simulated two-network AppleTalk Phase 2 router connecting:
 /// - Link A: Net 100 (range 100...100), Zone "Engineering", Router 100.1
@@ -691,7 +661,7 @@ struct PAPProtocolTests {
     func testLoopbackDSCQueryWithoutPAPEOF() async throws {
         // Real Classic LaserWriter 8.3.4 sends `%!PS-Adobe-3.0 Query ... %%EOF\r` with PAP EOF=0
         // and immediately waits for the printer's response on the same connection.
-        let hub = VirtualHub()
+        let hub = VirtualEthernet()
         defer { hub.closeAll() }
 
         let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x09, 0x01])
@@ -721,7 +691,7 @@ struct PAPProtocolTests {
 
     @Test("PAPServer discards a job larger than maxJobBytes and stays available", .timeLimit(.minutes(1)))
     func oversizeJobIsDiscarded() async throws {
-        let hub = VirtualHub()
+        let hub = VirtualEthernet()
         defer { hub.closeAll() }
         let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x0A, 0x01])
         let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x0A, 0x02])
@@ -799,7 +769,7 @@ struct PAPProtocolTests {
 
     @Test("Loopback: PAPClient.getStatus <-> PAPServer")
     func testLoopbackGetStatus() async throws {
-        let hub = VirtualHub()
+        let hub = VirtualEthernet()
         defer { hub.closeAll() }
 
         let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x01, 0x01])
@@ -834,7 +804,7 @@ struct PAPProtocolTests {
 
     @Test("Loopback: PAPClient.sendQuery (%!PS-Adobe-2.0 Query) <-> PAPServer DSC query round-trip")
     func testLoopbackDSCQueryRoundTrip() async throws {
-        let hub = VirtualHub()
+        let hub = VirtualEthernet()
         defer { hub.closeAll() }
 
         let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x02, 0x01])
@@ -877,7 +847,7 @@ struct PAPProtocolTests {
 
     @Test("Mac OS 9.2.2 regression: multiple sequential EOF-delimited DSC queries on one PAP connection")
     func testLoopbackMultiQueryDSCAutoSetupSingleConnection() async throws {
-        let hub = VirtualHub()
+        let hub = VirtualEthernet()
         defer { hub.closeAll() }
 
         let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x02, 0x11])
@@ -931,9 +901,37 @@ struct PAPProtocolTests {
         await server.stop()
     }
 
+    @Test("Stopping the server finishes a job the Mac was told is printed", .timeLimit(.minutes(1)))
+    func stopFinishesAcceptedJob() async throws {
+        let hub = VirtualEthernet()
+        defer { hub.closeAll() }
+        let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x03, 0x05])
+        let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x03, 0x06])
+        defer {
+            serverNode.close()
+            clientNode.close()
+        }
+        let collector = JobCollector()
+        let server = PAPServer(
+            node: serverNode,
+            configuration: PAPServerConfiguration(printerName: "Slow LW", timing: Self.fastTiming),
+            onJobReceived: { job in
+                // Saving takes a moment, and would fail if it were cancelled.
+                guard (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
+                collector.append(job)
+            }
+        )
+        let sls = try await server.start()
+        let document = Data("%!PS-Adobe-2.0\n%%EndComments\nshowpage\n%%EOF\n".utf8)
+        try await PAPClient(node: clientNode, timing: Self.fastTiming).sendJob(document, to: sls)
+
+        await server.stop()
+        #expect(collector.all.map(\.data) == [document])
+    }
+
     @Test("Loopback: Multi-quantum (16 KB) PostScript print job byte-for-byte integrity and DSC metadata")
     func testLoopbackMultiQuantumPrintJob() async throws {
-        let hub = VirtualHub()
+        let hub = VirtualEthernet()
         defer { hub.closeAll() }
 
         let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x03, 0x01])
@@ -1346,7 +1344,7 @@ struct PAPProtocolTests {
 
     @Test("PAPServer replays OpenConnReply(NoError) for retransmitted OpenConn after transitioning to blocked")
     func testDuplicateOpenConnReplaysAcceptedReplyInsteadOfBusy() async throws {
-        let hub = VirtualHub()
+        let hub = VirtualEthernet()
         defer { hub.closeAll() }
 
         let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x09, 0x01])

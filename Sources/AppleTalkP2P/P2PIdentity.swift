@@ -31,7 +31,10 @@ import Utilities
 
 public enum P2PIdentityError: Error, LocalizedError, Sendable {
     case invalidPeerCode(String)
-    case invalidInviteURI(String)
+    /// Has no copy of the input, because an invite link holds a one-time secret and errors get logged.
+    case unreadablePeerReference
+    /// A manual WebRTC pairing code of the Web Demo that cannot be read.
+    case unreadablePairingCode
     case invalidKeyLength
     case invalidBackupFormat
     case wrongBackupPassphrase
@@ -45,7 +48,8 @@ public enum P2PIdentityError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .invalidPeerCode(let s): return "Invalid AfterTalk peer code: '\(s)'"
-        case .invalidInviteURI(let s): return "Invalid AfterTalk invite URI: '\(s)'"
+        case .unreadablePeerReference: return "This is not a valid AfterTalk peer code or invite link."
+        case .unreadablePairingCode: return "This is not a valid AfterTalk pairing code."
         case .invalidKeyLength: return "Expected a 32-byte Ed25519 key."
         case .invalidBackupFormat: return "Corrupted or unsupported identity backup file."
         case .wrongBackupPassphrase: return "Incorrect passphrase for identity backup."
@@ -322,7 +326,7 @@ public struct NodeIdentity: Sendable, Equatable {
     /// Parse a Bech32 peer code (`aft1...`), hex pubkey, or `aftertalk://peer/...` invite URI.
     public static func parsePeerReference(_ raw: String) throws -> ParsedPeerReference {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw P2PIdentityError.invalidPeerCode(raw) }
+        guard !trimmed.isEmpty else { throw P2PIdentityError.unreadablePeerReference }
 
         var codePart = trimmed
         var inviteToken: String?
@@ -330,7 +334,7 @@ public struct NodeIdentity: Sendable, Equatable {
 
         if trimmed.lowercased().hasPrefix("aftertalk://") {
             guard let comps = URLComponents(string: trimmed) else {
-                throw P2PIdentityError.invalidInviteURI(raw)
+                throw P2PIdentityError.unreadablePeerReference
             }
             let pathToken = comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             if comps.host?.lowercased() == "peer" && !pathToken.isEmpty {
@@ -338,7 +342,7 @@ public struct NodeIdentity: Sendable, Equatable {
             } else if let host = comps.host, !host.isEmpty {
                 codePart = host
             } else {
-                throw P2PIdentityError.invalidInviteURI(raw)
+                throw P2PIdentityError.unreadablePeerReference
             }
             inviteToken = comps.queryItems?.first(where: { $0.name == "invite" })?.value
             nameHint = comps.queryItems?.first(where: { $0.name == "name" })?.value
@@ -377,7 +381,7 @@ public struct NodeIdentity: Sendable, Equatable {
             )
         }
 
-        throw P2PIdentityError.invalidPeerCode(raw)
+        throw P2PIdentityError.unreadablePeerReference
     }
 
     /// Short uppercase fingerprint `XXXX-XXXX` for visual verification.
@@ -1261,7 +1265,7 @@ public struct NodeIdentity: Sendable, Equatable {
     /// Parse a Bech32 peer code (`aft1...`), hex pubkey, or `aftertalk://peer/...` invite URI.
     public static func parsePeerReference(_ raw: String) throws -> ParsedPeerReference {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw P2PIdentityError.invalidPeerCode(raw) }
+        guard !trimmed.isEmpty else { throw P2PIdentityError.unreadablePeerReference }
 
         var codePart = trimmed
         var inviteToken: String?
@@ -1269,7 +1273,7 @@ public struct NodeIdentity: Sendable, Equatable {
 
         if trimmed.lowercased().hasPrefix("aftertalk://") {
             guard let comps = URLComponents(string: trimmed) else {
-                throw P2PIdentityError.invalidInviteURI(raw)
+                throw P2PIdentityError.unreadablePeerReference
             }
             let pathToken = comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             if comps.host?.lowercased() == "peer" && !pathToken.isEmpty {
@@ -1277,7 +1281,7 @@ public struct NodeIdentity: Sendable, Equatable {
             } else if let host = comps.host, !host.isEmpty {
                 codePart = host
             } else {
-                throw P2PIdentityError.invalidInviteURI(raw)
+                throw P2PIdentityError.unreadablePeerReference
             }
             inviteToken = comps.queryItems?.first(where: { $0.name == "invite" })?.value
             nameHint = comps.queryItems?.first(where: { $0.name == "name" })?.value
@@ -1315,7 +1319,7 @@ public struct NodeIdentity: Sendable, Equatable {
             )
         }
 
-        throw P2PIdentityError.invalidPeerCode(raw)
+        throw P2PIdentityError.unreadablePeerReference
     }
 
     /// Short uppercase fingerprint `XXXX-XXXX` derived from `SHA-256(signingPublicKey)` (matching native!).

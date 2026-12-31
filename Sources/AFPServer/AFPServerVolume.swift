@@ -61,6 +61,9 @@ public struct VolumeInfo: Sendable {
     public var freeBytes: UInt64 = 0
     /// Total volume capacity in bytes.
     public var totalBytes: UInt64 = 0
+    /// Whether the two sizes describe the whole disk that holds a shared folder, so that their
+    /// difference says nothing about the size of the shared files.
+    public var isWholeHostDisk = false
     /// Allocation block size in bytes (`FPGetVolParms` bit 11 `0x0800`, AFP 2.2+).
     public var blockSize: UInt32 = 4096
     /// CNID of the blessed System Folder from HFS MDB `drFndrInfo[0]` (`0` when unblessed or
@@ -976,6 +979,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             } else {
                 info.totalBytes = hostTotal
                 info.freeBytes = hostFree
+                info.isWholeHostDisk = true
             }
 
             if let created = resourceValues.volumeCreationDate {

@@ -17,6 +17,7 @@
 import Dispatch
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPServer
 @testable import AFPProtocol
 @testable import AppleTalkCore
@@ -134,174 +135,6 @@ struct UDPEthernetRouterPortTests {
     // MARK: - 3. Live Loopback UDP End-to-End Tests (macOS & Linux)
 
     #if !os(WASI)
-
-    /// Rootless localhost UDP L2 forwarding hub mirroring `scripts/vm-lab/l2_hub.py`.
-    /// Binds an OS-assigned ephemeral port (`127.0.0.1:0`, without `SO_REUSEADDR`) and
-    /// uses `O_NONBLOCK` + `DispatchSourceRead` strictly off Swift's cooperative pool.
-    private final class LoopbackUDPL2Hub: @unchecked Sendable {
-        let port: UInt16
-        private let queue: DispatchQueue
-        private let source: any DispatchSourceRead
-        private let lock = NSLock()
-        private var stopped = false
-        private var peers: [UInt16: sockaddr_in] = [:]
-
-        init() throws {
-            #if canImport(Darwin)
-            let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-            #elseif canImport(Glibc)
-            let fd = Glibc.socket(AF_INET, Int32(SOCK_DGRAM.rawValue), Int32(IPPROTO_UDP))
-            #endif
-            guard fd >= 0 else {
-                throw UDPEthernetError.socketFailed(operation: "hub-socket", errno: errno)
-            }
-
-            do {
-                // Ephemeral port 0: intentionally omit SO_REUSEADDR to prevent port collisions.
-                var addr = sockaddr_in()
-                #if canImport(Darwin)
-                addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-                #endif
-                addr.sin_family = sa_family_t(AF_INET)
-                addr.sin_port = 0
-                addr.sin_addr = in_addr(s_addr: UInt32(0x7F00_0001).bigEndian)
-
-                let bindRes = withUnsafePointer(to: &addr) { ptr in
-                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                        #if canImport(Darwin)
-                        Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
-                        #elseif canImport(Glibc)
-                        Glibc.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
-                        #endif
-                    }
-                }
-                guard bindRes == 0 else {
-                    throw UDPEthernetError.socketFailed(operation: "hub-bind", errno: errno)
-                }
-
-                var bound = sockaddr_in()
-                var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-                let nameRes = withUnsafeMutablePointer(to: &bound) { ptr in
-                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                        #if canImport(Darwin)
-                        Darwin.getsockname(fd, sockPtr, &len)
-                        #elseif canImport(Glibc)
-                        Glibc.getsockname(fd, sockPtr, &len)
-                        #endif
-                    }
-                }
-                guard nameRes == 0 else {
-                    throw UDPEthernetError.socketFailed(operation: "hub-getsockname", errno: errno)
-                }
-                let assignedPort = UInt16(bigEndian: bound.sin_port)
-
-                let flags = fcntl(fd, F_GETFL, 0)
-                guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else {
-                    throw UDPEthernetError.socketFailed(operation: "hub-nonblock", errno: errno)
-                }
-
-                let q = DispatchQueue(label: "com.codebutler.aftertalk.test.router.udphub.\(assignedPort)", qos: .userInteractive)
-                let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: q)
-                self.port = assignedPort
-                self.queue = q
-                self.source = src
-
-                src.setEventHandler { [weak self] in
-                    self?.drainReadable(fd: fd)
-                }
-                src.setCancelHandler {
-                    #if canImport(Darwin)
-                    _ = Darwin.close(fd)
-                    #elseif canImport(Glibc)
-                    _ = Glibc.close(fd)
-                    #endif
-                }
-                src.resume()
-            } catch {
-                #if canImport(Darwin)
-                _ = Darwin.close(fd)
-                #elseif canImport(Glibc)
-                _ = Glibc.close(fd)
-                #endif
-                throw error
-            }
-        }
-
-        deinit { stop() }
-
-        func peerCount() -> Int {
-            lock.withLock { peers.count }
-        }
-
-        func waitForPeers(_ target: Int, timeout: Duration = .seconds(3)) async -> Bool {
-            let deadline = ContinuousClock.now + timeout
-            while ContinuousClock.now < deadline {
-                if peerCount() >= target { return true }
-                try? await Task.sleep(for: .milliseconds(15))
-            }
-            return peerCount() >= target
-        }
-
-        func stop() {
-            let shouldCancel = lock.withLock { () -> Bool in
-                guard !stopped else { return false }
-                stopped = true
-                peers.removeAll()
-                return true
-            }
-            if shouldCancel {
-                source.cancel()
-            }
-        }
-
-        private func drainReadable(fd: Int32) {
-            var buffer = [UInt8](repeating: 0, count: UDPEthernetSpec.maxReceiveBufferSize)
-            while true {
-                var sender = sockaddr_in()
-                var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-                let n = buffer.withUnsafeMutableBytes { rawBuf -> Int in
-                    guard let base = rawBuf.baseAddress else { return -1 }
-                    return withUnsafeMutablePointer(to: &sender) { ptr in
-                        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                            recvfrom(fd, base, rawBuf.count, 0, sockPtr, &senderLen)
-                        }
-                    }
-                }
-                if n < 0 {
-                    let err = errno
-                    if err == EAGAIN || err == EWOULDBLOCK { break }
-                    break
-                }
-                let senderPort = UInt16(bigEndian: sender.sin_port)
-                let packet = Data(buffer.prefix(n))
-
-                if packet == UDPEthernetSpec.deregistrationMagic {
-                    lock.withLock { _ = peers.removeValue(forKey: senderPort) }
-                    continue
-                }
-
-                let targets: [sockaddr_in] = lock.withLock {
-                    guard !stopped else { return [] }
-                    peers[senderPort] = sender
-                    if packet == UDPEthernetSpec.registrationMagic || n < UDPEthernetSpec.minimumEthernetFrameLength {
-                        return []
-                    }
-                    return peers.filter { $0.key != senderPort }.map(\.value)
-                }
-
-                for var target in targets {
-                    _ = packet.withUnsafeBytes { rawBuf in
-                        guard let base = rawBuf.baseAddress else { return -1 }
-                        return withUnsafePointer(to: &target) { ptr in
-                            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                                sendto(fd, base, packet.count, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     @Test("Real loopback UDP Ethernet port bridges QEMU-style client to LToUDP (ZIP, AEP Echo, NBP, AFP)")
     func liveLoopbackUDPEthernetToLToUDPEndToEnd() async throws {
@@ -421,7 +254,7 @@ struct UDPEthernetRouterPortTests {
         // 2. Connect a real UDPEthernetDevice client station (simulating a QEMU Classic Mac VM)
         let clientDevice = try await UDPEthernetDevice.openAsync(interfaceName: udpEndpoint, enableSNAPFilter: true)
         defer { clientDevice.close() }
-        let bothRegistered = await udpHub.waitForPeers(2, timeout: .seconds(3))
+        let bothRegistered = await udpHub.waitForPeerCount(2, timeout: .seconds(3))
         #expect(bothRegistered)
 
         let clientService = LocalAppleTalkService(device: clientDevice, mac: clientDevice.hardwareAddress)

@@ -3702,7 +3702,9 @@ public actor P2PManager {
         guard !trimmed.isEmpty else {
             throw P2PIdentityError.invalidPeerCode("Enter an AfterTalk peer code (aft1...) or invite link.")
         }
-        if trimmed.hasPrefix("aftertalk-offer:") || trimmed.hasPrefix("aftertalk-answer:") {
+        if let pairingCode = P2PManualPairingCode(trimmed) {
+            // The browser reads the code later and cannot report back to this call.
+            try pairingCode.checkVersion()
             Self.browserHooks?.onAcceptSignal(trimmed)
             let req = trustStore.recordOutgoingRequest(
                 peerID: trimmed,

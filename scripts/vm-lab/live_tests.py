@@ -591,14 +591,10 @@ def add_files(lab: Lab) -> None:
 
 
 def copy_both_ways(lab: Lab) -> None:
-    """Copy a file from the mounted volume to the Mac and a file from the Mac to it, then compare every byte."""
+    """Copy the mounted volume to the Mac and a file from the Mac to it, then compare every byte."""
     mac = lab.mac
-    # Not the volume's icon: over TCP the Finder learns how full the server's whole disk is and refuses
-    # to copy a volume that would not fit.
-    mac.act(lambda: mac.click(*lab.at.shared_volume, count=2))
-    mac.wait_stable(3)
-    log("Copying a file from the shared volume to the Mac's hard disk")
-    mac.act(lambda: mac.drag(lab.at.first_file, lab.at.hard_disk), 120)
+    log("Copying the shared volume to the Mac's hard disk")
+    mac.act(lambda: mac.drag(lab.at.shared_volume, lab.at.hard_disk), 120)
     mac.wait_stable(8, 240)
     mac.screenshot("downloaded")
     mac.act(lambda: mac.drag(lab.at.upload, lab.at.shared_volume), 120)
@@ -608,7 +604,7 @@ def copy_both_ways(lab: Lab) -> None:
     expect_same("Uploaded resource fork", appledouble_resource((lab.share / "._Upload Me").read_bytes()), RESOURCE)
     lab.shut_down()
     with HFSDisk(mac.disk) as disk:
-        expect_same("Downloaded file", disk.read_file(":Payload.bin")[0], SERVED)
+        expect_same("Downloaded file", disk.read_file(f":{VOLUME_NAME}:Payload.bin")[0], SERVED)
 
 
 def info_window(lab: Lab, shot: str) -> bytes:

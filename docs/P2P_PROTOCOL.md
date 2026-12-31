@@ -177,7 +177,7 @@ The P2P protocol has **one version number, currently `3`**. Directory cards, inb
 | A Directory card with another version (§3.3) | Lists the peer as *Incompatible* and refuses to connect or send a Trust Request. |
 | An inbox message with another version (§3.4) | Drops it and answers with a version notice (§3.4.1). |
 | A pairwise signal with another version (§3.5) | Drops it, shows the trusted peer as *Incompatible*, and answers with a version notice. |
-| A manual WebRTC pairing code of the Web Demo with another version, or none | Refuses it with an error. |
+| A manual WebRTC pairing code of the Web Demo with another version, or none | Refuses it with an error and saves no Trust Request. |
 | A version notice for something it sent (§3.4.1) | Tells the user, shows the peer as *Incompatible*, and ends a guest visit. |
 
 The lower number is the outdated side, so the user is told either that the peer needs to update or that their own AfterTalk does.

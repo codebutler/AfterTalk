@@ -16,6 +16,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 import AppleTalkCore
@@ -25,44 +26,6 @@ import Utilities
 struct TimeMachineAFPTests {
 
     // MARK: - Helpers
-
-    private actor StubSession: AFPServerSession {
-        nonisolated let sessionID: UInt8 = 1
-        nonisolated let clientDescription: String = "tm-test"
-        nonisolated let sessionOrigin: AFPSessionOrigin = .localLAN
-        nonisolated let supportsAFP3: Bool
-        nonisolated let maxReplyQuantum: Int = 131_072
-        private var queue: [AFPIncomingCommand] = []
-        private(set) var responses: [AFPServerResponse] = []
-
-        init(supportsAFP3: Bool = true) {
-            self.supportsAFP3 = supportsAFP3
-        }
-
-        func enqueue(_ payload: Data, writeData: Data? = nil) {
-            queue.append(AFPIncomingCommand(commandCode: payload[0], payload: payload, writeData: writeData))
-        }
-
-        func receiveCommand() async throws -> AFPIncomingCommand {
-            guard !queue.isEmpty else { throw CancellationError() }
-            return queue.removeFirst()
-        }
-
-        func sendResponse(_ response: AFPServerResponse) async throws {
-            responses.append(response)
-        }
-
-        func requestWriteData(bufferSize: Int) async throws -> Data { Data() }
-        func sendAttention(_ flags: UInt16) async throws {}
-        func close() async {}
-    }
-
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-tm-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     private func send(
         _ payload: Data,

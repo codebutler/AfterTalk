@@ -8,35 +8,10 @@
 
 import Foundation
 import Testing
+import TestSupport
 import AppleTalkCore
 @testable import AppleNetworkAssistant
 import Utilities
-
-private final class ANASpecialKeysSwitch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ports: [(mac: [UInt8], device: QueuedFrameDevice)] = []
-
-    func makeNode(_ id: UInt8) -> AppleTalkNode {
-        let mac: [UInt8] = [0x02, 0xAA, 0x4B, 0x45, 0x00, id]
-        let device = QueuedFrameDevice { [weak self] frame in
-            self?.forward(frame, from: mac)
-        }
-        lock.withLock { ports.append((mac, device)) }
-        return AppleTalkNode(device: device, mac: mac)
-    }
-
-    private func forward(_ frame: Data, from source: [UInt8]) {
-        guard frame.count >= 14 else { return }
-        let dst = Array(frame.prefix(6))
-        let isMulticast = (dst[0] & 0x01) != 0
-        let targets = lock.withLock {
-            ports.filter { $0.mac != source && (isMulticast || $0.mac == dst) }
-        }
-        for port in targets {
-            port.device.deliver(frame)
-        }
-    }
-}
 
 @Suite("ANA Special Key Combos Tests", .timeLimit(.minutes(1)))
 struct ANASpecialKeysTests {
@@ -79,9 +54,9 @@ struct ANASpecialKeysTests {
 
     @Test("ANASession.sendSpecialKeyCombo delivers ordered modifier down/up sequence over opcode 0x20")
     func testANASpecialKeyComboWireOrdering() async throws {
-        let lan = ANASpecialKeysSwitch()
-        let adminNode = lan.makeNode(1)
-        let macNode = lan.makeNode(2)
+        let lan = VirtualEthernet()
+        let adminNode = lan.node(1)
+        let macNode = lan.node(2)
         defer {
             adminNode.close()
             macNode.close()

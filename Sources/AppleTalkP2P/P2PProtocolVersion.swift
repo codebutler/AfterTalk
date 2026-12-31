@@ -1,5 +1,7 @@
 #if !os(WASI)
 public import Foundation
+#else
+import Foundation
 #endif
 
 // MARK: - P2P Protocol Version (`docs/P2P_PROTOCOL.md` §3.0)
@@ -40,6 +42,39 @@ public enum P2PVersionProblem: Equatable, Sendable {
             #else
             return "Your AfterTalk is out of date. Update it to connect."
             #endif
+        }
+    }
+}
+
+/// A manual WebRTC offer or answer code of the Web Demo (`docs/P2P_PROTOCOL.md` §3.0): a prefix,
+/// then JSON in unpadded base64url (RFC 4648 §5). `p2p-bridge.mjs` makes and reads these codes. Swift
+/// reads only the version, so that the Add Peer dialog can refuse a code before it saves a request.
+struct P2PManualPairingCode {
+    private struct Fields: Decodable {
+        /// Codes from before version 3 have none.
+        let version: Int?
+        let peerId: String
+        let sdp: String
+    }
+
+    private let body: Substring
+
+    /// - Returns: nil if `text` is not a pairing code but, for example, a peer code.
+    init?(_ text: String) {
+        guard let prefix = ["aftertalk-offer:", "aftertalk-answer:"].first(where: text.hasPrefix) else { return nil }
+        body = text.dropFirst(prefix.count)
+    }
+
+    /// Throws if the code cannot be read or has another protocol version.
+    func checkVersion() throws {
+        var base64 = String(body.map { $0 == "-" ? "+" : $0 == "_" ? "/" : $0 })
+        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
+        guard let json = Data(base64Encoded: base64),
+              let fields = try? JSONDecoder().decode(Fields.self, from: json) else {
+            throw P2PIdentityError.unreadablePairingCode
+        }
+        if let problem = P2PVersionProblem(peerVersion: fields.version ?? 1) {
+            throw P2PIdentityError.incompatibleVersion(problem)
         }
     }
 }

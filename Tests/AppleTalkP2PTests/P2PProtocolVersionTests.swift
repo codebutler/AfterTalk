@@ -305,4 +305,39 @@ struct P2PProtocolVersionTests {
         let old = #"{"kind":"bye","fromPeerID":"aa","sessionNonce":"n","timestamp":1}"#
         #expect(try JSONDecoder().decode(PairwiseSignalMessage.self, from: Data(old.utf8)).version == 1)
     }
+
+    @Test("A manual pairing code of another version, or an unreadable one, is refused")
+    func pairingCode() throws {
+        // base64url without padding, as `encodeSignalCode` in `p2p-bridge.mjs` writes it.
+        func code(_ version: String) throws -> P2PManualPairingCode {
+            let json = #"{"peerId":"aa","sdp":"v=0 ???>>>"\#(version)}"#
+            let body = Data(json.utf8).base64EncodedString()
+                .replacing("+", with: "-").replacing("/", with: "_").replacing("=", with: "")
+            return try #require(P2PManualPairingCode("aftertalk-offer:" + body))
+        }
+        try code(#","version":\#(P2PProtocol.version)"#).checkVersion()
+        func problem(_ version: String) throws -> P2PVersionProblem? {
+            do {
+                try code(version).checkVersion()
+            } catch P2PIdentityError.incompatibleVersion(let problem) {
+                return problem
+            }
+            return nil
+        }
+        #expect(try problem("") == .peerIsOutdated)
+        #expect(try problem(#","version":\#(P2PProtocol.version + 1)"#) == .thisSideIsOutdated)
+        for unreadable in ["aftertalk-offer:", "aftertalk-answer:e30", "aftertalk-offer:%%%"] {
+            let code = try #require(P2PManualPairingCode(unreadable))
+            #expect(throws: P2PIdentityError.self) { try code.checkVersion() }
+        }
+        #expect(P2PManualPairingCode("aft1qqqq") == nil)
+    }
+
+    @Test("An error about a damaged invite link does not repeat its one-time token")
+    func inviteTokenStaysSecret() {
+        for reference in ["aftertalk://peer/aft1damaged?invite=SECRET", "aftertalk://?invite=SECRET", "aft1x?invite=SECRET"] {
+            let error = #expect(throws: P2PIdentityError.self) { try NodeIdentity.parsePeerReference(reference) }
+            #expect(error.map { "\($0) \($0.localizedDescription)" }?.contains("SECRET") == false)
+        }
+    }
 }
