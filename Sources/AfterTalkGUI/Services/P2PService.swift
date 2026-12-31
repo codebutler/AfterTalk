@@ -151,6 +151,30 @@ final class P2PService {
 
     var onOpenPeerInChooser: ((String, String) -> Void)?
 
+    /// Reports a peer connection the user asked for that did not come up (title, message).
+    var onConnectionFailure: ((String, String) -> Void)?
+
+    /// Public Directory peers the user asked to connect to, until the link is up or given up.
+    @State private(set) var connectingGuestPeerIDs: Set<String> = []
+
+    /// `P2PManager` and `p2p-bridge.mjs` drop a guest whose link is not up within 60 seconds
+    /// (`docs/P2P_PROTOCOL.md` §2.4). Both look every 5 seconds, so after 65 the attempt is gone
+    /// and the user can start a new one.
+    static let guestConnectTimeout: Duration = .seconds(65)
+
+    /// Text for the Directory list's Status column.
+    static func directoryStatus(peerID: String, snapshot: P2PSnapshot, connecting: Set<String>) -> String {
+        if snapshot.connectionStates[peerID]?.isConnected == true { return "Connected" }
+        if connecting.contains(peerID) { return "Connecting..." }
+        if snapshot.trustedPeers.contains(where: { $0.peerID == peerID }) { return "Trusted" }
+        if snapshot.outgoingRequests.contains(where: { $0.peerID == peerID }) { return "Requested" }
+        return "Online"
+    }
+
+    func directoryStatus(for card: DirectoryPeerCard) -> String {
+        Self.directoryStatus(peerID: card.peerID, snapshot: snapshot, connecting: connectingGuestPeerIDs)
+    }
+
     var visibility: PeerVisibility {
         let all = PeerVisibility.allCases
         let idx = Int(visibilityIndex)
@@ -678,28 +702,72 @@ final class P2PService {
             return
         }
         guard let mgr = manager else { return }
+        if card.isPublicOpen {
+            connectPublicGuest(card, manager: mgr)
+            return
+        }
         let noteToSend = customNote ?? self.note
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                if card.isPublicOpen {
-                    try await mgr.connectPublicGuest(peerID: card.peerID)
-                    self.setTransientFeedback("Connected to \(card.displayName) (Public Guest).")
-                } else {
-                    _ = try await mgr.sendTrustRequest(
-                        peerID: card.peerID,
-                        encryptionPublicKeyHex: card.encryptionPublicKeyHex,
-                        displayName: card.displayName,
-                        zoneName: card.zoneName,
-                        note: noteToSend
-                    )
-                    self.setTransientFeedback("Sent Trust Request to \(card.displayName).")
-                }
+                _ = try await mgr.sendTrustRequest(
+                    peerID: card.peerID,
+                    encryptionPublicKeyHex: card.encryptionPublicKeyHex,
+                    displayName: card.displayName,
+                    zoneName: card.zoneName,
+                    note: noteToSend
+                )
+                self.setTransientFeedback("Sent Trust Request to \(card.displayName).")
                 self.snapshot = await mgr.snapshot()
             } catch {
                 self.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Connects to a Public Directory peer and follows the attempt to its end. The manager returns
+    /// as soon as the hello is sent, long before the WebRTC link is up, and drops a link that
+    /// never comes up without an event. A peer from before inbox version 2 (§3.4) is listed like
+    /// any other, because the Directory card did not change, but ignores the hello.
+    private func connectPublicGuest(_ card: DirectoryPeerCard, manager mgr: P2PManager) {
+        let peerID = card.peerID
+        guard !connectingGuestPeerIDs.contains(peerID),
+              snapshot.connectionStates[peerID]?.isConnected != true else { return }
+        connectingGuestPeerIDs.insert(peerID)
+        appendLog(category: "Peer", target: card.displayName, message: "Connecting as Public Guest (\(card.fingerprint))...")
+        setTransientFeedback("Connecting to \(card.displayName)...")
+        let generation = lifecycleGeneration
+        Task { @MainActor [weak self] in
+            defer { self?.connectingGuestPeerIDs.remove(peerID) }
+            do {
+                try await mgr.connectPublicGuest(peerID: peerID)
+            } catch {
+                self?.reportGuestConnectionFailure(card, reason: error.localizedDescription)
+                return
+            }
+            let deadline = ContinuousClock.now + Self.guestConnectTimeout
+            while ContinuousClock.now < deadline {
+                let latest = await mgr.snapshot()
+                // Stopping Peer Sharing ends the attempt; that is not a failure to report.
+                guard let self, self.lifecycleGeneration == generation else { return }
+                if latest.connectionStates[peerID]?.isConnected == true {
+                    self.applySnapshot(latest)
+                    self.setTransientFeedback("Connected to \(card.displayName).")
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard let self, self.lifecycleGeneration == generation else { return }
+            self.reportGuestConnectionFailure(
+                card,
+                reason: "The peer did not answer. It may be offline, behind a firewall, or using an older version of AfterTalk."
+            )
+        }
+    }
+
+    private func reportGuestConnectionFailure(_ card: DirectoryPeerCard, reason: String) {
+        appendLog(category: "Peer", target: card.displayName, message: "Could not connect. \(reason)")
+        onConnectionFailure?("Could not connect to \u{201C}\(card.displayName)\u{201D}.", reason)
     }
 
     /// Format a 64-char hex Ed25519 public key into 16 readable 4-char uppercase groups across 2 lines

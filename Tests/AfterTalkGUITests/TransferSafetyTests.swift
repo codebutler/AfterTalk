@@ -199,6 +199,26 @@ struct TransferSafetyTests {
         #expect(service.statusError == damaged.localizedDescription)
     }
 
+    @Test("The Directory shows whether a connection is under way, up, or absent")
+    func directoryStatus() {
+        func status(_ state: PeerConnectionState?, connecting: Bool = false) -> String {
+            var states: [String: PeerConnectionState] = [:]
+            states["aa"] = state
+            return P2PService.directoryStatus(
+                peerID: "aa",
+                snapshot: P2PSnapshot(connectionStates: states),
+                connecting: connecting ? ["aa"] : []
+            )
+        }
+        #expect(status(nil) == "Online")
+        #expect(status(nil, connecting: true) == "Connecting...")
+        // Sending the hello is not a connection; only a link that is up is.
+        #expect(status(.connecting, connecting: true) == "Connecting...")
+        #expect(status(.connectedDirect(latencyMs: nil), connecting: true) == "Connected")
+        #expect(status(.connectedRelayed(latencyMs: 40)) == "Connected")
+        #expect(status(.offline) == "Online")
+    }
+
     @Test("MacIP and PPP callers get the ports the enabled services are set to")
     func ownServicePorts() {
         let proxy = RetroProxyService(), sharing = FileSharingService(), printing = PrintSharingService()

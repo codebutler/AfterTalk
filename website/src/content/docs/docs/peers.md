@@ -15,6 +15,12 @@ Connections are end-to-end encrypted and isolated per peer. Friends who connect 
 4. In **Requests**, double-click the incoming request. Compare the public key fingerprint with your friend over the phone or another separate channel before approving it.
 5. Choose what to share: **AppleShare** for shared folders, **Printing** for virtual printers, or **Bridge Local Macs** so your friend’s Macs and your local Macs appear in each other’s Chooser. Click **Approve**.
 
+### Visit a public peer
+
+**Settings → Peers → Directory** lists people who are online now. Double-click one whose **Access** is **Public** and click **Connect** to visit as a guest, with no approval needed. The **Status** column changes to **Connecting…** and then **Connected**; double-click the peer again and click **Open in Chooser** to browse the folders it shares with everyone.
+
+If the peer doesn’t answer within about a minute, AfterTalk tells you. The peer may have just gone offline, be behind a firewall, or be running an older version of AfterTalk. In the Web Demo, reloading the page gets the latest version.
+
 ### Automatic Safe Local LAN Bridging
 
 When any trusted peer has **Bridge Local Macs** enabled, AfterTalk automatically starts a safe **soft-seed** local AppleTalk LAN bridge on your active local interface(s) (EtherTalk, LocalTalk over UDP, or TashTalk) — no manual AppleTalk Router setup required:

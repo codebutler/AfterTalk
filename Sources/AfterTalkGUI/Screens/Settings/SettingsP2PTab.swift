@@ -529,8 +529,6 @@ extension SettingsScreen {
                 } else {
                     ForEachIndex(0..<filtered.count) { i in
                         let card = filtered[i]
-                        let isTrusted = snap.trustedPeers.contains { $0.peerID == card.peerID }
-                        let isPending = snap.outgoingRequests.contains { $0.peerID == card.peerID }
                         let isSel = (p2p.selectedDirectoryIndex == Int32(i))
                         let textCol = UI.platinumRowTextColor(selected: isSel)
                         TableNextRow()
@@ -572,10 +570,10 @@ extension SettingsScreen {
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
-                        let statusStr = isTrusted ? "Trusted" : (isPending ? "Requested" : "Online")
+                        let statusStr = p2p.directoryStatus(for: card)
                         if isSel {
                             Text(statusStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        } else if isTrusted || isPending {
+                        } else if statusStr == "Trusted" || statusStr == "Requested" {
                             TextDisabled(statusStr)
                         } else {
                             Text(statusStr)
@@ -850,6 +848,8 @@ extension SettingsScreen {
             if let card = snap.directoryPeers.first(where: { $0.peerID == p2p.detailDirectoryPeerID }) {
                 let isTrusted = snap.trustedPeers.contains { $0.peerID == card.peerID }
                 let isPending = snap.outgoingRequests.contains { $0.peerID == card.peerID }
+                let isConnected = snap.connectionStates[card.peerID]?.isConnected == true
+                let isConnecting = p2p.connectingGuestPeerIDs.contains(card.peerID)
                 let modalW: Float = 444
                 let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
                 let valueFont = AppFonts.genevaList ?? AppFonts.geneva
@@ -871,6 +871,7 @@ extension SettingsScreen {
                 var metaRows: [(String, String)] = [
                     ("Access:", modeStr),
                     ("Zone:", zoneStr),
+                    ("Status:", p2p.directoryStatus(for: card)),
                 ]
                 if !card.note.isEmpty {
                     metaRows.append(("About:", card.note))
@@ -985,8 +986,15 @@ extension SettingsScreen {
                     InputTextWithHint("##p2p_dir_req_note", hint: "Optional message included with your request...", text: p2p.$directoryRequestNoteDraft)
                 }
 
-                if isTrusted || isPending {
+                if isTrusted || isPending || isConnected || isConnecting {
                     DialogButtonBar(
+                        leading: [
+                            DialogButton("Open in Chooser", minWidth: 128, enabled: isConnected) { [self] in
+                                p2p.showDirectoryDetailModal = false
+                                CloseCurrentPopup.now()
+                                appState.openChooserForP2PPeer(peerID: card.peerID, displayName: card.displayName)
+                            },
+                        ],
                         trailing: [
                             DialogButton("Done", minWidth: 80, isDefault: true) {
                                 p2p.showDirectoryDetailModal = false
