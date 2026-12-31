@@ -195,10 +195,10 @@ struct StopOrderTests {
         await core.stop(replyTimeout: .milliseconds(300))
         let took = ContinuousClock.now - started
         #expect(took < .seconds(8), "the stop took \(took)")
-        #expect(await closing.value == AFPServerResultCode.serverGoingDown.rawValue)
+        #expect(await closing.value == AFPResultCode.serverGoingDown.rawValue)
         #expect(await client.probe.wait(within: .seconds(5)) == .closedByServer)
         let order = wire.all
-        if let reply = order.firstIndex(of: .response(code: AFPServerResultCode.serverGoingDown.rawValue)),
+        if let reply = order.firstIndex(of: .response(code: AFPResultCode.serverGoingDown.rawValue)),
            let close = order.firstIndex(of: .closeSess) {
             #expect(reply < close, "\(order)")
         } else {
@@ -242,7 +242,7 @@ struct StopOrderTests {
         } catch AFPError.afpError(let c, _) {
             code = c
         }
-        #expect(code == AFPServerResultCode.serverGoingDown.rawValue)
+        #expect(code == AFPResultCode.serverGoingDown.rawValue)
         gate.open()
         try await closing.value
         await stopping.value

@@ -439,7 +439,7 @@ struct TimeMachineAFPTests {
         writeExtOver.append(contentsOf: be64Signed(Int64(chunk768K.count)))
         writeExtOver.append(contentsOf: be64Signed(Int64(chunk300K.count)))
         let writeExtOverResp = await send(Data(writeExtOver), writeData: chunk300K, to: handler, session: session)
-        #expect(writeExtOverResp.errorCode == AFPServerResultCode.diskFull.rawValue)
+        #expect(writeExtOverResp.errorCode == AFPResultCode.diskFull.rawValue)
 
         // Fill remaining 256 KiB exactly via classic FPWrite (0x21) -> succeeds
         let chunk256K = Data(repeating: 0xCC, count: 256 * 1024)
@@ -464,14 +464,14 @@ struct TimeMachineAFPTests {
         writeOneOver.append(contentsOf: be16(forkRef))
         writeOneOver.append(contentsOf: be32(UInt32(oneMiB)))
         writeOneOver.append(contentsOf: be32(1))
-        #expect(await send(Data(writeOneOver), writeData: Data([0xFF]), to: handler, session: session).errorCode == AFPServerResultCode.diskFull.rawValue)
+        #expect(await send(Data(writeOneOver), writeData: Data([0xFF]), to: handler, session: session).errorCode == AFPResultCode.diskFull.rawValue)
 
         // Extending fork via FPSetForkParms (0x1F) past quota fails with kFPDiskFull (-5008)
         var growForkReq: [UInt8] = [0x1F, 0x00]
         growForkReq.append(contentsOf: be16(forkRef))
         growForkReq.append(contentsOf: be16(0x0800)) // ExtDataForkLen
         growForkReq.append(contentsOf: be64Signed(Int64(oneMiB + 4096)))
-        #expect(await send(Data(growForkReq), to: handler, session: session).errorCode == AFPServerResultCode.diskFull.rawValue)
+        #expect(await send(Data(growForkReq), to: handler, session: session).errorCode == AFPResultCode.diskFull.rawValue)
 
         // Truncating fork to 512 KiB reclaims 512 KiB of quota
         var shrinkForkReq: [UInt8] = [0x1F, 0x00]
@@ -559,12 +559,12 @@ struct TimeMachineAFPTests {
         var syncBadID: [UInt8] = [0x4E, 0x00]
         syncBadID.append(contentsOf: be16(1))
         syncBadID.append(contentsOf: be32(1))
-        #expect(await send(Data(syncBadID), to: h32, session: s32).errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(await send(Data(syncBadID), to: h32, session: s32).errorCode == AFPResultCode.paramErr.rawValue)
 
         var syncMissingDir: [UInt8] = [0x4E, 0x00]
         syncMissingDir.append(contentsOf: be16(1))
         syncMissingDir.append(contentsOf: be32(9999))
-        #expect(await send(Data(syncMissingDir), to: h32, session: s32).errorCode == AFPServerResultCode.dirNotFound.rawValue)
+        #expect(await send(Data(syncMissingDir), to: h32, session: s32).errorCode == AFPResultCode.dirNotFound.rawValue)
 
         // Create Info.plist inside bundle, write via FPWriteExt, and durably sync via FPSyncFork (0x4F)
         var createFile: [UInt8] = [0x07, 0x00]
@@ -597,7 +597,7 @@ struct TimeMachineAFPTests {
 
         var syncBadFork: [UInt8] = [0x4F, 0x00]
         syncBadFork.append(contentsOf: be16(999))
-        #expect(await send(Data(syncBadFork), to: h32, session: s32).errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(await send(Data(syncBadFork), to: h32, session: s32).errorCode == AFPResultCode.paramErr.rawValue)
 
         // Verify bytes were persisted on disk
         let writtenOnDisk = try Data(contentsOf: rootDir.appendingPathComponent("Mac.sparsebundle/Info.plist"))
@@ -608,8 +608,8 @@ struct TimeMachineAFPTests {
         let h21 = AFPSessionHandler(session: s21, id: 2, config: config, volumes: [volume], shared: shared)
         #expect(await guestLogin(version: "AFPVersion 2.1", handler: h21, session: s21).errorCode == 0)
         #expect(await openVol(name: "TMVol", bitmap: 0x0020, handler: h21, session: s21).errorCode == 0)
-        #expect(await send(Data(syncRoot), to: h21, session: s21).errorCode == AFPServerResultCode.callNotSupported.rawValue)
-        #expect(await send(Data(syncForkReq), to: h21, session: s21).errorCode == AFPServerResultCode.callNotSupported.rawValue)
+        #expect(await send(Data(syncRoot), to: h21, session: s21).errorCode == AFPResultCode.callNotSupported.rawValue)
+        #expect(await send(Data(syncForkReq), to: h21, session: s21).errorCode == AFPResultCode.callNotSupported.rawValue)
     }
 
     @Test("FPGetSrvrInfo over TCP advertises AFP3.2 and required Time Machine server flags")

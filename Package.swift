@@ -475,7 +475,11 @@ var packageTargets: [Target] = [
     ),
     .testTarget(
         name: "AFPProtocolTests",
-        dependencies: ["AFPProtocol"]
+        dependencies: [
+            "AFPProtocol",
+            .product(name: "NIOCore", package: "swift-nio"),
+            .product(name: "NIOPosix", package: "swift-nio"),
+        ]
     ),
     .testTarget(
         name: "AfterTalkClientTests",

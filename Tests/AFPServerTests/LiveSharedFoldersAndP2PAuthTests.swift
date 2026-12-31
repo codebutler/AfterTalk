@@ -432,7 +432,7 @@ struct LiveSharedFoldersAndP2PAuthTests {
         )
         await lanHandler.run()
         try #require(lanSession.responses.count == 1)
-        #expect(lanSession.responses[0].errorCode == AFPServerResultCode.badUAM.rawValue)
+        #expect(lanSession.responses[0].errorCode == AFPResultCode.badUAM.rawValue)
 
         // C. Verified .p2pTrusted Guest login succeeds, sees ONLY PeerShare, mounts PeerShare, rejects LANOnly
         let trustedSession = OriginScriptedSession(
@@ -454,7 +454,7 @@ struct LiveSharedFoldersAndP2PAuthTests {
         #expect(trustedSession.responses[1].payload.count >= 5)
         #expect(trustedSession.responses[1].payload[4] == 1)
         #expect(trustedSession.responses[2].errorCode == 0)
-        #expect(trustedSession.responses[3].errorCode == AFPServerResultCode.accessDenied.rawValue)
+        #expect(trustedSession.responses[3].errorCode == AFPResultCode.accessDenied.rawValue)
 
         // D. Verified .p2pPublicGuest Guest login also succeeds when allowGuest == false
         let publicSession = OriginScriptedSession(

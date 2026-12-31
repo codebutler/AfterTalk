@@ -362,7 +362,7 @@ struct AFP3ServerTests {
         session: StubSession
     ) async throws -> AFPServerResponse {
         let stage1Resp = await send(buildLoginExt(version: version, uam: "DHX2", user: user), to: handler, session: session)
-        guard stage1Resp.errorCode == AFPServerResultCode.authContinue.rawValue else {
+        guard stage1Resp.errorCode == AFPResultCode.authContinue.rawValue else {
             return stage1Resp
         }
         let challenge = try DHX2Auth.parseStage1Reply(stage1Resp.payload)
@@ -374,7 +374,7 @@ struct AFP3ServerTests {
         stage2Body.append(contentsOf: clientSession.ma)
         stage2Body.append(contentsOf: encNonce)
         let stage2Resp = await send(buildLoginCont(id: challenge.id, payload: stage2Body), to: handler, session: session)
-        guard stage2Resp.errorCode == AFPServerResultCode.authContinue.rawValue else {
+        guard stage2Resp.errorCode == AFPResultCode.authContinue.rawValue else {
             return stage2Resp
         }
 
@@ -437,7 +437,7 @@ struct AFP3ServerTests {
             shared: AFPServerSharedState(users: config.users, volumes: [volume])
         )
         let aspExtResp = await send(buildLoginExt(version: "AFP3.2", uam: "No User Authent", user: ""), to: aspHandler, session: aspSession)
-        #expect(aspExtResp.errorCode == AFPServerResultCode.badVersNum.rawValue)
+        #expect(aspExtResp.errorCode == AFPResultCode.badVersNum.rawValue)
     }
 
     // MARK: - 2. End-to-End Loopback with AfterTalk's Own AFPClient (AFP 3.2 + DHX2 & AFP 3.1 + Guest)
@@ -508,7 +508,7 @@ struct AFP3ServerTests {
             try await badClient.login(username: "alice", password: "wrong-password")
             Issue.record("Expected DHX2 login with wrong password to throw")
         } catch AFPError.afpError(let code, _) {
-            #expect(code == AFPServerResultCode.userNotAuth.rawValue)
+            #expect(code == AFPResultCode.userNotAuth.rawValue)
         } catch {
             // Authentication failure wrapper is also acceptable
         }
@@ -550,11 +550,11 @@ struct AFP3ServerTests {
             shared: AFPServerSharedState(users: config.users, volumes: [volume])
         )
         let badVer = await send(buildLoginExt(version: "AFP2.2", uam: "DHX2", user: "bob"), to: lanHandler, session: lanSession)
-        #expect(badVer.errorCode == AFPServerResultCode.badVersNum.rawValue)
+        #expect(badVer.errorCode == AFPResultCode.badVersNum.rawValue)
 
         // B. Local LAN Guest via FPLoginExt is rejected with kFPBadUAM (-5002) when allowGuest == false
         let lanGuest = await send(buildLoginExt(version: "AFP3.2", uam: "No User Authent", user: ""), to: lanHandler, session: lanSession)
-        #expect(lanGuest.errorCode == AFPServerResultCode.badUAM.rawValue)
+        #expect(lanGuest.errorCode == AFPResultCode.badUAM.rawValue)
 
         // C. Verified P2P peer Guest bypass works identically over FPLoginExt!
         let p2pSession = StubSession(origin: .p2pTrusted(peerID: "peer-1", displayName: "Trusted Peer"))
@@ -567,10 +567,10 @@ struct AFP3ServerTests {
 
         // D. Unknown user & wrong password over DHX2 both fail with kFPUserNotAuth (-5023)
         let unknownResp = try await performDHX2LoginExt(user: "nobody", password: "any", handler: lanHandler, session: lanSession)
-        #expect(unknownResp.errorCode == AFPServerResultCode.userNotAuth.rawValue)
+        #expect(unknownResp.errorCode == AFPResultCode.userNotAuth.rawValue)
 
         let wrongPwdResp = try await performDHX2LoginExt(user: "bob", password: "wrong", handler: lanHandler, session: lanSession)
-        #expect(wrongPwdResp.errorCode == AFPServerResultCode.userNotAuth.rawValue)
+        #expect(wrongPwdResp.errorCode == AFPResultCode.userNotAuth.rawValue)
 
         // E. Correct DHX2 login succeeds, then 3-round-trip DHX2 FPChangePassword updates password
         let okResp = try await performDHX2LoginExt(user: "bob", password: "old-dhx2-password", handler: lanHandler, session: lanSession)
@@ -588,7 +588,7 @@ struct AFP3ServerTests {
 
         // RT 1: ID = 0
         let cp1 = await send(buildChangePwd(authInfo: [0x00, 0x00]), to: lanHandler, session: lanSession)
-        #expect(cp1.errorCode == AFPServerResultCode.authContinue.rawValue)
+        #expect(cp1.errorCode == AFPResultCode.authContinue.rawValue)
         let cpChallenge = try DHX2Auth.parseStage1Reply(cp1.payload)
         var cpClient = try DHX2Auth.createSession(from: cpChallenge)
         defer { cpClient.zeroFill() }
@@ -600,7 +600,7 @@ struct AFP3ServerTests {
         cp2Auth.append(contentsOf: cpClient.ma)
         cp2Auth.append(contentsOf: cpEncNonce)
         let cp2 = await send(buildChangePwd(authInfo: cp2Auth), to: lanHandler, session: lanSession)
-        #expect(cp2.errorCode == AFPServerResultCode.authContinue.rawValue)
+        #expect(cp2.errorCode == AFPResultCode.authContinue.rawValue)
         let (cpID2, cpServerNonce) = try DHX2Auth.processStage2Reply(cp2.payload, session: cpClient)
 
         // RT 3: ID2 || CAST128-CBC(K, C2SIV, (serverNonce+1)[16] || newPwd[256] || oldPwd[256])
@@ -626,7 +626,7 @@ struct AFP3ServerTests {
             shared: AFPServerSharedState(users: config.users, volumes: [volume])
         )
         let oldFail = try await performDHX2LoginExt(user: "bob", password: "old-dhx2-password", handler: freshHandler, session: freshSession)
-        #expect(oldFail.errorCode == AFPServerResultCode.userNotAuth.rawValue)
+        #expect(oldFail.errorCode == AFPResultCode.userNotAuth.rawValue)
         let newOk = try await performDHX2LoginExt(user: "bob", password: "brand-new-dhx2-password-2026", handler: freshHandler, session: freshSession)
         #expect(newOk.errorCode == 0)
     }
@@ -926,11 +926,11 @@ struct AFP3ServerTests {
 
         // Same fork overlapping -> kFPRangeOverlap (-5021)
         let overlapResp = await send(buildLockExt(flags: 0x00, ref: forkRef1, offset: bigOffset + 100, length: 100), to: handler1, session: session1)
-        #expect(overlapResp.errorCode == AFPServerResultCode.rangeOverlap.rawValue)
+        #expect(overlapResp.errorCode == AFPResultCode.rangeOverlap.rawValue)
 
         // Other session conflicting -> kFPLockErr (-5013)
         let conflictResp = await send(buildLockExt(flags: 0x00, ref: forkRef2, offset: bigOffset + 100, length: 100), to: handler2, session: session2)
-        #expect(conflictResp.errorCode == AFPServerResultCode.lockErr.rawValue)
+        #expect(conflictResp.errorCode == AFPResultCode.lockErr.rawValue)
 
         // Unlock exact range -> kFPNoErr (0-byte payload)
         let unlockResp = await send(buildLockExt(flags: 0x01, ref: forkRef1, offset: bigOffset, length: 4096), to: handler1, session: session1)
@@ -1105,7 +1105,7 @@ struct AFP3ServerTests {
         getLongName.append(contentsOf: pstr("notes.txt"))
 
         let r11 = await send(Data(getLongName), to: h11, session: s11)
-        #expect(r11.errorCode == AFPServerResultCode.bitmapErr.rawValue)
+        #expect(r11.errorCode == AFPResultCode.bitmapErr.rawValue)
 
         let r21 = await send(Data(getLongName), to: h21, session: s21)
         #expect(r21.errorCode == 0)
@@ -1128,17 +1128,17 @@ struct AFP3ServerTests {
         badPath21.append(contentsOf: be16(0x0100))
         badPath21.append(contentsOf: be16(0x0000))
         badPath21.append(contentsOf: utf8Path("notes.txt"))
-        #expect(await send(Data(badPath21), to: h21, session: s21).errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(await send(Data(badPath21), to: h21, session: s21).errorCode == AFPResultCode.paramErr.rawValue)
 
         // AFP 2.1 strictly rejects AFP 3.x commands (FPReadExt, FPEnumerateExt, FPGetSessionToken) with kFPCallNotSupported (-5024)
         var readExt21: [UInt8] = [0x3C, 0x00]
         readExt21.append(contentsOf: be16(1))
         readExt21.append(contentsOf: be64(0))
         readExt21.append(contentsOf: be64(10))
-        #expect(await send(Data(readExt21), to: h21, session: s21).errorCode == AFPServerResultCode.callNotSupported.rawValue)
+        #expect(await send(Data(readExt21), to: h21, session: s21).errorCode == AFPResultCode.callNotSupported.rawValue)
 
         let token21: [UInt8] = [0x40, 0x00, 0x00, 0x00]
-        #expect(await send(Data(token21), to: h21, session: s21).errorCode == AFPServerResultCode.callNotSupported.rawValue)
+        #expect(await send(Data(token21), to: h21, session: s21).errorCode == AFPResultCode.callNotSupported.rawValue)
     }
 
     // MARK: - 8. Live Third-Party AFP 3.2 Interop Regressions (GNOME gvfsd-afp & Netatalk afp_spectest)
@@ -1167,11 +1167,11 @@ struct AFP3ServerTests {
 
         // ThisUser == 0 must return kFPParamErr (-5019) per Inside AppleTalk p. 13-100 & Netatalk test75
         let noThisUser = Data([0x25, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01])
-        #expect(await send(noThisUser, to: h32, session: s32).errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(await send(noThisUser, to: h32, session: s32).errorCode == AFPResultCode.paramErr.rawValue)
 
         // Invalid bitmap bits (0x00FF) must return kFPBitmapErr (-5004)
         let badBitmap = Data([0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF])
-        #expect(await send(badBitmap, to: h32, session: s32).errorCode == AFPServerResultCode.bitmapErr.rawValue)
+        #expect(await send(badBitmap, to: h32, session: s32).errorCode == AFPResultCode.bitmapErr.rawValue)
 
         // GNOME gvfsd-afp & macOS afpfs mount request: ThisUser=1, bitmap=0x0007 (UID | GID | 16B UUID)
         let req07 = Data([0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07])
@@ -1189,7 +1189,7 @@ struct AFP3ServerTests {
         let s31 = StubSession(clientDescription: "afp31")
         let h31 = AFPSessionHandler(session: s31, id: 2, config: config, volumes: [volume], shared: shared)
         #expect(try await performDHX2LoginExt(version: "AFP3.1", user: "alice", password: "secret", handler: h31, session: s31).errorCode == 0)
-        #expect(await send(req07, to: h31, session: s31).errorCode == AFPServerResultCode.bitmapErr.rawValue)
+        #expect(await send(req07, to: h31, session: s31).errorCode == AFPResultCode.bitmapErr.rawValue)
 
         let req03 = Data([0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03])
         let resp03 = await send(req03, to: h31, session: s31)
@@ -1227,10 +1227,10 @@ struct AFP3ServerTests {
 
         // 2. FPCloseVol on an unopened volume returns kFPParamErr (-5019), and double-close returns -5019
         let closeVol1 = Data([0x02, 0x00, 0x00, 0x01])
-        #expect(await send(closeVol1, to: h1, session: s1).errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(await send(closeVol1, to: h1, session: s1).errorCode == AFPResultCode.paramErr.rawValue)
         #expect(await send(buildOpenVol(bitmap: 0x0021, name: "ShareName"), to: h1, session: s1).errorCode == 0)
         #expect(await send(closeVol1, to: h1, session: s1).errorCode == 0)
-        #expect(await send(closeVol1, to: h1, session: s1).errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(await send(closeVol1, to: h1, session: s1).errorCode == AFPResultCode.paramErr.rawValue)
 
         // Re-open for subsequent file/fork checks
         #expect(await send(buildOpenVol(bitmap: 0x0021, name: "ShareName"), to: h1, session: s1).errorCode == 0)
@@ -1248,7 +1248,7 @@ struct AFP3ServerTests {
         badFileBmp.append(contentsOf: be16(0xFFFF))
         badFileBmp.append(contentsOf: be16(0x0000))
         badFileBmp.append(contentsOf: utf8Path("test.bin"))
-        #expect(await send(Data(badFileBmp), to: h1, session: s1).errorCode == AFPServerResultCode.bitmapErr.rawValue)
+        #expect(await send(Data(badFileBmp), to: h1, session: s1).errorCode == AFPResultCode.bitmapErr.rawValue)
 
         // 4. Open data fork, verify 0-byte classic FPWrite succeeds and returns LastWritten == offset
         var openData: [UInt8] = [0x1A, 0x00]
@@ -1276,14 +1276,14 @@ struct AFP3ServerTests {
         wrongForkBmp.append(contentsOf: be16(dataForkRef))
         wrongForkBmp.append(contentsOf: be16(0x0400))
         wrongForkBmp.append(contentsOf: be32(0))
-        #expect(await send(Data(wrongForkBmp), to: h1, session: s1).errorCode == AFPServerResultCode.bitmapErr.rawValue)
+        #expect(await send(Data(wrongForkBmp), to: h1, session: s1).errorCode == AFPResultCode.bitmapErr.rawValue)
 
         //    - Signed negative 32-bit length (0x80000000) -> kFPParamErr (-5019)
         var negLen: [UInt8] = [0x1F, 0x00]
         negLen.append(contentsOf: be16(dataForkRef))
         negLen.append(contentsOf: be16(0x0200))
         negLen.append(contentsOf: be32(0x8000_0000))
-        #expect(await send(Data(negLen), to: h1, session: s1).errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(await send(Data(negLen), to: h1, session: s1).errorCode == AFPResultCode.paramErr.rawValue)
 
         //    - Set size to 1024, acquire byte-range lock on [0, 1024) on fork1, open fork2 and attempt truncate -> kFPLockErr (-5013)
         var set1024: [UInt8] = [0x1F, 0x00]
@@ -1306,7 +1306,7 @@ struct AFP3ServerTests {
         truncLocked.append(contentsOf: be16(dataForkRef2))
         truncLocked.append(contentsOf: be16(0x0200))
         truncLocked.append(contentsOf: be32(0))
-        #expect(await send(Data(truncLocked), to: h1, session: s1).errorCode == AFPServerResultCode.lockErr.rawValue)
+        #expect(await send(Data(truncLocked), to: h1, session: s1).errorCode == AFPResultCode.lockErr.rawValue)
 
         // 6. FPDisconnectOldSession (0x41): Guest cannot disconnect registered user's token (-5014 kFPMiscErr),
         //    while a second session for the same user disconnects the prior session cleanly.
@@ -1332,7 +1332,7 @@ struct AFP3ServerTests {
         guestLogin.append(contentsOf: pstr("AFP3.2"))
         guestLogin.append(contentsOf: pstr("No User Authent"))
         #expect(await send(Data(guestLogin), to: hGuest, session: sGuest).errorCode == 0)
-        #expect(await send(Data(discReq), to: hGuest, session: sGuest).errorCode == AFPServerResultCode.miscErr.rawValue)
+        #expect(await send(Data(discReq), to: hGuest, session: sGuest).errorCode == AFPResultCode.miscErr.rawValue)
         // Token must still be intact after rejected cross-user attempt
         #expect(shared.sessionTokenRecord(for: Data(tokBytes))?.sessionID == 1)
 

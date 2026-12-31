@@ -727,6 +727,16 @@ struct AFPResultCodeTests {
         #expect(code.description == description)
     }
 
+    @Test("A server sends only error codes that are meant for clients")
+    func serverErrors() {
+        #expect(AFPResultCode(serverError: -5000) == .accessDenied)
+        #expect(AFPResultCode(serverError: -5048) == .callNotAllowed)
+        // Success, codes of the AppleShare client itself, and numbers that are no AFP code.
+        for value in [0, -5061, -5062, -5063, -5049, -2, 7] as [Int32] {
+            #expect(AFPResultCode(serverError: value) == nil, "\(value)")
+        }
+    }
+
     // MARK: - Raw Value Round Trip Tests
 
     @Test("Raw value round trip for all codes")
