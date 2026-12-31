@@ -42,12 +42,12 @@ public struct MountPlatformLabels: Sendable, Equatable {
         platform == .macOS
     }
 
-    /// Title of Settings tab #1 (`Finder` on macOS, `FUSE Mounts` on Linux).
+    /// Title of Settings tab #1 (`Finder` on macOS, `FUSE Mounts` on Linux, `Volumes` in a browser).
     public var settingsTabTitle: String {
         switch platform {
         case .macOS: return "Finder"
         case .linux: return "FUSE Mounts"
-        case .web: return "Finder"
+        case .web: return "Volumes"
         }
     }
 
@@ -84,7 +84,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         switch platform {
         case .macOS: return "Finder Settings..."
         case .linux: return "FUSE Mount Settings..."
-        case .web: return "Finder Settings..."
+        case .web: return "Volume Settings..."
         }
     }
 
@@ -150,7 +150,7 @@ public struct MountPlatformLabels: Sendable, Equatable {
         switch platform {
         case .macOS: return "Finder Settings..."
         case .linux: return "FUSE Settings..."
-        case .web: return "Finder Settings..."
+        case .web: return "Volume Settings..."
         }
     }
 

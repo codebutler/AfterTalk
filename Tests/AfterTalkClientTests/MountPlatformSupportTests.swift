@@ -32,6 +32,9 @@ struct MountPlatformSupportTests {
         #expect(labels.mountDestinationName == "Desktop")
 
         let mountStrings = [
+            labels.settingsTabTitle,
+            labels.toolbarSettingsItem,
+            labels.volumeSelectSettingsButton,
             labels.mountDestinationName,
             labels.toolbarTooltipEmpty,
             labels.toolbarTooltipMounted(count: 1),
