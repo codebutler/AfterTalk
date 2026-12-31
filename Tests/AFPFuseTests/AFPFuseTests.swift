@@ -868,6 +868,35 @@ struct AFPFuseEndToEndTests {
 
 // MARK: - Served forks when descriptors run out
 
+private extension LocalForkHandle {
+    /// Returns 0 if the fork reads as empty while the process can't open any file.
+    ///
+    /// All in one step on the fork's own queue, with the limit put back right after: once a second libdispatch opens
+    /// `/proc/self/task/<id>/stat` for its busy threads, and ends the process with SIGILL when it can't. With task
+    /// switches in between, a slow machine gave it the time to do so.
+    func readWithoutDescriptors() async throws -> Int32 {
+        var limit = rlimit(rlim_cur: 0, rlim_max: 0)
+        #if canImport(Glibc)
+        let resource = __rlimit_resource_t(RLIMIT_NOFILE.rawValue)
+        #else
+        let resource = RLIMIT_NOFILE
+        #endif
+        guard getrlimit(resource, &limit) == 0 else { return 2 }
+        let usual = limit
+        limit.rlim_cur = 0
+        guard setrlimit(resource, &limit) == 0 else { return 3 }
+        defer {
+            limit = usual
+            _ = setrlimit(resource, &limit)
+        }
+        guard open("/dev/null", O_RDONLY) < 0 else { return 3 }
+        try openNow()
+        let content = try await read(offset: 0, length: 16)
+        let length = try await getLength()
+        return content.isEmpty && length == 0 ? 0 : 4
+    }
+}
+
 /// Here and not in AFPServerTests: a process being started briefly holds copies of the parent's
 /// open files, and with them the locks that the volume store tests there take and release.
 @Suite("Served forks without file descriptors")
@@ -881,17 +910,7 @@ struct LocalForkDescriptorTests {
             )
             // libdispatch opens its own descriptors at the first timer and crashes when it can't.
             try await Task.sleep(for: .milliseconds(1))
-            var limit = rlimit(rlim_cur: 0, rlim_max: 0)
-            #if canImport(Glibc)
-            let resource = __rlimit_resource_t(RLIMIT_NOFILE.rawValue)
-            #else
-            let resource = RLIMIT_NOFILE
-            #endif
-            guard getrlimit(resource, &limit) == 0 else { exit(2) }
-            limit.rlim_cur = 0
-            guard setrlimit(resource, &limit) == 0, open("/dev/null", O_RDONLY) < 0 else { exit(3) }
-            try await fork.openNow()
-            guard try await fork.read(offset: 0, length: 16).isEmpty, try await fork.getLength() == 0 else { exit(4) }
+            exit(try await fork.readWithoutDescriptors())
         }
     }
 }
