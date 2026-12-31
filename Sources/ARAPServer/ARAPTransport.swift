@@ -576,8 +576,10 @@ public actor ARAPServer {
     // MARK: - SwiftNIO TCP Listener (WiModem232 / Emulator Serial-over-TCP)
 
     private func startTCPListener(host: String, port: UInt16) async throws {
+        // Belongs to this start until the port is open: SwiftNIO never finishes a bind whose event
+        // loop is shut down in the meantime, so `stop()` must not see it before.
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        self.eventLoopGroup = group
+        let gen = lifecycleGeneration
 
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 32)
@@ -606,7 +608,15 @@ public actor ARAPServer {
             // Detects peers that vanished, also in modem command mode, where nothing is sent.
             .childChannelOption(ChannelOptions.socketOption(.so_keepalive), value: 1)
 
-        let channel = try await bootstrap.bind(host: host, port: Int(port)).get()
+        let channel: any Channel
+        do {
+            channel = try await bootstrap.bind(host: host, port: Int(port)).get()
+            guard lifecycleGeneration == gen else { throw CancellationError() }
+        } catch {
+            try? await group.shutdownGracefully()
+            throw error
+        }
+        self.eventLoopGroup = group
         self.tcpServerChannel = channel
         if let local = channel.localAddress {
             self.tcpBoundAddress = "\(local.ipAddress ?? host):\(local.port ?? Int(port))"

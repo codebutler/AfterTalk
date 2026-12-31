@@ -44,9 +44,7 @@ final class FileSharingService {
         ]
     )
 
-    var runToken: UInt64 = 0
-    /// The previous server closing its ports; the next start waits for it.
-    var pendingStop: Task<Void, Never>?
+    let runner = ServiceRunner()
 
     @State var serverName: String = Host.current().localizedName ?? AFPServerConfig.Defaults.serverName
     /// A persisted picker choice distinct from the empty (automatic) interface.
@@ -124,7 +122,6 @@ final class FileSharingService {
     /// not erased by the next unrelated settings change.
     private var storedPassword = ""
     var serverCore: AFPServerCore?
-    var serverTask: Task<Void, Never>?
     /// Maps each `SharedVolumeConfig.id` to its live AFP `VolumeID` while `serverCore` is running.
     var liveVolumeIDs: [UUID: UInt16] = [:]
     /// Thread-safe live metadata table queried by `P2PManager.makeAFPAccessResolver`.
@@ -921,7 +918,7 @@ final class FileSharingService {
             ? AFPServerConfig.Defaults.serverName
             : serverName.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        startNativeFileSharing(
+        startServer(
             interfaceName: interfaceName,
             useAppleTalk: useAppleTalk,
             useXPC: useXPC,
@@ -976,25 +973,22 @@ final class FileSharingService {
     }
 
     func stop(persistStop: Bool = true) {
-        runToken &+= 1
         if persistStop {
             autoStart = false
             persistConfig()
         }
-        let core = serverCore
-        let running = serverTask
-        running?.cancel()
-        serverTask = nil
-        if core != nil || running != nil {
-            let earlier = pendingStop
-            pendingStop = Task {
-                await earlier?.value
-                await core?.stop()
-                await running?.value
-            }
-        }
-        resetRunState()
+        showStopped()
         statusMessage = "AppleShare is off."
+        runner.stop()
+    }
+
+    /// Shows a server that has ended by itself, or never started.
+    func showEnded(_ error: (any Error)?) {
+        showStopped()
+        if let error {
+            errorMessage = PlatinumForm.friendlyError(error)
+        }
+        statusMessage = errorMessage.isEmpty ? "AppleShare is off." : "AppleShare stopped."
     }
 
     /// Stops the server and starts it again with the options it was started with.
@@ -1007,7 +1001,7 @@ final class FileSharingService {
     }
 
     /// Clears what is shown and kept about a running server.
-    func resetRunState() {
+    private func showStopped() {
         let hadServer = serverCore != nil
         serverCore = nil
         liveVolumeIDs.removeAll()
@@ -1036,6 +1030,6 @@ final class FileSharingService {
         } else {
             await core.stop()
         }
-        await serverTask?.value
+        await runner.waitUntilStopped()
     }
 }

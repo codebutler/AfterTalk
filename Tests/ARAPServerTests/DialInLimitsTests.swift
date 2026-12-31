@@ -516,6 +516,20 @@ struct DialInLimitsTests {
         func close() async {}
     }
 
+    @Test("A server that is stopped while it starts does not hang", .timeLimit(.minutes(1)))
+    func stoppedWhileStarting() async {
+        for attempt in 0..<300 {
+            let server = ARAPServer(configuration: ARAPServerConfiguration(protocolMode: .arap, tcpPort: 0))
+            let start = Task { try await server.start() }
+            try? await Task.sleep(for: .microseconds(attempt % 30 * 20))
+            await server.stop()
+            _ = await start.result
+            // The start can also come after the stop.
+            await server.stop()
+            #expect(await !server.snapshot().isRunning)
+        }
+    }
+
     @Test("A device that does not open leaves no session behind")
     func failedStart() async throws {
         let server = ARAPServer(configuration: ARAPServerConfiguration(tcpPort: 0))

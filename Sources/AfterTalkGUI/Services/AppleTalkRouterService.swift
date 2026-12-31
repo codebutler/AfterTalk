@@ -324,8 +324,7 @@ final class AppleTalkRouterService {
     private var previousActivePorts: Set<String> = []
 
     private var router: AppleTalkRouter?
-    private var pollTask: Task<Void, Never>?
-    private var startTask: Task<Void, Never>?
+    private let runner = ServiceRunner()
     /// Invoked before a user-configured router opens local ports so P2P's auto-managed
     /// `.softSeed` bridge yields any shared interfaces (e.g. TashTalk USB serial) cleanly.
     var onRouterWillStart: (() async -> Void)?
@@ -636,9 +635,6 @@ final class AppleTalkRouterService {
         return true
     }
 
-    private var runToken: UInt64 = 0
-    private var pendingStopTask: Task<Void, Never>?
-
     func start() {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
@@ -667,9 +663,6 @@ final class AppleTalkRouterService {
 
             let customPorts = PlatformBridge.makeCustomRouterPorts(for: routerConfig.ports)
             let instance = AppleTalkRouter(config: routerConfig, ports: customPorts)
-            runToken &+= 1
-            let myToken = runToken
-            let priorStop = pendingStopTask
             self.router = instance
             self.autoStart = true
             UserDefaults.standard.set(true, forKey: Self.autoStartDefaultsKey)
@@ -683,46 +676,29 @@ final class AppleTalkRouterService {
                 message: "Starting AppleTalk Router with \(PlatinumForm.plural(builtConfigs.count, "port"))..."
             )
 
-            startTask = Task { @MainActor [weak self] in
-                if let priorStop {
-                    await priorStop.value
-                }
-                guard let self, self.runToken == myToken, !Task.isCancelled else { return }
-                do {
-                    if let willStart = self.onRouterWillStart {
-                        await willStart()
-                    }
-                    guard self.runToken == myToken, !Task.isCancelled else { return }
-                    try await instance.start()
-                    guard self.runToken == myToken, !Task.isCancelled else {
-                        await instance.stop()
-                        return
-                    }
-                    self.isStarting = false
-                    self.isRunning = true
-                    let initialSnap = await instance.snapshot()
-                    guard self.runToken == myToken, !Task.isCancelled else {
-                        await instance.stop()
-                        return
-                    }
-                    self.applyPolledSnapshot(initialSnap, initial: true)
-                    self.appendLog(
-                        category: "Router",
-                        source: "Core",
-                        message: "Router started, \(PlatinumForm.plural(initialSnap.ports.count, "port")), \(PlatinumForm.plural(initialSnap.routes.count, "route")), \(PlatinumForm.plural(initialSnap.zones.count, "zone"))."
-                    )
-                    self.onRouterStateChanged?(instance)
-                    self.startPolling(instance, token: myToken)
-                } catch {
-                    guard self.runToken == myToken else { return }
-                    self.isStarting = false
-                    self.isRunning = false
-                    self.router = nil
-                    self.snapshot = .stopped
+            runner.start { [self] run in
+                await onRouterWillStart?()
+                try run.checkWanted()
+                run.onStop { await instance.stop() }
+                try await instance.start()
+                let initial = await instance.snapshot()
+                try run.checkWanted()
+                isStarting = false
+                isRunning = true
+                applyPolledSnapshot(initial, initial: true)
+                appendLog(
+                    category: "Router",
+                    source: "Core",
+                    message: "Router started, \(PlatinumForm.plural(initial.ports.count, "port")), \(PlatinumForm.plural(initial.routes.count, "route")), \(PlatinumForm.plural(initial.zones.count, "zone"))."
+                )
+                onRouterStateChanged?(instance)
+                await run.poll { await instance.snapshot() } show: { applyPolledSnapshot($0) }
+            } ended: { [self] error in
+                showStopped()
+                if let error {
                     let friendly = PlatinumForm.friendlyError(error.localizedDescription)
-                    self.errorMessage = friendly
-                    self.appendLog(category: "Error", source: "Core", message: friendly)
-                    self.onRouterStateChanged?(nil)
+                    errorMessage = friendly
+                    appendLog(category: "Error", source: "Core", message: friendly)
                 }
             }
         } catch {
@@ -732,35 +708,27 @@ final class AppleTalkRouterService {
     }
 
     func stop(persistStop: Bool = true) {
-        runToken &+= 1
         let wasActive = isRunning || isStarting
         if persistStop {
             autoStart = false
             UserDefaults.standard.set(false, forKey: Self.autoStartDefaultsKey)
         }
-        startTask?.cancel()
-        startTask = nil
-        pollTask?.cancel()
-        pollTask = nil
+        showStopped()
+        if wasActive {
+            appendLog(category: "Router", source: "Core", message: "AppleTalk Router stopped.")
+        }
+        runner.stop()
+    }
+
+    private func showStopped() {
         previousRouteStates.removeAll()
         previousZoneNames.removeAll()
         previousActivePorts.removeAll()
-
-        let active = router
         router = nil
         onRouterStateChanged?(nil)
         isStarting = false
         isRunning = false
         snapshot = .stopped
-        if wasActive {
-            appendLog(category: "Router", source: "Core", message: "AppleTalk Router stopped.")
-        }
-
-        if let active {
-            pendingStopTask = Task {
-                await active.stop()
-            }
-        }
     }
 
     func broadcastRTMPNow() async {
@@ -845,19 +813,6 @@ final class AppleTalkRouterService {
         previousZoneNames = nextZones
 
         self.snapshot = next
-    }
-
-    private func startPolling(_ instance: AppleTalkRouter, token myToken: UInt64) {
-        pollTask?.cancel()
-        pollTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                guard !Task.isCancelled, let self, self.runToken == myToken, self.isRunning else { break }
-                let polled = await instance.snapshot()
-                guard !Task.isCancelled, self.runToken == myToken, self.isRunning else { break }
-                self.applyPolledSnapshot(polled)
-            }
-        }
     }
 
     private func nextAvailableNetworkBase() -> Int {

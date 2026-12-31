@@ -112,16 +112,20 @@ func aftertalk_print_job_status(
 
 // MARK: - PrintSharingService WASI Backend
 
-private final class WASIPrintSharingRuntime {
-    var lprServer: WASILPRServer?
-}
-
 extension PrintSharingService {
-    private var wasiRuntime: WASIPrintSharingRuntime {
-        if let existing = platformRuntime as? WASIPrintSharingRuntime { return existing }
-        let created = WASIPrintSharingRuntime()
-        platformRuntime = created
-        return created
+    /// The demo page starts its printer itself.
+    static let startsAgainAtLaunch = false
+    /// The virtual network has no free port to choose from.
+    static let ephemeralLPRPort = LPRConstants.defaultPort
+
+    static func usableInterfaces(_ available: [String]) -> [String] { ["wasm0"] }
+
+    /// The browser always offers finished PDFs as downloads.
+    func prepareOutput() throws {
+        destinationKind = PrintDestinationKind.savePDF.rawValue
+        if outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            outputDirectory = "/Downloads/AfterTalk Prints"
+        }
     }
 
     /// Sanitizes a PostScript `%%Title:` or fallback job name into a clean `.pdf` download filename.
@@ -180,7 +184,7 @@ extension PrintSharingService {
         return str
     }
 
-    /// Starts real AppleTalk PAP virtual printer(s) (`PAPMultiPrinterServer` / `PAPServer`)
+    /// Runs real AppleTalk PAP virtual printer(s) (`PAPMultiPrinterServer` / `PAPServer`)
     /// directly on `WASIVirtualEnvironment.node` (`wasm0`), registering `<PrinterName>:<NBPType>@*`
     /// on the node's Names Information Socket (DDP socket 2; *Inside AppleTalk, 2nd Ed.*
     /// Ch. 7 pp. 7-9–7-18, Ch. 10 pp. 10-4–10-20, Ch. 14 pp. 14-7–14-33).
@@ -189,329 +193,192 @@ extension PrintSharingService {
     /// `aftertalk_print_job_received` for lazy-loaded Ghostscript WASM conversion to PDF;
     /// ImageWriter II/LQ and HP DeskWriter jobs are decoded in pure Swift to PDF 1.4 before
     /// delivery to the same browser PDF download/cache pipeline.
-    func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
-        _ = useXPC
-        guard !isRunning, !isStarting else { return }
-        errorMessage = ""
-
-        let selectedTypes = enabledPrinterTypes
-        let lprEnabled = enableLPR
-        guard !selectedTypes.isEmpty || lprEnabled else {
-            errorMessage = "Enable at least one virtual AppleTalk printer type or LPR (TCP/IP)."
-            return
-        }
-
-        let requestedLPRPort: UInt16
-        if lprEnabled {
-            if let parsed = parsedLPRPort {
-                requestedLPRPort = parsed
-            } else if allowEphemeralPort && lprPort.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
-                requestedLPRPort = LPRConstants.defaultPort
-            } else {
-                errorMessage = "Enter a valid LPR TCP port (1–65535)."
-                return
+    func serve(
+        _ run: ServiceRunner.Run,
+        configuration: PrintServerServiceConfiguration,
+        interface: String,
+        useXPC: Bool
+    ) async throws {
+        if configuration.enableLPR {
+            let printerName = configuration.printerName
+            let lprCallback: @Sendable (LPRReceivedJob) async -> Void = { [weak self] job in
+                let title = job.title
+                let suggestedFilename = Self.makeSafePDFFilename(title: title, printerName: printerName)
+                let prepared = WASILPRServer.prepareBrowserPayload(for: job)
+                let initialDetail = prepared.payloadKind == "pdf"
+                    ? "Preparing PDF..."
+                    : "Converting PostScript to PDF with Ghostscript..."
+                let record = ReceivedPrintJobRecord(
+                    id: job.id,
+                    title: title,
+                    fromAddress: job.peerAddress,
+                    byteCount: job.data.count,
+                    receivedAt: job.receivedAt,
+                    format: "Converting...",
+                    detail: initialDetail,
+                    outputPath: nil,
+                    transport: .lpr,
+                    printerType: .laserWriter,
+                    userHost: job.userHostDisplay,
+                    queue: job.effectiveQueue
+                )
+                await MainActor.run { [weak self] in
+                    self?.recordReceivedJob(record)
+                    let metaJSON = Self.encodeMetaJSON(PrintJobBridgeMeta(
+                        jobID: job.id.uuidString,
+                        printerName: printerName,
+                        printerType: ClassicPrinterType.laserWriter.rawValue,
+                        documentTitle: title,
+                        suggestedFilename: suggestedFilename,
+                        fromAddress: job.userHostDisplay,
+                        payloadKind: prepared.payloadKind
+                    ))
+                    WASIAssetRegistry.notifyPrintJobReceived(metaJSON: metaJSON, data: prepared.payloadData)
+                }
             }
-        } else {
-            requestedLPRPort = LPRConstants.defaultPort
+
+            let lpr = WASILPRServer(
+                printerName: printerName,
+                port: configuration.lprPort,
+                onJobReceived: lprCallback
+            )
+            run.onStop { await lpr.stop() }
+            let port = try await lpr.start()
+            try run.checkWanted()
+            showLPR(lpr, host: "10.0.2.1", port: port)
         }
 
-        let validInterfaces = availableInterfaces.filter { $0 == "wasm0" }
-        let interfaceName = validInterfaces.first ?? "wasm0"
-        selectedInterface = interfaceName
-        // Browser print server always delivers converted PDFs to the user.
-        destinationKind = PrintDestinationKind.savePDF.rawValue
-        if outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            outputDirectory = "/Downloads/AfterTalk Prints"
-        }
+        let printers = configuration.buildPAPConfigurations()
+        if !interface.isEmpty && !printers.isEmpty {
+            // Ensure AfterTalk's EtherTalk Phase 2 node has completed AARP address acquisition
+            // before opening PAP Session Listening Sockets and registering NBP names.
+            _ = try await WASIVirtualEnvironment.node.start()
+            try run.checkWanted()
 
-        let cleanName = printerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveBaseName = cleanName.isEmpty ? PrintServerServiceConfiguration.Defaults.printerName : cleanName
-        let serviceConfig = PrintServerServiceConfiguration(
-            printerName: effectiveBaseName,
-            printerTypes: selectedTypes,
-            zone: zone,
-            maxConcurrentJobs: maxConcurrentJobs,
-            greenBarPaper: imageWriterGreenBar,
-            enableLPR: lprEnabled,
-            lprOnly: selectedTypes.isEmpty && lprEnabled,
-            lprBindHost: "10.0.2.1",
-            lprPort: requestedLPRPort,
-            idleStatus: idleStatus,
-            busyStatus: busyStatus
-        )
-        let papConfigs = serviceConfig.buildPAPConfigurations()
-        let greenBar = imageWriterGreenBar
-        let runtime = wasiRuntime
+            let resolver = peerNameResolver
+            let greenBar = configuration.greenBarPaper
+            let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
+                let rawTitle = job.metadata.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = (rawTitle?.isEmpty == false) ? rawTitle! : "\(job.printerType.displayName) Job"
+                let peerName = await resolver?(job.sourceAddress)
+                let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                let suggestedFilename = Self.makeSafePDFFilename(title: rawTitle, printerName: job.printerName)
 
-        isStarting = true
-        statusMessage = selectedTypes.isEmpty
-            ? "Starting LPR server on 10.0.2.1:\(requestedLPRPort)..."
-            : "Starting virtual printer(s) on \(interfaceName)..."
+                // Determine payload kind: LaserWriter jobs carry raw PostScript for in-browser
+                // Ghostscript WASM conversion; raster classic printers decode in pure Swift to PDF.
+                let payloadKind: String
+                let payloadData: Data
+                let initialFormat: String
+                let initialDetail: String
+                var conversionError: String? = nil
 
-        serverTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let resolver = self.peerNameResolver
-            var activePAP: PAPMultiPrinterServer?
-            var activeLPR: WASILPRServer?
-
-            do {
-                if lprEnabled {
-                    let lprCallback: @Sendable (LPRReceivedJob) async -> Void = { [weak self] job in
-                        let title = job.title
-                        let suggestedFilename = Self.makeSafePDFFilename(title: title, printerName: effectiveBaseName)
-                        let prepared = WASILPRServer.prepareBrowserPayload(for: job)
-                        let initialDetail = prepared.payloadKind == "pdf"
-                            ? "Preparing PDF..."
-                            : "Converting PostScript to PDF with Ghostscript..."
-                        let record = ReceivedPrintJobRecord(
-                            id: job.id,
-                            title: title,
-                            fromAddress: job.peerAddress,
-                            byteCount: job.data.count,
-                            receivedAt: job.receivedAt,
-                            format: "Converting...",
-                            detail: initialDetail,
-                            outputPath: nil,
-                            transport: .lpr,
-                            printerType: .laserWriter,
-                            userHost: job.userHostDisplay,
-                            queue: job.effectiveQueue
+                switch job.printerType {
+                case .laserWriter:
+                    payloadKind = "postscript"
+                    payloadData = job.data
+                    initialFormat = "Converting..."
+                    initialDetail = "Converting PostScript to PDF with Ghostscript..."
+                case .imageWriterII, .imageWriterLQ:
+                    let decoder = ImageWriterDecoder(
+                        options: ImageWriterDecoderOptions(
+                            model: job.printerType == .imageWriterLQ ? .imageWriterLQ : .imageWriterII,
+                            greenBarPaper: greenBar
                         )
-                        await MainActor.run { [weak self] in
-                            self?.recordReceivedJob(record)
-                            let metaJSON = Self.encodeMetaJSON(PrintJobBridgeMeta(
-                                jobID: job.id.uuidString,
-                                printerName: effectiveBaseName,
-                                printerType: ClassicPrinterType.laserWriter.rawValue,
-                                documentTitle: title,
-                                suggestedFilename: suggestedFilename,
-                                fromAddress: job.userHostDisplay,
-                                payloadKind: prepared.payloadKind
-                            ))
-                            WASIAssetRegistry.notifyPrintJobReceived(metaJSON: metaJSON, data: prepared.payloadData)
-                        }
-                    }
-
-                    let lpr = WASILPRServer(
-                        printerName: effectiveBaseName,
-                        port: requestedLPRPort,
-                        onJobReceived: lprCallback
                     )
-                    let boundPort = try await lpr.start()
-                    activeLPR = lpr
-                    runtime.lprServer = lpr
-                    self.boundLPRPort = boundPort
-                    self.boundLPRAddress = "10.0.2.1:\(boundPort)"
+                    let decoded = decoder.decode(job.data)
+                    if !decoded.pages.isEmpty {
+                        payloadKind = "pdf"
+                        payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
+                        initialFormat = "Converting..."
+                        initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
+                    } else {
+                        payloadKind = "error"
+                        payloadData = Data()
+                        initialFormat = "Error"
+                        initialDetail = "ImageWriter job produced no printable pages."
+                        conversionError = initialDetail
+                    }
+                case .deskWriter:
+                    let decoded = PCL3Decoder().decode(job.data)
+                    if !decoded.pages.isEmpty {
+                        payloadKind = "pdf"
+                        payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
+                        initialFormat = "Converting..."
+                        initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
+                    } else {
+                        payloadKind = "error"
+                        payloadData = Data()
+                        initialFormat = "Error"
+                        initialDetail = "DeskWriter PCL3 job produced no printable pages."
+                        conversionError = initialDetail
+                    }
+                case .styleWriter:
+                    let decoded = StyleWriterDecoder().decode(job.data)
+                    if !decoded.pages.isEmpty {
+                        payloadKind = "pdf"
+                        payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
+                        initialFormat = "Converting..."
+                        initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
+                    } else {
+                        payloadKind = "error"
+                        payloadData = Data()
+                        initialFormat = "Error"
+                        initialDetail = "StyleWriter job could not be converted to PDF."
+                        conversionError = initialDetail
+                    }
                 }
 
-                if !papConfigs.isEmpty {
-                    // Ensure AfterTalk's EtherTalk Phase 2 node has completed AARP address acquisition
-                    // before opening PAP Session Listening Sockets and registering NBP names.
-                    _ = try await WASIVirtualEnvironment.node.start()
-                    guard !Task.isCancelled else { throw CancellationError() }
+                let record = ReceivedPrintJobRecord(
+                    id: job.id,
+                    title: title,
+                    fromAddress: from,
+                    byteCount: job.data.count,
+                    receivedAt: job.receivedAt,
+                    format: initialFormat,
+                    detail: initialDetail,
+                    outputPath: nil,
+                    transport: .pap,
+                    printerType: job.printerType
+                )
 
-                    let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
-                        let rawTitle = job.metadata.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let title = (rawTitle?.isEmpty == false) ? rawTitle! : "\(job.printerType.displayName) Job"
-                        let peerName = await resolver?(job.sourceAddress)
-                        let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                        let suggestedFilename = Self.makeSafePDFFilename(title: rawTitle, printerName: job.printerName)
-
-                        // Determine payload kind: LaserWriter jobs carry raw PostScript for in-browser
-                        // Ghostscript WASM conversion; raster classic printers decode in pure Swift to PDF.
-                        let payloadKind: String
-                        let payloadData: Data
-                        let initialFormat: String
-                        let initialDetail: String
-                        var conversionError: String? = nil
-
-                        switch job.printerType {
-                        case .laserWriter:
-                            payloadKind = "postscript"
-                            payloadData = job.data
-                            initialFormat = "Converting..."
-                            initialDetail = "Converting PostScript to PDF with Ghostscript..."
-                        case .imageWriterII, .imageWriterLQ:
-                            let decoder = ImageWriterDecoder(
-                                options: ImageWriterDecoderOptions(
-                                    model: job.printerType == .imageWriterLQ ? .imageWriterLQ : .imageWriterII,
-                                    greenBarPaper: greenBar
-                                )
-                            )
-                            let decoded = decoder.decode(job.data)
-                            if !decoded.pages.isEmpty {
-                                payloadKind = "pdf"
-                                payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
-                                initialFormat = "Converting..."
-                                initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
-                            } else {
-                                payloadKind = "error"
-                                payloadData = Data()
-                                initialFormat = "Error"
-                                initialDetail = "ImageWriter job produced no printable pages."
-                                conversionError = initialDetail
-                            }
-                        case .deskWriter:
-                            let decoded = PCL3Decoder().decode(job.data)
-                            if !decoded.pages.isEmpty {
-                                payloadKind = "pdf"
-                                payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
-                                initialFormat = "Converting..."
-                                initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
-                            } else {
-                                payloadKind = "error"
-                                payloadData = Data()
-                                initialFormat = "Error"
-                                initialDetail = "DeskWriter PCL3 job produced no printable pages."
-                                conversionError = initialDetail
-                            }
-                        case .styleWriter:
-                            let decoded = StyleWriterDecoder().decode(job.data)
-                            if !decoded.pages.isEmpty {
-                                payloadKind = "pdf"
-                                payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
-                                initialFormat = "Converting..."
-                                initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
-                            } else {
-                                payloadKind = "error"
-                                payloadData = Data()
-                                initialFormat = "Error"
-                                initialDetail = "StyleWriter job could not be converted to PDF."
-                                conversionError = initialDetail
-                            }
-                        }
-
-                        let record = ReceivedPrintJobRecord(
-                            id: job.id,
-                            title: title,
+                await MainActor.run { [weak self] in
+                    self?.recordReceivedJob(record)
+                    if conversionError == nil {
+                        let metaJSON = Self.encodeMetaJSON(PrintJobBridgeMeta(
+                            jobID: job.id.uuidString,
+                            printerName: job.printerName,
+                            printerType: job.printerType.rawValue,
+                            documentTitle: title,
+                            suggestedFilename: suggestedFilename,
                             fromAddress: from,
-                            byteCount: job.data.count,
-                            receivedAt: job.receivedAt,
-                            format: initialFormat,
-                            detail: initialDetail,
-                            outputPath: nil,
-                            transport: .pap,
-                            printerType: job.printerType
-                        )
-
-                        await MainActor.run { [weak self] in
-                            self?.recordReceivedJob(record)
-                            if conversionError == nil {
-                                let metaJSON = Self.encodeMetaJSON(PrintJobBridgeMeta(
-                                    jobID: job.id.uuidString,
-                                    printerName: job.printerName,
-                                    printerType: job.printerType.rawValue,
-                                    documentTitle: title,
-                                    suggestedFilename: suggestedFilename,
-                                    fromAddress: from,
-                                    payloadKind: payloadKind
-                                ))
-                                WASIAssetRegistry.notifyPrintJobReceived(metaJSON: metaJSON, data: payloadData)
-                            }
-                        }
+                            payloadKind: payloadKind
+                        ))
+                        WASIAssetRegistry.notifyPrintJobReceived(metaJSON: metaJSON, data: payloadData)
                     }
-
-                    // Inside AppleTalk Ch. 10 pp. 10-4–10-20: bind each configured printer on a distinct
-                    // SLS socket on `WASIVirtualEnvironment.node` and register its NBP entity on NIS socket 2.
-                    let multi = PAPMultiPrinterServer(
-                        node: WASIVirtualEnvironment.node,
-                        configurations: papConfigs,
-                        onJobReceived: jobCallback
-                    )
-                    self.multiServer = multi
-                    let boundList = try await multi.start()
-                    activePAP = multi
-
-                    self.boundInterface = interfaceName
-                    if let first = boundList.first {
-                        self.boundAddress = "\(first.address.network).\(first.address.node)"
-                    }
-                    self.activePrinterSummary = boundList.map(\.printerType.displayName).joined(separator: ", ")
                 }
-
-                self.isStarting = false
-                self.isRunning = true
-                if !self.activePrinterSummary.isEmpty && !self.boundLPRAddress.isEmpty {
-                    self.statusMessage = "Sharing \(self.activePrinterSummary) on \(interfaceName) & LPR (\(self.boundLPRAddress))"
-                } else if !self.boundLPRAddress.isEmpty {
-                    self.statusMessage = "Sharing LPR on \(self.boundLPRAddress)"
-                } else {
-                    self.statusMessage = "Sharing \(self.activePrinterSummary) on \(interfaceName) (\(self.boundAddress))"
-                }
-
-                while !Task.isCancelled && self.isRunning {
-                    try? await Task.sleep(for: .milliseconds(250))
-                }
-            } catch is CancellationError {
-                // Normal stop
-            } catch {
-                self.errorMessage = error.localizedDescription
             }
 
-            await activeLPR?.stop()
-            await activePAP?.stop()
-            if runtime.lprServer === activeLPR {
-                runtime.lprServer = nil
-            }
-            self.multiServer = nil
-            self.isStarting = false
-            self.isRunning = false
-            self.boundInterface = ""
-            self.boundAddress = ""
-            self.boundLPRAddress = ""
-            self.boundLPRPort = 0
-            self.activePrinterSummary = ""
-            if self.errorMessage.isEmpty {
-                self.statusMessage = "Virtual printers are off."
-            } else {
-                self.statusMessage = "Virtual printers stopped."
-            }
+            // Inside AppleTalk Ch. 10 pp. 10-4–10-20: bind each configured printer on a distinct
+            // SLS socket on `WASIVirtualEnvironment.node` and register its NBP entity on NIS socket 2.
+            let server = PAPMultiPrinterServer(
+                node: WASIVirtualEnvironment.node,
+                configurations: printers,
+                onJobReceived: jobCallback
+            )
+            run.onStop { await server.stop() }
+            let bound = try await server.start()
+            try run.checkWanted()
+            showPrinters(server, bound: bound, interface: interface)
         }
-    }
 
-    /// Stops all active virtual PAP printers and virtual LPR TCP server and releases
-    /// their SLS sockets, NBP registrations, and virtual TCP port.
-    func stop(persistStop: Bool = true) {
-        if persistStop {
-            autoStart = false
-            persistConfig()
-        }
-        let runtime = platformRuntime as? WASIPrintSharingRuntime
-        let activeLPR = runtime?.lprServer
-        guard isRunning || isStarting || multiServer != nil || activeLPR != nil else {
-            statusMessage = "Virtual printers are off."
-            return
-        }
-        statusMessage = "Stopping virtual printers..."
-        isRunning = false
-        isStarting = false
-        serverTask?.cancel()
-        serverTask = nil
-        let activePAP = multiServer
-        multiServer = nil
-        runtime?.lprServer = nil
-        boundInterface = ""
-        boundAddress = ""
-        boundLPRAddress = ""
-        boundLPRPort = 0
-        activePrinterSummary = ""
-        if activePAP != nil || activeLPR != nil {
-            Task {
-                await activeLPR?.stop()
-                await activePAP?.stop()
-            }
-        }
+        showStarted()
+        await run.untilStopped()
     }
 
     func startEnabledPrintServices(availableInterfaces: [String], useXPC: Bool = false) {
         if canStartVirtualPrinters(availableInterfaces: availableInterfaces) && !isRunning && !isStarting {
             start(availableInterfaces: availableInterfaces, useXPC: useXPC)
         }
-    }
-
-    func stopAllPrintServices(persistStop: Bool = true) {
-        stop(persistStop: persistStop)
-        stopAirPrintBridge(persistStop: persistStop)
     }
 
     func startAirPrintBridge(
@@ -521,18 +388,6 @@ extension PrintSharingService {
     ) {
         _ = (availableInterfaces, useXPC, allowEphemeralPort)
         airPrintErrorMessage = "AirPrint Bridge requires the native macOS or Linux desktop app."
-    }
-
-    func stopAirPrintBridge(persistStop: Bool = true) {
-        if persistStop {
-            autoStartAirPrint = false
-            persistConfig()
-        }
-        isAirPrintRunning = false
-        isAirPrintStarting = false
-        airPrintBoundAddress = ""
-        airPrintBoundPort = 0
-        airPrintStatusMessage = "AirPrint Bridge is off."
     }
 
     func refreshAirPrintPrinters(availableInterfaces: [String], useXPC: Bool = false) {

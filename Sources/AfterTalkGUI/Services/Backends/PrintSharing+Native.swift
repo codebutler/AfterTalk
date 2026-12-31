@@ -16,385 +16,180 @@ import Shared
 
 // MARK: - PrintSharingService Native Backend
 
-private final class PrintSharingNativeState {
-    var lprServer: LPRServer?
-    var airPrintBridge: AirPrintBridge?
-    var airPrintTask: Task<Void, Never>?
-    var airPrintScanTask: Task<Void, Never>?
-}
-
 extension PrintSharingService {
-    private var nativeState: PrintSharingNativeState {
-        if let existing = platformRuntime as? PrintSharingNativeState { return existing }
-        let created = PrintSharingNativeState()
-        platformRuntime = created
-        return created
+    static let startsAgainAtLaunch = true
+    /// Lets the system choose the port.
+    static let ephemeralLPRPort: UInt16 = 0
+
+    var lprServer: LPRServer? { platformRuntime as? LPRServer }
+    var airPrintBridge: AirPrintBridge? { airPrintRuntime as? AirPrintBridge }
+
+    static func usableInterfaces(_ available: [String]) -> [String] {
+        available.filter { !$0.isEmpty && $0 != "(none)" }
     }
 
-    var lprServer: LPRServer? {
-        get { nativeState.lprServer }
-        set { nativeState.lprServer = newValue }
-    }
-
-    var airPrintBridge: AirPrintBridge? {
-        get { nativeState.airPrintBridge }
-        set { nativeState.airPrintBridge = newValue }
-    }
-
-    var airPrintTask: Task<Void, Never>? {
-        get { nativeState.airPrintTask }
-        set { nativeState.airPrintTask = newValue }
-    }
-
-    var airPrintScanTask: Task<Void, Never>? {
-        get { nativeState.airPrintScanTask }
-        set { nativeState.airPrintScanTask = newValue }
-    }
-
-    func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
-        guard !isRunning, !isStarting else { return }
-        errorMessage = ""
-
-        guard let outputMode = currentOutputMode else {
-            let kind = PrintDestinationKind(rawValue: destinationKind) ?? .savePDF
-            if kind == .cupsPrinter {
-                errorMessage = "Select a local CUPS printer before starting virtual printers."
-            } else {
-                errorMessage = "Choose an output folder before starting virtual printers."
-            }
-            return
-        }
-
-        let selectedTypes = enabledPrinterTypes
-        let lprEnabled = enableLPR
-        guard !selectedTypes.isEmpty || lprEnabled else {
-            errorMessage = "Enable at least one virtual AppleTalk printer type or LPR."
-            return
-        }
-
-        let effectiveLPRPort: UInt16
-        if lprEnabled {
-            if let port = parsedLPRPort {
-                effectiveLPRPort = port
-            } else if allowEphemeralPort && lprPort.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
-                effectiveLPRPort = 0
-            } else {
-                errorMessage = "Enter a valid LPR TCP port (1–65535)."
-                return
-            }
-        } else {
-            effectiveLPRPort = LPRConstants.defaultPort
-        }
-
-        let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
-        let interfaceName: String
-        let useAppleTalk: Bool
-        if !selectedTypes.isEmpty && !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
-            interfaceName = selectedInterface
-            useAppleTalk = true
-        } else if !selectedTypes.isEmpty, let first = validInterfaces.first {
-            interfaceName = first
-            selectedInterface = first
-            useAppleTalk = true
-        } else if lprEnabled {
-            interfaceName = ""
-            useAppleTalk = false
-        } else {
-            errorMessage = "No active network interface is available."
-            return
-        }
-
-        let cleanName = printerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveBaseName = cleanName.isEmpty ? "AfterTalk" : cleanName
-        let serviceConfig = PrintServerServiceConfiguration(
-            printerName: effectiveBaseName,
-            printerTypes: selectedTypes,
-            zone: zone,
-            maxConcurrentJobs: maxConcurrentJobs,
-            greenBarPaper: imageWriterGreenBar,
-            enableLPR: lprEnabled,
-            lprOnly: !useAppleTalk && lprEnabled,
-            lprBindHost: lprBindHost,
-            lprPort: effectiveLPRPort,
-            idleStatus: idleStatus,
-            busyStatus: busyStatus
+    /// Checks that jobs have somewhere to go.
+    func prepareOutput() throws {
+        guard currentOutputMode == nil else { return }
+        throw StartProblem(
+            PrintDestinationKind(rawValue: destinationKind) == .cupsPrinter
+                ? "Select a local CUPS printer before starting virtual printers."
+                : "Choose an output folder before starting virtual printers."
         )
-        let processingOptions = serviceConfig.processingOptions
-        if !allowEphemeralPort {
-            autoStart = true
-        }
-        persistConfig()
+    }
 
-        let papConfigs = serviceConfig.buildPAPConfigurations()
-        let lprConfig = serviceConfig.buildLPRConfiguration()
+    /// Runs the LPR server and the AppleTalk printers until the service is stopped.
+    func serve(
+        _ run: ServiceRunner.Run,
+        configuration: PrintServerServiceConfiguration,
+        interface: String,
+        useXPC: Bool
+    ) async throws {
+        guard let outputMode = currentOutputMode else { return }
 
-        let ifaceLabel = useAppleTalk ? NetworkInterfaceDisplay.shortLabel(for: interfaceName) : "LPR (TCP/IP)"
-        isStarting = true
-        statusMessage = "Starting virtual printer(s) on \(ifaceLabel)..."
-
-        // Prepare shared IO or XPC per-socket factory
-        enum PAPTransportSetup {
-            case none
-            case sharedIO(any AppleTalkDatagramIO)
-            case xpcFactory
-        }
-
-        let papSetup: PAPTransportSetup
-        if useAppleTalk && !papConfigs.isEmpty {
-            do {
-                let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interfaceName)
-                if case .etherTalk = transport, RuntimeMode(useXPC: useXPC) == .xpc {
-                    papSetup = .xpcFactory
-                } else {
-                    papSetup = .sharedIO(try AppleTalkDatagramOpener.make(transport: transport, isServerNode: true).io)
-                }
-            } catch {
-                isStarting = false
-                errorMessage = error.localizedDescription
-                return
-            }
-        } else {
-            papSetup = .none
-        }
-
-        printRunToken &+= 1
-        let myToken = printRunToken
-        let priorStop = pendingStopTask
-
-        serverTask = Task { @MainActor [weak self] in
-            if let priorStop {
-                await priorStop.value
-            }
-            guard let self, self.printRunToken == myToken, !Task.isCancelled else {
-                if case .sharedIO(let io) = papSetup { await io.close() }
-                return
-            }
-            let resolver = self.peerNameResolver
-
-            var activePAP: PAPMultiPrinterServer?
-            var activeLPR: LPRServer?
-            var peerPrinting: Task<Void, Never>?
-
-            do {
-                if lprEnabled {
-                    let lpr = LPRServer(
-                        configuration: lprConfig,
-                        onJobReceived: { [weak self] job in
-                            let record: ReceivedPrintJobRecord
-                            do {
-                                let result = try await PrintOutputBackend.processAsync(job: job, mode: outputMode)
-                                record = ReceivedPrintJobRecord(
-                                    id: job.id,
-                                    title: job.title,
-                                    fromAddress: job.peerAddress,
-                                    byteCount: job.data.count,
-                                    receivedAt: job.receivedAt,
-                                    format: result.format,
-                                    detail: result.detail,
-                                    outputPath: result.outputURL?.path,
-                                    transport: .lpr,
-                                    printerType: .laserWriter,
-                                    userHost: job.userHostDisplay,
-                                    queue: job.effectiveQueue
-                                )
-                            } catch {
-                                record = ReceivedPrintJobRecord(
-                                    id: job.id,
-                                    title: job.title,
-                                    fromAddress: job.peerAddress,
-                                    byteCount: job.data.count,
-                                    receivedAt: job.receivedAt,
-                                    format: "Error",
-                                    detail: "\(error)",
-                                    outputPath: nil,
-                                    transport: .lpr,
-                                    printerType: .laserWriter,
-                                    userHost: job.userHostDisplay,
-                                    queue: job.effectiveQueue
-                                )
-                            }
-                            await MainActor.run { [weak self] in
-                                self?.recordReceivedJob(record)
-                            }
-                        }
-                    )
-                    let boundPort = try await lpr.start()
-                    activeLPR = lpr
-                    guard self.printRunToken == myToken, !Task.isCancelled else {
-                        throw CancellationError()
-                    }
-                    self.lprServer = lpr
-                    self.boundLPRPort = boundPort
-                    let hostIP = LPRNetworkHelper.localIPv4Addresses().first ?? "127.0.0.1"
-                    self.boundLPRAddress = "\(hostIP):\(boundPort)"
-                }
-
-                let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
-                    let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
-                    let peerName = await resolver?(job.sourceAddress)
-                    let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+        if configuration.enableLPR {
+            let lpr = LPRServer(
+                configuration: configuration.buildLPRConfiguration(),
+                onJobReceived: { [weak self] job in
                     let record: ReceivedPrintJobRecord
                     do {
-                        let result = try await PrintOutputBackend.processAsync(
-                            job: job,
-                            mode: outputMode,
-                            options: processingOptions
-                        )
+                        let result = try await PrintOutputBackend.processAsync(job: job, mode: outputMode)
                         record = ReceivedPrintJobRecord(
                             id: job.id,
-                            title: title,
-                            fromAddress: from,
+                            title: job.title,
+                            fromAddress: job.peerAddress,
                             byteCount: job.data.count,
                             receivedAt: job.receivedAt,
                             format: result.format,
                             detail: result.detail,
                             outputPath: result.outputURL?.path,
-                            transport: .pap,
-                            printerType: job.printerType
+                            transport: .lpr,
+                            printerType: .laserWriter,
+                            userHost: job.userHostDisplay,
+                            queue: job.effectiveQueue
                         )
                     } catch {
                         record = ReceivedPrintJobRecord(
                             id: job.id,
-                            title: title,
-                            fromAddress: from,
+                            title: job.title,
+                            fromAddress: job.peerAddress,
                             byteCount: job.data.count,
                             receivedAt: job.receivedAt,
                             format: "Error",
                             detail: "\(error)",
                             outputPath: nil,
-                            transport: .pap,
-                            printerType: job.printerType
+                            transport: .lpr,
+                            printerType: .laserWriter,
+                            userHost: job.userHostDisplay,
+                            queue: job.effectiveQueue
                         )
                     }
                     await MainActor.run { [weak self] in
                         self?.recordReceivedJob(record)
                     }
                 }
+            )
+            run.onStop { await lpr.stop() }
+            let port = try await lpr.start()
+            try run.checkWanted()
+            showLPR(lpr, host: LPRNetworkHelper.localIPv4Addresses().first ?? "127.0.0.1", port: port)
+        }
 
-                let multi: PAPMultiPrinterServer?
-                switch papSetup {
-                case .none:
-                    multi = nil
-                case .sharedIO(let io):
-                    multi = PAPMultiPrinterServer(
-                        io: io,
-                        interface: interfaceName,
-                        ownsIO: true,
-                        configurations: papConfigs,
-                        onJobReceived: jobCallback
+        let printers = configuration.buildPAPConfigurations()
+        if !interface.isEmpty && !printers.isEmpty {
+            let resolver = peerNameResolver
+            let processingOptions = configuration.processingOptions
+            let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
+                let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
+                let peerName = await resolver?(job.sourceAddress)
+                let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                let record: ReceivedPrintJobRecord
+                do {
+                    let result = try await PrintOutputBackend.processAsync(
+                        job: job,
+                        mode: outputMode,
+                        options: processingOptions
                     )
-                case .xpcFactory:
-                    #if os(macOS)
-                    multi = PAPMultiPrinterServer(
-                        interface: interfaceName,
-                        configurations: papConfigs,
-                        makeIO: { socket in XPCDDPDatagramIO(socket: socket) },
-                        onJobReceived: jobCallback
+                    record = ReceivedPrintJobRecord(
+                        id: job.id,
+                        title: title,
+                        fromAddress: from,
+                        byteCount: job.data.count,
+                        receivedAt: job.receivedAt,
+                        format: result.format,
+                        detail: result.detail,
+                        outputPath: result.outputURL?.path,
+                        transport: .pap,
+                        printerType: job.printerType
                     )
-                    #else
-                    multi = nil
-                    #endif
+                } catch {
+                    record = ReceivedPrintJobRecord(
+                        id: job.id,
+                        title: title,
+                        fromAddress: from,
+                        byteCount: job.data.count,
+                        receivedAt: job.receivedAt,
+                        format: "Error",
+                        detail: "\(error)",
+                        outputPath: nil,
+                        transport: .pap,
+                        printerType: job.printerType
+                    )
                 }
-
-                if let multi {
-                    self.multiServer = multi
-                    let boundList = try await multi.start()
-                    activePAP = multi
-                    guard self.printRunToken == myToken, !Task.isCancelled else {
-                        throw CancellationError()
-                    }
-                    self.boundInterface = interfaceName
-                    if let first = boundList.first {
-                        self.boundAddress = "\(first.address.network).\(first.address.node)"
-                    }
-                    self.activePrinterSummary = boundList.map(\.printerType.displayName).joined(separator: ", ")
-                    peerPrinting = Task {
-                        await PAPMultiPrinterServer.servePeers(configurations: papConfigs, onJobReceived: jobCallback)
-                    }
-                }
-
-                guard self.printRunToken == myToken, !Task.isCancelled else {
-                    throw CancellationError()
-                }
-                self.isStarting = false
-                self.isRunning = true
-                if !self.activePrinterSummary.isEmpty && !self.boundLPRAddress.isEmpty {
-                    self.statusMessage = "Sharing \(self.activePrinterSummary) on \(ifaceLabel) & LPR (\(self.boundLPRAddress))"
-                } else if !self.boundLPRAddress.isEmpty {
-                    self.statusMessage = "Sharing LPR on \(self.boundLPRAddress)"
-                } else {
-                    self.statusMessage = "Sharing \(self.activePrinterSummary) on \(ifaceLabel) (\(self.boundAddress))"
-                }
-
-                while !Task.isCancelled && self.printRunToken == myToken && self.isRunning {
-                    try? await Task.sleep(for: .milliseconds(250))
-                }
-            } catch is CancellationError {
-                // Normal stop
-            } catch let lprError as LPRServerError {
-                if self.printRunToken == myToken {
-                    self.errorMessage = lprError.localizedDescription
-                }
-            } catch {
-                if self.printRunToken == myToken {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
+                await MainActor.run { [weak self] in
+                    self?.recordReceivedJob(record)
                 }
             }
 
-            peerPrinting?.cancel()
-            await peerPrinting?.value
-            await activeLPR?.stop()
-            await activePAP?.stop()
-            guard self.printRunToken == myToken else { return }
-            self.lprServer = nil
-            self.multiServer = nil
-            self.isStarting = false
-            self.isRunning = false
-            self.boundInterface = ""
-            self.boundAddress = ""
-            self.boundLPRAddress = ""
-            self.boundLPRPort = 0
-            self.activePrinterSummary = ""
-            if self.errorMessage.isEmpty {
-                self.statusMessage = "Virtual printers are off."
-            } else {
-                self.statusMessage = "Virtual printers stopped."
+            let server = try makePrinterServer(
+                run, configurations: printers, interface: interface, useXPC: useXPC, onJobReceived: jobCallback
+            )
+            run.onStop { await server.stop() }
+            let bound = try await server.start()
+            try run.checkWanted()
+            showPrinters(server, bound: bound, interface: interface)
+
+            let peerPrinting = Task {
+                await PAPMultiPrinterServer.servePeers(configurations: printers, onJobReceived: jobCallback)
+            }
+            run.onStop {
+                peerPrinting.cancel()
+                await peerPrinting.value
             }
         }
+
+        showStarted()
+        await run.untilStopped()
     }
 
-    func stop(persistStop: Bool = true) {
-        printRunToken &+= 1
-        if persistStop {
-            autoStart = false
-            persistConfig()
+    /// The printers on one AppleTalk connection, or on one per printer when the macOS helper opens them.
+    private func makePrinterServer(
+        _ run: ServiceRunner.Run,
+        configurations: [PAPServerConfiguration],
+        interface: String,
+        useXPC: Bool,
+        onJobReceived: @escaping @Sendable (PAPReceivedJob) async -> Void
+    ) throws -> PAPMultiPrinterServer {
+        let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interface)
+        #if os(macOS)
+        if case .etherTalk = transport, RuntimeMode(useXPC: useXPC) == .xpc {
+            return PAPMultiPrinterServer(
+                interface: interface,
+                configurations: configurations,
+                makeIO: { socket in XPCDDPDatagramIO(socket: socket) },
+                onJobReceived: onJobReceived
+            )
         }
-        guard isRunning || isStarting || multiServer != nil || lprServer != nil else {
-            statusMessage = "Virtual printers are off."
-            return
-        }
-        statusMessage = "Stopping virtual printers..."
-        isRunning = false
-        isStarting = false
-        let stopping = serverTask
-        stopping?.cancel()
-        serverTask = nil
-        let activePAP = multiServer
-        let activeLPR = lprServer
-        multiServer = nil
-        lprServer = nil
-        boundInterface = ""
-        boundAddress = ""
-        boundLPRAddress = ""
-        boundLPRPort = 0
-        activePrinterSummary = ""
-        if activePAP != nil || activeLPR != nil {
-            pendingStopTask = Task {
-                await activeLPR?.stop()
-                await activePAP?.stop()
-                await stopping?.value
-            }
-        }
+        #endif
+        let io = try AppleTalkDatagramOpener.make(transport: transport, isServerNode: true).io
+        run.onStop { await io.close() }
+        return PAPMultiPrinterServer(
+            io: io,
+            interface: interface,
+            ownsIO: true,
+            configurations: configurations,
+            onJobReceived: onJobReceived
+        )
     }
 
     func startEnabledPrintServices(availableInterfaces: [String], useXPC: Bool = false) {
@@ -404,11 +199,6 @@ extension PrintSharingService {
         if canStartAirPrintBridge(availableInterfaces: availableInterfaces) && !isAirPrintRunning && !isAirPrintStarting {
             startAirPrintBridge(availableInterfaces: availableInterfaces, useXPC: useXPC)
         }
-    }
-
-    func stopAllPrintServices(persistStop: Bool = true) {
-        stop(persistStop: persistStop)
-        stopAirPrintBridge(persistStop: persistStop)
     }
 
     func startAirPrintBridge(
@@ -464,35 +254,19 @@ extension PrintSharingService {
             return
         }
 
-        let connection: ConstructedAppleTalkIO
-        do {
-            connection = try PlatformBridge.makeAppleTalkIO(interface: interfaceName, useXPC: useXPC, replySocket: 0x24)
-        } catch {
-            airPrintErrorMessage = error.localizedDescription
-            return
-        }
-
         if !allowEphemeralPort {
             autoStartAirPrint = true
         }
         persistConfig()
 
-        let io = connection.io
-        airPrintRunToken &+= 1
-        let myToken = airPrintRunToken
-        let priorStop = pendingAirPrintStopTask
         isAirPrintStarting = true
         airPrintStatusMessage = "Starting AirPrint Bridge on :\(effectivePort)..."
-
-        airPrintTask = Task { @MainActor [weak self] in
-            if let priorStop {
-                await priorStop.value
-            }
-            guard let self, self.airPrintRunToken == myToken, !Task.isCancelled else {
-                await io.close()
-                return
-            }
-
+        airPrintRunner.start { [self] run in
+            let built = try PlatformBridge.makeAppleTalkIO(interface: interfaceName, useXPC: useXPC, replySocket: 0x24)
+            let io = built.io
+            run.onStop { await io.close() }
+            try await io.open(interface: built.openSpec, promiscuous: true)
+            try run.checkWanted()
             let bridge = AirPrintBridge(
                 configuration: bridgeConfig,
                 io: io,
@@ -505,71 +279,25 @@ extension PrintSharingService {
                     }
                 }
             )
-            self.airPrintBridge = bridge
-
-            do {
-                try await io.open(interface: connection.openSpec, promiscuous: true)
-                let boundPort = try await bridge.start()
-                let advertisedHost = await bridge.advertisedHost
-                guard self.airPrintRunToken == myToken, !Task.isCancelled else {
-                    throw CancellationError()
-                }
-                self.airPrintBoundPort = boundPort
-                self.airPrintBoundAddress = "\(advertisedHost):\(boundPort)"
-                self.isAirPrintStarting = false
-                self.isAirPrintRunning = true
-                let bonjourLabel = bridgeConfig.enableBonjour ? ", Bonjour _ipp._tcp" : ""
-                self.airPrintStatusMessage = "Listening on \(self.airPrintBoundAddress), \(PlatinumForm.plural(bridgeConfig.activePrinters.count, "printer"))\(bonjourLabel)"
-
-                while !Task.isCancelled && self.airPrintRunToken == myToken && self.isAirPrintRunning {
-                    try? await Task.sleep(for: .milliseconds(250))
-                }
-            } catch is CancellationError {
-                // Normal stop
-            } catch {
-                if self.airPrintRunToken == myToken {
-                    self.airPrintErrorMessage = PlatinumForm.friendlyError(error)
-                }
+            run.onStop { await bridge.stop() }
+            let port = try await bridge.start()
+            let host = await bridge.advertisedHost
+            try run.checkWanted()
+            airPrintRuntime = bridge
+            airPrintBoundPort = port
+            airPrintBoundAddress = "\(host):\(port)"
+            isAirPrintStarting = false
+            isAirPrintRunning = true
+            let printers = PlatinumForm.plural(bridgeConfig.activePrinters.count, "printer")
+            airPrintStatusMessage = "Listening on \(airPrintBoundAddress), \(printers)"
+                + (bridgeConfig.enableBonjour ? ", Bonjour _ipp._tcp" : "")
+            await run.untilStopped()
+        } ended: { [self] error in
+            showAirPrintStopped()
+            if let error {
+                airPrintErrorMessage = PlatinumForm.friendlyError(error)
             }
-
-            await bridge.stop()
-            guard self.airPrintRunToken == myToken else { return }
-            if self.airPrintBridge === bridge {
-                self.airPrintBridge = nil
-            }
-            self.isAirPrintStarting = false
-            self.isAirPrintRunning = false
-            self.airPrintBoundAddress = ""
-            self.airPrintBoundPort = 0
-            self.airPrintStatusMessage = self.airPrintErrorMessage.isEmpty
-                ? "AirPrint Bridge is off."
-                : "AirPrint Bridge stopped."
-        }
-    }
-
-    func stopAirPrintBridge(persistStop: Bool = true) {
-        airPrintRunToken &+= 1
-        if persistStop {
-            autoStartAirPrint = false
-            persistConfig()
-        }
-        guard isAirPrintRunning || isAirPrintStarting || airPrintBridge != nil || airPrintTask != nil else {
-            airPrintStatusMessage = "AirPrint Bridge is off."
-            return
-        }
-        airPrintStatusMessage = "Stopping AirPrint Bridge..."
-        isAirPrintRunning = false
-        isAirPrintStarting = false
-        airPrintTask?.cancel()
-        airPrintTask = nil
-        let active = airPrintBridge
-        airPrintBridge = nil
-        airPrintBoundAddress = ""
-        airPrintBoundPort = 0
-        if let active {
-            pendingAirPrintStopTask = Task {
-                await active.stop()
-            }
+            airPrintStatusMessage = airPrintErrorMessage.isEmpty ? "AirPrint Bridge is off." : "AirPrint Bridge stopped."
         }
     }
 
@@ -592,8 +320,7 @@ extension PrintSharingService {
 
         let scanZone = airPrintZone
         isScanningAirPrintPrinters = true
-        airPrintScanTask?.cancel()
-        airPrintScanTask = Task { @MainActor [weak self] in
+        Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.isScanningAirPrintPrinters = false }
             do {

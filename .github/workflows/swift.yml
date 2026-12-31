@@ -14,9 +14,12 @@ on:
     - cron: '0 6 * * *'
   workflow_dispatch:
 
+# When a pull request is merged, its `closed` run has main as `github.ref`. In main's group it
+# took the place of the waiting run for the merge itself, so most commits on main were never
+# built. The number keeps it in the pull request's own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 env:
   # Swift Testing starts every test in a target's run at once unless this is set (its

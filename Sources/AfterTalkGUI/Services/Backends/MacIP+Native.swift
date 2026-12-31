@@ -13,23 +13,7 @@ import MacIPGateway
 
 // MARK: - MacIPGatewayService Native Backend
 
-private final class MacIPGatewayNativeState {
-    var gateway: MacIPGateway?
-}
-
 extension MacIPGatewayService {
-    private var nativeState: MacIPGatewayNativeState {
-        if let existing = platformRuntime as? MacIPGatewayNativeState { return existing }
-        let created = MacIPGatewayNativeState()
-        platformRuntime = created
-        return created
-    }
-
-    var gateway: MacIPGateway? {
-        get { nativeState.gateway }
-        set { nativeState.gateway = newValue }
-    }
-
     func start(availableInterfaces: [String], useXPC: Bool = false) {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
@@ -72,120 +56,30 @@ extension MacIPGatewayService {
         persistConfig()
 
         let ifaceLabel = NetworkInterfaceDisplay.shortLabel(for: interfaceName)
-        isStarting = true
-        gatewayIPDisplay = config.gatewayIP.description
-        statusMessage = "Starting \"\(config.gatewayName)\" on \(ifaceLabel)..."
-
-        let io: any AppleTalkDatagramIO
-        do {
-            io = try PlatformBridge.makeAppleTalkIO(
+        run(
+            gatewayIP: config.gatewayIP,
+            startingStatus: "Starting \"\(config.gatewayName)\" on \(ifaceLabel)..."
+        ) { [self] run in
+            let io = try PlatformBridge.makeAppleTalkIO(
                 interface: interfaceName,
                 useXPC: useXPC,
                 replySocket: config.socket,
                 isServerNode: true
             ).io
-        } catch {
-            isStarting = false
-            errorMessage = error.localizedDescription
-            return
-        }
-
-        runToken &+= 1
-        let myToken = runToken
-        let priorStop = pendingStopTask
-
-        gatewayTask = Task { @MainActor [weak self] in
-            if let priorStop {
-                await priorStop.value
-            }
-            guard let self, self.runToken == myToken, !Task.isCancelled else {
-                await io.close()
-                return
-            }
-            let gw = MacIPGateway(
-                io: io,
+            run.onStop { await io.close() }
+            let gateway = MacIPGateway(io: io, interface: interfaceName, ownsIO: true, configuration: config)
+            run.onStop { await gateway.stop() }
+            let bound = try await gateway.start()
+            try run.checkWanted()
+            showStarted(
+                gateway,
+                address: bound,
+                gatewayIP: config.gatewayIP,
                 interface: interfaceName,
-                ownsIO: true,
-                configuration: config
+                status: "Active on \(ifaceLabel), \(bound.network).\(bound.node).\(bound.socket)"
             )
-            self.gateway = gw
-            do {
-                let bound = try await gw.start()
-                guard self.runToken == myToken, !Task.isCancelled else {
-                    throw CancellationError()
-                }
-                self.isStarting = false
-                self.isRunning = true
-                self.boundInterface = interfaceName
-                self.boundAddress = "\(bound.network).\(bound.node).\(bound.socket)"
-                self.gatewayIPDisplay = config.gatewayIP.description
-                self.statusMessage = "Active on \(ifaceLabel), \(self.boundAddress)"
-
-                while !Task.isCancelled && self.runToken == myToken && self.isRunning {
-                    let snap = await gw.snapshot()
-                    guard !Task.isCancelled, self.runToken == myToken, self.isRunning else { break }
-                    self.applySnapshot(snap)
-                    try? await Task.sleep(for: .milliseconds(500))
-                }
-            } catch is CancellationError {
-                // Normal stop
-            } catch {
-                if self.runToken == myToken {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
-                }
-            }
-
-            await gw.stop()
-            guard self.runToken == myToken else { return }
-            self.gateway = nil
-            self.isStarting = false
-            self.isRunning = false
-            self.boundInterface = ""
-            self.boundAddress = ""
-            self.leases = []
-            self.activeTCPConnections = 0
-            self.activeUDPFlows = 0
-            self.totalPacketsRx = 0
-            self.totalPacketsTx = 0
-            self.totalBytesRx = 0
-            self.totalBytesTx = 0
-            if self.errorMessage.isEmpty {
-                self.statusMessage = "MacIP Gateway is off."
-            } else {
-                self.statusMessage = "MacIP Gateway stopped."
-            }
+            await run.poll { await gateway.snapshot() } show: { applySnapshot($0) }
         }
-    }
-
-    func stop(persistStop: Bool = true) {
-        runToken &+= 1
-        if persistStop {
-            autoStart = false
-            persistConfig()
-        }
-        guard isRunning || isStarting || gateway != nil else {
-            statusMessage = "MacIP Gateway is off."
-            return
-        }
-        statusMessage = "Stopping MacIP Gateway..."
-        isRunning = false
-        isStarting = false
-        gatewayTask?.cancel()
-        gatewayTask = nil
-        if let active = gateway {
-            gateway = nil
-            let token = runToken
-            pendingStopTask = Task { [weak self] in
-                await active.stop()
-                guard let self, self.runToken == token else { return }
-                self.statusMessage = "MacIP Gateway is off."
-            }
-        } else {
-            statusMessage = "MacIP Gateway is off."
-        }
-        leases = []
-        activeTCPConnections = 0
-        activeUDPFlows = 0
     }
 }
 

@@ -425,8 +425,10 @@ struct ANALoopbackTests {
         await transport.reply(to: ANAOpcodes.emptyTrash, status: 0)
         #expect(try await first == .ok)
 
+        // On a slow machine the first request was sent more than twice.
+        let sent = await transport.count(of: ANAOpcodes.emptyTrash)
         async let second = session.emptyTrash()
-        while await transport.count(of: ANAOpcodes.emptyTrash) < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        while await transport.count(of: ANAOpcodes.emptyTrash) <= sent { try await Task.sleep(for: .milliseconds(5)) }
         await transport.reply(to: ANAOpcodes.emptyTrash, status: 0)     // late duplicate for `first`
         await transport.reply(to: ANAOpcodes.emptyTrash, status: 0x1E)  // the answer to `second`
         let status = try? await second
