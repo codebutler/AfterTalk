@@ -18,12 +18,12 @@ struct BrowserOnServerTests {
 
         func transport() -> any AFPTransport { DSITransport(host: "127.0.0.1", port: port) }
 
-        /// A window on the shared folder, as a guest.
+        /// A window on the shared folder.
         @MainActor
         func openWindow() async throws -> BrowserSession {
             let client = AFPClient(transport: transport())
             try await client.connect()
-            try await client.loginGuest()
+            try await client.login(username: "alice", password: "pw")
             let volume = try await client.openVolume(name: "Vol")
             let window = BrowserSession(
                 client: client, volumeID: volume, volumeName: "Vol", serverName: "Test", ownsVolume: true
@@ -41,9 +41,11 @@ struct BrowserOnServerTests {
         let server = try await AFPServerCore(
             config: AFPServerConfig(
                 serverName: "Test", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
-                advertisedTCPAddresses: ["127.0.0.1"], enableBonjour: false, enableSLP: false, allowGuest: true,
+                advertisedTCPAddresses: ["127.0.0.1"], enableBonjour: false, enableSLP: false,
+                supportedUAMs: ["DHCAST128"], allowGuest: false,
                 userStore: InMemoryAFPUserStore(users: [
-                    AFPServerUser(username: "expired", password: "oldpwd", passwordExpired: true)
+                    AFPServerUser(username: "alice", password: "pw"),
+                    AFPServerUser(username: "expired", password: "oldpwd", passwordExpired: true),
                 ])
             ),
             volumes: [LocalFilesystemVolume(name: "Vol", volumeID: 1, rootPath: root)]
@@ -92,7 +94,8 @@ struct BrowserOnServerTests {
             let selection = ServerSelection(name: "Test", transport: .tcp(host: "127.0.0.1", port: setup.port))
             login.begin(for: selection, with: SavedLogin(isGuest: false, username: "expired", password: "oldpwd"))
             try await waitUntil { login.changePassword.isOpen || !login.isConnecting }
-            #expect(login.changePassword.isOpen && host.errors.isEmpty)
+            #expect(host.errors == [])
+            #expect(login.changePassword.isOpen)
             #expect(login.server?.name == "Test", "The window is drawn only for a chosen server")
 
             login.changePassword.oldPassword = "oldpwd"
@@ -127,7 +130,7 @@ struct BrowserOnServerTests {
             let window = try await setup.openWindow()
             window.downloadItems(window.items, to: local)
             try await waitUntil { !window.isTransferring }
-            #expect(window.operationError.isEmpty)
+            #expect(window.operationError == "")
             let copy = local.appendingPathComponent("Source")
             #expect(try date(copy) == old)
             #expect(try date(copy.appendingPathComponent("Notes")) == old)
@@ -136,7 +139,7 @@ struct BrowserOnServerTests {
             try files.moveItem(at: copy, to: renamed)
             window.uploadURLs([renamed])
             try await waitUntil { !window.isTransferring }
-            #expect(window.operationError.isEmpty)
+            #expect(window.operationError == "")
             let uploaded = setup.root.appendingPathComponent("Back")
             #expect(try date(uploaded) == old)
             #expect(try date(uploaded.appendingPathComponent("Notes")) == old)
@@ -162,7 +165,7 @@ struct BrowserOnServerTests {
             let item = try #require(window.listRows.first { $0.item.name == "Hello.bin" }?.item)
             window.decodeArchiveItem(item)
             try await waitUntil { !window.isTransferring }
-            #expect(window.operationError.isEmpty)
+            #expect(window.operationError == "")
             #expect(try Data(contentsOf: folder.appendingPathComponent("Hello")) == Data("hello".utf8))
             #expect(!FileManager.default.fileExists(atPath: setup.root.appendingPathComponent("Hello").path))
 
@@ -188,7 +191,8 @@ struct BrowserOnServerTests {
             try await waitUntil { !window.isOperationRunning }
             window.renameItem(try #require(window.items.first { $0.name == "Notes" }), to: "Letters") { results.append($0) }
             try await waitUntil { results.count == 2 }
-            #expect(results == [false, true] && messages.count == 1)
+            #expect(results == [false, true])
+            #expect(messages.count == 1, "\(messages)")
             await window.close(closeVolume: true)
         }
     }

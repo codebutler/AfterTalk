@@ -244,15 +244,18 @@ struct AppStatePartsTests {
     // MARK: - Chooser
 
     @Test("A saved server that is on the network is listed once, whatever the network", arguments: [
-        ("ethertalk", "eth0"), ("ltoudp", "ltoudp"), ("tashtalk", "/dev/ttyUSB0"), ("aurp", "aurp"),
-    ])
-    func savedServerListedOnce(transport: String, interface: String) throws {
+        ("ethertalk", "eth0", 0, "eth0"),
+        ("ltoudp", LToUDPConstants.defaultMulticastGroup, LToUDPConstants.defaultPort, LToUDPConstants.interfaceString()),
+        ("tashtalk", "/dev/ttyUSB0", 0, TashTalkConstants.interfaceString(device: "/dev/ttyUSB0")),
+        ("aurp", "192.0.2.1", 387, AURPConstants.interfaceString(peerHost: "192.0.2.1")),
+    ] as [(String, String, UInt16, String)])
+    func savedServerListedOnce(transport: String, savedInterface: String, port: UInt16, interface: String) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let saved = SavedServerStore(fileURL: folder.appendingPathComponent("servers.json"))
         saved.seedDemo([SavedServer(
-            name: "Quadra", transportType: transport, host: "1.2.128", port: 0, interface: interface,
+            name: "Quadra", transportType: transport, host: "1.2.128", port: port, interface: savedInterface,
             isGuest: true, username: "", lastVolume: ""
         )])
         let discovery = ServerDiscovery()
