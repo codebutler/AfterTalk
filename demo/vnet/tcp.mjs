@@ -33,6 +33,14 @@ export const TCP_STATE_CLOSING = 'closing';
 
 const EMPTY = new Uint8Array(0);
 
+// Retransmission: the delay doubles from the first to the last value (RFC 1122 §4.2.2.15). Without
+// any answer the connection ends after 7 repeats, about 75 seconds.
+const RTO_FIRST_MS = 600;
+const RTO_LAST_MS = 30_000;
+const DATA_RETRIES = 7;
+// How long a connection that this side has closed may wait for more data from the peer.
+const FIN_WAIT_2_MS = 60_000;
+
 /**
  * Signed 32-bit modular difference `(a - b) mod 2^32` (RFC 793 §3.3).
  * Positive if `a` is ahead of `b` in circular 32-bit sequence space.
@@ -105,6 +113,9 @@ export class VirtualTCPConnection {
     this.onConnect = null;
     this.onData = null;
     this.onClose = null;
+    // When set, the peer's FIN calls this instead of `onClose`, and the connection keeps sending until
+    // `close()` (half-close, RFC 793 §3.5). `onClose` then follows when the connection has ended.
+    this.onEnd = null;
     this._closeNotified = false;
   }
 
@@ -138,7 +149,7 @@ export class VirtualTCPConnection {
    */
   accept(tcp) {
     this.rcvNxt = seqAdd(tcp.seq, 1);
-    this.peerWindow = Math.max(1024, tcp.winsize || 65535);
+    this.peerWindow = tcp.winsize;
     this.sndUna = this.iss;
     this.sndNxt = seqAdd(this.iss, 1);
     this.state = TCP_STATE_SYN_RECEIVED;
@@ -177,7 +188,10 @@ export class VirtualTCPConnection {
       return;
     }
 
-    if (tcp.winsize > 0) {
+    // A window of 0 is an answer too: the peer is alive and its application has stopped reading. An old
+    // segment that arrives late must not change the window (RFC 793 §3.9).
+    const windowWasClosed = this.peerWindow === 0;
+    if (!tcp.ack || this.state === TCP_STATE_SYN_SENT || seqDiff(tcp.ackn, this.sndUna) >= 0) {
       this.peerWindow = tcp.winsize;
     }
 
@@ -219,12 +233,24 @@ export class VirtualTCPConnection {
           this._clearRetransmit();
         }
       }
+      if (this.lastSentPayload) {
+        // The connection lives as long as the peer acknowledges, even with a closed window
+        // (RFC 1122 §4.2.2.17).
+        this._rtoRetries = 0;
+        if (windowWasClosed && this.peerWindow > 0) {
+          // The window has opened: repeat what the peer had to refuse, without waiting for the timer.
+          this._sendLastPayload();
+          this._armDataRetransmit();
+        }
+      }
 
       if (this.state === TCP_STATE_SYN_RECEIVED) {
         this.state = TCP_STATE_ESTABLISHED;
       } else if (this.state === TCP_STATE_FIN_WAIT_1 && seqDiff(this.sndUna, this.sndNxt) === 0) {
+        this._clearRetransmit();
         if (!tcp.fin) {
           this.state = TCP_STATE_FIN_WAIT_2;
+          this._armFinWait2();
         }
       } else if (
         (this.state === TCP_STATE_CLOSING || this.state === TCP_STATE_LAST_ACK) &&
@@ -238,16 +264,13 @@ export class VirtualTCPConnection {
       // Send deferred FIN once queued data is fully acknowledged
       if (this.delayedSendFin && this.sendBuffer.length === 0 && this.inFlightBytes === 0) {
         this.delayedSendFin = false;
-        this.state = this.delayedState;
-        const finSeq = this.sndNxt;
-        this.sndNxt = seqAdd(this.sndNxt, 1);
-        this._sendSegment({ fin: true, ack: true, seq: finSeq, ackn: this.rcvNxt });
-        return;
+        this._sendFin(this.delayedState);
       }
     }
 
     // Deliver in-order payload
     if (tcpData.byteLength > 0) {
+      if (this.state === TCP_STATE_FIN_WAIT_2) this._armFinWait2();
       const delta = seqDiff(tcp.seq, this.rcvNxt);
       if (delta === 0) {
         this.rcvNxt = seqAdd(this.rcvNxt, tcpData.byteLength);
@@ -278,13 +301,17 @@ export class VirtualTCPConnection {
     // Handle peer FIN
     if (tcp.fin) {
       const finEnd = seqAdd(tcp.seq, tcpData.byteLength);
-      if (seqDiff(finEnd, this.rcvNxt) === 0) {
-        this.rcvNxt = seqAdd(this.rcvNxt, 1);
+      if (seqDiff(finEnd, this.rcvNxt) !== 0) {
+        // Repeated, or data before it is still missing: only acknowledge what has arrived.
+        this._sendSegment({ ack: true, seq: this.sndNxt, ackn: this.rcvNxt });
+        return;
       }
+      this.rcvNxt = seqAdd(this.rcvNxt, 1);
       if (this.state === TCP_STATE_ESTABLISHED || this.state === TCP_STATE_SYN_RECEIVED) {
         this.state = TCP_STATE_CLOSE_WAIT;
         this._sendSegment({ ack: true, seq: this.sndNxt, ackn: this.rcvNxt });
-        this._notifyClose(false);
+        if (this.onEnd) this.onEnd();
+        else this._notifyClose(false);
         // If upper layer already closed or doesn't keep half-open, let close() finish.
       } else if (this.state === TCP_STATE_FIN_WAIT_1) {
         this._sendSegment({ ack: true, seq: this.sndNxt, ackn: this.rcvNxt });
@@ -344,17 +371,25 @@ export class VirtualTCPConnection {
       this.delayedState = nextState;
       this._pump();
     } else {
-      this.state = nextState;
-      const finSeq = this.sndNxt;
-      this.sndNxt = seqAdd(this.sndNxt, 1);
-      this._sendSegment({ fin: true, ack: true, seq: finSeq, ackn: this.rcvNxt });
-      // Release if peer never ACKs our FIN (e.g. headless teardown)
-      this._armRetransmit(() => {
-        if (this.state === TCP_STATE_FIN_WAIT_1 || this.state === TCP_STATE_LAST_ACK) {
-          this._finish(false);
-        }
-      }, 1500, 1);
+      this._sendFin(nextState);
     }
+  }
+
+  /** Sends FIN, and repeats it once before giving up on a peer that never acknowledges it. */
+  _sendFin(nextState) {
+    this.state = nextState;
+    const finSeq = this.sndNxt;
+    this.sndNxt = seqAdd(this.sndNxt, 1);
+    const send = () => this._sendSegment({ fin: true, ack: true, seq: finSeq, ackn: this.rcvNxt });
+    send();
+    this._armRetransmit(send, { delayMs: 1500, maxRetries: 1, onGiveUp: () => this._finish(false) });
+  }
+
+  /** Ends a connection whose peer never sends its own FIN. */
+  _armFinWait2() {
+    this._armRetransmit(() => {}, {
+      delayMs: FIN_WAIT_2_MS, maxRetries: 0, onGiveUp: () => this._finish(false),
+    });
   }
 
   /**
@@ -372,7 +407,10 @@ export class VirtualTCPConnection {
     if (this.state !== TCP_STATE_ESTABLISHED && this.state !== TCP_STATE_CLOSE_WAIT) return;
     if (this.inFlightBytes > 0 || this.sendBuffer.length === 0) return;
 
-    const maxBytes = Math.min(this.sendChunkBuf.byteLength, Math.max(512, this.peerWindow));
+    // With a closed window, a probe of one byte asks the peer again until it opens (RFC 793 §3.7,
+    // RFC 1122 §4.2.2.17). It is an ordinary segment that the peer refuses, so the retransmission
+    // timer repeats it.
+    const maxBytes = Math.min(this.sendChunkBuf.byteLength, Math.max(1, this.peerWindow));
     const n = this.sendBuffer.peek(this.sendChunkBuf.subarray(0, maxBytes));
     if (n <= 0) return;
 
@@ -383,23 +421,28 @@ export class VirtualTCPConnection {
     this.txBytes += n;
     this.lastSentPayload = { seq: segSeq, data: chunk };
 
+    // The first probe waits, since a window that has just closed often opens again soon.
+    if (this.peerWindow > 0) this._sendLastPayload();
+    this._armDataRetransmit();
+  }
+
+  _sendLastPayload() {
+    if (!this.lastSentPayload || this.state === TCP_STATE_CLOSED) return;
     this._sendSegment({
       ack: true,
       psh: true,
-      seq: segSeq,
+      seq: this.lastSentPayload.seq,
       ackn: this.rcvNxt,
-      data: chunk,
+      data: this.lastSentPayload.data,
     });
+  }
 
-    this._armRetransmit(() => {
-      if (!this.lastSentPayload || this.state === TCP_STATE_CLOSED) return;
-      this._sendSegment({
-        ack: true,
-        psh: true,
-        seq: this.lastSentPayload.seq,
-        ackn: this.rcvNxt,
-        data: this.lastSentPayload.data,
-      });
+  _armDataRetransmit() {
+    this._armRetransmit(() => this._sendLastPayload(), {
+      backoff: true,
+      maxRetries: DATA_RETRIES,
+      // Tell a peer that is still there that the rest will not come.
+      onGiveUp: () => this.abort(),
     });
   }
 
@@ -428,24 +471,34 @@ export class VirtualTCPConnection {
     this._emitIpv4(pkt);
   }
 
-  _armRetransmit(fn, delayMs = 600, maxRetries = 4) {
+  /**
+   * Calls `fn` after `delayMs`, up to `maxRetries` times, and then `onGiveUp`.
+   */
+  _armRetransmit(fn, {
+    delayMs = RTO_FIRST_MS,
+    maxRetries = 4,
+    backoff = false,
+    onGiveUp = () => {
+      if (this.state === TCP_STATE_SYN_SENT) this.onConnect?.(false);
+      this._finish(true);
+    },
+  } = {}) {
     this._clearRetransmit();
     this._rtoRetries = 0;
+    let delay = delayMs;
     const schedule = () => {
       this._rtoTimer = setTimeout(() => {
         this._rtoTimer = null;
         if (this.state === TCP_STATE_CLOSED) return;
         this._rtoRetries++;
         if (this._rtoRetries > maxRetries) {
-          if (this.state === TCP_STATE_SYN_SENT) {
-            this.onConnect?.(false);
-          }
-          this._finish(true);
+          onGiveUp();
           return;
         }
         fn();
+        if (backoff) delay = Math.min(delay * 2, RTO_LAST_MS);
         schedule();
-      }, delayMs);
+      }, delay);
     };
     schedule();
   }
