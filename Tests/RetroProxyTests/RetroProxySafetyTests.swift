@@ -66,6 +66,22 @@ struct RetroProxyHostileDocumentTests {
         #expect(!retro.contains("<!--"))
     }
 
+    @Test("An image keeps its shape in a box of another shape", arguments: [
+        // A wide drawing in a square: 50 pixels of it are visible, in the middle, at the top or stretched.
+        ("", 25, 75), ("preserveAspectRatio='xMidYMin'", 0, 50), ("preserveAspectRatio='xMaxYMax meet'", 50, 100),
+        ("preserveAspectRatio='none'", 0, 100), ("preserveAspectRatio='xMidYMid slice'", 0, 100),
+    ])
+    func aspectRatio(attribute: String, top: Int, bottom: Int) throws {
+        let svg = "<svg width='100' height='100' viewBox='0 0 200 100' \(attribute)><rect width='200' height='100' fill='red'/></svg>"
+        let scene = try #require(SVGRasterizer.parseSVGDocument(data: Data(svg.utf8), maxWidth: 0))
+        let pixels = SVGRasterizer.rasterizeSoftwareRGBA(scene: scene)
+        let redRows = (0..<100).filter { row in
+            let pixel = (row * 100 + 50) * 4
+            return pixels[pixel] > 200 && pixels[pixel + 1] < 50 && pixels[pixel + 3] > 200
+        }
+        #expect(redRows == Array(top..<bottom))
+    }
+
     @Test("Shapes keep their paint order")
     func paintOrder() throws {
         let svg = "<svg width='4' height='4'><g><rect width='4' height='4' fill='red'/></g><rect width='4' height='4' fill='blue'/></svg>"
@@ -93,6 +109,23 @@ struct HTTPRequestReaderTests {
             }
             #expect(try result == HTTPWireParser.parseRequest(from: wire)?.request)
         }
+    }
+
+    @Test("A large body in small pieces takes time in proportion to its size", .timeLimit(.minutes(1)))
+    func slowUpload() throws {
+        var reader = HTTPRequestReader()
+        _ = try reader.feed(Data("POST http://a/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n".utf8))
+        let piece = Data("c8\r\n".utf8) + Data(repeating: 0x41, count: 200) + Data("\r\n".utf8)
+        // 8 MB; copying the whole body for each piece would move 160 GB.
+        let start = ContinuousClock.now
+        for _ in 0..<40_000 { #expect(try reader.feed(piece) == nil) }
+        #expect(try reader.feed(Data("0\r\n\r\n".utf8))?.body.count == 8_000_000)
+        #expect(ContinuousClock.now - start < .seconds(20))
+    }
+
+    @Test("An address without bytes belongs to no network")
+    func emptyAddress() {
+        #expect(!ProxyAddressRules.isPrivate([]) && !ProxyAddressRules.isNonRoutable([]))
     }
 
     @Test("The first empty line ends the headers, whichever line ending it uses")
@@ -162,7 +195,12 @@ struct RetroProxyAccessControlTests {
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
             let bytes = Data(unwrapInboundIn(data).readableBytesView)
             log.append(bytes)
-            let reply = greeting.isEmpty ? "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\n\r\n\(page)" : "echo:" + String(decoding: bytes, as: UTF8.self)
+            let request = String(decoding: bytes, as: UTF8.self).lowercased()
+            let type = request.hasPrefix("get /file.bin") ? "application/octet-stream" : "text/html"
+            let part = page.suffix(6)
+            let reply = greeting.isEmpty && request.contains("\r\nrange:")
+                ? "HTTP/1.1 206 Partial Content\r\nContent-Type: \(type)\r\nAccept-Ranges: bytes\r\nContent-Range: bytes \(page.utf8.count - 6)-\(page.utf8.count - 1)/\(page.utf8.count)\r\nContent-Length: 6\r\n\r\n\(part)"
+                : greeting.isEmpty ? "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\n\r\n\(page)" : "echo:" + String(decoding: bytes, as: UTF8.self)
             let channel = context.channel
             context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: reply))).whenComplete { _ in channel.close(promise: nil) }
         }
@@ -219,6 +257,20 @@ struct RetroProxyAccessControlTests {
         }
         await proxy.stop()
         try? await origin.close().get()
+    }
+
+    @Test("A browser that resumes a page gets the whole page, and one that resumes a file the rest of it")
+    func resumedDownloads() async throws {
+        try await withProxy(page: "<html><body><p>start of the page</p></body></html>", allowLocal: true) { _, _, originPort, _, send in
+            func resume(_ path: String) async throws -> String {
+                try await send("GET http://127.0.0.1:\(originPort)/\(path) HTTP/1.0\r\nRange: bytes=44-\r\n\r\n")
+            }
+            let page = try await resume("page.html")
+            #expect(page.contains(" 200 ") && page.contains("start of the page"))
+            #expect(!page.lowercased().contains("content-range") && !page.lowercased().contains("accept-ranges: bytes"))
+            let file = try await resume("file.bin")
+            #expect(file.contains(" 206 ") && file.hasSuffix("\r\n\r\n/html>"))
+        }
     }
 
     @Test("Services on this computer are refused under every spelling of the address")
@@ -456,6 +508,39 @@ struct RetroProxyAccessControlTests {
         // The second request went straight to HTTP.
         #expect(tlsLog.text.components(separatedBy: "GET /page").count == 2)
         try await tlsOrigin.close().get()
+    }
+
+    @Test("The TLS bridge's log tells whether the secure connection was made", .timeLimit(.minutes(1)), arguments: [true, false])
+    func tlsBridgeLog(isTrusted: Bool) async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let sslContext = try LoopbackTestCerts.makeServerSSLContext()
+        let server = try await ServerBootstrap(group: group)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers([
+                        NIOSSLServerHandler(context: sslContext),
+                        Origin(greeting: "ready", page: "", log: .init()),
+                    ])
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let rule = TLSBridgeForwardRule(
+            name: "Mail", localHost: "127.0.0.1", localPort: 0, remoteHost: "127.0.0.1",
+            remotePort: UInt16(server.localAddress!.port!), startTLS: .none, enabled: true, allowInsecureTLS: isTrusted
+        )
+        let bridge = RetroTLSBridgeServer()
+        let port = try #require(await bridge.start(rules: [rule])[rule.id])
+        let promise = group.next().makePromise(of: String.self)
+        let client = try await ClientBootstrap(group: group)
+            .channelInitializer { $0.pipeline.addHandler(Collector(promise: promise)) }
+            .connect(host: "127.0.0.1", port: Int(port)).get()
+        try? await client.writeAndFlush(ByteBuffer(string: "hello")).get()
+        #expect(try await promise.futureResult.get().hasPrefix("ready") == isTrusted)
+        await bridge.stop()
+        try await server.close().get()
+        let entries = bridge.logBuffer.snapshot()
+        #expect(entries.contains { $0.status.contains("Connected") } == isTrusted, "\(entries.map(\.status))")
+        #expect(entries.contains { $0.isError && $0.status.contains("TLS failed") } == !isTrusted, "\(entries.map(\.status))")
     }
 
     @Test("The TLS bridge limits its clients and closes silent connections", .timeLimit(.minutes(1)))

@@ -342,21 +342,16 @@ public enum ANAPixelConverter {
     ) -> (width: Int, height: Int) {
         let srcW = max(2, sourceWidth)
         let srcH = max(2, sourceHeight)
-        let limitW = maxWidth.map { max(2, min(ANAConstants.maxScreenDimension, $0)) }
-        let limitH = maxHeight.map { max(2, min(ANAConstants.maxScreenDimension, $0)) }
-
-        var scale = 1.0
-        if let limitW, srcW > limitW {
-            scale = min(scale, Double(limitW) / Double(srcW))
-        }
-        if let limitH, srcH > limitH {
-            scale = min(scale, Double(limitH) / Double(srcH))
-        }
+        // The largest picture the protocol code accepts is a limit like the caller's: a wider screen is made
+        // smaller in both directions, not squeezed in one.
+        let limitW = max(2, min(ANAConstants.maxScreenDimension, maxWidth ?? .max))
+        let limitH = max(2, min(ANAConstants.maxScreenDimension, maxHeight ?? .max))
+        let scale = min(1.0, Double(limitW) / Double(srcW), Double(limitH) / Double(srcH))
 
         let rawW = max(2, Int((Double(srcW) * scale).rounded()))
         let rawH = max(2, Int((Double(srcH) * scale).rounded()))
-        let evenW = max(2, min(limitW ?? ANAConstants.maxScreenDimension, rawW & ~1))
-        let clampedH = max(2, min(limitH ?? ANAConstants.maxScreenDimension, rawH))
+        let evenW = max(2, min(limitW, rawW & ~1))
+        let clampedH = max(2, min(limitH, rawH))
         return (evenW, clampedH)
     }
 

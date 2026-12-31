@@ -1213,10 +1213,19 @@ private final class ExecutionContext {
                     let hi = max(sIdx, eIdx)
                     return .string(String(chars[lo...hi]))
                 }
+                let parts: [String]
+                switch c {
+                case "item", "items": parts = str.map { String($0) }
+                case "word", "words": parts = str.split(whereSeparator: \.isWhitespace).map(String.init)
+                case "paragraph", "paragraphs", "line", "lines": parts = Self.paragraphs(of: str).map(String.init)
+                default: return nil
+                }
+                let first = try resolveAppleScriptIndex(startRaw, count: parts.count, at: loc)
+                let last = try resolveAppleScriptIndex(endRaw, count: parts.count, at: loc)
+                return .list(AppleScriptList(parts[min(first, last)...max(first, last)].map { .string($0) }))
             default:
                 return nil
             }
-            return nil
 
         default:
             return nil
@@ -1424,10 +1433,19 @@ private final class ExecutionContext {
         case .filtered(let base, let predicate):
             let baseSpec = try await buildObjectSpecifier(base, resolver: resolver, baseContainer: baseContainer, at: loc)
             let testDesc = try await buildWhoseDescriptor(predicate, resolver: resolver, at: loc)
-            return resolver.makeTestSpecifier(
+            let matches = resolver.makeTestSpecifier(
                 desiredClass: baseSpec.desiredClass,
                 container: baseSpec.container,
                 testDescriptor: testDesc
+            )
+            if case .elementOrdinal(_, .every, _) = base { return matches }
+            // `first file whose ...` is the first of the files that match, not all of them: select from the
+            // filter with the key of the base (*Inside Macintosh: IAC*, Ch. 6, "Specifying a Test").
+            return AEObjectSpecifier(
+                desiredClass: baseSpec.desiredClass,
+                container: .objectSpecifier(matches),
+                keyForm: baseSpec.keyForm,
+                keyData: baseSpec.keyData
             )
         }
     }
@@ -1691,6 +1709,16 @@ private final class ExecutionContext {
                     number: -1701,
                     location: loc
                 )
+            }
+            if param.label == "new", case .identifier(let className, let classLocation) = param.value {
+                // The name after `make new` is always a class, even if a variable or property has the same name.
+                guard let classCode = target.resolver.resolveClassCode(named: className) else {
+                    throw AppleScriptError.runtimeError(
+                        message: "Unknown scripting class '\(className)'.", number: -1728, location: classLocation
+                    )
+                }
+                aeParams.append(AERecordField(keyword: kw, value: .type(classCode)))
+                continue
             }
             let pVal = try await evalExpression(param.value, resolveRemoteObjects: false)
             aeParams.append(AERecordField(keyword: kw, value: pVal.toAEDesc(termResolver: target.resolver)))
