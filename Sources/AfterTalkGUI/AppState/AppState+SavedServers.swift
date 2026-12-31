@@ -8,6 +8,7 @@ import SwiftImGui
 import AfterTalkClient
 import AFPProtocol
 import AppleTalkCore
+import AppleTalkP2P
 import ClassicMacArchives
 import PAPProtocol
 import Shared
