@@ -292,7 +292,11 @@ struct P2PProtocolVersionTests {
                 .replacing("+", with: "-").replacing("/", with: "_").replacing("=", with: "")
             return try #require(P2PManualPairingCode("aftertalk-offer:" + body))
         }
-        try code(#","version":\#(P2PProtocol.version)"#).checkVersion()
+        let current = #","version":\#(P2PProtocol.version)"#
+        try code(current + #","message":"AQID""#).checkVersion()
+        for incomplete in ["", #","message":"""#, #","message":"%""#] {
+            #expect(throws: P2PIdentityError.self) { try code(current + incomplete).checkVersion() }
+        }
         func problem(_ version: String) throws -> P2PVersionProblem? {
             do {
                 try code(version).checkVersion()

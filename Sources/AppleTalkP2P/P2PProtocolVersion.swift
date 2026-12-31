@@ -42,12 +42,15 @@ public enum P2PVersionProblem: Equatable, Sendable {
 
 /// A manual WebRTC offer or answer code of the Web Demo (`docs/P2P_PROTOCOL.md` §3.0): a prefix,
 /// then JSON in unpadded base64url (RFC 4648 §5). `p2p-bridge.mjs` makes and reads these codes. Swift
-/// reads only the version, so that the Add Peer dialog can refuse a code before it saves a request.
+/// checks only the version and that a message is there, so that the Add Peer dialog can refuse a code
+/// before it saves a request.
 struct P2PManualPairingCode {
     private struct Fields: Decodable {
         /// Codes from before version 3 have none.
         let version: Int?
         let peerId: String
+        /// The signed offer or answer in Base64. Codes from before version 4 have none.
+        let message: String?
     }
 
     private let body: Substring
@@ -68,6 +71,9 @@ struct P2PManualPairingCode {
         }
         if let problem = P2PVersionProblem(peerVersion: fields.version ?? 1) {
             throw P2PIdentityError.incompatibleVersion(problem)
+        }
+        guard let message = fields.message.flatMap({ Data(base64Encoded: $0) }), !message.isEmpty else {
+            throw P2PIdentityError.unreadablePairingCode
         }
     }
 }
