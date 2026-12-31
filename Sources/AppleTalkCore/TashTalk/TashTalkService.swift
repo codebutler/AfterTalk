@@ -133,6 +133,10 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
         } else {
             self.routerExpiresAt = nil
         }
+        // Without this, the network number stays 0 until the router's next RTMP Data.
+        if let router, let current = localAddress, current.network == 0 {
+            localAddress = AppleTalkAddress(network: router.networkRange.start, node: current.node, socket: current.socket)
+        }
     }
 
     private var activeRouter: AppleTalkRouterInfo? {
@@ -193,7 +197,7 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
                 try await link.transmit(LLAPFrame.enq(node: node))
             }
             guard isOpen, openGeneration == gen else { throw CancellationError() }
-            self.localAddress = AppleTalkAddress(network: 0, node: nodeID, socket: 0)
+            self.localAddress = AppleTalkAddress(network: activeRouter?.networkRange.start ?? 0, node: nodeID, socket: 0)
 
             // Program TashTalk's 256-bit node-ID bitmap so firmware handles RTS/CTS & ENQ defense
             try await syncNodeBitmapToHardware()
