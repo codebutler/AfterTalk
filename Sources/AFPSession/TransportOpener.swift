@@ -39,54 +39,63 @@ public struct ConstructedAppleTalkIO: Sendable {
 /// Opens an ``AppleTalkDatagramIO`` for any AppleTalk-capable ``NetworkTransport``
 /// (`etherTalk`, `ltoUDP`, `aurp`, `tashTalk`), honoring `standalone` vs macOS `xpc` mode.
 public enum AppleTalkDatagramOpener {
+    /// `setting` without surrounding white space. `nil` when nothing is left, as from an unset shell variable.
+    public static func given(_ setting: String?) -> String? {
+        let value = setting?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value?.isEmpty == false ? value : nil
+    }
+
+    /// The network (``NetworkTransport/typeName``) that an interface name such as `ltoudp://…` can only mean.
+    /// `nil` for a plain name such as `en0`.
+    public static func network(ofInterface interface: String) -> String? {
+        let name = interface.lowercased()
+        if name.hasPrefix(AURPConstants.interfacePrefix) { return "aurp" }
+        if name == "ltoudp" || name.hasPrefix(LToUDPConstants.interfacePrefix) { return "ltoudp" }
+        if TashTalkConstants.isTashTalkInterface(interface) { return "tashtalk" }
+        return UDPEthernetSpec.isUDPEthernetInterface(interface) ? "ethertalk" : nil
+    }
+
     /// Resolves common CLI/GUI AppleTalk transport flags (`--interface`, `--ltoudp`,
     /// `--ltoudp-group`, `--aurp`, `--serial-device`, `--transport`) into a canonical
     /// ``NetworkTransport``.
+    /// - Parameter aurpLocalPort: Replaces a local port in the AURP peer's own text.
+    /// - Throws: When an option can't be read, or `interface` names another network than the one asked for.
     public static func resolveTransport(
         interface: String? = nil,
         ltoudp: Bool = false,
         ltoudpGroup: String? = nil,
         aurp: String? = nil,
-        aurpLocalPort: UInt16 = AURPConstants.defaultPort,
+        aurpLocalPort: UInt16? = nil,
         serialDevice: String? = nil,
         transport: String? = nil
     ) throws -> NetworkTransport {
-        func given(_ option: String?) -> String? {
-            let value = option?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return value?.isEmpty == false ? value : nil
-        }
         let interface = given(interface), serialDevice = given(serialDevice), ltoudpGroup = given(ltoudpGroup)
+        let aurp = given(aurp)
         let lowerTx = given(transport)?.lowercased()
+        let named = interface.flatMap(network(ofInterface:))
 
-        if let aurpSpec = given(aurp) {
-            guard let parsed = AURPConstants.parseSpec(aurpSpec) else {
-                throw ServiceFactoryError.transportCreationFailed(
-                    "Invalid AURP peer specification '\(aurpSpec)'. Expected host[:port]."
-                )
-            }
-            let localPort = aurpLocalPort == AURPConstants.defaultPort ? parsed.localPort : aurpLocalPort
-            return .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: localPort)
+        let asked: String? = switch lowerTx {
+        case "ethertalk", "appletalk": "ethertalk"
+        case "ltoudp", "aurp", "tashtalk": lowerTx
+        default: (ltoudp || ltoudpGroup != nil) && aurp == nil && serialDevice == nil ? "ltoudp" : nil
         }
-        if let iface = interface, iface.lowercased().hasPrefix(AURPConstants.interfacePrefix) {
-            guard let parsed = AURPConstants.parseSpec(iface) else {
-                throw ServiceFactoryError.transportCreationFailed(
-                    "Invalid AURP peer specification '\(iface)'. Expected aurp://host[:port]."
-                )
-            }
-            return .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: parsed.localPort)
+        if let interface, let named, let asked, named != asked {
+            throw ServiceFactoryError.transportCreationFailed(
+                "The interface '\(interface)' belongs to \(named), but \(asked) was asked for."
+            )
         }
-        if lowerTx == "aurp" {
-            let rawSpec = interface ?? ""
-            guard let parsed = AURPConstants.parseSpec(rawSpec) else {
+
+        if let peer = aurp ?? (named == "aurp" || lowerTx == "aurp" ? interface ?? "" : nil) {
+            guard let parsed = AURPConstants.parseSpec(peer) else {
                 throw ServiceFactoryError.transportCreationFailed(
-                    "Invalid AURP peer specification '\(rawSpec)'. Expected aurp://host[:port]."
+                    "Invalid AURP peer specification '\(peer)'. Expected host[:port]."
                 )
             }
-            return .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: parsed.localPort)
+            return .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: aurpLocalPort ?? parsed.localPort)
         }
         if serialDevice != nil
             || lowerTx == "tashtalk"
-            || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
+            || named == "tashtalk" {
             let rawDev = serialDevice ?? interface ?? TashTalkConstants.autoDeviceToken
             let devPath = TashTalkConstants.isAutoSpec(rawDev)
                 ? TashTalkConstants.autoDeviceToken
@@ -96,13 +105,13 @@ public enum AppleTalkDatagramOpener {
         if ltoudp
             || ltoudpGroup != nil
             || lowerTx == "ltoudp"
-            || (interface.map {
-                let lower = $0.lowercased()
-                return lower == "ltoudp" || lower.hasPrefix(LToUDPConstants.interfacePrefix)
-            } ?? false) {
-            // An Ethernet interface such as "en0" together with LToUDP names no group.
-            let named = interface.flatMap { $0.lowercased().hasPrefix(LToUDPConstants.interfacePrefix) ? $0 : nil }
-            guard let rawSpec = ltoudpGroup ?? named else { return .ltoUDP() }
+            || named == "ltoudp" {
+            // The interface may be a bare group too. An Ethernet interface such as "en0" names no group.
+            let interfaceGroup = interface.flatMap { name in
+                let address = String(name.prefix { $0 != ":" })
+                return named == "ltoudp" || LToUDPConstants.parseSpec(address) != nil ? name : nil
+            }
+            guard let rawSpec = ltoudpGroup ?? interfaceGroup else { return .ltoUDP() }
             guard let parsed = LToUDPConstants.parseSpec(rawSpec) else {
                 throw ServiceFactoryError.transportCreationFailed(
                     "Invalid LToUDP group '\(rawSpec)'. Expected group[:port], for example \(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)."

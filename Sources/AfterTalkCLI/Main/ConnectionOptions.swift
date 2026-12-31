@@ -25,7 +25,7 @@ struct AppleTalkLinkOptions: ParsableArguments {
     var aurp: String?
 
     @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
-    var aurpLocalPort: UInt16 = AURPConstants.defaultPort
+    var aurpLocalPort: UInt16?
 
     @Option(name: .long, help: "TashTalk USB serial device path or 'auto' for v2 Self-ID discovery (e.g. /dev/cu.usbserial-... or /dev/ttyUSB0)")
     var serialDevice: String?
@@ -78,7 +78,7 @@ struct AFPConnectionOptions: ParsableArguments {
     }
 
     func endpoint(host: String) throws -> AFPServerEndpoint {
-        var group = link.ltoudpGroup
+        var group = AppleTalkDatagramOpener.given(link.ltoudpGroup)
         if let ltoudpPort {
             guard group?.contains(":") != true else {
                 throw ValidationError("Give the LToUDP port in --ltoudp-group or in --ltoudp-port, not in both.")

@@ -19,6 +19,9 @@ struct DaemonTransportSpecTests {
          .aurp(peerHost: "10.0.0.1", peerPort: 400, localPort: 401)),
         (DaemonTransportSpec(type: "aurp", interface: "aurp://10.0.0.1"),
          .aurp(peerHost: "10.0.0.1", peerPort: 387, localPort: 387)),
+        (DaemonTransportSpec(interface: "ltoudp://239.1.2.3"), .ltoUDP(group: "239.1.2.3")),
+        (DaemonTransportSpec(type: "aurp", interface: "aurp://10.0.0.1", aurpLocalPort: 401),
+         .aurp(peerHost: "10.0.0.1", peerPort: 387, localPort: 401)),
         (DaemonTransportSpec(type: "tashtalk", interface: "eth1"), .tashTalk(device: "auto")),
         (DaemonTransportSpec(serialDevice: "/dev/ttyUSB0"), .tashTalk(device: "/dev/ttyUSB0")),
     ])
@@ -35,10 +38,24 @@ struct DaemonTransportSpecTests {
         #expect(address == AppleTalkAddress(network: 65280, node: 12, socket: 250))
     }
 
+    @Test("The default interface is used only for its own network")
+    func defaultInterface() throws {
+        let tunnel = "aurp://10.0.0.1"
+        #expect(try DaemonTransportSpec().resolveNetworkTransport(defaultInterface: tunnel).transport == .aurp(peerHost: "10.0.0.1"))
+        #expect(try DaemonTransportSpec(host: "65280.12.250").resolveNetworkTransport(defaultInterface: tunnel).transport
+            == .aurp(peerHost: "10.0.0.1"))
+        #expect(try DaemonTransportSpec(type: "ltoudp").resolveNetworkTransport(defaultInterface: tunnel).transport == .ltoUDP())
+        let explicit = try DaemonTransportSpec(type: "ethertalk").resolveNetworkTransport(defaultInterface: tunnel).transport
+        #expect(explicit == .etherTalk(interface: NetworkInterfaces.defaultEthernetInterface()))
+    }
+
     @Test("A setting that can't be read is an error, never the default network", arguments: [
         DaemonTransportSpec(ltoudpGroup: "239.1.2.3:port"),
         DaemonTransportSpec(type: "aurp"),
         DaemonTransportSpec(type: "aurp", interface: "eth1"),
+        DaemonTransportSpec(type: "ltoudp", interface: "aurp://10.0.0.1"),
+        DaemonTransportSpec(interface: "ltoudp://:"),
+        DaemonTransportSpec(type: "aurp", interface: "aurp://:"),
         DaemonTransportSpec(type: "tcp"),
         DaemonTransportSpec(type: "carrier pigeon"),
     ])

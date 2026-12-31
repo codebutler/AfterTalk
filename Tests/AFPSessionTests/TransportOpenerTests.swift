@@ -24,6 +24,10 @@ struct TransportOpenerTests {
         let etherTalk = try AFPServerEndpoint.resolve(host: Self.macAddress, interface: "en7")
         #expect(etherTalk.transport == .etherTalk(interface: "en7"))
         #expect(etherTalk.address == Self.mac)
+        // Options left empty say nothing.
+        #expect(try AFPServerEndpoint.resolve(
+            host: "attic.local", ltoudpGroup: "", aurp: " ", serialDevice: "", transport: ""
+        ).address == nil)
         // The Ethernet interface says nothing about TCP.
         #expect(try AFPServerEndpoint.resolve(host: "attic.local", interface: "en7").address == nil)
     }
@@ -41,6 +45,9 @@ struct TransportOpenerTests {
         (["aurp": "router.example:400", "aurpPort": "401"], .aurp(peerHost: "router.example", peerPort: 400, localPort: 401)),
         (["aurp": "aurp://router.example?localPort=402"], .aurp(peerHost: "router.example", localPort: 402)),
         (["interface": "aurp://router.example:400"], .aurp(peerHost: "router.example", peerPort: 400)),
+        (["interface": "aurp://router.example", "aurpPort": "401"], .aurp(peerHost: "router.example", localPort: 401)),
+        (["interface": "aurp://router.example?localPort=402", "aurpPort": "387"], .aurp(peerHost: "router.example")),
+        (["ltoudp": "yes", "interface": "239.1.2.3:2000"], .ltoUDP(group: "239.1.2.3", port: 2000)),
         (["serial": "/dev/ttyUSB0"], .tashTalk(device: "/dev/ttyUSB0")),
         (["serial": "auto"], .tashTalk(device: TashTalkConstants.autoDeviceToken)),
         // Without a device, the adapter is looked for. The first serial port may be something else.
@@ -56,7 +63,7 @@ struct TransportOpenerTests {
             ltoudp: options["ltoudp"] != nil,
             ltoudpGroup: options["group"],
             aurp: options["aurp"],
-            aurpLocalPort: options["aurpPort"].flatMap { UInt16($0) } ?? AURPConstants.defaultPort,
+            aurpLocalPort: options["aurpPort"].flatMap { UInt16($0) },
             serialDevice: options["serial"],
             transport: options["transport"]
         )
@@ -69,7 +76,7 @@ struct TransportOpenerTests {
             ltoudp: options["ltoudp"] != nil,
             ltoudpGroup: options["group"],
             aurp: options["aurp"],
-            aurpLocalPort: options["aurpPort"].flatMap { UInt16($0) } ?? AURPConstants.defaultPort,
+            aurpLocalPort: options["aurpPort"].flatMap { UInt16($0) },
             serialDevice: options["serial"],
             transport: options["transport"]
         )
@@ -95,6 +102,19 @@ struct TransportOpenerTests {
         #expect(throws: ServiceFactoryError.self) { try AppleTalkDatagramOpener.resolveTransport(aurp: "router:none") }
         #expect(throws: ServiceFactoryError.self) { try AppleTalkDatagramOpener.resolveTransport(ltoudpGroup: "attic") }
         #expect(throws: ServiceFactoryError.self) { try AppleTalkDatagramOpener.resolveTransport(transport: "aurp") }
+        for text in ["ltoudp://:", "aurp://:", "aurp://:387", "aurp://?localPort=1"] {
+            #expect(throws: ServiceFactoryError.self) { try AppleTalkDatagramOpener.resolveTransport(interface: text) }
+        }
+        #expect(throws: ServiceFactoryError.self) {
+            try AppleTalkDatagramOpener.resolveTransport(interface: "239.1.2.3:port", ltoudp: true)
+        }
+        // The interface belongs to another network than the one asked for.
+        #expect(throws: ServiceFactoryError.self) {
+            try AppleTalkDatagramOpener.resolveTransport(interface: "aurp://router.example", ltoudp: true)
+        }
+        #expect(throws: ServiceFactoryError.self) {
+            try AppleTalkDatagramOpener.resolveTransport(interface: "ltoudp", transport: "ethertalk")
+        }
         // An AppleTalk network needs an AppleTalk address.
         #expect(throws: (any Error).self) { try AFPServerEndpoint.resolve(host: "attic.local", ltoudp: true) }
         #expect(throws: ServiceFactoryError.self) {

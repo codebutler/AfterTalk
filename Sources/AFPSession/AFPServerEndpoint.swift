@@ -27,14 +27,18 @@ public struct AFPServerEndpoint: Sendable, Equatable {
         ltoudp: Bool = false,
         ltoudpGroup: String? = nil,
         aurp: String? = nil,
-        aurpLocalPort: UInt16 = AURPConstants.defaultPort,
+        aurpLocalPort: UInt16? = nil,
         serialDevice: String? = nil,
         transport: String? = nil
     ) throws -> AFPServerEndpoint {
-        let hasAppleTalkOption = ltoudp || ltoudpGroup != nil || aurp != nil || serialDevice != nil
-            || (transport == nil && interface.map(isAppleTalkOnly) ?? false)
+        let transport = AppleTalkDatagramOpener.given(transport)
+        // TCP doesn't use the Ethernet interface, so a name such as `en0` says nothing.
+        let hasAppleTalkOption = ltoudp
+            || [ltoudpGroup, aurp, serialDevice].contains { AppleTalkDatagramOpener.given($0) != nil }
+            || (transport == nil && AppleTalkDatagramOpener.given(interface)
+                .flatMap(AppleTalkDatagramOpener.network(ofInterface:)) != nil)
         let kind = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
-        if !hasAppleTalkOption, kind == "tcp" || kind.isEmpty {
+        if !hasAppleTalkOption, kind == "tcp" {
             return AFPServerEndpoint(transport: .tcp(host: host, port: port), address: nil)
         }
         return AFPServerEndpoint(
@@ -49,16 +53,6 @@ public struct AFPServerEndpoint: Sendable, Equatable {
             ),
             address: try AddressParser.parseAddress(host)
         )
-    }
-
-    /// Whether `interface` names a network that carries only AppleTalk. TCP doesn't use the
-    /// Ethernet interface, so a name such as `en0` says nothing.
-    private static func isAppleTalkOnly(_ interface: String) -> Bool {
-        let name = interface.lowercased()
-        return name == "ltoudp" || name.hasPrefix(LToUDPConstants.interfacePrefix)
-            || name.hasPrefix(AURPConstants.interfacePrefix)
-            || TashTalkConstants.isTashTalkInterface(interface)
-            || UDPEthernetSpec.isUDPEthernetInterface(interface)
     }
 }
 #endif

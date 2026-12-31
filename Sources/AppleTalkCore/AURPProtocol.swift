@@ -90,7 +90,7 @@ public enum AURPConstants {
         }
 
         guard !body.isEmpty else { return nil }
-        let parts = body.split(separator: ":", maxSplits: 1)
+        let parts = body.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         let host = trimWhitespace(String(parts[0]))
         guard !host.isEmpty else { return nil }
 

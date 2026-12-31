@@ -98,20 +98,21 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
     /// The network that these settings name, and the server's AppleTalk address if `host` is one.
     ///
     /// `type` decides. Without it the first setting that only one network has does, then the form of
-    /// `host`, then `defaultTransportType`. The settings are read as the `aft` options with those
-    /// names are (``AFPSession/AppleTalkDatagramOpener``).
+    /// `host`, then the defaults. The settings are read as the `aft` options with those names are
+    /// (``AFPSession/AppleTalkDatagramOpener``). `defaultInterface` is left out when it belongs to another network.
     /// - Throws: ``DaemonError/invalidArgument(_:)`` when a setting can't be read or is missing.
     public func resolveNetworkTransport(
         defaultInterface: String? = nil,
         defaultTransportType: String? = nil
     ) throws -> (transport: Shared.NetworkTransport, serverAddress: AppleTalkAddress?) {
-        func given(_ setting: String?) -> String? {
-            let value = setting?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return value?.isEmpty == false ? value : nil
-        }
-        let host = given(host), aurpPeer = given(aurpPeer), serialDevice = given(serialDevice)
-        let ltoudpGroup = given(ltoudpGroup), interface = given(interface)
-        let kind = if let type = given(type) {
+        typealias Opener = AppleTalkDatagramOpener
+        let host = Opener.given(host), aurpPeer = Opener.given(aurpPeer), serialDevice = Opener.given(serialDevice)
+        let ltoudpGroup = Opener.given(ltoudpGroup), interface = Opener.given(interface)
+        let defaultInterface = Opener.given(defaultInterface)
+        let named = interface.flatMap(Opener.network(ofInterface:))
+        let defaultNamed = defaultInterface.flatMap(Opener.network(ofInterface:))
+
+        var kind = if let type = Opener.given(type) {
             type.lowercased()
         } else if aurpPeer != nil {
             "aurp"
@@ -119,42 +120,40 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
             "tashtalk"
         } else if ltoudpGroup != nil {
             "ltoudp"
-        } else if let interface, UDPEthernetSpec.isUDPEthernetInterface(interface) {
-            "ethertalk"
+        } else if let named {
+            named
         } else if let host {
-            NetworkInterfaces.detectTransport(from: host)
+            // An AppleTalk address doesn't say which AppleTalk network it is on.
+            NetworkInterfaces.detectTransport(from: host) == "tcp"
+                ? "tcp" : (interface == nil ? defaultNamed : nil) ?? "ethertalk"
         } else {
-            given(defaultTransportType)?.lowercased() ?? "ethertalk"
+            Opener.given(defaultTransportType)?.lowercased() ?? (interface == nil ? defaultNamed : nil) ?? "ethertalk"
         }
+        if kind == "appletalk" { kind = "ethertalk" }
+        // An interface that names no network is an Ethernet interface, or a bare LToUDP group.
+        let chosen = interface ?? ((defaultNamed ?? "ethertalk") == kind ? defaultInterface : nil)
 
-        // A setting of another network than `kind` is left out, because the opener would follow it.
         let transport: Shared.NetworkTransport
         do {
             switch kind {
             case "tcp":
                 guard let host else { throw DaemonError.invalidArgument("TCP transport requires 'host'.") }
                 return (.tcp(host: host, port: port ?? 548), nil)
-            case "ethertalk", "appletalk":
-                transport = try AppleTalkDatagramOpener.resolveTransport(interface: interface ?? defaultInterface)
+            case "ethertalk":
+                transport = try Opener.resolveTransport(interface: chosen, transport: kind)
             case "ltoudp":
-                transport = try AppleTalkDatagramOpener.resolveTransport(
-                    interface: interface, ltoudp: true, ltoudpGroup: ltoudpGroup
-                )
+                transport = try Opener.resolveTransport(interface: chosen, ltoudpGroup: ltoudpGroup, transport: kind)
             case "aurp":
-                let named = interface.flatMap {
-                    $0.lowercased().hasPrefix(AURPConstants.interfacePrefix) ? $0 : nil
-                }
-                guard let peer = aurpPeer ?? named else {
+                let peer = chosen.flatMap { Opener.network(ofInterface: $0) == nil ? nil : $0 }
+                guard aurpPeer != nil || peer != nil else {
                     throw DaemonError.invalidArgument("AURP transport requires 'aurp_peer' (host[:port]).")
                 }
-                transport = try AppleTalkDatagramOpener.resolveTransport(
-                    aurp: peer, aurpLocalPort: aurpLocalPort ?? AURPConstants.defaultPort
+                transport = try Opener.resolveTransport(
+                    interface: peer, aurp: aurpPeer, aurpLocalPort: aurpLocalPort, transport: kind
                 )
             case "tashtalk":
-                let named = interface.flatMap { TashTalkConstants.isTashTalkInterface($0) ? $0 : nil }
-                transport = try AppleTalkDatagramOpener.resolveTransport(
-                    serialDevice: serialDevice ?? named, transport: "tashtalk"
-                )
+                let device = chosen.flatMap { Opener.network(ofInterface: $0) == nil ? nil : $0 }
+                transport = try Opener.resolveTransport(interface: device, serialDevice: serialDevice, transport: kind)
             default:
                 throw DaemonError.invalidArgument(
                     "Unsupported transport type '\(kind)'. Expected tcp, ethertalk, ltoudp, aurp, or tashtalk."
