@@ -4,10 +4,27 @@
 import Foundation
 import Testing
 import AFPProtocol
+import ClassicMacArchives
 @testable import AfterTalkGUI
 
 @Suite("Finder window safety helpers")
 struct BrowserSafetyTests {
+    @Test("Same-named folders stay apart in a Mac .zip")
+    func sameNamedFolders() throws {
+        var taken: Set<String> = []
+        var archive = Data()
+        var writer = MacZipWriter { archive.append($0) }
+        for (folder, file) in [("Assets", "A.txt"), ("assets", "B.txt")] {
+            let path = LocalNaming.uniquePath(for: folder, in: [], taken: &taken)
+            try writer.append(MacZipEntry(pathComponents: path, isDirectory: true))
+            let inside = LocalNaming.uniquePath(for: file, in: path, taken: &taken)
+            try writer.append(MacZipEntry(pathComponents: inside, isDirectory: false, dataFork: Data(file.utf8)))
+        }
+        try writer.finish()
+        let files = try MacZipArchive.parse(archive).entries.filter { !$0.isDirectory }.map { $0.pathComponents }
+        #expect(Set(files) == [["Assets", "A.txt"], ["assets 2", "B.txt"]])
+    }
+
     @Test("A browser download keeps resource forks")
     func downloadFormat() {
         func file(fork: Int64) -> AFPFileInfo {
