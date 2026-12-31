@@ -222,7 +222,7 @@ python3 -m http.server -d docs/test-matrix 8080
 
 ## 7. Automated Live Tests (Linux, No Local Media)
 
-`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and SheepShaver and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve`, `aft p2p run`, `aft router start`, `aft macip start`, `aft talk dialin` `aft ana` and `aft chat serve` processes. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`, split over several machines.
+`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and SheepShaver and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve`, `aft p2p run`, `aft router start`, `aft macip start`, `aft talk dialin`, `aft ana` and `aft chat serve` processes. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`, split over several machines.
 
 | Test | What it proves | System 7.5.5 | Mac OS 8.1 |
 | :--- | :--- | :--- | :--- |
