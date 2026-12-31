@@ -5,7 +5,7 @@
 
 import Testing
 import Foundation
-@testable import AFPProtocol
+@testable import Utilities
 
 @Suite("Password Key Preparer Tests")
 struct PasswordKeyPreparerTests {

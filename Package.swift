@@ -196,7 +196,6 @@ var packageTargets: [Target] = [
         dependencies: [
             "AppleTalkCore",
             "AppleTalkRouter",
-            "AFPProtocol",
             "MacIPGateway",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
@@ -209,7 +208,6 @@ var packageTargets: [Target] = [
     .target(
         name: "PPCToolbox",
         dependencies: [
-            "AFPProtocol",
             "AppleTalkCore",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),

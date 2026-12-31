@@ -14,6 +14,7 @@ import Foundation
 import Testing
 @testable import AFPProtocol
 @testable import AFPServer
+import Utilities
 
 /// A volume that records every call and answers each with ObjectNotFound
 /// (or a plain root for the root itself).

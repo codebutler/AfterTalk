@@ -83,7 +83,7 @@ extension AFPSessionHandler {
             // exists.
             let user = await findUser(name)
             let stored = Self.paddedPassword(user?.passwordBytes ?? Self.unknownUserPassword)
-            let matches = Self.constantTimeEqual(stored, password) && user != nil
+            let matches = constantTimeEqual(stored, password) && user != nil
             guard matches, let user else { return loginFailed() }
             return await completeLogin(user: user, version: version)
 
@@ -188,7 +188,7 @@ extension AFPSessionHandler {
             }
             let user = await findUser(userNameTyped.bytes, isUTF8: isUTF8Name)
             let stored = Self.paddedPassword(Self.expectedPasswordBytes(for: user, useUTF8: true))
-            let matches = Self.constantTimeEqual(stored, password) && user != nil
+            let matches = constantTimeEqual(stored, password) && user != nil
             guard matches, let user else { return loginFailed() }
             return await completeLogin(user: user, version: version)
 
@@ -348,7 +348,7 @@ extension AFPSessionHandler {
                 let useUTF8 = AFPServerProtocolVersion(wireString: pending.version)?.isAFP3 ?? false
                 let stored = Self.paddedPassword256(Self.expectedPasswordBytes(for: pending.user, useUTF8: useUTF8))
                 let presented = Self.paddedPassword256(candidatePwd)
-                let matches = Self.constantTimeEqual(stored, presented) && pending.user != nil
+                let matches = constantTimeEqual(stored, presented) && pending.user != nil
                 guard matches, let user = pending.user else { return loginFailed() }
                 return await completeLogin(user: user, version: pending.version)
             } else {
@@ -387,7 +387,7 @@ extension AFPSessionHandler {
             let useUTF8 = AFPServerProtocolVersion(wireString: pending.version)?.isAFP3 ?? false
             let stored = Self.paddedPassword64(Self.expectedPasswordBytes(for: pending.user, useUTF8: useUTF8))
             let presented = Self.paddedPassword64(candidatePwd)
-            let matches = Self.constantTimeEqual(stored, presented) && pending.user != nil
+            let matches = constantTimeEqual(stored, presented) && pending.user != nil
             guard matches, let user = pending.user else { return loginFailed() }
             return await completeLogin(user: user, version: pending.version)
         }
@@ -405,7 +405,7 @@ extension AFPSessionHandler {
         let shift = pending.uam == .twoWayRandnum
         let key = Self.desKey(pending.user?.passwordBytes ?? Self.unknownUserPassword, shift: shift)
         guard let expected = try? DESEncryptor.encrypt(Data(pending.challenge), key: key) else { return r(.miscErr) }
-        let matches = Self.constantTimeEqual([UInt8](expected), answer) && pending.user != nil
+        let matches = constantTimeEqual([UInt8](expected), answer) && pending.user != nil
         guard matches, let user = pending.user else { return loginFailed() }
         if shift {
             guard let proof = try? DESEncryptor.encrypt(Data(clientRandom), key: key) else { return r(.miscErr) }
@@ -691,7 +691,7 @@ extension AFPSessionHandler {
                 newPwdBlock.zeroFill()
             }
             let stored = Self.paddedPassword(targetUser.passwordBytes)
-            guard Self.constantTimeEqual(stored, oldPwd) else { return r(.userNotAuth) }
+            guard constantTimeEqual(stored, oldPwd) else { return r(.userNotAuth) }
             newPasswordBytes = Self.unpaddedPassword(newPwdBlock)
 
         case .randnum:
@@ -719,7 +719,7 @@ extension AFPSessionHandler {
             }
             defer { recoveredOldBlock.zeroFill() }
 
-            guard Self.constantTimeEqual(recoveredOldBlock, storedOld) else {
+            guard constantTimeEqual(recoveredOldBlock, storedOld) else {
                 return r(.userNotAuth)
             }
             newPasswordBytes = Self.unpaddedPassword(recoveredNewBlock)
@@ -801,7 +801,7 @@ extension AFPSessionHandler {
                 }
                 let stored64 = Self.paddedPassword64(Self.expectedPasswordBytes(for: targetUser, useUTF8: isAFP3))
                 let presentedOld64 = Self.paddedPassword64(decryptedOld)
-                guard Self.constantTimeEqual(stored64, presentedOld64) else {
+                guard constantTimeEqual(stored64, presentedOld64) else {
                     return r(.userNotAuth)
                 }
                 newPasswordBytes = decryptedNew
@@ -898,7 +898,7 @@ extension AFPSessionHandler {
                     }
                     let stored256 = Self.paddedPassword256(Self.expectedPasswordBytes(for: targetUser, useUTF8: isAFP3))
                     let presentedOld256 = Self.paddedPassword256(decryptedOld)
-                    guard Self.constantTimeEqual(stored256, presentedOld256) else {
+                    guard constantTimeEqual(stored256, presentedOld256) else {
                         return r(.userNotAuth)
                     }
                     newPasswordBytes = decryptedNew
@@ -929,7 +929,7 @@ extension AFPSessionHandler {
             return r(.pwdTooShortErr) // -5041
         }
         let forbidSame = config.disallowSamePassword || targetUser.passwordExpired || targetUser.passwordNeedsChange || awaitingPasswordChange
-        if forbidSame && Self.constantTimeEqual(
+        if forbidSame && constantTimeEqual(
             Self.paddedPassword256(newPasswordBytes),
             Self.paddedPassword256(targetUser.passwordBytes)
         ) {
@@ -1229,12 +1229,5 @@ extension AFPSessionHandler {
     /// Randnum each byte shifted left one bit (AFP 2.1).
     static func desKey(_ password: [UInt8], shift: Bool) -> Data {
         Data(paddedPassword(password).map { shift ? $0 << 1 : $0 })
-    }
-
-    static func constantTimeEqual(_ a: [UInt8], _ b: [UInt8]) -> Bool {
-        guard a.count == b.count else { return false }
-        var difference: UInt8 = 0
-        for index in a.indices { difference |= a[index] ^ b[index] }
-        return difference == 0
     }
 }

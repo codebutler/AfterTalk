@@ -832,7 +832,6 @@ targets:
           - "$(inherited)"
           - "-strict-memory-safety"
     dependencies:
-      - target: AFPProtocol
       - target: AppleTalkCore
       - target: Utilities
       - package: swift-log
@@ -905,7 +904,6 @@ targets:
     dependencies:
       - target: AppleTalkCore
       - target: AppleTalkRouter
-      - target: AFPProtocol
       - target: MacIPGateway
       - target: Utilities
       - package: swift-log

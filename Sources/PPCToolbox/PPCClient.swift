@@ -26,6 +26,7 @@ import NIOPosix
 #endif
 public import AppleTalkCore
 import Logging
+import Utilities
 
 private let ppcClientLogger = Logger(label: "com.codebutler.aftertalk.ppc.client")
 
@@ -1554,7 +1555,7 @@ public actor EPPCClient {
 
             if let key = sessionKey {
                 let expectedMAC = PPCCrypto.eppcV0ChainedMAC(sessionKey: key, message: body, previousDigest: recvChainMAC)
-                guard PPCCrypto.constantTimeEqual(trailer, expectedMAC) else {
+                guard constantTimeEqual(trailer, expectedMAC) else {
                     throw PPCError.integrityCheckFailed
                 }
                 recvChainMAC = trailer

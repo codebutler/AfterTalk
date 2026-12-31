@@ -11,6 +11,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import Utilities
 
 /// Pure-Swift RFC 2144 CAST-128 (CAST5) encryption/decryption.
 public enum CAST128 {
