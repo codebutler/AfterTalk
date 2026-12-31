@@ -2,7 +2,9 @@
 import shutil, struct, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_mac import HFSDisk, fetch_asset, load_machine
+from live_mac import HFSDisk, fetch_asset, load_machine, log, print_screenshots, run
+import live_tests as lt
+import time
 
 CACHE = Path("/var/cache/aft-live/assets")
 WORDS = ("style", "printer", "print", "colorsync", "sw ", "monitor")
@@ -63,4 +65,53 @@ def disks():
                         print("   ", kind, " ".join(entries)[:1500])
 
 
-{"disks": disks}[sys.argv[1]]()
+
+def printable(body):
+    return "".join(chr(b) if 32 <= b < 127 else "." for b in body)
+
+
+def facts():
+    """The driver's names, stream types and settings; small tables only."""
+    spec = load_machine("system-7.5.5")
+    image = Path("/tmp/facts/disk.dsk")
+    image.parent.mkdir(exist_ok=True)
+    shutil.copyfile(fetch_asset(spec["assetBaseUrl"], spec["assets"]["disk"], CACHE), image)
+    with HFSDisk(image) as disk:
+        fork = disk.read_file(":System Folder:Extensions:StyleWriter II")[1]
+        share = disk.read_file(":System Folder:Extensions:Printer Share")[1]
+        print(disk.listing(":"))
+        print(disk.listing(":Desktop Folder:"))
+        for name in ("SimpleText", "TeachText"):
+            print(name, disk.find(":", name))
+    for kind, rid, label, body in resources(fork):
+        if kind in ("STR ", "strm", "PSEL", "ENGC", "vers", "PREC", "CHOS", "MEMB", "GNRL"):
+            print(kind, rid, label, body.hex(), printable(body))
+    for kind, rid, label, body in resources(share):
+        if kind in ("STR ", "vers"):
+            print("share", kind, rid, body.hex(), printable(body))
+
+
+def chooser():
+    """Look at the Chooser with the StyleWriter II selected."""
+    lab = lt.Lab("chooser", lt.SYSTEM_755, 0, Path("aft-bin/aft").resolve(), lt.ROOT / "work", lt.ROOT / "assets", lt.ROOT / "shots")
+    try:
+        with lab:
+            lab.boot()
+            mac = lab.mac
+            lab.open_chooser()
+            mac.screenshot("chooser")
+            mac.type("style")
+            time.sleep(8)
+            mac.screenshot("style-typed")
+            mac.click(332, 110)
+            time.sleep(5)
+            mac.screenshot("first-row")
+            for x, y in ((400, 230), (480, 230), (400, 215), (480, 215)):
+                mac.click(x, y)
+                time.sleep(4)
+                mac.screenshot(f"clicked-{x}-{y}")
+    finally:
+        print_screenshots(sorted((lt.ROOT / "shots").rglob("*.png")))
+
+
+{"disks": disks, "facts": facts, "chooser": chooser}[sys.argv[1]]()

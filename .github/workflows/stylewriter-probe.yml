@@ -9,10 +9,27 @@ concurrency:
   group: stylewriter-probe
   cancel-in-progress: true
 jobs:
-  disks:
+  probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        step: [facts, chooser]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends hfsutils
-      - run: sudo python3 -u scripts/vm-lab/stylewriter_probe.py disks
+      - id: aft
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: aft-bin
+          key: aft-linux-swift-6.4.4-${{ hashFiles('Package.swift', 'Package.resolved', 'Packages/**', 'Sources/**') }}
+      - if: steps.aft.outputs.cache-hit != 'true' && matrix.step != 'facts'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src swift:6.4.4-noble swift build --product aft --static-swift-stdlib --disable-index-store
+          mkdir -p aft-bin
+          sudo cp -rL .build/debug/aft aft-bin/
+          sudo find .build/debug/ -maxdepth 1 -name '*.resources' -exec cp -r {} aft-bin/ \;
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends basilisk2 hfsutils xvfb xdotool imagemagick socat tcpdump xfonts-base
+      - run: sudo python3 -u scripts/vm-lab/stylewriter_probe.py ${{ matrix.step }}
