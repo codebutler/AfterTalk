@@ -501,11 +501,6 @@ public enum ZIPConstants {
     public static let flagZoneInvalid: UInt8 = 0x80
     public static let flagUseBroadcast: UInt8 = 0x40
     public static let flagOnlyOneZone: UInt8 = 0x20
-
-    // ATP control bits
-    static let atpControlTReqALO: UInt8 = 0x40 // TReq, XO=0 (At-Least-Once)
-    static let atpControlTypeMask: UInt8 = 0xC0
-    static let atpControlTResp: UInt8 = 0x80
 }
 
 /// Parsed ZIP `GetNetInfo` Reply (`DDP type = 6`, function `6`).
@@ -691,16 +686,13 @@ public enum ZIPBuilder {
     /// Build an 8-byte ATP At-Least-Once `TReq` packet for ZIP `GetMyZone` (7), `GetZoneList` (8),
     /// or `GetLocalZones` (9), sent via `DDP type = 3` (ATP) to `A-ROUTER` on socket `6` (ZIS).
     public static func atpQueryPacket(function: UInt8, transactionID: UInt16, startIndex: UInt16 = 0) -> Data {
-        var data = Data(capacity: 8)
-        data.append(ZIPConstants.atpControlTReqALO) // 0x40: TReq, XO=0 (ALO)
-        data.append(0x01) // bitmap: expect 1 response packet
-        data.append(UInt8((transactionID >> 8) & 0xFF))
-        data.append(UInt8(transactionID & 0xFF))
-        data.append(function)
-        data.append(0x00)
-        data.append(UInt8((startIndex >> 8) & 0xFF))
-        data.append(UInt8(startIndex & 0xFF))
-        return data
+        ATPPacketBuilder.requestPacket(
+            transactionID: transactionID,
+            userBytes: UInt32(function) << 24 | UInt32(startIndex),
+            payload: Data(),
+            exactlyOnce: false,
+            bitmap: ATPPacketBuilder.bitmapSingle
+        )
     }
 
     /// Build an ATP `TResp` packet for ZIP `GetMyZone` / `GetZoneList` — primarily for testing.
@@ -709,22 +701,19 @@ public enum ZIPBuilder {
         isLastPacket: Bool,
         zones: [String]
     ) -> Data {
-        var data = Data()
-        data.append(0x90) // TResp + EOM
-        data.append(0x00) // seqNum 0
-        data.append(UInt8((transactionID >> 8) & 0xFF))
-        data.append(UInt8(transactionID & 0xFF))
-        data.append(isLastPacket ? 0x01 : 0x00)
-        data.append(0x00)
         let count = UInt16(min(zones.count, Int(UInt16.max)))
-        data.append(UInt8((count >> 8) & 0xFF))
-        data.append(UInt8(count & 0xFF))
+        var data = Data()
         for zone in zones {
             let bytes = AppleTalkNameCodec.encode(zone)
             data.append(UInt8(bytes.count))
             data.append(contentsOf: bytes)
         }
-        return data
+        return ATPPacketBuilder.responsePacket(
+            transactionID: transactionID,
+            sequenceNumber: 0,
+            userBytes: UInt32(isLastPacket ? 1 : 0) << 24 | UInt32(count),
+            payload: data
+        )
     }
 }
 
@@ -782,18 +771,12 @@ public enum ZIPParser {
     /// Parse an ATP `TReq` packet sent to a router's ZIS (socket 6) for
     /// `GetMyZone` (7), `GetZoneList` (8), or `GetLocalZones` (9).
     public static func parseATPQueryRequest(_ data: Data) -> (transactionID: UInt16, function: UInt8, startIndex: UInt16)? {
-        guard data.count >= 8 else { return nil }
-        let base = data.startIndex
-        guard (data[base] & ZIPConstants.atpControlTypeMask) == ZIPConstants.atpControlTReqALO else {
-            return nil
-        }
-        let tid = (UInt16(data[base + 2]) << 8) | UInt16(data[base + 3])
-        let fn = data[base + 4]
-        guard fn == ZIPConstants.atpGetMyZone || fn == ZIPConstants.atpGetZoneList || fn == ZIPConstants.atpGetLocalZones else {
-            return nil
-        }
-        let startIndex = (UInt16(data[base + 6]) << 8) | UInt16(data[base + 7])
-        return (tid, fn, startIndex)
+        guard let atp = ATPHeader(data: data), atp.isRequest else { return nil }
+        let function = atp.userByte(0)
+        guard function == ZIPConstants.atpGetMyZone || function == ZIPConstants.atpGetZoneList
+            || function == ZIPConstants.atpGetLocalZones
+        else { return nil }
+        return (atp.transactionID, function, UInt16(truncatingIfNeeded: atp.userBytes))
     }
 
     /// Parse a ZIP `GetNetInfo` Reply (`DDP type = 6`, byte 0 == `0x06`).
@@ -843,21 +826,15 @@ public enum ZIPParser {
     /// Parse an ATP `TResp` packet returned by a router's ZIS (socket 6) for
     /// `GetMyZone`, `GetZoneList`, or `GetLocalZones`.
     public static func parseATPQueryReply(_ data: Data) -> ZIPATPQueryResponse? {
-        guard data.count >= 8 else { return nil }
-        let base = data.startIndex
-        guard (data[base] & ZIPConstants.atpControlTypeMask) == ZIPConstants.atpControlTResp else {
-            return nil
-        }
-
-        let tid = (UInt16(data[base + 2]) << 8) | UInt16(data[base + 3])
-        let lastFlag = data[base + 4] != 0
-        let count = (UInt16(data[base + 6]) << 8) | UInt16(data[base + 7])
+        guard let atp = ATPHeader(data: data), atp.isResponse else { return nil }
+        let count = UInt16(truncatingIfNeeded: atp.userBytes)
 
         var zones: [String] = []
         // Cap preallocation to maximum possible 1B-length + >=1B-name entries in remaining bytes.
-        let maxPossibleZones = max(0, (data.count - 8) / 2)
+        let maxPossibleZones = max(0, atp.payload.count / 2)
         zones.reserveCapacity(min(Int(count), maxPossibleZones))
-        var offset = base + 8
+        let data = atp.payload
+        var offset = data.startIndex
         for _ in 0..<Int(count) {
             guard offset < data.endIndex else { break }
             let len = Int(data[offset])
@@ -871,8 +848,8 @@ public enum ZIPParser {
         }
 
         return ZIPATPQueryResponse(
-            transactionID: tid,
-            isLastPacket: lastFlag,
+            transactionID: atp.transactionID,
+            isLastPacket: atp.userByte(0) != 0,
             count: count,
             zones: zones
         )
@@ -1439,28 +1416,9 @@ public enum AppleTalkZoneDiscovery {
         inbox: AppleTalkDatagramInbox? = nil,
         until deadline: ContinuousClock.Instant
     ) async throws -> AppleTalkDatagram? {
-        if let local = io as? LocalAppleTalkService {
-            return try await local.readDDP(until: deadline)
-        }
-        if let inbox {
+        if let inbox, !(io is LocalAppleTalkService) {
             return await inbox.next(until: deadline)
         }
-        // Respect `deadline` on any parking `AppleTalkDatagramIO` (including `AppleTalkSocket`
-        // and multiplexed wrappers conforming to `AppleTalkSelfAddressingIO` such as WASI's
-        // `WASINodeSocketIO`) so zoneless router probes and NBP lookups exit promptly instead
-        // of parking indefinitely on an empty socket queue (*Inside AppleTalk* Ch. 7–8).
-        if io is AppleTalkSocket || io is any AppleTalkSelfAddressingIO {
-            return await withTaskGroup(of: AppleTalkDatagram?.self) { group in
-                group.addTask { try? await io.readDDP() }
-                group.addTask {
-                    try? await Task.sleep(until: deadline, clock: .continuous)
-                    return nil
-                }
-                let first = await group.next() ?? nil
-                group.cancelAll()
-                return first
-            }
-        }
-        return try await io.readDDP()
+        return try await io.nextDatagram(before: deadline)
     }
 }

@@ -72,7 +72,7 @@ public struct PAPServerConfiguration: Sendable, Equatable {
         self.nbpType = nbpType ?? printerType.nbpType
         self.additionalNBPTypes = additionalNBPTypes ?? printerType.aliasNBPTypes
         self.zone = zone
-        self.flowQuantum = PAPATPControl.clampFlowQuantum(flowQuantum)
+        self.flowQuantum = PAPFlowQuantum.clamp(flowQuantum)
         self.maxConcurrentJobs = max(1, maxConcurrentJobs)
         self.idleStatus = idleStatus ?? printerType.defaultIdleStatus
         self.busyStatus = busyStatus ?? printerType.defaultBusyStatus
@@ -103,6 +103,14 @@ public struct PAPServerConfiguration: Sendable, Equatable {
             result.append(alias)
         }
         return result
+    }
+
+    /// The names table entries for this printer: one per advertised type.
+    func nbpNames(socket: UInt8) -> [NBPRegisteredName] {
+        let object = NBPNameMatcher.fitted(printerName)
+        return allAdvertisedNBPTypes.map {
+            NBPRegisteredName(object: object, type: $0, zone: zone, socket: socket)
+        }
     }
 }
 
@@ -842,7 +850,10 @@ public actor PAPServer {
 
             if datagram.protocolType == DDPConstants.protocolNBP,
                datagram.destinationSocket == NBPConstants.nisSocket {
-                await handleStandaloneNBP(datagram, slsAddress: slsAddr)
+                await slsIO?.answerNBPLookup(
+                    datagram, at: slsAddr, localZone: learnedLocalZone,
+                    names: configuration.nbpNames(socket: slsAddr.socket)
+                )
                 return
             }
             if datagram.destinationSocket != slsAddr.socket {
@@ -852,7 +863,7 @@ public actor PAPServer {
         }
 
         guard datagram.protocolType == PAPConstants.ddpProtocolType else { return }
-        guard let header = PAPATPHeader.parse(datagram.payload) else { return }
+        guard let header = ATPHeader(data: datagram.payload) else { return }
 
         // On single-socket-bound transports (`XPCDDPDatagramIO`), active PAP connections share
         // `SLS` as their `Rs` socket; route non-SLS session packets (`SendData`, `Data`, `Tickle`,
@@ -878,7 +889,7 @@ public actor PAPServer {
 
         switch function {
         case .sendStatus:
-            guard header.userByte0 == 0 else { return }
+            guard header.userByte(0) == 0 else { return }
             papServerLogger.debug("PAPServer '\(configuration.printerName)' RX SendStatus from \(requester) tid=\(header.transactionID) replyStatusLen=\(currentStatusBytes.count)")
             let reply = PAPWire.buildStatus(transactionID: header.transactionID, statusBytes: currentStatusBytes)
             await sendSLSPacket(reply, to: requester, replyingTo: datagram.linkSource)
@@ -899,74 +910,6 @@ public actor PAPServer {
 
         default:
             break
-        }
-    }
-
-    private func handleStandaloneNBP(_ datagram: AppleTalkDatagram, slsAddress: AppleTalkAddress) async {
-        // Accept both local NBP LkUp (function 2) and router-forwarded NBP FwdReq (function 4,
-        // e.g. from a remote AURP exterior router targeting our local network's NIS).
-        var payload = datagram.payload
-        guard !payload.isEmpty else { return }
-        let nbpFunc = payload[payload.startIndex] >> 4
-        let isForwarded = (nbpFunc == NBPConstants.fwdReq)
-        if isForwarded {
-            var normalized = Data(payload)
-            normalized[0] = (NBPConstants.lookup << 4) | (normalized[0] & 0x0F)
-            payload = normalized
-        }
-        guard let (id, req) = NBPParser.parseLookupRequest(payload) else { return }
-        let name = NBPNameMatcher.fitted(configuration.printerName)
-        let zoneMatches: Bool
-        if (slsIO?.isNonExtendedLocalTalk ?? false) || (isForwarded && (configuration.zone.isEmpty || configuration.zone == "*")) {
-            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-7 & Ch. 7 p. 7-11: non-extended LocalTalk
-            // transports and router-forwarded FwdReq packets accept any zone in incoming NBP LkUp.
-            zoneMatches = true
-        } else {
-            zoneMatches = AppleTalkNameCodec.matchesNBPZone(
-                pattern: req.zone,
-                entityZone: configuration.zone,
-                localZone: learnedLocalZone
-            )
-        }
-        let matchingTypes = configuration.allAdvertisedNBPTypes.filter {
-            AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: $0)
-        }
-        guard AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: name),
-              !matchingTypes.isEmpty,
-              zoneMatches else {
-            return
-        }
-        let tuples = matchingTypes.map { matchedType in
-            NBPTuple(
-                network: slsAddress.network,
-                node: slsAddress.node,
-                socket: slsAddress.socket,
-                object: name,
-                type: matchedType,
-                zone: "*"
-            )
-        }
-        let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: tuples)
-        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
-        let isDirectLocalRequester = (requester.network == datagram.sourceNet || requester.network == 0)
-            && requester.node == datagram.sourceNode
-        if let local = slsIO as? LocalAppleTalkService,
-           isDirectLocalRequester,
-           let mac = datagram.linkSource {
-            try? await local.sendDDP(
-                destination: requester,
-                sourceSocket: NBPConstants.nisSocket,
-                protocolType: DDPConstants.protocolNBP,
-                payload: reply,
-                replyingTo: mac
-            )
-        } else {
-            try? await slsIO?.sendDDP(
-                destination: requester,
-                sourceSocket: NBPConstants.nisSocket,
-                protocolType: DDPConstants.protocolNBP,
-                payload: reply
-            )
         }
     }
 
@@ -1166,29 +1109,9 @@ public actor PAPServer {
 
     private func sendSLSPacket(_ payload: Data, to destination: AppleTalkAddress, replyingTo mac: [UInt8]?) async {
         guard let io = slsIO, let slsSock = slsAddress?.socket else { return }
-        if let direct = io as? any AppleTalkDirectReplying, mac != nil {
-            try? await direct.sendDDPReplies(
-                destination: destination,
-                protocolType: PAPConstants.ddpProtocolType,
-                payloads: [payload],
-                replyingTo: mac
-            )
-        } else if let local = io as? LocalAppleTalkService, let mac {
-            try? await local.sendDDP(
-                destination: destination,
-                sourceSocket: slsSock,
-                protocolType: PAPConstants.ddpProtocolType,
-                payload: payload,
-                replyingTo: mac
-            )
-        } else {
-            try? await io.sendDDP(
-                destination: destination,
-                sourceSocket: slsSock,
-                protocolType: PAPConstants.ddpProtocolType,
-                payload: payload
-            )
-        }
+        try? await io.sendReply(
+            [payload], to: destination, from: slsSock, protocolType: DDPConstants.protocolATP, replyingTo: mac
+        )
     }
 
     // MARK: - Job Execution (DSC Query + Print Job)
