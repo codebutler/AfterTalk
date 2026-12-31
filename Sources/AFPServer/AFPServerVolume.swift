@@ -1487,7 +1487,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 let oldTypeCreator = previousFinderInfo.prefix(8)
                 let newTypeCreator = params.finderInfo.prefix(8)
                 if oldTypeCreator != newTypeCreator {
-                    let existingAux = proDOSInfoCache[foldedKey]?.auxType ?? 0
+                    let existingAux = (proDOSInfoCache[foldedKey] ?? AFPProDOSInfo.derived(
+                        fromFinderInfo: previousFinderInfo, fileName: resolvedURL.lastPathComponent
+                    )).auxType
                     proDOSInfoCache[foldedKey] = AFPProDOSInfo.derivedFromFinderInfo(
                         params.finderInfo,
                         existingAuxType: existingAux

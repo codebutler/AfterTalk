@@ -70,6 +70,13 @@ struct AFPVolumeStateStoreTests {
         #expect(try await volume.getFileDirParams(directoryID: 2, path: "prodos").proDOSInfo == system)
         #expect(try await volume.getFileDirParams(directoryID: 2, path: "NOTES").proDOSInfo == Data(count: 6))
 
+        // Setting only the matching Finder type keeps the auxiliary type.
+        var psys = SettableFileDirParams()
+        psys.bitmap = SettableFileDirParams.finderInfoBit
+        psys.finderInfo = Data("PSYSpdos".utf8) + Data(count: 24)
+        try await volume.setFileDirParams(directoryID: 2, path: "prodos", params: psys)
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "prodos").proDOSInfo == system)
+
         // A type that a client set wins over the name.
         var text = SettableFileDirParams()
         text.bitmap = SettableFileDirParams.finderInfoBit
