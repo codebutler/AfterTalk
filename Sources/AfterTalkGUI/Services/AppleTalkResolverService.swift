@@ -479,8 +479,10 @@ final class AppleTalkResolverService {
             guard let self else { return }
             let io = transport.makeDatagramIO(socket: 0x20, preferredNode: localNode)
             do {
-                var setup = AppleTalkClientSetup(node: localNode == 1 ? nil : localNode)
-                if AddressParser.parseNodeOrSocketAddress(query) != nil { setup.probeTimeout = .milliseconds(300) }
+                // A target given by address may have the chosen node number itself. Then we would take its
+                // address, so only a search by name uses that number.
+                let isAddress = AddressParser.parseNodeOrSocketAddress(query) != nil
+                let setup = AppleTalkClientSetup(node: isAddress || localNode == 1 ? nil : localNode)
                 try await withAppleTalkClient(io, interface: ifaceSpec, replySocket: 0x20, setup: setup) { client in
                     guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
 

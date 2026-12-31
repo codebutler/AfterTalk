@@ -46,8 +46,13 @@ private final class QuietIO: AppleTalkSelfAddressingIO {
     let openError: (any Error)?
     let address: AppleTalkAddress?
     private let nodes = Mutex<[UInt8]>([])
+    private let read: @Sendable () async throws -> AppleTalkDatagram?
 
-    init(_ socket: OneSocket, openError: (any Error)? = nil, address: AppleTalkAddress? = AppleTalkAddress(network: 65280, node: 9, socket: 0)) {
+    init(_ socket: OneSocket, openError: (any Error)? = nil, address: AppleTalkAddress? = AppleTalkAddress(network: 65280, node: 9, socket: 0), read: @escaping @Sendable () async throws -> AppleTalkDatagram? = {
+        try await Task.sleep(for: .milliseconds(1))
+        return nil
+    }) {
+        self.read = read
         self.socket = socket
         self.openError = openError
         self.address = address
@@ -73,10 +78,7 @@ private final class QuietIO: AppleTalkSelfAddressingIO {
     }
     func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {}
     func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
-    func readDDP() async throws -> AppleTalkDatagram? {
-        try await Task.sleep(for: .milliseconds(1))
-        return nil
-    }
+    func readDDP() async throws -> AppleTalkDatagram? { try await read() }
 }
 
 @Suite("AppleTalk client connections")
@@ -143,6 +145,45 @@ struct AppleTalkClientTests {
             ) { _ in Issue.record("must not run") }
         }
         #expect(socket.counts == (0, 1))
+    }
+
+    @Test("A client opens on a quiet cable, although the helper's read waits for ever", .timeLimit(.minutes(1)))
+    func quietHelper() async throws {
+        let (closed, close) = AsyncStream.makeStream(of: Void.self)
+        let pump = DatagramPump {
+            // Like a request to the helper, this ignores that its task is cancelled.
+            await Task.detached { for await _ in closed {} }.value
+            throw Broken()
+        }
+        let io = QuietIO(socket, read: { try await pump.next() })
+        try await withAppleTalkClient(io, interface: "test", replySocket: 0x25, setup: quick) {
+            #expect($0.router == nil)
+        }
+        close.finish()
+        await #expect(throws: AppleTalkIOError.self) {
+            while true { _ = try await pump.next() }
+        }
+    }
+
+    @Test("Datagrams from the helper arrive in order")
+    func pumpedDatagrams() async throws {
+        let (source, send) = AsyncStream.makeStream(of: AppleTalkDatagram.self)
+        let pump = DatagramPump {
+            for await datagram in source { return datagram }
+            throw Broken()
+        }
+        for number in UInt8(1)...50 {
+            send.yield(AppleTalkDatagram(
+                sourceNet: 1, sourceNode: 2, sourceSocket: 3, destinationNet: 0, destinationNode: 0,
+                destinationSocket: 0, protocolType: 3, payload: Data([number])
+            ))
+        }
+        var received: [UInt8] = []
+        while received.count < 50 {
+            if let datagram = try await pump.next() { received += datagram.payload }
+        }
+        #expect(received == Array(1...50))
+        pump.stop()
     }
 
     @Test("The helper's own socket is used instead of the one asked for")
