@@ -73,6 +73,26 @@ struct ArchiveTests {
         #expect(result.resourceFork == game.resourceFork)
     }
 
+    @Test("A disk image path can name an item with \"/\" in its name", arguments: ["Games/Maze 1:2", "Game Disk:Games:Maze 1/2"])
+    func diskImagePathWithSlash(path: String) async throws {
+        defer { computer.remove() }
+        var image = HFSImageBuilder(volumeName: "Game Disk")
+        let folder = image.addFolder("Games")
+        image.addFile(
+            "Maze 1/2", in: folder, type: "APPL", creator: "MAZE",
+            dataFork: game.dataFork, resourceFork: game.resourceFork
+        )
+        try image.build().write(to: computer.home.appendingPathComponent("game.img"))
+
+        let result = try await computer.aft(["mac", "diskimage", "extract", "game.img", path, "--output", "Maze"])
+        #expect(result.exitCode == 0, "\(result)")
+        #expect(try Data(contentsOf: computer.home.appendingPathComponent("Maze")) == game.dataFork)
+
+        let missing = try await computer.aft(["mac", "diskimage", "extract", "game.img", "Games/Chess"])
+        #expect(missing.exitCode != 0)
+        #expect(missing.errorOutput.contains("'Chess' was not found"), "\(missing)")
+    }
+
     /// Only Linux writes a `._` file next to an unpacked file; macOS keeps the resource fork in the file itself.
     static let links: [(String, String)] = {
         #if canImport(Darwin)

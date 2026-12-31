@@ -7,6 +7,7 @@
 public import Foundation
 public import AppleTalkCore
 
+/// How a Mac came by its IP address: assigned by the gateway, set by hand, or noticed in its traffic.
 public enum MacIPLeaseKind: String, Sendable, Equatable, Codable {
     case dynamic
     case `static`
@@ -21,6 +22,7 @@ public enum MacIPLeaseKind: String, Sendable, Equatable, Codable {
     }
 }
 
+/// An IP address in use by one Mac.
 public struct MacIPLease: Identifiable, Sendable, Equatable {
     public var id: String { ipAddress.description }
     public let ipAddress: IPv4Address
@@ -71,6 +73,7 @@ public struct MacIPLease: Identifiable, Sendable, Equatable {
     }
 }
 
+/// Reasons a Mac cannot use the IP address it asks for.
 public enum MacIPStaticError: Error, Equatable, Sendable {
     case outsideSubnet
     case reservedAddress

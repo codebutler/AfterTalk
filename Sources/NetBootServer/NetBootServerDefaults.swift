@@ -4,6 +4,7 @@
 // The settings every frontend starts with. In a file of its own, because the browser demo shows
 // them too but does not build the server.
 
+/// Default addresses, ports and names of the NetBoot server, shared by every frontend.
 public enum NetBootServerDefaults {
     public static let bindHost = "0.0.0.0"
     public static let tftpPort: UInt16 = TFTPConstants.defaultPort

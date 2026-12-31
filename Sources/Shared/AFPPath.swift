@@ -58,6 +58,32 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
         path.split(separator: "/", omittingEmptySubsequences: true).map { swapSeparators(String($0)) }
     }
 
+    /// The names in a path that is written either way: with "/" as in ``names(inTyped:)``, or as an HFS
+    /// path with ":" (`Macintosh HD:System Folder:Finder`). The volume's name may come first.
+    ///
+    /// A path is an HFS path when it starts with the volume's name and ":", or has a ":" but no "/".
+    public static func names(inSlashOrColonPath rawPath: String, volumeName: String? = nil) -> [String] {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "/" || trimmed == ":" || trimmed == "." {
+            return []
+        }
+
+        let colonParts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        let startsWithVolume = colonParts.count > 1
+            && volumeName.map { colonParts[0].caseInsensitiveCompare($0) == .orderedSame } ?? false
+        var names: [String]
+        if startsWithVolume || (!trimmed.contains("/") && colonParts.count > 1) {
+            names = colonParts.dropFirst(startsWithVolume ? 1 : 0).filter { !$0.isEmpty }
+        } else {
+            names = Self.names(inTyped: trimmed)
+            if trimmed.hasPrefix("/"), let volumeName, let first = names.first,
+               first.caseInsensitiveCompare(volumeName) == .orderedSame {
+                names.removeFirst()
+            }
+        }
+        return names.filter { $0 != "." }
+    }
+
     /// `name` as written in a typed path: the inverse of ``names(inTyped:)`` for one name.
     public static func typed(_ name: String) -> String { swapSeparators(name) }
 

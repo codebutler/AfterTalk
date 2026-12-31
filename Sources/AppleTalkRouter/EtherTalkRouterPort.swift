@@ -12,6 +12,8 @@ import NIOCore
 import Logging
 public import AppleTalkCore
 
+/// Router port on an Ethernet network: takes an address with AARP and sends DDP in EtherTalk frames
+/// (*Inside AppleTalk, 2nd Ed.*, Ch. 2, 3 and 5).
 public actor EtherTalkRouterPort: RouterPort {
     public nonisolated let id: String
     public nonisolated let config: RouterPortConfig

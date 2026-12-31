@@ -74,7 +74,7 @@ extension StandaloneMCPBackend {
         case .diskImage(let source, let innerPath):
             let imageData = try await loadRawDataFork(target: source)
             let volume = try HFSVolume.parse(imageData)
-            let dirID = try resolveHFSDirectoryID(volume: volume, path: innerPath)
+            let dirID = try volume.directoryID(at: MCPPathNormalizer.normalizeComponents(innerPath, volumeName: volume.volumeName))
             let items = volume.contents(ofDirectoryID: dirID)
             let filtered = includeHidden ? items : items.filter { !$0.finderInfo.finderFlags.contains(FinderFlags(rawValue: 0x4000)) }
             var entries: [Value] = []
@@ -681,7 +681,7 @@ extension StandaloneMCPBackend {
         case .diskImage(let source, let innerPath):
             let imgData = try await loadRawDataFork(target: source)
             let vol = try HFSVolume.parse(imgData)
-            let item = try resolveHFSItem(volume: vol, path: innerPath)
+            let item = try vol.item(at: MCPPathNormalizer.normalizeComponents(innerPath, volumeName: vol.volumeName))
             return try vol.extractFile(item)
 
         case .archive(let source, let innerPath):
@@ -805,39 +805,6 @@ extension StandaloneMCPBackend {
         if let hqx = try? BinHex4.decode(data) { return hqx }
         if let bin = try? MacBinary.decode(data) { return bin }
         throw AfterTalkMCPError.invalidArgument("Data is not a recognized StuffIt (.sit), BinHex 4.0 (.hqx), or MacBinary (.bin) archive.")
-    }
-
-    private func resolveHFSDirectoryID(volume: HFSVolume, path: String) throws -> UInt32 {
-        let comps = MCPPathNormalizer.normalizeComponents(path, volumeName: volume.volumeName)
-        var dirID = HFSVolume.rootDirectoryID
-        for comp in comps {
-            let children = volume.contents(ofDirectoryID: dirID)
-            guard let match = children.first(where: { $0.isDirectory && $0.name.caseInsensitiveCompare(comp) == .orderedSame }) else {
-                throw AfterTalkMCPError.invalidArgument("Folder '\(comp)' not found in HFS disk image '\(volume.volumeName)'.")
-            }
-            dirID = match.nodeID
-        }
-        return dirID
-    }
-
-    private func resolveHFSItem(volume: HFSVolume, path: String) throws -> HFSCatalogItem {
-        let comps = MCPPathNormalizer.normalizeComponents(path, volumeName: volume.volumeName)
-        guard let last = comps.last else {
-            throw AfterTalkMCPError.invalidArgument("Provide a file path inside disk image '\(volume.volumeName)'.")
-        }
-        var dirID = HFSVolume.rootDirectoryID
-        for comp in comps.dropLast() {
-            let children = volume.contents(ofDirectoryID: dirID)
-            guard let match = children.first(where: { $0.isDirectory && $0.name.caseInsensitiveCompare(comp) == .orderedSame }) else {
-                throw AfterTalkMCPError.invalidArgument("Folder '\(comp)' not found in disk image.")
-            }
-            dirID = match.nodeID
-        }
-        let children = volume.contents(ofDirectoryID: dirID)
-        guard let file = children.first(where: { $0.name.caseInsensitiveCompare(last) == .orderedSame }) else {
-            throw AfterTalkMCPError.invalidArgument("File '\(last)' not found in disk image.")
-        }
-        return file
     }
 
     /// Deletes `item` and everything in it. FPDelete removes only empty folders (*Inside AppleTalk, 2nd

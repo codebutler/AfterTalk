@@ -137,26 +137,19 @@ extension StandaloneMCPBackend {
         let packet: DecodedAppleTalkPacket
         switch layer.lowercased() {
         case "ddp_datagram", "ddp":
-            guard rawBytes.count >= 13 else {
-                throw AfterTalkMCPError.invalidArgument("DDP datagram must be at least 13 bytes (Long DDP header).")
+            // LLAP type 2: always the 13-byte extended header (*Inside AppleTalk, 2nd Ed.*, Ch. 4).
+            guard let ddp = DDPHelper.parse(rawBytes, lapType: 2) else {
+                throw AfterTalkMCPError.invalidArgument("Not a whole DDP datagram with a long (13-byte) header.")
             }
-            let destNet = UInt16(rawBytes[4]) << 8 | UInt16(rawBytes[5])
-            let srcNet = UInt16(rawBytes[6]) << 8 | UInt16(rawBytes[7])
-            let destNode = rawBytes[8]
-            let srcNode = rawBytes[9]
-            let destSocket = rawBytes[10]
-            let srcSocket = rawBytes[11]
-            let proto = rawBytes[12]
-            let payload = rawBytes.count > 13 ? rawBytes.subdata(in: 13..<rawBytes.count) : Data()
             let dg = AppleTalkDatagram(
-                sourceNet: srcNet,
-                sourceNode: srcNode,
-                sourceSocket: srcSocket,
-                destinationNet: destNet,
-                destinationNode: destNode,
-                destinationSocket: destSocket,
-                protocolType: proto,
-                payload: payload
+                sourceNet: ddp.source.network,
+                sourceNode: ddp.source.node,
+                sourceSocket: ddp.source.socket,
+                destinationNet: ddp.destination.network,
+                destinationNode: ddp.destination.node,
+                destinationSocket: ddp.destination.socket,
+                protocolType: ddp.protocolType,
+                payload: ddp.payload
             )
             packet = AppleTalkPacketDecoder.decodeDatagram(dg, timestamp: Date(), interface: "raw", id: 1)
 

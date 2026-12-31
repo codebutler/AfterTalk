@@ -7,6 +7,7 @@ public import Foundation
 
 // MARK: - Trystero Topic Defaults
 
+/// Names under which peers find each other on the relays (`docs/P2P_PROTOCOL.md`).
 public enum TrysteroTopics {
     public static let appID = "aftertalk.v1"
     public static let directoryTopicSeed = "aftertalk.directory.v2"

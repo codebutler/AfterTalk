@@ -23,6 +23,7 @@ private let aurpLogger = Logger(label: "com.codebutler.aftertalk.aurp")
 
 // MARK: - Errors
 
+/// Reasons an AURP tunnel cannot be opened or used.
 public enum AURPError: Error, CustomStringConvertible, Sendable {
     case socketFailed(operation: String, errno: Int32)
     case resolutionFailed(String)

@@ -677,6 +677,7 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
 
 // MARK: - Live Snapshots for CLI & GUI
 
+/// State and counters of one router port at one moment.
 public struct RouterPortSnapshot: Identifiable, Equatable, Sendable {
     public let id: String
     public let kind: RouterPortKind
@@ -746,6 +747,7 @@ public struct RouterPortSnapshot: Identifiable, Equatable, Sendable {
     }
 }
 
+/// One entry of the routing table at one moment (*Inside AppleTalk, 2nd Ed.*, Ch. 5, "Routing tables").
 public struct RouteTableEntrySnapshot: Equatable, Sendable {
     public let networkRange: AppleTalkNetworkRange
     public let portID: String
@@ -788,6 +790,7 @@ public struct RouteTableEntrySnapshot: Equatable, Sendable {
     }
 }
 
+/// One zone and the networks and ports it is on (*Inside AppleTalk, 2nd Ed.*, Ch. 8).
 public struct ZoneTableEntrySnapshot: Equatable, Sendable {
     public let zoneName: String
     public let networks: [AppleTalkNetworkRange]
@@ -800,6 +803,7 @@ public struct ZoneTableEntrySnapshot: Equatable, Sendable {
     }
 }
 
+/// Counts of datagrams the router forwarded, delivered and dropped, by reason.
 public struct RouterStatsSnapshot: Equatable, Sendable {
     public let totalForwarded: UInt64
     public let totalDropped: UInt64
@@ -830,6 +834,7 @@ public struct RouterStatsSnapshot: Equatable, Sendable {
     }
 }
 
+/// State of the whole router at one moment.
 public struct RouterSnapshot: Equatable, Sendable {
     public let isRunning: Bool
     public let startedAt: Date?
