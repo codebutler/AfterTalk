@@ -304,40 +304,34 @@ extension AppState {
         }
 
         // 2. Drop onto another open writable AFP File Browser window (same or different server/volume!)
-        let globalMouse = UI.globalMousePos
-        for target in browserSessions where target.isOpen && !target.isReadOnly {
-            if let srcSession = payload.sourceSession, srcSession === target {
-                continue
-            }
-            guard let rect = target.lastScreenRect else { continue }
-            if globalMouse.x >= rect.minX && globalMouse.x <= rect.maxX
-                && globalMouse.y >= rect.minY && globalMouse.y <= rect.maxY {
-                deliverDrop(externalURLs: [], inAppPayload: payload, into: target)
-                return true
-            }
-        }
+        guard let target = Self.crossWindowDropTarget(for: payload, among: browserSessions) else { return false }
+        deliverDrop(externalURLs: [], inAppPayload: payload, into: target)
+        return true
+    }
 
-        return false
+    /// The browser window that would take `payload` if it were dropped now: the window that is
+    /// visibly under the pointer, if it is a writable browser other than the source.
+    ///
+    /// A browser window hidden behind the one under the pointer is never the target. Highlight and
+    /// drop both ask here, so they cannot disagree.
+    static func crossWindowDropTarget(
+        for payload: ActiveDragPayload,
+        among sessions: [BrowserSession],
+        isPointerOver: (BrowserSession) -> Bool = { UI.isPointerOverWindow(key: "###browser_\($0.id)") }
+    ) -> BrowserSession? {
+        guard let target = sessions.first(where: { $0.isOpen && isPointerOver($0) }),
+              target !== payload.sourceSession,
+              !target.isReadOnly else {
+            return nil
+        }
+        return target
     }
 
     /// True if `targetSession` is currently hovered by an in-app cross-window drag payload
     /// that can be moved or copied into it.
     func isSessionHoveredByCrossWindowDrag(_ targetSession: BrowserSession) -> Bool {
-        guard let drag = activeDrag,
-              !targetSession.isReadOnly,
-              targetSession.isOpen,
-              drag.sourceSession !== targetSession else {
-            return false
-        }
-        if let localPtr = UI.pointerPositionInCurrentWindow() {
-            let sz = UI.windowSize
-            return localPtr.x >= 0 && localPtr.y >= 0 && localPtr.x <= sz.x && localPtr.y <= sz.y
-        }
-        if let rect = targetSession.lastScreenRect {
-            let m = UI.globalMousePos
-            return m.x >= rect.minX && m.x <= rect.maxX && m.y >= rect.minY && m.y <= rect.maxY
-        }
-        return false
+        guard let drag = activeDrag else { return false }
+        return Self.crossWindowDropTarget(for: drag, among: browserSessions) === targetSession
     }
 
     /// Dispatches a resolved `NetworkMapDropAction` for either external OS files or an in-app drag payload.

@@ -8,6 +8,7 @@ import AFPServer
 import AfterTalkClient
 import AfterTalkMCP
 import AppleTalkP2P
+import ClassicMacArchives
 import MCP
 import RetroProxy
 @testable import AfterTalkGUI
@@ -66,6 +67,66 @@ struct TransferSafetyTests {
             try BrowserSession.installDownload(from: temp, to: existing)
         }
         #expect(exists(inside))
+    }
+
+    @Test("A drop goes to the window under the pointer, never to one behind it")
+    func dropTarget() {
+        func session(readOnly: Bool = false) -> BrowserSession {
+            BrowserSession(
+                client: AFPClient(transport: DemoNoOpAFPTransport()), volumeID: 1,
+                volumeName: "Macintosh HD", serverName: "Quadra", ownsVolume: false, isReadOnly: readOnly
+            )
+        }
+        let source = session(), other = session(), locked = session(readOnly: true)
+        let sessions = [other, source, locked]
+        let payload = ActiveDragPayload(sourceSession: source, items: [])
+        func target(under window: BrowserSession?) -> BrowserSession? {
+            AppState.crossWindowDropTarget(for: payload, among: sessions) { $0 === window }
+        }
+        #expect(target(under: source) == nil, "tidying icons inside one window moves nothing elsewhere")
+        #expect(target(under: other) === other)
+        #expect(target(under: locked) == nil)
+        #expect(target(under: nil) == nil, "another kind of window, or the desktop")
+    }
+
+    @Test("Unpacking a Mac .zip to a local folder keeps the files that are there")
+    func unpackZipKeepsFiles() throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func unpack(_ entries: [MacZipEntry]) throws {
+            try BrowserSession.writeMacZipArchiveLocally(
+                MacZipArchive(entries: entries), multiRootWrapperFolderName: "Archive Folder", to: folder,
+                totalBytes: 1, onStatus: { _, _, _ in }
+            )
+        }
+        func contents(_ path: String) throws -> String {
+            String(decoding: try Data(contentsOf: folder.appendingPathComponent(path)), as: UTF8.self)
+        }
+        let readMe = MacZipEntry(pathComponents: ["ReadMe"], dataFork: Data("new".utf8))
+        let nested = [
+            MacZipEntry(pathComponents: ["App"], isDirectory: true),
+            MacZipEntry(pathComponents: ["App", "One"], dataFork: Data("1".utf8)),
+            MacZipEntry(pathComponents: ["App", "Two"], dataFork: Data("2".utf8)),
+        ]
+        try Data("mine".utf8).write(to: folder.appendingPathComponent("ReadMe"))
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("App"), withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: folder.appendingPathComponent("App/One"))
+
+        try unpack([readMe])
+        #expect(try contents("ReadMe") == "mine")
+        #expect(try contents("ReadMe 2") == "new")
+
+        try unpack(nested)
+        #expect(try contents("App/One") == "mine")
+        #expect(try contents("App 2/One") == "1")
+        #expect(try contents("App 2/Two") == "2")
+
+        // Several top-level items go into a folder of their own, a new one each time.
+        try unpack([readMe] + nested)
+        try Data("edited".utf8).write(to: folder.appendingPathComponent("Archive Folder/ReadMe"))
+        try unpack([readMe] + nested)
+        #expect(try contents("Archive Folder/ReadMe") == "edited")
+        #expect(try contents("Archive Folder 2/App/Two") == "2")
     }
 
     @Test("Closing asks only while a window is transferring")
