@@ -608,7 +608,7 @@ def test_ltoudp(lab: Lab) -> None:
     """Copy files to and from a server on LocalTalk over UDP, reached through a router."""
     add_files(lab)
     port = 19540 + lab.index
-    _, server = lab.start_localtalk(f"ltoudp://239.192.76.84:{port}", "--ltoudp", "--ltoudp-port", str(port))
+    _, server = lab.start_localtalk(f"ltoudp@239.192.76.84:{port}", "--ltoudp", "--ltoudp-port", str(port))
     lab.boot()
     lab.mount(server, zone_row=1)
     copy_both_ways(lab)

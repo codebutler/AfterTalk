@@ -95,10 +95,12 @@ struct TimedDatagramQueueTests {
 
     @Test("A full queue drops the oldest or the newest, as asked")
     func overflow() {
-        for (policy, expected) in [(DatagramQueue.OverflowPolicy.dropOldest, [2, 3]), (.dropNewest, [1, 2])] {
+        let cases: [(DatagramQueue.OverflowPolicy, [UInt8])] = [(.dropOldest, [2, 3]), (.dropNewest, [1, 2])]
+        for (policy, expected) in cases {
             let queue = DatagramQueue(capacity: 2, whenFull: policy)
             for socket in UInt8(1)...3 { queue.push(datagram(socket)) }
-            #expect([queue.popQueued(), queue.popQueued()].map { $0.map { Int($0.sourceSocket) } } == expected)
+            let kept = [queue.popQueued(), queue.popQueued()].compactMap { $0?.sourceSocket }
+            #expect(kept == expected)
             #expect(queue.dropped == 1)
             #expect(queue.popQueued() == nil)
         }
