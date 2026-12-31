@@ -80,12 +80,6 @@ struct SettingsScreen: Screen {
     /// Default detail-body width before scrollbar adjustment (actual panes receive exact `width`).
     let defaultPaneWidth: Float = 672
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     private enum NavRow {
         case sectionHeader(String)
         case pane(SettingsPane)
@@ -129,10 +123,10 @@ struct SettingsScreen: Screen {
 
     @UIBuilder var body: Void {
         Window(appState.windowTitle("Settings", windowID: AfterTalkWindowID.settings),
+               style: .fixed,
                open: appState.$showSettings,
                size: ImVec2(panelWidth, panelHeight),
-               sizeCondition: .always,
-               flags: windowFlags) { [self] in
+               sizeCondition: .always) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .settings }
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) { [self] in
                 appState.showSettings = false
@@ -173,10 +167,9 @@ struct SettingsScreen: Screen {
             }
         )
 
-        Child(
+        ListWell(
             "##settings_nav_list",
-            size: ImVec2(width, height),
-            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+            size: ImVec2(width, height)
         ) { [self] in
             SelectableList(count: rows.count, selection: navSelection) { [self] i in
                 if case .pane(let pane) = rows[i] {
@@ -198,7 +191,6 @@ struct SettingsScreen: Screen {
                 return nil
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     @UIBuilder private func renderNavPaneRow(pane: SettingsPane, isSelected: Bool) -> Void {
@@ -583,7 +575,12 @@ struct SettingsScreen: Screen {
     }
 
     /// Anchors a `ClassicSoftwareLinks` footer consistently at the very bottom of any Settings pane or tab.
-    @UIBuilder func renderBottomSoftwareLinks(prefix: String, links: [ExternalLinkItem]) -> Void {
+    @UIBuilder func renderBottomSoftwareLinks(
+        prefix: String,
+        links: [ExternalLinkItem],
+        conjunction: String? = nil,
+        suffix: String? = nil
+    ) -> Void {
         let itemGap = UI.itemSpacing.y
         let linkRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 1
         let pad = UI.contentRegionAvail.y - linkRowH
@@ -592,16 +589,14 @@ struct SettingsScreen: Screen {
         } else {
             Spacing()
         }
-        ClassicSoftwareLinks(prefix: prefix, links: links)
+        ClassicSoftwareLinks(prefix: prefix, links: links, conjunction: conjunction, suffix: suffix)
     }
 
     /// Consistent wrapped error text footer for any Settings pane.
     @UIBuilder func renderPaneError(_ message: String) -> Void {
         if !message.isEmpty {
             Spacing()
-            Text(message)
-                .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+            ErrorText(message)
         }
     }
 }

@@ -162,34 +162,7 @@ public actor TashTalkRouterPort: RouterPort {
     /// and hop count are preserved across routed internets (*Inside AppleTalk*, Ch. 4 p. 4-19).
     public func sendDDP(_ datagram: DDPDatagram, target: RouterPortDeliveryTarget) async throws {
         guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
-        let ddpBytes = DDPHelper.buildLongHeader(
-            destination: datagram.destination,
-            source: datagram.source,
-            protocolType: datagram.protocolType,
-            payload: datagram.payload,
-            hopCount: datagram.hopCount,
-            checksum: datagram.checksum
-        )
-
-        let dstNode: UInt8
-        switch target {
-        case .broadcast, .phase1Broadcast, .zoneMulticast:
-            dstNode = 0xFF
-        case .directLink(let bytes):
-            dstNode = bytes.first ?? 0xFF
-        case .phase1DirectLink(_, let node):
-            dstNode = node
-        case .unicast(let nextHop):
-            dstNode = nextHop.node == 0 ? 0xFF : nextHop.node
-        }
-
-        let frame = LLAPFrame(
-            destinationNode: dstNode,
-            sourceNode: address.node,
-            lapType: TashTalkConstants.lapDDPLong,
-            payload: ddpBytes
-        )
-        try await link.transmit(frame)
+        try await link.transmit(.routed(datagram, to: target, from: address.node))
     }
 
     public func close() async {
@@ -224,34 +197,10 @@ public actor TashTalkRouterPort: RouterPort {
         if prober.isCollision(lapType: frame.lapType, destination: frame.destinationNode, source: frame.sourceNode) {
             return
         }
-        switch frame.lapType {
-        case TashTalkConstants.lapDDPShort, TashTalkConstants.lapDDPLong:
-            guard address.node != 0 else { return }
-            let isForUs = frame.destinationNode == address.node
-                || frame.destinationNode == 0xFF
-                || activeBitmap.contains(frame.destinationNode)
-            guard isForUs else {
-                if let trackedInterface {
-                    LLAPTrafficObserver.recordThirdPartyFlow(
-                        lapType: frame.lapType, destination: frame.destinationNode, source: frame.sourceNode,
-                        payload: frame.payload, network: address.network, node: address.node,
-                        interface: trackedInterface
-                    )
-                }
-                return
-            }
-
-            guard let ddp = frame.toDDPDatagram(localNetwork: address.network) else { return }
-            let incoming = IncomingRouterPacket(
-                portID: id,
-                datagram: ddp,
-                sourceLinkAddress: [frame.sourceNode],
-                wasBroadcastOrMulticast: frame.destinationNode == 0xFF
-            )
-            onPacket(incoming)
-
-        default:
-            break
+        if let packet = frame.incomingPacket(
+            portID: id, address: address, interface: trackedInterface, isClaimed: { activeBitmap.contains($0) }
+        ) {
+            onPacket(packet)
         }
     }
 }

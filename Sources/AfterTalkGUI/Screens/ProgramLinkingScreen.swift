@@ -22,19 +22,14 @@ struct ProgramLinkingScreen: Screen {
 
     private var ppc: PPCService { appState.ppcService }
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     @UIBuilder var body: Void {
         Window("Program Linking\(AfterTalkWindowID.programLinking)",
+               style: .utility,
                open: appState.$showProgramLinking,
                size: ImVec2(880, 600),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(760, 500),
-               maxSize: ImVec2(1440, 1080),
-               flags: windowFlags) { [self] in
+               maxSize: ImVec2(1440, 1080)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .programLinking }
 
             // Top bar: Transport selector + Zone/Host + Scan button
@@ -151,83 +146,71 @@ struct ProgramLinkingScreen: Screen {
 
         // 1. Program Linking Hosts (standard Platinum recessed framed multi-column table)
         Text("Program Linking Hosts:")
-        ListFontScope { [self] in
-            Table(
-                "##ppc_hosts_table",
-                columns: 2,
-                flags: PlatinumForm.tableFlags,
-                outerSize: ImVec2(width, hostsTableH)
-            ) { [self] in
-                TableSetupColumn(
-                    "Host",
-                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                    initWidthOrWeight: 0.62
+        ListTable(
+            "##ppc_hosts_table",
+            columns: 2,
+            size: ImVec2(width, hostsTableH)
+        ) { [self] in
+            TableSetupColumn(
+                "Host",
+                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                initWidthOrWeight: 0.62
+            )
+            TableSetupColumn(
+                "Address",
+                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                initWidthOrWeight: 94
+            )
+            TableSetupScrollFreeze(cols: 0, rows: 1)
+            TableHeadersRow()
+
+            if ppc.hosts.isEmpty {
+                TableNextRow()
+                TableNextColumn()
+                TextDisabled(
+                    ppc.activeTransportMode == .eppcTCP
+                        ? "Using direct TCP (eppc://)"
+                        : "No PPCToolBox hosts found"
                 )
-                TableSetupColumn(
-                    "Address",
-                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                    initWidthOrWeight: 94
-                )
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
+                TableNextColumn()
+                TextDisabled("—")
+            } else {
+                ForEachIndex(0..<ppc.hosts.count) { [self] i in
+                    let host = ppc.hosts[i]
+                    let isSelected = Int(ppc.selectedHostIndex) == i
+                    let textCol = UI.platinumRowTextColor(selected: isSelected)
+                    let tip = "\(host.name)\nZone: \(host.zone)\nAddress: \(host.addressString)\nInterface: \(NetworkInterfaceDisplay.label(for: host.interface))"
 
-                if ppc.hosts.isEmpty {
-                    TableNextRow()
+                    ListTableRow(selected: isSelected)
+
                     TableNextColumn()
-                    TextDisabled(
-                        ppc.activeTransportMode == .eppcTCP
-                            ? "Using direct TCP (eppc://)"
-                            : "No PPCToolBox hosts found"
-                    )
-                    TableNextColumn()
-                    TextDisabled("—")
-                } else {
-                    ForEachIndex(0..<ppc.hosts.count) { [self] i in
-                        let host = ppc.hosts[i]
-                        let isSelected = Int(ppc.selectedHostIndex) == i
-                        let textCol = UI.platinumRowTextColor(selected: isSelected)
-                        let tip = "\(host.name)\nZone: \(host.zone)\nAddress: \(host.addressString)\nInterface: \(NetworkInterfaceDisplay.label(for: host.interface))"
-
-                        TableNextRow()
-                        if isSelected {
-                            TableSetBgColor(
-                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                color: UI.platinumRowHighlightU32()
-                            )
-                        }
-
-                        TableNextColumn()
-                        if icons.monitor16 != ImTextureID_Invalid {
-                            Image(textureID: icons.monitor16, size: ImVec2(14, 14))
-                            SameLine(spacing: 5)
-                        }
-                        let selFlags = ImGuiSelectableFlags(
-                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                            ImGuiSelectableFlags_AllowOverlap.rawValue
-                        )
-                        let selBinding = Binding<Bool>(
-                            get: { isSelected },
-                            set: { selected in
-                                if selected && Int(ppc.selectedHostIndex) != i {
-                                    ppc.selectedHostIndex = Int32(i)
-                                    ppc.listPorts { appState.shouldUseHelper(forInterface: $0) }
-                                }
-                            }
-                        )
-                        Selectable("\(host.name)##ppc_host_row_\(i)", selected: selBinding, flags: selFlags)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            .tooltip(tip)
-
-                        TableNextColumn()
-                        Text(host.addressString)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            .tooltip(tip)
+                    if icons.monitor16 != ImTextureID_Invalid {
+                        Image(textureID: icons.monitor16, size: ImVec2(14, 14))
+                        SameLine(spacing: 5)
                     }
+                    let selFlags = ImGuiSelectableFlags(
+                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                        ImGuiSelectableFlags_AllowOverlap.rawValue
+                    )
+                    let selBinding = Binding<Bool>(
+                        get: { isSelected },
+                        set: { selected in
+                            if selected && Int(ppc.selectedHostIndex) != i {
+                                ppc.selectedHostIndex = Int32(i)
+                                ppc.listPorts { appState.shouldUseHelper(forInterface: $0) }
+                            }
+                        }
+                    )
+                    Selectable("\(host.name)##ppc_host_row_\(i)", selected: selBinding, flags: selFlags)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .tooltip(tip)
+
+                    TableNextColumn()
+                    Text(host.addressString)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .tooltip(tip)
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
 
         Spacing()
@@ -244,85 +227,73 @@ struct ProgramLinkingScreen: Screen {
             }
         }
 
-        ListFontScope { [self] in
-            Table(
-                "##ppc_apps_table",
-                columns: 2,
-                flags: PlatinumForm.tableFlags,
-                outerSize: ImVec2(width, appsTableH)
-            ) { [self] in
-                TableSetupColumn(
-                    "Application",
-                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                    initWidthOrWeight: 0.72
-                )
-                TableSetupColumn(
-                    "Access",
-                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                    initWidthOrWeight: 62
-                )
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
+        ListTable(
+            "##ppc_apps_table",
+            columns: 2,
+            size: ImVec2(width, appsTableH)
+        ) { [self] in
+            TableSetupColumn(
+                "Application",
+                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                initWidthOrWeight: 0.72
+            )
+            TableSetupColumn(
+                "Access",
+                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                initWidthOrWeight: 62
+            )
+            TableSetupScrollFreeze(cols: 0, rows: 1)
+            TableHeadersRow()
 
-                if ppc.ports.isEmpty {
-                    TableNextRow()
+            if ppc.ports.isEmpty {
+                TableNextRow()
+                TableNextColumn()
+                TextDisabled("No linkable apps listed")
+                TableNextColumn()
+                TextDisabled("—")
+            } else {
+                ForEachIndex(0..<ppc.ports.count) { [self] i in
+                    let info = ppc.ports[i]
+                    let isSelected = Int(ppc.selectedPortIndex) == i
+                    let textCol = UI.platinumRowTextColor(selected: isSelected)
+                    let icon = (info.port.kind.creatorCode == AEConstants.finderSignature || info.port.name.lowercased() == "finder")
+                        ? icons.finder16
+                        : icons.application16
+                    let accessLabel = info.authRequired ? "Auth" : "Guest"
+                    let tip = "\(info.port.name) (\(info.port.kind.summary))\nAccess: \(info.authRequired ? "Authentication required" : "Guest allowed")"
+
+                    ListTableRow(selected: isSelected)
+
                     TableNextColumn()
-                    TextDisabled("No linkable apps listed")
-                    TableNextColumn()
-                    TextDisabled("—")
-                } else {
-                    ForEachIndex(0..<ppc.ports.count) { [self] i in
-                        let info = ppc.ports[i]
-                        let isSelected = Int(ppc.selectedPortIndex) == i
-                        let textCol = UI.platinumRowTextColor(selected: isSelected)
-                        let icon = (info.port.kind.creatorCode == AEConstants.finderSignature || info.port.name.lowercased() == "finder")
-                            ? icons.finder16
-                            : icons.application16
-                        let accessLabel = info.authRequired ? "Auth" : "Guest"
-                        let tip = "\(info.port.name) (\(info.port.kind.summary))\nAccess: \(info.authRequired ? "Authentication required" : "Guest allowed")"
-
-                        TableNextRow()
-                        if isSelected {
-                            TableSetBgColor(
-                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                color: UI.platinumRowHighlightU32()
-                            )
-                        }
-
-                        TableNextColumn()
-                        if icon != ImTextureID_Invalid {
-                            Image(textureID: icon, size: ImVec2(14, 14))
-                            SameLine(spacing: 5)
-                        }
-                        let selFlags = ImGuiSelectableFlags(
-                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                            ImGuiSelectableFlags_AllowOverlap.rawValue
-                        )
-                        let selBinding = Binding<Bool>(
-                            get: { isSelected },
-                            set: { selected in
-                                if selected {
-                                    ppc.selectedPortIndex = Int32(i)
-                                    if info.authRequired && ppc.authMode == 0 {
-                                        ppc.authMode = 1
-                                    }
+                    if icon != ImTextureID_Invalid {
+                        Image(textureID: icon, size: ImVec2(14, 14))
+                        SameLine(spacing: 5)
+                    }
+                    let selFlags = ImGuiSelectableFlags(
+                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                        ImGuiSelectableFlags_AllowOverlap.rawValue
+                    )
+                    let selBinding = Binding<Bool>(
+                        get: { isSelected },
+                        set: { selected in
+                            if selected {
+                                ppc.selectedPortIndex = Int32(i)
+                                if info.authRequired && ppc.authMode == 0 {
+                                    ppc.authMode = 1
                                 }
                             }
-                        )
-                        Selectable("\(info.port.name)##ppc_app_row_\(i)", selected: selBinding, flags: selFlags)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            .tooltip(tip)
+                        }
+                    )
+                    Selectable("\(info.port.name)##ppc_app_row_\(i)", selected: selBinding, flags: selFlags)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .tooltip(tip)
 
-                        TableNextColumn()
-                        Text(accessLabel)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            .tooltip(tip)
-                    }
+                    TableNextColumn()
+                    Text(accessLabel)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .tooltip(tip)
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 
@@ -473,10 +444,9 @@ struct ProgramLinkingScreen: Screen {
         Spacing()
         ContentRegion { [self] avail in
             let logHeight = max(80, avail.y - 2)
-            Child(
+            ListWell(
                 "##ppc_event_log",
-                size: ImVec2(0, logHeight),
-                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                size: ImVec2(0, logHeight)
             ) { [self] in
                 MonospaceScope { [self] in
                     if ppc.eventLog.isEmpty {
@@ -489,7 +459,6 @@ struct ProgramLinkingScreen: Screen {
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
@@ -524,82 +493,69 @@ struct ProgramLinkingScreen: Screen {
             let detailHeight: Float = 86
             let tableHeight = max(130, avail.y - detailHeight - 10)
 
-            ListFontScope { [self] in
-                Table(
-                    "##ppc_aete_table",
-                    columns: 4,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(0, tableHeight)
-                ) { [self] in
-                    TableSetupColumn(
-                        "Kind",
-                        flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                        initWidthOrWeight: 66
+            ListTable(
+                "##ppc_aete_table",
+                columns: 4,
+                size: ImVec2(0, tableHeight)
+            ) { [self] in
+                TableSetupColumn(
+                    "Kind",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                    initWidthOrWeight: 66
+                )
+                TableSetupColumn(
+                    "Name",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                    initWidthOrWeight: 122
+                )
+                TableSetupColumn(
+                    "Code",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                    initWidthOrWeight: 118
+                )
+                TableSetupColumn(
+                    "Description",
+                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue)
+                )
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
+
+                ForEachIndex(0..<rows.count) { [self] i in
+                    let row = rows[i]
+                    let isSelected = Int(ppc.selectedDictionaryRowIndex) == i
+                    let textCol = UI.platinumRowTextColor(selected: isSelected)
+
+                    ListTableRow(selected: isSelected)
+
+                    TableNextColumn()
+                    let selFlags = ImGuiSelectableFlags(
+                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                        ImGuiSelectableFlags_AllowOverlap.rawValue
                     )
-                    TableSetupColumn(
-                        "Name",
-                        flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                        initWidthOrWeight: 122
+                    let selBinding = Binding<Bool>(
+                        get: { isSelected },
+                        set: { if $0 { ppc.selectedDictionaryRowIndex = Int32(i) } }
                     )
-                    TableSetupColumn(
-                        "Code",
-                        flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                        initWidthOrWeight: 118
-                    )
-                    TableSetupColumn(
-                        "Description",
-                        flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue)
-                    )
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+                    Selectable("\(row.kind)##aete_row_\(i)", selected: selBinding, flags: selFlags)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                    ForEachIndex(0..<rows.count) { [self] i in
-                        let row = rows[i]
-                        let isSelected = Int(ppc.selectedDictionaryRowIndex) == i
-                        let textCol = UI.platinumRowTextColor(selected: isSelected)
+                    TableNextColumn()
+                    Text(row.name).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                        TableNextRow()
-                        if isSelected {
-                            TableSetBgColor(
-                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                color: UI.platinumRowHighlightU32()
-                            )
-                        }
+                    TableNextColumn()
+                    Text(row.code).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                        TableNextColumn()
-                        let selFlags = ImGuiSelectableFlags(
-                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                            ImGuiSelectableFlags_AllowOverlap.rawValue
-                        )
-                        let selBinding = Binding<Bool>(
-                            get: { isSelected },
-                            set: { if $0 { ppc.selectedDictionaryRowIndex = Int32(i) } }
-                        )
-                        Selectable("\(row.kind)##aete_row_\(i)", selected: selBinding, flags: selFlags)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        Text(row.name).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        Text(row.code).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        Text(row.description).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                    }
+                    TableNextColumn()
+                    Text(row.description).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             Spacing()
 
             // Detail inspection well for selected Event / Class / Property / Enumeration
-            Child(
+            ListWell(
                 "##ppc_aete_detail",
-                size: ImVec2(0, detailHeight),
-                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                size: ImVec2(0, detailHeight)
             ) { [self] in
                 GenevaScope { [self] in
                     if let selected = ppc.selectedDictionaryRow {
@@ -611,20 +567,14 @@ struct ProgramLinkingScreen: Screen {
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
     // MARK: - Bottom Status Footer
 
     @UIBuilder private func renderStatusFooter() -> Void {
-        let icons = SystemIconTextures.shared
         if !ppc.errorMessage.isEmpty {
-            if icons.stop32 != ImTextureID_Invalid {
-                Image(textureID: icons.stop32, size: ImVec2(14, 14))
-                SameLine(spacing: 6)
-            }
-            Caption(ppc.errorMessage)
+            ErrorText(ppc.errorMessage, wrapped: false)
         } else {
             Caption(ppc.statusMessage)
         }

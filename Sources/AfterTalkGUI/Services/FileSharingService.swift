@@ -195,11 +195,11 @@ final class FileSharingService {
 
     /// Who may open `volume`, and whether guests may change files on it.
     func access(for volume: SharedVolumeConfig) -> AFPVolumeAccess {
-        AFPVolumeAccess(
-            guestAllowed: allowGuest,
-            guestReadOnly: effectiveReadOnly(for: volume) || volume.guestReadOnly,
-            p2pAudience: volume.p2pAudience
-        )
+        volume.access(allowGuest: allowGuest, serverReadOnly: readOnly)
+    }
+
+    func resolveProxyPassword(for volume: SharedVolumeConfig) -> String? {
+        volume.isRemoteAFP ? resolveProxyPassword(for: volume.id) : nil
     }
 
     /// Resolve the stored password for a bridged Remote AFP volume from the in-memory cache
@@ -317,25 +317,7 @@ final class FileSharingService {
         p2pAudience: AFPP2PAudience = .localLANOnly,
         guestReadOnly: Bool = true
     ) -> SharedVolumeConfig {
-        let sanitized = rawConfig.withoutSecrets()
-        let vol = SharedVolumeConfig(
-            name: sanitized.effectiveDisplayName,
-            path: sanitized.formattedURL(includeCredentials: false),
-            kind: .remoteAFP,
-            p2pAudience: p2pAudience,
-            isReadOnly: sanitized.isReadOnly,
-            remoteAFPConfig: sanitized,
-            guestReadOnly: guestReadOnly
-        )
-        let effectivePassword = password ?? rawConfig.password
-        if !sanitized.isGuest, let effectivePassword, !effectivePassword.isEmpty {
-            proxyVolumePasswords[vol.id] = effectivePassword
-            GUIKeychain.saveProxyVolumePassword(effectivePassword, account: vol.id.uuidString)
-        }
-        errorMessage = ""
-        volumes.append(vol)
-        selectedVolumeIndex = Int32(volumes.count - 1)
-        persistConfig()
+        let vol = saveNewProxyVolume(config: rawConfig, password: password, p2pAudience: p2pAudience, guestReadOnly: guestReadOnly)
         if isRunning, let core = serverCore {
             let effectiveRO = effectiveReadOnly(for: vol)
             let guestAllowed = allowGuest
@@ -355,6 +337,27 @@ final class FileSharingService {
         p2pAudience: AFPP2PAudience = .localLANOnly,
         guestReadOnly: Bool = true
     ) async -> (volume: SharedVolumeConfig, volumeID: UInt16?) {
+        let vol = saveNewProxyVolume(config: rawConfig, password: password, p2pAudience: p2pAudience, guestReadOnly: guestReadOnly)
+        if isRunning, let core = serverCore {
+            let vid = await registerLiveVolume(
+                vol,
+                on: core,
+                effectiveReadOnly: effectiveReadOnly(for: vol),
+                guestAllowed: allowGuest
+            )
+            return (vol, vid)
+        }
+        return (vol, nil)
+    }
+
+    /// Adds a bridged volume to the settings and its password to the Keychain. The caller shares it
+    /// on a server that is running.
+    private func saveNewProxyVolume(
+        config rawConfig: RemoteAFPProxyConfig,
+        password: String?,
+        p2pAudience: AFPP2PAudience,
+        guestReadOnly: Bool
+    ) -> SharedVolumeConfig {
         let sanitized = rawConfig.withoutSecrets()
         let vol = SharedVolumeConfig(
             name: sanitized.effectiveDisplayName,
@@ -374,16 +377,7 @@ final class FileSharingService {
         volumes.append(vol)
         selectedVolumeIndex = Int32(volumes.count - 1)
         persistConfig()
-        if isRunning, let core = serverCore {
-            let vid = await registerLiveVolume(
-                vol,
-                on: core,
-                effectiveReadOnly: effectiveReadOnly(for: vol),
-                guestAllowed: allowGuest
-            )
-            return (vol, vid)
-        }
-        return (vol, nil)
+        return vol
     }
 
     /// Update an existing bridged Remote AFP-over-TCP volume (persisting password changes in Keychain

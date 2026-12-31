@@ -356,7 +356,7 @@ struct MCPHardeningTests {
         }
         #expect(try parse([:]).volumes.map(\.guestReadOnly) == [true, true, true, true, true])
         let open = try parse(["guest_write": .bool(true), "uam_policy": .string("all")])
-        #expect(open.volumes.map(\.guestReadOnly) == [false, true, true, false, false])
+        #expect(open.volumes.map { $0.access(allowGuest: true).guestReadOnly } == [false, true, true, false, false])
         #expect(open.volumes[3].remoteAFPConfig?.allowCleartextPassword == true)
         #expect(open.volumes[4].remoteAFPConfig?.allowCleartextPassword != true)
         #expect(open.config.transportUAMPolicy.tcpUAMs?.contains("Cleartxt Passwrd") == true)
@@ -886,10 +886,10 @@ struct ServiceConfigValueTests {
         let folder = try MCPServiceConfigParser.parseVolume([
             "local_path": .string(" /tmp "), "time_machine": .bool(true), "quota_mb": .int(500),
         ])
-        #expect(folder.kind == .folder && folder.localPath == "/tmp" && folder.name.isEmpty)
+        #expect(folder.kind == .folder && folder.path == "/tmp" && folder.name.isEmpty)
         #expect(folder.isTimeMachineTarget && folder.quotaMegabytes == 500 && folder.guestReadOnly)
         let image = try MCPServiceConfigParser.parseVolume(["image_path": .string("/tmp/Disk.img"), "quota_mb": .int(500)])
-        #expect(image.kind == .diskImage && image.readOnly && image.quotaMegabytes == nil)
+        #expect(image.kind == .diskImage && image.isReadOnly && image.quotaMegabytes == nil)
         #expect(try MCPServiceConfigParser.parseVolume(["url": .string("afp://h/V")]).kind == .remoteAFP)
         #expect(throws: AfterTalkMCPError.self) { try MCPServiceConfigParser.parseVolume(["name": .string("A")]) }
         #expect(throws: AfterTalkMCPError.self) {

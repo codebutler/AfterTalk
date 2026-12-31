@@ -1,6 +1,6 @@
 # Apple Network Assistant (ANA 3.6–4.0) & Apple Remote Desktop (ARD 1.0–1.2) `NetCommander` Wire Protocol Reference
 
-> **Status:** Byte-accurate wire protocol specification implemented in `Sources/AppleNetworkAssistant/` (`ANACrypto.swift`, `ANAWire.swift`, `ANAFramebuffer.swift`, `ANAClient.swift`), with a test agent in `Tests/TestSupport/ANAMockClientAgent.swift`, derived directly from reverse engineering authentic Apple ANA 3.6.1, ANA 4.0.1/4.0.3, ARD 1.0, and ARD 1.2 (Classic Mac OS 8.1–9.2 & Mac OS X) binaries.
+> **Status:** Byte-accurate wire protocol specification implemented in `Sources/AppleNetworkAssistant/` (`ANACrypto.swift`, `ANAWire*.swift`, `ANAFramebuffer.swift`, `ANAClient.swift`), with a test agent in `Tests/TestSupport/ANAMockClientAgent.swift`, derived directly from reverse engineering authentic Apple ANA 3.6.1, ANA 4.0.1/4.0.3, ARD 1.0, and ARD 1.2 (Classic Mac OS 8.1–9.2 & Mac OS X) binaries.
 
 ---
 

@@ -161,16 +161,13 @@ struct BindingAndDeferredQueueTests {
                     Window(
                         "BindingPurityTest",
                         open: tracked("Window.open", windowOpen),
-                        size: ImVec2(520, 420),
-                        flags: ImGuiWindowFlags(ImGuiWindowFlags_MenuBar.rawValue)
+                        size: ImVec2(520, 420)
                     ) {
                         if frame == 0 {
                             let _ = ImGui.OpenPopup("OpenPurityModal", 0)
                         }
-                        MenuBar {
-                            Menu("File") {
-                                MenuItem("Active", selected: tracked("MenuItem.selected", menuSel))
-                            }
+                        Menu("File") {
+                            MenuItem("Active", selected: tracked("MenuItem.selected", menuSel))
                         }
                         Checkbox("Enable MCP", value: tracked("Checkbox", checked))
                         CheckboxFlags("Flag Bit 0", flags: tracked("CheckboxFlags", flags), flagsValue: 0b01)
@@ -356,8 +353,8 @@ struct LayoutPrimitiveTests {
                 runHeadlessFrame {
                     Window(
                         "DefaultBarDialog",
-                        size: ImVec2(320, 0),
-                        flags: ImGuiWindowFlags(ImGuiWindowFlags_AlwaysAutoResize.rawValue)
+                        style: .dialog,
+                        size: ImVec2(320, 0)
                     ) {
                         Text("Prompt line")
                         let afterPromptY = UI.cursorPos.y - UI.itemSpacing.y
@@ -371,12 +368,11 @@ struct LayoutPrimitiveTests {
                         topGapMeasured = buttonTopY - afterPromptY
                         defaultDialogH = ImGui.GetWindowSize().y
                     }
-                    .dialogPadding()
 
                     Window(
                         "PlainBarDialog",
-                        size: ImVec2(320, 0),
-                        flags: ImGuiWindowFlags(ImGuiWindowFlags_AlwaysAutoResize.rawValue)
+                        style: .dialog,
+                        size: ImVec2(320, 0)
                     ) {
                         Text("Prompt line")
                         DialogButtonBar(trailing: [
@@ -385,13 +381,12 @@ struct LayoutPrimitiveTests {
                         ])
                         plainDialogH = ImGui.GetWindowSize().y
                     }
-                    .dialogPadding()
 
                     Window("ModalHost", size: ImVec2(400, 300)) {
                         if frame == 0 {
                             let _ = ImGui.OpenPopup("StandardModal", 0)
                         }
-                        PopupModal("StandardModal", flags: Int32(ImGuiWindowFlags_AlwaysAutoResize.rawValue)) {
+                        PopupModal("StandardModal") {
                             modalPadding = ImGui.GetStyle().pointee.WindowPadding
                             Text("Inside modal")
                             DialogButtonBar(trailing: [DialogButton("Done", isDefault: true) {}])
@@ -526,7 +521,7 @@ struct HeadlessImGuiTests {
                         )
                     }
 
-                    Window("Fixed Dialog", size: ImVec2(480, 320), flags: ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue)) {
+                    Window("Fixed Dialog", style: .fixed, size: ImVec2(480, 320)) {
                         let _ = {
                             fixedGutter = UI.windowBottomGutter
                             fixedAvailY = UI.contentRegionAvail.y
@@ -534,7 +529,7 @@ struct HeadlessImGuiTests {
                         Text("No grow box gutter here.")
                     }
 
-                    Window("Auto Dialog", flags: ImGuiWindowFlags(ImGuiWindowFlags_AlwaysAutoResize.rawValue)) {
+                    Window("Auto Dialog", style: .dialog) {
                         let _ = { autoResizeGutter = UI.windowBottomGutter }()
                         Text("Auto-sized dialog.")
                     }
@@ -935,6 +930,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
             parentKey: parentKey
         )
         createdKeys.append(key)
+        handlesByKey[key] = handle
         popupParentsByKey[key] = parentKey
         return handle
     }
@@ -954,6 +950,13 @@ private final class MockNativeWindowHost: NativeWindowHost {
         let io = ImGui.GetIO()
         io.pointee.DisplaySize = handle.currentSize
         io.pointee.DeltaTime = 1.0 / 60.0
+        if let mouse = mousePositionByKey[handle.key] {
+            io.pointee.AddMousePosEvent(mouse.x, mouse.y)
+        }
+        if let key = pressedKeysByWindow.removeValue(forKey: handle.key) {
+            io.pointee.AddKeyEvent(key, true)
+            io.pointee.AddKeyEvent(key, false)
+        }
         return true
     }
 
@@ -980,6 +983,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
 
     func repositionPopup(_ handle: NativeWindowHandle, parentKey: String, relativeAnchor: ImVec2, size: ImVec2) {
         handle.currentSize = size
+        popupAnchorByKey[handle.key] = relativeAnchor
     }
 
     func showWindow(_ handle: NativeWindowHandle, focus: Bool) {
@@ -1000,6 +1004,9 @@ private final class MockNativeWindowHost: NativeWindowHost {
     func bringAllToFront() {}
 
     var snapshotURLs: [URL] = []
+    var mousePositionByKey: [String: ImVec2] = [:]
+    var pressedKeysByWindow: [String: ImGuiKey] = [:]
+    var popupAnchorByKey: [String: ImVec2] = [:]
 
     func captureSnapshot(handles: [NativeWindowHandle], focusedKey: String?, focusedOnly: Bool, to url: URL) {
         snapshotURLs.append(url)
@@ -1087,8 +1094,8 @@ struct NativeWindowManagerLifecycleTests {
 
             UIBuilder.render {
                 Window("AfterTalk###toolbar",
-                       isPalette: true,
-                       flags: ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue | ImGuiWindowFlags_NoCollapse.rawValue | ImGuiWindowFlags_AlwaysAutoResize.rawValue)) {
+                       style: .dialog,
+                       isPalette: true) {
                     if state.consumeOpenToolbarPopup() {
                         OpenPopup("##tb_menu")
                     }
@@ -1101,8 +1108,8 @@ struct NativeWindowManagerLifecycleTests {
 
                 if state.showChooser {
                     Window("Chooser###chooser",
-                           size: ImVec2(480, 320),
-                           flags: ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue)) {
+                           style: .fixed,
+                           size: ImVec2(480, 320)) {
                         Text("Select a file server:")
                     }
                 }
@@ -1113,7 +1120,7 @@ struct NativeWindowManagerLifecycleTests {
                            sizeCondition: .firstUseEver) {
                         Text("8 items")
                         OpenPopupTrigger("Delete", trigger: state.$showDeleteModal)
-                        PopupModal("Delete", size: ImVec2(320, 0), flags: Int32(ImGuiWindowFlags_NoResize.rawValue | ImGuiWindowFlags_AlwaysAutoResize.rawValue)) {
+                        PopupModal("Delete", size: ImVec2(320, 0)) {
                             Text("Confirm delete?")
                             Button("Cancel") { CloseCurrentPopup.now() }
                         }
@@ -1183,6 +1190,78 @@ struct NativeWindowManagerLifecycleTests {
         #expect(mgr.activeWindowCount == 1)
         #expect(mgr.activeOverlayCount == 0)
         #expect(host.destroyedKeys.contains("###browser_1"))
+    }
+
+    @Test("A tooltip shows with padding over a focused window and not over one without focus")
+    func tooltipNeedsWindowFocus() {
+        guard let sharedAtlas = CImGui_CreateSharedFontAtlas(),
+              let rootCtx = ImGuiBootstrap.configureContext(
+                dpiScale: 1.0,
+                showsMainWindow: false,
+                sharedFontAtlas: sharedAtlas,
+                nativeWindowMode: true
+              ) else {
+            Issue.record("Failed to create shared atlas or root ImGuiContext")
+            return
+        }
+        ImGui.GetIO().pointee.BackendFlags |= Int32(ImGuiBackendFlags_RendererHasTextures.rawValue)
+        CImGui_LoadDefaultVectorFont(13.0)
+
+        let host = MockNativeWindowHost()
+        let mgr = NativeWindowManager.shared
+        mgr.start(host: host, rootContext: rootCtx, sharedFontAtlas: sharedAtlas)
+        defer {
+            mgr.stop()
+            ImGui.DestroyContext(rootCtx)
+            CImGui_DestroySharedFontAtlas(sharedAtlas)
+        }
+
+        @MainActor func stepFrames() {
+            for _ in 0..<4 {
+                ImGuiBootstrap.prepareFrame()
+                mgr.beginFrame()
+                UIBuilder.render {
+                    Window("Main###main", size: ImVec2(300, 200)) {
+                        Button("Connect", size: ImVec2(200, 100)) {}
+                            .tooltip("Connect to Server")
+                    }
+                    Window("Other###other", size: ImVec2(300, 200)) {
+                        Text("Other")
+                    }
+                }
+                WindowFocusTracker.shared.endFrame()
+                mgr.endFrame()
+            }
+        }
+
+        host.mousePositionByKey["###main"] = ImVec2(100, 80)
+        stepFrames()
+        host.focusedWindowKey = "###main"
+        stepFrames()
+        #expect(mgr.activeOverlayCount == 1)
+        let tooltip = host.handlesByKey.first { $0.key.hasPrefix("__tooltip::") }?.value
+        // One line of 13-point text plus 5 points above and below.
+        #expect((tooltip?.currentSize.y ?? 0) >= 13 + 10)
+
+        host.focusedWindowKey = "###other"
+        stepFrames()
+        #expect(mgr.activeOverlayCount == 0)
+
+        host.focusedWindowKey = "###main"
+        host.isAppActive = false
+        stepFrames()
+        #expect(mgr.activeOverlayCount == 0)
+
+        // Tabbing to the button shows its tooltip under it, not at the pointer.
+        host.isAppActive = true
+        host.mousePositionByKey["###main"] = ImVec2(-500, -500)
+        stepFrames()
+        #expect(mgr.activeOverlayCount == 0)
+        host.popupAnchorByKey.removeAll()
+        host.pressedKeysByWindow["###main"] = ImGuiKey_Tab
+        stepFrames()
+        #expect(mgr.activeOverlayCount == 1)
+        #expect((host.popupAnchorByKey.values.first?.y ?? 0) > 100)
     }
 
     @Test("Native combo popup opens, renders, and dismisses without crashing")
@@ -1322,6 +1401,39 @@ struct NativeWindowManagerLifecycleTests {
             #expect(!UI.isDarkMode)
             #expect(ImGui.GetStyle().pointee.Colors.0.x < 0.1)  // ImGuiCol_Text
             #expect(ImGui.GetStyle().pointee.Colors.2.x > 0.8)  // ImGuiCol_WindowBg
+        }
+    }
+}
+
+@Suite("Platinum group box layout", .serialized)
+@MainActor
+struct PlatinumGroupBoxLayoutTests {
+    @Test("A list sized with chromeHeight fills its pane without making the pane scroll", arguments: ["Registered Tools", ""])
+    func filledPaneDoesNotScroll(title: String) {
+        withHeadlessImGuiContext {
+            var scrollMax: Float = -1
+            var unusedHeight: Float = -1
+            // ImGui works out a window's scroll range from the previous frame's content.
+            for _ in 0..<3 {
+                runHeadlessFrame {
+                    Window("Group Box Layout", size: ImVec2(500, 400)) {
+                        Text("Above the box")
+                        let boxTop = UI.cursorPos.y
+                        let avail = UI.contentRegionAvail.y
+                        PlatinumGroupBox(title, width: 400) {
+                            Child("##list", size: ImVec2(380, avail - PlatinumGroupBox.chromeHeight(titled: !title.isEmpty))) {
+                                Text("Row")
+                            }
+                        }
+                        let _ = {
+                            unusedHeight = boxTop + avail - ImGui.GetItemRectMax().y + ImGui.GetWindowPos().y
+                            scrollMax = ImGui.GetScrollMaxY()
+                        }()
+                    }
+                }
+            }
+            #expect(scrollMax == 0)
+            #expect(abs(unusedHeight) < 0.5)
         }
     }
 }
@@ -1732,6 +1844,36 @@ struct KeyboardNavigationTests {
         }
     }
 
+    @Test("Tab then Return in an alert presses the safe button, not the one before it")
+    func firstTabGoesToTheFocusedFirstButton() {
+        withHeadlessImGuiContext {
+            var deleteCount = 0
+            var cancelCount = 0
+            var opens = true
+            let trigger = Binding(get: { opens }, set: { opens = $0 })
+
+            @MainActor @UIBuilder func renderDialog() -> Void {
+                Window("AlertOwner", size: ImVec2(320, 140), sizeCondition: .always) {
+                    OpenPopupTrigger("Alert", trigger: trigger)
+                    PopupModal("Alert") {
+                        DialogButtonBar(trailing: [
+                            DialogButton("Delete") { deleteCount += 1 },
+                            DialogButton("Cancel", isDefault: true, isFocusedFirst: true) { cancelCount += 1 },
+                        ])
+                    }
+                }
+            }
+
+            for _ in 0..<4 { runHeadlessFrame(renderDialog) }
+            UI.injectKeyPress(ImGuiKey_Tab)
+            for _ in 0..<2 { runHeadlessFrame(renderDialog) }
+            UI.injectKeyPress(ImGuiKey_Enter)
+            runHeadlessFrame(renderDialog)
+            #expect(deleteCount == 0)
+            #expect(cancelCount == 1)
+        }
+    }
+
     @Test("Escape and Cmd+. dismiss PopupModal and trigger Escape KeyboardShortcut")
     func escapeAndCmdPeriodDismissal() {
         withHeadlessImGuiContext {
@@ -2088,14 +2230,11 @@ struct KeyboardNavigationTests {
         @MainActor func stepNative() {
             ImGuiBootstrap.prepareFrame()
             mgr.beginFrame()
-            let flags = isCompact
-                ? ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue | ImGuiWindowFlags_NoScrollbar.rawValue | ImGuiWindowFlags_AlwaysAutoResize.rawValue)
-                : ImGuiWindowFlags(ImGuiWindowFlags_NoScrollbar.rawValue)
             Window(
                 "AfterTalk###zoom_native_test",
+                style: isCompact ? .fitted : .document,
                 size: isCompact ? nil : savedExpandedSize,
                 sizeCondition: restoreExpanded ? .always : .firstUseEver,
-                flags: flags,
                 onZoom: {
                     nativeZoomClicks += 1
                     isCompact.toggle()

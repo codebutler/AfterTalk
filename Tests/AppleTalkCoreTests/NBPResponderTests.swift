@@ -152,7 +152,7 @@ struct NBPResponderTests {
         defer { node.close() }
         let address = try await node.start()
         let socket = try await node.openSocket()
-        try node.register(object: "Files", type: "AFPServer", zone: "*", socket: socket)
+        try socket.registerNBPName(object: "Files", type: "AFPServer", zone: "*")
         #expect(node.localMatches(object: "Files", type: "AFPServer", zone: "Lab").isEmpty)
 
         let mac: [UInt8] = [2, 0, 0, 0, 0, 9]

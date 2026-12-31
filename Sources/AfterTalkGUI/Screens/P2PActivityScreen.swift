@@ -24,22 +24,17 @@ struct P2PActivityScreen: Screen {
         return df
     }()
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     @UIBuilder var body: Void {
         let snap = p2p.snapshot
         let alignedHero = ProcessInfo.processInfo.environment["AFTERTALK_ALIGNED_HERO"] == "1"
 
         Window("Peers Activity\(AfterTalkWindowID.p2pActivity)",
+               style: .utility,
                open: appState.$showP2PActivity,
                size: alignedHero ? ImVec2(644, 360) : ImVec2(780, 460),
                sizeCondition: alignedHero ? .always : .firstUseEver,
                minSize: ImVec2(600, 360),
-               maxSize: ImVec2(1400, 1000),
-               flags: windowFlags) { [self] in
+               maxSize: ImVec2(1400, 1000)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .p2pActivity }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
@@ -182,91 +177,79 @@ struct P2PActivityScreen: Screen {
             let footerReserve: Float = 30
             let tableH = max(120, avail.y - footerReserve)
 
-            ListFontScope { [self] in
-                Table(
-                    "##p2p_activity_peers_table",
-                    columns: 5,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(tableW, tableH)
-                ) { [self] in
-                    TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.29)
-                    TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.12)
-                    TableSetupColumn("Connection", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
-                    TableSetupColumn("Role", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 52)
-                    TableSetupColumn("Services / Alias", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.29)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##p2p_activity_peers_table",
+                columns: 5,
+                size: ImVec2(tableW, tableH)
+            ) { [self] in
+                TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.29)
+                TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.12)
+                TableSetupColumn("Connection", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                TableSetupColumn("Role", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 52)
+                TableSetupColumn("Services / Alias", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.29)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    if rows.isEmpty {
-                        TableNextRow()
+                if rows.isEmpty {
+                    TableNextRow()
+                    TableNextColumn()
+                    TextDisabled(snap.isRunning ? "No trusted or guest peers configured yet." : "Start Peer Sharing to connect with peers.")
+                    TableNextColumn()
+                    TableNextColumn()
+                    TableNextColumn()
+                    TableNextColumn()
+                } else {
+                    ForEachIndex(0..<rows.count) { i in
+                        let row = rows[i]
+                        let isSel = (p2p.selectedPeerID == row.peerID)
+                        let textCol = UI.platinumRowTextColor(selected: isSel)
+                        ListTableRow(selected: isSel)
+
                         TableNextColumn()
-                        TextDisabled(snap.isRunning ? "No trusted or guest peers configured yet." : "Start Peer Sharing to connect with peers.")
-                        TableNextColumn()
-                        TableNextColumn()
-                        TableNextColumn()
-                        TableNextColumn()
-                    } else {
-                        ForEachIndex(0..<rows.count) { i in
-                            let row = rows[i]
-                            let isSel = (p2p.selectedPeerID == row.peerID)
-                            let textCol = UI.platinumRowTextColor(selected: isSel)
-                            TableNextRow()
-                            if isSel {
-                                TableSetBgColor(
-                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                    color: UI.platinumRowHighlightU32()
-                                )
-                            }
-
-                            TableNextColumn()
-                            let dotColor = peerDotColor(for: row.state)
-                            let peerIcon = SystemIconTextures.shared.peer16
-                            Canvas(width: 26, height: 14) { dl, rect in
-                                dl.pointee.AddCircleFilled(
-                                    ImVec2(rect.minX + 4, rect.minY + 7),
-                                    3.5,
-                                    dotColor,
-                                    12
-                                )
-                                dl.pointee.AddImage(
-                                    ImTextureRef(peerIcon),
-                                    ImVec2(rect.minX + 12, rect.minY),
-                                    ImVec2(rect.minX + 26, rect.minY + 14),
-                                    ImVec2(0, 0),
-                                    ImVec2(1, 1),
-                                    0xFFFFFFFF
-                                )
-                            }
-                            SameLine(spacing: 5)
-                            Selectable(
-                                "\(row.displayName)##p2p_act_peer_\(row.peerID)",
-                                selected: .constant(isSel),
-                                flags: ImGuiSelectableFlags(
-                                    ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                    ImGuiSelectableFlags_AllowOverlap.rawValue
-                                )
-                            ) {
-                                p2p.selectedPeerID = row.peerID
-                            }
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                            TableNextColumn()
-                            Text(row.zoneName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                            TableNextColumn()
-                            Text(row.state.displayLabel).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                            TableNextColumn()
-                            Text(row.role).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                            TableNextColumn()
-                            Text(row.networkDetail).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        let dotColor = peerDotColor(for: row.state)
+                        let peerIcon = SystemIconTextures.shared.peer16
+                        Canvas(width: 26, height: 14) { dl, rect in
+                            dl.pointee.AddCircleFilled(
+                                ImVec2(rect.minX + 4, rect.minY + 7),
+                                3.5,
+                                dotColor,
+                                12
+                            )
+                            dl.pointee.AddImage(
+                                ImTextureRef(peerIcon),
+                                ImVec2(rect.minX + 12, rect.minY),
+                                ImVec2(rect.minX + 26, rect.minY + 14),
+                                ImVec2(0, 0),
+                                ImVec2(1, 1),
+                                0xFFFFFFFF
+                            )
                         }
+                        SameLine(spacing: 5)
+                        Selectable(
+                            "\(row.displayName)##p2p_act_peer_\(row.peerID)",
+                            selected: .constant(isSel),
+                            flags: ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue
+                            )
+                        ) {
+                            p2p.selectedPeerID = row.peerID
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        Text(row.zoneName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        Text(row.state.displayLabel).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        Text(row.role).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        Text(row.networkDetail).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             Spacing()
@@ -308,73 +291,62 @@ struct P2PActivityScreen: Screen {
             let footerReserve: Float = 21
             let tableH = max(120, avail.y - footerReserve)
 
-            ListFontScope { [self] in
-                Table(
-                    "##p2p_activity_relays_table",
-                    columns: 4,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(tableW, tableH)
-                ) { [self] in
-                    TableSetupColumn("Relay URL", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
-                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 108)
-                    TableSetupColumn("Events", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
-                    TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##p2p_activity_relays_table",
+                columns: 4,
+                size: ImVec2(tableW, tableH)
+            ) { [self] in
+                TableSetupColumn("Relay URL", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
+                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 108)
+                TableSetupColumn("Events", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
+                TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    if relays.isEmpty {
+                if relays.isEmpty {
+                    TableNextRow()
+                    TableNextColumn()
+                    TextDisabled("No signaling relays configured.")
+                    TableNextColumn()
+                    TableNextColumn()
+                    TableNextColumn()
+                } else {
+                    ForEachIndex(0..<relays.count) { i in
+                        let relay = relays[i]
                         TableNextRow()
-                        TableNextColumn()
-                        TextDisabled("No signaling relays configured.")
-                        TableNextColumn()
-                        TableNextColumn()
-                        TableNextColumn()
-                    } else {
-                        ForEachIndex(0..<relays.count) { i in
-                            let relay = relays[i]
-                            TableNextRow()
 
-                            TableNextColumn()
-                            let dotCol = relayDotColor(for: relay.state)
-                            Canvas(width: 12, height: 14) { dl, rect in
-                                dl.pointee.AddCircleFilled(
-                                    ImVec2(rect.minX + 5, rect.minY + 7),
-                                    3.5,
-                                    dotCol,
-                                    12
-                                )
-                            }
-                            SameLine(spacing: 5)
-                            Text(relay.url)
-
-                            TableNextColumn()
-                            if relay.state == .failed {
-                                Text(relay.state.displayLabel)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                            } else {
-                                Text(relay.state.displayLabel)
-                            }
-
-                            TableNextColumn()
-                            Text("\(relay.eventsReceived) rx / \(relay.eventsPublished) tx")
-
-                            TableNextColumn()
-                            let detailText: String = {
-                                if let err = relay.lastError, !err.isEmpty {
-                                    return err
-                                }
-                                if let ts = relay.lastConnectedAt {
-                                    return "Connected since \(Self.timeFormatter.string(from: ts))"
-                                }
-                                return relay.state == .disconnected ? "Idle" : "—"
-                            }()
-                            Text(detailText)
+                        TableNextColumn()
+                        let dotCol = relayDotColor(for: relay.state)
+                        Canvas(width: 12, height: 14) { dl, rect in
+                            dl.pointee.AddCircleFilled(
+                                ImVec2(rect.minX + 5, rect.minY + 7),
+                                3.5,
+                                dotCol,
+                                12
+                            )
                         }
+                        SameLine(spacing: 5)
+                        Text(relay.url)
+
+                        TableNextColumn()
+                        StatusText(relay.state.displayLabel, isError: relay.state == .failed)
+
+                        TableNextColumn()
+                        Text("\(relay.eventsReceived) rx / \(relay.eventsPublished) tx")
+
+                        TableNextColumn()
+                        let detailText: String = {
+                            if let err = relay.lastError, !err.isEmpty {
+                                return err
+                            }
+                            if let ts = relay.lastConnectedAt {
+                                return "Connected since \(Self.timeFormatter.string(from: ts))"
+                            }
+                            return relay.state == .disconnected ? "Idle" : "—"
+                        }()
+                        Text(detailText)
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             Spacing()
@@ -399,46 +371,40 @@ struct P2PActivityScreen: Screen {
             let footerReserve: Float = 30
             let tableH = max(120, avail.y - footerReserve)
 
-            ListFontScope { [self] in
-                Table(
-                    "##p2p_activity_log_table",
-                    columns: 4,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(tableW, tableH)
-                ) { [self] in
-                    TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 66)
-                    TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
-                    TableSetupColumn("Target", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.23)
-                    TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.62)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##p2p_activity_log_table",
+                columns: 4,
+                size: ImVec2(tableW, tableH)
+            ) { [self] in
+                TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 66)
+                TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
+                TableSetupColumn("Target", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.23)
+                TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.62)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    let entries = p2p.activityLog
-                    if entries.isEmpty {
+                let entries = p2p.activityLog
+                if entries.isEmpty {
+                    TableNextRow()
+                    TableNextColumn()
+                    TextDisabled("No peer events recorded yet.")
+                    TableNextColumn()
+                    TableNextColumn()
+                    TableNextColumn()
+                } else {
+                    ForEachIndex(0..<entries.count) { i in
+                        let entry = entries[i]
                         TableNextRow()
                         TableNextColumn()
-                        TextDisabled("No peer events recorded yet.")
+                        Text(Self.timeFormatter.string(from: entry.timestamp))
                         TableNextColumn()
+                        Text(entry.category)
                         TableNextColumn()
+                        Text(entry.target)
                         TableNextColumn()
-                    } else {
-                        ForEachIndex(0..<entries.count) { i in
-                            let entry = entries[i]
-                            TableNextRow()
-                            TableNextColumn()
-                            Text(Self.timeFormatter.string(from: entry.timestamp))
-                            TableNextColumn()
-                            Text(entry.category)
-                            TableNextColumn()
-                            Text(entry.target)
-                            TableNextColumn()
-                            Text(entry.message).tooltip(entry.message)
-                        }
+                        Text(entry.message).tooltip(entry.message)
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             Spacing()

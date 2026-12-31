@@ -77,13 +77,9 @@ struct NetworkMapInspectorDialog: Screen {
 
             Window(
                 "\(node.title) Info\(AfterTalkWindowID.networkMapInspector)",
+                style: .fitted,
                 open: openBinding,
-                contentSize: ImVec2(contentWidth, 0),
-                flags: ImGuiWindowFlags(
-                    ImGuiWindowFlags_AlwaysAutoResize.rawValue
-                    | ImGuiWindowFlags_NoScrollbar.rawValue
-                    | ImGuiWindowFlags_NoResize.rawValue
-                )
+                contentSize: ImVec2(contentWidth, 0)
             ) { [self] in
                 OnWindowFocused { [self] in
                     state._focusedWindow = .networkMapInspector
@@ -281,46 +277,40 @@ struct NetworkMapInspectorDialog: Screen {
                             return acc + Float(lines) * 18 + 6
                         }
                         let tableH = min(148, max(64, estimatedContentH))
-                        ListFontScope {
-                            Table(
-                                "##nm_inspector_services_table",
-                                columns: 2,
-                                flags: PlatinumForm.tableFlags,
-                                outerSize: ImVec2(tableW, tableH)
-                            ) {
-                                TableSetupColumn(
-                                    "Service",
-                                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                                    initWidthOrWeight: 156
-                                )
-                                TableSetupColumn(
-                                    "Details",
-                                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                                    initWidthOrWeight: 1.0
-                                )
-                                TableSetupScrollFreeze(cols: 0, rows: 1)
-                                TableHeadersRow()
+                        ListTable(
+                            "##nm_inspector_services_table",
+                            columns: 2,
+                            size: ImVec2(tableW, tableH)
+                        ) {
+                            TableSetupColumn(
+                                "Service",
+                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                                initWidthOrWeight: 156
+                            )
+                            TableSetupColumn(
+                                "Details",
+                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                                initWidthOrWeight: 1.0
+                            )
+                            TableSetupScrollFreeze(cols: 0, rows: 1)
+                            TableHeadersRow()
 
-                                ForEachIndex(serviceRows.indices) { i in
-                                    let row = serviceRows[i]
-                                    TableNextRow()
-                                    TableSetColumnIndex(0)
-                                    if row.icon != ImTextureID_Invalid {
-                                        Image(textureID: row.icon, size: ImVec2(16, 16))
-                                        SameLine(spacing: 6)
-                                    }
-                                    Text(row.title)
-                                    TableSetColumnIndex(1)
-                                    if row.fullTooltip != row.details && !row.fullTooltip.isEmpty {
-                                        TextWrapped(row.details).tooltip(row.fullTooltip)
-                                    } else {
-                                        TextWrapped(row.details)
-                                    }
+                            ForEachIndex(serviceRows.indices) { i in
+                                let row = serviceRows[i]
+                                TableNextRow()
+                                TableSetColumnIndex(0)
+                                if row.icon != ImTextureID_Invalid {
+                                    Image(textureID: row.icon, size: ImVec2(16, 16))
+                                    SameLine(spacing: 6)
+                                }
+                                Text(row.title)
+                                TableSetColumnIndex(1)
+                                if row.fullTooltip != row.details && !row.fullTooltip.isEmpty {
+                                    TextWrapped(row.details).tooltip(row.fullTooltip)
+                                } else {
+                                    TextWrapped(row.details)
                                 }
                             }
-                            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                         }
                     }
                 }
@@ -335,57 +325,51 @@ struct NetworkMapInspectorDialog: Screen {
                         let tableW = contentWidth - 28
                         let rowH: Float = 21
                         let tableH = min(116, max(58, 22 + Float(activeLobbies.count) * rowH + 4))
-                        ListFontScope {
-                            Table(
-                                "##nm_inspector_game_lobbies_table",
-                                columns: 3,
-                                flags: PlatinumForm.tableFlags,
-                                outerSize: ImVec2(tableW, tableH)
-                            ) {
-                                TableSetupColumn(
-                                    "Game",
-                                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                                    initWidthOrWeight: 152
-                                )
-                                TableSetupColumn(
-                                    "Zone / Address",
-                                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                                    initWidthOrWeight: 118
-                                )
-                                TableSetupColumn(
-                                    "AEP Latency",
-                                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                                    initWidthOrWeight: 1.0
-                                )
-                                TableSetupScrollFreeze(cols: 0, rows: 1)
-                                TableHeadersRow()
+                        ListTable(
+                            "##nm_inspector_game_lobbies_table",
+                            columns: 3,
+                            size: ImVec2(tableW, tableH)
+                        ) {
+                            TableSetupColumn(
+                                "Game",
+                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                                initWidthOrWeight: 152
+                            )
+                            TableSetupColumn(
+                                "Zone / Address",
+                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                                initWidthOrWeight: 118
+                            )
+                            TableSetupColumn(
+                                "AEP Latency",
+                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                                initWidthOrWeight: 1.0
+                            )
+                            TableSetupScrollFreeze(cols: 0, rows: 1)
+                            TableHeadersRow()
 
-                                ForEachIndex(activeLobbies.indices) { i in
-                                    let lobby = activeLobbies[i]
-                                    let gameTex = SystemIconTextures.shared.gameLobby16
-                                    let effectiveLat = lobby.latency ?? node.gameLatency
-                                    TableNextRow()
-                                    TableSetColumnIndex(0)
-                                    if gameTex != ImTextureID_Invalid {
-                                        Image(textureID: gameTex, size: ImVec2(16, 16))
-                                        SameLine(spacing: 6)
-                                    }
-                                    Text(lobby.gameTitle)
-                                    TableSetColumnIndex(1)
-                                    let zLabel = lobby.zone == "*" ? lobby.nodeAddressKey : "\(lobby.zone) (\(lobby.nodeAddressKey))"
-                                    Text(zLabel)
-                                    TableSetColumnIndex(2)
-                                    if let lat = effectiveLat {
-                                        let risk = lat.isLockstepStallRisk ? " (Caution: Stall risk)" : ""
-                                        Text("\(lat.compactSummary)\(risk)")
-                                    } else {
-                                        Text("Measuring...")
-                                    }
+                            ForEachIndex(activeLobbies.indices) { i in
+                                let lobby = activeLobbies[i]
+                                let gameTex = SystemIconTextures.shared.gameLobby16
+                                let effectiveLat = lobby.latency ?? node.gameLatency
+                                TableNextRow()
+                                TableSetColumnIndex(0)
+                                if gameTex != ImTextureID_Invalid {
+                                    Image(textureID: gameTex, size: ImVec2(16, 16))
+                                    SameLine(spacing: 6)
+                                }
+                                Text(lobby.gameTitle)
+                                TableSetColumnIndex(1)
+                                let zLabel = lobby.zone == "*" ? lobby.nodeAddressKey : "\(lobby.zone) (\(lobby.nodeAddressKey))"
+                                Text(zLabel)
+                                TableSetColumnIndex(2)
+                                if let lat = effectiveLat {
+                                    let risk = lat.isLockstepStallRisk ? " (Caution: Stall risk)" : ""
+                                    Text("\(lat.compactSummary)\(risk)")
+                                } else {
+                                    Text("Measuring...")
                                 }
                             }
-                            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                         }
                     }
                 }
@@ -415,11 +399,7 @@ struct NetworkMapInspectorDialog: Screen {
     ) -> Void {
         let popupID = "Deep System Probe###nm_deep_probe_modal"
         OpenPopupTrigger(popupID, trigger: inspector.$showDeepProbeModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal(popupID, flags: modalFlags) { [self] in
+        PopupModal(popupID) { [self] in
             let modalW: Float = 388
             let hasANA = node.services.contains(.ana)
                 || info?.ana != nil
@@ -1110,11 +1090,6 @@ struct NetworkMapInspectorDialog: Screen {
         PopupModal(
             Self.iconPickerModalName,
             contentSize: ImVec2(wellWidth, 0),
-            flags: ImGuiWindowFlags(
-                ImGuiWindowFlags_AlwaysAutoResize.rawValue
-                | ImGuiWindowFlags_NoScrollbar.rawValue
-                | ImGuiWindowFlags_NoResize.rawValue
-            ),
             dismissOnEscape: true
         ) { [self] in
             // Single unified scrollable Platinum framed list (`Table`) with genuine `TableHeadersRow()` /
@@ -1129,65 +1104,58 @@ struct NetworkMapInspectorDialog: Screen {
             let wellH: Float = 21 + (6 + sectionTopPad + 4 + computerGridH + sectionBotPad)
                 + 21 + (6 + sectionTopPad + 4 + printerGridH + sectionBotPad)
                 + 4
-            let tableFlags = Int32(
-                ImGuiTableFlags_BordersOuter.rawValue |
-                ImGuiTableFlags_ScrollY.rawValue
-            )
             let colFlags = ImGuiTableColumnFlags(
                 ImGuiTableColumnFlags_WidthStretch.rawValue |
                 ImGuiTableColumnFlags_NoResize.rawValue |
                 ImGuiTableColumnFlags_NoSort.rawValue
             )
 
-            ListFontScope { [self] in
-                Table("##nm_choose_icon_table", columns: 1, flags: tableFlags, outerSize: ImVec2(wellWidth, wellH)) { [self] in
-                    TableSetupColumn("Vintage Computers", flags: colFlags, initWidthOrWeight: 1.0)
-                    TableHeadersRow()
+            ListTable("##nm_choose_icon_table", columns: 1, size: ImVec2(wellWidth, wellH), style: .sections) { [self] in
+                TableSetupColumn("Vintage Computers", flags: colFlags, initWidthOrWeight: 1.0)
+                TableHeadersRow()
 
-                    TableNextRow()
-                    TableNextColumn()
-                    renderIconPickerGrid(
-                        icons: computers,
-                        selected: activeHardwareOverride,
-                        cols: cols,
-                        tileW: tileW,
-                        tileH: tileH,
-                        colGap: colGap,
-                        rowGap: rowGap,
-                        topPad: sectionTopPad,
-                        botPad: sectionBotPad,
-                        isDark: isDark
-                    ) { chosen in
-                        state.setHardwareIconOverride(chosen, for: node)
-                        CloseCurrentPopup.now()
-                    }
-
-                    TableNextRow(
-                        flags: Int32(ImGuiTableRowFlags_Headers.rawValue),
-                        minRowHeight: 21.0
-                    )
-                    TableNextColumn()
-                    TableHeader("Printers")
-
-                    TableNextRow()
-                    TableNextColumn()
-                    renderIconPickerGrid(
-                        icons: printers,
-                        selected: activeHardwareOverride,
-                        cols: cols,
-                        tileW: tileW,
-                        tileH: tileH,
-                        colGap: colGap,
-                        rowGap: rowGap,
-                        topPad: sectionTopPad,
-                        botPad: sectionBotPad,
-                        isDark: isDark
-                    ) { chosen in
-                        state.setHardwareIconOverride(chosen, for: node)
-                        CloseCurrentPopup.now()
-                    }
+                TableNextRow()
+                TableNextColumn()
+                renderIconPickerGrid(
+                    icons: computers,
+                    selected: activeHardwareOverride,
+                    cols: cols,
+                    tileW: tileW,
+                    tileH: tileH,
+                    colGap: colGap,
+                    rowGap: rowGap,
+                    topPad: sectionTopPad,
+                    botPad: sectionBotPad,
+                    isDark: isDark
+                ) { chosen in
+                    state.setHardwareIconOverride(chosen, for: node)
+                    CloseCurrentPopup.now()
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+
+                TableNextRow(
+                    flags: Int32(ImGuiTableRowFlags_Headers.rawValue),
+                    minRowHeight: 21.0
+                )
+                TableNextColumn()
+                TableHeader("Printers")
+
+                TableNextRow()
+                TableNextColumn()
+                renderIconPickerGrid(
+                    icons: printers,
+                    selected: activeHardwareOverride,
+                    cols: cols,
+                    tileW: tileW,
+                    tileH: tileH,
+                    colGap: colGap,
+                    rowGap: rowGap,
+                    topPad: sectionTopPad,
+                    botPad: sectionBotPad,
+                    isDark: isDark
+                ) { chosen in
+                    state.setHardwareIconOverride(chosen, for: node)
+                    CloseCurrentPopup.now()
+                }
             }
 
             // Classic Mac Platinum dialog button bar: "Automatic" reset on left, "Close" on right

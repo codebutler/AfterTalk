@@ -1,23 +1,258 @@
 // DaemonServiceSnapshots.swift
 // AfterTalkDaemon
 //
-// Structured `DaemonValue` snapshot encoders shared across all managed services
-// (Router, MacIP, Time Server, NetBoot, Retro Proxy, ARAP, Print, AirPrint, AFP).
+// The status of every kind of service as a `DaemonValue`. The encoders take plain values, never a
+// running server, so that anything that runs these services can answer in the same format.
 
 #if !os(WASI)
 
-import Foundation
+public import AFPServer
+public import AfterTalkClient
+public import AirPrintBridge
 import AppleTalkCore
+public import AppleTalkP2P
 public import AppleTalkRouter
-public import MacIPGateway
-public import TimeServer
-public import NetBootServer
-public import RetroProxy
 public import ARAPServer
+import ClassicMacArchives
+import Foundation
+public import MacIPGateway
+public import NetBootServer
+public import PAPProtocol
+public import RetroProxy
+public import TimeServer
+import Utilities
 
 /// Structured snapshot encoders producing canonical ``DaemonValue`` objects for
 /// `aft daemon status`, `AfterTalkMCP`, and Phase 1+ CBOR control-plane responses.
 public enum DaemonServiceSnapshots {
+
+    // MARK: - File sharing
+
+    /// The settings that a file server runs with, for the `config` field of its status.
+    ///
+    /// - Parameters:
+    ///   - boundTCPPort: The port that the server listens on, when it differs from `config`.
+    ///   - volumes: The volumes it started with.
+    public static func encodeAFPServerConfig(
+        _ config: AFPServerConfig,
+        boundTCPPort: UInt16?,
+        volumes: [AFPServerVolumeSnapshot]
+    ) -> DaemonValue {
+        .object([
+            "server_name": .string(config.serverName),
+            "enable_appletalk": .bool(config.enableAppleTalk),
+            "interface": .string(config.interface),
+            "enable_tcp": .bool(config.enableTCP),
+            "tcp_host": .string(config.tcpHost),
+            "tcp_port": .int(Int(boundTCPPort ?? config.tcpPort)),
+            "allow_guest": .bool(config.allowGuest),
+            "auth_user": config.users.first.map { .string($0.username) } ?? .null,
+            "user_count": .int(config.users.count),
+            "allow_change_password": .bool(config.userStore != nil),
+            "supports_change_password": .bool(config.supportsPasswordChange),
+            "login_message": .string(config.loginMessage),
+            "mac_encoding": .string(config.macEncoding.rawValue),
+            "unicode_normalization": .string(config.unicodeNormalization.rawValue),
+            "uam_policy_uniform": .bool(config.transportUAMPolicy.isUniform),
+            "tcp_uams": .array(config.advertisedUAMs(for: .localLAN, transport: .tcp).map { .string($0) }),
+            "appletalk_uams": .array(config.advertisedUAMs(for: .localLAN, transport: .etherTalk).map { .string($0) }),
+            "volumes": .array(volumes.map { .string($0.name) }),
+            "proxy_volumes": .array(volumes.compactMap(encodeProxyVolume)),
+        ])
+    }
+
+    /// - Parameter config: The answer of ``encodeAFPServerConfig(_:boundTCPPort:volumes:)`` when the server started.
+    public static func encodeAFPServerSnapshot(
+        config: DaemonValue,
+        volumes: [AFPServerVolumeSnapshot],
+        sessions: [AFPServerSessionInfo],
+        serviceID: String
+    ) -> DaemonValue {
+        .object([
+            "service_id": .string(serviceID),
+            "kind": .string("afp_server"),
+            "config": config,
+            "volumes": .array(volumes.map { .string($0.name) }),
+            "proxy_volumes": .array(volumes.compactMap(encodeProxyVolume)),
+            "active_sessions": .array(sessions.map { s in
+                .object([
+                    "id": .int(Int(s.id)),
+                    "client": .string(s.clientDescription),
+                    "user": .string(s.userName),
+                    "is_guest": .bool(s.isGuest),
+                    "open_forks": .int(s.openForks),
+                    "open_volumes": .array(s.openVolumes.map { .string($0) }),
+                ])
+            }),
+        ])
+    }
+
+    /// One volume in the answer to `list_volumes`.
+    public static func encodeVolume(_ v: AFPServerVolumeSnapshot) -> DaemonValue {
+        let kind: AFPSharedVolumeKind = v.isRemoteAFP ? .remoteAFP : v.isDiskImage ? .diskImage : .folder
+        var dict: [String: DaemonValue] = [
+            "volume_id": .int(Int(v.volumeID)),
+            "name": .string(v.name),
+            "kind": .string(kind.rawValue),
+            "is_disk_image": .bool(v.isDiskImage),
+            "is_remote_afp": .bool(v.isRemoteAFP),
+            "is_read_only": .bool(v.isReadOnly),
+            "time_machine": .bool(v.isTimeMachineTarget),
+            "quota_mb": v.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
+            "legacy_volume_cap": .string(v.legacyVolumeSizeCap.rawValue),
+            "fix_a_fork": .bool(v.autoRestoreTypeCreator),
+            "p2p_audience": .string(v.access.p2pAudience.rawValue),
+            "guest_write": .bool(!v.access.guestReadOnly),
+        ]
+        if v.isRemoteAFP, let remote = v.remoteAFPConfig {
+            dict["remote_afp"] = .object(encodeRemoteAFP(remote))
+        }
+        return .object(dict)
+    }
+
+    /// The answer to `add_volume`. Its keys depend on the kind of volume.
+    static func encodeAddedVolume(
+        _ volume: any AFPServerVolume, settings: AFPSharedVolumeConfig, serviceID: String
+    ) -> DaemonValue {
+        var dict: [String: DaemonValue] = [
+            "service_id": .string(serviceID),
+            "volume_id": .int(Int(volume.volumeID)),
+            "name": .string(volume.name),
+            "kind": .string(settings.kind.rawValue),
+            "is_read_only": .bool(volume.isReadOnly),
+            "p2p_audience": .string(settings.p2pAudience.rawValue),
+            "ok": .bool(true),
+        ]
+        if let remote = settings.remoteAFPConfig {
+            dict["is_remote_afp"] = .bool(true)
+            dict["remote_afp"] = .object(encodeRemoteAFP(remote))
+            return .object(dict)
+        }
+        dict["is_disk_image"] = .bool(settings.isDiskImage)
+        dict["time_machine"] = .bool(settings.isTimeMachineTarget)
+        dict["quota_mb"] = settings.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null
+        if let image = volume as? DiskImageVolume {
+            dict["container_format"] = .string(image.containerFormat.rawValue)
+        } else {
+            dict["legacy_volume_cap"] = .string(settings.legacyVolumeSizeCap.rawValue)
+            dict["fix_a_fork"] = .bool(settings.autoRestoreTypeCreator)
+        }
+        return .object(dict)
+    }
+
+    /// The other server behind a bridged volume, without its passwords.
+    static func encodeRemoteAFP(_ remote: RemoteAFPProxyConfig) -> [String: DaemonValue] {
+        [
+            "host": .string(remote.host),
+            "port": .int(Int(remote.port)),
+            "volume": .string(remote.remoteVolume),
+            "is_guest": .bool(remote.isGuest),
+            "username": remote.isGuest ? .null : .string(remote.username),
+            "url": .string(remote.formattedURL(includeCredentials: false)),
+        ]
+    }
+
+    private static func encodeProxyVolume(_ v: AFPServerVolumeSnapshot) -> DaemonValue? {
+        guard v.isRemoteAFP, let remote = v.remoteAFPConfig else { return nil }
+        return .object(encodeRemoteAFP(remote).merging([
+            "volume_id": .int(Int(v.volumeID)),
+            "display_name": .string(v.name),
+            "read_only": .bool(v.isReadOnly),
+        ]) { $1 })
+    }
+
+    // MARK: - Printing
+
+    /// - Parameters:
+    ///   - boundPrinters: The printers that are visible on AppleTalk, `nil` when AppleTalk printing is off.
+    ///   - lprPort: The port that the LPR server listens on, `nil` when it is off.
+    public static func encodePrintServerSnapshot(
+        config: PrintServerServiceConfiguration,
+        outputMode: String,
+        boundPrinters: [PAPBoundPrinter]?,
+        lprPort: UInt16?,
+        jobs: [DaemonPrintJobRecorder.Entry],
+        serviceID: String
+    ) -> DaemonValue {
+        .object([
+            "service_id": .string(serviceID),
+            "kind": .string("print_server"),
+            "config": .object([
+                "printer_name": .string(config.printerName),
+                "printer_types": .array(config.printerTypes.map { .string($0.rawValue) }),
+                "zone": .string(config.zone),
+                "green_bar": .bool(config.greenBarPaper),
+                "output_mode": .string(outputMode),
+                "pap_enabled": .bool(boundPrinters != nil),
+                "bound_printers": .array((boundPrinters ?? []).map { b in
+                    .object([
+                        "name": .string(b.printerName),
+                        "type": .string(b.printerType.rawValue),
+                        "nbp_type": .string(b.nbpType),
+                        "address": .string("\(b.address.network).\(b.address.node).\(b.address.socket)"),
+                    ])
+                }),
+                "lpr_enabled": .bool(lprPort != nil),
+                "lpr_bind_host": .string(config.lprBindHost),
+                "lpr_port": lprPort.map { .int(Int($0)) } ?? .null,
+            ]),
+            "recent_jobs": DaemonValue.fromEncodable(jobs),
+        ])
+    }
+
+    public static func encodeAirPrintSnapshot(_ snap: AirPrintBridgeSnapshot, serviceID: String) -> DaemonValue {
+        .object([
+            "service_id": .string(serviceID),
+            "kind": .string("airprint_bridge"),
+            "is_running": .bool(snap.isRunning),
+            "bind_host": .string(snap.bindHost),
+            "port": .int(Int(snap.boundPort)),
+            "advertised_host": .string(snap.advertisedHost),
+            "bonjour_enabled": .bool(snap.bonjourEnabled),
+            "printers": .array(snap.printers.map { p in
+                .object(encodeAirPrintPrinter(p, of: snap).merging([
+                    "zone": .string(p.zone),
+                    "address": .string(p.address),
+                    "uuid": .string(p.deterministicUUID),
+                ]) { $1 })
+            }),
+            "recent_jobs": .array(snap.recentJobs.map { j in
+                .object(encodeAirPrintJob(j).merging([
+                    "incoming_bytes": .int(j.incomingBytes),
+                    "forwarded_bytes": .int(j.forwardedBytes),
+                ]) { $1 })
+            }),
+        ])
+    }
+
+    /// One printer in the answer to `list_printers`.
+    static func encodeAirPrintPrinter(
+        _ p: AirPrintBridgedPrinterConfig, of snap: AirPrintBridgeSnapshot
+    ) -> [String: DaemonValue] {
+        [
+            "id": .string(p.id),
+            "display_name": .string(p.displayName),
+            "appletalk_target": .string(p.appleTalkTarget),
+            "printer_type": .string(p.printerType.rawValue),
+            "ipp_uri": .string("ipp://\(snap.advertisedHost):\(snap.boundPort)/\(p.resourcePath)"),
+            "color_supported": .bool(p.colorSupported),
+        ]
+    }
+
+    /// One job in the answer to `list_jobs`.
+    static func encodeAirPrintJob(_ j: AirPrintJobEvent) -> [String: DaemonValue] {
+        [
+            "job_id": .int(Int(j.jobID)),
+            "printer": .string(j.printerName),
+            "job_name": .string(j.jobName),
+            "user": .string(j.requestingUser),
+            "format": .string(j.documentFormat),
+            "state": .int(Int(j.state.rawValue)),
+            "detail": .string(j.detail),
+        ]
+    }
+
+    // MARK: - Networks
 
     public static func encodeRouterSnapshot(_ snap: RouterSnapshot, serviceID: String) -> DaemonValue {
         let portValues: [DaemonValue] = snap.ports.map { p in
@@ -99,14 +334,14 @@ public enum DaemonServiceSnapshots {
         return .object(dict)
     }
 
+    /// `nil` for a part that is off.
     public static func encodeTimeServerSnapshot(
-        timeLord: TimeLordServer?,
-        sntp: SNTPServer?,
+        timeLord: TimeLordServerSnapshot?,
+        sntp: SNTPServerSnapshot?,
         serviceID: String
-    ) async -> DaemonValue {
+    ) -> DaemonValue {
         var obj: [String: DaemonValue] = ["service_id": .string(serviceID), "kind": .string("time_server")]
-        if let tl = timeLord {
-            let s = await tl.snapshot()
+        if let s = timeLord {
             var tlDict: [String: DaemonValue] = [:]
             tlDict["is_running"] = .bool(s.isRunning)
             tlDict["server_name"] = .string(s.serverName)
@@ -117,8 +352,7 @@ public enum DaemonServiceSnapshots {
             tlDict["invalid_requests"] = .int(Int(s.invalidRequests))
             obj["timelord"] = .object(tlDict)
         }
-        if let sntp {
-            let s = await sntp.snapshot()
+        if let s = sntp {
             var sntpDict: [String: DaemonValue] = [:]
             sntpDict["is_running"] = .bool(s.isRunning)
             sntpDict["host"] = .string(s.boundHost)
@@ -217,20 +451,21 @@ public enum DaemonServiceSnapshots {
         return .object(dict)
     }
 
+    /// `nil` for a part that is off.
+    ///
+    /// - Parameter log: The newest entries come last. The status holds the last 20 of them.
     public static func encodeRetroProxySnapshot(
-        http: RetroHTTPProxyServer?,
-        tls: RetroTLSBridgeServer?,
-        logBuffer: RetroProxyLogBuffer,
+        http: (config: RetroHTTPProxyConfiguration, stats: RetroHTTPProxyStats)?,
+        tls: RetroTLSBridgeStats?,
+        log: [RetroProxyLogEntry],
         serviceID: String
-    ) async -> DaemonValue {
+    ) -> DaemonValue {
         var obj: [String: DaemonValue] = [
             "service_id": .string(serviceID),
             "kind": .string("retro_proxy"),
             "is_running": .bool(http != nil || tls != nil),
         ]
-        if let http {
-            let st = await http.stats()
-            let httpCfg = await http.configuration
+        if let (httpCfg, st) = http {
             obj["bind_host"] = .string(httpCfg.bindHost)
             obj["http_port"] = .int(Int(st.boundPort))
             obj["active_connections"] = .int(st.activeConnections)
@@ -242,8 +477,7 @@ public enum DaemonServiceSnapshots {
             obj["max_image_width"] = .int(httpCfg.maxImageWidth)
             obj["wayback_date"] = .string(httpCfg.waybackDate)
         }
-        if let tls {
-            let tst = await tls.stats()
+        if let tst = tls {
             obj["tls_running"] = .bool(true)
             obj["tls_active_listeners"] = .int(tst.activeListeners)
             obj["tls_active_sessions"] = .int(tst.activeSessions)
@@ -252,7 +486,7 @@ public enum DaemonServiceSnapshots {
         } else {
             obj["tls_running"] = .bool(false)
         }
-        let recent = logBuffer.snapshot().suffix(20).map(encodeRetroLogEntry)
+        let recent = log.suffix(20).map(encodeRetroLogEntry)
         obj["recent_logs"] = .array(recent)
         return .object(obj)
     }
@@ -293,6 +527,67 @@ public enum DaemonServiceSnapshots {
         dict["clients"] = .array(clientValues)
         dict["total_sessions_served"] = .int(Int(s.totalSessionsServed))
         return .object(dict)
+    }
+
+    // MARK: - Backups, peers and packets
+
+    public static func encodeBackupSnapshot(_ snap: AFPBackupManagerSnapshot, serviceID: String) -> DaemonValue {
+        .object(encodeBackupJobs(snap, serviceID: serviceID).merging(["kind": .string("backup")]) { $1 })
+    }
+
+    /// The answer to `list_jobs`.
+    static func encodeBackupJobs(_ snap: AFPBackupManagerSnapshot, serviceID: String) -> [String: DaemonValue] {
+        [
+            "service_id": .string(serviceID),
+            "is_scheduler_running": .bool(snap.isSchedulerRunning),
+            "overdue_count": .int(snap.overdueCount),
+            "running_count": .int(snap.runningCount),
+            "jobs": DaemonValue.fromEncodable(snap.jobs),
+        ]
+    }
+
+    public static func encodeP2PSnapshot(_ snap: P2PSnapshot, config: P2PNodeConfig, serviceID: String) -> DaemonValue {
+        .object([
+            "service_id": .string(serviceID),
+            "kind": .string("p2p"),
+            "is_running": .bool(snap.isRunning),
+            "peer_code": .string(snap.peerCode),
+            "fingerprint": .string(snap.fingerprint),
+            "display_name": .string(config.displayName),
+            "zone_name": .string(config.zoneName),
+            "connected_relays": .int(snap.connectedRelayCount),
+            "trusted_peer_count": .int(snap.trustedPeers.count),
+        ])
+    }
+
+    /// The packets that the monitor holds, the last 50 of them in detail.
+    public static func encodePacketBuffer(_ buffer: DaemonSupervisor.PacketBufferSnapshot) -> DaemonValue {
+        let recent = buffer.packets.suffix(50).map { pkt -> DaemonValue in
+            var obj: [String: DaemonValue] = [
+                "id": .int(Int(pkt.id)),
+                "timestamp": .string(ISO8601DateFormatter().string(from: pkt.timestamp)),
+                "interface": .string(pkt.interface),
+                "protocol": .string(pkt.protocolKind.displayLabel),
+                "source": .string(pkt.sourceAddress),
+                "destination": .string(pkt.destinationAddress),
+                "length": .int(pkt.length),
+                "summary": .string(pkt.summary),
+                "has_redacted_credentials": .bool(!pkt.redactedByteRanges.isEmpty),
+            ]
+            if let sMac = pkt.sourceMAC { obj["source_mac"] = .string(sMac) }
+            if let dMac = pkt.destinationMAC { obj["destination_mac"] = .string(dMac) }
+            return .object(obj)
+        }
+        return .object([
+            "is_capturing": .bool(buffer.isCapturing),
+            "interface": .string(buffer.interface),
+            "mode": .string(buffer.modeLabel),
+            "active_filters": .array(buffer.activeProtocolFilter.map(\.displayLabel).sorted().map { .string($0) }),
+            "total_captured": .int(Int(buffer.totalCaptured)),
+            "buffered_count": .int(buffer.packets.count),
+            "selected_packet_id": buffer.selectedPacketID.map { .int(Int($0)) } ?? .null,
+            "recent_packets": .array(recent),
+        ])
     }
 }
 

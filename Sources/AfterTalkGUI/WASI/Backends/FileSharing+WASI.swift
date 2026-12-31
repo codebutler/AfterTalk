@@ -58,11 +58,7 @@ extension FileSharingService {
         effectiveReadOnly: Bool,
         guestAllowed: Bool
     ) async -> UInt16 {
-        let access = AFPVolumeAccess(
-            guestAllowed: guestAllowed,
-            guestReadOnly: effectiveReadOnly || vol.isDiskImage || vol.guestReadOnly,
-            p2pAudience: vol.p2pAudience
-        )
+        let access = vol.access(allowGuest: guestAllowed, serverReadOnly: effectiveReadOnly)
         if vol.isDiskImage {
             errorMessage = "Serving disk images over AppleShare is available in the desktop app."
             return vid
