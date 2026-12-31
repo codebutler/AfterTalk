@@ -222,7 +222,7 @@ python3 -m http.server -d docs/test-matrix 8080
 
 ## 7. Automated Live Tests (Linux, No Local Media)
 
-`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve` and `aft p2p run` processes over EtherTalk. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`.
+`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve`, `aft p2p run`, `aft router start`, `aft macip start` and `aft talk dialin` processes. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`.
 
 | Test | What it proves | System 7.5.5 | Mac OS 8.1 |
 | :--- | :--- | :--- | :--- |
@@ -230,18 +230,29 @@ python3 -m http.server -d docs/test-matrix 8080
 | `print` | Choose the printer, print a Stickies note with LaserWriter 8, and find its text on the page | `print-7.5.5` | `print-8.1` |
 | `disconnect` | Pull the network cable mid-upload; the server drops the session, and the Mac remounts and uploads again | `disconnect-7.5.5` | `disconnect-8.1` |
 | `friends` | Two P2P peers with the same network number connect at once; pick each one's zone in the Chooser and copy its files | `friends-7.5.5` | `friends-8.1` |
+| `tunnel` | Two `aft router` processes joined by an AURP tunnel; pick the far zone in the Chooser and copy both ways | `tunnel-7.5.5` | `tunnel-8.1` |
+| `killed` | Kill the server with `SIGKILL` and start it again; the file's Get Info comment and lock look the same | `killed-7.5.5` | `killed-8.1` |
+| `macip` | Get an IP address from the MacIP gateway, connect to a TCP-only server by address and copy both ways | | `macip-8.1` |
+| `dial` | Dial `aft talk dialin` with Open Transport/PPP over a serial cable, connect by address and copy both ways | | `dial-8.1` |
 
 To run it on Linux (x86_64, root needed for network interfaces):
 
 ```bash
-sudo apt-get install -y basilisk2 hfsutils xvfb xdotool imagemagick ghostscript nodejs
+sudo apt-get install -y basilisk2 hfsutils xvfb xdotool imagemagick ghostscript nodejs socat
 swift build --product aft
-sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft              # all tests, in parallel
+sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft              # all tests, two per processor at a time
 sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft copy-7.5.5   # one test
 ```
 
 The ROM and disk images are the browser demo's, listed in `scripts/wasm/demo/machines.json`. They are downloaded to `/var/cache/aft-live/assets` and never committed. Every test gets its own bridge, servers and copy of the disk, so the tests cannot affect each other.
 
 Screenshots of each step go to `/var/cache/aft-live/shots`, and the workflow uploads them as the `classic-mac-screenshots` artifact. `--print-screenshots` also writes them to the log as base64, for places that can read job logs but not artifacts.
+
+Two more scripts test what Basilisk II cannot:
+
+- `live_fuse_test.py` mounts a server on Linux with `aft afp mount`, checks reading, writing, names and Mac attributes, kills the server at awkward moments, and unmounts from outside. It needs `fuse3`.
+- `live_netboot_test.py` starts a diskless Power Mac in QEMU from `aft netboot serve`. The script asks for the server over BOOTP and downloads `Mac OS ROM` over TFTP in place of Open Firmware, because QEMU's firmware has no network driver. Then Apple's own network disk driver logs in to the server and starts Mac OS 9. It needs `qemu-system-ppc openbios-ppc seabios genisoimage`.
+
+Not covered: ARAP dial-in, because none of the disk images has Apple's Remote Access client, and Apple II NetBoot, which needs a IIgs emulator with its ROM and Apple's boot files.
 
 To add a Mac that Basilisk II can run, add it to `machines.json`, describe where things are on its screen in a `Desktop` in `live_tests.py`, and list its tests in `TESTS`.

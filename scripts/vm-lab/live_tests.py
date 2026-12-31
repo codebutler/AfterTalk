@@ -77,6 +77,11 @@ class Desktop:
     shut_down_item: Point
     hard_disk: Point
     upload: Point  # "Upload Me" on the desktop
+    info_window: Tuple[int, int, int, int]  # Inside of the first Get Info window
+    info_locked: Point
+    first_file: Point  # First icon in the shared volume's window
+    trash: Point
+    server_ip_button: Optional[Point]  # Server IP Address in the Chooser, on Macs that have it
     shared_volume: Point  # The mounted volume, with "Upload Me" also on the desktop
 
 
@@ -98,6 +103,11 @@ SYSTEM_755 = Desktop(
     shut_down_item=(231, 140),
     hard_disk=(597, 50),
     upload=(597, 100),
+    info_window=(10, 45, 248, 305),
+    info_locked=(22, 293),
+    first_file=(42, 92),
+    trash=(603, 150),
+    server_ip_button=None,
     shared_volume=(598, 196),
 )
 
@@ -119,10 +129,20 @@ MAC_OS_81 = Desktop(
     shut_down_item=(181, 103),
     hard_disk=(588, 50),
     upload=(587, 108),
+    info_window=(12, 45, 300, 365),
+    info_locked=(27, 351),
+    first_file=(45, 92),
+    trash=(603, 452),
+    server_ip_button=(345, 352),
     shared_volume=(592, 232),
 )
 
 APPLE_MENU = (18, 10)
+CONTROL_PANELS_ITEM = (48, 158)
+# Places in the TCP/IP and PPP control panels of Mac OS 8.1
+TCP_CONNECT_VIA, TCP_VIA_PPP, TCP_VIA_MACIP = (255, 62), (255, 86), (255, 38)
+PPP_GUEST, PPP_CONNECT = (348, 117), (415, 361)
+EMPTY_DESKTOP = (400, 400)
 ZONE_ROW_HEIGHT = 16
 STICKY_YELLOW = (255, 255, 153)
 WHITE = (255, 255, 255)
@@ -138,6 +158,7 @@ class Lab:
 
     def __init__(self, name: str, desktop: Desktop, index: int, aft: Path, root: Path, cache: Path, shots: Path):
         self.aft = aft
+        self.index = index
         self.at = desktop
         self.dir = root / name
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -162,10 +183,10 @@ class Lab:
             server.stop()
         self.network.__exit__()
 
-    def start_file_server(self) -> Server:
+    def start_file_server(self, network: Optional[Network] = None) -> Server:
         server = Server("file server", [
             str(self.aft), "--log-level", "debug", "afp", "serve", "--name", SERVER_NAME,
-            "--volume", f"{self.share}:{VOLUME_NAME}", "--interface", self.network.add_host_port("fs"),
+            "--volume", f"{self.share}:{VOLUME_NAME}", "--interface", (network or self.network).add_host_port("fs"),
             "--guest-write",  # The Macs log in as guests, who can otherwise only read
         ], self.dir / "file-server.log", {
             # AfterTalk's own data inside the shared folder, as when a whole home folder is shared.
@@ -217,7 +238,60 @@ class Lab:
             alice.wait_for(f'"displayName":"{name}\'s Mac","event":"peer_connected"', 60)
         return friends
 
+    def start_router(self, name: str, network: Network, port: str, local: int, peer: int) -> Server:
+        """Route one network to another router over a UDP tunnel on this computer."""
+        server = Server(name, [
+            str(self.aft), "--log-level", "debug", "router", "start", "--port", f"{network.add_host_port('rt')}:{port}",
+            "--aurp-peer", f"127.0.0.1:{peer}", "--aurp-local-port", str(local), "--status-interval", "5",
+        ], self.dir / f"{name.replace(' ', '-')}.log")
+        self.servers.append(server)
+        server.wait_for("Router active", 30)
+        return server
+
+    def start_macip(self) -> Server:
+        server = Server("MacIP gateway", [
+            str(self.aft), "--log-level", "debug", "macip", "start", "--interface", self.network.add_host_port("ip"),
+            "--dns", "127.0.0.1", "--host-port", str(5480 + self.index),
+        ], self.dir / "macip.log")
+        self.servers.append(server)
+        server.wait_for("Press Ctrl+C", 30)
+        return server
+
+    def start_dial_in(self) -> Server:
+        """Join the Mac's modem port to the dial-in server with a pair of terminal devices."""
+        near, far = self.dir / "modem-mac", self.dir / "modem-server"
+        self.mac.modem = near
+        cable = Server("serial cable", ["socat", f"pty,raw,echo=0,link={near}", f"pty,raw,echo=0,link={far}"], self.dir / "cable.log")
+        self.servers.append(cable)
+        wait_until("the serial cable", lambda: near.exists() and far.exists(), 10)
+        server = Server("dial-in server", [
+            str(self.aft), "--log-level", "debug", "talk", "dialin", "--serial", str(far), "--guest",
+            "--ppp-dns", "127.0.0.1", "--host-port", str(5480 + self.index),
+        ], self.dir / "dial-in.log")
+        self.servers.append(server)
+        server.wait_for("Auth Policy", 30)
+        return server
+
+    def start_ip_file_server(self, port: int) -> Server:
+        server = Server("file server", [
+            str(self.aft), "--log-level", "debug", "afp", "serve", "--tcp-only", "--tcp-host", "127.0.0.1", "--tcp-port", str(port),
+            "--no-bonjour", "--no-slp", "--name", SERVER_NAME, "--volume", f"{self.share}:{VOLUME_NAME}", "--guest-write",
+        ], self.dir / "file-server.log")
+        self.servers.append(server)
+        server.wait_for("ready - listening", 30)
+        return server
+
     # What a person does on the Mac
+
+    def open_control_panel(self, name: str) -> None:
+        """Open a control panel on Mac OS 8.1 by typing the start of its name."""
+        self.mac.choose_menu(APPLE_MENU, CONTROL_PANELS_ITEM, "control-panels")
+        self.mac.wait_stable(3)
+        self.mac.type(name)
+        time.sleep(2)
+        self.mac.key("alt+o")
+        time.sleep(8)  # A panel with a blinking caret never looks stable
+        self.mac.screenshot(f"panel-{name.lower()}")
 
     def boot(self) -> None:
         self.mac.boot()
@@ -265,6 +339,23 @@ class Lab:
         mac.screenshot("server-in-chooser")
         self.pick_first_choice()
         mac.act(lambda: mac.key("Return"))
+        self.log_in(server, volume, start)
+
+    def mount_by_address(self, server: Server, address: str) -> None:
+        mac, start = self.mac, server.size()
+        self.open_chooser()
+        mac.click(*self.at.appleshare)
+        mac.wait_stable(3)
+        mac.click(*self.at.server_ip_button)
+        time.sleep(3)  # The dialog's blinking caret never lets the screen settle
+        mac.type(address)
+        mac.screenshot("address")
+        mac.act(lambda: mac.key("Return"))
+        mac.wait_stable(5)
+        self.log_in(server, VOLUME_NAME, start)
+
+    def log_in(self, server: Server, volume: str, start: int) -> None:
+        mac = self.mac
         mac.screenshot("login")
         mac.act(lambda: mac.key("Return"))
         mac.screenshot("volume-list")
@@ -283,6 +374,10 @@ class Lab:
 def expect(condition: bool, message: str) -> None:
     if not condition:
         raise LiveMacError(message)
+
+
+def differing(first: bytes, second: bytes) -> int:
+    return sum(a != b for a, b in zip(first, second))
 
 
 def expect_same(what: str, actual: bytes, wanted: bytes) -> None:
@@ -470,6 +565,181 @@ def test_friends(lab: Lab) -> None:
         friend.assert_alive()
 
 
+def test_tunnel(lab: Lab) -> None:
+    """Copy files to and from a server in another network, reached through two routers and a tunnel."""
+    add_files(lab)
+    near, far = 7800 + 2 * lab.index, 7801 + 2 * lab.index
+    with Network(f"{lab.network.prefix}r") as remote:
+        lab.start_router("near router", lab.network, "100-105:Here", near, far)
+        lab.start_router("far router", remote, "200-205:There", far, near)
+        server = lab.start_file_server(remote)
+        try:
+            lab.boot()
+            lab.mount(server, zone_row=1)
+            copy_both_ways(lab)
+        finally:
+            server.stop()  # It holds a port of the remote network
+
+
+SERVED, DATA, RESOURCE = payload(8, 700_001), payload(9, 500_003), payload(10, 40_001)
+
+
+def add_files(lab: Lab) -> None:
+    lab.share.joinpath("Payload.bin").write_bytes(SERVED)
+    with HFSDisk(lab.mac.disk) as disk:
+        disk.add_file(":Desktop Folder:", "Upload Me", DATA, RESOURCE)
+
+
+def copy_both_ways(lab: Lab) -> None:
+    """Copy a file from the mounted volume to the Mac and a file from the Mac to it, then compare every byte."""
+    mac = lab.mac
+    # Not the volume's icon: over TCP the Finder learns how full the server's whole disk is and refuses
+    # to copy a volume that would not fit.
+    mac.act(lambda: mac.click(*lab.at.shared_volume, count=2))
+    mac.wait_stable(3)
+    log("Copying a file from the shared volume to the Mac's hard disk")
+    mac.act(lambda: mac.drag(lab.at.first_file, lab.at.hard_disk), 120)
+    mac.wait_stable(8, 240)
+    mac.screenshot("downloaded")
+    mac.act(lambda: mac.drag(lab.at.upload, lab.at.shared_volume), 120)
+    mac.wait_stable(8, 240)
+    mac.screenshot("uploaded")
+    expect_same("Uploaded data fork", (lab.share / "Upload Me").read_bytes(), DATA)
+    expect_same("Uploaded resource fork", appledouble_resource((lab.share / "._Upload Me").read_bytes()), RESOURCE)
+    lab.shut_down()
+    with HFSDisk(mac.disk) as disk:
+        expect_same("Downloaded file", disk.read_file(":Payload.bin")[0], SERVED)
+
+
+def info_window(lab: Lab, shot: str) -> bytes:
+    """Open Get Info for the file in the open shared volume and return its pixels."""
+    mac = lab.mac
+    mac.click(*lab.at.first_file)
+    time.sleep(2)
+    mac.key("alt+i")
+    mac.move(*EMPTY_DESKTOP)
+    time.sleep(6)  # The caret in the comments never lets the screen settle
+    mac.screenshot(shot)
+    return mac.region(*lab.at.info_window)
+
+
+def test_server_killed(lab: Lab) -> None:
+    """A file's comment and lock are still there after the server is killed and started again."""
+    with HFSDisk(lab.mac.disk) as disk:
+        disk.add_file(":Desktop Folder:", "Upload Me", payload(11, 50_000), payload(12, 5_000))
+    server = lab.start_file_server()
+    lab.boot()
+    lab.mount(server)
+    mac = lab.mac
+    mac.act(lambda: mac.drag(lab.at.upload, lab.at.shared_volume), 120)
+    mac.wait_stable(6, 120)
+    mac.act(lambda: mac.click(*lab.at.shared_volume, count=2))
+    mac.wait_stable(3)
+    plain = info_window(lab, "info-plain")
+    mac.type("Keep this comment")
+    mac.key("alt+w")
+    mac.wait_stable()
+    info_window(lab, "info-comment")
+    mac.click(*lab.at.info_locked)  # Afterwards, because System 7.5.5 saves no comment for a locked file
+    time.sleep(2)
+    mac.key("alt+w")
+    mac.wait_stable()
+    before = info_window(lab, "info-before")
+    expect(differing(plain, before) > 200, "The comment and lock did not show up in Get Info")
+    for _ in range(2):
+        mac.key("alt+w")
+        mac.wait_stable()
+    server.wait_for("AFP command 0x38", 10)  # FPAddComment
+    time.sleep(8)  # The server saves details a few seconds after a change
+
+    server.process.kill()
+    server.process.wait()
+    server = lab.start_file_server()
+    log("Killed and restarted the file server")
+    # The Mac notices after two minutes without an answer.
+    for _ in range(9):
+        time.sleep(15)
+        mac.screenshot("after-kill")
+        mac.key("Return")
+    mac.wait_stable()
+    mac.drag(lab.at.shared_volume, lab.at.trash)  # System 7.5.5 keeps the dead volume
+    mac.wait_stable(3)
+    mac.screenshot("dead-volume-gone")
+    lab.mount(server)
+    mac.act(lambda: mac.click(*lab.at.shared_volume, count=2))
+    mac.wait_stable(3)
+    after = info_window(lab, "info-after")
+    log(f"{differing(before, after)} bytes of the Get Info window differ")
+    expect(differing(before, after) < 60, "Get Info changed after the server was killed")
+
+
+def test_macip(lab: Lab) -> None:
+    """Copy files over TCP/IP carried inside AppleTalk by the MacIP gateway."""
+    add_files(lab)
+    lab.start_macip()
+    server = lab.start_ip_file_server(5480 + lab.index)
+    lab.boot()
+    configure_macip(lab)
+    lab.mount_by_address(server, f"192.168.199.1:{5480 + lab.index}")
+    copy_both_ways(lab)
+
+
+def close_panel(lab: Lab, name: str) -> None:
+    """Quit a control panel and save its settings, which it always asks about here."""
+    lab.mac.key("alt+q")
+    time.sleep(6)
+    lab.mac.screenshot(f"{name}-save")
+    lab.mac.key("Return")
+    time.sleep(5)
+    lab.mac.screenshot(f"{name}-saved")
+
+
+def configure_macip(lab: Lab) -> None:
+    """Choose AppleTalk (MacIP) as the connection. It is already shown, but the disk has no saved settings and
+    the Mac then uses no TCP/IP at all, so switch to PPP and back to give the panel something to save."""
+    lab.open_control_panel("TCP")
+    for item in (TCP_VIA_PPP, TCP_VIA_MACIP):
+        lab.mac.choose_menu(TCP_CONNECT_VIA, item, "tcp-popup")
+        time.sleep(3)
+    close_panel(lab, "tcp")
+
+
+def test_dial(lab: Lab) -> None:
+    """Dial in with PPP over a serial cable and copy files over the connection."""
+    add_files(lab)
+    modem = lab.start_dial_in()
+    server = lab.start_ip_file_server(5480 + lab.index)
+    lab.boot()
+    dial(lab, modem)
+    lab.mount_by_address(server, f"192.168.200.1:{5480 + lab.index}")
+    copy_both_ways(lab)
+
+
+def dial(lab: Lab, modem: Server) -> None:
+    """Dial in as a guest with the first modem in the list. The server answers AT commands itself."""
+    mac = lab.mac
+    lab.open_control_panel("Modem")
+    close_panel(lab, "modem")
+
+    lab.open_control_panel("TCP")
+    mac.choose_menu(TCP_CONNECT_VIA, TCP_VIA_PPP, "tcp-popup")
+    time.sleep(3)
+    close_panel(lab, "tcp")
+
+    lab.open_control_panel("PPP")
+    mac.click(*PPP_GUEST)
+    time.sleep(2)
+    mac.type("5551234")
+    mac.screenshot("ppp-number")
+    mac.click(*PPP_CONNECT)
+    modem.wait_for("[Connected] Guest (PPP) addr=192.168.200.10", 60)
+    time.sleep(5)
+    mac.screenshot("ppp-connected")
+    close_panel(lab, "ppp")
+    mac.key("alt+w")
+    mac.wait_stable()
+
+
 TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "copy-7.5.5": (test_mount_and_copy, SYSTEM_755),
     "print-7.5.5": (test_print, SYSTEM_755),
@@ -479,6 +749,12 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "print-8.1": (test_print, MAC_OS_81),
     "disconnect-8.1": (test_disconnect_mid_write, MAC_OS_81),
     "friends-8.1": (test_friends, MAC_OS_81),
+    "tunnel-7.5.5": (test_tunnel, SYSTEM_755),
+    "tunnel-8.1": (test_tunnel, MAC_OS_81),
+    "killed-8.1": (test_server_killed, MAC_OS_81),
+    "killed-7.5.5": (test_server_killed, SYSTEM_755),
+    "macip-8.1": (test_macip, MAC_OS_81),
+    "dial-8.1": (test_dial, MAC_OS_81),
 }
 
 
@@ -524,7 +800,8 @@ def main() -> int:
         parser.error("must run as root to create network interfaces")
     shutil.rmtree(args.shots, ignore_errors=True)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(names)) as pool:
+    # Macs share a processor well, but one that waits too long for its turn misses clicks.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2 * (os.cpu_count() or 1)) as pool:
         futures = [pool.submit(run_test, name, index, args) for index, name in enumerate(names)]
         passed = [future.result() for future in futures]
     if args.print_screenshots:
