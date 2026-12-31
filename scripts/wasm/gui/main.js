@@ -202,6 +202,9 @@ async function boot() {
   const wasi = createWasiShim();
 
   let exports = null;
+  // Declared before `wasi_gui_init` runs, because Swift can call `wakeRenderer` during startup.
+  let rafId = 0;
+  let inTick = false;
   let memory = null;
 
   function readUTF8(ptr, len) {
@@ -828,8 +831,6 @@ async function boot() {
   let frameCount = 0;
   let lastCursor = -1;
   let lastDarkMode = null;
-  let rafId = 0;
-  let inTick = false;
 
   function wakeRenderer() {
     if (!inTick && !rafId) {
