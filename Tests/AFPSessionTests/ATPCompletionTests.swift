@@ -121,6 +121,17 @@ private let sls = AppleTalkAddress(network: 0xFF00, node: 236, socket: 252)
 private let sss = AppleTalkAddress(network: 0xFF00, node: 236, socket: 0xFB)
 private let quickRetries = ATPRetryPolicy(maxRetries: 2, baseTimeout: 0.3, finalAttemptTimeout: 0.3, strategy: .constant)
 
+/// The server's request for the data of `write` (ASP WriteContinue, function 7), 1,024 bytes at most.
+private func writeContinue(for write: SentRequest) -> Data {
+    ATPPacketBuilder.requestPacket(
+        transactionID: 0x7777,
+        userBytes: ASPPacketBuilder.commandUserBytes(function: .writeContinue, sessionID: 1, sequence: UInt16(write.userBytes & 0xFFFF)),
+        payload: Data([0x04, 0x00]),
+        exactlyOnce: false,
+        bitmap: ATPPacketBuilder.bitmapAll
+    )
+}
+
 private func startedDispatcher(_ io: RespondingDatagramIO) async -> AppleTalkPacketDispatcher {
     let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: 130)
     await dispatcher.setServer(sls)
@@ -404,6 +415,91 @@ struct ATPCompletionTests {
         #expect(receivedWriteData.get() == dataToWrite)
         let writeReqs = io.sent.filter { $0.isRequest && ($0.userBytes >> 24) == 6 }
         #expect(Set(writeReqs.map(\.transactionID)).count == 1, "retries must preserve the same XO TID")
+        await asp.abandon()
+    }
+
+    @Test("A write no server answers fails once its retries run out, and frees the session for the next command")
+    func unansweredWriteTimesOut() async throws {
+        let io = RespondingDatagramIO { request, _ in
+            guard request.isRequest else { return [] }
+            switch request.userBytes >> 24 {
+            case 4: return [(tresp(request.transactionID, seq: 0, userBytes: 0xFB01_0000), sls)]
+            case 2: return [(tresp(request.transactionID, seq: 0, eom: true), sss)]  // Command
+            default: return []
+            }
+        }
+        let dispatcher = await startedDispatcher(io)
+        let asp = ASPClient(dispatcher: dispatcher, serverSLS: sls, sourceSocket: 130)
+        try await asp.openSession(retryPolicy: quickRetries)
+
+        await #expect(throws: ATPResponseTimeout.self) {
+            try await asp.sendWrite(Data([0x21, 0, 0, 1]), writeData: Data("Hello".utf8), retryPolicy: quickRetries)
+        }
+        let writes = io.sent.filter { $0.isRequest && $0.userBytes >> 24 == 6 }
+        #expect(writes.count == quickRetries.totalAttempts)
+        #expect(Set(writes.map(\.transactionID)).count == 1)
+        #expect(try await asp.sendCommand(Data([0x10, 0])).resultCode == 0)
+        await asp.abandon()
+        await dispatcher.stop()
+    }
+
+    @Test("A lost WriteReply is asked for again with the same TID after the data went out")
+    func lostWriteReplyIsRecovered() async throws {
+        let writeAttempts = Box(0)
+        let received = Box(Data())
+        let io = RespondingDatagramIO { request, payload in
+            if request.control & 0xC0 == 0x80, request.transactionID == 0x7777 {
+                received.update { $0.append(payload) }
+            }
+            guard request.isRequest else { return [] }
+            switch request.userBytes >> 24 {
+            case 4:
+                return [(tresp(request.transactionID, seq: 0, userBytes: 0xFB01_0000), sls)]
+            case 6 where writeAttempts.update({ $0 += 1; return $0 }) == 1:
+                // Ask for the data; the WriteReply that follows it is lost.
+                return [(writeContinue(for: request), sss)]
+            case 6:
+                // The server's XO transaction list repeats the reply.
+                return [(tresp(request.transactionID, seq: 0, eom: true, [0, 0, 0, 5]), sss)]
+            default:
+                return []
+            }
+        }
+        let dispatcher = await startedDispatcher(io)
+        let asp = ASPClient(dispatcher: dispatcher, serverSLS: sls, sourceSocket: 130)
+        try await asp.openSession(retryPolicy: quickRetries)
+
+        let reply = try await asp.sendWrite(Data([0x21, 0, 0, 1]), writeData: Data("Hello".utf8), retryPolicy: quickRetries)
+        #expect(reply.payload == Data([0, 0, 0, 5]))
+        #expect(received.get() == Data("Hello".utf8), "the data goes out once")
+        let writes = io.sent.filter { $0.isRequest && $0.userBytes >> 24 == 6 }
+        #expect(writes.count == 2)
+        #expect(Set(writes.map(\.transactionID)).count == 1)
+        await asp.abandon()
+        await dispatcher.stop()
+    }
+
+    @Test("A write in progress ends when the connection does")
+    func writeEndsWithDispatcher() async throws {
+        let io = RespondingDatagramIO { request, _ in
+            guard request.isRequest else { return [] }
+            switch request.userBytes >> 24 {
+            case 4: return [(tresp(request.transactionID, seq: 0, userBytes: 0xFB01_0000), sls)]
+            case 6: return [(writeContinue(for: request), sss)]
+            default: return []
+            }
+        }
+        let dispatcher = await startedDispatcher(io)
+        let asp = ASPClient(dispatcher: dispatcher, serverSLS: sls, sourceSocket: 130)
+        try await asp.openSession(retryPolicy: quickRetries)
+
+        let slow = ATPRetryPolicy(maxRetries: 0, baseTimeout: 30, finalAttemptTimeout: 30, strategy: .constant)
+        let write = Task { try await asp.sendWrite(Data([0x21, 0, 0, 1]), writeData: Data("Hello".utf8), retryPolicy: slow) }
+        while !io.sent.contains(where: { $0.control & 0xC0 == 0x80 && $0.transactionID == 0x7777 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await dispatcher.stop()
+        await #expect(throws: AFPError.self) { try await write.value }
         await asp.abandon()
     }
 
