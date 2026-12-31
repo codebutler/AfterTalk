@@ -20,8 +20,8 @@ extension SettingsScreen {
         if !timeServer.selectedInterface.isEmpty && timeInterfaces.contains(timeServer.selectedInterface) {
             return timeServer.selectedInterface
         }
-        if !appState.selectedInterfaceName.isEmpty && timeInterfaces.contains(appState.selectedInterfaceName) {
-            return appState.selectedInterfaceName
+        if !appState.links.defaultInterface.isEmpty && timeInterfaces.contains(appState.links.defaultInterface) {
+            return appState.links.defaultInterface
         }
         return timeInterfaces.first ?? ""
     }

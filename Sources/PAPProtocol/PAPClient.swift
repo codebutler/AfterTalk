@@ -160,8 +160,8 @@ public actor PAPConnection {
         self.connID = connID
         self.localSocket = localSocket
         self.peerAddress = peerAddress
-        self.localFlowQuantum = PAPATPControl.clampFlowQuantum(localFlowQuantum)
-        self.peerFlowQuantum = PAPATPControl.clampFlowQuantum(peerFlowQuantum)
+        self.localFlowQuantum = PAPFlowQuantum.clamp(localFlowQuantum)
+        self.peerFlowQuantum = PAPFlowQuantum.clamp(peerFlowQuantum)
         self.timing = timing
     }
 
@@ -397,31 +397,9 @@ public actor PAPConnection {
     }
 
     private func sendReplies(_ packets: [Data], to destination: AppleTalkAddress, replyingTo mac: [UInt8]?) async throws {
-        if let direct = io as? any AppleTalkDirectReplying, mac != nil {
-            try await direct.sendDDPReplies(
-                destination: destination,
-                protocolType: PAPConstants.ddpProtocolType,
-                payloads: packets,
-                replyingTo: mac
-            )
-        } else if let local = io as? LocalAppleTalkService, let mac {
-            for packet in packets {
-                try await local.sendDDP(
-                    destination: destination,
-                    sourceSocket: localSocket,
-                    protocolType: PAPConstants.ddpProtocolType,
-                    payload: packet,
-                    replyingTo: mac
-                )
-            }
-        } else {
-            try await io.sendDDPBatch(
-                destination: destination,
-                sourceSocket: localSocket,
-                protocolType: PAPConstants.ddpProtocolType,
-                payloads: packets
-            )
-        }
+        try await io.sendReply(
+            packets, to: destination, from: localSocket, protocolType: DDPConstants.protocolATP, replyingTo: mac
+        )
     }
 
     private func acquireSendCredit() async throws -> SendCredit {
@@ -588,7 +566,7 @@ public actor PAPConnection {
         if datagram.destinationSocket != 0, datagram.destinationSocket != localSocket {
             return
         }
-        guard let header = PAPATPHeader.parse(datagram.payload) else { return }
+        guard let header = ATPHeader(data: datagram.payload) else { return }
 
         let sender = AppleTalkAddress(
             network: datagram.sourceNet,
@@ -655,7 +633,7 @@ public actor PAPConnection {
 
     private func handleSendData(
         _ req: PAPSendDataRequest,
-        header: PAPATPHeader,
+        header: ATPHeader,
         sender: AppleTalkAddress,
         linkSource: [UInt8]?
     ) async {
@@ -865,13 +843,13 @@ public actor PAPClient {
             }
 
             let stepDeadline = min(deadline, nextRetry)
-            if let datagram = try await readDDP(from: io, until: stepDeadline) {
+            if let datagram = try await io.nextDatagram(before: stepDeadline) {
                 let matchesSocket = (datagram.destinationSocket == 0 || datagram.destinationSocket == localSocket)
                 let matchesPeer = (datagram.sourceNode == sls.node || datagram.sourceNode == 0 || sls.node == 0)
                     && (datagram.sourceNet == sls.network || datagram.sourceNet == 0 || sls.network == 0)
                 if matchesSocket, matchesPeer,
                    datagram.protocolType == PAPConstants.ddpProtocolType,
-                   let header = PAPATPHeader.parse(datagram.payload),
+                   let header = ATPHeader(data: datagram.payload),
                    header.transactionID == tid,
                    let statusReply = PAPWire.parseStatus(header) {
                     return statusReply
@@ -909,7 +887,7 @@ public actor PAPClient {
             }
         }
 
-        let clampedQuantum = PAPATPControl.clampFlowQuantum(flowQuantum)
+        let clampedQuantum = PAPFlowQuantum.clamp(flowQuantum)
         let (io, localSocket, ownsSocket) = try await acquireSocket()
         let connID = allocateConnID()
         let startInstant = ContinuousClock.now
@@ -941,13 +919,13 @@ public actor PAPClient {
 
                     let retryDeadline = ContinuousClock.now + timing.openConnRetryInterval
                     while !Task.isCancelled && ContinuousClock.now < retryDeadline {
-                        if let datagram = try await readDDP(from: io, until: retryDeadline) {
+                        if let datagram = try await io.nextDatagram(before: retryDeadline) {
                             let matchesSocket = (datagram.destinationSocket == 0 || datagram.destinationSocket == localSocket)
                             let matchesPeer = (datagram.sourceNode == sls.node || datagram.sourceNode == 0 || sls.node == 0)
                                 && (datagram.sourceNet == sls.network || datagram.sourceNet == 0 || sls.network == 0)
                             if matchesSocket, matchesPeer,
                                datagram.protocolType == PAPConstants.ddpProtocolType,
-                               let header = PAPATPHeader.parse(datagram.payload),
+                               let header = ATPHeader(data: datagram.payload),
                                header.transactionID == tid,
                                header.connID == connID,
                                let parsed = PAPWire.parseOpenConnReply(header) {
@@ -1178,28 +1156,4 @@ public actor PAPClient {
         nextTID = nextTID == UInt16.max ? 1 : nextTID &+ 1
         return nextTID
     }
-}
-
-// MARK: - Bounded Datagram Read Helper
-
-internal func readDDP(
-    from io: any AppleTalkDatagramIO,
-    until deadline: ContinuousClock.Instant
-) async throws -> AppleTalkDatagram? {
-    if let local = io as? LocalAppleTalkService {
-        return try await local.readDDP(until: deadline)
-    }
-    if io is AppleTalkSocket {
-        return await withTaskGroup(of: AppleTalkDatagram?.self) { group in
-            group.addTask { try? await io.readDDP() }
-            group.addTask {
-                try? await Task.sleep(until: deadline, clock: .continuous)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
-    }
-    return try await io.readDDP()
 }

@@ -12,7 +12,7 @@ import ClassicMacArchives
 import PAPProtocol
 import Shared
 
-extension AppState {
+extension AppState: LoginHost {
     // MARK: - Connection Flow
 
     func connectSLPServer(_ server: SLPAFPServer) {
@@ -21,7 +21,7 @@ extension AppState {
             name: server.displayName,
             transport: .tcp(host: server.host, port: server.port)
         )
-        beginLogin(for: selection)
+        login.begin(for: selection)
     }
 
     func connectBonjourServer(_ server: BonjourAFPServer) {
@@ -32,123 +32,39 @@ extension AppState {
                 transport: .tcp(host: host, port: server.port),
                 bonjourName: server.serviceName
             )
-            beginLogin(for: selection)
+            login.begin(for: selection)
             return
         }
 
         // User clicked before initial resolution finished; resolve on demand.
-        connectTask?.cancel()
-        connectGeneration &+= 1
-        let myConnectGen = connectGeneration
-        isConnecting = true
-        connectingServerName = server.displayName
-        connectionError = ""
-        showErrorAlert = false
-
-        connectTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let resolved = await self.bonjourBrowser.resolveEndpoint(for: server.id)
-            guard !Task.isCancelled, self.connectGeneration == myConnectGen else { return }
-            self.isConnecting = false
-            if let (host, port) = resolved {
-                let selection = ServerSelection(
-                    name: server.displayName,
-                    transport: .tcp(host: host, port: port),
-                    bonjourName: server.serviceName
-                )
-                self.beginLogin(for: selection)
-            } else {
-                self.showError(
-                    title: "The server could not be found.",
-                    message: "Could not resolve the network address for \"\(server.displayName)\"."
-                )
-            }
+        login.begin(name: server.displayName, bonjourName: server.serviceName) { [weak self] in
+            await self?.discovery.bonjour.resolveEndpoint(for: server.id)
         }
     }
 
-    func beginLogin(for selection: ServerSelection) {
-        if let reason = PlatformBridge.validateServerSelection(selection) {
-            showError(title: "The connection could not be made.", message: reason)
-            return
-        }
+    func savedLogin(for selection: ServerSelection) -> SavedLogin? {
+        savedServerStore.servers
+            .first { matchesSavedServer($0, selection: selection) }
+            .map(savedLogin(of:))
+    }
+
+    func loginWillBegin(for selection: ServerSelection) {
         pauseDiscoveryIfLinkIsExclusive(for: selection)
-        loginProbeTask?.cancel()
-        loginProbeTask = nil
-        changePasswordTask?.cancel()
-        changePasswordTask = nil
-        if let stale = pendingPasswordChangeClient {
-            pendingPasswordChangeClient = nil
-            Task { await stale.disconnect() }
-        }
-        connectionError = ""
-        loginStatusNote = ""
-        loginServerSupportsChangePassword = false
-        showChangePasswordModal = false
-        changePasswordOld = ""
-        changePasswordNew = ""
-        changePasswordVerify = ""
-        changePasswordError = ""
-        changePasswordPromptNote = ""
-        isChangingPassword = false
-        loginServer = selection
-
-        // Always reset auth state cleanly before optionally restoring matching saved credentials
-        loginMode = 1
-        username = ""
-        password = ""
-        pendingVolumePassword = ""
-        savePassword = false
-
-        if let saved = savedServerStore.servers.first(where: { matchesSavedServer($0, selection: selection) }) {
-            loginMode = saved.isGuest ? 0 : 1
-            username = saved.username
-            if saved.hasSavedPassword && !saved.isGuest {
-                password = loadLoginPassword(for: saved) ?? ""
-                pendingVolumePassword = loadVolumePassword(for: saved) ?? ""
-                savePassword = true
-            }
-        }
-        SetWindowFocus.now(AfterTalkWindowID.login)
-        probeLoginServerCapabilities(for: selection)
     }
 
-    func cancelLogin() {
-        loginProbeTask?.cancel()
-        loginProbeTask = nil
-        changePasswordTask?.cancel()
-        changePasswordTask = nil
-        if let stale = pendingPasswordChangeClient {
-            pendingPasswordChangeClient = nil
-            Task { await stale.disconnect() }
-        }
-        connectTask?.cancel()
-        connectTask = nil
-        isConnecting = false
-        isChangingPassword = false
-        showChangePasswordModal = false
-        loginServerSupportsChangePassword = false
-        changePasswordOld = ""
-        changePasswordNew = ""
-        changePasswordVerify = ""
-        changePasswordError = ""
-        changePasswordPromptNote = ""
-        loginStatusNote = ""
-        loginServer = nil
-        password = ""
-        pendingVolumePassword = ""
-        connectionError = ""
+    func loginDidCancel() {
         preferFinderDestinationOnNextConnect = false
         networkMapState.pendingAFPDropAfterConnect = nil
         if isChooserBodyVisible {
             startBonjourDiscovery()
-            if appleTalkBrowsingMode == 1 && !isDiscovering {
+            if !discovery.nbp.isBrowsing {
                 startDiscovery()
             }
         }
     }
 
     /// Construct the appropriate `AFPTransport` for `selection` honoring XPC helper settings.
-    private func makeAFPTransport(for selection: ServerSelection) throws -> any AFPTransport {
+    func makeAFPTransport(for selection: ServerSelection) throws -> any AFPTransport {
         let useXPC: Bool = {
             switch selection.transport {
             case .etherTalk(let iface, _): return shouldUseHelper(forInterface: iface)
@@ -158,328 +74,15 @@ extension AppState {
         }()
         return try PlatformBridge.makeAFPTransport(
             for: selection,
-            localNode: parsedGlobalLocalNode,
+            localNode: links.localNodeNumber,
             useXPC: useXPC
         )
     }
 
-    /// Lightweight `FPGetSrvrInfo` (`GetStatus`) probe when `LoginScreen` opens so the classic
-    /// AppleShare Chooser "Change Password..." button appears whenever the server advertises
-    /// `SupportsChgPwd` (`0x0002`, *Inside AppleTalk* p. 13-95 / `ASIP 6.2.0 @ 1006ff9c`).
-    private func probeLoginServerCapabilities(for selection: ServerSelection) {
-        loginProbeTask?.cancel()
-        guard let transport = try? makeAFPTransport(for: selection) else { return }
-        let targetName = selection.name
-        let targetSubtitle = selection.subtitle
-        loginProbeTask = Task { @MainActor [weak self] in
-            do {
-                try await transport.connect()
-                let statusData = try await transport.getServerStatus()
-                await transport.disconnect()
-                guard !Task.isCancelled, let self else { return }
-                let info = try AFPServerInfo(data: statusData)
-                if let current = self.loginServer,
-                   current.name == targetName,
-                   current.subtitle == targetSubtitle {
-                    self.loginServerSupportsChangePassword = info.serverFlags.contains(.supportsChangeablePasswords)
-                }
-            } catch {
-                await transport.disconnect()
-            }
-        }
-    }
-
-    /// Open the Classic Mac OS 9 Platinum "Change Password" modal dialog over `LoginScreen`.
-    func openChangePasswordDialog(forcedReason: String = "") {
-        changePasswordTask?.cancel()
-        changePasswordTask = nil
-        changePasswordOld = password
-        changePasswordNew = ""
-        changePasswordVerify = ""
-        changePasswordError = ""
-        changePasswordPromptNote = forcedReason
-        isChangingPassword = false
-        showChangePasswordModal = true
-        SetWindowFocus.now(AfterTalkWindowID.changePassword)
-    }
-
-    /// Dismiss the "Change Password" modal and clear sensitive buffers.
-    func cancelChangePassword() {
-        changePasswordTask?.cancel()
-        changePasswordTask = nil
-        if let pending = pendingPasswordChangeClient {
-            pendingPasswordChangeClient = nil
-            Task { await pending.disconnect() }
-        }
-        changePasswordOld = ""
-        changePasswordNew = ""
-        changePasswordVerify = ""
-        changePasswordError = ""
-        changePasswordPromptNote = ""
-        isChangingPassword = false
-        showChangePasswordModal = false
-        if loginServer != nil {
-            SetWindowFocus.now(AfterTalkWindowID.login)
-        }
-    }
-
-    /// Execute AFP `FPChangePassword` (`0x24`) from the Platinum "Change Password" modal.
-    func submitChangePassword() {
-        guard let selection = loginServer else { return }
-        let currentUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !currentUsername.isEmpty else {
-            changePasswordError = "Enter your user name before changing your password."
-            return
-        }
-        guard !changePasswordNew.isEmpty else {
-            changePasswordError = "Enter a new password."
-            return
-        }
-        guard changePasswordNew == changePasswordVerify else {
-            changePasswordError = "The new passwords do not match."
-            return
-        }
-
-        changePasswordTask?.cancel()
-        isChangingPassword = true
-        changePasswordError = ""
-
-        let oldPwd = changePasswordOld
-        let newPwd = changePasswordNew
-        let currentSavePassword = savePassword
-        let existingClient = pendingPasswordChangeClient
-        let isForcedFlow = existingClient != nil
-
-        changePasswordTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            var temporaryClient: AFPClient?
-            do {
-                let client: AFPClient
-                if let existing = existingClient {
-                    client = existing
-                } else {
-                    let transport = try self.makeAFPTransport(for: selection)
-                    let created = AFPClient(transport: transport)
-                    temporaryClient = created
-                    try await created.connect()
-                    try Task.checkCancellation()
-                    do {
-                        try await self.login(
-                            created, serverName: selection.name, username: currentUsername, password: oldPwd
-                        )
-                    } catch let err as AFPError {
-                        guard await created.requiresPasswordChange else { throw err }
-                    }
-                    try Task.checkCancellation()
-                    client = created
-                }
-
-                try await client.changePassword(
-                    username: currentUsername,
-                    oldPassword: oldPwd,
-                    newPassword: newPwd
-                )
-                try Task.checkCancellation()
-
-                // Success: update LoginScreen password field & clear modal buffers
-                self.password = newPwd
-                self.changePasswordOld = ""
-                self.changePasswordNew = ""
-                self.changePasswordVerify = ""
-                self.changePasswordError = ""
-                self.changePasswordPromptNote = ""
-                self.isChangingPassword = false
-                self.showChangePasswordModal = false
-
-                if isForcedFlow {
-                    self.pendingPasswordChangeClient = nil
-                    // From here on this flow owns the connection and must close it on any error.
-                    temporaryClient = client
-                    try await self.finishAuthenticatedLogin(
-                        client: client,
-                        selection: selection,
-                        username: currentUsername,
-                        password: newPwd,
-                        isGuest: false,
-                        savePassword: currentSavePassword
-                    )
-                } else {
-                    await client.disconnect()
-                    self.loginStatusNote = "Password changed. Click Connect to sign in."
-                    SetWindowFocus.now(AfterTalkWindowID.login)
-                }
-            } catch is CancellationError {
-                if let tmp = temporaryClient {
-                    await tmp.disconnect()
-                }
-                self.isChangingPassword = false
-            } catch {
-                if let tmp = temporaryClient {
-                    await tmp.disconnect()
-                }
-                self.isChangingPassword = false
-                self.changePasswordError = Self.friendlyChangePasswordError(error)
-            }
-        }
-    }
-
-    private static func friendlyChangePasswordError(_ error: any Error) -> String {
-        if let afp = error as? AFPError, let code = afp.resultCode {
-            switch AFPResultCode(rawValue: code) {
-            case .userNotAuth:
-                return "Your current password is incorrect."
-            case .pwdSameErr:
-                return "Your new password must be different from your old password."
-            case .pwdTooShortErr:
-                return "Your new password is too short for this server."
-            case .accessDenied:
-                return "You are not allowed to change your password on this server."
-            case .callNotSupported:
-                return "This server does not support changing passwords."
-            case .badUAM:
-                return "This server does not support password changes with its authentication method."
-            default:
-                break
-            }
-        }
-        return error.localizedDescription
-    }
-
-    /// Log in, asking first when the server takes passwords only unencrypted. The answer holds for
-    /// this connection only. Cancelling the alert throws `CancellationError`.
-    private func login(
-        _ client: AFPClient, serverName: String, username: String, password: String
-    ) async throws {
-        try await CleartextLogin.run(
-            login: { try await client.login(username: username, password: password, allowCleartext: $0) },
-            confirm: { await self.confirmCleartextPassword(serverName: serverName) }
-        )
-    }
-
-    /// Ask whether `serverName` may receive the password unencrypted.
-    func confirmCleartextPassword(serverName: String) async -> Bool {
-        answerCleartextPasswordPrompt(false)
-        let id = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                cleartextPasswordPrompt = CleartextPasswordPrompt(
-                    id: id, serverName: serverName, answer: continuation
-                )
-                SetWindowFocus.now(AfterTalkWindowID.cleartextPassword)
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                guard let self, self.cleartextPasswordPrompt?.id == id else { return }
-                self.answerCleartextPasswordPrompt(false)
-            }
-        }
-    }
-
-    /// Close the unencrypted password alert, if it is open, and resume the login that waits for it.
-    func answerCleartextPasswordPrompt(_ allowed: Bool) {
-        guard let prompt = cleartextPasswordPrompt else { return }
-        cleartextPasswordPrompt = nil
-        prompt.answer.resume(returning: allowed)
-    }
-
-    func connectToServer(_ selection: ServerSelection) {
-        loginProbeTask?.cancel()
-        loginProbeTask = nil
-        connectTask?.cancel()
-        isConnecting = true
-        connectionError = ""
-        loginStatusNote = ""
-        showErrorAlert = false
-        connectingServerName = selection.name
-
-        let currentLoginMode = loginMode
-        let currentUsername = username
-        let currentPassword = password
-        let currentSavePassword = savePassword
-
-        connectGeneration &+= 1
-        let myConnectGen = connectGeneration
-        connectTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            var createdClient: AFPClient?
-            do {
-                let transport = try self.makeAFPTransport(for: selection)
-                let client = AFPClient(transport: transport)
-                createdClient = client
-                try await client.connect()
-                try Task.checkCancellation()
-                guard self.connectGeneration == myConnectGen else { throw CancellationError() }
-
-                if currentLoginMode == 0 {
-                    try await client.loginGuest()
-                } else {
-                    do {
-                        try await self.login(
-                            client, serverName: selection.name,
-                            username: currentUsername, password: currentPassword
-                        )
-                    } catch let err as AFPError {
-                        // AFP 2.1 p. 9 / AppleShare 3.8.8 PACK -4096 @ 0x0c62:
-                        // -5041/-5042/-5045 keep the session open for immediate FPChangePassword.
-                        if await client.requiresPasswordChange {
-                            guard !Task.isCancelled, self.connectGeneration == myConnectGen else {
-                                throw CancellationError()
-                            }
-                            let reason: String
-                            switch err.resultCode.flatMap(AFPResultCode.init(rawValue:)) {
-                            case .pwdExpiredErr:
-                                reason = "Your password has expired and must be changed."
-                            case .pwdTooShortErr:
-                                reason = "Your password is too short and must be changed."
-                            default:
-                                reason = "You must change your password before connecting."
-                            }
-                            self.pendingPasswordChangeClient = client
-                            self.loginServerSupportsChangePassword = true
-                            self.isConnecting = false
-                            self.openChangePasswordDialog(forcedReason: reason)
-                            return
-                        }
-                        throw err
-                    }
-                }
-                try Task.checkCancellation()
-                guard self.connectGeneration == myConnectGen else { throw CancellationError() }
-
-                try await self.finishAuthenticatedLogin(
-                    client: client,
-                    selection: selection,
-                    username: currentUsername,
-                    password: currentPassword,
-                    isGuest: currentLoginMode == 0,
-                    savePassword: currentSavePassword
-                )
-            } catch is CancellationError {
-                if let client = createdClient {
-                    await client.disconnect()
-                }
-            } catch {
-                if let client = createdClient {
-                    await client.disconnect()
-                }
-                if self.connectGeneration == myConnectGen {
-                    showError(title: "The connection could not be made.", message: error.localizedDescription)
-                }
-            }
-            if self.connectGeneration == myConnectGen {
-                isConnecting = false
-            }
-        }
-    }
-
-    private func finishAuthenticatedLogin(
-        client: AFPClient,
-        selection: ServerSelection,
-        username currentUsername: String,
-        password currentPassword: String,
-        isGuest: Bool,
-        savePassword currentSavePassword: Bool
-    ) async throws {
+    /// Show the server's volumes, keeping the name and password for opening them.
+    func loginDidSucceed(_ login: AuthenticatedLogin) async throws {
+        let client = login.client
+        let selection = login.selection
         // Get volumes & server metadata
         let vols = try await client.getVolumes()
         try Task.checkCancellation()
@@ -492,7 +95,7 @@ extension AppState {
         let afpVersionStr = await client.afpVersion.rawValue
 
         let matchingSaved = savedServerStore.servers.first(where: { s in
-            self.matchesSavedServer(s, selection: selection)
+            matchesSavedServer(s, selection: selection)
         })
 
         var preselectedIdx: Int32 = 0
@@ -520,10 +123,10 @@ extension AppState {
         managedClients[ObjectIdentifier(client)] = client
         clientContexts[ObjectIdentifier(client)] = ClientConnectionContext(
             selection: selection,
-            username: currentUsername,
-            password: currentPassword,
-            isGuest: isGuest,
-            savePassword: currentSavePassword
+            username: login.username,
+            password: login.password,
+            isGuest: login.isGuest,
+            savePassword: login.savePassword
         )
         startListeningForServerEvents(
             client: client,
@@ -531,21 +134,18 @@ extension AppState {
             machineType: machineType,
             afpVersionString: afpVersionStr
         )
-        loginServer = nil
-        loginServerSupportsChangePassword = false
-        loginStatusNote = ""
         volumeSelectState = VolumeSelectState(
             client: client,
             serverName: resolvedServerName,
             machineType: machineType,
             selection: selection,
-            username: currentUsername,
-            password: currentPassword,
-            isGuest: isGuest,
-            savePassword: currentSavePassword,
+            username: login.username,
+            password: login.password,
+            isGuest: login.isGuest,
+            savePassword: login.savePassword,
             volumes: vols,
             selectedVolumeIndex: preselectedIdx,
-            volumePassword: pendingVolumePassword,
+            volumePassword: login.volumePassword,
             openDestination: defaultDest,
             openReadOnly: defaultReadOnly
         )
@@ -633,8 +233,7 @@ extension AppState {
 
                 // Clear passwords from memory once authenticated
                 if !keepDialogOpen {
-                    self.password = ""
-                    self.pendingVolumePassword = ""
+                    self.login.clearPasswords()
                     vs.volumePassword = ""
                     self.volumeSelectState = nil
                 } else {
@@ -666,8 +265,7 @@ extension AppState {
             volumeSelectState = nil
             releaseClientIfUnused(client)
         }
-        password = ""
-        pendingVolumePassword = ""
+        login.clearPasswords()
         networkMapState.pendingAFPDropAfterConnect = nil
     }
 
@@ -819,7 +417,7 @@ extension AppState {
         networkMonitor?.stop()
         networkMonitor = nil
         #endif
-        stopDiscovery()
+        discovery.stop()
         fileSharingService.stop(persistStop: false)
         printSharingService.stopAllPrintServices(persistStop: false)
         macIPGatewayService.stop(persistStop: false)
@@ -835,14 +433,10 @@ extension AppState {
         resolverService.cancel()
         pingService.stop()
         packetMonitor.stop()
-        connectTask?.cancel()
-        connectTask = nil
+        login.cancelConnecting()
         openVolumeTask?.cancel()
         openVolumeTask = nil
-        printerStatusTask?.cancel()
-        printerStatusTask = nil
-        printJobTask?.cancel()
-        printJobTask = nil
+        chooserPrinters.cancelTasks()
 
         // Capture Sendable actor handles before clearing UI state so detached shutdown never deadlocks @MainActor
         var uniqueVolumes: [(AFPClient, UInt16)] = []
@@ -868,7 +462,7 @@ extension AppState {
         getInfoWindows = []
         connectionInfoWindows = []
         volumeSelectState = nil
-        loginServer = nil
+        login.close()
         managedClients = [:]
         clientContexts = [:]
         _focusedSession = nil

@@ -12,10 +12,10 @@ import SwiftImGui
 extension ScreenshotCapture {
     static func runMCPCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
-        let initialAppearance = appState.appearanceOverride
-        appState.selectScheme(10, persist: false)
-        appState.appearanceOverride = .light
-        appState.applyCurrentAppearance()
+        let initialAppearance = appState.appearance.modeOverride
+        appState.appearance.selectScheme(10, persist: false)
+        appState.appearance.modeOverride = .light
+        appState.appearance.applyMode()
         await waitFrames(250)
 
         // 1. Settings -> MCP (Light Platinum, running)
@@ -48,8 +48,8 @@ extension ScreenshotCapture {
         }
 
         // 3. Agent Setup Instructions window (Dark Platinum — representative tabs)
-        appState.appearanceOverride = .dark
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .dark
+        appState.appearance.applyMode()
         let darkTabs: [(Int32, String)] = [
             (0, "mcp-agent-instructions-claude-code-dark.png"),
             (2, "mcp-agent-instructions-codex-dark.png"),
@@ -78,16 +78,16 @@ extension ScreenshotCapture {
         await waitFrames(350)
         await snap("mcp-activity-dark.png", in: outputDir, focusedOnly: true)
 
-        appState.appearanceOverride = .light
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .light
+        appState.appearance.applyMode()
         SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
         await waitFrames(350)
         await snap("mcp-activity-light.png", in: outputDir, focusedOnly: true)
 
         appState.mcpService.clearDemo()
         appState.showMCPActivity = false
-        appState.appearanceOverride = initialAppearance
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
         await waitFrames(150)
         Application.quit()
     }

@@ -341,41 +341,32 @@ final class ANAService {
     func discover(
         interfaces: [String],
         zone: String,
-        appleTalkActive: Bool = true,
         useHelperForInterface: @escaping @MainActor (String) -> Bool
     ) {
         discoveryTask?.cancel()
         isDemoMode = false
         isDiscovering = true
         errorMessage = ""
-        statusFeedback = appleTalkActive
-            ? "Searching AppleTalk ('MLS 2.0') and UDP 3283..."
-            : "Searching IPv4 UDP 3283..."
+        statusFeedback = "Searching AppleTalk ('MLS 2.0') and UDP 3283..."
 
-        let normalizedTargets: [(io: any AppleTalkDatagramIO, openSpec: String, displayIface: String)]
+        var normalizedTargets: [(io: any AppleTalkDatagramIO, openSpec: String, displayIface: String)] = []
         var prepError: String? = nil
-        if appleTalkActive {
-            var prepared: [(io: any AppleTalkDatagramIO, openSpec: String, displayIface: String)] = []
-            var seen = Set<String>()
-            for rawIface in interfaces {
-                let trimmed = rawIface.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty, trimmed != "(none)", seen.insert(trimmed).inserted else { continue }
-                do {
-                    let built = try Self.makeDatagramIO(
-                        interface: trimmed,
-                        useHelper: useHelperForInterface(trimmed),
-                        localSocket: ANAConstants.ddpSocket
-                    )
-                    prepared.append(built)
-                } catch {
-                    if prepError == nil {
-                        prepError = PlatinumForm.friendlyError(error)
-                    }
+        var seen = Set<String>()
+        for rawIface in interfaces {
+            let trimmed = rawIface.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed != "(none)", seen.insert(trimmed).inserted else { continue }
+            do {
+                let built = try Self.makeDatagramIO(
+                    interface: trimmed,
+                    useHelper: useHelperForInterface(trimmed),
+                    localSocket: ANAConstants.ddpSocket
+                )
+                normalizedTargets.append(built)
+            } catch {
+                if prepError == nil {
+                    prepError = PlatinumForm.friendlyError(error)
                 }
             }
-            normalizedTargets = prepared
-        } else {
-            normalizedTargets = []
         }
 
         let targetZone: String? = (zone.isEmpty || zone == "*") ? nil : zone
@@ -490,14 +481,12 @@ final class ANAService {
             self.isDiscovering = false
 
             if self.machines.isEmpty {
-                if appleTalkActive && scanResult.succeededCount == 0, let rawErr = scanResult.firstError ?? prepError {
+                if scanResult.succeededCount == 0, let rawErr = scanResult.firstError ?? prepError {
                     self.errorMessage = PlatinumForm.friendlyError(rawErr)
                 } else {
                     self.errorMessage = ""
                 }
-                if !appleTalkActive {
-                    self.statusFeedback = "No IPv4 UDP 3283 computers found. AppleTalk is inactive."
-                } else if let z = targetZone {
+                if let z = targetZone {
                     self.statusFeedback = "No Network Assistant computers found in \(z)."
                 } else {
                     self.statusFeedback = "No Network Assistant computers found on the network."

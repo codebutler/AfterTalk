@@ -40,14 +40,14 @@ struct CleartextPasswordAlert: Screen {
     let state: AppState
 
     @UIBuilder var body: Void {
-        if let prompt = state.cleartextPasswordPrompt {
+        if let prompt = state.login.cleartextPasswordPrompt {
             CautionAlert(
                 windowID: AfterTalkWindowID.cleartextPassword,
                 message: "This server accepts passwords only unencrypted. Anyone on the network could read yours.",
                 detail: prompt.serverName,
                 actionTitle: "Connect",
                 onFocused: { state._focusedWindow = .cleartextPassword },
-                answer: { state.answerCleartextPasswordPrompt($0) }
+                answer: { state.login.answerCleartextPasswordPrompt($0) }
             )
         }
     }

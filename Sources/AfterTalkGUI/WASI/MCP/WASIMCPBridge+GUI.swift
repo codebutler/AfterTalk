@@ -57,7 +57,7 @@ extension WASIMCPBridge {
                 "quick_look_item": s.quickLook.isOpen ? .string(s.quickLook.fileName) : .null,
             ])
         }
-        let discoveredJSON: [WASIJSONValue] = appState.discoveredServers.map { s in
+        let discoveredJSON: [WASIJSONValue] = appState.discovery.nbpServers.map { s in
             .object([
                 "object": .string(s.object),
                 "type": .string(s.type),
@@ -250,9 +250,9 @@ extension WASIMCPBridge {
         case "set_appearance":
             let mode = (try reqString(args, "mode")).lowercased()
             switch mode {
-            case "light": appState.selectAppearanceMode(.light)
-            case "dark": appState.selectAppearanceMode(.dark)
-            case "system": appState.selectAppearanceMode(.system)
+            case "light": appState.appearance.selectMode(.light)
+            case "dark": appState.appearance.selectMode(.dark)
+            case "system": appState.appearance.selectMode(.system)
             default:
                 throw WASIMCPError.invalidArgument("Expected appearance mode 'light', 'dark', or 'system'.")
             }

@@ -253,9 +253,9 @@ extension ScreenshotCapture {
     /// ResEdit Resource Viewer (DLOG/DITL wireframe, 68K Disassembler with A-line traps,
     /// CURS with hotspot crosshair, and clut color palette grid).
     static func runResEditCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
-        appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
         appState.showMainWindow = false
 
         let client = AFPClient(transport: DemoNoOpAFPTransport())
@@ -284,8 +284,8 @@ extension ScreenshotCapture {
         }
 
         // Light Platinum captures
-        appState.appearanceOverride = .light
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .light
+        appState.appearance.applyMode()
         await waitFrames(250)
 
         selectResource(type: "DLOG", id: 128)
@@ -309,8 +309,8 @@ extension ScreenshotCapture {
         await snap("resedit-clut-light.png", in: outputDir, focusedOnly: true)
 
         // Dark Platinum captures
-        appState.appearanceOverride = .dark
-        appState.applyCurrentAppearance()
+        appState.appearance.modeOverride = .dark
+        appState.appearance.applyMode()
         await waitFrames(250)
 
         selectResource(type: "DLOG", id: 128)

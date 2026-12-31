@@ -587,7 +587,7 @@ final class BackupService {
             guard let addr = try? AddressParser.parseAddress(tx.host) else {
                 throw AFPBackupError.invalidConfiguration("Invalid AppleTalk address '\(tx.host)'.")
             }
-            let iface = tx.interface ?? appStateRef?.selectedInterfaceName ?? "en0"
+            let iface = tx.interface ?? appStateRef?.links.defaultInterface ?? "en0"
             selectionTransport = .etherTalk(interface: iface, address: addr)
         case "ltoudp":
             guard let addr = try? AddressParser.parseAddress(tx.host) else {
@@ -621,7 +621,7 @@ final class BackupService {
         }
 
         let selection = ServerSelection(name: job.name, transport: selectionTransport)
-        let localNode: UInt8 = tx.localNode ?? UInt8(appStateRef?.globalLocalNode ?? "1") ?? 1
+        let localNode: UInt8 = tx.localNode ?? UInt8(appStateRef?.links.localNode ?? "1") ?? 1
         let useXPC: Bool = {
             guard let appState = appStateRef else { return false }
             if case .etherTalk(let iface, _) = selectionTransport {

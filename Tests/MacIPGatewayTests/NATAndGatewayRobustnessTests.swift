@@ -434,18 +434,26 @@ struct NATAndGatewayRobustnessTests {
         )
         try await gateway.start()
         let start = ContinuousClock.now
-        await io.receive(from: 5, type: DDPConstants.protocolATP, KIPATPHeader.buildRequest(
-            transactionID: 1, data: KIPControlMessage.encodeRequest(opcode: .ipName, hostname: "slow.example")
+        await io.receive(from: 5, type: DDPConstants.protocolATP, ATPPacketBuilder.requestPacket(
+            transactionID: 1,
+            userBytes: MacIPConstants.atpUserBytes,
+            payload: KIPControlMessage.encodeRequest(opcode: .ipName, hostname: "slow.example"),
+            exactlyOnce: false,
+            bitmap: 0x01
         ))
-        await io.receive(from: 6, type: DDPConstants.protocolATP, KIPATPHeader.buildRequest(
-            transactionID: 2, data: KIPControlMessage.encodeRequest(opcode: .ipAssign)
+        await io.receive(from: 6, type: DDPConstants.protocolATP, ATPPacketBuilder.requestPacket(
+            transactionID: 2,
+            userBytes: MacIPConstants.atpUserBytes,
+            payload: KIPControlMessage.encodeRequest(opcode: .ipAssign),
+            exactlyOnce: false,
+            bitmap: 0x01
         ))
         #expect(try await io.payloads(to: 6, type: DDPConstants.protocolATP, count: 1).count == 1)
         #expect(ContinuousClock.now - start < .seconds(1.5))
 
         let answer = try #require(try await io.payloads(to: 5, type: DDPConstants.protocolATP, count: 1).first)
-        let atp = try #require(KIPATPHeader.parse(answer))
-        #expect(KIPControlMessage.parse(atp.data)?.ipAddress == IPv4Address(10, 1, 2, 3))
+        let atp = try #require(ATPHeader(data: answer))
+        #expect(KIPControlMessage.parse(atp.payload)?.ipAddress == IPv4Address(10, 1, 2, 3))
         await gateway.stop()
     }
 

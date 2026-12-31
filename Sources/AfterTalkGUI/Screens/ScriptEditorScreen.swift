@@ -121,7 +121,7 @@ struct ScriptEditorScreen: Screen {
             }
             SameLine(spacing: 8)
             Button(running ? "Running..." : "Run", size: ImVec2(76, 0)) { [self] in
-                let defaultIface = appState.programLinkingInterfaces.first ?? appState.selectedInterfaceName
+                let defaultIface = appState.programLinkingInterfaces.first ?? appState.links.defaultInterface
                 editor.runScript(
                     ppcService: ppc,
                     defaultInterface: defaultIface,

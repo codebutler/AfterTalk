@@ -47,27 +47,35 @@ final class LiveVolumeMetaRegistry: @unchecked Sendable {
     }
 }
 
-private struct PersistedFileSharingConfig: Codable {
-    var serverName: String
-    var selectedInterface: String
-    var networkNumber: String
-    var localNode: String
-    var allowGuest: Bool
-    var readOnly: Bool
-    var authUsername: String
-    var volumes: [SharedVolumeConfig]
-    var enableTCP: Bool
-    var tcpPort: String
-    var enableBonjour: Bool
-    var enableSLP: Bool
-    var autoStart: Bool
-    var allowChangePassword: Bool
-    var loginMessage: String
-}
-
 @MainActor
 final class FileSharingService {
-    private static let defaultsKey = "AfterTalkGUI.FileSharingConfig.v1"
+    static let settings = StoredSettings<FileSharingService>(
+        key: "AfterTalkGUI.FileSharingConfig.v1",
+        fields: [
+            .value("serverName", \.serverName),
+            .value("selectedInterface", \.selectedInterface),
+            .value("networkNumber", \.networkNumber),
+            .value("localNode", \.localNode),
+            .value("allowGuest", \.allowGuest),
+            .value("readOnly", \.readOnly),
+            .value("authUsername", \.authUsername),
+            .value("volumes", get: { service in
+                service.volumes.map { volume in
+                    var copy = volume
+                    copy.remoteAFPConfig = copy.remoteAFPConfig?.withoutSecrets()
+                    return copy
+                }
+            }, set: { $0.volumes = $1 }),
+            .value("enableTCP", \.enableTCP),
+            .value("tcpPort", \.tcpPort),
+            .value("enableBonjour", \.enableBonjour),
+            .value("enableSLP", \.enableSLP),
+            .value("autoStart", \.autoStart),
+            .value("allowChangePassword", \.allowChangePassword),
+            .value("loginMessage", \.loginMessage),
+        ]
+    )
+
     var runToken: UInt64 = 0
 
     @State var serverName: String = Host.current().localizedName ?? AFPServerConfig.Defaults.serverName
@@ -165,55 +173,13 @@ final class FileSharingService {
 
     func persistConfig() {
         persistPassword()
-        let sanitizedVolumes: [SharedVolumeConfig] = volumes.map { vol in
-            var copy = vol
-            copy.remoteAFPConfig = copy.remoteAFPConfig?.withoutSecrets()
-            return copy
-        }
-        let cfg = PersistedFileSharingConfig(
-            serverName: serverName,
-            selectedInterface: selectedInterface,
-            networkNumber: networkNumber,
-            localNode: localNode,
-            allowGuest: allowGuest,
-            readOnly: readOnly,
-            authUsername: authUsername,
-            volumes: sanitizedVolumes,
-            enableTCP: enableTCP,
-            tcpPort: tcpPort,
-            enableBonjour: enableBonjour,
-            enableSLP: enableSLP,
-            autoStart: autoStart,
-            allowChangePassword: allowChangePassword,
-            loginMessage: loginMessage
-        )
-        if let data = try? JSONEncoder().encode(cfg) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
+        Self.settings.save(self)
     }
 
     private func loadPersistedConfig() {
-        guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
-              let cfg = try? JSONDecoder().decode(PersistedFileSharingConfig.self, from: data) else {
-            return
-        }
+        guard Self.settings.load(into: self) else { return }
         authPassword = GUIKeychain.loadServiceSecret(.appleShare) ?? ""
         storedPassword = authPassword
-        serverName = cfg.serverName
-        selectedInterface = cfg.selectedInterface
-        networkNumber = cfg.networkNumber
-        localNode = cfg.localNode
-        allowGuest = cfg.allowGuest
-        readOnly = cfg.readOnly
-        authUsername = cfg.authUsername
-        volumes = cfg.volumes
-        enableTCP = cfg.enableTCP
-        tcpPort = cfg.tcpPort
-        enableBonjour = cfg.enableBonjour
-        enableSLP = cfg.enableSLP
-        autoStart = cfg.autoStart
-        allowChangePassword = cfg.allowChangePassword
-        loginMessage = cfg.loginMessage
         selectedVolumeIndex = volumes.isEmpty ? -1 : 0
     }
 

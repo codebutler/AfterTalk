@@ -725,7 +725,7 @@ public actor AppleTalkPacketDispatcher {
     }
 
     private func parseATPHeader(_ datagram: AppleTalkDatagram) -> ATPHeader? {
-        guard datagram.protocolType == ATPConstants.protocolType else {
+        guard datagram.protocolType == DDPConstants.protocolATP else {
             return nil
         }
         return ATPHeader(data: datagram.payload)

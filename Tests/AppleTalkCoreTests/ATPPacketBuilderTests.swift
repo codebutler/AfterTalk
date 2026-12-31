@@ -5,7 +5,7 @@
 
 import Testing
 import Foundation
-@testable import AFPProtocol
+@testable import AppleTalkCore
 
 @Suite("ATP Packet Builder Tests")
 struct ATPPacketBuilderTests {

@@ -14,9 +14,9 @@ import AppleTalkCore
 
 extension ScreenshotCapture {
     static func runKeyboardNavCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.slpBrowser.clearResults()
+        appState.discovery.stop()
+        appState.discovery.bonjour.clearResults()
+        appState.discovery.slp.clearResults()
         appState.savedServerStore.seedDemo([
             SavedServer(
                 name: "AppleShare IP 6.3",
@@ -39,17 +39,15 @@ extension ScreenshotCapture {
                 lastVolume: "System 7.5"
             ),
         ])
-        appState.discoveryError = ""
+        appState.discovery.errorMessage = ""
         appState.showMainWindow = false
         appState.showSettings = false
         appState.showSetupWizard = false
 
         // Seed realistic Chooser & Settings demo state
-        appState.appleTalkBrowsingMode = 1
-        appState.browseScope = .automatic
-        appState.availableInterfaces = ["en0", "vmenet0"]
-        appState.interfaceItems = NetworkInterfaceDisplay.items(for: appState.availableInterfaces)
-        appState.nbpBrowser.seedDemo(
+        appState.links.browseScope = .automatic
+        appState.links.interfaces = ["en0", "vmenet0"]
+        appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "*", network: 65280, node: 142, socket: 254, interface: "vmenet0"),
                 DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "*", network: 65280, node: 88, socket: 254, interface: "vmenet0"),
@@ -60,10 +58,9 @@ extension ScreenshotCapture {
                 InterfaceBrowseStatus(interface: "en0", state: .browsing),
             ]
         )
-        if let firstSelectable = appState.chooserRows.firstIndex(where: \.isSelectable) {
-            appState.selectedChooserIndex = Int32(firstSelectable)
+        if let firstSelectable = appState.chooserServers.rows.firstIndex(where: \.isSelectable) {
+            appState.chooserServers.selectedIndex = Int32(firstSelectable)
         }
-        appState.syncChooserSelectionIDFromIndex()
 
         // Helper to send N synthetic Tab presses to the focused window
         func sendTabs(_ count: Int) async {
@@ -75,8 +72,8 @@ extension ScreenshotCapture {
         }
 
         // --- 1. Unified Main Window (Light Lavender) — Tab onto Server Address... button ---
-        appState.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
-        appState.selectAppearanceMode(.light, persist: false)
+        appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
+        appState.appearance.selectMode(.light, persist: false)
         appState.setMainWindowViewMode(.chooser, persist: false)
         appState.setMainWindowCompact(false, persist: false)
         appState.showMainWindow = true
@@ -87,7 +84,7 @@ extension ScreenshotCapture {
         await snap("01-chooser-focus-light.png", in: outputDir, focusedOnly: true)
 
         // --- 2. Unified Main Window (Dark Lavender) — Tab onto OK default button ---
-        appState.selectAppearanceMode(.dark, persist: false)
+        appState.appearance.selectMode(.dark, persist: false)
         SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(250)
         await sendTabs(1)
@@ -95,8 +92,8 @@ extension ScreenshotCapture {
         appState.showMainWindow = false
 
         // --- 3. Settings (Light Lavender) — Tab onto controls in Application / Network ---
-        appState.selectScheme(10, persist: false)
-        appState.selectAppearanceMode(.light, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
+        appState.appearance.selectMode(.light, persist: false)
         appState.selectedSettingsTab = 0 // Network
         appState.selectedNetworkSettingsTab = 0
         appState.showSettings = true
@@ -111,22 +108,22 @@ extension ScreenshotCapture {
         await snap("04-settings-control-focus-light.png", in: outputDir, focusedOnly: true)
 
         // --- 4. Settings (Dark Lavender) ---
-        appState.selectAppearanceMode(.dark, persist: false)
+        appState.appearance.selectMode(.dark, persist: false)
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(250)
         await snap("05-settings-control-focus-dark.png", in: outputDir, focusedOnly: true)
 
         // --- 5. Settings (Light Bondi variation — verifies Platinum Variation accent focus ring) ---
-        appState.selectAppearanceMode(.light, persist: false)
-        appState.selectScheme(1, persist: false) // Bondi
+        appState.appearance.selectMode(.light, persist: false)
+        appState.appearance.selectScheme(1, persist: false) // Bondi
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(250)
         await snap("06-settings-focus-bondi.png", in: outputDir, focusedOnly: true)
         appState.showSettings = false
 
         // --- 6. Setup Assistant (Light & Dark Lavender) ---
-        appState.selectScheme(10, persist: false)
-        appState.selectAppearanceMode(.light, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
+        appState.appearance.selectMode(.light, persist: false)
         appState.setupWizard.seedForQA(platform: .macOS)
         appState.setupWizard.draft.sharedFolderPath = "/Users/Shared/Public"
         appState.setupWizard.currentStep = .fileSharing
@@ -137,7 +134,7 @@ extension ScreenshotCapture {
         await sendTabs(2)
         await snap("07-wizard-focus-light.png", in: outputDir, focusedOnly: true)
 
-        appState.selectAppearanceMode(.dark, persist: false)
+        appState.appearance.selectMode(.dark, persist: false)
         SetWindowFocus.now(AfterTalkWindowID.setupWizard)
         await waitFrames(250)
         await snap("08-wizard-focus-dark.png", in: outputDir, focusedOnly: true)

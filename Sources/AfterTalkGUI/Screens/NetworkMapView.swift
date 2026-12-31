@@ -684,7 +684,7 @@ struct NetworkMapView: Screen {
                         state.openP2PSettingsWindow()
                     }
                     MenuItem("Switch Host...") {
-                        state.openHostSwitcherDialog()
+                        state.remoteHost.openSwitcher()
                     }
                     Separator()
                     MenuItem("Rescan All Networks") {

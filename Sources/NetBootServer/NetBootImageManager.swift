@@ -1351,7 +1351,10 @@ public actor NetBootServerCoordinator {
                     if a2Cfg.afpAllowGuest {
                         uams.append("No User Authent")
                     }
-                    uams.append("Cleartxt Passwrd")
+                    // Apple's File Server Log On V1.5 (in `ProDOS16 Image`) sends a "Cleartxt Passwrd"
+                    // password with its bytes in reverse order, so it can only log in with Randnum
+                    // Exchange, which it chooses when offered.
+                    uams += ["Randnum Exchange", "Cleartxt Passwrd"]
 
                     var a2AFPConfig = AFPServerConfig(
                         serverName: a2Cfg.serverName,
