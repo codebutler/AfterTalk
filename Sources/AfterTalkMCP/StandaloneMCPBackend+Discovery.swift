@@ -549,4 +549,4 @@ extension StandaloneMCPBackend {
 import AppleTalkP2P
 import AppleTalkRouter
 import MacIPGateway
-import AfterTalkDaemon
+public import AfterTalkDaemon

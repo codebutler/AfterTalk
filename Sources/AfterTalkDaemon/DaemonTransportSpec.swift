@@ -151,12 +151,14 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
             )
 
         case "tashtalk":
-            let dev = (serialDevice?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-                ?? TashTalkConstants.autoDeviceToken
-            return (.tashTalk(device: dev), parsedAddress)
+            let dev = serialDevice?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let device = dev.isEmpty || TashTalkConstants.isAutoSpec(dev)
+                ? TashTalkConstants.autoDeviceToken
+                : (TashTalkConstants.parseSpec(dev) ?? dev)
+            return (.tashTalk(device: device), parsedAddress)
 
         default:
-            throw DaemonError.invalidArgument("Unsupported transport type '\(inferredType)'.")
+            throw DaemonError.invalidArgument("Unsupported transport type '\(inferredType)'. Expected tcp, ethertalk, ltoudp, aurp, or tashtalk.")
         }
     }
     #endif

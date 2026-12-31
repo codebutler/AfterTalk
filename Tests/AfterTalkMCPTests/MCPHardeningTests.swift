@@ -124,9 +124,10 @@ struct MCPHardeningTests {
         #expect(throws: AfterTalkMCPError.self) {
             _ = try MCPToolRegistrar.decodeOpt(CredentialRef.self, .object(["username": .int(5)]))
         }
-        #expect(throws: AfterTalkMCPError.self) {
+        let transportError = #expect(throws: AfterTalkMCPError.self) {
             _ = try MCPToolRegistrar.decodeOpt(TransportSpec.self, .object(["host": .string("a"), "port": .int(99_999)]))
         }
+        #expect(transportError?.localizedDescription.hasPrefix("Invalid argument: Malformed TransportSpec object:") == true)
         #expect(throws: AfterTalkMCPError.self) {
             _ = try MCPServiceConfigParser.parseAFPServer(
                 ["transport": .object(["port": .string("x")])],

@@ -5,6 +5,7 @@
 // mouse & keyboard input injection (`ana_input`) for Apple Network Assistant / ARD.
 
 #if !os(WASI)
+public import AfterTalkDaemon
 public import Foundation
 public import MCP
 import AppleNetworkAssistant

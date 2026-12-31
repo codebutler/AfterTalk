@@ -5,6 +5,7 @@
 // and unified host-side daemon lifecycle (`service_*`) under `services`.
 
 #if !os(WASI)
+import AfterTalkDaemon
 import Foundation
 import MCP
 

@@ -12,6 +12,7 @@
 // - `MCPToolRegistrar+RemoteAndGUI.swift`
 
 #if !os(WASI)
+import AfterTalkDaemon
 import Foundation
 public import MCP
 
@@ -65,6 +66,7 @@ public enum MCPToolRegistrar {
                     )
                     return result
                 } catch {
+                    let error = mapDaemonErrorToMCP(error)
                     await approvalStore?.recordActivity(
                         clientName: resolvedClientName,
                         operation: tool.name,
@@ -166,7 +168,8 @@ public enum MCPToolRegistrar {
         do {
             decoded = try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value))
         } catch {
-            throw AfterTalkMCPError.invalidArgument("Malformed \(T.self) object: \(describeDecodingError(error))")
+            let name = T.self == TransportSpec.self ? "TransportSpec" : "\(T.self)"
+            throw AfterTalkMCPError.invalidArgument("Malformed \(name) object: \(describeDecodingError(error))")
         }
         if let credentials = decoded as? CredentialRef {
             try credentials.validatePasswordSources()
