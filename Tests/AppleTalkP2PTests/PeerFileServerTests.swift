@@ -1,0 +1,160 @@
+// PeerFileServerTests.swift
+// AppleTalkP2PTests
+//
+// The desktop app's file server and Chooser on the links to peers, with no network interface and no LAN
+// bridge (docs/P2P_PROTOCOL.md §7.2).
+
+import AFPProtocol
+import AFPSession
+import AppleTalkCore
+import Foundation
+import Testing
+@testable import AFPServer
+@testable import AppleTalkP2P
+
+@Suite("File server for peers", .serialized, .timeLimit(.minutes(1)))
+struct PeerFileServerTests {
+    private func manager(
+        _ id: NodeIdentity, _ store: TrustStore, _ name: String, _ hub: InMemorySignalingHub, _ net: InMemoryPeerNetwork
+    ) async -> P2PManager {
+        P2PManager(
+            identity: id, trustStore: store,
+            config: P2PNodeConfig(displayName: name, zoneName: name, visibility: .unlisted, powDifficulty: 1),
+            signaling: await hub.makeClient(), inMemoryPeerNetwork: net, enableSTUN: false
+        )
+    }
+
+    private func poll(_ what: String, _ condition: () async throws -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while ContinuousClock.now < deadline {
+            if try await condition() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        Issue.record("Timed out: \(what)")
+    }
+
+    /// Looks up `=:AFPServer@*` like the Chooser does.
+    private func lookUpServers(from node: AppleTalkSocketHost) async throws -> [NBPTuple] {
+        let socket = try node.openSocket()
+        defer { socket.closeNow() }
+        let reply = Task { () -> [NBPTuple] in
+            while let datagram = try? await socket.readDDP() {
+                let tuples = NBPParser.parseLookupReply(datagram.payload)
+                if !tuples.isEmpty { return tuples }
+            }
+            return []
+        }
+        try await socket.sendDDP(
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+            sourceSocket: socket.number, protocolType: DDPConstants.protocolNBP,
+            payload: NBPBuilder.lookupPacket(
+                object: "=", type: "AFPServer", zone: "*", id: 7, address: socket.boundAddress
+            )
+        )
+        let timeout = Task {
+            try await Task.sleep(for: .milliseconds(500))
+            socket.closeNow()
+        }
+        defer { timeout.cancel() }
+        return await reply.value
+    }
+
+    @Test("A peer finds the attached file server, copies files both ways, and loses it when it is detached")
+    func peerFindsAndUsesServer() async throws {
+        let hub = InMemorySignalingHub()
+        let net = InMemoryPeerNetwork()
+        let (aliceID, bobID) = (try NodeIdentity(), try NodeIdentity())
+        let bobStore = TrustStore(storageURL: nil)
+        let alice = await manager(aliceID, TrustStore(storageURL: nil), "Alice", hub, net)
+        let bob = await manager(bobID, bobStore, "Bob", hub, net)
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("peer-afp-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let payload = Data((0..<12_288).map { UInt8(truncatingIfNeeded: $0 &* 37 &+ 13) })
+        try payload.write(to: root.appendingPathComponent("From Bob"))
+
+        // Bob's server listens on TCP only, as on a Mac where AfterTalk may not use the network interfaces.
+        var config = AFPServerConfig(serverName: "Bob's Mac", enableAppleTalk: false, enableTCP: true, allowGuest: true)
+        config.tcpPort = 0
+        config.tcpHost = "127.0.0.1"
+        config.enableBonjour = false
+        config.enableSLP = false
+        config.dynamicAccessResolver = bob.makeAFPAccessResolver { _ in ("Shared", .trustedReadWrite, false) }
+        config.sessionOriginResolver = bob.makeAFPSessionOriginResolver()
+        let server = try await AFPServerCore(
+            config: config,
+            volumes: [LocalFilesystemVolume(name: "Shared", volumeID: 1, rootPath: root, readOnly: false)]
+        )
+        let serving = Task { try await server.start() }
+        defer { serving.cancel() }
+        #expect(await server.waitUntilListening())
+
+        await alice.start()
+        await bob.start()
+        let aliceNode = try await alice.startAppleTalkNode()
+        try await bob.startAppleTalkNode()
+        await bob.attachAFPServer(server, offersToPeers: true)
+
+        _ = try await alice.sendTrustRequest(peerReference: bobID.peerCode, note: "")
+        try await poll("Bob gets the request") { !bobStore.incomingRequests.isEmpty }
+        _ = try await bob.approveRequest(
+            peerID: aliceID.peerID, permissions: PeerPermissions(allowAppleShare: true), shareOverrides: [:]
+        )
+        try await poll("both links are up") {
+            let states = (await alice.snapshot().connectionStates, await bob.snapshot().connectionStates)
+            return states.0[bobID.peerID]?.isConnected == true && states.1[aliceID.peerID]?.isConnected == true
+        }
+
+        var found: [NBPTuple] = []
+        try await poll("Alice finds Bob's server") {
+            found = try await lookUpServers(from: aliceNode)
+            return !found.isEmpty
+        }
+        let entry = try #require(found.first)
+        #expect(found.count == 1)
+        #expect(entry.object == "Bob's Mac")
+        #expect(entry.network == bobID.defaultVirtualNetwork)
+        #expect(entry.socket == P2PManager.afpSocket)
+
+        let socket = try aliceNode.openSocket()
+        let client = AFPClient(transport: AppleTalkTransport(
+            interface: PeerAppleTalkNode.interface,
+            serverSLS: AppleTalkAddress(network: entry.network, node: entry.node, socket: entry.socket),
+            sourceSocket: 0, localNode: 0, ioFactory: { socket }
+        ))
+        try await client.connect()
+        try await client.loginGuest()
+        #expect(try await client.getVolumes().map(\.name) == ["Shared"])
+        #expect(await server.sessions().first?.peerID == aliceID.peerID)
+        let volume = try await client.openVolume(name: "Shared")
+        let fork = try await client.openFork(
+            volumeID: volume, directoryID: 2, path: "From Bob", resourceFork: false, accessMode: .readOnly
+        )
+        var copied = Data()
+        while copied.count < payload.count {
+            let chunk = try await client.read(forkRefNum: fork, offset: Int32(copied.count), length: 4096)
+            if chunk.isEmpty { break }
+            copied.append(chunk)
+        }
+        try await client.closeFork(fork)
+        #expect(copied == payload)
+
+        try await client.createFile(volumeID: volume, directoryID: 2, name: "From Alice")
+        let writeFork = try await client.openFork(
+            volumeID: volume, directoryID: 2, path: "From Alice", resourceFork: false, accessMode: .readWrite
+        )
+        _ = try await client.write(forkRefNum: writeFork, offset: 0, data: payload)
+        try await client.closeFork(writeFork)
+        #expect(try Data(contentsOf: root.appendingPathComponent("From Alice")) == payload)
+        await client.disconnect()
+
+        await bob.attachAFPServer(nil)
+        #expect(try await lookUpServers(from: aliceNode).isEmpty)
+        #expect(await server.waitUntilListening(), "The server still serves the local network")
+
+        await server.stop()
+        await alice.stop()
+        await bob.stop()
+    }
+}

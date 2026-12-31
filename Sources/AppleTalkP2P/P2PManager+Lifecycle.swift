@@ -201,6 +201,8 @@ extension P2PManager {
         let wasRunning = isRunning
         isRunning = false
         stopNetworkPathMonitor()
+        // Before the peers' networks are released: without them their file sessions count as local.
+        await stopAppleTalkNode()
         let hbTask = heartbeatTask
         heartbeatTask = nil
         hbTask?.cancel()

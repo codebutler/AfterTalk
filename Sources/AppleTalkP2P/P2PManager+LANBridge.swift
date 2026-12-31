@@ -387,8 +387,15 @@ extension P2PManager {
 
     // MARK: - AFP server
 
-    public func attachAFPServer(_ server: AFPServerCore?) {
-        self.attachedAFPServer = server
+    /// Makes `server` the one whose sessions end with a peer's access.
+    ///
+    /// - Parameter offersToPeers: Also lets it listen for peers on this node's own AppleTalk address,
+    ///   whenever ``startAppleTalkNode()`` has been called. Leave it out for a server that listens there
+    ///   already.
+    public func attachAFPServer(_ server: AFPServerCore?, offersToPeers: Bool = false) async {
+        attachedAFPServer = server
+        offersAFPServer = offersToPeers
+        await updatePeerAFPListener()
     }
 
     /// Build a dynamic ACL resolver closure to plug directly into `AFPServerConfig.dynamicAccessResolver`.

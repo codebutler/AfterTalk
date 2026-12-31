@@ -318,6 +318,28 @@ final class P2PService {
         }
     }
 
+    /// Peer Sharing started or stopped, or a peer connected or left: the Chooser's peers are out of date.
+    var onReachablePeersChanged: (() -> Void)?
+
+    /// Starts this computer's own node on the links to peers. The Chooser and AFP connections open sockets
+    /// on it, and the file server listens there. It needs no network interface and no LAN bridge.
+    private func startAppleTalkNode(of mgr: P2PManager) async {
+        #if !os(WASI)
+        do {
+            PeerAppleTalkNode.host = try await mgr.startAppleTalkNode()
+        } catch {
+            appendLog(category: "Service", target: displayName, message: "Shares of peers cannot be reached: \(error)")
+        }
+        #endif
+    }
+
+    private func appleTalkNodeWillStop() {
+        #if !os(WASI)
+        PeerAppleTalkNode.host = nil
+        #endif
+        onReachablePeersChanged?()
+    }
+
     private var lifecycleGeneration: UInt64 = 0
     private var lifecycleTask: Task<Void, Never>?
 
@@ -350,10 +372,16 @@ final class P2PService {
                 await mgr.stop()
                 return
             }
+            await self.startAppleTalkNode(of: mgr)
+            guard self.lifecycleGeneration == gen else {
+                await mgr.stop()
+                return
+            }
             self.isStarting = false
             let initialSnap = await mgr.snapshot()
             guard self.lifecycleGeneration == gen else { return }
             self.applySnapshot(initialSnap)
+            self.onReachablePeersChanged?()
             self.appendLog(
                 category: "Service",
                 target: initialSnap.fingerprint,
@@ -374,6 +402,7 @@ final class P2PService {
         previousAutoBridgeState = nil
         autoBridgeRouterSnapshot = nil
         appendLog(category: "Service", target: snapshot.fingerprint.isEmpty ? displayName : snapshot.fingerprint, message: "Peer Sharing stopped.")
+        appleTalkNodeWillStop()
         guard let mgr = manager else { return }
         let previousTask = lifecycleTask
         lifecycleTask = Task { @MainActor [weak self] in
@@ -511,7 +540,12 @@ final class P2PService {
 
     func attachAFPServer(_ server: AFPServerCore?) {
         guard let mgr = manager else { return }
-        Task { await mgr.attachAFPServer(server) }
+        #if os(WASI)
+        let offersToPeers = false // The browser passes peers' datagrams on to the node that serves its own network.
+        #else
+        let offersToPeers = true
+        #endif
+        Task { await mgr.attachAFPServer(server, offersToPeers: offersToPeers) }
     }
 
     func setVisibility(_ vis: PeerVisibility) {
@@ -1022,6 +1056,7 @@ final class P2PService {
                 self.notificationTask = nil
                 let oldMgr = self.manager
                 self.manager = newMgr
+                appleTalkNodeWillStop()
                 // The next start waits for this.
                 let earlier = lifecycleTask
                 let router = attachedRouter
@@ -1087,9 +1122,11 @@ final class P2PService {
             let path = relayed ? "relayed (TURN)" : "direct (ICE)"
             let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
             appendLog(category: "Peer", target: label, message: "Peer tunnel established (\(path)).")
+            onReachablePeersChanged?()
         case .peerDisconnected(let peerID, let displayName):
             let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
             appendLog(category: "Peer", target: label, message: "Peer disconnected.")
+            onReachablePeersChanged?()
         case .peerRevoked(let peerID, let displayName):
             let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
             appendLog(category: "Trust", target: label, message: "Peer trust revoked.")

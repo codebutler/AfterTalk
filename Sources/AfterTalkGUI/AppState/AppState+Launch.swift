@@ -47,6 +47,7 @@ extension AppState {
                         ? links.defaultInterface : fileSharingService.selectedInterface)
                 )
             }
+            p2pService.onReachablePeersChanged = { [weak self] in self?.reachablePeersDidChange() }
             fileSharingService.onPeerOverridesMoved = { [weak self] in self?.p2pService.refreshSnapshot() }
             fileSharingService.p2pManagerProvider = { [weak self] in
                 self?.p2pService.manager

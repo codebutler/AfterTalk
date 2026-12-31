@@ -50,7 +50,7 @@ The interactive browser [Web Demo](/AfterTalk/demo/) runs the exact same AppleTa
 
 ## Share folders and play LAN games
 
-1. To share a folder, set up [file sharing](/AfterTalk/docs/file-sharing/). In **Settings → AppleShare**, select the folder, click **Edit…** and choose a **Peer Access** level (read-only or read & write).
+1. To share a folder, set up [file sharing](/AfterTalk/docs/file-sharing/). In **Settings → AppleShare**, select the folder, click **Edit…** and choose a **Peer Access** level (read-only or read & write). New shared folders are for your local network only until you do. Friends can reach your folders with any **Share on** setting, including **TCP/IP Only**.
 2. Ask your friend to open **Settings → Peers → Trusted**, double-click your name and click **Open in Chooser** once connected — or open the Chooser on their vintage Mac to see your zone, servers, printers, and games directly.
 3. To change permissions later, double-click your friend in **Trusted**. Adjust what’s shared, or click **Remove** to revoke trust.
 

@@ -492,6 +492,12 @@ final class FSKitMountService {
             if port != 548 { comps.port = Int(port) }
             comps.path = "/\(volumeName)"
             keychainKey = "\(host):\(port)"
+        case .etherTalk(let interface, _) where PeerAppleTalkNode.isPeerInterface(interface):
+            // Only this program has the link to the peer, and mounts run in another one.
+            isMounting = false
+            errorMessage = "Finder mounting is not supported for servers of peers; open this volume in AfterTalk instead."
+            statusMessage = ""
+            return
         case .etherTalk(let interface, let address):
             let addrStr = "\(address.network).\(address.node).\(address.socket)"
             comps.scheme = "aft+at"

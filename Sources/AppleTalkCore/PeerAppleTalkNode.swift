@@ -1,0 +1,51 @@
+// PeerAppleTalkNode.swift
+// AppleTalkCore
+//
+// The interface name that stands for the links to peers. Code that opens an AppleTalk interface by its
+// name, such as "en0", reaches the services of connected peers with the name "p2p".
+//
+// - docs/P2P_PROTOCOL.md §7.2 (standalone peers)
+// - Inside AppleTalk, Second Edition (1990), Chapter 4: Datagram Delivery Protocol
+
+/// This program's AppleTalk node on the links to peers.
+///
+/// Unlike a network interface, the links can't be opened a second time: they have one address, which
+/// follows from the peer key, and one reader. So everything that uses them takes a socket (*Inside
+/// AppleTalk, 2nd Ed.*, Ch. 4 p. 4-5) of the one ``AppleTalkSocketHost`` that Peer Sharing runs.
+public enum PeerAppleTalkNode {
+    /// The name of the links where an interface name is expected.
+    public static let interface = "p2p"
+
+    private static let lock = FrameDeviceLock()
+    private nonisolated(unsafe) static var current: AppleTalkSocketHost?
+
+    /// The running node. Whoever starts Peer Sharing sets it, and clears it at the end.
+    public static var host: AppleTalkSocketHost? {
+        get { lock.withLock { unsafe current } }
+        set { lock.withLock { unsafe current = newValue } }
+    }
+
+    public static func isPeerInterface(_ name: String) -> Bool { name.lowercased() == interface }
+
+    /// Opens a socket with the number `preferred`, or a free dynamic one (128 to 254) when that is in use
+    /// or not given. The caller closes it.
+    public static func openSocket(preferring preferred: UInt8? = nil) throws -> AppleTalkHostSocket {
+        guard let host else { throw PeerAppleTalkError.notRunning }
+        do {
+            return try host.openSocket(preferred)
+        } catch AppleTalkNodeError.socketInUse {
+            return try host.openSocket()
+        } catch AppleTalkNodeError.closed {
+            throw PeerAppleTalkError.notRunning
+        }
+    }
+}
+
+/// Why the peers can't be reached.
+public enum PeerAppleTalkError: Error, Equatable, CustomStringConvertible {
+    case notRunning
+
+    public var description: String {
+        "Peer Sharing is off. Start it in Settings, Peers."
+    }
+}

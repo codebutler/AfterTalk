@@ -183,6 +183,8 @@ public actor AppleTalkTransport: AFPTransport {
         }
 
         let io = try ioFactory()
+        // A bound socket sends and receives under its own number.
+        let sourceSocket = (io as? any AppleTalkBoundSocketIO)?.boundAddress.socket ?? sourceSocket
         let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: sourceSocket)
         var localPinned: (any AppleTalkLinkVerifying, AppleTalkAddress)?
         let cleanupOnAbort: () async -> Void = {

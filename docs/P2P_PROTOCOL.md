@@ -773,6 +773,15 @@ When a peer has any non-identity alias (`!alias.isIdentity`):
 | **Who can communicate** | Local AfterTalk app's `AFPServerCore`, `AFPClient`, `PAPClient`, `PAPServer`, `NBPBrowseService` ↔ remote P2P peers | Local Classic Macs on EtherTalk / UDP Ethernet / LToUDP / TashTalk / ARAP ports ↔ remote P2P peers (and remote bridged LANs) |
 | **Multiplexing / Learning** | Broadcasts (`dest.net == 0 \|\| dest.node == 0xFF`) fan out to all peers; unicasts route by the networks each peer advertised on `"ctrl"`, plus its key-derived virtual network, after remapping, and are dropped when no connected peer owns the network; never learns networks from datagrams | Full Phase 2 RTMP + ZIP + NBP `BrRq`↔`LkUp`↔`FwdReq` routing across local ports and each attached `P2PRouterPort` |
 
+#### The local node on the links to peers
+
+A native node opens sockets on its P2P link through one `AppleTalkSocketHost` (`P2PManager.startAppleTalkNode()`), the only reader of `P2PAppleTalkService`. It needs no network interface, no raw packet access, and no LAN bridge. In a program that runs Peer Sharing, the interface name `p2p` stands for this node (`PeerAppleTalkNode`):
+
+- **File server:** `AFPServerCore` listens on DDP socket `250` of the node, in addition to its other transports (also when it otherwise serves TCP only), and the node answers NBP lookups for `<server>:AFPServer@<zone>`. The server information that it sends to peers does not contain its TCP address.
+- **Chooser:** sends NBP `LkUp` for `=:AFPServer@*` to all connected peers, whatever zone is selected, and again when a peer connects or leaves. AFP connections open a dynamic socket on the node.
+
+The browser build has its own node (`WASIVirtualEnvironment`), which passes datagrams between the peers and its virtual network.
+
 #### Safe `.softSeed` Probing & Link-Local Startup Range (`0xFF00...0xFFFE`)
 
 When bridging a local LAN to P2P peers, local ports should use `RouterSeedMode.softSeed` so AfterTalk never conflicts with an existing router on the cable:
