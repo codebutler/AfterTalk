@@ -61,11 +61,11 @@ extension AFPSessionHandler {
 
     func handleOpenVol(_ payload: Data) async -> AFPServerResponse {
         guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
+            return .error(AFPResultCode.userNotAuth.rawValue)
         }
 
         guard payload.count >= 5 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         do {
@@ -82,15 +82,15 @@ extension AFPSessionHandler {
             // FastRelString (s1[0x2904c]). Preserves kFPObjectNotFound (-5018) for unknown or
             // live-removed volume names (matching AfterTalkEmbed / EmbedClientOpsTests expectations).
             guard let entry = shared.volume(named: volumeName, classicEncoding: isAFP3 ? nil : config.macEncoding) else {
-                return .error(AFPServerResultCode.objectNotFound.rawValue)
+                return .error(AFPResultCode.objectNotFound.rawValue)
             }
             let access = entry.access
             if effectiveAccess(for: entry) == .hidden {
-                return .error(AFPServerResultCode.accessDenied.rawValue)
+                return .error(AFPResultCode.accessDenied.rawValue)
             }
             if isGuest && !access.guestAllowed {
                 if case .localLAN = resolvedSessionOrigin {
-                    return .error(AFPServerResultCode.accessDenied.rawValue)
+                    return .error(AFPResultCode.accessDenied.rawValue)
                 }
             }
             if let required = access.password {
@@ -99,7 +99,7 @@ extension AFPSessionHandler {
                 guard !loginThrottle.isLockedOut(throttleKey) else { return r(.accessDenied) }
                 guard let password, constantTimeEqual(Self.paddedPassword(required), password) else {
                     if password != nil { loginThrottle.failed(throttleKey) }
-                    return .error(AFPServerResultCode.accessDenied.rawValue)
+                    return .error(AFPResultCode.accessDenied.rawValue)
                 }
             }
 
@@ -113,26 +113,26 @@ extension AFPSessionHandler {
             )
             if response.errorCode == 0 {
                 guard shared.volume(id: entry.volumeID) != nil else {
-                    return .error(AFPServerResultCode.objectNotFound.rawValue)
+                    return .error(AFPResultCode.objectNotFound.rawValue)
                 }
                 openVolumes.insert(entry.volumeID)
             }
             return response
         } catch {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
     }
 
     func handleCloseVol(_ payload: Data) async -> AFPServerResponse {
         guard payload.count >= 4 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         let volumeID = payload.readUInt16(at: 2)
         // Inside AppleTalk Ch. 13 p. 13-62: closing a volume not currently open in this session
         // returns kFPParamErr (-5019).
         guard openVolumes.contains(volumeID) else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
         // p. 13-62: "the user can make no further calls to this volume", so its forks are closed;
         // left open, their deny modes and locks would keep other users out.
@@ -144,18 +144,18 @@ extension AFPSessionHandler {
 
     func handleGetVolParams(_ payload: Data) async -> AFPServerResponse {
         guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
+            return .error(AFPResultCode.userNotAuth.rawValue)
         }
 
         guard payload.count >= 6 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         let volumeID = payload.readUInt16(at: 2)
         let bitmap = payload.readUInt16(at: 4)
 
         guard let entry = openVolumeEntry(volumeID) else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         return await buildVolumeParamsResponse(entry: entry, bitmap: bitmap, allowed: [], isOpenVol: false)
@@ -177,7 +177,7 @@ extension AFPSessionHandler {
     /// for an open volume.
     func handleFlush(_ payload: Data) async -> AFPServerResponse {
         guard payload.count >= 4 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         let volumeID = payload.readUInt16(at: 2)
@@ -185,7 +185,7 @@ extension AFPSessionHandler {
         logger.debug("Flush: volID=\(volumeID)")
 
         guard let entry = openVolumeEntry(volumeID) else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         do {
@@ -242,7 +242,7 @@ extension AFPSessionHandler {
     private func buildVolumeParamsResponse(
         entry: AFPServerSharedState.LiveVolumeEntry,
         bitmap: UInt16,
-        allowed: Set<AFPServerResultCode>,
+        allowed: Set<AFPResultCode>,
         isOpenVol: Bool
     ) async -> AFPServerResponse {
         // Bitmap validation per Inside AppleTalk pp. 13-102, 13-121 & ASIP 6.2.0 @ 10078050:
@@ -271,7 +271,7 @@ extension AFPSessionHandler {
             info = try await entry.volume.getVolumeInfo()
         } catch {
             logger.error("OpenVol/GetVolParms: volume info failed: \(error)")
-            if let code = (error as? AFPVolumeError).flatMap({ AFPServerResultCode(rawValue: $0.resultCode) }), allowed.contains(code) {
+            if let code = (error as? AFPVolumeError).flatMap({ AFPResultCode(rawValue: $0.resultCode) }), allowed.contains(code) {
                 return r(code)
             }
             return r(.miscErr)
@@ -398,11 +398,11 @@ extension AFPSessionHandler {
 
     func handleEnumerate(_ payload: Data) async -> AFPServerResponse {
         guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
+            return .error(AFPResultCode.userNotAuth.rawValue)
         }
 
         guard payload.count >= 19 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         var reader = AFPRequestReader(payload, at: 2)
@@ -428,7 +428,7 @@ extension AFPSessionHandler {
         logger.debug("Enumerate: vol=\(volumeID) dir=\(directoryID) start=\(startIndex) count=\(reqCount) fileBitmap=0x\(fileBitmap.hex(4)) dirBitmap=0x\(dirBitmap.hex(4))")
 
         guard let entry = openVolumeEntry(volumeID) else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         // Inside AppleTalk Ch. 13 pp. 13-73, 13-83–13-84:
@@ -461,7 +461,7 @@ extension AFPSessionHandler {
             let endIdx = min(startIdx + Int(reqCount), items.count)
 
             if startIdx >= items.count {
-                return .error(AFPServerResultCode.objectNotFound.rawValue)
+                return .error(AFPResultCode.objectNotFound.rawValue)
             }
 
             let returnItems = startIdx < endIdx ? Array(items[startIdx..<endIdx]) : []
@@ -496,7 +496,7 @@ extension AFPSessionHandler {
             }
             if count == 0 && !returnItems.isEmpty {
                 // MaxReplySize cannot hold a single structure.
-                return .error(AFPServerResultCode.paramErr.rawValue)
+                return .error(AFPResultCode.paramErr.rawValue)
             }
 
             // Build response
@@ -638,11 +638,11 @@ extension AFPSessionHandler {
 
     func handleGetFileDirParams(_ payload: Data) async -> AFPServerResponse {
         guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
+            return .error(AFPResultCode.userNotAuth.rawValue)
         }
 
         guard payload.count >= 13 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         var reader = AFPRequestReader(payload, at: 2)
@@ -664,7 +664,7 @@ extension AFPSessionHandler {
         logger.debug("GetFileDirParams: vol=\(volumeID) dir=\(directoryID) fileBitmap=0x\(fileBitmap.hex(4)) dirBitmap=0x\(dirBitmap.hex(4))")
 
         guard let entry = openVolumeEntry(volumeID) else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return .error(AFPResultCode.paramErr.rawValue)
         }
 
         do {
@@ -706,7 +706,7 @@ extension AFPSessionHandler {
             if let afpError = error as? AFPVolumeError {
                 return .error(afpError.resultCode)
             }
-            return .error(AFPServerResultCode.objectNotFound.rawValue)
+            return .error(AFPResultCode.objectNotFound.rawValue)
         }
     }
 
@@ -732,7 +732,7 @@ extension AFPSessionHandler {
             )
             reader.alignEven()
             let parameters = Data(try reader.take(reader.remaining))
-            guard let entry = openVolumeEntry(volumeID) else { return .error(AFPServerResultCode.paramErr.rawValue) }
+            guard let entry = openVolumeEntry(volumeID) else { return .error(AFPResultCode.paramErr.rawValue) }
             let validMask = (commandCode == 0x1D)
                 ? protocolVersion.validSetDirBitmapMask
                 : protocolVersion.validSetFileBitmapMask

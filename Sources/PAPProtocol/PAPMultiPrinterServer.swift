@@ -421,93 +421,14 @@ public actor PAPMultiPrinterServer {
 
         if datagram.protocolType == DDPConstants.protocolNBP,
            datagram.destinationSocket == NBPConstants.nisSocket {
-            await handleSharedNBP(datagram, io: io, nodeAddr: nodeAddr)
+            await io.answerNBPLookup(
+                datagram, at: nodeAddr, localZone: learnedLocalZone,
+                names: configurations.flatMap { $0.nbpNames(socket: $0.slsSocket) }
+            )
             return
         }
 
         _ = mux.route(datagram)
-    }
-
-    /// Answer NBP `LkUp` / `FwdReq` across ALL hosted virtual printers (returning one or more
-    /// `NBPTuple` records per Inside AppleTalk Ch. 7 pp. 7-13–7-18).
-    private func handleSharedNBP(
-        _ datagram: AppleTalkDatagram,
-        io: any AppleTalkDatagramIO,
-        nodeAddr: AppleTalkAddress
-    ) async {
-        var payload = datagram.payload
-        guard !payload.isEmpty else { return }
-        let nbpFunc = payload[payload.startIndex] >> 4
-        let isForwarded = (nbpFunc == NBPConstants.fwdReq)
-        if isForwarded {
-            var normalized = Data(payload)
-            normalized[0] = (NBPConstants.lookup << 4) | (normalized[0] & 0x0F)
-            payload = normalized
-        }
-        guard let (id, req) = NBPParser.parseLookupRequest(payload) else { return }
-
-        var matchedTuples: [NBPTuple] = []
-        for config in configurations {
-            let name = NBPNameMatcher.fitted(config.printerName)
-            let zoneMatches: Bool
-            if io.isNonExtendedLocalTalk || (isForwarded && (config.zone.isEmpty || config.zone == "*")) {
-                // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-7 & Ch. 7 p. 7-11:
-                // Non-extended LocalTalk links (LToUDP / TashTalk) have at most one zone, and
-                // router-forwarded FwdReq packets were already zone-filtered, so accept any zone
-                // (including System 6 Chooser 3.6's STR -4096 placeholder on unrouted links).
-                zoneMatches = true
-            } else {
-                zoneMatches = AppleTalkNameCodec.matchesNBPZone(
-                    pattern: req.zone,
-                    entityZone: config.zone,
-                    localZone: learnedLocalZone
-                )
-            }
-            guard zoneMatches, AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: name) else {
-                continue
-            }
-            for advertisedType in config.allAdvertisedNBPTypes {
-                if AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: advertisedType) {
-                    matchedTuples.append(NBPTuple(
-                        network: nodeAddr.network,
-                        node: nodeAddr.node,
-                        socket: config.slsSocket,
-                        object: name,
-                        type: advertisedType,
-                        zone: "*"
-                    ))
-                }
-            }
-        }
-        guard !matchedTuples.isEmpty else { return }
-
-        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
-
-        let isDirectLocalRequester = (requester.network == datagram.sourceNet || requester.network == 0)
-            && requester.node == datagram.sourceNode
-
-        // Each LkUp-Reply holds at most 15 tuples and 586 bytes (Inside AppleTalk, 2nd Ed., Ch. 7
-        // p. 7-15 & Ch. 4 p. 4-13). Long printer names reach the byte limit first.
-        for reply in NBPBuilder.lookupReplyPackets(id: id, tuples: matchedTuples) {
-            if let local = io as? LocalAppleTalkService,
-               isDirectLocalRequester,
-               let mac = datagram.linkSource {
-                try? await local.sendDDP(
-                    destination: requester,
-                    sourceSocket: NBPConstants.nisSocket,
-                    protocolType: DDPConstants.protocolNBP,
-                    payload: reply,
-                    replyingTo: mac
-                )
-            } else {
-                try? await io.sendDDP(
-                    destination: requester,
-                    sourceSocket: NBPConstants.nisSocket,
-                    protocolType: DDPConstants.protocolNBP,
-                    payload: reply
-                )
-            }
-        }
     }
 
     /// Ensure every configuration in `configs` has a unique SLS socket number in `128...254`.

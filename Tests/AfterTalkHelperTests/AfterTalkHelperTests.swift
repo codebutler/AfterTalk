@@ -96,6 +96,17 @@ struct HelperConnectionTests {
         }
     }
 
+    @Test("The extension recognises a lost connection after the error has gone through XPC")
+    func lossSurvivesXPC() throws {
+        for error in [DSIError.connectionClosed, .notConnected, .timeout] {
+            // XPC archives errors, which leaves only the domain, the code and simple details.
+            let sent = DSIHandler.xpcError(error) as NSError
+            let data = try NSKeyedArchiver.archivedData(withRootObject: sent, requiringSecureCoding: true)
+            let received = try #require(try NSKeyedUnarchiver.unarchivedObject(ofClass: NSError.self, from: data))
+            #expect(AFPConnectionLoss.isLoss(received), "\(error)")
+        }
+    }
+
     @Test("A server that is not there is an error")
     func noServer() async throws {
         let helper = DSIHandler()
@@ -144,7 +155,7 @@ extension DSIHandler {
     func receive() async throws -> Data {
         try await withCheckedThrowingContinuation { done in
             recvFrame { frame, error in
-                if let frame { done.resume(returning: frame) } else { done.resume(throwing: error ?? DSIHandlerError.connectionLost) }
+                if let frame { done.resume(returning: frame) } else { done.resume(throwing: error ?? DSIError.connectionClosed) }
             }
         }
     }

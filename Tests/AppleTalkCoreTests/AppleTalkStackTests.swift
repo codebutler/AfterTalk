@@ -1633,19 +1633,6 @@ struct ForwardedLookupTests {
         #expect(reply(node: 6, socket: 0xFF) == AppleTalkAddress(network: 7, node: 9, socket: 2))
         #expect(reply(node: 0, socket: 0, sender: 0xFF) == nil)
     }
-
-    @Test("A node answers a forwarded lookup for a name in its own zone, whatever the zone is called")
-    func nodeAnswers() async throws {
-        let wire = VirtualEthernet()
-        let server = wire.node(1), client = wire.node(2)
-        defer { server.close(); client.close() }
-        let address = try await server.start()
-        _ = try await client.start()
-        let socket = try await server.openSocket()
-        try server.register(object: "Files", type: "AFPServer", zone: "*", socket: socket)
-        #expect(server.localMatches(object: "Files", type: "AFPServer", zone: "Lab").isEmpty)
-        #expect(server.localMatches(object: "Files", type: "AFPServer", zone: "Lab", isForwarded: true).first?.node == address.node)
-    }
 }
 
 @Suite("LToUDP groups")

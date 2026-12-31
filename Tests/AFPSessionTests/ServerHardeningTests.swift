@@ -149,12 +149,12 @@ struct ServerHardeningTests {
             await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
             await session.add(cat([0x12], pstr(Array("AFPVersion 2.1".utf8)), pstr(Array("Client Krb v2".utf8))))
         }.map(\.errorCode)
-        #expect(codes == [AFPServerResultCode.badUAM.rawValue, AFPServerResultCode.badUAM.rawValue])
+        #expect(codes == [AFPResultCode.badUAM.rawValue, AFPResultCode.badUAM.rawValue])
         let noUsers = await run(config: config(guest: true, users: [])) { session in
             await session.add(cleartextLogin("Alice", "secret"))
             await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
         }.map(\.errorCode)
-        #expect(noUsers == [AFPServerResultCode.badUAM.rawValue, 0])
+        #expect(noUsers == [AFPResultCode.badUAM.rawValue, 0])
     }
 
     @Test("Wrong password and unknown user fail alike; the attempt limit then refuses with ParamErr")
@@ -165,12 +165,12 @@ struct ServerHardeningTests {
             await session.add(cleartextLogin("alice", "secret"))  // user names are case-insensitive
             await session.add(AFPCommandBuilder.logout())
         }.map(\.errorCode)
-        #expect(codes == [AFPServerResultCode.userNotAuth.rawValue, AFPServerResultCode.userNotAuth.rawValue, 0, 0])
+        #expect(codes == [AFPResultCode.userNotAuth.rawValue, AFPResultCode.userNotAuth.rawValue, 0, 0])
         let limited = await run(config: config(guest: false)) { session in
             for _ in 0..<5 { await session.add(cleartextLogin("Alice", "nope")) }
             await session.add(cleartextLogin("Alice", "secret"))
         }.map(\.errorCode)
-        #expect(limited == Array(repeating: AFPServerResultCode.userNotAuth.rawValue, count: 5) + [AFPServerResultCode.paramErr.rawValue])
+        #expect(limited == Array(repeating: AFPResultCode.userNotAuth.rawValue, count: 5) + [AFPResultCode.paramErr.rawValue])
     }
 
     @Test("Randnum and 2-Way Randnum logins against the configured user")
@@ -185,7 +185,7 @@ struct ServerHardeningTests {
         }
         for (uam, shift) in [("Randnum Exchange", false), ("2-Way Randnum exchange", true)] {
             let challenge = await send(cat([0x12], pstr(Array("AFPVersion 2.1".utf8)), pstr(Array(uam.utf8)), pstr(Array("Alice".utf8))))
-            #expect(challenge.errorCode == AFPServerResultCode.authContinue.rawValue)
+            #expect(challenge.errorCode == AFPResultCode.authContinue.rawValue)
             let id = Array(challenge.payload.prefix(2))
             let random = Data(challenge.payload.dropFirst(2).prefix(8))
             let key = AFPSessionHandler.desKey(Array("secret".utf8), shift: shift)
@@ -198,7 +198,7 @@ struct ServerHardeningTests {
             // A wrong answer fails.
             let again = await send(cat([0x12], pstr(Array("AFPVersion 2.1".utf8)), pstr(Array(uam.utf8)), pstr(Array("Alice".utf8))))
             let wrong = await send(cat([0x13, 0], Array(again.payload.prefix(2)), [UInt8](repeating: 0, count: 8), (shift ? mine : [])))
-            #expect(wrong.errorCode == AFPServerResultCode.userNotAuth.rawValue)
+            #expect(wrong.errorCode == AFPResultCode.userNotAuth.rawValue)
         }
     }
 
@@ -209,7 +209,7 @@ struct ServerHardeningTests {
         let codes = await run(config: config(guest: true), volumes: [volume]) { session in
             for code in commands { await session.add(cat([code], [UInt8](repeating: 0, count: 40))) }
         }.map(\.errorCode)
-        #expect(codes == Array(repeating: AFPServerResultCode.userNotAuth.rawValue, count: commands.count))
+        #expect(codes == Array(repeating: AFPResultCode.userNotAuth.rawValue, count: commands.count))
         #expect(await volume.calls.isEmpty)
     }
 
@@ -269,7 +269,7 @@ struct ServerHardeningTests {
                     await session.add(build(field))
                 }
                 let calls = await volume.calls.filter { $0 != "info" && $0 != "get 2 " }
-                #expect(responses.last?.errorCode == AFPServerResultCode.paramErr.rawValue, "\(label) with \(what): \(responses.last?.errorCode ?? 0)")
+                #expect(responses.last?.errorCode == AFPResultCode.paramErr.rawValue, "\(label) with \(what): \(responses.last?.errorCode ?? 0)")
                 #expect(calls.isEmpty, "\(label) with \(what) reached the volume: \(calls)")
             }
         }
@@ -280,7 +280,7 @@ struct ServerHardeningTests {
             await session.add(AFPCommandBuilder.openVolume(name: "Shared"))
             await session.add(cat([0x1C, 0], be16(1), be32(2), [2], pstr(Array("x".utf8)), [2, 0]))
         }
-        #expect(responses.last?.errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(responses.last?.errorCode == AFPResultCode.paramErr.rawValue)
         #expect(await volume.calls.filter { $0.hasPrefix("rename") }.isEmpty)
     }
 
@@ -369,8 +369,8 @@ struct ServerHardeningTests {
             await session.add(AFPCommandBuilder.openVolume(name: "Secret", password: "nope"))
             await session.add(AFPCommandBuilder.openVolume(name: "Secret", password: "pw"))
         }.map(\.errorCode)
-        let denied = AFPServerResultCode.accessDenied.rawValue
-        #expect(codes == [0, denied, 0, AFPServerResultCode.volLocked.rawValue, denied, denied, 0])
+        let denied = AFPResultCode.accessDenied.rawValue
+        #expect(codes == [0, denied, 0, AFPResultCode.volLocked.rawValue, denied, denied, 0])
         #expect(await shared.names() == ["f"])
     }
 

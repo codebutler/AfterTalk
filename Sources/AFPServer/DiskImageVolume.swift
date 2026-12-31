@@ -33,6 +33,7 @@
 #if !os(WASI) // Local/disk-image volume backends: the WASI embed reactor supplies its own host-backed volume (keeps ClassicMacArchives out of AfterTalkEmbed.wasm)
 public import Foundation
 public import ClassicMacArchives
+import AFPProtocol
 public import Utilities
 
 // MARK: - Thread-Safe Volume Name Box

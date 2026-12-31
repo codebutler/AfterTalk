@@ -548,6 +548,14 @@ public struct GrayShareServerConfiguration: Sendable, Equatable {
         }
         return result
     }
+
+    /// The names table entries for this printer: one per advertised type.
+    func nbpNames(socket: UInt8) -> [NBPRegisteredName] {
+        let object = NBPNameMatcher.fitted(printerName)
+        return allAdvertisedNBPTypes.map {
+            NBPRegisteredName(object: object, type: $0, zone: zone, socket: socket)
+        }
+    }
 }
 
 // MARK: - Deterministic 12-Opcode GrayShare RPC Session State Machine
@@ -1476,7 +1484,10 @@ public actor GrayShareServer {
 
                     if datagram.protocolType == DDPConstants.protocolNBP,
                        datagram.destinationSocket == NBPConstants.nisSocket {
-                        await handleStandaloneNBP(datagram, io: io, listenAddr: listenAddr)
+                        await io.answerNBPLookup(
+                            datagram, at: listenAddr, localZone: learnedLocalZone,
+                            names: configuration.nbpNames(socket: listenAddr.socket)
+                        )
                     } else {
                         _ = mux.route(datagram)
                     }
@@ -1492,76 +1503,6 @@ public actor GrayShareServer {
                     try? await Task.sleep(for: .milliseconds(10))
                 }
             }
-        }
-    }
-
-    private func handleStandaloneNBP(
-        _ datagram: AppleTalkDatagram,
-        io: any AppleTalkDatagramIO,
-        listenAddr: AppleTalkAddress
-    ) async {
-        var payload = datagram.payload
-        guard !payload.isEmpty else { return }
-        let nbpFunc = payload[payload.startIndex] >> 4
-        let isForwarded = (nbpFunc == NBPConstants.fwdReq)
-        if isForwarded {
-            var normalized = Data(payload)
-            normalized[0] = (NBPConstants.lookup << 4) | (normalized[0] & 0x0F)
-            payload = normalized
-        }
-        guard let (id, req) = NBPParser.parseLookupRequest(payload) else { return }
-        let name = NBPNameMatcher.fitted(configuration.printerName)
-        let zoneMatches: Bool
-        if io.isNonExtendedLocalTalk || (isForwarded && (configuration.zone.isEmpty || configuration.zone == "*")) {
-            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-7 & Ch. 7 p. 7-11: non-extended LocalTalk
-            // transports and router-forwarded FwdReq packets accept any zone in incoming NBP LkUp.
-            zoneMatches = true
-        } else {
-            zoneMatches = AppleTalkNameCodec.matchesNBPZone(
-                pattern: req.zone,
-                entityZone: configuration.zone,
-                localZone: learnedLocalZone
-            )
-        }
-        let matchingTypes = configuration.allAdvertisedNBPTypes.filter {
-            AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: $0)
-        }
-        guard AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: name),
-              !matchingTypes.isEmpty,
-              zoneMatches else {
-            return
-        }
-        let tuples = matchingTypes.map { matchedType in
-            NBPTuple(
-                network: listenAddr.network,
-                node: listenAddr.node,
-                socket: listenAddr.socket,
-                object: name,
-                type: matchedType,
-                zone: "*"
-            )
-        }
-        let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: tuples)
-        guard let requester = NBPParser.replyAddress(for: req, in: datagram) else { return }
-        // A requester on our own link is answered at its hardware address, like the other servers do.
-        if let local = io as? LocalAppleTalkService,
-           requester.network == datagram.sourceNet || requester.network == 0,
-           requester.node == datagram.sourceNode,
-           let mac = datagram.linkSource {
-            try? await local.sendDDP(
-                destination: requester,
-                sourceSocket: NBPConstants.nisSocket,
-                protocolType: DDPConstants.protocolNBP,
-                payload: reply,
-                replyingTo: mac
-            )
-        } else {
-            try? await io.sendDDP(
-                destination: requester,
-                sourceSocket: NBPConstants.nisSocket,
-                protocolType: DDPConstants.protocolNBP,
-                payload: reply
-            )
         }
     }
 }

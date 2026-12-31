@@ -467,7 +467,7 @@ actor WASISLPResponder {
 
 /// Browser/WASI MacIP / KIP Gateway bridging Classic Mac AppleTalk DDP type 22
 /// (`MacIPConstants.ddpProtocolIP` on static socket 72) into `VirtualTCPIPRouter`
-/// (`10.0.2.1/24`) using the verified wire codecs in `MacIPGateway` (`KIPATPHeader`,
+/// (`10.0.2.1/24`) using the verified wire codecs in `MacIPGateway` (`ATPHeader`,
 /// `KIPControlMessage`, `MacIPLeaseManager`, `IPv4Packet`, `IPv4Reassembler`).
 ///
 /// Verified against:
@@ -604,8 +604,8 @@ actor WASIMacIPGateway {
     }
 
     private func handleKIPATP(_ dg: AppleTalkDatagram) async {
-        guard let atp = KIPATPHeader.parse(dg.payload), atp.isRequest else { return }
-        guard let req = KIPControlMessage.parse(atp.data), let op = req.knownOpcode else { return }
+        guard let atp = ATPHeader(data: dg.payload), atp.isRequest else { return }
+        guard let req = KIPControlMessage.parse(atp.payload), let op = req.knownOpcode else { return }
         let srcAddr = AppleTalkAddress(network: dg.sourceNet, node: dg.sourceNode, socket: dg.sourceSocket)
 
         let replyMsg: KIPControlMessage
@@ -688,12 +688,11 @@ actor WASIMacIPGateway {
         }
 
         // Authentic MacIP ATP reply header (`TResp | EOM = 0x90`, user bytes = version 1 `0x00010000`)
-        let atpReply = KIPATPHeader.buildResponse(
+        let atpReply = ATPPacketBuilder.responsePacket(
             transactionID: atp.transactionID,
             sequenceNumber: 0,
-            eom: true,
-            userBytes: (0x00, UInt8(MacIPConstants.protocolVersion), 0x00, 0x00),
-            data: replyMsg.encode()
+            userBytes: MacIPConstants.atpUserBytes,
+            payload: replyMsg.encode()
         )
 
         if let sock = socket {

@@ -57,6 +57,34 @@ struct AFPVolumeStateStoreTests {
         try #require(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int)
     }
 
+    @Test("ProDOS system files copied without a type can still start an Apple II")
+    func untypedProDOSSystemFiles() async throws {
+        let fixture = try Fixture()
+        for name in ["BASIC.SYSTEM", "prodos", "NOTES"] {
+            try Data([1]).write(to: fixture.share.appendingPathComponent(name))
+        }
+        let volume = await fixture.volume()
+        // Type $FF (SYS), auxiliary type $2000, low byte first.
+        let system = Data([0xFF, 0x00, 0x00, 0x20, 0, 0])
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "BASIC.SYSTEM").proDOSInfo == system)
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "prodos").proDOSInfo == system)
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "NOTES").proDOSInfo == Data(count: 6))
+
+        // Setting only the matching Finder type keeps the auxiliary type.
+        var psys = SettableFileDirParams()
+        psys.bitmap = SettableFileDirParams.finderInfoBit
+        psys.finderInfo = Data("PSYSpdos".utf8) + Data(count: 24)
+        try await volume.setFileDirParams(directoryID: 2, path: "prodos", params: psys)
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "prodos").proDOSInfo == system)
+
+        // A type that a client set wins over the name.
+        var text = SettableFileDirParams()
+        text.bitmap = SettableFileDirParams.finderInfoBit
+        text.finderInfo = Data("TEXTttxt".utf8) + Data(count: 24)
+        try await volume.setFileDirParams(directoryID: 2, path: "BASIC.SYSTEM", params: text)
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "BASIC.SYSTEM").proDOSInfo == Data([4, 0, 0, 0, 0, 0]))
+    }
+
     // MARK: - Restart
 
     @Test("A restart keeps IDs, attributes, backup dates, ProDOS info, comments, icons and APPL mappings")
@@ -148,6 +176,8 @@ struct AFPVolumeStateStoreTests {
         var saved: [String: UInt32] = [:]
         for name in ["a", "b", "gone", "stays"] { saved[name] = try await id(first, name) }
         await first.saveState()
+        // Copied now, because the volume saves by itself after two seconds, which a busy machine can take.
+        let afterCrash = try fixture.crashCopy()
 
         // None of this reaches the store.
         try await first.rename(directoryID: 2, oldPath: "a", newName: "t")
@@ -160,7 +190,7 @@ struct AFPVolumeStateStoreTests {
         issued.insert(try await id(first, "gone"))
         #expect(issued.count == 4 + 50 + 1)
 
-        let second = await fixture.volume(stores: try fixture.crashCopy())
+        let second = await fixture.volume(stores: afterCrash)
         #expect(try await id(second, "stays") == saved["stays"])
         // The two files swapped names and the third was replaced: an old ID for any of these
         // names would lead a client to the wrong file.

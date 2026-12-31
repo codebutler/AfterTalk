@@ -791,7 +791,7 @@ enum WASIP2PBridge {
                 }
                 let router = AppleTalkRouter(config: routerConfig, ports: ports)
                 let capturedTapIDs = tapIDs
-                return WASIAutoBridgeRouterHandle(router: router) {
+                return P2PAutoBridgeRouter(router: router) {
                     for id in capturedTapIDs {
                         WASIVirtualEnvironment.detachRouterFrameTap(id: id)
                     }

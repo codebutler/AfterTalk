@@ -78,6 +78,47 @@ public protocol AppleTalkDirectReplying: Sendable {
     ) async throws
 }
 
+/// An IO that can do the same as ``AppleTalkDirectReplying`` from any of its sockets.
+public protocol AppleTalkSocketDirectReplying: Sendable {
+    func sendDDP(
+        destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data,
+        replyingTo hardwareAddress: [UInt8]
+    ) async throws
+}
+
+extension AppleTalkDatagramIO {
+    /// Send the reply to one received datagram: straight to the hardware address that it came from
+    /// (its `linkSource`) if this IO can, and else as any other datagram.
+    public func sendReply(
+        _ payloads: [Data],
+        to destination: AppleTalkAddress,
+        from sourceSocket: UInt8,
+        protocolType: UInt8,
+        replyingTo linkSource: [UInt8]?
+    ) async throws {
+        if let linkSource, let direct = self as? any AppleTalkDirectReplying {
+            try await direct.sendDDPReplies(
+                destination: destination, protocolType: protocolType, payloads: payloads, replyingTo: linkSource
+            )
+        } else if let linkSource, let direct = self as? any AppleTalkSocketDirectReplying {
+            for payload in payloads {
+                try await direct.sendDDP(
+                    destination: destination, sourceSocket: sourceSocket, protocolType: protocolType,
+                    payload: payload, replyingTo: linkSource
+                )
+            }
+        } else if payloads.count == 1 {
+            try await sendDDP(
+                destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payloads[0]
+            )
+        } else {
+            try await sendDDPBatch(
+                destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payloads: payloads
+            )
+        }
+    }
+}
+
 /// Where datagrams to an address go on the link.
 public enum AppleTalkLinkTarget: Sendable, Equatable {
     /// This node (intranode delivery: no hardware address).
@@ -152,7 +193,7 @@ public final class AppleTalkNode: @unchecked Sendable {
     private var sockets: [UInt8: AppleTalkSocket] = [:]
     /// Registered NBP entity names on this node, each carrying a per-socket
     /// 8-bit enumerator (`0...255`) per *Inside AppleTalk*, 2nd Ed., Ch. 7 p. 7-9 & Fig. 7-2 (p. 7-15).
-    private var names: [(object: String, type: String, zone: String, socket: UInt8, enumerator: UInt8)] = []
+    private var names: [NBPRegisteredName] = []
     private var lookups: [UInt8: LookupCollector] = [:]
     private var nextDynamic = dynamicSockets.lowerBound
     private var acquisition: Task<AppleTalkAddress, any Error>?
@@ -477,7 +518,9 @@ public final class AppleTalkNode: @unchecked Sendable {
             guard let nextEnum = (UInt8(0)...UInt8.max).first(where: { !usedEnumerators.contains($0) }) else {
                 throw AppleTalkNodeError.limitReached
             }
-            names.append((object, type, zone, socket.address.socket, nextEnum))
+            names.append(NBPRegisteredName(
+                object: object, type: type, zone: zone, socket: socket.address.socket, enumerator: nextEnum
+            ))
         }
     }
 
@@ -664,23 +707,17 @@ public final class AppleTalkNode: @unchecked Sendable {
         guard payload.count >= 2 else { return }
         switch payload[0] >> 4 {
         case NBPConstants.lookup, NBPConstants.fwdReq:
-            guard let (id, request, isForwarded) = NBPParser.parseAnswerableLookup(payload) else { return }
-            let matches = localMatches(
-                object: request.object, type: request.type, zone: request.zone, isForwarded: isForwarded
-            )
-            guard !matches.isEmpty else { return }
-            guard let requester = NBPParser.replyAddress(for: request, in: datagram) else { return }
-            // Only bypass routing with `replyingTo` when the requester is directly on our link.
-            let isDirectLocalRequester = (requester.network == datagram.sourceNet || requester.network == 0)
-                && requester.node == datagram.sourceNode
-            // Inside AppleTalk Ch. 7 pp. 7-15–7-16 & Ch. 4 p. 4-13: split LkUp-Reply across
-            // multiple DDP datagrams so each stays within <= 15 tuples and <= 586 B DDP payload.
-            let replies = NBPBuilder.lookupReplyPackets(id: id, tuples: matches)
-            for reply in replies {
+            guard let (address, localZone, names) = namesTable(),
+                  let reply = NBPResponder.reply(
+                      to: datagram, at: address, localZone: localZone,
+                      isNonExtendedLink: service.isNonExtendedLocalTalk, names: names
+                  ) else { return }
+            for packet in reply.packets {
                 do {
                     try await send(
-                        from: NBPConstants.nisSocket, to: requester, protocolType: DDPConstants.protocolNBP, payload: reply,
-                        replyingTo: isDirectLocalRequester ? datagram.linkSource : nil
+                        from: NBPConstants.nisSocket, to: reply.destination,
+                        protocolType: DDPConstants.protocolNBP, payload: packet,
+                        replyingTo: reply.linkDestination
                     )
                 } catch {
                     logger.debug("NBP reply failed: \(error)")
@@ -713,29 +750,27 @@ public final class AppleTalkNode: @unchecked Sendable {
         )
     }
 
-    /// Registered names matching an NBP lookup (`=` any object or type, `≈` partial,
-    /// `*` or empty for this zone; Table D-2 case-insensitive), as tuples at the registering socket.
-    /// A router has already picked the zone of a forwarded lookup, so names registered in
-    /// "this zone" match it whatever the zone is called.
-    func localMatches(object: String, type: String, zone: String, isForwarded: Bool = false) -> [NBPTuple] {
+    /// This node's address, the name of its zone if a router told it, and its names table. `nil`
+    /// before the node has an address.
+    private func namesTable() -> (address: AppleTalkAddress, localZone: String?, names: [NBPRegisteredName])? {
         lock.withLock {
-            guard let local = currentAddress else { return [] }
+            guard let local = currentAddress else { return nil }
             if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
                 routerInfo = nil
                 routerExpiresAt = nil
             }
-            let localZone = routerInfo?.defaultZone
-            return names.filter {
-                AppleTalkNameCodec.matchesNBPField(pattern: object, value: $0.object)
-                    && AppleTalkNameCodec.matchesNBPField(pattern: type, value: $0.type)
-                    && ((isForwarded && ($0.zone.isEmpty || $0.zone == "*"))
-                        || AppleTalkNameCodec.matchesNBPZone(pattern: zone, entityZone: $0.zone, localZone: localZone))
-            }.map {
-                // Inside AppleTalk Ch. 7 p. 7-17: LkUp-Reply carries "*" in the zone field
-                // and preserves each alias's per-socket enumerator (Fig. 7-2 p. 7-15).
-                NBPTuple(network: local.network, node: local.node, socket: $0.socket, enumerator: $0.enumerator, object: $0.object, type: $0.type, zone: "*")
-            }
+            return (local, routerInfo?.defaultZone, names)
         }
+    }
+
+    /// Names registered on this node that match a lookup made by the node itself.
+    func localMatches(object: String, type: String, zone: String) -> [NBPTuple] {
+        guard let (address, localZone, names) = namesTable() else { return [] }
+        return names
+            .filter {
+                $0.matches(object: object, type: type) && $0.isInZone(zone, localZone: localZone, scope: .link)
+            }
+            .map { $0.tuple(network: address.network, node: address.node) }
     }
 
     /// NBP lookup: this node's own names first (an NBP process checks its
@@ -1036,112 +1071,5 @@ struct BurstPacer {
 
     mutating func step() async {
         if count() { await Task.yield() }
-    }
-}
-
-/// How a pop ended when it tried to park. File scope, not local to the
-/// closure: Swift 6.2.1 on macOS crashes generating IR for a closure-local
-/// enum here (see `FrameWaitOutcome`).
-private enum DatagramWaitOutcome {
-    case parked, ready(AppleTalkDatagram), closed, cancelled
-}
-
-/// A bounded FIFO of datagrams; readers are served in turn. Full: the oldest is dropped.
-final class DatagramQueue: @unchecked Sendable {
-    private let lock = FrameDeviceLock()
-    private let capacity: Int
-    private var items: [AppleTalkDatagram] = []
-    private var head = 0
-    private var waiters: [(id: UInt64, continuation: CheckedContinuation<AppleTalkDatagram, any Error>)] = []
-    private var nextWaiter: UInt64 = 0
-    private var cancelledBeforePark: Set<UInt64> = []
-    private var closed = false
-    private var droppedCount = 0
-
-    init(capacity: Int) {
-        self.capacity = max(1, capacity)
-    }
-
-    var dropped: Int { lock.withLock { droppedCount } }
-    var isClosed: Bool { lock.withLock { closed } }
-    var count: Int { lock.withLock { items.count - head } }
-
-    func push(_ datagram: AppleTalkDatagram) {
-        let reader: CheckedContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
-            guard !closed else { return nil }
-            if !waiters.isEmpty {
-                return waiters.removeFirst().continuation
-            }
-            if items.count - head >= capacity {
-                head += 1
-                droppedCount += 1
-            }
-            items.append(datagram)
-            if head > 64, head * 2 > items.count {
-                items.removeFirst(head)
-                head = 0
-            }
-            return nil
-        }
-        reader?.resume(returning: datagram)
-    }
-
-    private func takeLocked() -> AppleTalkDatagram? {
-        guard head < items.count else { return nil }
-        let datagram = items[head]
-        head += 1
-        if head == items.count {
-            items.removeAll(keepingCapacity: true)
-            head = 0
-        }
-        return datagram
-    }
-
-    func pop() async throws -> AppleTalkDatagram {
-        let id: UInt64 = try lock.withLock {
-            if closed { throw AppleTalkIOError.deviceClosed }
-            nextWaiter += 1
-            return nextWaiter
-        }
-        defer { lock.withLock { _ = cancelledBeforePark.remove(id) } }
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<AppleTalkDatagram, any Error>) in
-                let outcome: DatagramWaitOutcome = lock.withLock {
-                    if closed { return .closed }
-                    if let datagram = takeLocked() { return .ready(datagram) }
-                    if cancelledBeforePark.contains(id) { return .cancelled }
-                    waiters.append((id, continuation))
-                    return .parked
-                }
-                switch outcome {
-                case .parked: break
-                case .ready(let datagram): continuation.resume(returning: datagram)
-                case .closed: continuation.resume(throwing: AppleTalkIOError.deviceClosed)
-                case .cancelled: continuation.resume(throwing: CancellationError())
-                }
-            }
-        } onCancel: {
-            let parked: CheckedContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
-                if let index = waiters.firstIndex(where: { $0.id == id }) {
-                    return waiters.remove(at: index).continuation
-                }
-                cancelledBeforePark.insert(id)
-                return nil
-            }
-            parked?.resume(throwing: CancellationError())
-        }
-    }
-
-    func close() {
-        let parked = lock.withLock {
-            closed = true
-            items.removeAll()
-            head = 0
-            defer { waiters.removeAll() }
-            return waiters.map(\.continuation)
-        }
-        for continuation in parked {
-            continuation.resume(throwing: AppleTalkIOError.deviceClosed)
-        }
     }
 }

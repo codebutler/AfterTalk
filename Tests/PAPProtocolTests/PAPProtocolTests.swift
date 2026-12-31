@@ -222,14 +222,14 @@ struct PAPProtocolTests {
             waitTime: 0x0102
         )
         #expect(openRaw.count == 12) // 8B ATP + 4B PAP OpenConn data
-        let openHdr = PAPATPHeader.parse(openRaw)
+        let openHdr = ATPHeader(data: openRaw)
         #expect(openHdr != nil)
         #expect(openHdr?.isRequest == true)
         #expect(openHdr?.transactionID == 0x1234)
-        #expect(openHdr?.userByte0 == 0x42)
-        #expect(openHdr?.userByte1 == PAPFunction.openConn.rawValue)
-        #expect(openHdr?.userByte2 == 0)
-        #expect(openHdr?.userByte3 == 0)
+        #expect(openHdr?.userByte(0) == 0x42)
+        #expect(openHdr?.userByte(1) == PAPFunction.openConn.rawValue)
+        #expect(openHdr?.userByte(2) == 0)
+        #expect(openHdr?.userByte(3) == 0)
 
         let openReq = openHdr.flatMap(PAPWire.parseOpenConn)
         #expect(openReq == PAPOpenConnRequest(connID: 0x42, workstationSocket: 0x81, flowQuantum: 8, waitTime: 0x0102))
@@ -243,7 +243,7 @@ struct PAPProtocolTests {
             result: .noError,
             status: "status: idle — Café"
         )
-        let okHdr = PAPATPHeader.parse(okRaw)
+        let okHdr = ATPHeader(data: okRaw)
         #expect(okHdr?.isResponse == true)
         #expect(okHdr?.isEndOfMessage == true)
         #expect(okHdr?.papFunction == .openConnReply)
@@ -265,22 +265,22 @@ struct PAPProtocolTests {
             result: .printerBusy,
             status: "status: busy"
         )
-        let busyReply = PAPATPHeader.parse(busyRaw).flatMap(PAPWire.parseOpenConnReply)
+        let busyReply = ATPHeader(data: busyRaw).flatMap(PAPWire.parseOpenConnReply)
         #expect(busyReply?.result == .printerBusy)
         #expect(busyReply?.status == "status: busy")
     }
 
     @Test("SendData XO wire format, bitmap calculation, and SeqNo wrap (65535 -> 1, 0 unsequenced)")
     func testSendDataAndSequenceNumbers() {
-        #expect(PAPATPControl.bitmap(forFlowQuantum: 1) == 0x01)
-        #expect(PAPATPControl.bitmap(forFlowQuantum: 4) == 0x0F)
-        #expect(PAPATPControl.bitmap(forFlowQuantum: 8) == 0xFF)
+        #expect(PAPFlowQuantum.bitmap(forFlowQuantum: 1) == 0x01)
+        #expect(PAPFlowQuantum.bitmap(forFlowQuantum: 4) == 0x0F)
+        #expect(PAPFlowQuantum.bitmap(forFlowQuantum: 8) == 0xFF)
 
         let raw = PAPWire.buildSendData(transactionID: 0xABCD, connID: 7, sequenceNumber: 0xFFFF, flowQuantum: 8)
         #expect(raw.count == 8)
         #expect(raw[0] == 0x60) // TReq + XO, NO EOM
         #expect(raw[1] == 0xFF) // Quantum 8 bitmap
-        let hdr = PAPATPHeader.parse(raw)
+        let hdr = ATPHeader(data: raw)
         #expect(hdr?.isRequest == true)
         #expect(hdr?.isExactlyOnce == true)
         #expect(hdr?.isEndOfMessage == false)
@@ -307,7 +307,7 @@ struct PAPProtocolTests {
         let packets = PAPWire.buildDataPackets(transactionID: 0x0055, connID: 9, payload: payload, eof: true)
         #expect(packets.count == 3)
 
-        let parsed = packets.compactMap { PAPATPHeader.parse($0).flatMap(PAPWire.parseData) }
+        let parsed = packets.compactMap { ATPHeader(data: $0).flatMap(PAPWire.parseData) }
         #expect(parsed.count == 3)
         #expect(parsed[0].sequenceIndex == 0)
         #expect(parsed[0].payload.count == 512)
@@ -330,15 +330,15 @@ struct PAPProtocolTests {
         // 0-byte Data with EOF = true is valid
         let zeroEOF = PAPWire.buildDataPackets(transactionID: 0x0056, connID: 9, payload: Data(), eof: true)
         #expect(zeroEOF.count == 1)
-        let zParsed = PAPATPHeader.parse(zeroEOF[0]).flatMap(PAPWire.parseData)
+        let zParsed = ATPHeader(data: zeroEOF[0]).flatMap(PAPWire.parseData)
         #expect(zParsed == PAPDataPacket(connID: 9, sequenceIndex: 0, eof: true, endOfMessage: true, payload: Data()))
 
         // Reject packets claiming > 512 bytes payload
-        let oversized = PAPATPHeader(
-            control: PAPATPControl.responseControl(endOfMessage: true),
+        let oversized = ATPHeader(
+            control: ATPPacketBuilder.responseControlByte(endOfMessage: true),
             bitmapOrSeq: 0,
             transactionID: 1,
-            userBytes: (9, PAPFunction.data.rawValue, 0, 0),
+            userBytes: ATPHeader.userBytes(9, PAPFunction.data.rawValue, 0, 0),
             payload: Data(repeating: 0x41, count: 513)
         )
         #expect(PAPWire.parseData(oversized) == nil)
@@ -348,7 +348,7 @@ struct PAPProtocolTests {
     func testControlAndStatusPackets() {
         // Tickle: ALO (0x40), bitmap 0, U = [connID, 5, 0, 0]
         let tickleRaw = PAPWire.buildTickle(transactionID: 10, connID: 33)
-        let tickle = PAPATPHeader.parse(tickleRaw)
+        let tickle = ATPHeader(data: tickleRaw)
         #expect(tickle?.control == 0x40)
         #expect(tickle?.bitmapOrSeq == 0x00)
         #expect(tickle?.connID == 33)
@@ -356,12 +356,12 @@ struct PAPProtocolTests {
         #expect(tickle?.payload.isEmpty == true)
 
         // CloseConn & CloseConnReply
-        let closeReq = PAPATPHeader.parse(PAPWire.buildCloseConn(transactionID: 11, connID: 33))
+        let closeReq = ATPHeader(data: PAPWire.buildCloseConn(transactionID: 11, connID: 33))
         #expect(closeReq?.isRequest == true)
         #expect(closeReq?.papFunction == .closeConn)
         #expect(closeReq?.connID == 33)
 
-        let closeRep = PAPATPHeader.parse(PAPWire.buildCloseConnReply(transactionID: 11, connID: 33))
+        let closeRep = ATPHeader(data: PAPWire.buildCloseConnReply(transactionID: 11, connID: 33))
         #expect(closeRep?.isResponse == true)
         #expect(closeRep?.isEndOfMessage == true)
         #expect(closeRep?.papFunction == .closeConnReply)
@@ -369,15 +369,15 @@ struct PAPProtocolTests {
 
         // SendStatus: U0 MUST be 0, U1 = 8
         let sendStatusRaw = PAPWire.buildSendStatus(transactionID: 0x0077)
-        let sendStatus = PAPATPHeader.parse(sendStatusRaw)
-        #expect(sendStatus?.userByte0 == 0x00)
+        let sendStatus = ATPHeader(data: sendStatusRaw)
+        #expect(sendStatus?.userByte(0) == 0x00)
         #expect(sendStatus?.papFunction == .sendStatus)
         #expect(sendStatus?.payload.isEmpty == true)
 
         // Status: U0 MUST be 0, U1 = 9, 4 unused zero bytes before Pascal string
         let statusRaw = PAPWire.buildStatus(transactionID: 0x0077, status: "status: idle")
-        let statusHdr = PAPATPHeader.parse(statusRaw)
-        #expect(statusHdr?.userByte0 == 0x00)
+        let statusHdr = ATPHeader(data: statusRaw)
+        #expect(statusHdr?.userByte(0) == 0x00)
         #expect(statusHdr?.papFunction == .status)
         #expect(Array(statusHdr!.payload.prefix(4)) == [0x00, 0x00, 0x00, 0x00])
         #expect(statusHdr!.payload[4] == UInt8("status: idle".count))
@@ -386,17 +386,17 @@ struct PAPProtocolTests {
 
         // Binary ImageWriter II / LQ status bitmask (2 raw bytes `[0x80, 0x00]` after length 0x02)
         let iwStatusRaw = PAPWire.buildStatus(transactionID: 0x0078, statusBytes: ImageWriterStatusBitmask.idleColor)
-        let iwStatusHdr = PAPATPHeader.parse(iwStatusRaw)
+        let iwStatusHdr = ATPHeader(data: iwStatusRaw)
         #expect(Array(iwStatusHdr!.payload) == [0x00, 0x00, 0x00, 0x00, 0x02, 0x80, 0x00])
         let parsedIWStatus = iwStatusHdr.flatMap(PAPWire.parseStatus)
         #expect(parsedIWStatus?.rawStatus == Data([0x80, 0x00]))
 
         // Non-zero U0 on Status must be rejected
-        let badStatus = PAPATPHeader(
-            control: PAPATPControl.responseControl(endOfMessage: true),
+        let badStatus = ATPHeader(
+            control: ATPPacketBuilder.responseControlByte(endOfMessage: true),
             bitmapOrSeq: 0,
             transactionID: 1,
-            userBytes: (0x01, PAPFunction.status.rawValue, 0, 0),
+            userBytes: ATPHeader.userBytes(0x01, PAPFunction.status.rawValue, 0, 0),
             payload: Data([0, 0, 0, 0, 2, 0x4F, 0x4B])
         )
         #expect(PAPWire.parseStatus(badStatus) == nil)
@@ -1384,7 +1384,7 @@ struct PAPProtocolTests {
             while ContinuousClock.now < deadline {
                 if let dgram = try await rawSock.readDDP() {
                     if dgram.protocolType == PAPConstants.ddpProtocolType,
-                       let hdr = PAPATPHeader.parse(dgram.payload),
+                       let hdr = ATPHeader(data: dgram.payload),
                        hdr.transactionID == tid,
                        hdr.connID == connID,
                        let reply = PAPWire.parseOpenConnReply(hdr) {
@@ -1440,7 +1440,7 @@ struct PAPProtocolTests {
         while ContinuousClock.now < deadline {
             if let dgram = try await rawSock.readDDP() {
                 if dgram.protocolType == PAPConstants.ddpProtocolType,
-                   let hdr = PAPATPHeader.parse(dgram.payload),
+                   let hdr = ATPHeader(data: dgram.payload),
                    hdr.transactionID == 103,
                    hdr.connID == 0x5B,
                    let reply = PAPWire.parseOpenConnReply(hdr) {

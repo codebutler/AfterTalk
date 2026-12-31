@@ -125,14 +125,6 @@ public enum AFPFuseReconnectError: Error, LocalizedError, Sendable, Equatable {
     }
 }
 
-/// Which errors mean that the session to the server is gone.
-public enum AFPFuseReconnect {
-    /// See ``AFPConnectionLoss/isLoss(_:)``, which the macOS mount uses as well.
-    public static func isConnectionLossError(_ error: any Error) -> Bool {
-        AFPConnectionLoss.isLoss(error)
-    }
-}
-
 /// Result produced by a completed single-flight reconnect.
 ///
 /// Carries the monotonically increasing `generation` counter alongside the newly

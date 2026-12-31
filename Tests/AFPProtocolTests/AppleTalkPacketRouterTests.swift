@@ -43,7 +43,7 @@ struct AppleTalkPacketFilterTests {
             destinationNet: 0,
             destinationNode: 100,
             destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: Data()
         )
         #expect(AppleTalkPacketFilter.isSelfEcho(datagram: datagram, localNode: 42))
@@ -58,7 +58,7 @@ struct AppleTalkPacketFilterTests {
             destinationNet: 0,
             destinationNode: 100,
             destinationSocket: 2,
-            protocolType: ATPConstants.protocolType,
+            protocolType: DDPConstants.protocolATP,
             payload: Data()
         )
         #expect(!AppleTalkPacketFilter.isSelfEcho(datagram: datagram, localNode: 100))

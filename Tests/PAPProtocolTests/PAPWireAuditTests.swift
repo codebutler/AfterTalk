@@ -188,12 +188,12 @@ struct PAPWireAuditTests {
         try #require(await io.waitForSent(count: 2))
         let sent = await io.sent
         try #require(sent.count >= 2)
-        let openReplyHdr = try #require(PAPATPHeader.parse(sent[0].payload))
+        let openReplyHdr = try #require(ATPHeader(data: sent[0].payload))
         let openReply = try #require(PAPWire.parseOpenConnReply(openReplyHdr))
         #expect(openReply.result == .noError)
         #expect(openReply.serverSocket == 240, "Single-socket-bound PAPServer MUST advertise Rs == SLS (240)")
 
-        let sendDataHdr = try #require(PAPATPHeader.parse(sent[1].payload))
+        let sendDataHdr = try #require(ATPHeader(data: sent[1].payload))
         #expect(sendDataHdr.papFunction == .sendData)
 
         // Client replies with Data(EOF=true) addressed to Rs == 240, then waits event-driven

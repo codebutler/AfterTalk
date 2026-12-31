@@ -9,6 +9,7 @@ public import FoundationEssentials
 public import Foundation
 #endif
 public import AppleTalkCore
+import AFPProtocol
 public import Utilities
 
 /// Configuration for an AFP server

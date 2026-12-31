@@ -395,7 +395,7 @@ public actor AFPFuseFileSystem {
         do {
             return try await operation()
         } catch {
-            guard isReconnectEnabled, AFPFuseReconnect.isConnectionLossError(error) else {
+            guard isReconnectEnabled, AFPConnectionLoss.isLoss(error) else {
                 throw error
             }
             // Mark dirty and clear stale server fork bindings immediately before awaiting reconnect
@@ -520,7 +520,7 @@ public actor AFPFuseFileSystem {
             let entry = makeEntryOut(for: item)
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: entry.encode())
         } catch {
-            if !AFPFuseReconnect.isConnectionLossError(error) && !(error is AFPFuseReconnectError) {
+            if !AFPConnectionLoss.isLoss(error) && !(error is AFPFuseReconnectError) {
                 cache.remove(parentAFPDirID: parentAFPDirID, name: afpName)
             }
             return encodeAFPError(error, unique: header.unique, name: afpName)

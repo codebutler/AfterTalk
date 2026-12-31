@@ -183,11 +183,11 @@ struct ASPProtocolAuditTests {
 
         // Open session from workstation 100.42:130 with WSS = 130
         let openUB: UInt32 = (UInt32(ASPConstants.functionOpen) << 24) | (UInt32(130) << 16) | UInt32(ASPConstants.version)
-        let openReq = ASPServer.requestPacket(transactionID: 0x0010, userBytes: openUB, exactlyOnce: true, bitmap: 0x01)
+        let openReq = ATPPacketBuilder.requestPacket(transactionID: 0x0010, userBytes: openUB, payload: Data(), exactlyOnce: true, bitmap: 0x01)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 130,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: openReq
+            protocolType: DDPConstants.protocolATP, payload: openReq
         ))
 
         let opened = await io.waitForSent(count: 1)
@@ -200,11 +200,11 @@ struct ASPProtocolAuditTests {
 
         // Inject workstation SPTickle (func 5, ALO 0x40, bitmap 0x00)
         let tickleUB: UInt32 = (UInt32(ASPConstants.functionTickle) << 24) | (UInt32(sessionID) << 16)
-        let tickleReq = ASPServer.requestPacket(transactionID: 0x0011, userBytes: tickleUB, exactlyOnce: false, bitmap: 0x00)
+        let tickleReq = ATPPacketBuilder.requestPacket(transactionID: 0x0011, userBytes: tickleUB, payload: Data(), exactlyOnce: false, bitmap: 0x00)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 131,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: tickleReq
+            protocolType: DDPConstants.protocolATP, payload: tickleReq
         ))
 
         try await Task.sleep(for: .milliseconds(100))
@@ -234,11 +234,11 @@ struct ASPProtocolAuditTests {
         defer { Task { await server.stopListening() } }
 
         let openUB: UInt32 = (UInt32(ASPConstants.functionOpen) << 24) | (UInt32(130) << 16) | UInt32(ASPConstants.version)
-        let openReq = ASPServer.requestPacket(transactionID: 0x0020, userBytes: openUB, exactlyOnce: true, bitmap: 0x01)
+        let openReq = ATPPacketBuilder.requestPacket(transactionID: 0x0020, userBytes: openUB, payload: Data(), exactlyOnce: true, bitmap: 0x01)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 130,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: openReq
+            protocolType: DDPConstants.protocolATP, payload: openReq
         ))
         try #require(await io.waitForSent(count: 1))
         _ = await sessionTask.value
@@ -273,22 +273,22 @@ struct ASPProtocolAuditTests {
         defer { Task { await server.stopListening() } }
 
         let openUB: UInt32 = (UInt32(ASPConstants.functionOpen) << 24) | (UInt32(130) << 16) | UInt32(ASPConstants.version)
-        let openReq = ASPServer.requestPacket(transactionID: 0x0030, userBytes: openUB, exactlyOnce: true, bitmap: 0x01)
+        let openReq = ATPPacketBuilder.requestPacket(transactionID: 0x0030, userBytes: openUB, payload: Data(), exactlyOnce: true, bitmap: 0x01)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 130,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: openReq
+            protocolType: DDPConstants.protocolATP, payload: openReq
         ))
         let session = try #require(await sessionTask.value)
         let sessionID = session.sessionID
 
         // 1. Send XO command with TID 0x5555 and reply with "FIRST"
         let cmdUB1: UInt32 = (UInt32(ASPConstants.functionCommand) << 24) | (UInt32(sessionID) << 16) | 1
-        let xoReq = ASPServer.requestPacket(transactionID: 0x5555, userBytes: cmdUB1, exactlyOnce: true, bitmap: 0x01, payload: Data([0x10]))
+        let xoReq = ATPPacketBuilder.requestPacket(transactionID: 0x5555, userBytes: cmdUB1, payload: Data([0x10]), exactlyOnce: true, bitmap: 0x01)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 130,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: xoReq
+            protocolType: DDPConstants.protocolATP, payload: xoReq
         ))
         let cmd1 = try await session.receiveCommand()
         #expect(cmd1.commandCode == 0x10)
@@ -297,11 +297,11 @@ struct ASPProtocolAuditTests {
 
         // 2. Send ALO (XO=0) command with the SAME TID 0x5555 -> MUST NOT return cached "FIRST"
         let cmdUB2: UInt32 = (UInt32(ASPConstants.functionCommand) << 24) | (UInt32(sessionID) << 16) | 2
-        let aloReq = ASPServer.requestPacket(transactionID: 0x5555, userBytes: cmdUB2, exactlyOnce: false, bitmap: 0x01, payload: Data([0x11]))
+        let aloReq = ATPPacketBuilder.requestPacket(transactionID: 0x5555, userBytes: cmdUB2, payload: Data([0x11]), exactlyOnce: false, bitmap: 0x01)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 130,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: aloReq
+            protocolType: DDPConstants.protocolATP, payload: aloReq
         ))
         let cmd2 = try await session.receiveCommand()
         #expect(cmd2.commandCode == 0x11)
@@ -311,6 +311,90 @@ struct ASPProtocolAuditTests {
         #expect(sent.count == 1)
         #expect(sent.first?.payload.dropFirst(8) == Data("SECOND".utf8))
 
+        await server.stopListening()
+    }
+
+    @Test("A command dropped because too many wait is taken when the Mac repeats it, and a repeated OpenSess gets the same session")
+    func droppedCommandIsTakenLater() async throws {
+        let io = AuditASPIO()
+        let server = try await ASPServer(name: "AuditASP", interface: "ltoudp", localNode: 1, network: 100, ioFactory: { io })
+        let sessionTask = Task<(any AFPServerSession)?, Never> {
+            for await s in server.incomingSessions { return s }
+            return nil
+        }
+        try await server.startListening()
+        defer { Task { await server.stopListening() } }
+        func inject(_ payload: Data) async {
+            await io.inject(AppleTalkDatagram(
+                sourceNet: 100, sourceNode: 42, sourceSocket: 130,
+                destinationNet: 100, destinationNode: 1, destinationSocket: 250,
+                protocolType: DDPConstants.protocolATP, payload: payload
+            ))
+        }
+        let open = ATPPacketBuilder.requestPacket(
+            transactionID: 0x0040, userBytes: ATPHeader.userBytes(ASPConstants.functionOpen, 130, 1, 0),
+            payload: Data(), exactlyOnce: true, bitmap: 1
+        )
+        await inject(open)
+        let session = try #require(await sessionTask.value)
+        try #require(await io.waitForSent(count: 1))
+
+        func command(_ number: UInt8) -> Data {
+            ATPPacketBuilder.requestPacket(
+                transactionID: 0x5000 + UInt16(number),
+                userBytes: ATPHeader.userBytes(ASPConstants.functionCommand, session.sessionID, 0, number),
+                payload: Data([number]), exactlyOnce: true, bitmap: 1
+            )
+        }
+        // 64 commands may wait; the 65th is dropped.
+        for number in 1...65 as ClosedRange<UInt8> { await inject(command(number)) }
+        // The repeated OpenSess is answered after all of them were taken.
+        await inject(open)
+        try #require(await io.waitForSent(count: 2))
+        let sent = await io.sent
+        #expect(sent[1].payload == sent[0].payload)
+
+        for number in 1...64 as ClosedRange<UInt8> {
+            #expect(try await session.receiveCommand().commandCode == number)
+            try await session.sendResponse(.success(Data()))
+        }
+        await inject(command(65))
+        #expect(try await session.receiveCommand().commandCode == 65)
+        await server.stopListening()
+    }
+
+    @Test("An OpenSess never gets the kept reply of a command with the same transaction ID")
+    func openSessionDoesNotGetCommandReply() async throws {
+        let io = AuditASPIO()
+        let server = try await ASPServer(name: "AuditASP", interface: "ltoudp", localNode: 1, network: 100, ioFactory: { io })
+        let sessionTask = Task<(any AFPServerSession)?, Never> {
+            for await s in server.incomingSessions { return s }
+            return nil
+        }
+        try await server.startListening()
+        defer { Task { await server.stopListening() } }
+        func inject(id: UInt16, userBytes: UInt32) async {
+            await io.inject(AppleTalkDatagram(
+                sourceNet: 100, sourceNode: 42, sourceSocket: 130,
+                destinationNet: 100, destinationNode: 1, destinationSocket: 250,
+                protocolType: DDPConstants.protocolATP,
+                payload: ATPPacketBuilder.requestPacket(
+                    transactionID: id, userBytes: userBytes, payload: Data([1]), exactlyOnce: true, bitmap: 1
+                )
+            ))
+        }
+        let open = ATPHeader.userBytes(ASPConstants.functionOpen, 130, 1, 0)
+        await inject(id: 1, userBytes: open)
+        let session = try #require(await sessionTask.value)
+        await inject(id: 2, userBytes: ATPHeader.userBytes(ASPConstants.functionCommand, session.sessionID, 0, 1))
+        _ = try await session.receiveCommand()
+        try await session.sendResponse(.success(Data("SECRET".utf8)))
+        try #require(await io.waitForSent(count: 2))
+
+        await inject(id: 2, userBytes: open)
+        try #require(await io.waitForSent(count: 3))
+        let reply = try #require(ATPHeader(data: await io.sent[2].payload))
+        #expect(reply.payload.isEmpty)
         await server.stopListening()
     }
 
@@ -335,8 +419,8 @@ struct ASPProtocolAuditTests {
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 130,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType,
-            payload: ASPServer.requestPacket(transactionID: 0x0040, userBytes: openUB, exactlyOnce: true, bitmap: 0x01)
+            protocolType: DDPConstants.protocolATP,
+            payload: ATPPacketBuilder.requestPacket(transactionID: 0x0040, userBytes: openUB, payload: Data(), exactlyOnce: true, bitmap: 0x01)
         ))
         let session = try #require(await sessionTask.value)
         let sessionID = session.sessionID
@@ -352,8 +436,8 @@ struct ASPProtocolAuditTests {
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 140,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType,
-            payload: ASPServer.requestPacket(transactionID: 0x0041, userBytes: writeUB, exactlyOnce: true, bitmap: 0x01, payload: writePayload)
+            protocolType: DDPConstants.protocolATP,
+            payload: ATPPacketBuilder.requestPacket(transactionID: 0x0041, userBytes: writeUB, payload: writePayload, exactlyOnce: true, bitmap: 0x01)
         ))
 
         let receiveTask = Task { try await session.receiveCommand() }
@@ -367,12 +451,12 @@ struct ASPProtocolAuditTests {
 
         // Responder replies from a distinct ATP responding socket (155) with packet 0 + STS bit (0x88)!
         let part0 = Data(repeating: 0x41, count: kATPMaxPayloadSize)
-        var resp0 = Data([0x80 | ATPConstants.sendTransmissionStatusBit, 0, UInt8(wcTID >> 8), UInt8(wcTID & 0xFF), 0, 0, 0, 0])
+        var resp0 = Data([0x80 | ATPPacketBuilder.sendTransmissionStatusBit, 0, UInt8(wcTID >> 8), UInt8(wcTID & 0xFF), 0, 0, 0, 0])
         resp0.append(part0)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 155,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: resp0
+            protocolType: DDPConstants.protocolATP, payload: resp0
         ))
 
         // STS triggers an immediate second WriteContinue with bitmap 0x02 (use generous event-driven
@@ -386,12 +470,12 @@ struct ASPProtocolAuditTests {
 
         // Send final packet 1 with EOM from responder socket 155
         let part1 = Data(repeating: 0x42, count: 600 - kATPMaxPayloadSize)
-        var resp1 = Data([0x80 | ATPConstants.endOfMessageBit, 1, UInt8(wcTID >> 8), UInt8(wcTID & 0xFF), 0, 0, 0, 0])
+        var resp1 = Data([0x80 | ATPPacketBuilder.endOfMessageBit, 1, UInt8(wcTID >> 8), UInt8(wcTID & 0xFF), 0, 0, 0, 0])
         resp1.append(part1)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 42, sourceSocket: 155,
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
-            protocolType: ATPConstants.protocolType, payload: resp1
+            protocolType: DDPConstants.protocolATP, payload: resp1
         ))
 
         let cmd = try await receiveTask.value
@@ -403,7 +487,7 @@ struct ASPProtocolAuditTests {
         try #require(sentAfterEOM.count >= 3)
         let trel = sentAfterEOM[2]
         try #require(trel.payload.count >= 1)
-        #expect(trel.payload[0] == ATPConstants.releaseControl)
+        #expect(trel.payload[0] == ATPPacketBuilder.releaseControl)
         #expect(trel.destination == AppleTalkAddress(network: 100, node: 42, socket: 155))
 
         await server.stopListening()
@@ -465,7 +549,7 @@ struct ASPProtocolAuditTests {
         negOffsetRead.append(contentsOf: be32(UInt32(bitPattern: Int32(-1))))
         negOffsetRead.append(contentsOf: be32(10))
         let r1 = try await sendCmd(negOffsetRead)
-        #expect(r1.errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(r1.errorCode == AFPResultCode.paramErr.rawValue)
 
         // 2. FPRead with negative reqCount (-1) -> must return kFPParamErr (-5019), NOT allocate NSUIntegerMax
         var negCountRead = Data([0x1B, 0x00])
@@ -473,7 +557,7 @@ struct ASPProtocolAuditTests {
         negCountRead.append(contentsOf: be32(0))
         negCountRead.append(contentsOf: be32(UInt32(bitPattern: Int32(-1))))
         let r2 = try await sendCmd(negCountRead)
-        #expect(r2.errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(r2.errorCode == AFPResultCode.paramErr.rawValue)
 
         // 3. FPWriteExt with offset = Int64.max - 5 and 6 bytes -> must return kFPParamErr (-5019), NOT overflow trap
         var overflowWrite = Data([0x3D, 0x00])
@@ -481,19 +565,19 @@ struct ASPProtocolAuditTests {
         overflowWrite.append(contentsOf: be64(UInt64(bitPattern: Int64.max - 5)))
         overflowWrite.append(contentsOf: be64(6))
         let r3 = try await sendCmd(overflowWrite, writeData: Data(repeating: 0x55, count: 6))
-        #expect(r3.errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(r3.errorCode == AFPResultCode.paramErr.rawValue)
 
         // 4. FPMapID with UID 0xFFFF_FFFE (-2 nobody) -> must return kFPItemNotFound, NOT WASI trap
         var mapID = Data([0x15, 0x01])
         mapID.append(contentsOf: be32(0xFFFF_FFFE))
         let r4 = try await sendCmd(mapID)
-        #expect(r4.errorCode == AFPServerResultCode.itemNotFound.rawValue)
+        #expect(r4.errorCode == AFPResultCode.itemNotFound.rawValue)
 
         // 5. FPGetSessionToken with idLen = 0xFFFF_FFFF -> must return kFPParamErr
         var badToken = Data([0x40, 0x00, 0x00, 0x01])
         badToken.append(contentsOf: be32(0xFFFF_FFFF))
         let r5 = try await sendCmd(badToken)
-        #expect(r5.errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(r5.errorCode == AFPResultCode.paramErr.rawValue)
 
         // 6. Sliced Data (startIndex != 0) on handleFlushFork / handleCloseFork must not trap
         let paddedFlushFork = Data([0xFF, 0xFF, 0x0B, 0x00] + be16(forkRef))

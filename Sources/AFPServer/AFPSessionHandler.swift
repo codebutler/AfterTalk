@@ -341,7 +341,7 @@ public actor AFPSessionHandler {
             return
         }
         draining = true
-        await session.beginDrain(reply: AFPServerResultCode.serverGoingDown.rawValue)
+        await session.beginDrain(reply: AFPResultCode.serverGoingDown.rawValue)
         if replyPending {
             let timer = Task { [weak self] in
                 try? await Task.sleep(for: replyTimeout)
@@ -434,14 +434,14 @@ public actor AFPSessionHandler {
         // only FPChangePassword (0x24) and FPLogout (0x14) are allowed; any other command returns ParamErr (-5019).
         if awaitingPasswordChange {
             guard code == 0x24 || code == 0x14 else {
-                return .error(AFPServerResultCode.paramErr.rawValue)
+                return .error(AFPResultCode.paramErr.rawValue)
             }
             return await dispatch(code, command)
         }
 
         // Nothing but login runs before the session is authenticated.
         guard isLoggedIn || Self.preLoginCommands.contains(code) else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
+            return .error(AFPResultCode.userNotAuth.rawValue)
         }
         return await dispatch(code, command)
     }
@@ -571,7 +571,7 @@ public actor AFPSessionHandler {
             return await handleGetComment(command.payload)
         default:
             logger.warning("Unsupported AFP command: 0x\(code.hex(2))")
-            return .error(AFPServerResultCode.callNotSupported.rawValue)
+            return .error(AFPResultCode.callNotSupported.rawValue)
         }
     }
 
@@ -648,11 +648,11 @@ public actor AFPSessionHandler {
     /// Result code for mutations targeting a read-only volume:
     /// `kFPAccessDenied (-5000)` on AFP 1.1 (before `-5031` existed) and
     /// `kFPVolLocked (-5031)` on AFP 2.0+ (*Inside AppleTalk, 2nd Ed.* Ch. 13, Appendix C p. C-16).
-    var readOnlyVolumeError: AFPServerResultCode {
+    var readOnlyVolumeError: AFPResultCode {
         isAFP11 ? .accessDenied : .volLocked
     }
 
-    func r(_ code: AFPServerResultCode) -> AFPServerResponse { .error(code.rawValue) }
+    func r(_ code: AFPResultCode) -> AFPServerResponse { .error(code.rawValue) }
 
     /// The client's result for a failed call: a volume's AFP result code
     /// as it is, but never a number that is not one (an embedder's status,
@@ -662,9 +662,9 @@ public actor AFPSessionHandler {
     /// On AFP 1.1 sessions, AFP 2.0-introduced lock codes (`kFPVolLocked -5031`
     /// and `kFPObjectLocked -5032`) are downgraded to `kFPAccessDenied (-5000)`
     /// per *Inside AppleTalk, 2nd Ed.* Ch. 13 Appendix C p. C-16.
-    func failure(_ error: any Error, default code: AFPServerResultCode = .miscErr) -> AFPServerResponse {
+    func failure(_ error: any Error, default code: AFPResultCode = .miscErr) -> AFPServerResponse {
         if let volumeError = error as? AFPVolumeError {
-            guard let valid = AFPServerResultCode(rawValue: volumeError.resultCode), valid != .noError else { return r(.miscErr) }
+            guard let valid = AFPResultCode(serverError: volumeError.resultCode) else { return r(.miscErr) }
             if isAFP11 && (valid == .volLocked || valid == .objectLocked) {
                 return r(.accessDenied)
             }

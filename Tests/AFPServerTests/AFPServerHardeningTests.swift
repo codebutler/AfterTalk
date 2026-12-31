@@ -18,7 +18,7 @@ struct AFPServerHardeningTests {
     private func write(_ text: String, _ url: URL) throws { try Data(text.utf8).write(to: url) }
 
     private func expectError(
-        _ code: AFPServerResultCode, sourceLocation: SourceLocation = #_sourceLocation, _ body: () async throws -> Void
+        _ code: AFPResultCode, sourceLocation: SourceLocation = #_sourceLocation, _ body: () async throws -> Void
     ) async {
         do {
             try await body()

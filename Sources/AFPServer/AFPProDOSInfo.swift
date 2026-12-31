@@ -362,6 +362,21 @@ public struct AFPProDOSInfo: Sendable, Equatable {
         return AFPProDOSInfo(fileType: 0x00, auxType: 0x0000)
     }
 
+    /// Derive `AFPProDOSInfo` for a file, falling back to its name when it has no Finder type.
+    ///
+    /// Files copied from an archive or a Linux folder have no type. ProDOS 8 will only start a program
+    /// of type `$FF` (SYS), and its own convention names those programs `*.SYSTEM` (*ProDOS 8 Technical
+    /// Reference Manual*, "Writing a ProDOS System Program"; they load at `$2000`); the kernel itself is `PRODOS`. Without
+    /// the type, Apple's File Server Log On V1.5 stops with "This path does not contain a ProDOS 8
+    /// startup application".
+    public static func derived(fromFinderInfo finderInfo: Data, fileName: String) -> AFPProDOSInfo {
+        let name = fileName.uppercased()
+        if !finderInfo.prefix(8).contains(where: { $0 != 0 }), name == "PRODOS" || name.hasSuffix(".SYSTEM") {
+            return AFPProDOSInfo(fileType: 0xFF, auxType: 0x2000)
+        }
+        return derivedFromFinderInfo(finderInfo)
+    }
+
     /// Derive a 32-byte Macintosh `FinderInfo` block from this `AFPProDOSInfo` per the
     /// ProDOS-to-Finder mapping table in *Inside AppleTalk, Second Edition* Ch. 13 p. 13-19,
     /// preserving bytes `8..<32` (Finder flags, coordinates, FXInfo) from `existingFinderInfo`.
