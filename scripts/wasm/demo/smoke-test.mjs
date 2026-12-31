@@ -1108,6 +1108,12 @@ export async function runSmokeTest(opts) {
         }
       }
     }
+    for (const id of titlebarStates.slice(1).map((t) => t.focusedId)) { // TEMPORARY: proof for the pull request
+      await page.evaluate((w) => window.afterTalkDemo.focusWindow(w), id);
+      await sleep(1000);
+      const shot = (await page.screenshot({ type: 'jpeg', quality: 60 })).toString('base64');
+      for (let i = 0; i < shot.length; i += 4000) console.log(`SHOT ${id} ${shot.slice(i, i + 4000)}`);
+    }
     console.log(`==> Titlebar buttons verified (${JSON.stringify(titlebarStates)})`);
 
     // 6. Clean idle settling: stop all emulators and verify pulses/LEDs/needsAnimationFrame
