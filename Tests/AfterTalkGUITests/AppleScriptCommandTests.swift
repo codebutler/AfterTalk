@@ -26,7 +26,8 @@ import Testing
         try process.run()
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        #expect(Array(data) == Array((texts.joined(separator: "\n") + "\n").utf8))
+        // `Process` may pass "ü" as two code points, which `String` counts as the same text.
+        #expect(String(decoding: data, as: UTF8.self) == texts.joined(separator: "\n") + "\n")
     }
     #endif
 }
