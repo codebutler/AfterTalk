@@ -1,0 +1,729 @@
+// P2PHostilePeerTests.swift
+// Regression tests for input from hostile peers and relays (`docs/P2P_PROTOCOL.md` §2.4, §3, §7).
+
+import Testing
+import Foundation
+import Crypto
+import AFPServer
+import AppleTalkCore
+@testable import AppleTalkP2P
+import AppleTalkRouter
+
+private func identity(_ byte: UInt8) throws -> NodeIdentity {
+    try NodeIdentity(seed: Data(repeating: byte, count: 32))
+}
+
+private func range(_ start: UInt16, _ end: UInt16) -> AppleTalkNetworkRange {
+    AppleTalkNetworkRange(start: start, end: end)
+}
+
+private func datagram(from network: UInt16, node: UInt8 = 5, protocolType: UInt8 = 4, payload: Data = Data([1, 2, 3])) -> Data {
+    DDPHelper.buildLongHeader(
+        destination: AppleTalkAddress(network: 40000, node: 1, socket: 200),
+        source: AppleTalkAddress(network: network, node: node, socket: 201),
+        protocolType: protocolType,
+        payload: payload
+    )
+}
+
+private func poll(_ condition: @Sendable () async -> Bool) async -> Bool {
+    for _ in 0..<400 {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return false
+}
+
+/// What `P2PAppleTalkService` reported about a peer's networks.
+private final class OwnRangeReports: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reports: [(ranges: [AppleTalkNetworkRange], own: AppleTalkNetworkRange?)] = []
+    func append(_ ranges: [AppleTalkNetworkRange], _ own: AppleTalkNetworkRange?) { lock.withLock { reports.append((ranges, own)) } }
+    var last: (ranges: [AppleTalkNetworkRange], own: AppleTalkNetworkRange?)? { lock.withLock { reports.last } }
+}
+
+@Suite("P2P Hostile Peer: Network Ownership")
+struct P2PNetworkOwnershipTests {
+    private func makeService() async -> (P2PAppleTalkService, InMemoryPeerChannelLink) {
+        let service = P2PAppleTalkService(virtualNetwork: 40000)
+        let (near, far) = InMemoryPeerChannelLink.makePair(peerA: "aa", peerB: "bb")
+        await service.attachPeer(
+            peerID: "bb", displayName: "B", isPublicGuest: true, remoteVirtualNetwork: 50000,
+            policy: PortForwardingPolicy(), link: near
+        )
+        return (service, far)
+    }
+
+    @Test("Only datagrams from networks the peer owns are accepted")
+    func sourceFilter() async throws {
+        let (service, far) = await makeService()
+        // Net 0, unadvertised, and invalid nodes come first; only the last one is legitimate.
+        for bad in [datagram(from: 0), datagram(from: 1234), datagram(from: 50000, node: 0), datagram(from: 50000, node: 255)] {
+            try await far.sendDDP(bad)
+        }
+        try await far.sendDDP(datagram(from: 50000, node: 9))
+        let received = try await service.readDDP()
+        #expect(received?.sourceNet == 50000)
+        #expect(received?.sourceNode == 9)
+        await service.close()
+    }
+
+    @Test("NBP tuples do not make a network the peer's")
+    func nbpTupleIsNotAnAdvertisement() async throws {
+        let (service, far) = await makeService()
+        // LkUp-Reply naming 77.3 from a legitimate source.
+        var nbp = Data([0x31, 0x01, 0x00, 77, 3, 200, 0])
+        for field in ["X", "AFPServer", "*"] { nbp.append(UInt8(field.utf8.count)); nbp.append(contentsOf: field.utf8) }
+        try await far.sendDDP(datagram(from: 50000, protocolType: 2, payload: nbp))
+        _ = try await service.readDDP()
+        #expect(await service.resolveOrigin(for: AppleTalkAddress(network: 77, node: 3, socket: 0)) == nil)
+        await service.close()
+    }
+
+    @Test("An advertised local-looking network is aliased and attributed to the peer")
+    func advertisedNetworkIsAliased() async throws {
+        let (service, far) = await makeService()
+        let advert = P2PControlMessage.routesSync(routes: [
+            P2PRouteAdvertisement(networkStart: 1, networkEnd: 5, distance: 1, zones: ["Z"]),
+            P2PRouteAdvertisement(networkStart: 40000, networkEnd: 40000, distance: 1, zones: ["Z"]),
+        ])
+        try await far.sendControl(JSONEncoder().encode(advert))
+        // The peer's own network, 1-5, and the one that collides with this node's.
+        #expect(await poll { await service.occupiedRanges(excludingPeer: "none").count == 4 })
+        #expect(await service.resolveOrigin(for: AppleTalkAddress(network: 3, node: 1, socket: 0)) == nil)
+        #expect(await service.resolveOrigin(for: AppleTalkAddress(network: 40000, node: 1, socket: 0)) == nil)
+        try await far.sendDDP(datagram(from: 3))
+        let net = try #require(try await service.readDDP()).sourceNet
+        #expect(net > 5 && net != 40000)
+        #expect(await service.resolveOrigin(for: AppleTalkAddress(network: net, node: 5, socket: 0))?.peerID == "bb")
+        await service.close()
+    }
+
+    @Test("A peer's own network is reported while it is attached, whatever it advertises")
+    func ownNetworkReport() async throws {
+        let reports = OwnRangeReports()
+        let service = P2PAppleTalkService(virtualNetwork: 40000)
+        await service.setPeerRangesCallback { _, ranges, own in reports.append(ranges, own) }
+        let (near, far) = InMemoryPeerChannelLink.makePair(peerA: "aa", peerB: "bb")
+        await service.attachPeer(
+            peerID: "bb", displayName: "B", isPublicGuest: true, remoteVirtualNetwork: 50000,
+            policy: PortForwardingPolicy(), link: near
+        )
+        let own = AppleTalkNetworkRange(start: 50000, end: 50000)
+        #expect(reports.last?.own == own)
+        try await far.sendControl(JSONEncoder().encode(P2PControlMessage.routesSync(routes: [
+            P2PRouteAdvertisement(networkStart: 20000, networkEnd: 20005, distance: 1, zones: ["Z"]),
+        ])))
+        #expect(await poll { reports.last?.ranges.count == 2 })
+        #expect(reports.last?.own == own)
+        await service.detachPeer(peerID: "bb")
+        #expect(reports.last?.ranges.isEmpty == true)
+        #expect(reports.last?.own == nil)
+        await service.close()
+    }
+
+    @Test("A bridged peer's router may use its own network for NBP and ZIP only")
+    func routerPortSourceFilter() async throws {
+        let peer = try identity(9)
+        let (near, far) = InMemoryPeerChannelLink.makePair(peerA: "aa", peerB: peer.peerID)
+        let port = P2PRouterPort(
+            peerID: peer.peerID, displayName: "B", policy: .trustedPeer(allowLocalLANBridge: true), link: near,
+            localPeerID: "aa", localDisplayName: "A", localZoneName: "Z", localVirtualNetwork: 40000
+        )
+        let (packets, continuation) = AsyncStream.makeStream(of: IncomingRouterPacket.self)
+        _ = try await port.open(
+            onPacket: { continuation.yield($0) },
+            onExteriorEvent: { _ in },
+            exportRoutesAndZones: { ([], [:]) }
+        )
+        let advert = P2PControlMessage.routesSync(routes: [
+            P2PRouteAdvertisement(networkStart: 200, networkEnd: 205, distance: 1, zones: ["Z"]),
+        ])
+        try await far.sendControl(JSONEncoder().encode(advert))
+        #expect(await poll { await port.ownsLocalNetwork(200) })
+
+        let own = peer.defaultVirtualNetwork
+        // ATP (3) from the router's network, then a network nobody advertised, are dropped.
+        for (network, type) in [(own, 3), (300, 2), (0, 2), (own, 2), (own, 6), (205, 3)] as [(UInt16, UInt8)] {
+            try await far.sendDDP(datagram(from: network, protocolType: type))
+        }
+        var received: [[UInt16]] = []
+        for await packet in packets {
+            received.append([packet.datagram.source.network, UInt16(packet.datagram.protocolType)])
+            if packet.datagram.source.network == 205 { break }
+        }
+        #expect(received == [[own, 2], [own, 6], [205, 3]])
+        #expect(await !port.ownsLocalNetwork(own))
+        await port.close()
+    }
+
+    @Test("Two peers with the same LAN numbers that connect together get different aliases")
+    func simultaneousPeersNeverShareAnAlias() async throws {
+        // The router's table still shows only the local cable when both ports choose.
+        let registry = NetworkAliasRegistry()
+        var ports: [P2PRouterPort] = []
+        var remotes: [InMemoryPeerChannelLink] = []
+        for seed in [11, 12] as [UInt8] {
+            let peer = try identity(seed)
+            let (near, far) = InMemoryPeerChannelLink.makePair(peerA: "aa", peerB: peer.peerID)
+            let port = P2PRouterPort(
+                peerID: peer.peerID, displayName: "P\(seed)", policy: .trustedPeer(allowLocalLANBridge: true), link: near,
+                localPeerID: "aa", localDisplayName: "A", localZoneName: "Z", localVirtualNetwork: 40000,
+                aliasRegistry: registry, occupiedRangesProvider: { [range(100, 100)] }
+            )
+            _ = try await port.open(onPacket: { _ in }, onExteriorEvent: { _ in }, exportRoutesAndZones: { ([], [:]) })
+            ports.append(port)
+            remotes.append(far)
+        }
+        let advert = try JSONEncoder().encode(P2PControlMessage.routesSync(routes: [
+            P2PRouteAdvertisement(networkStart: 100, networkEnd: 100, distance: 1, zones: ["Z"]),
+        ]))
+        for remote in remotes { try await remote.sendControl(advert) }
+        for port in ports { #expect(await poll { await !port.activeAliases().isEmpty }) }
+        let first = await ports[0].activeAliases().map(\.localAliasRange)
+        let second = await ports[1].activeAliases().map(\.localAliasRange)
+        #expect(Set(first + second) == [range(40000, 40000), range(40001, 40001)])
+
+        // A closed port gives its range back, and a repeated advertisement keeps the alias.
+        await ports[0].close()
+        #expect(registry.updateMappings(
+            of: NetworkNumberRemapper(), portID: "new", remoteRanges: [range(100, 100)], occupiedRanges: [range(100, 100)]
+        ).map(\.localAliasRange) == first)
+        try await remotes[1].sendControl(advert)
+        try await remotes[1].sendControl(JSONEncoder().encode(P2PControlMessage.keepalive))
+        #expect(await ports[1].activeAliases().map(\.localAliasRange) == second)
+        await ports[1].close()
+    }
+
+    @Test("Unread datagrams are bounded, oldest dropped first")
+    func pendingQueueIsBounded() async throws {
+        let (service, far) = await makeService()
+        let total = P2PAppleTalkService.maxPendingDatagrams + 50
+        for i in 0..<total {
+            try await far.sendDDP(datagram(from: 50000, payload: Data([UInt8(i >> 8), UInt8(i & 0xFF)])))
+            if i % 100 == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let first = try #require(try await service.readDDP())
+        #expect(first.payload == Data([0, 50]))
+        await service.close()
+    }
+
+    @Test("A colliding range without a free alias is not mapped")
+    func exhaustedRemapper() {
+        let remapper = NetworkNumberRemapper()
+        let aliases = remapper.updateMappings(remoteRanges: [range(100, 105)], occupiedRanges: [range(1, 65534)])
+        #expect(aliases.isEmpty)
+        #expect(!remapper.hasMapping(forRemoteNetwork: 100))
+    }
+
+    @Test("A departed peer's sessions do not become local LAN sessions")
+    func originAfterDisconnect() {
+        let table = PeerOriginTable()
+        let address = AppleTalkAddress(network: 50000, node: 1, socket: 0)
+        table.setServiceRanges([range(50000, 50000)], for: "bb")
+        #expect(table.resolve(address) == .p2pPublicGuest(peerID: "bb", displayName: "Guest"))
+        table.setOrigin(.p2pTrusted(peerID: "bb", displayName: "B"), for: "bb")
+        #expect(table.resolve(address) == .p2pTrusted(peerID: "bb", displayName: "B"))
+        table.remove(peerID: "bb")
+        table.setServiceRanges([], for: "bb")
+        #expect(table.resolve(address) == .p2pTrusted(peerID: "bb", displayName: "B"))
+        #expect(table.resolve(AppleTalkAddress(network: 7, node: 1, socket: 0)) == .localLAN)
+    }
+}
+
+@Suite("P2P Hostile Peer: Signaling")
+struct P2PHostileSignalingTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    @Test("Schnorr verification accepts own signatures and the BIP-340 vector, and rejects changes")
+    func schnorrVerify() throws {
+        // BIP-340 test vector 0 (secret key 3, message and aux all zero).
+        let secret = Data(repeating: 0, count: 31) + Data([3])
+        let message = Data(repeating: 0, count: 32)
+        let pub = try #require(Data(p2pHexString: "F9308A019258C31049344F85F89D5229B531C845836F99B08601F113BCE036F9"))
+        let expected = try #require(Data(p2pHexString:
+            "E907831F80848D1069A5371B402410364BDF1C5F8307B0084C55F1CE2DCA8215"
+            + "25F66A4A85EA8B71E482A74F382D2CE5EBEEE8FDB2172F477DF4900D310536C0"))
+        #expect(Secp256k1Schnorr.xOnlyPublicKey(fromSecret: secret) == pub)
+        #expect(Secp256k1Schnorr.sign(message32: message, secretKey: secret, auxRand: message) == expected)
+        #expect(Secp256k1Schnorr.verify(signature: expected, message32: message, xOnlyPublicKey: pub))
+        for index in [0, 40] {
+            var bad = expected
+            bad[index] ^= 1
+            #expect(!Secp256k1Schnorr.verify(signature: bad, message32: message, xOnlyPublicKey: pub))
+        }
+        #expect(!Secp256k1Schnorr.verify(signature: expected, message32: Data(repeating: 1, count: 32), xOnlyPublicKey: pub))
+        #expect(!Secp256k1Schnorr.verify(signature: expected, message32: message, xOnlyPublicKey: Data(repeating: 0xFF, count: 32)))
+    }
+
+    @Test("A Nostr event counts only with the id and signature of its content")
+    func nostrEventVerification() throws {
+        let secret = Data(repeating: 7, count: 32)
+        let content = "quote \" slash / back \\ line\n control \u{1} \u{7F} \u{2028} é"
+        let frame = try #require(NostrEventBuilder.makeSignedEventFrame(secretKey32: secret, kind: 30078, topicTag: "t", content: content)).frame
+        let array = try #require(try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [Any])
+        let event = try #require(array[1] as? [String: Any])
+        func relayFrame(_ changes: [String: Any]) throws -> String {
+            let changed = event.merging(changes) { $1 }
+            return String(decoding: try JSONSerialization.data(withJSONObject: ["EVENT", "sub", changed]), as: UTF8.self)
+        }
+        #expect(NostrEventBuilder.verifyEventFrame(try relayFrame([:])))
+        #expect(!NostrEventBuilder.verifyEventFrame(try relayFrame(["content": "forged"])))
+        #expect(!NostrEventBuilder.verifyEventFrame(try relayFrame(["sig": String(repeating: "0", count: 128)])))
+        #expect(!NostrEventBuilder.verifyEventFrame(try relayFrame(["id": String(repeating: "0", count: 64)])))
+    }
+
+    @Test("An inbox message is valid only for its recipient, in its lifetime and with its fields intact")
+    func inboxMessage() throws {
+        let alice = try identity(1), bob = try identity(2), eve = try identity(3)
+        func make(_ kind: TrustInboxKind = .trustAccepted, invite: String? = nil, pow: Int = 0) throws -> SignedInboxMessage {
+            try SignedInboxMessage(
+                kind: kind, identity: alice, recipientPeerID: bob.peerID, displayName: "A", zoneName: "Z",
+                inviteToken: invite, powDifficulty: pow, now: now
+            )
+        }
+        let message = try make()
+        #expect(message.verify(recipientPeerID: bob.peerID, now: now))
+        #expect(!message.verify(recipientPeerID: eve.peerID, now: now))
+        #expect(!message.verify(recipientPeerID: bob.peerID, now: now + 8 * 24 * 3600))
+        #expect(!message.verify(recipientPeerID: bob.peerID, now: now - 301))
+        #expect(!(try make(.publicHello)).verify(recipientPeerID: bob.peerID, now: now + 301))
+        for (kind, invite) in [(TrustInboxKind.publicHello, nil), (.trustRequest, "guess")] as [(TrustInboxKind, String?)] {
+            #expect(try make(kind, invite: invite, pow: 8).verify(recipientPeerID: bob.peerID, minRequestPowDifficulty: 8, now: now))
+            #expect(try !make(kind, invite: invite).verify(recipientPeerID: bob.peerID, minRequestPowDifficulty: 30, now: now))
+        }
+        // Text moved from one field to the next, and version 1.
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any])
+        json["displayName"] = "AZ"
+        json["zoneName"] = ""
+        let moved = try JSONDecoder().decode(SignedInboxMessage.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(!moved.verify(recipientPeerID: bob.peerID, now: now))
+        json["version"] = 1
+        let old = try JSONDecoder().decode(SignedInboxMessage.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(!old.verify(recipientPeerID: bob.peerID, now: now))
+        // The first format had no version and named no recipient.
+        json["version"] = nil
+        json["toPeerID"] = nil
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(SignedInboxMessage.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+    }
+
+    @Test("A presence card without a valid signature is refused")
+    func unsignedCard() throws {
+        let card = try SignedDirectoryCard(
+            identity: identity(1), displayName: "A", zoneName: "Z", note: "", accessMode: "public", services: [],
+            powDifficulty: 0, now: now
+        )
+        #expect(card.verify(minPowDifficulty: 0, now: now))
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(card)) as? [String: Any])
+        json["signatureHex"] = ""
+        let unsigned = try JSONDecoder().decode(SignedDirectoryCard.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(!unsigned.verify(minPowDifficulty: 0, now: now))
+        json["signatureHex"] = nil
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(SignedDirectoryCard.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+    }
+
+    @Test("Swift signs the same inbox and event bytes as the browser")
+    func inboxGoldenVector() throws {
+        // Values produced by `createSignedInboxMessage` in scripts/wasm/demo/p2p-crypto.mjs.
+        let alice = try identity(7), bob = try identity(0x11)
+        let message = try SignedInboxMessage(
+            kind: .trustRequest, identity: alice, recipientPeerID: bob.peerID, displayName: "Alice é", zoneName: "Zone",
+            note: "a|b", inviteToken: "tok", viaDirectory: true, powDifficulty: 8, now: now
+        )
+        #expect(message.powNonce == 241)
+        let signature = "027ec7b5962d29d67281a98ab8a80131e57af8ba2fd0a87966721ac154878853ad84972de0cb9937efa74e3dc98d1693053456df1d8b9f5fb190733752a5b906"
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any]
+        var fromBrowser = try #require(json)
+        fromBrowser["signatureHex"] = signature
+        let decoded = try JSONDecoder().decode(SignedInboxMessage.self, from: JSONSerialization.data(withJSONObject: fromBrowser))
+        #expect(decoded.verify(recipientPeerID: bob.peerID, minRequestPowDifficulty: 8, now: now))
+    }
+
+    @Test("Pairwise signals expire, and one without a timestamp is refused")
+    func pairwiseFreshness() throws {
+        func signal(_ timestamp: String) throws -> PairwiseSignalMessage {
+            try JSONDecoder().decode(PairwiseSignalMessage.self, from: Data(
+                "{\"kind\":\"bye\",\"fromPeerID\":\"aa\",\"sessionNonce\":\"n\"\(timestamp)}".utf8))
+        }
+        #expect(try signal(",\"timestamp\":1800000000").isFresh(now: now))
+        #expect(try !signal(",\"timestamp\":1799999699").isFresh(now: now))
+        #expect(try !signal(",\"timestamp\":1800000301").isFresh(now: now))
+        #expect(try !signal(",\"timestamp\":-9223372036854775808").isFresh(now: now))
+        #expect(throws: DecodingError.self) { try signal("") }
+    }
+
+    @Test("Hex decoding accepts digits only and a peer ID has one spelling")
+    func hexDecoding() throws {
+        #expect(Data(p2pHexString: "+a-b") == nil)
+        #expect(Data(p2pHexString: "0Af9") == Data([0x0A, 0xF9]))
+        let peerID = try identity(1).peerID
+        #expect(Data(canonicalPeerID: peerID) != nil)
+        #expect(Data(canonicalPeerID: peerID.uppercased()) == nil)
+        #expect(Data(canonicalPeerID: " " + peerID) == nil)
+    }
+
+    @Test("TURN credentials with URL characters are encoded")
+    func turnURL() {
+        let turn = TURNServerConfig(host: "turn.example", port: 3478, username: "u:1", password: "p@/ü?")
+        #expect(WebRTCDataChannelTransport.turnURL(for: turn) == "turn:u%3A1:p%40%2F%C3%BC%3F@turn.example:3478")
+    }
+}
+
+@Suite("P2P Hostile Peer: Trust Store and Files")
+struct P2PTrustStoreHardeningTests {
+    private func temporaryDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("aft-p2p-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func permissions(_ url: URL) throws -> Int? {
+        try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+    }
+
+    @discardableResult
+    private func request(_ store: TrustStore, _ id: String, _ policy: RequestPrivacyPolicy = .directoryAndCodes, viaDirectory: Bool = false) -> IncomingRequestDisposition {
+        store.recordIncomingRequest(
+            peerID: id, encryptionPublicKeyHex: id, displayName: id, zoneName: "", note: "",
+            inviteToken: nil, privacyPolicy: policy, viaDirectory: viaDirectory
+        )
+    }
+
+    @Test("Waiting requests are limited and the oldest is dropped")
+    func pendingLimit() {
+        let store = TrustStore(storageURL: nil)
+        for i in 0...TrustStore.maxPendingIncomingRequests { request(store, "peer\(i)") }
+        let ids = store.incomingRequests.map(\.peerID)
+        #expect(ids.count == TrustStore.maxPendingIncomingRequests)
+        #expect(!ids.contains("peer0"))
+        #expect(ids.first == "peer\(TrustStore.maxPendingIncomingRequests)")
+    }
+
+    @Test("Codes and invites only ignores requests from the Directory")
+    func codesAndInvitesOnly() {
+        let store = TrustStore(storageURL: nil)
+        request(store, "a", .codesAndInvitesOnly, viaDirectory: true)
+        #expect(store.incomingRequests.isEmpty)
+        request(store, "a", .codesAndInvitesOnly)
+        #expect(store.incomingRequests.count == 1)
+    }
+
+    @Test("An inbox message is handled once and never after a newer one, also after a restart")
+    func inboxReplay() throws {
+        let url = try temporaryDirectory().appendingPathComponent("peers.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = TrustStore(storageURL: url)
+        #expect(store.markInboxMessageHandled(peerID: "a", timestamp: 10, signatureHex: "s1"))
+        #expect(store.markInboxMessageHandled(peerID: "a", timestamp: 10, signatureHex: "s2"))
+        let reopened = TrustStore(storageURL: url)
+        #expect(!reopened.markInboxMessageHandled(peerID: "a", timestamp: 10, signatureHex: "S1"))
+        #expect(!reopened.markInboxMessageHandled(peerID: "a", timestamp: 9, signatureHex: "s3"))
+        #expect(reopened.markInboxMessageHandled(peerID: "a", timestamp: 11, signatureHex: "s3"))
+        #expect(reopened.markInboxMessageHandled(peerID: "b", timestamp: 1, signatureHex: "s1"))
+        #expect(try permissions(url) == 0o600)
+    }
+
+    @Test("A damaged trust file is kept and reported")
+    func damagedTrustFile() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("peers.json")
+        try Data("{ damaged".utf8).write(to: url)
+        let store = TrustStore(storageURL: url)
+        #expect(store.lastStorageError != nil)
+        request(store, "a")
+        #expect(store.lastStorageError != nil)
+        #expect(try Data(contentsOf: url.appendingPathExtension("unreadable")) == Data("{ damaged".utf8))
+    }
+
+    @Test("A damaged identity file is not replaced, and a new one is private")
+    func identityFile() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("identity.json")
+        let created = try NodeIdentity.loadOrCreate(at: url)
+        #expect(try permissions(url) == 0o600)
+        #expect(try NodeIdentity.loadOrCreate(at: url).peerID == created.peerID)
+        try Data("damaged".utf8).write(to: url)
+        #expect(throws: P2PIdentityError.self) { try NodeIdentity.loadOrCreate(at: url) }
+        #expect(try Data(contentsOf: url) == Data("damaged".utf8))
+    }
+}
+
+@Suite("P2P Hostile Peer: Links and Guests", .serialized)
+struct P2PLinkAndGuestTests {
+    /// Records what a node publishes, and can keep it from the others.
+    private final class RecordingSignaling: SignalingTransport, @unchecked Sendable {
+        private let client: InMemorySignalingClient
+        private let lock = NSLock()
+        private var published: [(topic: String, content: String)] = []
+        private var blocked = false
+
+        init(_ client: InMemorySignalingClient) { self.client = client }
+
+        var events: AsyncStream<SignalingEvent> { client.events }
+        func block() { lock.withLock { blocked = true } }
+        func contents(_ topic: String) -> [String] {
+            lock.withLock { published.filter { $0.topic == topic }.map(\.content) }
+        }
+
+        func start() async { await client.start() }
+        func stop() async { await client.stop() }
+        func subscribe(topicTag: String, since: Int64?) async { await client.subscribe(topicTag: topicTag, since: since) }
+        func unsubscribe(topicTag: String) async { await client.unsubscribe(topicTag: topicTag) }
+        func connectedRelayCount() async -> Int { await client.connectedRelayCount() }
+        func publish(topicTag: String, content: String, ephemeral: Bool) async throws {
+            let pass = lock.withLock {
+                published.append((topicTag, content))
+                return !blocked
+            }
+            if pass { try await client.publish(topicTag: topicTag, content: content, ephemeral: ephemeral) }
+        }
+    }
+
+    private func manager(
+        _ identity: NodeIdentity, store: TrustStore = TrustStore(storageURL: nil), signaling: any SignalingTransport,
+        visibility: PeerVisibility = .unlisted
+    ) -> P2PManager {
+        P2PManager(
+            identity: identity, trustStore: store,
+            config: P2PNodeConfig(displayName: "T", zoneName: "Z", visibility: visibility, powDifficulty: 0),
+            signaling: signaling, enableSTUN: false
+        )
+    }
+
+    private func store(trusting peer: NodeIdentity) -> TrustStore {
+        let store = TrustStore(storageURL: nil)
+        _ = store.recordIncomingRequest(
+            peerID: peer.peerID, encryptionPublicKeyHex: peer.encryptionPublicKey.p2pHexString, displayName: "P",
+            zoneName: "Z", note: "", inviteToken: nil, privacyPolicy: .directoryAndCodes
+        )
+        store.approveIncoming(peerID: peer.peerID)
+        return store
+    }
+
+    private func isConnected(_ manager: P2PManager, to peer: NodeIdentity) async -> Bool {
+        await manager.snapshot().connectionStates[peer.peerID]?.isConnected == true
+    }
+
+    private func sendInbox(
+        _ kind: TrustInboxKind, from sender: NodeIdentity, to host: NodeIdentity, via client: InMemorySignalingClient
+    ) async throws {
+        let message = try SignedInboxMessage(
+            kind: kind, identity: sender, recipientPeerID: host.peerID, displayName: "G", zoneName: "Z", powDifficulty: 0
+        )
+        let sealed = try NodeIdentity.seal(plaintext: JSONEncoder().encode(message), toRecipientEncryptionKey: host.encryptionPublicKey)
+        try await client.publish(
+            topicTag: TrysteroTopics.inboxTag(for: host.peerID), content: sealed.base64EncodedString(), ephemeral: true
+        )
+    }
+
+    @Test("Replayed and expired signals, and a bye for another session, do not touch the link")
+    func signalReplay() async throws {
+        // The peer is the one whose offers win, so the node answers each of them.
+        let pair = [try identity(105), try identity(106)]
+        let peer = TrysteroTopics.isInitiator(localPeerID: pair[0].peerID, remotePeerID: pair[1].peerID) ? pair[0] : pair[1]
+        let host = peer.peerID == pair[0].peerID ? pair[1] : pair[0]
+        let topic = TrysteroTopics.pairwiseTopicHash(host.peerID, peer.peerID)
+        let key = try peer.derivePairwiseKey(peerEncryptionPublicKey: host.encryptionPublicKey)
+        let hub = InMemorySignalingHub()
+        let signaling = RecordingSignaling(await hub.makeClient())
+        let node = manager(host, store: store(trusting: peer), signaling: signaling)
+        await node.start()
+        let sender = await hub.makeClient()
+        await sender.start()
+        let transport = WebRTCDataChannelTransport(
+            localPeerID: peer.peerID, remotePeerID: host.peerID, sessionNonce: "x", enableSTUN: false, bindAddress: "127.0.0.1"
+        )
+        let sdp = try await transport.createOfferSDP(gatherTimeoutMs: 1200)
+
+        func signal(_ kind: PairwiseSignalMessage.Kind, _ nonce: String, age: TimeInterval = 0) throws -> String {
+            try PairwiseSignalMessage(
+                kind: kind, fromPeerID: peer.peerID, sessionNonce: nonce, sdp: kind == .offer ? sdp : nil,
+                now: Date(timeIntervalSinceNow: -age)
+            ).encrypt(with: key)
+        }
+        func send(_ content: String) async throws { try await sender.publish(topicTag: topic, content: content, ephemeral: true) }
+        /// Sends a trust request and waits for it: everything sent before has then been handled.
+        var requests = 0
+        func handled() async throws -> Bool {
+            requests += 1
+            let expected = requests
+            try await sendInbox(.trustRequest, from: identity(UInt8(110 + expected)), to: host, via: sender)
+            return await poll { await node.snapshot().incomingRequests.count == expected }
+        }
+        @Sendable func answers() -> [String] {
+            signaling.contents(topic).compactMap { try? PairwiseSignalMessage.decrypt($0, with: key) }
+                .filter { $0.kind == .answer }.map(\.sessionNonce)
+        }
+        @Sendable func hasLink() async -> Bool { await node.snapshot().connectionStates[peer.peerID] != nil }
+
+        try await send(signal(.offer, "expired", age: 360))
+        let first = try signal(.offer, "one")
+        try await send(first)
+        #expect(await poll { answers() == ["one"] })
+        try await send(signal(.offer, "two"))
+        #expect(await poll { answers() == ["one", "two"] })
+        try await send(first)
+        #expect(try await handled())
+        try await Task.sleep(for: .seconds(1))
+        #expect(answers() == ["one", "two"], "a replayed offer was answered")
+
+        try await send(signal(.bye, "one"))
+        try await send(signal(.bye, "two", age: 360))
+        #expect(try await handled())
+        #expect(await hasLink())
+        try await send(signal(.bye, "two"))
+        #expect(await poll { await !hasLink() })
+        await node.stop()
+        await sender.stop()
+        await transport.close()
+    }
+
+    @Test("Guests are limited, expire without a connection, and leave when Public ends")
+    func guestLimit() async throws {
+        let hub = InMemorySignalingHub()
+        let host = try identity(100)
+        let node = manager(host, signaling: await hub.makeClient(), visibility: .publicOpen)
+        await node.start()
+        let sender = await hub.makeClient()
+        await sender.start()
+        func send(_ kind: TrustInboxKind, from number: UInt8) async throws {
+            try await sendInbox(kind, from: identity(number), to: host, via: sender)
+        }
+        for number in 1...UInt8(P2PManager.maxInboundGuests + 4) { try await send(.publicHello, from: number) }
+        // Messages are handled in order, so all guests were considered once this one shows up.
+        try await send(.trustRequest, from: 90)
+        #expect(await poll { await node.snapshot().incomingRequests.count == 1 })
+        #expect(await poll { await node.snapshot().activeGuestPeerIDs.count == P2PManager.maxInboundGuests })
+
+        await node.recoverLinks(guestTimeout: .seconds(3600))
+        #expect(await node.snapshot().activeGuestPeerIDs.count == P2PManager.maxInboundGuests)
+        await node.recoverLinks(guestTimeout: .zero)
+        #expect(await node.snapshot().connectionStates.isEmpty)
+
+        try await send(.publicHello, from: 50)
+        #expect(await poll { await node.snapshot().activeGuestPeerIDs.count == 1 })
+        await node.setVisibility(.unlisted)
+        #expect(await node.snapshot().connectionStates.isEmpty)
+        await node.stop()
+        await sender.stop()
+    }
+
+    @Test("A trusted link that failed is offered again and comes back")
+    func linkRecovery() async throws {
+        let hub = InMemorySignalingHub()
+        let alice = try identity(101), bob = try identity(102)
+        let pairTopic = TrysteroTopics.pairwiseTopicHash(alice.peerID, bob.peerID)
+        let aliceSignaling = RecordingSignaling(await hub.makeClient())
+        let bobSignaling = RecordingSignaling(await hub.makeClient())
+        let aliceNode = manager(alice, store: store(trusting: bob), signaling: aliceSignaling)
+        let bobNode = manager(bob, store: store(trusting: alice), signaling: bobSignaling)
+        await aliceNode.start()
+        await bobNode.start()
+        #expect(await poll {
+            let a = await isConnected(aliceNode, to: bob), b = await isConnected(bobNode, to: alice)
+            return a && b
+        })
+
+        // Bob disappears without a `bye`.
+        bobSignaling.block()
+        await bobNode.stop()
+        #expect(await poll { await !isConnected(aliceNode, to: bob) })
+        let sent = aliceSignaling.contents(pairTopic).count
+        await aliceNode.recoverLinks(grace: .seconds(3600))
+        #expect(await aliceNode.snapshot().connectionStates[bob.peerID] == .offline)
+        await aliceNode.restartAllTransports()
+        #expect(await poll { aliceSignaling.contents(pairTopic).count > sent })
+
+        let bobAgain = manager(bob, store: store(trusting: alice), signaling: await hub.makeClient())
+        await bobAgain.start()
+        #expect(await poll {
+            let a = await isConnected(aliceNode, to: bob), b = await isConnected(bobAgain, to: alice)
+            return a && b
+        })
+        await aliceNode.stop()
+        await bobAgain.stop()
+    }
+
+    private func transportPair() throws -> (WebRTCDataChannelTransport, WebRTCDataChannelTransport) {
+        let alice = try identity(103).peerID, bob = try identity(104).peerID
+        func make(_ local: String, _ remote: String) -> WebRTCDataChannelTransport {
+            WebRTCDataChannelTransport(
+                localPeerID: local, remotePeerID: remote, sessionNonce: "n", enableSTUN: false, bindAddress: "127.0.0.1"
+            )
+        }
+        return (make(alice, bob), make(bob, alice))
+    }
+
+    @Test("Messages on an ordered channel arrive in order", .timeLimit(.minutes(1)))
+    func messageOrder() async throws {
+        let (alice, bob) = try transportPair()
+        let answer = try await bob.acceptOfferAndCreateAnswerSDP(alice.createOfferSDP(gatherTimeoutMs: 1200), gatherTimeoutMs: 1200)
+        try await alice.applyAnswerSDP(answer)
+        #expect(await poll {
+            let a = await alice.connectionState().isConnected, b = await bob.connectionState().isConnected
+            return a && b
+        })
+        let expected = (0..<3000).map { "message \($0)" }
+        let receiver = Task {
+            var received: [String] = []
+            for await message in bob.incomingControl {
+                received.append(String(decoding: message, as: UTF8.self))
+                if received.count == expected.count { break }
+            }
+            return received
+        }
+        for message in expected { try await alice.sendControl(Data(message.utf8)) }
+        let received = await receiver.value
+        #expect(received == expected)
+        await alice.close()
+        await bob.close()
+    }
+
+    @Test("Unread admin data is limited and closes the connection, read data is not limited", .timeLimit(.minutes(1)))
+    func inboundLimit() async throws {
+        let (alice, bob) = try transportPair()
+        let answer = try await bob.acceptOfferAndCreateAnswerSDP(alice.createOfferSDP(gatherTimeoutMs: 1200), gatherTimeoutMs: 1200)
+        try await alice.applyAnswerSDP(answer)
+        #expect(await poll { await bob.connectionState().isConnected })
+        // 12 MB, more than may wait unread, passes a reader.
+        let chunk = Data(count: 100_000)
+        let reader = Task {
+            var count = 0
+            for await message in bob.incomingAdmin {
+                count += message.count
+                if count == 120 * chunk.count { break }
+            }
+            return count
+        }
+        for _ in 0..<120 { try await alice.sendAdmin(chunk) }
+        #expect(await reader.value == 120 * chunk.count)
+        #expect(await bob.connectionState().isConnected)
+        // The same amount without a reader does not.
+        for _ in 0..<120 { try? await alice.sendAdmin(chunk) }
+        #expect(await poll { await bob.connectionState() == .offline })
+        await bob.close()
+        var kept = 0
+        for await message in bob.incomingAdmin { kept += message.count }
+        #expect(kept <= 8 * 1024 * 1024)
+        await alice.close()
+    }
+
+    @Test("An offer with very many rid attributes is parsed in reasonable time")
+    func ridAttributes() async throws {
+        let (alice, bob) = try transportPair()
+        let attributes = (0..<60_000).map { "k\($0)=1" }.joined(separator: ";")
+        let offer = try await alice.createOfferSDP(gatherTimeoutMs: 1200) + "a=rid:x send \(attributes)\r\n"
+        let start = ContinuousClock.now
+        _ = try await bob.acceptOfferAndCreateAnswerSDP(offer, gatherTimeoutMs: 1200)
+        #expect(ContinuousClock.now - start < .seconds(10))
+        await alice.close()
+        await bob.close()
+    }
+}

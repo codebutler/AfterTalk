@@ -25,7 +25,6 @@
 public import FoundationEssentials
 #else
 public import Foundation
-import Dispatch
 #if canImport(CoreGraphics)
 import CoreGraphics
 #endif
@@ -144,6 +143,11 @@ public struct AirPrintRenderedJob: Equatable, Sendable {
 /// Pure-Swift rendering and conversion pipeline transforming incoming AirPrint / IPP jobs
 /// into native wire streams for Classic AppleTalk printers.
 public enum AirPrintJobRenderer {
+    /// Most pages rendered from one job.
+    private static let pageLimits = RasterJobLimits(maxPages: 500, maxTotalPixels: 500 * 2_550 * 4_200)
+    /// Largest wire stream produced for one job. LocalTalk carries this in more than two hours.
+    private static let maxWireBytes = 256 * 1_048_576
+
     /// Render `documentData` asynchronously off Swift's cooperative thread pool so heavy
     /// rasterization, dithering, or PDF subprocess helpers never starve the executor.
     public static func renderAsync(
@@ -162,21 +166,15 @@ public enum AirPrintJobRenderer {
             colorMode: colorMode
         )
         #else
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    let rendered = try render(
-                        documentData: documentData,
-                        declaredMimeType: declaredMimeType,
-                        title: title,
-                        targetPrinterType: targetPrinterType,
-                        colorMode: colorMode
-                    )
-                    continuation.resume(returning: rendered)
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+        // Cancelling the calling task (Cancel-Job) stops the conversion and its helper tool.
+        return try await PrintToolRunner.runBlocking {
+            try render(
+                documentData: documentData,
+                declaredMimeType: declaredMimeType,
+                title: title,
+                targetPrinterType: targetPrinterType,
+                colorMode: colorMode
+            )
         }
         #endif
     }
@@ -252,26 +250,28 @@ public enum AirPrintJobRenderer {
                 )
             }
             // Zero-dependency fallback on macOS: rasterize PDF via CoreGraphics -> PostScript image.
-            if let pages = rasterizePDFData(documentData, dpi: 150), !pages.isEmpty {
-                let ps = encodePagesAsPostScript(pages, title: title, colorMode: colorMode)
-                return AirPrintRenderedJob(
-                    wireData: ps,
-                    sourceFormat: .pdf,
-                    pageCount: pages.count,
-                    summary: "PDF (\(pages.count)p) -> PostScript raster"
-                )
+            let ps = try encodePostScript(title: title, colorMode: colorMode) { onPage in
+                try forEachPage(documentData: documentData, format: .pdf, dpi: 150, onPage: onPage)
             }
-            #endif
+            return AirPrintRenderedJob(
+                wireData: ps.data,
+                sourceFormat: .pdf,
+                pageCount: ps.pageCount,
+                summary: "PDF (\(ps.pageCount)p) -> PostScript raster"
+            )
+            #else
             throw AirPrintRenderError.pdfRenderingUnavailable
+            #endif
 
         case .urf, .pwgRaster, .png, .jpeg:
-            let pages = try decodeRasterPages(documentData: documentData, format: format)
-            let ps = encodePagesAsPostScript(pages, title: title, colorMode: colorMode)
+            let ps = try encodePostScript(title: title, colorMode: colorMode) { onPage in
+                try forEachPage(documentData: documentData, format: format, dpi: 150, onPage: onPage)
+            }
             return AirPrintRenderedJob(
-                wireData: ps,
+                wireData: ps.data,
                 sourceFormat: format,
-                pageCount: pages.count,
-                summary: "\(format.rawValue) (\(pages.count)p) -> PostScript"
+                pageCount: ps.pageCount,
+                summary: "\(format.rawValue) (\(ps.pageCount)p) -> PostScript"
             )
 
         case .unknown:
@@ -329,34 +329,10 @@ public enum AirPrintJobRenderer {
             targetDPI = 150
         }
 
-        let pages: [RasterPage]
-        switch format {
-        case .urf, .pwgRaster, .png, .jpeg:
-            pages = try decodeRasterPages(documentData: documentData, format: format)
-        case .pdf:
-            #if !os(WASI)
-            guard let rendered = rasterizePDFData(documentData, dpi: targetDPI), !rendered.isEmpty else {
-                throw AirPrintRenderError.pdfRenderingUnavailable
-            }
-            pages = rendered
-            #else
-            throw AirPrintRenderError.pdfRenderingUnavailable
-            #endif
-        case .postscript:
-            #if !os(WASI)
-            guard let rendered = rasterizePostScriptData(documentData, dpi: targetDPI), !rendered.isEmpty else {
-                throw AirPrintRenderError.pdfRenderingUnavailable
-            }
-            pages = rendered
-            #else
-            throw AirPrintRenderError.pdfRenderingUnavailable
-            #endif
-        case .plainText, .unknown:
-            throw AirPrintRenderError.unsupportedDocumentFormat(format.rawValue)
-        }
-
+        // Convert each page before decoding the next, so only one full-size page is in memory.
         var combined = Data()
-        for page in pages {
+        var pageCount = 0
+        try forEachPage(documentData: documentData, format: format, dpi: targetDPI) { page in
             let scaled = resamplePage(page, maxWidth: targetWidth, targetDPI: targetDPI)
             let dithered = floydSteinbergDither(scaled, colorMode: colorMode)
             let encoded: Data
@@ -383,65 +359,107 @@ public enum AirPrintJobRenderer {
                 encoded = encodePagesAsPostScript([dithered], title: "AirPrint", colorMode: colorMode)
             }
             combined.append(encoded)
+            pageCount += 1
+            try checkWireSize(combined)
         }
 
         return AirPrintRenderedJob(
             wireData: combined,
             sourceFormat: format,
-            pageCount: pages.count,
-            summary: "\(format.rawValue) (\(pages.count)p) -> \(targetPrinterType.displayName)\(colorMode ? " Color" : "")"
+            pageCount: pageCount,
+            summary: "\(format.rawValue) (\(pageCount)p) -> \(targetPrinterType.displayName)\(colorMode ? " Color" : "")"
         )
     }
 
     // MARK: - Raster Decoding Helpers
 
-    private static func decodeRasterPages(
+    /// Reject a job whose converted output grows past `maxWireBytes`.
+    private static func checkWireSize(_ wire: Data) throws {
+        guard wire.count <= maxWireBytes else {
+            throw AirPrintRenderError.rasterDecodeFailed("Converted print job is too large")
+        }
+    }
+
+    /// Decode or rasterize `documentData` and hand its pages to `onPage` one at a time.
+    ///
+    /// Throws when the document has no page, exceeds `pageLimits`, or the job was cancelled.
+    private static func forEachPage(
         documentData: Data,
-        format: AirPrintDocumentFormat
-    ) throws -> [RasterPage] {
+        format: AirPrintDocumentFormat,
+        dpi: Int,
+        onPage: (RasterPage) throws -> Void
+    ) throws {
+        var pageCount = 0
+        func deliver(_ page: RasterPage) throws {
+            #if !os(WASI)
+            try PrintToolRunner.checkCancellation()
+            #endif
+            try onPage(page)
+            pageCount += 1
+        }
+
         switch format {
-        case .urf:
+        case .urf, .pwgRaster:
             do {
-                let pages = try AppleURFCodec.decode(documentData)
-                guard !pages.isEmpty else { throw AirPrintRenderError.rasterDecodeFailed("URF stream had 0 pages") }
-                return pages
-            } catch let err as AirPrintRenderError {
-                throw err
-            } catch {
+                if format == .urf {
+                    try AppleURFCodec.decode(documentData, limits: pageLimits, onPage: deliver)
+                } else {
+                    try PWGRasterCodec.decode(documentData, limits: pageLimits, onPage: deliver)
+                }
+            } catch let error as AirPrintRasterError {
                 throw AirPrintRenderError.rasterDecodeFailed(String(describing: error))
             }
-
-        case .pwgRaster:
-            do {
-                let pages = try PWGRasterCodec.decode(documentData)
-                guard !pages.isEmpty else { throw AirPrintRenderError.rasterDecodeFailed("PWG-Raster stream had 0 pages") }
-                return pages
-            } catch let err as AirPrintRenderError {
-                throw err
-            } catch {
-                throw AirPrintRenderError.rasterDecodeFailed(String(describing: error))
+            guard pageCount > 0 else {
+                throw AirPrintRenderError.rasterDecodeFailed("\(format.rawValue) stream had 0 pages")
             }
 
         case .png:
-            if let decoded = try? MacPNGDecoder.decode(documentData) {
-                var page = RasterPage(width: decoded.width, height: decoded.height, dpiX: 150, dpiY: 150)
-                page.rgba = decoded.rgba
-                page.hasInk = true
-                return [page]
+            guard let decoded = try? MacPNGDecoder.decode(documentData) else {
+                throw AirPrintRenderError.rasterDecodeFailed("Invalid PNG image")
             }
-            throw AirPrintRenderError.rasterDecodeFailed("Invalid PNG image")
+            try deliver(rasterPage(from: decoded, dpi: 150))
 
         case .jpeg:
             #if canImport(ImageIO) && canImport(CoreGraphics)
             if let page = decodeImageViaImageIO(documentData) {
-                return [page]
+                try deliver(page)
+                return
             }
             #endif
             throw AirPrintRenderError.rasterDecodeFailed("JPEG decoding unavailable on this platform")
 
-        default:
+        case .pdf, .postscript:
+            #if !os(WASI)
+            #if canImport(CoreGraphics)
+            if format == .pdf {
+                try rasterizePDFViaCoreGraphics(documentData, dpi: dpi, onPage: deliver)
+            }
+            #endif
+            if pageCount == 0 {
+                // Linux and fallback: `gs -sDEVICE=png16m` or `pdftoppm -png`.
+                try rasterizeViaExternalPNGTool(
+                    data: documentData,
+                    ext: format == .pdf ? "pdf" : "ps",
+                    dpi: dpi,
+                    onPage: deliver
+                )
+            }
+            #endif
+            guard pageCount > 0 else {
+                throw AirPrintRenderError.pdfRenderingUnavailable
+            }
+
+        case .plainText, .unknown:
             throw AirPrintRenderError.unsupportedDocumentFormat(format.rawValue)
         }
+    }
+
+    /// Wrap a decoded PNG as a page of `dpi` dots per inch.
+    private static func rasterPage(from image: DecodedPNGImage, dpi: Int) -> RasterPage {
+        var page = RasterPage(width: image.width, height: image.height, dpiX: dpi, dpiY: dpi)
+        page.rgba = image.rgba
+        page.hasInk = true
+        return page
     }
 
     // MARK: - Pure-Swift PostScript Raster Encoder (DSC 2.0 + Level 1/2 `image` / `colorimage`)
@@ -460,116 +478,101 @@ public enum AirPrintJobRenderer {
         title: String = "AirPrint Job",
         colorMode: Bool = false
     ) -> Data {
+        var body = Data()
+        for (index, page) in pages.enumerated() {
+            appendPostScriptPage(page, number: index + 1, colorMode: colorMode, to: &body)
+        }
+        return postScriptDocument(title: title, pageCount: pages.count, body: body)
+    }
+
+    /// Encode the pages that `producePages` delivers, without keeping the rasters in memory.
+    private static func encodePostScript(
+        title: String,
+        colorMode: Bool,
+        producePages: ((RasterPage) throws -> Void) throws -> Void
+    ) throws -> (data: Data, pageCount: Int) {
+        var body = Data()
+        var pageCount = 0
+        try producePages { page in
+            pageCount += 1
+            appendPostScriptPage(page, number: pageCount, colorMode: colorMode, to: &body)
+            try checkWireSize(body)
+        }
+        return (postScriptDocument(title: title, pageCount: pageCount, body: body), pageCount)
+    }
+
+    /// Wrap encoded page descriptions in the DSC 2.0 header and trailer.
+    private static func postScriptDocument(title: String, pageCount: Int, body: Data) -> Data {
         let escapedTitle = escapePostScriptLiteral(title)
-        var out = Data()
         let header = """
         %!PS-Adobe-2.0
         %%Title: (\(escapedTitle))
         %%Creator: AfterTalk AirPrint Bridge
-        %%Pages: \(pages.count)
+        %%Pages: \(pageCount)
         %%EndComments
 
         """
-        out.append(contentsOf: header.utf8)
+        var out = Data(header.utf8)
+        out.append(body)
+        out.append(contentsOf: "%%Trailer\n%%EOF\n".utf8)
+        return out
+    }
 
+    /// Append one page description (`%%Page` to `showpage`) to `out`.
+    private static func appendPostScriptPage(
+        _ rawPage: RasterPage,
+        number pageNum: Int,
+        colorMode: Bool,
+        to out: inout Data
+    ) {
         let hexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
 
-        for (index, rawPage) in pages.enumerated() {
-            let pageNum = index + 1
-            // Compute original physical page size in PostScript points (1/72 inch) BEFORE
-            // pixel downsampling so 300-DPI AirPrint URF/PWG-Raster US Letter pages
-            // (2550x3300 @ 300 DPI = 612x792 pt) stay full-size on the LaserWriter page
-            // rather than shrinking proportionally with the pixel width cap
-            // (PostScript Language Reference Manual, 2nd Ed., §4.10).
-            let rawPtW = rawPage.widthPoints
-            let rawPtH = rawPage.heightPoints
-            let scale = min(1.0, min(612.0 / max(1.0, rawPtW), 792.0 / max(1.0, rawPtH)))
-            let drawW = rawPtW * scale
-            let drawH = rawPtH * scale
-            let originX = (612.0 - drawW) * 0.5
-            let originY = (792.0 - drawH) * 0.5
+        // Compute original physical page size in PostScript points (1/72 inch) BEFORE
+        // pixel downsampling so 300-DPI AirPrint URF/PWG-Raster US Letter pages
+        // (2550x3300 @ 300 DPI = 612x792 pt) stay full-size on the LaserWriter page
+        // rather than shrinking proportionally with the pixel width cap
+        // (PostScript Language Reference Manual, 2nd Ed., §4.10).
+        let rawPtW = rawPage.widthPoints
+        let rawPtH = rawPage.heightPoints
+        let scale = min(1.0, min(612.0 / max(1.0, rawPtW), 792.0 / max(1.0, rawPtH)))
+        let drawW = rawPtW * scale
+        let drawH = rawPtH * scale
+        let originX = (612.0 - drawW) * 0.5
+        let originY = (792.0 - drawH) * 0.5
 
-            // Cap LaserWriter raster width to 1200px (mono) or 600px (color) to keep AppleTalk PAP transfer fast,
-            // scaling the resampled page's effective DPI proportionally to preserve physical dimensions.
-            let maxW = colorMode ? 600 : 1200
-            let page: RasterPage
-            if rawPage.width > maxW {
-                let effectiveDPI = max(1, Int((Double(rawPage.dpiX) * Double(maxW) / Double(rawPage.width)).rounded()))
-                page = resamplePage(rawPage, maxWidth: maxW, targetDPI: effectiveDPI)
-            } else {
-                page = rawPage
-            }
+        // Cap LaserWriter raster width to 1200px (mono) or 600px (color) to keep AppleTalk PAP transfer fast,
+        // scaling the resampled page's effective DPI proportionally to preserve physical dimensions.
+        let maxW = colorMode ? 600 : 1200
+        let page: RasterPage
+        if rawPage.width > maxW {
+            let effectiveDPI = max(1, Int((Double(rawPage.dpiX) * Double(maxW) / Double(rawPage.width)).rounded()))
+            page = resamplePage(rawPage, maxWidth: maxW, targetDPI: effectiveDPI)
+        } else {
+            page = rawPage
+        }
 
-            if colorMode {
-                let rowBytes = page.width * 3
-                let preamble = """
-                %%Page: \(pageNum) \(pageNum)
-                gsave
-                \(formatPSDouble(originX)) \(formatPSDouble(originY)) translate
-                \(formatPSDouble(drawW)) \(formatPSDouble(drawH)) scale
-                /picstr \(rowBytes) string def
-                \(page.width) \(page.height) 8 [\(page.width) 0 0 -\(page.height) 0 \(page.height)]
-                { currentfile picstr readhexstring pop } false 3 colorimage
+        if colorMode {
+            let rowBytes = page.width * 3
+            let preamble = """
+            %%Page: \(pageNum) \(pageNum)
+            gsave
+            \(formatPSDouble(originX)) \(formatPSDouble(originY)) translate
+            \(formatPSDouble(drawW)) \(formatPSDouble(drawH)) scale
+            /picstr \(rowBytes) string def
+            \(page.width) \(page.height) 8 [\(page.width) 0 0 -\(page.height) 0 \(page.height)]
+            { currentfile picstr readhexstring pop } false 3 colorimage
 
-                """
-                out.append(contentsOf: preamble.utf8)
+            """
+            out.append(contentsOf: preamble.utf8)
 
-                var hexLine: [UInt8] = []
-                hexLine.reserveCapacity(80)
-                for y in 0..<page.height {
-                    for x in 0..<page.width {
-                        let px = page.pixel(x: x, y: y)
-                        for b in [px.r, px.g, px.b] {
-                            hexLine.append(hexDigits[Int(b >> 4)])
-                            hexLine.append(hexDigits[Int(b & 0x0F)])
-                            if hexLine.count >= 78 {
-                                hexLine.append(0x0A)
-                                out.append(contentsOf: hexLine)
-                                hexLine.removeAll(keepingCapacity: true)
-                            }
-                        }
-                    }
-                }
-                if !hexLine.isEmpty {
-                    hexLine.append(0x0A)
-                    out.append(contentsOf: hexLine)
-                }
-            } else {
-                // Monochrome 1-bit Floyd-Steinberg dithered Level 1 `image` (bit 1 = white, bit 0 = black).
-                let dithered = floydSteinbergDither(page, colorMode: false)
-                let rowBytes = (dithered.width + 7) / 8
-                let preamble = """
-                %%Page: \(pageNum) \(pageNum)
-                gsave
-                \(formatPSDouble(originX)) \(formatPSDouble(originY)) translate
-                \(formatPSDouble(drawW)) \(formatPSDouble(drawH)) scale
-                /picstr \(rowBytes) string def
-                \(dithered.width) \(dithered.height) 1 [\(dithered.width) 0 0 -\(dithered.height) 0 \(dithered.height)]
-                { currentfile picstr readhexstring pop } image
-
-                """
-                out.append(contentsOf: preamble.utf8)
-
-                var hexLine: [UInt8] = []
-                hexLine.reserveCapacity(80)
-                for y in 0..<dithered.height {
-                    for byteCol in 0..<rowBytes {
-                        var packed: UInt8 = 0
-                        for bit in 0..<8 {
-                            let x = byteCol * 8 + bit
-                            let isWhite: Bool
-                            if x < dithered.width {
-                                let px = dithered.pixel(x: x, y: y)
-                                isWhite = (Int(px.r) + Int(px.g) + Int(px.b)) >= 384
-                            } else {
-                                isWhite = true
-                            }
-                            if isWhite {
-                                packed |= (0x80 >> bit)
-                            }
-                        }
-                        hexLine.append(hexDigits[Int(packed >> 4)])
-                        hexLine.append(hexDigits[Int(packed & 0x0F)])
+            var hexLine: [UInt8] = []
+            hexLine.reserveCapacity(80)
+            for y in 0..<page.height {
+                for x in 0..<page.width {
+                    let px = page.pixel(x: x, y: y)
+                    for b in [px.r, px.g, px.b] {
+                        hexLine.append(hexDigits[Int(b >> 4)])
+                        hexLine.append(hexDigits[Int(b & 0x0F)])
                         if hexLine.count >= 78 {
                             hexLine.append(0x0A)
                             out.append(contentsOf: hexLine)
@@ -577,17 +580,61 @@ public enum AirPrintJobRenderer {
                         }
                     }
                 }
-                if !hexLine.isEmpty {
-                    hexLine.append(0x0A)
-                    out.append(contentsOf: hexLine)
+            }
+            if !hexLine.isEmpty {
+                hexLine.append(0x0A)
+                out.append(contentsOf: hexLine)
+            }
+        } else {
+            // Monochrome 1-bit Floyd-Steinberg dithered Level 1 `image` (bit 1 = white, bit 0 = black).
+            let dithered = floydSteinbergDither(page, colorMode: false)
+            let rowBytes = (dithered.width + 7) / 8
+            let preamble = """
+            %%Page: \(pageNum) \(pageNum)
+            gsave
+            \(formatPSDouble(originX)) \(formatPSDouble(originY)) translate
+            \(formatPSDouble(drawW)) \(formatPSDouble(drawH)) scale
+            /picstr \(rowBytes) string def
+            \(dithered.width) \(dithered.height) 1 [\(dithered.width) 0 0 -\(dithered.height) 0 \(dithered.height)]
+            { currentfile picstr readhexstring pop } image
+
+            """
+            out.append(contentsOf: preamble.utf8)
+
+            var hexLine: [UInt8] = []
+            hexLine.reserveCapacity(80)
+            for y in 0..<dithered.height {
+                for byteCol in 0..<rowBytes {
+                    var packed: UInt8 = 0
+                    for bit in 0..<8 {
+                        let x = byteCol * 8 + bit
+                        let isWhite: Bool
+                        if x < dithered.width {
+                            let px = dithered.pixel(x: x, y: y)
+                            isWhite = (Int(px.r) + Int(px.g) + Int(px.b)) >= 384
+                        } else {
+                            isWhite = true
+                        }
+                        if isWhite {
+                            packed |= (0x80 >> bit)
+                        }
+                    }
+                    hexLine.append(hexDigits[Int(packed >> 4)])
+                    hexLine.append(hexDigits[Int(packed & 0x0F)])
+                    if hexLine.count >= 78 {
+                        hexLine.append(0x0A)
+                        out.append(contentsOf: hexLine)
+                        hexLine.removeAll(keepingCapacity: true)
+                    }
                 }
             }
-
-            out.append(contentsOf: "grestore\nshowpage\n".utf8)
+            if !hexLine.isEmpty {
+                hexLine.append(0x0A)
+                out.append(contentsOf: hexLine)
+            }
         }
 
-        out.append(contentsOf: "%%Trailer\n%%EOF\n".utf8)
-        return out
+        out.append(contentsOf: "grestore\nshowpage\n".utf8)
     }
 
     // MARK: - Pure-Swift Resampling & Floyd-Steinberg Dithering
@@ -723,139 +770,135 @@ public enum AirPrintJobRenderer {
 
     #if !os(WASI)
     private static func convertPDFDataToPostScriptViaTools(_ pdfData: Data) -> Data? {
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-airprint-\(UUID().uuidString).pdf")
-        do {
-            try pdfData.write(to: tempURL, options: .atomic)
-        } catch {
-            return nil
-        }
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-        return try? PrintOutputBackend.preparePostScript(from: tempURL)
-    }
-
-    private static func rasterizePDFData(_ pdfData: Data, dpi: Int) -> [RasterPage]? {
-        #if canImport(CoreGraphics)
-        if let provider = CGDataProvider(data: pdfData as CFData),
-           let doc = CGPDFDocument(provider),
-           doc.numberOfPages > 0 {
-            let colorSpace = CGColorSpaceCreateDeviceRGB()
-            let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-            var pages: [RasterPage] = []
-            let scale = CGFloat(dpi) / 72.0
-            for pageIndex in 1...doc.numberOfPages {
-                guard let pdfPage = doc.page(at: pageIndex) else { continue }
-                let mediaBox = pdfPage.getBoxRect(.mediaBox)
-                let width = max(1, min(4096, Int((mediaBox.width * scale).rounded())))
-                let height = max(1, min(5600, Int((mediaBox.height * scale).rounded())))
-                var page = RasterPage(width: width, height: height, dpiX: dpi, dpiY: dpi)
-                let ok: Bool = unsafe withMutableBytes(&page.rgba) { buf in
-                    guard let base = buf.baseAddress,
-                          let ctx = unsafe CGContext(
-                            data: base,
-                            width: width,
-                            height: height,
-                            bitsPerComponent: 8,
-                            bytesPerRow: width * 4,
-                            space: colorSpace,
-                            bitmapInfo: bitmapInfo
-                          ) else { return false }
-                    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-                    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-                    ctx.scaleBy(x: CGFloat(width) / max(1, mediaBox.width), y: CGFloat(height) / max(1, mediaBox.height))
-                    ctx.translateBy(x: -mediaBox.origin.x, y: -mediaBox.origin.y)
-                    ctx.drawPDFPage(pdfPage)
-                    return true
-                }
-                if ok {
-                    page.hasInk = true
-                    pages.append(page)
-                }
-            }
-            if !pages.isEmpty {
-                return pages
-            }
-        }
-        #endif
-
-        // Cross-platform Linux / fallback: `gs -sDEVICE=png16m` or `pdftoppm -png` decoded by MacPNGDecoder.
-        return rasterizeViaExternalPNGTool(data: pdfData, ext: "pdf", dpi: dpi)
-    }
-
-    private static func rasterizePostScriptData(_ psData: Data, dpi: Int) -> [RasterPage]? {
-        rasterizeViaExternalPNGTool(data: psData, ext: "ps", dpi: dpi)
-    }
-
-    private static func rasterizeViaExternalPNGTool(data: Data, ext: String, dpi: Int) -> [RasterPage]? {
-        let workDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-airprint-rast-\(UUID().uuidString)")
-        do {
-            try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
-        } catch {
-            return nil
-        }
+        guard let workDir = try? PrintToolRunner.makePrivateTemporaryDirectory() else { return nil }
         defer { try? FileManager.default.removeItem(at: workDir) }
-
-        let inputURL = workDir.appendingPathComponent("input.\(ext)")
-        do {
-            try data.write(to: inputURL, options: .atomic)
-        } catch {
-            return nil
-        }
-
-        if let gs = findExecutable("gs") {
-            let pattern = workDir.appendingPathComponent("page-%04d.png").path
-            let status = runSubprocess(
-                executablePath: gs,
-                arguments: [
-                    "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
-                    "-r\(dpi)",
-                    "-sDEVICE=png16m",
-                    "-sOutputFile=\(pattern)",
-                    inputURL.path,
-                ]
-            )
-            if status == 0 {
-                let pages = loadSortedPNGPages(in: workDir, dpi: dpi)
-                if !pages.isEmpty { return pages }
-            }
-        }
-
-        if ext == "pdf", let pdftoppm = findExecutable("pdftoppm") {
-            let prefix = workDir.appendingPathComponent("page").path
-            let status = runSubprocess(
-                executablePath: pdftoppm,
-                arguments: ["-png", "-r", "\(dpi)", inputURL.path, prefix]
-            )
-            if status == 0 {
-                let pages = loadSortedPNGPages(in: workDir, dpi: dpi)
-                if !pages.isEmpty { return pages }
-            }
-        }
-        return nil
+        let inputURL = workDir.appendingPathComponent("input.pdf")
+        guard (try? pdfData.write(to: inputURL)) != nil else { return nil }
+        return try? PrintOutputBackend.preparePostScript(from: inputURL)
     }
 
-    private static func loadSortedPNGPages(in dir: URL, dpi: Int) -> [RasterPage] {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else {
-            return []
+    #if canImport(CoreGraphics)
+    /// Rasterize a PDF with CoreGraphics, one page at a time. Delivers nothing when the
+    /// document cannot be opened.
+    private static func rasterizePDFViaCoreGraphics(
+        _ pdfData: Data,
+        dpi: Int,
+        onPage: (RasterPage) throws -> Void
+    ) throws {
+        guard let provider = CGDataProvider(data: pdfData as CFData),
+              let doc = CGPDFDocument(provider),
+              doc.numberOfPages > 0 else { return }
+        guard doc.numberOfPages <= pageLimits.maxPages else {
+            throw AirPrintRenderError.rasterDecodeFailed("PDF has more than \(pageLimits.maxPages) pages")
         }
-        var pages: [RasterPage] = []
-        for name in names.sorted() where name.lowercased().hasSuffix(".png") {
-            let url = dir.appendingPathComponent(name)
-            if let pngData = try? Data(contentsOf: url),
-               let decoded = try? MacPNGDecoder.decode(pngData) {
-                var page = RasterPage(width: decoded.width, height: decoded.height, dpiX: dpi, dpiY: dpi)
-                page.rgba = decoded.rgba
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let scale = CGFloat(dpi) / 72.0
+        for pageIndex in 1...doc.numberOfPages {
+            guard let pdfPage = doc.page(at: pageIndex) else { continue }
+            // The MediaBox (ISO 32000-1 §7.7.3.3) comes from the document: clamp it before
+            // converting to Int, which traps on NaN, infinity and out-of-range values.
+            let mediaBox = pdfPage.getBoxRect(.mediaBox)
+            guard mediaBox.origin.x.isFinite, mediaBox.origin.y.isFinite,
+                  mediaBox.width.isFinite, mediaBox.height.isFinite else { continue }
+            let width = Int(max(1, min(4096, (mediaBox.width * scale).rounded())))
+            let height = Int(max(1, min(5600, (mediaBox.height * scale).rounded())))
+            var page = RasterPage(width: width, height: height, dpiX: dpi, dpiY: dpi)
+            let ok: Bool = unsafe withMutableBytes(&page.rgba) { buf in
+                guard let base = buf.baseAddress,
+                      let ctx = unsafe CGContext(
+                        data: base,
+                        width: width,
+                        height: height,
+                        bitsPerComponent: 8,
+                        bytesPerRow: width * 4,
+                        space: colorSpace,
+                        bitmapInfo: bitmapInfo
+                      ) else { return false }
+                ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+                ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                ctx.scaleBy(x: CGFloat(width) / max(1, mediaBox.width), y: CGFloat(height) / max(1, mediaBox.height))
+                ctx.translateBy(x: -mediaBox.origin.x, y: -mediaBox.origin.y)
+                ctx.drawPDFPage(pdfPage)
+                return true
+            }
+            if ok {
                 page.hasInk = true
-                pages.append(page)
+                try onPage(page)
             }
         }
-        return pages
+    }
+    #endif
+
+    /// Rasterize a PDF or PostScript file with Ghostscript, or a PDF with Poppler, and deliver
+    /// its pages one at a time. Delivers nothing when no tool is installed or none succeeded.
+    private static func rasterizeViaExternalPNGTool(
+        data: Data,
+        ext: String,
+        dpi: Int,
+        onPage: (RasterPage) throws -> Void
+    ) throws {
+        guard let workDir = try? PrintToolRunner.makePrivateTemporaryDirectory() else { return }
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        let inputURL = workDir.appendingPathComponent("input.\(ext)")
+        guard (try? data.write(to: inputURL)) != nil else { return }
+
+        /// Run one converter that writes PNG pages into its own directory.
+        func convert(with tool: String, arguments: (URL) -> [String]) throws -> [URL] {
+            guard let executable = PrintToolRunner.findExecutable(tool) else { return [] }
+            let outputDir = workDir.appendingPathComponent(tool, isDirectory: true)
+            try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: false)
+            let result = PrintToolRunner.run(
+                executablePath: executable,
+                arguments: arguments(outputDir),
+                outputPath: outputDir.path
+            )
+            try PrintToolRunner.checkCancellation()
+            if result.stopReason != nil {
+                throw AirPrintRenderError.rasterDecodeFailed("\(tool) did not finish within its time and size limits")
+            }
+            guard result.succeeded else { return [] }
+            // Page numbers are zero-padded by both tools, so names sort in page order.
+            return try FileManager.default.contentsOfDirectory(atPath: outputDir.path)
+                .filter { $0.hasSuffix(".png") }
+                .sorted()
+                .map { outputDir.appendingPathComponent($0) }
+        }
+
+        var pageFiles = try convert(with: "gs") { outputDir in
+            [
+                "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
+                "-r\(dpi)",
+                "-sDEVICE=png16m",
+                "-sOutputFile=\(PrintToolRunner.ghostscriptOutputPath(outputDir.path))/page-%06d.png",
+                inputURL.path,
+            ]
+        }
+        if pageFiles.isEmpty, ext == "pdf" {
+            pageFiles = try convert(with: "pdftoppm") { outputDir in
+                ["-png", "-r", "\(dpi)", inputURL.path, outputDir.appendingPathComponent("page").path]
+            }
+        }
+        guard pageFiles.count <= pageLimits.maxPages else {
+            throw AirPrintRenderError.rasterDecodeFailed("Document has more than \(pageLimits.maxPages) pages")
+        }
+        for url in pageFiles {
+            if let png = try? Data(contentsOf: url), let decoded = try? MacPNGDecoder.decode(png) {
+                try onPage(rasterPage(from: decoded, dpi: dpi))
+            }
+        }
     }
 
     #if canImport(ImageIO) && canImport(CoreGraphics)
     private static func decodeImageViaImageIO(_ data: Data) -> RasterPage? {
+        // Check the declared size before decoding: a small JPEG can describe a huge image.
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let declaredWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.int64Value,
+              let declaredHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.int64Value,
+              (1...Int64(AppleURFCodec.maxPixelsPerPage)).contains(declaredWidth),
+              (1...Int64(AppleURFCodec.maxPixelsPerPage)).contains(declaredHeight),
+              declaredWidth * declaredHeight <= Int64(AppleURFCodec.maxPixelsPerPage),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return nil
         }
@@ -907,34 +950,6 @@ public enum AirPrintJobRenderer {
     }
     #endif
 
-    private static func findExecutable(_ name: String) -> String? {
-        if let envPath = ProcessInfo.processInfo.environment["PATH"] {
-            for dir in envPath.split(separator: ":") {
-                let candidate = "\(dir)/\(name)"
-                if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
-            }
-        }
-        for dir in ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/bin"] {
-            let candidate = "\(dir)/\(name)"
-            if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
-        }
-        return nil
-    }
-
-    private static func runSubprocess(executablePath: String, arguments: [String]) -> Int32 {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: executablePath)
-        proc.arguments = arguments
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            return proc.terminationStatus
-        } catch {
-            return -1
-        }
-    }
     #endif
 
     private static func escapePostScriptLiteral(_ string: String) -> String {

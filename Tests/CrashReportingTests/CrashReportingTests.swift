@@ -540,6 +540,58 @@ struct CrashReportingTests {
         }
     }
 
+    @Test("Turning crash reporting on mid-session starts it, under the rules seen at launch")
+    func enablingMidSessionStartsReporting() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aft-crash-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = CrashReportingConfig(dsn: "https://key@example.invalid/1", cacheDirectoryURL: directory)
+        let off = InMemoryCrashReportingPreferencesStore(isCrashReportingEnabled: false)
+
+        let service = CrashReportingService()
+        let start = service.startIfAllowed(
+            config: config, store: off, environment: [:], isDebugBuild: false,
+            linuxUploadTransport: StubEnvelopeTransport(statusCode: 200)
+        )
+        #expect(start != .started(backend: .linuxSignalHandler))
+        #expect(!service.isActive)
+        service.setEnabled(true, store: off)
+        #expect(service.isActive)
+        service.setEnabled(false, store: off)
+        #expect(!service.isActive)
+
+        // An environment opt-out present at launch still wins over the setting.
+        let optedOut = CrashReportingService()
+        _ = optedOut.startIfAllowed(config: config, store: off, environment: ["DO_NOT_TRACK": "1"], isDebugBuild: false)
+        optedOut.setEnabled(true, store: off)
+        #expect(!optedOut.isActive)
+    }
+
+    #if os(Linux)
+    @Test("A crash with the handler installed still ends the process by signal")
+    func crashHandlerPreservesSignalStatus() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aft-crash-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Exit tests run their body in a child process, so the abort() below ends only that child.
+        await #expect(processExitsWith: .signal(SIGABRT)) { [path = directory.path as String] in
+            let service = CrashReportingService()
+            _ = service.startIfAllowed(
+                config: CrashReportingConfig(
+                    dsn: "https://key@example.invalid/1",
+                    cacheDirectoryURL: URL(fileURLWithPath: path)
+                ),
+                store: InMemoryCrashReportingPreferencesStore(isCrashReportingEnabled: true),
+                environment: [:],
+                isDebugBuild: false,
+                linuxUploadTransport: StubEnvelopeTransport(statusCode: 200)
+            )
+            guard service.isActive else { exit(3) }
+            abort()
+        }
+        let reports = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(reports.contains { $0.hasSuffix(".crash") })
+    }
+    #endif
+
     // MARK: - PendingCrashUploader End-to-End Loopback HTTP Tests
 
     #if !os(WASI)

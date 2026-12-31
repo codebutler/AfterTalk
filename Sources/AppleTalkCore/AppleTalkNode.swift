@@ -167,10 +167,15 @@ public final class AppleTalkNode: @unchecked Sendable {
     /// - Parameters:
     ///   - device: the node's port. The caller owns it; `close()` leaves it open.
     ///   - mac: the port's hardware address.
-    public init(device: any RawFrameDevice, mac: [UInt8], limits: Limits = Limits()) {
+    public init(
+        device: any RawFrameDevice, mac: [UInt8], limits: Limits = Limits(),
+        isDirectNetwork: @escaping @Sendable (UInt16) -> Bool = { _ in false }
+    ) {
         self.limits = limits
         // AppleTalkNode runs its own Echoer in `runServices()` (supporting intranode echoes and stats).
-        self.service = LocalAppleTalkService(device: device, mac: mac, autoRespondToAEP: false)
+        self.service = LocalAppleTalkService(
+            device: device, mac: mac, autoRespondToAEP: false, isDirectNetwork: isDirectNetwork
+        )
         let service = self.service, lifetime = limits.trustLifetime
         Task { await service.setTrustLifetime(lifetime) }
         self.servicesQueue = DatagramQueue(capacity: limits.servicesQueue)
@@ -1047,15 +1052,15 @@ private enum DatagramWaitOutcome {
     case parked, ready(AppleTalkDatagram), closed, cancelled
 }
 
-/// A bounded FIFO of datagrams with one reader. Full: the oldest is dropped.
+/// A bounded FIFO of datagrams; readers are served in turn. Full: the oldest is dropped.
 final class DatagramQueue: @unchecked Sendable {
     private let lock = FrameDeviceLock()
     private let capacity: Int
     private var items: [AppleTalkDatagram] = []
     private var head = 0
-    private var waiter: (id: UInt64, continuation: CheckedContinuation<AppleTalkDatagram, any Error>)?
+    private var waiters: [(id: UInt64, continuation: CheckedContinuation<AppleTalkDatagram, any Error>)] = []
     private var nextWaiter: UInt64 = 0
-    private var cancelledBeforePark: UInt64?
+    private var cancelledBeforePark: Set<UInt64> = []
     private var closed = false
     private var droppedCount = 0
 
@@ -1070,9 +1075,8 @@ final class DatagramQueue: @unchecked Sendable {
     func push(_ datagram: AppleTalkDatagram) {
         let reader: CheckedContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
             guard !closed else { return nil }
-            if let waiter {
-                self.waiter = nil
-                return waiter.continuation
+            if !waiters.isEmpty {
+                return waiters.removeFirst().continuation
             }
             if items.count - head >= capacity {
                 head += 1
@@ -1105,13 +1109,14 @@ final class DatagramQueue: @unchecked Sendable {
             nextWaiter += 1
             return nextWaiter
         }
+        defer { lock.withLock { _ = cancelledBeforePark.remove(id) } }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<AppleTalkDatagram, any Error>) in
                 let outcome: DatagramWaitOutcome = lock.withLock {
                     if closed { return .closed }
                     if let datagram = takeLocked() { return .ready(datagram) }
-                    if cancelledBeforePark == id { return .cancelled }
-                    waiter = (id, continuation)
+                    if cancelledBeforePark.contains(id) { return .cancelled }
+                    waiters.append((id, continuation))
                     return .parked
                 }
                 switch outcome {
@@ -1123,11 +1128,10 @@ final class DatagramQueue: @unchecked Sendable {
             }
         } onCancel: {
             let parked: CheckedContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
-                if let waiter, waiter.id == id {
-                    self.waiter = nil
-                    return waiter.continuation
+                if let index = waiters.firstIndex(where: { $0.id == id }) {
+                    return waiters.remove(at: index).continuation
                 }
-                cancelledBeforePark = id
+                cancelledBeforePark.insert(id)
                 return nil
             }
             parked?.resume(throwing: CancellationError())
@@ -1135,13 +1139,15 @@ final class DatagramQueue: @unchecked Sendable {
     }
 
     func close() {
-        let parked: CheckedContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
+        let parked = lock.withLock {
             closed = true
             items.removeAll()
             head = 0
-            defer { waiter = nil }
-            return waiter?.continuation
+            defer { waiters.removeAll() }
+            return waiters.map(\.continuation)
         }
-        parked?.resume(throwing: AppleTalkIOError.deviceClosed)
+        for continuation in parked {
+            continuation.resume(throwing: AppleTalkIOError.deviceClosed)
+        }
     }
 }

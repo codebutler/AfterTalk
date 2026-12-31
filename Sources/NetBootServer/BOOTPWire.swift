@@ -1835,6 +1835,13 @@ public struct NetBootProtocolResponder: Sendable {
 
     /// Active NetBoot 1.0 dynamic pool allocations (`MAC -> IPv4`) so retries receive the same IP.
     public private(set) var netBoot1Allocations: [NetBootMACAddress: NetBootIPv4] = [:]
+    /// When each entry of `netBoot1Allocations` may be given to another Mac.
+    private var netBoot1Expirations: [NetBootMACAddress: Date] = [:]
+    /// Seconds an address stays reserved after a DHCPOFFER (RFC 2131 §3.1 step 2).
+    private static let offerHoldSeconds: TimeInterval = 120
+    /// Shortest reservation for a plain BOOTP client. BOOTP has no lease (RFC 1534 §2), so the
+    /// client never renews and would keep using the address after a short lease.
+    private static let minimumBOOTPHoldSeconds: TimeInterval = 86_400
 
     /// Create a NetBoot protocol responder.
     public init(
@@ -1862,8 +1869,11 @@ public struct NetBootProtocolResponder: Sendable {
     ///
     /// Returns `nil` (silent ignore) for ALL non-Apple DHCP/BOOTP traffic, BSDP `SELECT` messages
     /// targeted at a different BSDP server IP, or NetBoot 1.0 requests with no available reservation/pool IP.
+    ///
+    /// - Parameter now: Current time, used for NetBoot 1.0 lease expiry.
     public mutating func handleRequest(
         _ request: BOOTPPacket,
+        now: Date = Date(),
         shadowProvider: (_ mac: NetBootMACAddress, _ image: NetBootAdvertisedImage) -> NetBootShadowReplyInfo
     ) -> NetBootResponderReply? {
         // Only handle client-to-server BOOTREQUEST packets (RFC 2131 §2).
@@ -1911,6 +1921,7 @@ public struct NetBootProtocolResponder: Sendable {
                     mac: mac,
                     vendorClass: vendorClass,
                     dhcpType: msgType,
+                    now: now,
                     shadowProvider: shadowProvider
                 )
             }
@@ -2155,10 +2166,11 @@ public struct NetBootProtocolResponder: Sendable {
         mac: NetBootMACAddress,
         vendorClass: String?,
         dhcpType: DHCPMessageType?,
+        now: Date,
         shadowProvider: (_ mac: NetBootMACAddress, _ image: NetBootAdvertisedImage) -> NetBootShadowReplyInfo
     ) -> NetBootResponderReply? {
         guard let image = images.first(where: \.isDefault) ?? images.first else { return nil }
-        guard let assignedIP = allocateNetBoot1IP(for: mac) else {
+        guard let assignedIP = allocateNetBoot1IP(for: mac, dhcpType: dhcpType, now: now) else {
             // No static reservation and no free pool IP -> silently ignore!
             return nil
         }
@@ -2300,14 +2312,41 @@ public struct NetBootProtocolResponder: Sendable {
         )
     }
 
+    /// Whether the NetBoot 1.0 pool address of `mac` is still leased at `now`.
+    public func isNetBoot1LeaseActive(for mac: NetBootMACAddress, now: Date = Date()) -> Bool {
+        netBoot1Expirations[mac].map { $0 > now } ?? false
+    }
+
+    /// End of the reservation made by a reply to `dhcpType` at `now`.
+    private func netBoot1Expiry(dhcpType: DHCPMessageType?, now: Date) -> Date {
+        // RFC 2131 §3.3: 0xFFFFFFFF is an infinite lease.
+        let lease = netBoot1.leaseTimeSeconds == .max
+            ? Date.distantFuture
+            : now.addingTimeInterval(TimeInterval(netBoot1.leaseTimeSeconds))
+        switch dhcpType {
+        case .discover: return now.addingTimeInterval(Self.offerHoldSeconds)
+        case nil: return max(lease, now.addingTimeInterval(Self.minimumBOOTPHoldSeconds))
+        default: return lease
+        }
+    }
+
     /// Resolve a NetBoot 1.0 IPv4 address for `mac`: static reservation first, then non-overlapping pool.
-    private mutating func allocateNetBoot1IP(for mac: NetBootMACAddress) -> NetBootIPv4? {
+    ///
+    /// Prefers an address that was never assigned, then the one whose lease expired longest ago
+    /// (RFC 2131 §4.3.1).
+    private mutating func allocateNetBoot1IP(
+        for mac: NetBootMACAddress,
+        dhcpType: DHCPMessageType?,
+        now: Date
+    ) -> NetBootIPv4? {
+        let expiry = netBoot1Expiry(dhcpType: dhcpType, now: now)
         if let reserved = netBoot1.reservations[mac] {
             return reserved
         }
         if let existing = netBoot1Allocations[mac],
            let range = netBoot1.ipRange,
            range.contains(existing) {
+            netBoot1Expirations[mac] = max(expiry, netBoot1Expirations[mac] ?? expiry)
             return existing
         }
         guard let range = netBoot1.ipRange else {
@@ -2320,12 +2359,27 @@ public struct NetBootProtocolResponder: Sendable {
             let candidate = NetBootIPv4(rawValue: raw)
             if !used.contains(candidate) && candidate != serverIP {
                 netBoot1Allocations[mac] = candidate
+                netBoot1Expirations[mac] = expiry
                 return candidate
             }
             if raw == UInt32.max { break }
             raw += 1
         }
-        return nil
+
+        let reserved = Set(netBoot1.reservations.values)
+        guard let oldest = netBoot1Expirations
+            .filter({ entry in
+                entry.value <= now
+                    && netBoot1Allocations[entry.key].map { range.contains($0) && !reserved.contains($0) && $0 != serverIP } == true
+            })
+            .min(by: { $0.value < $1.value }),
+            let address = netBoot1Allocations.removeValue(forKey: oldest.key) else {
+            return nil
+        }
+        netBoot1Expirations.removeValue(forKey: oldest.key)
+        netBoot1Allocations[mac] = address
+        netBoot1Expirations[mac] = expiry
+        return address
     }
 
     /// Construct a standard Apple NetBoot `afp://` URL (omitting `:548` when using the default DSI port).

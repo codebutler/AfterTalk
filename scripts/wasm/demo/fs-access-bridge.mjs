@@ -293,6 +293,27 @@ async function removeSidecarIfPresent(parentDir, baseName) {
   }
 }
 
+/**
+ * Name for a temporary copy that a rename makes in the user's folder. It must not begin with `._`,
+ * which would make a copy left behind look like an AppleDouble sidecar and stay hidden.
+ */
+function renameTempName() {
+  return `.aftertalk_rename_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Renames a file so that only the case of its name changes. On a case-insensitive disk both
+ * names are the same file, so the old one must go before the new one is written. `data` is on
+ * disk under a temporary name meanwhile, and stays there if a step fails.
+ */
+async function renameFileCaseOnly(dirHandle, fromName, toName, data) {
+  const tempName = renameTempName();
+  await writeFileHandleFull(await dirHandle.getFileHandle(tempName, { create: true }), data);
+  await dirHandle.removeEntry(fromName, { recursive: false });
+  await writeFileHandleFull(await dirHandle.getFileHandle(toName, { create: true }), data);
+  await dirHandle.removeEntry(tempName, { recursive: false });
+}
+
 async function copyDirectoryRecursive(srcDir, dstDir) {
   for await (const [name, entry] of srcDir.entries()) {
     if (entry.kind === 'directory') {
@@ -889,17 +910,16 @@ export class FileSystemAccessBridge {
       if (srcEntry.kind === 'file') {
         const data = await readFileHandleBytes(srcEntry.handle);
         if (isCaseOnlySameParent) {
-          await src.parent.removeEntry(src.leaf, { recursive: false });
-        }
-        const dstFile = await dst.parent.getFileHandle(dst.leaf, { create: true });
-        await writeFileHandleFull(dstFile, data);
-        if (!isCaseOnlySameParent) {
+          await renameFileCaseOnly(src.parent, src.leaf, dst.leaf, data);
+        } else {
+          const dstFile = await dst.parent.getFileHandle(dst.leaf, { create: true });
+          await writeFileHandleFull(dstFile, data);
           await src.parent.removeEntry(src.leaf, { recursive: false });
         }
       } else {
         // Directory move/rename: copy tree recursively, then delete original.
         if (isCaseOnlySameParent) {
-          const tempName = `.__aftertalk_rename_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          const tempName = renameTempName();
           const tmpDir = await src.parent.getDirectoryHandle(tempName, { create: true });
           await copyDirectoryRecursive(srcEntry.handle, tmpDir);
           await src.parent.removeEntry(src.leaf, { recursive: true });
@@ -914,9 +934,13 @@ export class FileSystemAccessBridge {
       }
 
       if (sidecarBytes !== null) {
-        await removeSidecarIfPresent(src.parent, src.leaf);
-        const dstSC = await dst.parent.getFileHandle(sidecarNameFor(dst.leaf), { create: true });
-        await writeFileHandleFull(dstSC, sidecarBytes);
+        if (isCaseOnlySameParent) {
+          await renameFileCaseOnly(src.parent, sidecarNameFor(src.leaf), sidecarNameFor(dst.leaf), sidecarBytes);
+        } else {
+          const dstSC = await dst.parent.getFileHandle(sidecarNameFor(dst.leaf), { create: true });
+          await writeFileHandleFull(dstSC, sidecarBytes);
+          await removeSidecarIfPresent(src.parent, src.leaf);
+        }
       }
     } catch (err) {
       throw mapDomError(err);

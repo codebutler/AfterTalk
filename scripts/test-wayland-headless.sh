@@ -43,6 +43,8 @@ APPEARANCE="light"
 SKIP_BUILD=0
 USE_DOCKER=0
 SDL3_VERSION="${SDL3_VERSION:-3.2.8}"
+# Checksum of the release archive; set it too when overriding SDL3_VERSION.
+SDL3_SHA256="${SDL3_SHA256:-13388fabb361de768ecdf2b65e52bb27d1054cae6ccb6942ba926e378e00db03}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -127,6 +129,7 @@ if [[ "$USE_DOCKER" == "1" ]]; then
     -v aftertalk-wayland-sdl3:/opt/sdl3-cache \
     -w /src \
     -e SDL3_VERSION="$SDL3_VERSION" \
+    -e SDL3_SHA256="$SDL3_SHA256" \
     swift:6.4.4-noble \
     bash -euo pipefail -c "
       export DEBIAN_FRONTEND=noninteractive
@@ -142,7 +145,9 @@ if [[ "$USE_DOCKER" == "1" ]]; then
       if [[ ! -f /opt/sdl3-cache/lib/pkgconfig/sdl3.pc ]]; then
         echo '==> Building SDL ${SDL3_VERSION} into cached volume...'
         curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz \
-          | tar -xz -C /tmp
+          -o /tmp/sdl3.tar.gz
+        echo '${SDL3_SHA256}  /tmp/sdl3.tar.gz' | sha256sum -c -
+        tar -xzf /tmp/sdl3.tar.gz -C /tmp
         cmake -S /tmp/SDL3-${SDL3_VERSION} -B /tmp/sdl3-build -G Ninja \
           -DCMAKE_BUILD_TYPE=Release \
           -DCMAKE_INSTALL_PREFIX=/usr/local \
@@ -191,7 +196,7 @@ if [[ "$SKIP_BUILD" != "1" ]]; then
   swift build --product AfterTalkGUI
   if [[ "$HERO_MODE" != "1" ]]; then
     echo "==> Running SwiftImGuiTests (Linux)..."
-    swift test --filter SwiftImGuiTests
+    swift test --filter "SwiftImGuiTests|AfterTalkGUITests"
   fi
 fi
 

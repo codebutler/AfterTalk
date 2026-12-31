@@ -44,6 +44,9 @@ public actor AFPBackupManager {
     private var activeProgress: [String: AFPBackupProgress] = [:]
     private var runningTasks: [String: RunningBackup] = [:]
 
+    /// When the scheduler may try a job again after runs that did not finish.
+    private var retries: [String: (failures: Int, notBefore: Date)] = [:]
+
     private var schedulerTask: Task<Void, Never>?
     private var _isSchedulerRunning: Bool = false
     private var observer: (@Sendable (AFPBackupManagerSnapshot) -> Void)?
@@ -52,7 +55,7 @@ public actor AFPBackupManager {
     ///
     /// - Parameters:
     ///   - configURL: Optional JSON file for persisting configured jobs (`nil` for ephemeral/in-memory).
-    ///   - credentialsStore: Optional credential store (e.g. `KeychainCredentials`) for saved server secrets.
+    ///   - credentialsStore: Optional credential store for saved server secrets.
     ///   - pollInterval: How often the background scheduler wakes to check due jobs (default 30 seconds).
     ///   - sessionOpener: Optional custom AFP session opener. Defaults to the native transport opener on macOS/Linux.
     public init(
@@ -135,9 +138,10 @@ public actor AFPBackupManager {
         } else {
             jobs.append(job)
         }
+        retries.removeValue(forKey: job.id)
 
         await persistJobs()
-        let manifests = await AFPBackupEngine.listSnapshots(in: job.destinationPath)
+        let manifests = await AFPBackupEngine.listSnapshots(in: job.destinationPath, jobID: job.id)
         if jobs.contains(where: { $0.id == job.id }) {
             snapshotCache[job.id] = manifests
         }
@@ -155,6 +159,7 @@ public actor AFPBackupManager {
         jobs.removeAll { $0.id == id }
         snapshotCache.removeValue(forKey: id)
         lastErrors.removeValue(forKey: id)
+        retries.removeValue(forKey: id)
         activeProgress.removeValue(forKey: id)
         await persistJobs()
         notifyObserver()
@@ -166,7 +171,7 @@ public actor AFPBackupManager {
     public func refreshSnapshots() async {
         let currentJobs = jobs
         for job in currentJobs {
-            let snaps = await AFPBackupEngine.listSnapshots(in: job.destinationPath)
+            let snaps = await AFPBackupEngine.listSnapshots(in: job.destinationPath, jobID: job.id)
             if jobs.contains(where: { $0.id == job.id }) {
                 snapshotCache[job.id] = snaps
             }
@@ -179,7 +184,7 @@ public actor AFPBackupManager {
         guard let job = jobs.first(where: { $0.id == jobID }) else {
             throw AFPBackupError.jobNotFound(jobID)
         }
-        let snaps = await AFPBackupEngine.listSnapshots(in: job.destinationPath)
+        let snaps = await AFPBackupEngine.listSnapshots(in: job.destinationPath, jobID: job.id)
         if jobs.contains(where: { $0.id == jobID }) {
             snapshotCache[jobID] = snaps
         }
@@ -263,14 +268,30 @@ public actor AFPBackupManager {
                 isDue = true
             }
 
+            if let retry = retries[job.id], now < retry.notBefore { continue }
+
             if isDue {
                 do {
-                    _ = try await runBackupNow(jobID: job.id)
+                    let manifest = try await runBackupNow(jobID: job.id)
+                    if manifest.status.countsAsSuccess {
+                        retries.removeValue(forKey: job.id)
+                    } else {
+                        delayRetry(jobID: job.id, cadence: cadence, now: now)
+                    }
                 } catch {
+                    delayRetry(jobID: job.id, cadence: cadence, now: now)
                     logger.warning("Scheduled backup failed for '\(job.name)': \(error.localizedDescription)")
                 }
             }
         }
+    }
+
+    /// Waits longer after each failed run, up to an hour, so a Mac that is switched off is not
+    /// called at every poll.
+    private func delayRetry(jobID: String, cadence: Double, now: Date) {
+        let failures = (retries[jobID]?.failures ?? 0) + 1
+        let delay = min(60 * pow(2, Double(min(failures - 1, 6))), 3_600, cadence)
+        retries[jobID] = (failures, now.addingTimeInterval(delay))
     }
 
     // MARK: - Manual / On-Demand Execution
@@ -335,7 +356,7 @@ public actor AFPBackupManager {
                 activeProgress.removeValue(forKey: jobID)
             }
             if !dryRun {
-                let updated = await AFPBackupEngine.listSnapshots(in: job.destinationPath)
+                let updated = await AFPBackupEngine.listSnapshots(in: job.destinationPath, jobID: job.id)
                 if jobs.contains(where: { $0.id == jobID }) {
                     snapshotCache[jobID] = updated
                 }
@@ -376,6 +397,17 @@ public actor AFPBackupManager {
         dryRun: Bool = false,
         progress: (@Sendable (AFPBackupProgress) -> Void)? = nil
     ) async throws -> AFPBackupSnapshotManifest {
+        var config = config
+        if UUID(uuidString: config.id) != nil {
+            // The caller gave no ID and got a random one. Snapshots belong to a job ID, so the
+            // next run needs the same one to find and prune them.
+            config.id = AFPBackupJobConfig.stableID(
+                transport: config.transport,
+                volumeName: config.volumeName,
+                remoteSubpath: config.remoteSubpath,
+                destinationPath: config.destinationPath
+            )
+        }
         progress?(AFPBackupProgress(
             jobID: config.id,
             jobName: config.name,
@@ -455,7 +487,12 @@ public actor AFPBackupManager {
         guard let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([AFPBackupJobConfig].self, from: data)) ?? []
+        let decoded = LossyJSONArray.decode(AFPBackupJobConfig.self, from: data, using: decoder)
+        if decoded.unreadableCount > 0 {
+            // The next save writes only the readable jobs, so keep the original.
+            LossyJSONArray.keepOriginal(of: url)
+        }
+        return decoded.elements
     }
 
     // MARK: - Default Native AFP Session Opener

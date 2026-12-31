@@ -67,13 +67,21 @@ public protocol AppleTalkRouterConfigurable: AppleTalkDatagramIO {
 public protocol AppleTalkFrameIO: Sendable {
     func sendFrame(_ frame: Data) async throws
     func readFrame() async throws -> Data?
-    /// Read one frame, waiting no later than `deadline` for it on devices
-    /// that park instead of blocking. Returns nil if none arrived.
+    /// Read one frame, waiting no later than `deadline` for it. Returns nil if none arrived.
     func readFrame(until deadline: ContinuousClock.Instant) async throws -> Data?
 }
 
 extension AppleTalkFrameIO {
+    /// Polls `readFrame()`, for I/O that cannot park until a frame arrives.
     public func readFrame(until deadline: ContinuousClock.Instant) async throws -> Data? {
-        try await readFrame()
+        while true {
+            if let frame = try await readFrame() { return frame }
+            let next = ContinuousClock.now + .milliseconds(2)
+            guard next < deadline else {
+                try await Task.sleep(until: deadline, clock: .continuous)
+                return try await readFrame()
+            }
+            try await Task.sleep(until: next, clock: .continuous)
+        }
     }
 }

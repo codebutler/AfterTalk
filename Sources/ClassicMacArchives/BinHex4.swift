@@ -59,8 +59,12 @@ public enum BinHex4 {
     }()
 
     /// Quick detection check for the BinHex 4.0 preamble line within the first 4 KB.
+    ///
+    /// RFC 1741 allows other text before the preamble, so its position proves nothing. StuffIt and PKZIP
+    /// archives are excluded by their signature at offset 0: they can hold an uncompressed ReadMe that
+    /// quotes the preamble.
     public static func isBinHex(_ data: Data) -> Bool {
-        guard !data.isEmpty else { return false }
+        guard !data.isEmpty, !StuffItArchive.isStuffIt(data), !MacZipArchive.isZip(data) else { return false }
         let prefixLen = min(data.count, 4096)
         guard let slice = data.safeSubdata(offset: 0, length: prefixLen) else { return false }
         return findSubsequence(Array("(This file must be converted with BinHex".utf8), in: slice) != nil
@@ -191,8 +195,8 @@ public enum BinHex4 {
         let fileType = Utilities.FourCharCode(unpacked.readUInt32(at: metaOffset))
         let creator = Utilities.FourCharCode(unpacked.readUInt32(at: metaOffset + 4))
         let finderFlags = FinderFlags(rawValue: unpacked.readUInt16(at: metaOffset + 8))
-        let dataLen = Int(unpacked.readUInt32(at: metaOffset + 10))
-        let rsrcLen = Int(unpacked.readUInt32(at: metaOffset + 14))
+        let dataLen = unpacked.readLength(at: metaOffset + 10)
+        let rsrcLen = unpacked.readLength(at: metaOffset + 14)
 
         var cursor = headerBodyLength + 2
 

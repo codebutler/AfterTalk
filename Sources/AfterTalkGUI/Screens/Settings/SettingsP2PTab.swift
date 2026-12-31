@@ -64,7 +64,10 @@ extension SettingsScreen {
         let reqTabTitle = snap.pendingRequestCount > 0 ? "Requests (\(snap.pendingRequestCount))" : "Requests"
         let dirTabTitle = snap.directoryCount > 0 ? "Directory (\(snap.directoryCount))" : "Directory"
         let tabInnerW = max(320, width - 24)
-        let errorReserve: Float = p2p.errorMessage.isEmpty ? 0 : 24
+        // Storage errors name a file, so they can take more than one line.
+        let statusError = p2p.statusError
+        let errorReserve: Float = statusError.isEmpty
+            ? 0 : max(24, UI.calcTextSize(statusError, wrapWidth: width).y + 10)
         let tabHeight: Float = errorReserve > 0
             ? max(200, (UI.contentRegionAvail.y - errorReserve - 2).rounded(.down))
             : -2
@@ -88,7 +91,7 @@ extension SettingsScreen {
             }
         }
 
-        renderPaneError(p2p.errorMessage)
+        renderPaneError(statusError)
 
         // Detail & action modals
         renderP2PTrustedDetailModal(snap: snap)

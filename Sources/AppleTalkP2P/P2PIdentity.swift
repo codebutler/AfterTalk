@@ -12,10 +12,18 @@ public import Crypto
 #if canImport(CommonCrypto)
 import CommonCrypto
 #endif
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 #else
 
 public import Foundation
+import Utilities
 
 #endif
 
@@ -28,6 +36,8 @@ public enum P2PIdentityError: Error, LocalizedError, Sendable {
     case invalidBackupFormat
     case wrongBackupPassphrase
     case signatureFailed
+    /// An identity file exists but cannot be read or decoded; it is left untouched.
+    case unreadableIdentityFile(String)
     case unavailableOnWASI(String)
 
     public var errorDescription: String? {
@@ -38,6 +48,8 @@ public enum P2PIdentityError: Error, LocalizedError, Sendable {
         case .invalidBackupFormat: return "Corrupted or unsupported identity backup file."
         case .wrongBackupPassphrase: return "Incorrect passphrase for identity backup."
         case .signatureFailed: return "Cryptographic signature operation failed."
+        case .unreadableIdentityFile(let path):
+            return "The P2P identity file '\(path)' cannot be read or is damaged. Restore it from a backup, or move it away to start with a new peer code."
         case .unavailableOnWASI(let msg): return msg
         }
     }
@@ -447,6 +459,8 @@ public struct NodeIdentity: Sendable, Equatable {
     // MARK: - Local File Persistence
 
     private struct StoredIdentityFile: Codable {
+        static let currentVersion = 1
+
         let version: Int
         let seedHex: String
     }
@@ -459,11 +473,16 @@ public struct NodeIdentity: Sendable, Equatable {
     }
 
     public static func loadOrCreate(at url: URL = defaultStorageURL) throws -> NodeIdentity {
-        if FileManager.default.fileExists(atPath: url.path),
-           let data = try? Data(contentsOf: url),
-           let stored = try? JSONDecoder().decode(StoredIdentityFile.self, from: data),
-           let seed = Data(p2pHexString: stored.seedHex),
-           seed.count == 32 {
+        if FileManager.default.fileExists(atPath: url.path) {
+            // Creating a new identity over an unreadable file would silently cut the user off
+            // from every peer that trusts the old one.
+            guard let data = try? Data(contentsOf: url),
+                  let stored = try? JSONDecoder().decode(StoredIdentityFile.self, from: data),
+                  stored.version == StoredIdentityFile.currentVersion,
+                  let seed = Data(p2pHexString: stored.seedHex),
+                  seed.count == 32 else {
+                throw P2PIdentityError.unreadableIdentityFile(url.path)
+            }
             return try NodeIdentity(seed: seed)
         }
         let identity = try NodeIdentity()
@@ -473,10 +492,9 @@ public struct NodeIdentity: Sendable, Equatable {
 
     public func save(to url: URL = defaultStorageURL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let stored = StoredIdentityFile(version: 1, seedHex: seed.p2pHexString)
+        let stored = StoredIdentityFile(version: StoredIdentityFile.currentVersion, seedHex: seed.p2pHexString)
         let data = try JSONEncoder().encode(stored)
-        try data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try PrivateFile.write(data, to: url)
     }
 
     // MARK: - Helpers
@@ -920,16 +938,54 @@ public enum Secp256k1Schnorr {
         }
     }
 
+    private static let generator = JacobianPoint(x: .gx, y: .gy, z: .one)
+
     private static func scalarMulG(_ k: U256) -> (x: U256, y: U256)? {
+        scalarMul(k, generator).toAffine()
+    }
+
+    private static func scalarMul(_ k: U256, _ point: JacobianPoint) -> JacobianPoint {
         var acc = JacobianPoint.infinity
-        var base = JacobianPoint(x: .gx, y: .gy, z: .one)
+        var base = point
         for i in 0..<256 {
             if k.bit(i) {
                 acc = acc.add(base)
             }
             base = base.double()
         }
-        return acc.toAffine()
+        return acc
+    }
+
+    /// Verifies a 64-byte BIP-340 Schnorr signature over a 32-byte message
+    /// (BIP-340, "Verification").
+    public static func verify(signature: Data, message32: Data, xOnlyPublicKey: Data) -> Bool {
+        guard signature.count == 64, message32.count == 32, xOnlyPublicKey.count == 32 else { return false }
+        let p = U256.p
+        // P = lift_x(pubkey): y² = x³ + 7. Because p ≡ 3 (mod 4), a square root is c^((p+1)/4);
+        // the point with the even y is the public key.
+        let px = U256(bigEndianBytes: xOnlyPublicKey)
+        guard !(px >= p) else { return false }
+        let c = U256.modAdd(U256.modMul(U256.modMul(px, px, mod: p), px, mod: p), U256(7, 0, 0, 0), mod: p)
+        let exponent = U256(0xFFFFFFFFBFFFFF0C, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x3FFFFFFFFFFFFFFF)
+        let root = U256.modPow(c, exp: exponent, mod: p)
+        guard U256.modMul(root, root, mod: p) == c else { return false }
+        let py = root.isEven ? root : U256.subWithBorrow(p, root).0
+
+        let rBytes = Data(signature.prefix(32))
+        let r = U256(bigEndianBytes: rBytes)
+        let s = U256(bigEndianBytes: Data(signature.suffix(32)))
+        guard !(r >= p), !(s >= U256.n) else { return false }
+
+        // e = int(hash_BIP0340/challenge(r || P || m)) mod n; R = s⋅G - e⋅P.
+        var e = U256(bigEndianBytes: taggedHash(
+            tag: "BIP0340/challenge",
+            data: rBytes + Data(xOnlyPublicKey) + Data(message32)
+        ))
+        if e >= U256.n { e = U256.subWithBorrow(e, U256.n).0 }
+        let minusE = e.isZero ? e : U256.subWithBorrow(U256.n, e).0
+        let sum = scalarMul(s, generator).add(scalarMul(minusE, JacobianPoint(x: px, y: py, z: .one)))
+        guard let point = sum.toAffine() else { return false }
+        return point.y.isEven && point.x == r
     }
 
     private static func taggedHash(tag: String, data: Data) -> Data {
@@ -1048,16 +1104,17 @@ private func wasiSHA256(_ data: Data) -> [UInt8] {
 
 public struct NodeIdentity: Sendable, Equatable {
     private struct PersistedWASIIdentity: Codable {
-        var version: Int = 2
+        static let currentVersion = 2
+
+        var version: Int = Self.currentVersion
+        /// Nil for an identity that the host did not supply.
         var seedHex: String?
         var peerID: String
-        var encryptionPublicKeyHex: String?
-        var peerCode: String?
-        var fingerprint: String?
-        var defaultVirtualNetwork: UInt16?
+        var encryptionPublicKeyHex: String
+        var peerCode: String
+        var fingerprint: String
+        var defaultVirtualNetwork: UInt16
     }
-
-    private static let defaultsKey = "AfterTalk.WASI.P2PPeerID.v1"
 
     private static var wasiStorageURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -1151,8 +1208,8 @@ public struct NodeIdentity: Sendable, Equatable {
         }
         if let data = try? Data(contentsOf: wasiStorageURL),
            let decoded = try? JSONDecoder().decode(PersistedWASIIdentity.self, from: data),
-           decoded.peerID.count >= 32 {
-            let identity = NodeIdentity(
+           decoded.version == PersistedWASIIdentity.currentVersion, decoded.peerID.count == 64 {
+            return NodeIdentity(
                 seedHex: decoded.seedHex ?? "",
                 peerID: decoded.peerID,
                 encryptionPublicKeyHex: decoded.encryptionPublicKeyHex,
@@ -1160,13 +1217,6 @@ public struct NodeIdentity: Sendable, Equatable {
                 fingerprint: decoded.fingerprint,
                 defaultVirtualNetwork: decoded.defaultVirtualNetwork
             )
-            UserDefaults.standard.set(identity.peerID, forKey: defaultsKey)
-            return identity
-        }
-        if let saved = UserDefaults.standard.string(forKey: defaultsKey), saved.count >= 32 {
-            let identity = NodeIdentity(peerID: saved)
-            try? identity.save()
-            return identity
         }
         var bytes = [UInt8](repeating: 0, count: 32)
         for i in 0..<bytes.count { bytes[i] = UInt8.random(in: 0...255) }
@@ -1177,8 +1227,6 @@ public struct NodeIdentity: Sendable, Equatable {
     }
 
     public func save() throws {
-        UserDefaults.standard.set(peerID, forKey: Self.defaultsKey)
-        UserDefaults.standard.synchronize()
         let url = Self.wasiStorageURL
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
@@ -1187,7 +1235,6 @@ public struct NodeIdentity: Sendable, Equatable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let stored = PersistedWASIIdentity(
-            version: 2,
             seedHex: seedHex.isEmpty ? nil : seedHex,
             peerID: peerID,
             encryptionPublicKeyHex: encryptionPublicKeyHex,
@@ -1356,17 +1403,64 @@ public extension Data {
     }
 
     init?(p2pHexString hex: String) {
-        let s = hex.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard s.count % 2 == 0 else { return nil }
+        // Only the digits 0-9, a-f and A-F. `UInt8(_:radix:)` also takes a sign ("+a"), which
+        // would give one key several textual peer IDs.
+        func digit(_ byte: UInt8) -> UInt8? {
+            switch byte {
+            case 0x30...0x39: return byte - 0x30
+            case 0x41...0x46: return byte - 0x41 + 10
+            case 0x61...0x66: return byte - 0x61 + 10
+            default: return nil
+            }
+        }
+        let digits = Array(hex.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+        guard digits.count % 2 == 0 else { return nil }
         var bytes = Data()
-        bytes.reserveCapacity(s.count / 2)
-        var idx = s.startIndex
-        while idx < s.endIndex {
-            let next = s.index(idx, offsetBy: 2)
-            guard let b = UInt8(s[idx..<next], radix: 16) else { return nil }
-            bytes.append(b)
-            idx = next
+        bytes.reserveCapacity(digits.count / 2)
+        for i in stride(from: 0, to: digits.count, by: 2) {
+            guard let high = digit(digits[i]), let low = digit(digits[i + 1]) else { return nil }
+            bytes.append(high << 4 | low)
         }
         self = bytes
+    }
+
+    /// Decodes a 32-byte key only from its canonical spelling, 64 lowercase hex digits. Peer IDs
+    /// are compared as strings (blocklist, trust store), so a signed message must use this one.
+    init?(canonicalPeerID hex: String) {
+        guard let bytes = Data(p2pHexString: hex), bytes.count == 32, bytes.p2pHexString == hex else { return nil }
+        self = bytes
+    }
+}
+
+// MARK: - Private Files
+
+/// Writes files holding secrets (identity seed, invite tokens).
+enum PrivateFile {
+    /// Replaces `url` atomically with a file only the owner can read (mode 0600). The mode is
+    /// set when the temporary file is created, so the contents are never readable by others.
+    static func write(_ data: Data, to url: URL) throws {
+        #if os(WASI)
+        try data.writeAtomicallyIfSupported(to: url)
+        #else
+        let temporary = url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
+        func failure(_ operation: String) -> CocoaError {
+            CocoaError(.fileWriteUnknown, userInfo: [
+                NSFilePathErrorKey: url.path,
+                NSLocalizedDescriptionKey: "Could not \(operation) '\(url.path)': \(String(cString: strerror(errno)))",
+            ])
+        }
+        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw failure("create") }
+        do {
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try handle.write(contentsOf: data)
+            try handle.close()
+            guard rename(temporary.path, url.path) == 0 else { throw failure("replace") }
+        } catch {
+            unlink(temporary.path)
+            throw error
+        }
+        #endif
     }
 }

@@ -1,0 +1,45 @@
+// CloseDuringTransferAlert.swift
+// AfterTalkGUI
+//
+// Mac OS 9 style caution alert shown before closing a window or quitting stops a transfer
+
+import SwiftImGui
+
+/// Finder windows that the user asked to close, by themselves or by quitting, while at least one of them
+/// is transferring files.
+@MainActor
+struct CloseDuringTransferPrompt {
+    let sessions: [BrowserSession]
+    let message: String
+    let detail: String
+    let isQuitting: Bool
+
+    /// `nil` when none of `sessions` is transferring, so they can be closed without asking.
+    init?(closing sessions: [BrowserSession], isQuitting: Bool = false) {
+        guard let busy = sessions.first(where: \.isTransferring) else { return nil }
+        self.sessions = sessions
+        self.isQuitting = isQuitting
+        let action = isQuitting ? "quit AfterTalk" : (sessions.count == 1 ? "close this window" : "close these windows")
+        message = "Files are still being transferred. If you \(action), the transfer will stop."
+        detail = busy.transferFileName.isEmpty ? busy.volumeName : busy.transferFileName
+    }
+}
+
+/// Asks whether to stop a running transfer by closing its window or quitting. Cancel is the default.
+@MainActor
+struct CloseDuringTransferAlert: Screen {
+    let state: AppState
+
+    @UIBuilder var body: Void {
+        if let prompt = state.closeDuringTransferPrompt {
+            CautionAlert(
+                windowID: AfterTalkWindowID.closeDuringTransfer,
+                message: prompt.message,
+                detail: prompt.detail,
+                actionTitle: prompt.isQuitting ? "Quit" : "Close",
+                onFocused: { state._focusedWindow = .closeDuringTransfer },
+                answer: { state.answerCloseDuringTransferPrompt($0) }
+            )
+        }
+    }
+}

@@ -82,7 +82,8 @@ ARCH_PACKAGING_DIR="$(cd "$ARCH_PACKAGING_DIR" && pwd)"
 # Install minimal packaging tools if running inside a fresh archlinux:latest container
 if [[ "$(id -u)" -eq 0 ]] && command -v pacman >/dev/null 2>&1; then
   if ! command -v fakeroot >/dev/null 2>&1 || ! command -v gpg >/dev/null 2>&1 || ! command -v repo-add >/dev/null 2>&1; then
-    pacman -Sy --noconfirm --needed fakeroot binutils gnupg zstd tar gzip
+    # A full upgrade: new packages may not work with the older libraries of the pinned image.
+    pacman -Syu --noconfirm --needed fakeroot binutils gnupg zstd tar gzip
   fi
 fi
 

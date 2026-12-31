@@ -119,6 +119,7 @@ struct Phase3ProtocolTunnelsTests {
                 "tcp_host": .string("127.0.0.1"),
                 "tcp_port": .int(0),
                 "allow_guest": .bool(true),
+                "guest_write": .bool(true),
                 "volumes": .array([.object(["local_path": .string(shareDir.path), "name": .string("Share")])]),
             ],
             serviceID: "afp1"

@@ -1,0 +1,32 @@
+// ClassicMacLocalUnpackWriterTests.swift
+// AfterTalkClientTests
+
+#if !os(WASI)
+
+import Foundation
+import Testing
+@testable import AfterTalkClient
+
+@Suite("Classic Mac local unpack writer")
+struct ClassicMacLocalUnpackWriterTests {
+    @Test("Names that are already in the destination folder are not used again")
+    func existingNamesAreKept() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-unpack-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("mine".utf8).write(to: dir.appendingPathComponent("Read Me"))
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("Games"), withIntermediateDirectories: true)
+
+        var used = try ClassicMacLocalUnpackWriter.lowercasedNames(in: dir)
+        // Upper and lower case count as equal, as on a Mac volume.
+        #expect(ClassicMacLocalUnpackWriter.uniqueLocalName(base: "READ ME", usedLowercased: &used) == "READ ME 2")
+        #expect(ClassicMacLocalUnpackWriter.uniqueLocalName(base: "Games", usedLowercased: &used) == "Games 2")
+        #expect(ClassicMacLocalUnpackWriter.uniqueLocalName(base: "New", usedLowercased: &used) == "New")
+        #expect(throws: (any Error).self) {
+            _ = try ClassicMacLocalUnpackWriter.lowercasedNames(in: dir.appendingPathComponent("missing"))
+        }
+    }
+}
+
+#endif

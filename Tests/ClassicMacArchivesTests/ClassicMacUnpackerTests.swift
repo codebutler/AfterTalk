@@ -651,4 +651,100 @@ struct ClassicMacUnpackerTests {
         #expect(ClassicMacUnpacker.stripArchiveExtensions(from: "SimpleText.hqx") == "SimpleText")
         #expect(ClassicMacUnpacker.stripArchiveExtensions(from: "ReadMe.txt") == "ReadMe.txt")
     }
+
+    // MARK: - Hostile and Damaged Inner Files
+
+    @Test("Damaged or look-alike inner archives stay as files with a warning while siblings unpack")
+    func damagedInnerArchivesKeptAsLeaves() throws {
+        let readme = Data("To decode, look for (This file must be converted with BinHex 4.0) in the text.".utf8)
+        var damaged = Self.buildStuffItClassic(entries: [
+            (name: "Folder", isDirStart: true, isDirEnd: false, file: nil),
+            (name: "a", isDirStart: false, isDirEnd: false, file: ClassicMacFile(filename: "a", dataFork: Data("first".utf8))),
+            (name: "", isDirStart: false, isDirEnd: true, file: nil),
+            (name: "b", isDirStart: false, isDirEnd: false, file: ClassicMacFile(filename: "b", dataFork: Data("second".utf8))),
+        ])
+        damaged[damaged.count - 1] ^= 0xFF // breaks the CRC of the last fork, after "a" was extracted
+        let zip = try MacZipArchive.encode([
+            MacZipEntry(pathComponents: ["ReadMe"], dataFork: readme),
+            MacZipEntry(pathComponents: ["Damaged.sit"], dataFork: damaged),
+            MacZipEntry(pathComponents: ["Good.txt"], dataFork: Data("good".utf8)),
+        ], compress: true)
+
+        let result = try ClassicMacUnpacker.unpack(dataFork: zip, filename: "Bundle.zip")
+        let files = Dictionary(uniqueKeysWithValues: result.flattenedFiles.map { ($0.file.filename, $0.file.dataFork) })
+        #expect(files == ["ReadMe": readme, "Damaged.sit": damaged, "Good.txt": Data("good".utf8)])
+        #expect(result.warnings.count == 2)
+        // Nothing from the abandoned peel is counted.
+        #expect(result.fileCount == 3)
+        #expect(result.directoryCount == 0)
+        #expect(result.layers.count == 1)
+    }
+
+    /// Overwrites big-endian words of the `'bcem'` resource made by ``buildNDIFResourceFork``.
+    private static func patchBcem(_ rsrc: Data, _ words: [Int: UInt32]) -> Data {
+        var out = rsrc
+        for (offset, value) in words {
+            let start = 256 + 4 + offset
+            out.replaceSubrange(start..<(start + 4), with: value.bigEndianBytes)
+        }
+        return out
+    }
+
+    @Test("NDIF expansion is charged to the unpack budget before it is allocated")
+    func ndifExpansionChargedToBudget() throws {
+        let hfs = Self.buildSyntheticHFS(volumeName: "Small")
+        // Declares 524,288 blocks (256 MiB) although only a few are backed by data.
+        let rsrc = Self.patchBcem(Self.buildNDIFResourceFork(forRawHFS: hfs), [0x44: 524_288])
+        #expect(HFSVolume.isSupportedDiskImage(dataFork: hfs, resourceFork: rsrc))
+        do {
+            _ = try ClassicMacUnpacker.unpack(
+                dataFork: hfs,
+                resourceFork: rsrc,
+                filename: "disk.img",
+                options: ClassicMacUnpackOptions(maxTotalBytes: 16 * 1024 * 1024)
+            )
+            Issue.record("Expected archiveLimitExceeded")
+        } catch ClassicMacArchiveError.archiveLimitExceeded {
+            // Expected
+        }
+    }
+
+    @Test("NDIF chunk table that goes backwards is rejected")
+    func ndifOverlappingChunksRejected() {
+        let hfs = Self.buildSyntheticHFS(volumeName: "Small")
+        // Use the header of a larger table: chunk 0 covers blocks 0..<4, chunk 1 restarts at block 2.
+        var bcem = Data(count: 128 + 36)
+        func put(_ offset: Int, _ value: UInt32) {
+            bcem.replaceSubrange(offset..<(offset + 4), with: value.bigEndianBytes)
+        }
+        bcem[1] = 0x0B
+        put(0x44, UInt32(hfs.count / 512))
+        put(0x7C, 4)
+        bcem.append(Data(count: 12))
+        put(0x80, 0x0000_0002); put(0x84, 0); put(0x88, 2048)   // blocks 0..<4
+        put(0x8C, 0x0000_0400); put(0x90, 0); put(0x94, 0)      // empty: the next start is lower
+        put(0x98, 0x0000_0202); put(0x9C, 0); put(0xA0, 2048)   // blocks 2..<6 overlap
+        put(0xA4, 0x0000_06FF)
+
+        let template = Self.buildNDIFResourceFork(forRawHFS: hfs)
+        let mapStart = Int(template.readUInt32(at: 4))
+        var rsrc = Data(count: 256)
+        rsrc.append(UInt32(bcem.count).bigEndianBytes.reduce(into: Data()) { $0.append($1) })
+        rsrc.append(bcem)
+        let newMapStart = rsrc.count
+        rsrc.append(template.subdata(in: mapStart..<template.count))
+        for (offset, value) in [(0, 256), (4, newMapStart), (8, 4 + bcem.count), (12, template.count - mapStart)] {
+            rsrc.replaceSubrange(offset..<(offset + 4), with: UInt32(value).bigEndianBytes)
+        }
+
+        do {
+            _ = try HFSVolume.parse(dataFork: hfs, resourceFork: rsrc)
+            Issue.record("Expected corruptedStructure")
+        } catch ClassicMacArchiveError.corruptedStructure(let detail) {
+            #expect(detail.contains("overlap"))
+        } catch {
+            Issue.record("Expected corruptedStructure, got \(error)")
+        }
+        #expect(!HFSVolume.isSupportedDiskImage(dataFork: hfs, resourceFork: rsrc))
+    }
 }

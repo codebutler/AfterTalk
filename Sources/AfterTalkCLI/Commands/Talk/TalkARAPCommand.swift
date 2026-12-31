@@ -46,7 +46,7 @@ struct DialInCLIOptions: ParsableArguments {
     @Option(name: .long, help: "TCP listener port for WiModem232 / emulator serial-over-TCP (e.g. 2323)")
     var tcpPort: UInt16?
 
-    @Option(name: .long, help: "TCP listener bind host (default: 0.0.0.0)")
+    @Option(name: .long, help: "TCP listener bind host (default: 127.0.0.1; use 0.0.0.0 to accept other computers)")
     var tcpHost: String = ARAPServerConfiguration.Defaults.tcpBindHost
 
     @Flag(name: .long, help: "Real physical modem answer mode (sends ATZ, answers RING with ATA)")
@@ -61,10 +61,7 @@ struct DialInCLIOptions: ParsableArguments {
     @Option(name: .long, help: "Registered user account name for ARAP DES / PPP PAP & CHAP-MD5 auth")
     var user: String?
 
-    @Option(name: .long, help: "Password for --user (or set AFTERTALK_ARAP_PASSWORD / --password-stdin)")
-    var password: String?
-
-    @Flag(name: .long, help: "Read --user password from standard input")
+    @Flag(name: .long, help: "Read --user password from standard input (or set AFTERTALK_ARAP_PASSWORD)")
     var passwordStdin: Bool = false
 
     @Option(name: .long, help: "AppleTalk zone name for the ARAP dial-in network (default: Dial-In)")
@@ -113,6 +110,12 @@ struct DialInCLIOptions: ParsableArguments {
 
     @Option(
         name: .long,
+        help: "Extra TCP/UDP port on this computer that PPP clients may reach, for example a Retro Proxy or AFP server on a non-standard port (repeatable, 1-65535). The standard service ports are always reachable."
+    )
+    var hostPort: [UInt16] = []
+
+    @Option(
+        name: .long,
         help: "Optional router port spec to bridge ARAP dial-in clients onto LAN (e.g. vmenet0:100-105:Engineering or ltoudp:200:LocalTalk)"
     )
     var bridgePort: [String] = []
@@ -130,6 +133,10 @@ struct DialInCLIOptions: ParsableArguments {
                 }
             }
             return
+        }
+
+        guard !hostPort.contains(0) else {
+            throw ValidationError("--host-port must be between 1 and 65535.")
         }
 
         let resolvedMode: DialInProtocolMode
@@ -161,14 +168,15 @@ struct DialInCLIOptions: ParsableArguments {
         var accounts: [ARAPUserAccount] = []
         if let rawUser = user?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUser.isEmpty {
             let resolvedPassword: String
-            if let explicit = password {
-                resolvedPassword = explicit
-            } else if passwordStdin {
+            if passwordStdin {
                 resolvedPassword = await TerminalHelpers.readLineAsync(strippingNewline: true) ?? ""
             } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_ARAP_PASSWORD"] {
                 resolvedPassword = envPass
             } else {
-                throw ValidationError("Provide --password, --password-stdin, or AFTERTALK_ARAP_PASSWORD when using --user.")
+                throw ValidationError("Provide --password-stdin or AFTERTALK_ARAP_PASSWORD when using --user.")
+            }
+            guard !resolvedPassword.isEmpty else {
+                throw ValidationError("--user '\(rawUser)' needs a non-empty password.")
             }
             accounts.append(ARAPUserAccount(username: rawUser, password: resolvedPassword))
         }
@@ -254,7 +262,8 @@ struct DialInCLIOptions: ParsableArguments {
                 pppSecondaryDNS: effectiveSecondaryDNS,
                 pppAuthMode: resolvedPPPAuth,
                 pppMRU: pppMru,
-                pppEnableICMPProxy: !noIcmpProxy
+                pppEnableICMPProxy: !noIcmpProxy,
+                pppAdditionalHostPorts: hostPort
             )
         } catch {
             throw ValidationError(error.localizedDescription)

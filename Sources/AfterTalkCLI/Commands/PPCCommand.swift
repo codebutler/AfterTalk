@@ -146,7 +146,7 @@ struct PPCAuthOptions: ParsableArguments {
     @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD environment variable)")
     var passwordStdin: Bool = false
 
-    func resolveAuth(fallbackUser: String? = nil, fallbackPassword: String? = nil) async throws -> PPCAuth {
+    func resolveAuth(fallbackUser: String? = nil) async throws -> PPCAuth {
         let effectiveUser = user ?? fallbackUser
         guard let effectiveUser, !effectiveUser.isEmpty else {
             return .guest
@@ -156,13 +156,21 @@ struct PPCAuthOptions: ParsableArguments {
             password = await TerminalHelpers.readLineAsync(strippingNewline: true) ?? ""
         } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
             password = envPass
-        } else if let fallbackPassword {
-            password = fallbackPassword
         } else {
             password = ""
         }
         return .registeredUser(username: effectiveUser, password: password)
     }
+}
+
+/// Parses an `eppc://` host argument. One that contains a password is refused, because every local
+/// user can read it in the process list.
+private func parseEPPCHost(_ host: String) throws -> EPPCURL {
+    let url = try EPPCURL.parse(host)
+    guard url.password == nil else {
+        throw ValidationError("The eppc:// URL contains a password. Use --user with --password-stdin or AFTERTALK_PASSWORD instead.")
+    }
+    return url
 }
 
 // MARK: - Root `aft ppc` Command
@@ -238,7 +246,7 @@ struct PPCCommand: AsyncParsableCommand {
             let ports: [PortInfoRec]
 
             if host.lowercased().hasPrefix("eppc://") {
-                let parsed = try EPPCURL.parse(host)
+                let parsed = try parseEPPCHost(host)
                 let client = try await EPPCClient.connect(host: parsed.host, port: parsed.port)
                 defer { Task { await client.close() } }
                 ports = try await client.listPorts()
@@ -339,6 +347,8 @@ struct PPCCommand: AsyncParsableCommand {
 
             if let reply {
                 printReply(reply)
+                // `errn` is the application's result code; scripts need a failure status for it.
+                if let error = reply.errorNumber, error != 0 { throw ExitCode(1) }
             } else {
                 print("Sent \(cls.quotedDescription)/\(eid.quotedDescription) to \(app) on \(host).")
             }
@@ -444,6 +454,8 @@ struct PPCCommand: AsyncParsableCommand {
             print("Executed '\(remoteAction.rawValue)' (\(event.eventClass.quotedDescription)/\(event.eventID.quotedDescription)) on \(targetApp) @ \(host).")
             if let reply {
                 printReply(reply)
+                // `errn` is the application's result code; scripts need a failure status for it.
+                if let error = reply.errorNumber, error != 0 { throw ExitCode(1) }
             }
         }
     }
@@ -565,16 +577,12 @@ private func executeAppleScriptCLI(
     }
 
     let fallbackUser: String?
-    let fallbackPassword: String?
-    if let defaultHost, defaultHost.lowercased().hasPrefix("eppc://"),
-       let parsed = try? EPPCURL.parse(defaultHost) {
-        fallbackUser = parsed.username
-        fallbackPassword = parsed.password
+    if let defaultHost, defaultHost.lowercased().hasPrefix("eppc://") {
+        fallbackUser = try parseEPPCHost(defaultHost).username
     } else {
         fallbackUser = nil
-        fallbackPassword = nil
     }
-    let auth = try await authOptions.resolveAuth(fallbackUser: fallbackUser, fallbackPassword: fallbackPassword)
+    let auth = try await authOptions.resolveAuth(fallbackUser: fallbackUser)
     let txCopy = tx
     let modeCopy = mode
 
@@ -629,9 +637,9 @@ private func sendEvent(
     authOptions: PPCAuthOptions
 ) async throws -> PPCToolbox.AppleEvent? {
     if host.lowercased().hasPrefix("eppc://") {
-        let parsed = try EPPCURL.parse(host)
+        let parsed = try parseEPPCHost(host)
         let effectiveApp = parsed.applicationName ?? appName
-        let auth = try await authOptions.resolveAuth(fallbackUser: parsed.username, fallbackPassword: parsed.password)
+        let auth = try await authOptions.resolveAuth(fallbackUser: parsed.username)
         // Resolve the exact server-advertised PPCPortRec (e.g. Finder -> ppcByString "MACSep01")
         // on a dedicated 'LPRT' connection because Mac OS 9.2.2 closes TCP 3031 after 'LRSP' and
         // rejects wildcard "=" on 'SREQ' with destPortErr (-906) (`04-ppc-eppc.md` §2.3-§2.4).
@@ -841,9 +849,9 @@ private func withPPCSender(
     body: (any PPCAppleEventSender) async throws -> Void
 ) async throws {
     if host.lowercased().hasPrefix("eppc://") {
-        let parsed = try EPPCURL.parse(host)
+        let parsed = try parseEPPCHost(host)
         let effectiveApp = parsed.applicationName ?? appName
-        let auth = try await authOptions.resolveAuth(fallbackUser: parsed.username, fallbackPassword: parsed.password)
+        let auth = try await authOptions.resolveAuth(fallbackUser: parsed.username)
         let targetPort = try await EPPCClient.resolvePort(named: effectiveApp, host: parsed.host, port: parsed.port)
         let client = try await EPPCClient.connect(host: parsed.host, port: parsed.port)
         defer { Task { await client.close() } }

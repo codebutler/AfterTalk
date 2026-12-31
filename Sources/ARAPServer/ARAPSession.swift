@@ -54,8 +54,11 @@ public struct ARAPAuthPolicy: Equatable, Codable, Sendable {
     /// Registered user accounts verified via 64-bit DES (`byte << 1`) mutual challenge-response.
     public var users: [ARAPUserAccount]
 
-    public init(allowGuest: Bool = true, users: [ARAPUserAccount] = []) {
-        self.allowGuest = allowGuest
+    /// Create a policy.
+    ///
+    /// - Parameter allowGuest: Guest access, or `nil` to allow it only when `users` is empty.
+    public init(allowGuest: Bool? = nil, users: [ARAPUserAccount] = []) {
+        self.allowGuest = allowGuest ?? users.isEmpty
         self.users = users
     }
 
@@ -297,6 +300,15 @@ public actor ARAPSession {
     private var pendingInternalQueue: [(message: ARAPInternalMessage, action: InternalAckAction)] = []
     private var internalRetransmitTask: Task<Void, Never>?
     private var tickleTask: Task<Void, Never>?
+    /// Drives the MNP4 `T401`/`T403` timers.
+    private var linkTimerTask: Task<Void, Never>?
+
+    /// Bytes waiting for the write in progress, kept in order.
+    private var outbox = Data()
+    private var isWriting = false
+    /// Most bytes in `outbox` before a peer that does not read is disconnected. The MNP4
+    /// window bounds `LT` frames, but not the acknowledgements a flooding peer triggers.
+    static let maxOutboxBytes = 262_144
 
     private var username: String = ""
     private var isGuest: Bool = false
@@ -396,6 +408,34 @@ public actor ARAPSession {
             }
             await self?.finishSession(sendDisconnect: false)
         }
+        linkTimerTask = Task { [weak self] in
+            let clock = ContinuousClock()
+            var last = clock.now
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, let self else { break }
+                let now = clock.now
+                // Capped far above every timer, because a suspended process can miss weeks and
+                // `Int` has 32 bits on WASI.
+                let elapsed = min((now - last) / .milliseconds(1), 3_600_000)
+                last = now
+                await self.advanceLinkTimers(milliseconds: Int(elapsed))
+            }
+        }
+    }
+
+    /// Run the MNP4 retransmit and inactivity timers (`OTLib_AR2.pef` `FUN_10001210`).
+    private func advanceLinkTimers(milliseconds: Int) async {
+        guard !isStopped else { return }
+        let step = mnpLink.advanceTimers(
+            milliseconds: milliseconds,
+            bitsPerSecond: connectSpeed ?? configuration.baudRate
+        )
+        await sendFrames(step.framesToSend)
+        if let reason = step.disconnectedReason {
+            sessionLogger.info("ARAP session \(id) AR2/MNP4 link lost (LD reason 0x\(String(reason, radix: 16)))")
+            await finishSession(sendDisconnect: false)
+        }
     }
 
     /// Wait until this session finishes (useful for single-line serial re-arming and tests).
@@ -420,6 +460,8 @@ public actor ARAPSession {
     public func sendOutboundDDP(_ datagram: DDPDatagram) async {
         guard phase == .active, !isStopped else { return }
         let packet = ARAPDataPacket.encode(datagram: datagram)
+        // DDP is best effort: drop the datagram when the line is too far behind.
+        guard mnpLink.canQueue(packet.encodeFramed().count) else { return }
         txPackets &+= 1
         sessionLogger.debug("ARAP session \(id) TX DDP \(datagram.source) -> \(datagram.destination) type=\(DDPHelper.protocolTypeName(datagram.protocolType))(\(datagram.protocolType)) len=\(datagram.payload.count)")
         await sendARAPPacket(packet)
@@ -478,9 +520,7 @@ public actor ARAPSession {
         }
 
         let step = mnpLink.handleIncoming(lpdu)
-        for frame in step.framesToSend {
-            try? await sendRawBytes(frame)
-        }
+        await sendFrames(step.framesToSend)
 
         if step.linkEstablished {
             // OTLib_AR2.pef FUN_10002e04 -> OTLib_ARAP.pef FUN_10005c4c:
@@ -1022,24 +1062,42 @@ public actor ARAPSession {
 
     private func sendRawARAPPacket(_ rawPayload: Data) async {
         let framedARAP = ARAPStreamReassembler.frameRawPacket(rawPayload)
-        let mnpFrames = mnpLink.enqueueUserData(framedARAP)
-        for frame in mnpFrames {
-            try? await sendRawBytes(frame)
-        }
+        await sendFrames(mnpLink.enqueueUserData(framedARAP))
     }
 
     private func sendARAPPacket(_ packet: ARAPPacket) async {
         let framedARAP = packet.encodeFramed()
-        let mnpFrames = mnpLink.enqueueUserData(framedARAP)
-        for frame in mnpFrames {
-            try? await sendRawBytes(frame)
-        }
+        await sendFrames(mnpLink.enqueueUserData(framedARAP))
     }
 
-    private func sendRawBytes(_ data: Data) async throws {
-        guard !data.isEmpty else { return }
+    /// Send framed LPDUs as one write.
+    private func sendFrames(_ frames: [Data]) async {
+        try? await sendRawBytes(Data(frames.joined()))
+    }
+
+    /// Write `data` after everything sent before it.
+    ///
+    /// The actor can start another send while a write is suspended. `LT` frames must reach the
+    /// peer in sequence order (Go-Back-N discards any other), so there is only one writer and
+    /// the others append to `outbox`.
+    func sendRawBytes(_ data: Data) async throws {
+        guard !data.isEmpty, !isStopped else { return }
         txBytes &+= UInt64(data.count)
-        try await stream.write(data)
+        outbox.append(data)
+        guard !isWriting else {
+            if outbox.count > Self.maxOutboxBytes {
+                sessionLogger.info("ARAP session \(id) peer stopped reading; disconnecting")
+                await finishSession(sendDisconnect: false)
+            }
+            return
+        }
+        isWriting = true
+        defer { isWriting = false }
+        while !outbox.isEmpty, !isStopped {
+            let next = outbox
+            outbox = Data()
+            try await stream.write(next)
+        }
     }
 
     private func finishSession(sendDisconnect: Bool) async {
@@ -1049,17 +1107,20 @@ public actor ARAPSession {
         internalRetransmitTask = nil
         tickleTask?.cancel()
         tickleTask = nil
+        linkTimerTask?.cancel()
+        linkTimerTask = nil
         inFlightInternal = nil
         pendingInternalQueue.removeAll()
 
         // OTLib_ARAP.pef FUN_10004b14: disconnect is signaled at the AR2/MNP4 layer via LD.
+        var finalBytes = Data()
         if sendDisconnect && (mnpLink.state == .established || mnpLink.state == .waitLA) {
-            let ld = mnpLink.disconnect(reason: .userInitiated)
-            try? await sendRawBytes(ld)
+            finalBytes = mnpLink.disconnect(reason: .userInitiated)
+            txBytes &+= UInt64(finalBytes.count)
         }
         phase = .disconnected
         await routerBridge?.unregisterSession(sessionID: id)
-        await stream.close()
+        await stream.close(afterWriting: outbox + finalBytes)
         runTask?.cancel()
         runTask = nil
         notifyUpdate()

@@ -293,9 +293,18 @@ public enum ClassicMacAFPUnpackUploader {
                     try Task.checkCancellation()
                     let end = min(offset + chunkSize, forkData.count)
                     let chunk = forkData.subdata(in: offset..<end)
-                    _ = try await client.write(forkRefNum: forkRef, offset: Int32(offset), data: chunk)
-                    offset = end
-                    doneBytes += Int64(chunk.count)
+                    // FPWrite returns the offset just past the last byte that the server took
+                    // (*Inside AppleTalk, 2nd Ed.*, Ch. 13). It may take less than was sent.
+                    let written = Int(try await client.write(
+                        forkRefNum: forkRef, offset: Int32(offset), data: chunk
+                    ))
+                    guard written > offset, written <= end else {
+                        throw TransferError.prematureEndOfFile(
+                            expected: Int64(forkData.count), received: Int64(written)
+                        )
+                    }
+                    doneBytes += Int64(written - offset)
+                    offset = written
                     onProgress?(remoteName, doneBytes, totalBytes)
                 }
                 try await client.flushFork(forkRef)
@@ -366,6 +375,9 @@ public enum ClassicMacAFPUnpackUploader {
 /// all descendants are written.
 public enum ClassicMacLocalUnpackWriter {
     /// Extract a ``ClassicMacUnpackResult`` tree into `destinationDirectory`.
+    ///
+    /// Items that are already there stay as they are. An unpacked item with the same name gets a
+    /// number, for example `Read Me 2`.
     public static func write(
         _ result: ClassicMacUnpackResult,
         to destinationDirectory: URL,
@@ -411,7 +423,8 @@ public enum ClassicMacLocalUnpackWriter {
         }
 
         let canonicalRoot = extractionRoot.standardizedFileURL.resolvingSymlinksInPath().path
-        var usedAtRoot: Set<String> = []
+        // An unpacked item gets a new name rather than replace something that is already there.
+        var usedAtRoot = try lowercasedNames(in: extractionRoot)
 
         for node in result.nodes {
             let writtenName = try writeNode(
@@ -563,7 +576,12 @@ public enum ClassicMacLocalUnpackWriter {
         return cleaned
     }
 
-    private static func uniqueLocalName(base: String, usedLowercased: inout Set<String>) -> String {
+    /// Lowercased names of everything in `directory`, for ``uniqueLocalName(base:usedLowercased:)``.
+    static func lowercasedNames(in directory: URL) throws -> Set<String> {
+        Set(try FileManager.default.contentsOfDirectory(atPath: directory.path).map { $0.lowercased() })
+    }
+
+    static func uniqueLocalName(base: String, usedLowercased: inout Set<String>) -> String {
         if !usedLowercased.contains(base.lowercased()) {
             usedLowercased.insert(base.lowercased())
             return base

@@ -36,6 +36,11 @@ enum BrowserTransferError: LocalizedError {
     case pathEscape(String)
     case maxDepthExceeded
     case fileTooLarge(Int64)
+    case incompleteTransfer(name: String, expected: Int64, received: Int64)
+    case wouldReplaceFolder(String)
+    case linkLoop(String)
+    case copyIntoItself(String)
+    case metadataNotSaved(String)
 
     var errorDescription: String? {
         switch self {
@@ -47,6 +52,16 @@ enum BrowserTransferError: LocalizedError {
             return "Directory nesting depth limit exceeded"
         case .fileTooLarge(let size):
             return "File exceeds AFP 2.x 2 GB fork limit (\(size) bytes)"
+        case .incompleteTransfer(let name, let expected, let received):
+            return "\"\(name)\" was not copied completely: \(received) of \(expected) bytes arrived."
+        case .wouldReplaceFolder(let name):
+            return "\"\(name)\" was not saved because a folder with that name already exists."
+        case .linkLoop(let name):
+            return "\"\(name)\" links back to a folder that contains it, so it cannot be copied."
+        case .copyIntoItself(let name):
+            return "The folder \"\(name)\" cannot be copied into itself."
+        case .metadataNotSaved(let name):
+            return "The resource fork or Finder information of \"\(name)\" could not be saved on this disk."
         }
     }
 }
@@ -271,7 +286,32 @@ final class BrowserSession: Identifiable {
            let row = listRows.first(where: { $0.item.nodeID == item.nodeID }) {
             return row.parentDirectoryID
         }
-        return currentDirectoryID
+        return item.parentDirectoryID != 0 ? item.parentDirectoryID : currentDirectoryID
+    }
+
+    /// Items to hand to a move, copy, drag, or delete: contents of a folder that is itself selected
+    /// are dropped, and each remaining item carries its own folder in `parentDirectoryID`, because a
+    /// List View selection can span several expanded folders.
+    func operationItems(_ targetItems: [AFPFileInfo]) -> [AFPFileInfo] {
+        let parents = Dictionary(
+            listRows.map { ($0.item.nodeID, $0.parentDirectoryID) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return SelectionScope.topLevel(targetItems, parents: parents).map { item in
+            var located = item
+            located.parentDirectoryID = directoryID(for: item)
+            return located
+        }
+    }
+
+    /// Report and refuse a change to a volume the user opened read-only. The AFP client's own flag
+    /// covers the whole connection, which other windows may be using read-write.
+    func refuseIfReadOnly() -> Bool {
+        guard isReadOnly else { return false }
+        let message = "\"\(volumeName)\" was opened read-only, so it cannot be changed."
+        operationError = message
+        onError?(message)
+        return true
     }
 
     func selectAll() {
@@ -564,7 +604,7 @@ final class BrowserSession: Identifiable {
             case .name:
                 result = a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             case .size:
-                result = (a.dataForkLength + a.resourceForkLength) < (b.dataForkLength + b.resourceForkLength)
+                result = a.totalForkLength < b.totalForkLength
             case .kind:
                 let aKind = Formatters.kindString(for: a)
                 let bKind = Formatters.kindString(for: b)
@@ -587,7 +627,7 @@ final class BrowserSession: Identifiable {
     // MARK: - Clean Up Icons (Mac OS 9 View -> Clean Up)
 
     func cleanUpIcons(columns: Int = 5) {
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, !refuseIfReadOnly() else { return }
         let cols = max(1, columns)
         let targetDirID = currentDirectoryID
         var updates: [(name: String, finderInfo: FinderInfo)] = []
@@ -642,6 +682,8 @@ final class BrowserSession: Identifiable {
         lastWindowRect = newRect
 
         directoryFinderInfo?.windowRect = newRect
+        // Moving a window must not write to a volume opened read-only.
+        guard !isReadOnly else { return }
 
         let targetDirID = currentDirectoryID
         windowRectSaveTask?.cancel()

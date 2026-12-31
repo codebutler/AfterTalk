@@ -300,7 +300,7 @@ struct NetworkMapDropDialogs: Screen {
                             let tc = row.isDirectory ? "Folder" : "\(row.fileType) / \(row.creator)"
                             Text(tc)
                             TableNextColumn()
-                            let total = row.dataSize + row.resourceSize
+                            let total = ForkLengths.sum(row.dataSize, row.resourceSize)
                             Text(row.isDirectory ? "—" : Formatters.formatSize(total))
                         }
                     }
@@ -327,7 +327,6 @@ struct NetworkMapDropDialogs: Screen {
 
     private func extractPendingArchive(_ pending: NetworkMapPendingArchiveDrop) {
         let data = pending.rawArchiveData
-        let format = pending.archiveFormat
         let archiveName = pending.archiveName
         PlatformBridge.chooseExportDirectoryAsync(
             title: "Extract \(archiveName)",
@@ -336,24 +335,14 @@ struct NetworkMapDropDialogs: Screen {
             guard let dirURL else { return }
             Task.detached(priority: .userInitiated) {
                 do {
-                    try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
-                    if format == .stuffIt || StuffItArchive.isStuffIt(data) {
-                        let archive = try StuffItArchive.parse(data)
-                        for entry in archive.entries where !entry.isDirectory {
-                            let decoded = try archive.extract(entry)
-                            let safeName = decoded.filename.isEmpty ? entry.name : decoded.filename
-                            let outURL = dirURL.appendingPathComponent(safeName)
-                            try decoded.dataFork.write(to: outURL)
-                        }
-                    } else if format == .binHex || BinHex4.isBinHex(data) {
-                        let file = try BinHex4.decode(data)
-                        let outURL = dirURL.appendingPathComponent(file.filename.isEmpty ? "DecodedFile" : file.filename)
-                        try file.dataFork.write(to: outURL)
-                    } else if format == .macBinary || MacBinary.detectVersion(data) != nil {
-                        let file = try MacBinary.decode(data)
-                        let outURL = dirURL.appendingPathComponent(file.filename.isEmpty ? "DecodedFile" : file.filename)
-                        try file.dataFork.write(to: outURL)
-                    }
+                    // Only the outer layer, like the listing above; archives inside stay archives.
+                    let result = try ClassicMacUnpacker.unpack(
+                        dataFork: data, filename: archiveName, options: ClassicMacUnpackOptions(maxDepth: 1)
+                    )
+                    _ = try BrowserSession.writeUnpackedResultLocally(
+                        result, to: dirURL, onStatus: { _, _, _ in }
+                    )
+                    PlatformBridge.finalizeExportDirectory(at: dirURL)
                     await MainActor.run {
                         state?.networkMapState.pendingArchiveDrop = nil
                     }

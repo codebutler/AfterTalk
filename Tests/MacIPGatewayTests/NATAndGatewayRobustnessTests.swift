@@ -1,0 +1,453 @@
+// NATAndGatewayRobustnessTests.swift
+// MacIPGatewayTests
+//
+// TCP flow control, isolation between flows, host access limits and gateway robustness, with
+// hand-made packets against servers on loopback.
+
+#if !os(WASI)
+
+import Foundation
+import NIOCore
+import NIOPosix
+import Testing
+@testable import AppleTalkCore
+@testable import MacIPGateway
+
+@Suite("NAT and gateway robustness", .timeLimit(.minutes(1)))
+struct NATAndGatewayRobustnessTests {
+    private static let gateway = IPv4Address(192, 168, 199, 1)
+    private static let client = IPv4Address(192, 168, 199, 10)
+
+    /// Packets the engine sent to the Mac.
+    private actor Outbox {
+        private var packets: [IPv4Packet] = []
+        func append(_ data: Data) {
+            if let packet = IPv4Packet.parse(data, validateChecksum: true) { packets.append(packet) }
+        }
+        func pop() -> IPv4Packet? { packets.isEmpty ? nil : packets.removeFirst() }
+
+        nonisolated func next(within timeout: Duration = .seconds(5)) async throws -> IPv4Packet? {
+            let deadline = ContinuousClock.now + timeout
+            while ContinuousClock.now < deadline {
+                if let packet = await pop() { return packet }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            return nil
+        }
+    }
+
+    private struct Harness {
+        let nat: UserspaceNATEngine
+        let outbox = Outbox()
+
+        init(ports: [UInt16], mss: UInt16 = 536) async {
+            let outbox = self.outbox
+            nat = UserspaceNATEngine(
+                gatewayIP: gateway,
+                dnsServer: IPv4Address(1, 1, 1, 1),
+                maxTCPMSS: mss,
+                enableICMPProxy: false,
+                hostServices: .standard(adding: ports),
+                emitIPv4: { await outbox.append($0) }
+            )
+            await nat.start()
+        }
+
+        func sendTCP(
+            to port: UInt16, at remote: IPv4Address = gateway, from clientPort: UInt16 = 2000,
+            _ flags: TCPFlags, seq: UInt32, ack: UInt32 = 0, window: UInt16 = 8192, payload: Data = Data()
+        ) async {
+            let segment = TCPPacket(
+                sourcePort: clientPort, destinationPort: port, sequenceNumber: seq, acknowledgmentNumber: ack,
+                flags: flags, windowSize: window, options: Data(), payload: payload
+            )
+            await nat.handleInboundPacket(IPv4Packet(
+                identification: 1, ttl: 64, protocolNumber: IPProtocol.tcp.rawValue, source: client, destination: remote,
+                payload: segment.serialize(sourceIP: client, destinationIP: remote)
+            ))
+        }
+
+        func sendUDP(to port: UInt16, at remote: IPv4Address = gateway, _ payload: String) async {
+            await nat.handleInboundPacket(IPv4Packet(
+                identification: 1, ttl: 64, protocolNumber: IPProtocol.udp.rawValue, source: client, destination: remote,
+                payload: UDPPacket(sourcePort: 3000, destinationPort: port, payload: Data(payload.utf8))
+                    .serialize(sourceIP: client, destinationIP: remote)
+            ))
+        }
+
+        func nextTCP(within timeout: Duration = .seconds(5)) async throws -> TCPPacket? {
+            guard let ip = try await outbox.next(within: timeout) else { return nil }
+            return TCPPacket.parse(ip.payload, sourceIP: ip.source, destinationIP: ip.destination, validateChecksum: true)
+        }
+    }
+
+    /// Accepts connections and, if given data, sends it at once.
+    private final class ServerHandler: ChannelInboundHandler, @unchecked Sendable {
+        typealias InboundIn = ByteBuffer
+        let greeting: Data
+        let onRead: @Sendable (Int) -> Void
+        init(greeting: Data, onRead: @escaping @Sendable (Int) -> Void) {
+            self.greeting = greeting
+            self.onRead = onRead
+        }
+        func channelActive(context: ChannelHandlerContext) {
+            if !greeting.isEmpty {
+                context.channel.writeAndFlush(ByteBuffer(bytes: greeting), promise: nil)
+            }
+        }
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            onRead(unwrapInboundIn(data).readableBytes)
+        }
+    }
+
+    private func tcpServer(
+        greeting: Data = Data(),
+        reads: Bool = true,
+        onAccept: @escaping @Sendable (any Channel) -> Void = { _ in },
+        onRead: @escaping @Sendable (Int) -> Void = { _ in }
+    ) async throws -> (channel: any Channel, port: UInt16) {
+        let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelOption(ChannelOptions.autoRead, value: reads)
+            .childChannelInitializer { child in
+                onAccept(child)
+                return child.pipeline.addHandler(ServerHandler(greeting: greeting, onRead: onRead))
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        return (channel, UInt16(channel.localAddress!.port!))
+    }
+
+    private final class Locked<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Value
+        init(_ value: Value) { stored = value }
+        var value: Value { lock.withLock { stored } }
+        func update(_ body: (inout Value) -> Void) { lock.withLock { body(&stored) } }
+    }
+
+    // MARK: - TCP flow control
+
+    @Test("A closed window gets one-byte probes, and the transfer goes on when it opens")
+    func zeroWindow() async throws {
+        let message = Data((0..<6000).map { UInt8(truncatingIfNeeded: $0 / 7) })
+        let (server, port) = try await tcpServer(greeting: message)
+        let harness = await Harness(ports: [port])
+
+        await harness.sendTCP(to: port, [.syn], seq: 100, window: 536)
+        let synAck = try #require(try await harness.nextTCP())
+        var expected = synAck.sequenceNumber &+ 1
+        var received = Data()
+        await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected, window: 536)
+
+        // Take the first segment and close the window.
+        let first = try #require(try await harness.nextTCP())
+        #expect(first.sequenceNumber == expected)
+        #expect(first.payload.count <= 536)
+        received += first.payload
+        expected &+= UInt32(first.payload.count)
+        await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected, window: 0)
+
+        var probes = 0
+        let closedUntil = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < closedUntil {
+            guard let segment = try await harness.nextTCP(within: .milliseconds(100)) else { continue }
+            #expect(!segment.flags.contains(.rst))
+            #expect(segment.payload.count <= 1)
+            probes += 1
+            await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected, window: 0)
+        }
+        #expect((1...4).contains(probes))
+
+        await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected, window: 4096)
+        while received.count < message.count {
+            let segment = try #require(try await harness.nextTCP())
+            if segment.sequenceNumber == expected {
+                received += segment.payload
+                expected &+= UInt32(segment.payload.count)
+            }
+            await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected, window: 4096)
+        }
+        #expect(received == message)
+        await harness.nat.stop()
+        try await server.close()
+    }
+
+    @Test("A host that does not read closes the window offered to the Mac, and reopens it")
+    func hostBackpressure() async throws {
+        let accepted = Locked<(any Channel)?>(nil)
+        let taken = Locked(0)
+        let (server, port) = try await tcpServer(
+            reads: false,
+            onAccept: { child in accepted.update { $0 = child } },
+            onRead: { count in taken.update { $0 += count } }
+        )
+        let harness = await Harness(ports: [port], mss: 1460)
+        await harness.sendTCP(to: port, [.syn], seq: 100)
+        let synAck = try #require(try await harness.nextTCP())
+        let ack = synAck.sequenceNumber &+ 1
+        await harness.sendTCP(to: port, [.ack], seq: 101, ack: ack)
+
+        var seq: UInt32 = 101
+        var window = Int(synAck.windowSize)
+        let segment = Data(repeating: 7, count: 1400)
+        let limit = 64 << 20
+        while window >= segment.count, Int(seq) < limit {
+            await harness.sendTCP(to: port, [.ack, .psh], seq: seq, ack: ack, payload: segment)
+            seq &+= UInt32(segment.count)
+            var answer = try #require(try await harness.nextTCP())
+            while answer.acknowledgmentNumber != seq { answer = try #require(try await harness.nextTCP()) }
+            window = Int(answer.windowSize)
+        }
+        #expect(Int(seq) < limit, "The window never closed")
+
+        try await #require(accepted.value).setOption(ChannelOptions.autoRead, value: true).get()
+        while window < 16_384 {
+            window = Int(try #require(try await harness.nextTCP()).windowSize)
+        }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while taken.value < Int(seq) - 101, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(taken.value == Int(seq) - 101)
+        await harness.nat.stop()
+        try await server.close()
+    }
+
+    // MARK: - Isolation
+
+    @Test("A new connection with reused ports is not ended by the old one's socket")
+    func portReuse() async throws {
+        let (server, port) = try await tcpServer()
+        let harness = await Harness(ports: [port])
+        for round in UInt32(1)...30 {
+            let seq = round * 10_000
+            await harness.sendTCP(to: port, [.syn], seq: seq)
+            let synAck = try #require(try await harness.nextTCP())
+            #expect(synAck.flags == [.syn, .ack])
+            await harness.sendTCP(to: port, [.ack], seq: seq + 1, ack: synAck.sequenceNumber &+ 1)
+            #expect(try await harness.nextTCP(within: .milliseconds(10)) == nil)
+            await harness.sendTCP(to: port, [.rst], seq: seq + 1)
+        }
+        await harness.nat.stop()
+        try await server.close()
+    }
+
+    @Test("The Mac is told when an idle connection is dropped")
+    func idleConnectionIsReset() async throws {
+        let (server, port) = try await tcpServer()
+        let harness = await Harness(ports: [port])
+        await harness.sendTCP(to: port, [.syn], seq: 100)
+        let synAck = try #require(try await harness.nextTCP())
+        await harness.sendTCP(to: port, [.ack], seq: 101, ack: synAck.sequenceNumber &+ 1)
+        #expect(try await harness.nextTCP(within: .milliseconds(300)) == nil)
+        await harness.nat.setTCPIdleTimeout(0)
+        let reset = try #require(try await harness.nextTCP())
+        #expect(reset.flags.contains(.rst))
+        #expect(reset.sequenceNumber == synAck.sequenceNumber &+ 1) // RFC 9293 section 3.10.7.4
+        await harness.nat.stop()
+        try await server.close()
+    }
+
+    @Test("UDP replies are only taken from the server that was asked")
+    func udpSender() async throws {
+        final class Receiver: ChannelInboundHandler, @unchecked Sendable {
+            typealias InboundIn = AddressedEnvelope<ByteBuffer>
+            let clientAddress: EventLoopPromise<SocketAddress>
+            init(_ promise: EventLoopPromise<SocketAddress>) { clientAddress = promise }
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                clientAddress.succeed(unwrapInboundIn(data).remoteAddress)
+            }
+        }
+        let group = MultiThreadedEventLoopGroup.singleton
+        let promise = group.next().makePromise(of: SocketAddress.self)
+        let server = try await DatagramBootstrap(group: group)
+            .channelInitializer { $0.pipeline.addHandler(Receiver(promise)) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let stranger = try await DatagramBootstrap(group: group).bind(host: "127.0.0.1", port: 0).get()
+        let port = UInt16(server.localAddress!.port!)
+        let harness = await Harness(ports: [port])
+
+        await harness.sendUDP(to: port, "question")
+        let natAddress = try await promise.futureResult.get()
+        try await stranger.writeAndFlush(AddressedEnvelope(remoteAddress: natAddress, data: ByteBuffer(string: "forged")))
+        try await Task.sleep(for: .milliseconds(50))
+        try await server.writeAndFlush(AddressedEnvelope(remoteAddress: natAddress, data: ByteBuffer(string: "answer")))
+
+        let reply = try #require(try await harness.outbox.next())
+        let udp = try #require(UDPPacket.parse(reply.payload, sourceIP: reply.source, destinationIP: reply.destination, validateChecksum: true))
+        #expect(udp.payload == Data("answer".utf8))
+        await harness.nat.stop()
+        try await server.close()
+        try await stranger.close()
+    }
+
+    // MARK: - Host access
+
+    @Test("Only AfterTalk's own ports are reachable on the host, and no host-only address is")
+    func hostAccess() async throws {
+        let accepted = Locked(0)
+        let (server, port) = try await tcpServer(onAccept: { _ in accepted.update { $0 += 1 } })
+        let harness = await Harness(ports: [])
+        for remote in [Self.gateway, .loopback, IPv4Address(127, 1, 2, 3), IPv4Address(169, 254, 169, 254), IPv4Address(0, 0, 0, 0)] {
+            await harness.sendTCP(to: port, at: remote, [.syn], seq: 100)
+            let answer = try #require(try await harness.nextTCP())
+            #expect(answer.flags == [.rst, .ack])
+            #expect(answer.acknowledgmentNumber == 101)
+            await harness.sendUDP(to: port, at: remote, "x")
+        }
+        #expect(accepted.value == 0)
+        let stats = await harness.nat.snapshot()
+        #expect(stats.activeTCPConnections == 0)
+        #expect(stats.activeUDPFlows == 0)
+
+        let standard = NATHostServices.standard
+        #expect(standard.tcpPorts.isSuperset(of: [515, 548, 1984]))
+        #expect(standard.udpPorts.contains(123))
+        #expect(try MacIPGatewayConfiguration.build(additionalHostPorts: [8080]).hostServices.tcpPorts.contains(8080))
+        await harness.nat.stop()
+        try await server.close()
+    }
+
+    @Test("One client gets a limited number of flows")
+    func flowLimits() async throws {
+        let (server, port) = try await tcpServer()
+        let harness = await Harness(ports: [port])
+        let limit = UserspaceNATEngine.maxTCPFlowsPerClient
+        for offset in 0..<limit + 5 {
+            await harness.sendTCP(to: port, from: UInt16(4000 + offset), [.syn], seq: 1)
+        }
+        var (opened, refused) = (0, 0)
+        while opened + refused < limit + 5 {
+            let answer = try #require(try await harness.nextTCP())
+            if answer.flags.contains(.rst) { refused += 1 } else if answer.sequenceNumber != 0 { opened += 1 }
+        }
+        #expect(opened == limit)
+        #expect(refused == 5)
+
+        for offset in 0..<UserspaceNATEngine.maxUDPFlowsPerClient + 5 {
+            await harness.nat.handleInboundPacket(IPv4Packet(
+                identification: 1, ttl: 64, protocolNumber: IPProtocol.udp.rawValue, source: Self.client, destination: Self.gateway,
+                payload: UDPPacket(sourcePort: UInt16(5000 + offset), destinationPort: port, payload: Data())
+                    .serialize(sourceIP: Self.client, destinationIP: Self.gateway)
+            ))
+        }
+        #expect(await harness.nat.snapshot().activeUDPFlows == UserspaceNATEngine.maxUDPFlowsPerClient)
+        await harness.nat.stop()
+        try await server.close()
+    }
+
+    // MARK: - Gateway
+
+    private actor TestIO: AppleTalkDatagramIO {
+        struct Refused: Error {}
+        private let inbox = DatagramQueue(capacity: 64)
+        private var sent: [(destination: AppleTalkAddress, type: UInt8, payload: Data)] = []
+        private let refusesAddress: Bool
+        private(set) var isOpen = false
+
+        init(refusesAddress: Bool = false) { self.refusesAddress = refusesAddress }
+        func open(interface: String, promiscuous: Bool) async throws { isOpen = true }
+        func close() async {
+            isOpen = false
+            inbox.close()
+        }
+        func setLocalAddress(network: UInt16, node: UInt8) async throws {
+            if refusesAddress { throw Refused() }
+        }
+        func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
+            sent.append((destination, protocolType, payload))
+        }
+        func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
+        func readDDP() async throws -> AppleTalkDatagram? { try await inbox.pop() }
+
+        func receive(from node: UInt8, type: UInt8, _ payload: Data) {
+            inbox.push(AppleTalkDatagram(
+                sourceNet: 1, sourceNode: node, sourceSocket: 72,
+                destinationNet: 1, destinationNode: 100, destinationSocket: 72,
+                protocolType: type, payload: payload
+            ))
+        }
+
+        /// Waits until `count` datagrams of `type` were sent to `node`.
+        nonisolated func payloads(to node: UInt8, type: UInt8, count: Int) async throws -> [Data] {
+            let deadline = ContinuousClock.now + .seconds(5)
+            var found: [Data] = []
+            while ContinuousClock.now < deadline {
+                found = await sentPayloads(to: node, type: type)
+                if found.count >= count { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            return found
+        }
+        private func sentPayloads(to node: UInt8, type: UInt8) -> [Data] {
+            sent.filter { $0.destination.node == node && $0.type == type }.map(\.payload)
+        }
+    }
+
+    private static let address = AppleTalkAddress(network: 1, node: 100, socket: 72)
+
+    @Test("A slow name lookup does not hold up other requests")
+    func slowNameLookup() async throws {
+        let io = TestIO()
+        let gateway = MacIPGateway(
+            io: io, interface: "test", localAddress: Self.address,
+            hostnameResolver: { _ in
+                try? await Task.sleep(for: .seconds(2))
+                return IPv4Address(10, 1, 2, 3)
+            }
+        )
+        try await gateway.start()
+        let start = ContinuousClock.now
+        await io.receive(from: 5, type: DDPConstants.protocolATP, KIPATPHeader.buildRequest(
+            transactionID: 1, data: KIPControlMessage.encodeRequest(opcode: .ipName, hostname: "slow.example")
+        ))
+        await io.receive(from: 6, type: DDPConstants.protocolATP, KIPATPHeader.buildRequest(
+            transactionID: 2, data: KIPControlMessage.encodeRequest(opcode: .ipAssign)
+        ))
+        #expect(try await io.payloads(to: 6, type: DDPConstants.protocolATP, count: 1).count == 1)
+        #expect(ContinuousClock.now - start < .seconds(1.5))
+
+        let answer = try #require(try await io.payloads(to: 5, type: DDPConstants.protocolATP, count: 1).first)
+        let atp = try #require(KIPATPHeader.parse(answer))
+        #expect(KIPControlMessage.parse(atp.data)?.ipAddress == IPv4Address(10, 1, 2, 3))
+        await gateway.stop()
+    }
+
+    @Test("A fragmented datagram between two Macs arrives as fragments that fit DDP")
+    func fragmentsBetweenMacs() async throws {
+        let io = TestIO()
+        let gateway = MacIPGateway(io: io, interface: "test", localAddress: Self.address)
+        try await gateway.start()
+        let (macA, macB) = (IPv4Address(192, 168, 199, 20), IPv4Address(192, 168, 199, 21))
+        // The gateway learns both Macs from their traffic.
+        let ping = ICMPPacket(type: ICMPPacket.typeEchoRequest, identifier: 1, sequence: 1, payload: Data()).serialize()
+        for (node, ip) in [(UInt8(20), macA), (21, macB)] {
+            await io.receive(from: node, type: MacIPConstants.ddpProtocolIP, IPv4Packet(
+                identification: 1, protocolNumber: IPProtocol.icmp.rawValue, source: ip, destination: Self.gateway, payload: ping
+            ).serialize())
+        }
+        #expect(try await io.payloads(to: 21, type: MacIPConstants.ddpProtocolIP, count: 1).count == 1)
+
+        let payload = Data((0..<1500).map { UInt8(truncatingIfNeeded: $0) })
+        let packet = IPv4Packet(identification: 9, protocolNumber: IPProtocol.udp.rawValue, source: macA, destination: macB, payload: payload)
+        let fragments = packet.fragment()
+        for fragment in fragments {
+            await io.receive(from: 20, type: MacIPConstants.ddpProtocolIP, fragment)
+        }
+        let delivered = try await io.payloads(to: 21, type: MacIPConstants.ddpProtocolIP, count: 4).dropFirst()
+        #expect(delivered.allSatisfy { $0.count <= MacIPMTU.maxDDPPayload })
+        var reassembler = IPv4Reassembler()
+        let complete = delivered.compactMap { IPv4Packet.parse($0, validateChecksum: true).flatMap { reassembler.process($0) } }
+        #expect(complete.map(\.payload) == [payload])
+        await gateway.stop()
+    }
+
+    @Test("A gateway that cannot start closes its transport")
+    func failedStart() async throws {
+        let io = TestIO(refusesAddress: true)
+        let gateway = MacIPGateway(io: io, interface: "test", localAddress: Self.address)
+        await #expect(throws: TestIO.Refused.self) { try await gateway.start() }
+        #expect(await !io.isOpen)
+    }
+}
+
+#endif

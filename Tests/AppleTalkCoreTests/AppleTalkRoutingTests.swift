@@ -568,6 +568,107 @@ struct AppleTalkRoutingTests {
     }
 }
 
+/// The check that ties a session's server to a hardware address (`AppleTalkLinkVerifying`),
+/// for servers outside the cable range.
+@Suite("Server Link Verification Beyond the Cable")
+struct ServerLinkVerificationTests {
+    private static let stationMac: [UInt8] = [0x02, 0, 0, 0, 0, 1]
+    private static let routerMac: [UInt8] = [0x02, 0, 0, 0, 0, 2]
+    private static let otherMac: [UInt8] = [0x02, 0, 0, 0, 0, 3]
+    private static let server = AppleTalkAddress(network: 40103, node: 9, socket: 250)
+
+    /// Runs `body` on a node whose router serves 100-105, while the networks in `direct` are
+    /// listed as directly reachable. A station other than the router answers AARP for `server`,
+    /// and a datagram from it has already come from that station.
+    private func withNode(
+        direct: DirectNetworks, _ body: (AppleTalkSocket) async throws -> Void
+    ) async throws {
+        let deviceBox = Box<QueuedFrameDevice?>(nil)
+        let device = QueuedFrameDevice { frame in
+            guard let parsed = EtherTalkFramer.parse(frame), !parsed.isAppleTalk,
+                  let request = AARPHelper.parse(parsed.payload), request.function == 1 else { return }
+            let mac: [UInt8]
+            switch request.targetProto {
+            case [0, 0, 100, 1]: mac = Self.routerMac
+            case [0, UInt8(Self.server.network >> 8), UInt8(Self.server.network & 0xFF), Self.server.node]: mac = Self.otherMac
+            default: return
+            }
+            deviceBox.value?.deliver(EtherTalkFramer.buildAARPFrame(
+                destination: request.sourceMac, source: MacAddress(bytes: mac),
+                payload: AARPHelper.buildResponse(
+                    sourceMac: MacAddress(bytes: mac), sourceProto: request.targetProto,
+                    targetMac: request.sourceMac, targetProto: request.sourceProto
+                )
+            ))
+        }
+        deviceBox.value = device
+        defer { device.close() }
+        let node = AppleTalkNode(device: device, mac: Self.stationMac) { direct.contains($0) }
+        defer { node.close() }
+        let socket = try await node.openSocket()
+        await node.setRouter(AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105), isExtended: true
+        ))
+        device.deliver(EtherTalkFramer.buildAppleTalkFrame(
+            destination: MacAddress(bytes: Self.stationMac), source: MacAddress(bytes: Self.otherMac),
+            payload: DDPHelper.buildLongHeader(
+                destination: socket.address, source: Self.server, protocolType: DDPConstants.protocolATP, payload: Data(count: 8)
+            )
+        ))
+        let received = try await socket.readDDP()
+        #expect(received?.sourceNet == Self.server.network)
+
+        try await body(socket)
+    }
+
+    /// Verifies `server` as `AppleTalkTransport` does.
+    private func verify(_ socket: AppleTalkSocket) async -> (target: AppleTalkLinkTarget, verified: Bool) {
+        let target = await socket.linkTarget(for: Self.server)
+        guard case .hardware(let mac) = target else { return (target, false) }
+        return (target, await socket.verifyBinding(Self.server, expected: mac))
+    }
+
+    @Test("A server on a directly reachable network is verified by its own AARP answer")
+    func directNetwork() async throws {
+        try await withNode(direct: DirectNetworks([Self.server.network])) { socket in
+            let result = await verify(socket)
+            #expect(result.target == .hardware(Self.otherMac))
+            #expect(result.verified)
+            #expect(await socket.verifyBinding(Self.server, expected: Self.routerMac) == false)
+        }
+    }
+
+    @Test("A network that is no longer listed is refused again, although it was verified before")
+    func removedNetwork() async throws {
+        let direct = DirectNetworks([Self.server.network])
+        try await withNode(direct: direct) { socket in
+            #expect(await verify(socket).verified)
+            #expect(await socket.pinBinding(Self.server, mac: Self.otherMac))
+            direct.removeAll()
+            #expect(await socket.verifyBinding(Self.server, expected: Self.otherMac) == false)
+        }
+    }
+
+    @Test("Another station that answers for a network behind the router is still refused")
+    func routedNetwork() async throws {
+        try await withNode(direct: DirectNetworks([])) { socket in
+            let result = await verify(socket)
+            #expect(result.target == .hardware(Self.otherMac))
+            #expect(result.verified == false)
+        }
+    }
+}
+
+/// The networks a test host lists as directly reachable.
+private final class DirectNetworks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var networks: Set<UInt16>
+    init(_ networks: Set<UInt16>) { self.networks = networks }
+    func contains(_ network: UInt16) -> Bool { lock.withLock { networks.contains(network) } }
+    func removeAll() { lock.withLock { networks.removeAll() } }
+}
+
 private final class Box<T>: @unchecked Sendable {
     var value: T
     init(_ value: T) { self.value = value }

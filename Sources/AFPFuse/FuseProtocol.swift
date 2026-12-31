@@ -93,6 +93,7 @@ public enum FuseErrno: Int32, Sendable, Equatable {
     case enotempty   = 39
     case enodata     = 61
     case eopnotsupp  = 95
+    case estale      = 116
 }
 
 // MARK: - FUSE Opcodes

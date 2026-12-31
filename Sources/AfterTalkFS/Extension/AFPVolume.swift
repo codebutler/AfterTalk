@@ -101,10 +101,9 @@ private actor ReconnectCoordinator {
     }
 }
 
-/// Reference-counted open AFP fork entry
+/// Open AFP fork of an item
 private struct OpenForkEntry {
     var forkRef: UInt16
-    var refCount: Int
     var writable: Bool
     var generation: UInt64
 }
@@ -136,6 +135,8 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     private static let rootDirectoryID: UInt32 = 2
     private static let itemCacheTTL: TimeInterval = 15.0
     private static let refreshInterval: TimeInterval = 30.0
+    /// How long an item's size and dates are served without asking the server again.
+    private static let attributeLifetime: TimeInterval = 3.0
     private static let writeChunkSize = 64 * 1024
 
     private func withStateLock<T>(_ body: () -> T) -> T {
@@ -204,7 +205,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
                 return POSIXError(.EROFS)
             case .notConnected, .connectionFailed:
                 return POSIXError(.EIO)
-            case .authenticationFailed, .unsupportedUAM:
+            case .authenticationFailed, .unsupportedUAM, .cleartextPasswordRequired:
                 return POSIXError(.EACCES)
             case .protocolError, .unsupportedVersion:
                 return POSIXError(.EIO)
@@ -260,7 +261,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
                     || lower.contains("not connected")
                     || lower.contains("broken pipe")
                     || lower.contains("connection reset")
-            case .authenticationFailed, .unsupportedVersion, .unsupportedUAM, .readOnlyMode:
+            case .authenticationFailed, .cleartextPasswordRequired, .unsupportedVersion, .unsupportedUAM, .readOnlyMode:
                 return false
             }
         }
@@ -417,6 +418,17 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
         do {
             let (newForkRef, openGen): (UInt16, UInt64) = try await withReconnect(.safeToRepeat) {
                 let gen = self.currentGeneration
+                // While the session was away, another file may have taken this name. Servers may
+                // number files anew after a restart, so only a different ID and creation date
+                // mean another file.
+                let current = try await self.client.getFileDirParams(
+                    volumeID: self.currentVolumeID,
+                    directoryID: afpItem.parentDirectoryID,
+                    path: afpItem.name
+                )
+                guard current.nodeID == afpItem.nodeID || current.creationDate == afpItem.creationDate else {
+                    throw POSIXError(.ESTALE)
+                }
                 let ref = try await self.client.openFork(
                     volumeID: self.currentVolumeID,
                     directoryID: afpItem.parentDirectoryID,
@@ -430,7 +442,6 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
                 guard _reconnectGeneration == openGen else { return false }
                 _openForks[afpItem.nodeID] = OpenForkEntry(
                     forkRef: newForkRef,
-                    refCount: max(1, state.entry?.refCount ?? 1),
                     writable: modes.contains(.write),
                     generation: openGen
                 )
@@ -447,13 +458,19 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     }
 
     /// Refresh item metadata from server if stale (skips synthetic items and root nodeID == 2)
-    private func refreshItemIfStale(_ afpItem: AFPItem) async throws {
+    private func refreshItemIfStale(_ afpItem: AFPItem, maximumAge: TimeInterval = AFPVolume.refreshInterval) async throws {
         guard !afpItem.isSyntheticAppleDouble && !afpItem.isSyntheticDSStore else { return }
         // Root directory (nodeID 2, parent 1) cannot be queried with path=volumeName on all AFP servers
         guard afpItem.nodeID != Self.rootDirectoryID else { return }
 
         let timeSinceLastRefresh = Date().timeIntervalSince(afpItem.lastRefreshed)
-        guard timeSinceLastRefresh >= Self.refreshInterval else { return }
+        guard timeSinceLastRefresh >= maximumAge else { return }
+
+        // While this Mac writes the file, its own record of the length is newer than the server's
+        // catalog entry.
+        let isWriting = withStateLock { _openForks[afpItem.nodeID]?.writable == true }
+        guard !isWriting else { return }
+        let lengthBefore = afpItem.dataForkLength
 
         let currentInfo = try await withReconnect(.safeToRepeat) {
             try await self.client.getFileDirParams(
@@ -463,6 +480,8 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
             )
         }
 
+        // A write or truncation that finished meanwhile is newer than this answer.
+        guard afpItem.dataForkLength == lengthBefore else { return }
         afpItem.lastRefreshed = Date()
         if currentInfo.modificationDate != afpItem.modificationDate ||
            currentInfo.dataForkLength != afpItem.dataForkLength ||
@@ -562,8 +581,36 @@ extension AFPVolume: FSVolume.Operations {
         reply()
     }
 
+    /// Asks the server to write its buffers to disk: FPFlushFork for each fork that is open for
+    /// writing, then FPFlush for the volume (*Inside AppleTalk, 2nd Ed.*, Ch. 13).
     func synchronize(flags: FSSyncFlags, replyHandler reply: @escaping ((any Error)?) -> Void) {
-        reply(nil)
+        guard !connectionInfo.isReadOnly else {
+            reply(nil)
+            return
+        }
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable ((any Error)?) -> Void).self)
+        Task.detached { [weak self] in
+            guard let self = self else {
+                sendableReply(POSIXError(.EIO))
+                return
+            }
+            do {
+                try await self.withReconnect(.mustNotRepeat) {
+                    let forks = self.withStateLock {
+                        self._openForks.values
+                            .filter { $0.writable && $0.generation == self._reconnectGeneration }
+                            .map(\.forkRef)
+                    }
+                    for fork in forks {
+                        try await self.client.flushFork(fork)
+                    }
+                    try await self.client.flushVolume(self.currentVolumeID)
+                }
+                sendableReply(nil)
+            } catch {
+                sendableReply(self.mapErrorToPOSIX(error))
+            }
+        }
     }
 
     func getAttributes(_ request: FSItem.GetAttributesRequest, of item: FSItem, replyHandler reply: @escaping (FSItem.Attributes?, (any Error)?) -> Void) {
@@ -571,7 +618,18 @@ extension AFPVolume: FSVolume.Operations {
             reply(nil, POSIXError(.EINVAL))
             return
         }
-        reply(afpItem.buildAttributes(), nil)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem.Attributes?, (any Error)?) -> Void).self)
+        Task.detached { [weak self] in
+            do {
+                try await self?.refreshItemIfStale(afpItem, maximumAge: Self.attributeLifetime)
+            } catch let error as AFPError where error.isNotFound {
+                sendableReply(nil, POSIXError(.ENOENT))
+                return
+            } catch {
+                // The last known attributes are better than none while the server is away.
+            }
+            sendableReply(afpItem.buildAttributes(), nil)
+        }
     }
 
     func setAttributes(_ request: FSItem.SetAttributesRequest, on item: FSItem, replyHandler reply: @escaping (FSItem.Attributes?, (any Error)?) -> Void) {
@@ -932,6 +990,62 @@ extension AFPVolume: FSVolume.Operations {
         }
     }
 
+    /// Renames or moves an item within the volume.
+    private func moveItem(
+        from: (directoryID: UInt32, name: String),
+        to: (directoryID: UInt32, name: String)
+    ) async throws {
+        if from.directoryID == to.directoryID {
+            try await client.rename(
+                volumeID: currentVolumeID,
+                directoryID: from.directoryID,
+                oldPath: from.name,
+                newName: to.name
+            )
+        } else {
+            try await client.moveAndRename(
+                volumeID: currentVolumeID,
+                sourceDirectoryID: from.directoryID,
+                destDirectoryID: to.directoryID,
+                sourcePath: from.name,
+                destPath: "",
+                newName: to.name
+            )
+        }
+    }
+
+    /// Moves `source` to `target`, where the file `existingName` is now.
+    ///
+    /// AFP has no rename that replaces: FPRename and FPMoveAndRename fail with ObjectExists
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 13). The old file therefore gets a temporary name first
+    /// and is deleted last. If a step fails, it gets its name back.
+    private func moveItem(
+        from source: (directoryID: UInt32, name: String),
+        to target: (directoryID: UInt32, name: String),
+        replacingFile existingName: String
+    ) async throws {
+        let existing = (directoryID: target.directoryID, name: existingName)
+        let aside = (directoryID: target.directoryID, name: "AfterTalk-\(UInt32.random(in: 0...UInt32.max)).tmp")
+        try await moveItem(from: existing, to: aside)
+        do {
+            try await moveItem(from: source, to: target)
+            do {
+                try await client.delete(volumeID: currentVolumeID, directoryID: aside.directoryID, path: aside.name)
+            } catch {
+                // For example, the old file is open on another computer.
+                try await moveItem(from: target, to: source)
+                throw error
+            }
+        } catch {
+            do {
+                try await moveItem(from: aside, to: existing)
+            } catch {
+                logger.error("Could not restore '\(existingName)'. The old file is now '\(aside.name)' in the same folder.")
+            }
+            throw error
+        }
+    }
+
     func renameItem(_ item: FSItem, inDirectory sourceDirectory: FSItem, named sourceName: FSFileName, to destinationName: FSFileName, inDirectory destinationDirectory: FSItem, overItem: FSItem?, replyHandler reply: @escaping (FSFileName?, (any Error)?) -> Void) {
         guard let afpItem = item as? AFPItem,
               let srcDir = sourceDirectory as? AFPItem,
@@ -952,10 +1066,10 @@ extension AFPVolume: FSVolume.Operations {
         let itemNodeID = afpItem.nodeID
 
         // CRITICAL: Never delete `overItem` if it refers to the SAME item (case-only rename on HFS/AFP!)
-        let overItemInfo: (name: String, nodeID: UInt32)? = (overItem as? AFPItem).flatMap { over in
+        let overItemInfo: (name: String, nodeID: UInt32, isDirectory: Bool)? = (overItem as? AFPItem).flatMap { over in
             if over.nodeID == itemNodeID { return nil }
             if srcDirID == dstDirID && over.name.caseInsensitiveCompare(itemName) == .orderedSame { return nil }
-            return (over.name, over.nodeID)
+            return (over.name, over.nodeID, over.isDirectory)
         }
 
         let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSFileName?, (any Error)?) -> Void).self)
@@ -966,29 +1080,21 @@ extension AFPVolume: FSVolume.Operations {
             }
             do {
                 try await self.withReconnect(.mustNotRepeat) {
-                    let volID = self.currentVolumeID
-                    if let over = overItemInfo {
-                        try await self.client.delete(volumeID: volID, directoryID: dstDirID, path: over.name)
-                        self.itemCache.remove(nodeID: over.nodeID)
+                    let source = (directoryID: srcDirID, name: itemName)
+                    let target = (directoryID: dstDirID, name: newName)
+                    guard let over = overItemInfo else {
+                        try await self.moveItem(from: source, to: target)
+                        return
                     }
-
-                    if srcDirID == dstDirID {
-                        try await self.client.rename(
-                            volumeID: volID,
-                            directoryID: srcDirID,
-                            oldPath: itemName,
-                            newName: newName
-                        )
+                    if over.isDirectory {
+                        // FPDelete refuses a folder that is not empty, as rename must, so deleting
+                        // it first loses nothing.
+                        try await self.client.delete(volumeID: self.currentVolumeID, directoryID: dstDirID, path: over.name)
+                        try await self.moveItem(from: source, to: target)
                     } else {
-                        try await self.client.moveAndRename(
-                            volumeID: volID,
-                            sourceDirectoryID: srcDirID,
-                            destDirectoryID: dstDirID,
-                            sourcePath: itemName,
-                            destPath: "",
-                            newName: newName
-                        )
+                        try await self.moveItem(from: source, to: target, replacingFile: over.name)
                     }
+                    self.itemCache.remove(nodeID: over.nodeID)
                 }
 
                 // Update live AFPItem state and re-index in cache under new parent/name
@@ -1128,17 +1234,12 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
 
         let wantsWrite = modes.contains(.write)
 
-        // If fork is already open in the current generation with sufficient permissions, increment refCount!
+        // Reuse a fork that is already open in the current generation with sufficient permissions.
         let reused = withStateLock { () -> Bool in
-            guard var entry = _openForks[afpItem.nodeID], entry.generation == _reconnectGeneration else {
+            guard let entry = _openForks[afpItem.nodeID], entry.generation == _reconnectGeneration else {
                 return false
             }
-            if !wantsWrite || entry.writable {
-                entry.refCount += 1
-                _openForks[afpItem.nodeID] = entry
-                return true
-            }
-            return false
+            return !wantsWrite || entry.writable
         }
         if reused {
             afpItem.openModes = afpItem.openModes.union(modes)
@@ -1171,10 +1272,8 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
                 let (installed, oldReadOnlyFork) = self.withStateLock { () -> (Bool, UInt16?) in
                     guard self._reconnectGeneration == openGen else { return (false, nil) }
                     let prev = self._openForks[afpItem.nodeID]
-                    let newCount = (prev?.refCount ?? 0) + 1
                     self._openForks[afpItem.nodeID] = OpenForkEntry(
                         forkRef: forkRefNum,
-                        refCount: newCount,
                         writable: wantsWrite,
                         generation: openGen
                     )
@@ -1213,15 +1312,10 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
         }
 
         if keepingModes.isEmpty {
-            let forkToClose = withStateLock { () -> UInt16? in
-                guard var entry = _openForks[afpItem.nodeID] else { return nil }
-                entry.refCount -= 1
-                if entry.refCount <= 0 {
-                    _openForks.removeValue(forKey: afpItem.nodeID)
-                    return entry.forkRef
-                }
-                _openForks[afpItem.nodeID] = entry
-                return nil
+            // `keepingModes` is what stays open after this call. When it is empty, no opener is
+            // left, however often `openItem` was called.
+            let forkToClose = withStateLock {
+                _openForks.removeValue(forKey: afpItem.nodeID)?.forkRef
             }
 
             if let forkRef = forkToClose {

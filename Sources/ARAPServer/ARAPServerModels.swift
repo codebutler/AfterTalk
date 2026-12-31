@@ -18,7 +18,7 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
     public var serialBaudRate: UInt32
     /// Enable RTS/CTS hardware flow control on the serial port (disable for 3-wire null-modem).
     public var serialHardwareFlowControl: Bool
-    /// Optional TCP listener bind host (default `"0.0.0.0"`).
+    /// Optional TCP listener bind host (default `"127.0.0.1"`).
     public var tcpBindHost: String
     /// Optional TCP listener port (e.g. `2323` for WiModem232 / emulator serial-over-TCP; `nil` disables TCP).
     public var tcpPort: UInt16?
@@ -57,13 +57,24 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
     public var pppMRU: UInt16
     /// Enable rootless ICMP echo proxy in `UserspaceNATEngine` for PPP clients.
     public var pppEnableICMPProxy: Bool
+    /// Ports on this computer that PPP clients may reach through the gateway address besides
+    /// ``NATHostServices/standard``, over TCP and UDP. Needed when AfterTalk serves something,
+    /// such as Retro Proxy, on a port other than its default.
+    public var pppAdditionalHostPorts: [UInt16]
+
+    // MARK: Limits
+
+    /// Maximum simultaneous TCP sessions.
+    public var maxSessions: Int
+    /// Seconds a caller has to complete login after the modem connects.
+    public var loginTimeoutSeconds: UInt32
 
     public init(
         protocolMode: DialInProtocolMode = Defaults.protocolMode,
         serialDevicePath: String? = nil,
         serialBaudRate: UInt32 = ARAPConstants.defaultBaudRate,
         serialHardwareFlowControl: Bool = true,
-        tcpBindHost: String = "0.0.0.0",
+        tcpBindHost: String = Defaults.tcpBindHost,
         tcpPort: UInt16? = ARAPConstants.defaultTCPPort,
         modemMode: ATModemMode = .nullModemEmulator,
         physicalModemInit: String = "ATZ\r",
@@ -71,7 +82,7 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         zone: String = ARAPConstants.defaultZone,
         serverName: String = ARAPConstants.defaultServerName,
         banner: String = "",
-        authPolicy: ARAPAuthPolicy = ARAPAuthPolicy(allowGuest: true, users: []),
+        authPolicy: ARAPAuthPolicy = ARAPAuthPolicy(),
         maxConnectTimeSeconds: UInt32 = 0,
         pppSubnet: IPv4Subnet = PPPIPAddressPool.defaultSubnet,
         pppGatewayIP: IPv4Address? = nil,
@@ -80,8 +91,13 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         pppSecondaryDNS: IPv4Address? = Defaults.pppSecondaryDNS,
         pppAuthMode: PPPAuthMode = Defaults.pppAuthMode,
         pppMRU: UInt16 = Defaults.pppMRU,
-        pppEnableICMPProxy: Bool = Defaults.pppEnableICMPProxy
+        pppEnableICMPProxy: Bool = Defaults.pppEnableICMPProxy,
+        pppAdditionalHostPorts: [UInt16] = [],
+        maxSessions: Int = Defaults.maxSessions,
+        loginTimeoutSeconds: UInt32 = Defaults.loginTimeoutSeconds
     ) {
+        self.maxSessions = max(1, maxSessions)
+        self.loginTimeoutSeconds = max(1, loginTimeoutSeconds)
         self.protocolMode = protocolMode
         self.serialDevicePath = serialDevicePath
         self.serialBaudRate = serialBaudRate
@@ -104,6 +120,7 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         self.pppAuthMode = pppAuthMode
         self.pppMRU = max(PPPConstants.minimumMRU, pppMRU)
         self.pppEnableICMPProxy = pppEnableICMPProxy
+        self.pppAdditionalHostPorts = pppAdditionalHostPorts
     }
 
     /// Canonical single-source-of-truth defaults shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
@@ -111,7 +128,11 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         public static let protocolMode: DialInProtocolMode = .auto
         public static let serialBaudRate: UInt32 = ARAPConstants.defaultBaudRate
         public static let serialHardwareFlowControl = true
-        public static let tcpBindHost = "0.0.0.0"
+        /// Loopback only: the listener gives callers a route into the local network, so making
+        /// it reachable from other computers has to be a choice.
+        public static let tcpBindHost = "127.0.0.1"
+        public static let maxSessions = 32
+        public static let loginTimeoutSeconds: UInt32 = 120
         public static let tcpPort: UInt16 = ARAPConstants.defaultTCPPort
         public static let modemMode: ATModemMode = .nullModemEmulator
         public static let physicalModemInit = "ATZ\r"
@@ -119,6 +140,8 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         public static let zone = ARAPConstants.defaultZone
         public static let serverName = ARAPConstants.defaultServerName
         public static let banner = ""
+        /// Guest access when no user accounts exist. With accounts it is off unless requested;
+        /// pass `nil` to `build` for that.
         public static let allowGuest = true
         public static let maxConnectTimeSeconds: UInt32 = 0
         public static let pppSubnetCIDR = "192.168.200.0/24"
@@ -149,7 +172,7 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         zone: String? = nil,
         serverName: String? = nil,
         banner: String? = nil,
-        allowGuest: Bool = Defaults.allowGuest,
+        allowGuest: Bool? = nil,
         users: [ARAPUserAccount] = [],
         maxConnectTimeSeconds: UInt32 = Defaults.maxConnectTimeSeconds,
         pppSubnetCIDR: String? = nil,
@@ -160,7 +183,8 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         pppSecondaryDNS: String? = nil,
         pppAuthMode: PPPAuthMode = Defaults.pppAuthMode,
         pppMRU: UInt16 = Defaults.pppMRU,
-        pppEnableICMPProxy: Bool = Defaults.pppEnableICMPProxy
+        pppEnableICMPProxy: Bool = Defaults.pppEnableICMPProxy,
+        pppAdditionalHostPorts: [UInt16] = []
     ) throws -> ARAPServerConfiguration {
         let trimmedSerial = serialDevicePath?.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveSerial: String? = (trimmedSerial?.isEmpty ?? true) ? nil : trimmedSerial
@@ -261,7 +285,7 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         let trimmedName = (serverName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveName = trimmedName.isEmpty ? Defaults.serverName : trimmedName
 
-        return ARAPServerConfiguration(
+        let configuration = ARAPServerConfiguration(
             protocolMode: protocolMode,
             serialDevicePath: effectiveSerial,
             serialBaudRate: serialBaudRate,
@@ -283,8 +307,19 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
             pppSecondaryDNS: resolvedSecondaryDNS,
             pppAuthMode: pppAuthMode,
             pppMRU: pppMRU,
-            pppEnableICMPProxy: pppEnableICMPProxy
+            pppEnableICMPProxy: pppEnableICMPProxy,
+            pppAdditionalHostPorts: pppAdditionalHostPorts
         )
+        try configuration.validateAuthentication()
+        return configuration
+    }
+
+    /// Reject PPP without authentication when guests are not allowed: such callers have no
+    /// identity, so they would all be let in as guests.
+    func validateAuthentication() throws {
+        if protocolMode != .arap, pppAuthMode == .none, !authPolicy.allowGuest {
+            throw ARAPServerError.guestAccessRequired
+        }
     }
 
     /// Build the per-session ARAP configuration derived from this server configuration.
@@ -324,6 +359,10 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
 /// Errors thrown while configuring or starting `ARAPServer`.
 public enum ARAPServerError: Error, LocalizedError, Equatable, Sendable {
     case noTransportsConfigured
+    /// PPP authentication is off while guest access is not allowed.
+    case guestAccessRequired
+    /// All TCP session slots are in use.
+    case tooManySessions
     case invalidNetwork(UInt16)
     case invalidPPPSubnet(String)
     case invalidPPPIPAddress(field: String, value: String)
@@ -333,6 +372,10 @@ public enum ARAPServerError: Error, LocalizedError, Equatable, Sendable {
         switch self {
         case .noTransportsConfigured:
             return "Configure at least one transport (serial device path or TCP listener port) for Dial-In."
+        case .guestAccessRequired:
+            return "PPP authentication is off, which lets every caller in as Guest. Allow guest access or choose PAP or CHAP."
+        case .tooManySessions:
+            return "Too many dial-in sessions are open."
         case .invalidNetwork(let net):
             return "Invalid ARAP AppleTalk network number \(net). Expected 1...65279."
         case .invalidPPPSubnet(let raw):

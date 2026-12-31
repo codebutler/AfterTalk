@@ -32,6 +32,8 @@ Point the Mac’s web proxy at the computer running AfterTalk on port `1984`:
 - **MacIP:** Gateway address (`192.168.199.1` by default).
 - **Dial-In PPP:** Gateway address (`192.168.200.1` by default).
 
+Over MacIP and Dial-In, keep Retro Proxy and TLS Bridge on their standard ports. The gateway address refuses other ports on your computer.
+
 In **Mac OS 8.5 through 9**, set it system-wide in the **Internet** control panel under **Advanced → Firewalls** (**Web Proxy** + port `1984`):
 
 ![The Mac OS 9.2.2 Internet control panel under Advanced Firewalls with Web Proxy enabled for 192.168.1.42 on port 1984](/AfterTalk/classic/internet-proxy.png)
@@ -48,6 +50,15 @@ Or configure per browser:
 *Internet Explorer 5 on Mac OS 9.2.2 loading Hacker News through Retro Proxy*
 
 Pages that depend on modern client-side JavaScript may still render blank.
+
+### What the proxy refuses
+
+- **Clients outside your network:** Only computers with a private address, or on a network your computer is directly connected to, can use the proxy.
+- **Your own computer:** The proxy does not open pages served by the computer it runs on, or link-local addresses. Other servers on your LAN work.
+- **Unusual tunnels:** Browsers that open their own secure connections (`CONNECT`) can reach ports 443, 563, and 8443.
+- **Falling back to plain HTTP:** Once a site has worked over HTTPS, the proxy does not request it unencrypted. If the connection fails, you see an error page.
+
+To check that the proxy is reachable, open its address, such as `http://192.168.1.42:1984/`, in the Mac’s browser. It answers with a short status page.
 
 ## Retro TLS Bridge
 

@@ -50,6 +50,19 @@ public extension Data {
                UInt32(self[base + 3])
     }
 
+    /// Read a big-endian 32-bit length, offset, or count field as `Int` (slice-safe).
+    ///
+    /// `Int` has 32 bits in the browser build (wasm32), where `Int(_: UInt32)` traps on values of
+    /// 2 GiB or more, so a damaged file could stop the whole page. Such a value comes back as
+    /// `Int.max` there, which no buffer can hold; on 64-bit platforms the result is always exact.
+    ///
+    /// Compare the result by subtraction (`length <= count - offset`) or pass it to
+    /// ``safeSubdata(offset:length:)``. `offset + length` can still overflow; use
+    /// ``Swift/Int/saturatingAdd(_:)`` where a sum is needed.
+    func readLength(at offset: Int) -> Int {
+        Int(clamping: readUInt32(at: offset))
+    }
+
     /// Alias for readUInt32(at:) with explicit endianness in name
     func readBigEndianUInt32(at offset: Int) -> UInt32 {
         return readUInt32(at: offset)
@@ -120,6 +133,15 @@ public extension Data {
         }
         let hex = bytes.hex(separator: " ")
         return truncated ? "\(hex)..." : hex
+    }
+}
+
+public extension Int {
+    /// Returns `self + other`, or `Int.max` when the sum does not fit. For adding offsets and lengths
+    /// read from files, where a value too large for memory must fail a bounds check and not trap.
+    func saturatingAdd(_ other: Int) -> Int {
+        let (result, overflow) = addingReportingOverflow(other)
+        return overflow ? Int.max : result
     }
 }
 

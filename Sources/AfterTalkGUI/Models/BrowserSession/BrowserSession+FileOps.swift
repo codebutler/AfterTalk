@@ -15,7 +15,7 @@ extension BrowserSession {
 
     func createFolder(name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, !isOperationRunning else { return }
+        guard !trimmed.isEmpty, !isOperationRunning, !refuseIfReadOnly() else { return }
         isOperationRunning = true
         operationError = ""
         let targetDirID = currentDirectoryID
@@ -36,11 +36,11 @@ extension BrowserSession {
     }
 
     func deleteItems(_ targetItems: [AFPFileInfo]) {
-        guard !targetItems.isEmpty, !isOperationRunning else { return }
+        guard !targetItems.isEmpty, !isOperationRunning, !refuseIfReadOnly() else { return }
         isOperationRunning = true
         operationError = ""
-        let pairs: [(item: AFPFileInfo, parentDirID: UInt32)] = targetItems.map {
-            ($0, directoryID(for: $0))
+        let pairs: [(item: AFPFileInfo, parentDirID: UInt32)] = operationItems(targetItems).map {
+            ($0, $0.parentDirectoryID)
         }
         Task { @MainActor in
             do {
@@ -90,7 +90,7 @@ extension BrowserSession {
 
     func renameItem(_ item: AFPFileInfo, to newName: String, completion: (@MainActor (Bool) -> Void)? = nil) {
         let trimmed = newName.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, trimmed != item.name, !isOperationRunning else {
+        guard !trimmed.isEmpty, trimmed != item.name, !isOperationRunning, !refuseIfReadOnly() else {
             completion?(false)
             return
         }
@@ -120,15 +120,15 @@ extension BrowserSession {
 
     // MARK: - Move Items (Drag into folder / Cross-window drag)
 
+    /// Move items into `destDirID` on this volume.
+    /// - Parameter itemsToMove: result of `operationItems(_:)`, so each item names its own folder.
     func moveItems(
         _ itemsToMove: [AFPFileInfo],
-        from sourceDirID: UInt32,
         to destDirID: UInt32,
         sourceSession: BrowserSession? = nil
     ) {
-        guard !itemsToMove.isEmpty, sourceDirID != destDirID else { return }
-        let filtered = itemsToMove.filter { $0.nodeID != destDirID }
-        guard !filtered.isEmpty else { return }
+        let filtered = itemsToMove.filter { $0.nodeID != destDirID && $0.parentDirectoryID != destDirID }
+        guard !filtered.isEmpty, !refuseIfReadOnly(), sourceSession?.refuseIfReadOnly() != true else { return }
 
         Task { @MainActor [weak self, weak sourceSession] in
             guard let self else { return }
@@ -136,7 +136,7 @@ extension BrowserSession {
                 for item in filtered {
                     try await self.client.moveAndRename(
                         volumeID: self.volumeID,
-                        sourceDirectoryID: sourceDirID,
+                        sourceDirectoryID: item.parentDirectoryID,
                         destDirectoryID: destDirID,
                         sourcePath: item.name,
                         destPath: "",
@@ -155,35 +155,36 @@ extension BrowserSession {
 
     // MARK: - Duplicate & Server-Side Copy / Paste
 
-    func duplicateItems(_ targetItems: [AFPFileInfo]) {
-        guard !targetItems.isEmpty, !isTransferring else { return }
-        let sourceDirID = directoryID(for: targetItems[0])
-        let clip = FileClipboard(
-            client: client,
-            volumeID: volumeID,
-            sourceDirectoryID: sourceDirID,
-            items: targetItems
-        )
-        pasteItems(from: clip, destDirID: sourceDirID, preferCopySuffix: true)
+    /// Clipboard holding `targetItems`, each with its own source folder.
+    func makeClipboard(for targetItems: [AFPFileInfo]) -> FileClipboard {
+        FileClipboard(client: client, volumeID: volumeID, items: operationItems(targetItems))
     }
 
-    func pasteItems(from clipboard: FileClipboard, destDirID: UInt32? = nil, preferCopySuffix: Bool = false) {
-        guard !clipboard.items.isEmpty, !isTransferring else { return }
-        let targetDirID = destDirID ?? currentDirectoryID
-        let existingNames = Set(allItems.map { $0.name.lowercased() })
+    /// Duplicate each item next to its original.
+    func duplicateItems(_ targetItems: [AFPFileInfo]) {
+        copyItems(makeClipboard(for: targetItems), to: nil)
+    }
+
+    func pasteItems(from clipboard: FileClipboard) {
+        copyItems(clipboard, to: currentDirectoryID)
+    }
+
+    /// Server-side copy into `destDirID`, or next to each original when it is `nil` (Duplicate).
+    private func copyItems(_ clipboard: FileClipboard, to destDirID: UInt32?) {
+        guard !clipboard.items.isEmpty, !isTransferring, !refuseIfReadOnly() else { return }
 
         isTransferring = true
         operationError = ""
-        transferStatusLabel = preferCopySuffix ? "Duplicating..." : "Copying..."
+        transferStatusLabel = destDirID == nil ? "Duplicating..." : "Copying..."
         transferFileName = clipboard.items.first?.name ?? ""
         transferProgress = 0
         transferBytesDone = 0
-        transferBytesTotal = clipboard.items.reduce(0) { $0 + max(0, $1.dataForkLength) + max(0, $1.resourceForkLength) }
+        let totalBytes = ForkLengths.total(of: clipboard.items)
+        transferBytesTotal = totalBytes
         transferRateBytesPerSec = 0
 
         let srcClient = clipboard.client
         let srcVolID = clipboard.volumeID
-        let srcDirID = clipboard.sourceDirectoryID
         let dstClient = self.client
         let dstVolID = self.volumeID
         let itemsToCopy = clipboard.items
@@ -203,24 +204,37 @@ extension BrowserSession {
         }
 
         transferTask = Task.detached(priority: .userInitiated) { [weak self] in
-            var usedNames = existingNames
             var completedBytes: Int64 = 0
-            let totalBytes = itemsToCopy.reduce(Int64(0)) { $0 + max(0, $1.dataForkLength) + max(0, $1.resourceForkLength) }
             do {
+                let longNames = await dstClient.afpVersion >= .afp30
+                let sameVolume = ObjectIdentifier(srcClient) == ObjectIdentifier(dstClient) && srcVolID == dstVolID
+                if sameVolume, let destDirID, itemsToCopy.contains(where: \.isDirectory) {
+                    let enclosing = try await Self.enclosingFolders(
+                        of: destDirID, client: dstClient, volumeID: dstVolID
+                    )
+                    if let folder = itemsToCopy.first(where: { $0.isDirectory && enclosing.contains($0.nodeID) }) {
+                        throw BrowserTransferError.copyIntoItself(folder.name)
+                    }
+                }
+
+                var usedNames: [UInt32: Set<String>] = [:]
                 for item in itemsToCopy {
                     try Task.checkCancellation()
-                    let needsRename = preferCopySuffix
-                        || (ObjectIdentifier(srcClient) == ObjectIdentifier(dstClient) && srcVolID == dstVolID && srcDirID == targetDirID)
-                        || usedNames.contains(item.name.lowercased())
-                    let destName = needsRename
-                        ? Self.uniqueCopyName(base: item.name, existingLowercased: usedNames)
-                        : item.name
-                    usedNames.insert(destName.lowercased())
+                    let targetDirID = destDirID ?? item.parentDirectoryID
+                    if usedNames[targetDirID] == nil {
+                        let existing = try await dstClient.enumerate(volumeID: dstVolID, directoryID: targetDirID)
+                        usedNames[targetDirID] = Set(existing.map { $0.name.lowercased() })
+                    }
+                    var used = usedNames[targetDirID] ?? []
+                    let destName = used.contains(item.name.lowercased())
+                        ? RemoteNaming.copyName(base: item.name, used: &used, longNames: longNames)
+                        : RemoteNaming.transferName(base: item.name, used: &used, longNames: longNames)
+                    usedNames[targetDirID] = used
 
                     try await Self.copyItemRemote(
-                        srcClient: srcClient, srcVolID: srcVolID, srcDirID: srcDirID,
+                        srcClient: srcClient, srcVolID: srcVolID, srcDirID: item.parentDirectoryID,
                         dstClient: dstClient, dstVolID: dstVolID, dstDirID: targetDirID,
-                        item: item, destName: destName, depth: 0,
+                        item: item, destName: destName, longNames: longNames, depth: 0,
                         completedBytes: &completedBytes, totalBytes: totalBytes,
                         onProgress: onProgress
                     )
@@ -245,26 +259,26 @@ extension BrowserSession {
         }
     }
 
-    nonisolated private static func uniqueCopyName(base: String, existingLowercased: Set<String>) -> String {
-        let candidate1 = "\(base) copy"
-        if !existingLowercased.contains(candidate1.lowercased()) {
-            return candidate1
+    /// `directoryID` and every folder above it, up to the volume root (directory ID 2, *Inside
+    /// AppleTalk, 2nd Ed.*, Ch. 13, "Directory IDs").
+    nonisolated private static func enclosingFolders(
+        of directoryID: UInt32, client: AFPClient, volumeID: UInt16
+    ) async throws -> Set<UInt32> {
+        var folders: Set<UInt32> = []
+        var current = directoryID
+        while current > 2, folders.insert(current).inserted {
+            current = try await client.getFileDirParams(
+                volumeID: volumeID, directoryID: current, path: ""
+            ).parentDirectoryID
         }
-        var n = 2
-        while n < 10_000 {
-            let candidate = "\(base) copy \(n)"
-            if !existingLowercased.contains(candidate.lowercased()) {
-                return candidate
-            }
-            n += 1
-        }
-        return "\(base) copy \(UUID().uuidString.prefix(4))"
+        folders.insert(current)
+        return folders
     }
 
     nonisolated private static func copyItemRemote(
         srcClient: AFPClient, srcVolID: UInt16, srcDirID: UInt32,
         dstClient: AFPClient, dstVolID: UInt16, dstDirID: UInt32,
-        item: AFPFileInfo, destName: String, depth: Int,
+        item: AFPFileInfo, destName: String, longNames: Bool, depth: Int,
         completedBytes: inout Int64, totalBytes: Int64,
         onProgress: @Sendable (String, Int64, Int64) -> Void
     ) async throws {
@@ -274,17 +288,21 @@ extension BrowserSession {
         try Task.checkCancellation()
 
         if item.isDirectory {
+            // List before creating: the new folder must never be part of what is copied.
+            let children = try await srcClient.enumerate(volumeID: srcVolID, directoryID: item.nodeID)
             let newDirID = try await dstClient.createDirectory(
                 volumeID: dstVolID,
                 directoryID: dstDirID,
                 name: destName
             )
-            let children = try await srcClient.enumerate(volumeID: srcVolID, directoryID: item.nodeID)
+            var used: Set<String> = []
             for child in children {
                 try await copyItemRemote(
                     srcClient: srcClient, srcVolID: srcVolID, srcDirID: item.nodeID,
                     dstClient: dstClient, dstVolID: dstVolID, dstDirID: newDirID,
-                    item: child, destName: child.name, depth: depth + 1,
+                    item: child,
+                    destName: RemoteNaming.transferName(base: child.name, used: &used, longNames: longNames),
+                    longNames: longNames, depth: depth + 1,
                     completedBytes: &completedBytes, totalBytes: totalBytes,
                     onProgress: onProgress
                 )
@@ -299,42 +317,32 @@ extension BrowserSession {
 
         try await dstClient.createFile(volumeID: dstVolID, directoryID: dstDirID, name: destName)
 
-        let writeChunkSize = Int32(max(1, await dstClient.maximumWriteSize))
-        for (isRes, forkLen) in [(false, Int32(item.dataForkLength)), (true, Int32(item.resourceForkLength))] where forkLen > 0 {
-            let srcFork = try await srcClient.openFork(
-                volumeID: srcVolID, directoryID: srcDirID, path: item.name,
-                resourceFork: isRes, accessMode: .readOnly
-            )
-            let dstFork: UInt16
-            do {
-                dstFork = try await dstClient.openFork(
+        do {
+            let writeChunkSize = Int32(clamping: max(1, await dstClient.maximumWriteSize))
+            for (isRes, listedLength) in [(false, item.dataForkLength), (true, item.resourceForkLength)] where listedLength > 0 {
+                let dstFork = try await dstClient.openFork(
                     volumeID: dstVolID, directoryID: dstDirID, path: destName,
                     resourceFork: isRes, accessMode: .write
                 )
-            } catch {
-                try? await srcClient.closeFork(srcFork)
-                throw error
-            }
-            do {
-                var offset: Int32 = 0
-                while offset < forkLen {
-                    try Task.checkCancellation()
-                    let toRead = min(writeChunkSize, forkLen - offset)
-                    let chunk = try await srcClient.read(forkRefNum: srcFork, offset: offset, length: toRead)
-                    if chunk.isEmpty { break }
-                    _ = try await dstClient.write(forkRefNum: dstFork, offset: offset, data: chunk)
-                    offset += Int32(chunk.count)
-                    completedBytes += Int64(chunk.count)
-                    onProgress(destName, completedBytes, totalBytes)
+                do {
+                    try await readFork(
+                        client: srcClient, volumeID: srcVolID, directoryID: srcDirID,
+                        item: item, resourceFork: isRes, chunkSize: writeChunkSize
+                    ) { offset, chunk in
+                        _ = try await dstClient.write(forkRefNum: dstFork, offset: offset, data: chunk)
+                        completedBytes += Int64(chunk.count)
+                        onProgress(destName, completedBytes, totalBytes)
+                    }
+                    try await dstClient.flushFork(dstFork)
+                    try? await dstClient.closeFork(dstFork)
+                } catch {
+                    try? await dstClient.closeFork(dstFork)
+                    throw error
                 }
-                try await dstClient.flushFork(dstFork)
-                try? await dstClient.closeFork(dstFork)
-                try? await srcClient.closeFork(srcFork)
-            } catch {
-                try? await dstClient.closeFork(dstFork)
-                try? await srcClient.closeFork(srcFork)
-                throw error
             }
+        } catch {
+            await removePartialFile(client: dstClient, volumeID: dstVolID, directoryID: dstDirID, name: destName)
+            throw error
         }
 
         if let fi = item.finderInfo {

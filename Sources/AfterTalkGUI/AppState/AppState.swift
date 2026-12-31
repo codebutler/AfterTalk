@@ -6,6 +6,7 @@
 // Control Panels, and Utilities.
 
 import Foundation
+import RetroProxy
 import SwiftImGui
 import AfterTalkClient
 import AfterTalkDaemon
@@ -33,8 +34,6 @@ final class AppState {
     private static let enableTashTalkDefaultsKey = "AfterTalkGUI.EnableTashTalk"
     private static let tashTalkDeviceDefaultsKey = "AfterTalkGUI.TashTalkDevice"
     private static let autoDecodeArchivesDefaultsKey = "AfterTalkGUI.AutoDecodeArchivesOnUpload"
-    private static let legacyOpenChooserOnLaunchDefaultsKey = "AfterTalkGUI.OpenChooserOnLaunch"
-    private static let legacyOpenToolbarOnLaunchDefaultsKey = "AfterTalkGUI.OpenToolbarOnLaunch"
     private static let openMainWindowOnLaunchDefaultsKey = "AfterTalkGUI.OpenMainWindowOnLaunch.v1"
     private static let mainWindowCompactModeDefaultsKey = "AfterTalkGUI.MainWindowCompactMode.v1"
     private static let mainWindowExpandedWidthDefaultsKey = "AfterTalkGUI.MainWindowExpandedWidth.v1"
@@ -68,6 +67,8 @@ final class AppState {
     var hasCompletedSetupWizard: Bool = false
     /// Bypasses the active-services quit alert when restarting after moving into `/Applications`.
     var skipQuitConfirmationForRelaunch: Bool = false
+    /// Set when the user chose Quit in the transfer alert, until the next `confirmQuit()`.
+    var isQuitConfirmed: Bool = false
     let setupWizard = SetupWizardState()
     @State var showWidgetGallery: Bool = false
     @State var showSettings: Bool = false
@@ -250,6 +251,10 @@ final class AppState {
     @State var connectionError: String = ""
     @State var errorAlertTitle: String = "The connection could not be made."
     @State var showErrorAlert: Bool = false
+    /// Login waiting for permission to send its password unencrypted.
+    @State var cleartextPasswordPrompt: CleartextPasswordPrompt?
+    /// Windows waiting for permission to close although a transfer would stop.
+    @State var closeDuringTransferPrompt: CloseDuringTransferPrompt?
     var pendingErrorAlerts: [(title: String, message: String)] = []
     @State var connectingServerName: String = ""
 
@@ -315,6 +320,25 @@ final class AppState {
 
     // MARK: - Init & Preferences
 
+    /// TCP ports that the enabled Retro Proxy, TLS Bridge, AppleShare and LPR services are set to.
+    /// MacIP and PPP callers reach only standard ports and these at their gateway address.
+    static func serviceTCPPorts(
+        proxy: RetroProxyService, sharing: FileSharingService, printing: PrintSharingService
+    ) -> [UInt16] {
+        var ports: [UInt16] = []
+        if proxy.enableHTTPProxy { ports.append(proxy.effectiveHTTPPort) }
+        if proxy.enableTLSBridge { ports += proxy.tlsRules.filter(\.enabled).map(\.localPort) }
+        if sharing.enableTCP, let port = UInt16(sharing.tcpPort.trimmingCharacters(in: .whitespaces)) {
+            ports.append(port)
+        }
+        if printing.enableLPR, let port = printing.parsedLPRPort { ports.append(port) }
+        return ports.filter { $0 != 0 }
+    }
+
+    private var ownServiceTCPPorts: [UInt16] {
+        Self.serviceTCPPorts(proxy: retroProxyService, sharing: fileSharingService, printing: printSharingService)
+    }
+
     init(isInteractiveMockMode: Bool = false) {
         self.isInteractiveMockMode = isInteractiveMockMode
         let defaults = UserDefaults.standard
@@ -327,9 +351,6 @@ final class AppState {
         #endif
         if defaults.object(forKey: Self.useSystemSchemeDefaultsKey) != nil {
             useSystemAccentScheme = defaults.bool(forKey: Self.useSystemSchemeDefaultsKey)
-        } else if defaults.bool(forKey: OmarchyThemeParser.matchAccentUserDefaultsKey) {
-            // Migrate legacy Omarchy accent toggle into the unified System variation.
-            useSystemAccentScheme = true
         }
         if ProcessInfo.processInfo.environment["AFTERTALK_SCHEME"]?.lowercased() == "system" {
             useSystemAccentScheme = true
@@ -354,6 +375,8 @@ final class AppState {
             selectedInterfaceName = storedIface
         }
         browseScope = AppleTalkBrowseScope(persistedValue: defaults.string(forKey: Self.browseScopeDefaultsKey))
+        macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
+        arapService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         if let storedNode = defaults.string(forKey: Self.localNodeDefaultsKey), !storedNode.isEmpty {
             globalLocalNode = storedNode
         }
@@ -378,25 +401,11 @@ final class AppState {
         }
         if defaults.object(forKey: Self.openMainWindowOnLaunchDefaultsKey) != nil {
             openMainWindowOnLaunch = defaults.bool(forKey: Self.openMainWindowOnLaunchDefaultsKey)
-        } else if defaults.object(forKey: Self.legacyOpenChooserOnLaunchDefaultsKey) != nil
-                    || defaults.object(forKey: Self.legacyOpenToolbarOnLaunchDefaultsKey) != nil {
-            let legacyChooser = defaults.object(forKey: Self.legacyOpenChooserOnLaunchDefaultsKey) != nil
-                ? defaults.bool(forKey: Self.legacyOpenChooserOnLaunchDefaultsKey)
-                : true
-            let legacyToolbar = defaults.object(forKey: Self.legacyOpenToolbarOnLaunchDefaultsKey) != nil
-                ? defaults.bool(forKey: Self.legacyOpenToolbarOnLaunchDefaultsKey)
-                : true
-            openMainWindowOnLaunch = legacyChooser || legacyToolbar
         }
         showMainWindow = openMainWindowOnLaunch
 
         if defaults.object(forKey: Self.mainWindowCompactModeDefaultsKey) != nil {
             isMainWindowCompact = defaults.bool(forKey: Self.mainWindowCompactModeDefaultsKey)
-        } else if defaults.object(forKey: Self.legacyOpenChooserOnLaunchDefaultsKey) != nil
-                    && defaults.object(forKey: Self.legacyOpenToolbarOnLaunchDefaultsKey) != nil {
-            let legacyChooser = defaults.bool(forKey: Self.legacyOpenChooserOnLaunchDefaultsKey)
-            let legacyToolbar = defaults.bool(forKey: Self.legacyOpenToolbarOnLaunchDefaultsKey)
-            isMainWindowCompact = legacyToolbar && !legacyChooser
         }
 
         let storedW = Float(defaults.double(forKey: Self.mainWindowExpandedWidthDefaultsKey))
@@ -410,6 +419,10 @@ final class AppState {
         telemetryEnabled = UserDefaultsTelemetryPreferencesStore(defaults: defaults).isTelemetryEnabled
         crashReportingEnabled = UserDefaultsCrashReportingPreferencesStore(defaults: defaults).isCrashReportingEnabled
         hasCompletedSetupWizard = defaults.bool(forKey: Self.hasCompletedSetupWizardDefaultsKey)
+
+        PlatformBridge.reportFileError = { [weak self] message in
+            self?.showError(title: "The operation could not be completed.", message: message)
+        }
 
         nbpBrowser.onUpdate = { [weak self] in
             guard let self else { return }

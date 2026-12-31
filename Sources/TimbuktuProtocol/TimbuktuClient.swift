@@ -41,6 +41,7 @@ public actor TimbuktuScreenSession {
     private let decoder: TimbuktuQDPDecoder
     private var readerTask: Task<Void, Never>?
     private var isClosed = false
+    private var isTransportReleased = false
     private var useCompactKeys = false
     private var hostCapabilities: UInt32 = 0
     private var pendingFontClears: [(fontID: Int16, clearMask0: UInt16, clearMask1: UInt16, clearMask2: UInt16)] = []
@@ -358,13 +359,24 @@ public actor TimbuktuScreenSession {
     }
 
     /// Gracefully closes the screen-sharing session and stops the reader task.
+    ///
+    /// Safe to call at any time, including after the host ended the session.
     public func close() async {
-        guard !isClosed else { return }
-        isClosed = true
         readerTask?.cancel()
         readerTask = nil
+        await endSession(error: terminalError ?? TimbuktuError.sessionClosed)
+    }
+
+    /// Marks the session closed, fails pending waiters, and releases the transport exactly once,
+    /// whether the client or the host ended the session.
+    private func endSession(error: any Error) async {
+        if !isClosed {
+            isClosed = true
+            finishWaiters(error: error)
+        }
+        guard !isTransportReleased else { return }
+        isTransportReleased = true
         await stream.close()
-        finishWaiters(error: terminalError ?? TimbuktuError.sessionClosed)
     }
 
     // MARK: - Background QDP Read Loop
@@ -373,8 +385,7 @@ public actor TimbuktuScreenSession {
         while !isClosed && !Task.isCancelled {
             do {
                 guard let chunk = try await stream.receive(maxBytes: 16384) else {
-                    isClosed = true
-                    finishWaiters(error: TimbuktuError.sessionClosed)
+                    await endSession(error: TimbuktuError.sessionClosed)
                     return
                 }
                 guard !chunk.isEmpty else { continue }
@@ -390,8 +401,7 @@ public actor TimbuktuScreenSession {
                 if !isClosed {
                     clientLogger.debug("Timbuktu screen stream ended: \(error)")
                     terminalError = error
-                    isClosed = true
-                    finishWaiters(error: error)
+                    await endSession(error: error)
                 }
                 return
             }
@@ -424,8 +434,7 @@ public actor TimbuktuScreenSession {
         case .cursorMoved:
             break
         case .hostDisconnect:
-            isClosed = true
-            finishWaiters(error: TimbuktuError.sessionClosed)
+            await endSession(error: TimbuktuError.sessionClosed)
         }
     }
 

@@ -954,7 +954,7 @@ private actor EPPCResponderBox {
 private actor EPPCServerConnection {
     private let channel: any Channel
     private let queue: EPPCInboundQueue
-    private var readBuffer = Data()
+    private var frameReader = EPPCFrameReader()
     private var sessionKey: Data?
     private var sendChainMAC = Data(repeating: 0, count: PPCConstants.eppcTrailerLength)
     private var recvChainMAC = Data(repeating: 0, count: PPCConstants.eppcTrailerLength)
@@ -977,15 +977,13 @@ private actor EPPCServerConnection {
     }
 
     func readExact(_ count: Int) async throws -> Data {
-        while readBuffer.count < count {
+        while true {
+            if let bytes = frameReader.takeExact(count) { return bytes }
             guard let chunk = try await queue.next() else {
                 throw PPCError.sessionClosed
             }
-            readBuffer.append(chunk)
+            try frameReader.append(chunk)
         }
-        let result = Data(readBuffer.prefix(count))
-        readBuffer.removeFirst(count)
-        return result
     }
 
     func sendCOBSFrame(_ payload: Data) async throws {
@@ -1032,15 +1030,11 @@ private actor EPPCServerConnection {
 
     private func readUntilZeroDelimiter() async throws -> Data {
         while true {
-            if let zeroIdx = readBuffer.firstIndex(of: 0x00) {
-                let frame = Data(readBuffer[..<zeroIdx])
-                readBuffer.removeSubrange(readBuffer.startIndex...zeroIdx)
-                return frame
-            }
+            if let frame = frameReader.takeFrame() { return frame }
             guard let chunk = try await queue.next() else {
                 throw PPCError.sessionClosed
             }
-            readBuffer.append(chunk)
+            try frameReader.append(chunk)
         }
     }
 }

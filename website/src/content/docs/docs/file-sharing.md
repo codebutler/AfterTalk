@@ -13,7 +13,7 @@ Share local folders and classic Mac disk images as AppleShare volumes for System
 2. Set **Server Name** (for example `AfterTalk`) and choose the transport(s) under **Share on**.
 3. Under **Shared Volumes**, click **Add…** to add a local **Folder…**, a read-only classic **Disk Image…** (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, or Disk Copy 6.x NDIF — or drag and drop a disk image onto the window), or a bridged **Remote AFP Server…** (picking a compatible TCP saved server or choosing **Add New Server…** for Mac OS X 10.6+, Netatalk, or NAS — with zero host OS mounting, Keychain password storage, and lossless dual-fork and FinderInfo preservation).
 4. Double-click any shared volume (or click **Edit…**) to customize its **Volume Name**, read-only flag, peer access rules, optional **Max Size (GB)** cap, or **Time Machine Target** (advertises `_adisk._tcp` via Bonjour for Mac OS X 10.5–10.7 Time Machine backups when TCP/IP and Bonjour are enabled on a read-write folder).
-5. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests** for open read/write or read-only shares), then click **Start**.
+5. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests**; guests can open and copy files, but change them only on volumes where you turn on **Guests can change files** in **Edit…**), then click **Start**. An account needs a password: sharing does not start while one is empty. Passwords are kept in the Keychain on macOS and in an encrypted file on Linux, and restored at launch.
 6. For TCP/IP clients (Mac OS 7.5+ with [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372)+ and Mac OS X), enable **Enable TCP/IP** (port `548`), **Advertise via SLP** (Mac OS 8.5–9 Network Browser), and **Advertise via Bonjour** (Mac OS X Finder & Time Machine `_adisk._tcp`).
 
 ![AppleShare settings in AfterTalk sharing folders and classic Mac disk images as live read-only AFP volumes over AppleTalk and TCP/IP](/AfterTalk/gui/light/appleshare.png)
@@ -45,8 +45,8 @@ aft afp serve --interface en0 --tcp --name AfterTalk \
   --image "$HOME/Images/MacOS922.iso:Mac OS 9.2.2 Install"
 
 # Bridge an AFP-over-TCP-only server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs over AppleTalk
-aft afp serve --interface en0 --name "Snow Leopard Bridge" \
-  --proxy-volume "afp://alex:secret@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD"
+AFTERTALK_PROXY_PASSWORD="secret" aft afp serve --interface en0 --name "Snow Leopard Bridge" \
+  --proxy-volume "afp://alex@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD"
 ```
 
 - **AppleTalk-to-TCP AFP proxy volumes (`--proxy-volume` / Add… → Remote AFP Server…):** Bridge AFP-over-TCP-only servers (such as Mac OS X 10.6+ Snow Leopard or Netatalk TCP / NAS boxes) directly to System 6–Mac OS 9, Apple IIgs, and P2P friends with **zero host OS mounting**. Both data and resource forks, 32-byte FinderInfo, timestamps, and node IDs pass through losslessly over AFP with automatic upstream UAM negotiation (`DHX2`, `DHCAST128`, Randnum, Cleartext, or Guest) and transparent upstream TCP reconnect recovery.
@@ -55,7 +55,9 @@ aft afp serve --interface en0 --name "Snow Leopard Bridge" \
 For real vintage hardware deployments, `aft afp serve` also includes built-in classic AFP compatibility guards:
 
 - **Legacy free-space caps (`--legacy-volume-cap 2gb|4gb`):** Cap reported volume capacity for System 7 (`2gb`) or System 7.5–Mac OS 9 / AppleShare 3.7.4 (`4gb`), alongside automatic AppleShare 3.7.4 single-packet ASP `FPGetSrvrInfo` (`<= 578B`) and `ICN#` icon safety.
-- **Per-transport UAM policies (`--uam-policy strict-tcp`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest, Cleartext, or 2-Way Randnum on LocalTalk/EtherTalk while requiring `DHX2` on TCP/IP.
+- **Per-transport UAM policies (`--uam-policy strict-tcp`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest, Cleartext, or 2-Way Randnum on LocalTalk/EtherTalk while requiring `DHX2` on TCP/IP. By default, unencrypted passwords are not accepted over TCP/IP; `--uam-policy all` accepts them.
+- **Aliases, comments and locked files:** AfterTalk remembers file IDs, Finder comments, locks, backup dates and application icons of a shared folder when it restarts, so aliases on your Macs keep working. It cannot when you share a folder that contains AfterTalk's own data, such as your whole home folder: share a folder inside it instead.
+- **Guest access:** Guests can open and copy files but not change them. To let them write, turn on **Guests can change files** for the volume (**Settings → AppleShare**, select it, **Edit…**), or add `--guest-write` to `aft afp serve`.
 - **Long names, scripts & Fix-a-Fork (`--mac-encoding shift-jis`, `--unicode-normalization nfc|nfd|preserve`, `--fix-a-fork`):** Preserve host filenames longer than 31 characters across AFP 2.x Finder drag-moves via CNID mangling, support MacRoman and Shift-JIS encodings with NFC/NFD normalization, and optionally restore missing HFS Type/Creator codes automatically without overwriting existing Finder metadata.
 
 See [`aft afp serve`](/AfterTalk/docs/cli/#aft-afp-serve) for every authentication, guest, disk image, Time Machine, quirk-guard, and transport flag.
@@ -66,7 +68,7 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 
 1. Enable File Sharing on the vintage Mac and grant access to the disk or folder.
 2. Click the Mac on the **Network Map**, select it under **Chooser → AppleShare**, or press **⌘K** (**Connect to Server…**) to enter a TCP/IP hostname/IP or AppleTalk `net.node.socket` address directly.
-3. Authenticate as a **Registered User** (supports Guest, Cleartext, Randnum, 2-Way Randnum, DHCAST128, and DHX2) or **Guest**.
+3. Authenticate as a **Registered User** (supports Guest, Cleartext, Randnum, 2-Way Randnum, DHCAST128, and DHX2) or **Guest**. If the server accepts passwords only unencrypted, AfterTalk warns you and asks before sending yours. Saved passwords are kept separately for each account on a server.
 4. Select a volume and choose **AfterTalk** under **Open with** to open it in AfterTalk’s built-in Platinum file browser — or choose **macOS Finder** / **File Manager (FUSE)** to [mount it natively in your OS](#mounting-shared-disks).
 
 ![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](/AfterTalk/gui/light/chooser.png)
@@ -82,6 +84,7 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 - **Drag-and-drop across windows & Network Map:** Drag files or folders from your OS directly onto a Mac or Hub node on the [Network Map](/AfterTalk/docs/network-map/#drag-and-drop-onto-map-nodes) to upload or share them, or drag selected items (Icon or List view) between open AFP File Browser windows, Disk Image Browser windows, and Network Map nodes for server-to-server copy or printing.
 - **Carrying classic apps across non-Mac filesystems:** Right-click any item and choose **Export as MacBinary (.bin)…** or **Export as Mac .zip…** (lossless `__MACOSX` AppleDouble `.zip` for single files or entire folder trees) to preserve both forks and Finder metadata (see [Archives and disk images](#archives-and-disk-images)).
 - **Previewing files & resources in place:** Press **Space** for Quick Look, double-click files, or choose **View Resources** — see [File and resource viewers](#file-and-resource-viewers).
+- **Closing a window during a transfer:** AfterTalk asks first, because closing the window stops the transfer.
 - **Headless CLI:** For interactive or scripted transfers, use [`aft afp connect`](/AfterTalk/docs/cli/#aft-afp-connect).
 
 ## Scheduled incremental backups
@@ -93,6 +96,8 @@ Aging vintage Mac SCSI drives fail regularly. AfterTalk can automatically pull i
 3. Click **Activity…** (or **Network → Backup Activity…**) to inspect overdue warnings, watch live incremental transfers, trigger **Back Up Now**, and click **Reveal Snapshot** on any historical snapshot.
 
 Each snapshot compares AFP modification dates, data/resource fork lengths, and 32-byte FinderInfo against the previous snapshot’s `manifest.json`. Unchanged files are hard-linked from the previous snapshot (along with companion `._*` AppleDouble sidecars on Linux), so every timestamped snapshot folder is completely browseable while staying fast and space-efficient.
+
+Several Macs can share one snapshot folder: the number of snapshots to keep counts for each target on its own. If the connection breaks during a backup, that run is marked as failed, keeps the earlier copies of the files it did not reach, and never replaces a complete snapshot.
 
 ![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](/AfterTalk/gui/light/settings-backups.png)
 ![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](/AfterTalk/gui/dark/settings-backups.png)

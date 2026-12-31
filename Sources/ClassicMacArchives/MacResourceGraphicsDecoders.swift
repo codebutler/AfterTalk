@@ -186,7 +186,7 @@ internal struct MacPixMapHeader {
         let rowBytes = Int(rawRowBytes & 0x1FFF)
         let pixelType = data.readUInt16(at: offset + 30)
         let pixelSize = Int(data.readUInt16(at: offset + 32))
-        let pmTableOffset = Int(data.readUInt32(at: offset + 42))
+        let pmTableOffset = data.readLength(at: offset + 42)
         return MacPixMapHeader(
             rowBytes: rowBytes,
             bounds: bounds,
@@ -415,8 +415,8 @@ public struct MacCrsrResource: Sendable, Equatable {
             return nil
         }
         let cursorType = data.readUInt16(at: 0)
-        let pixMapOffset = Int(data.readUInt32(at: 2))
-        let pixelDataOffset = Int(data.readUInt32(at: 6))
+        let pixMapOffset = data.readLength(at: 2)
+        let pixelDataOffset = data.readLength(at: 6)
 
         if let pm = MacPixMapHeader.parse(from: data, at: pixMapOffset) {
             let ct = MacCLUTResource.decode(from: data, at: pm.pmTableOffset)?.table
@@ -570,8 +570,8 @@ public struct MacPpatResource: Sendable, Equatable {
     public static func decode(_ data: Data) -> MacPpatResource? {
         guard data.count >= 28 else { return nil }
         let patType = data.readUInt16(at: 0)
-        let pixMapOffset = Int(data.readUInt32(at: 2))
-        let pixelDataOffset = Int(data.readUInt32(at: 6))
+        let pixMapOffset = data.readLength(at: 2)
+        let pixelDataOffset = data.readLength(at: 6)
         let fallback = data.safeSubdata(offset: 20, length: 8).flatMap { MacPATResource.decode($0) }
 
         if patType != 0, let pm = MacPixMapHeader.parse(from: data, at: pixMapOffset) {
@@ -915,7 +915,7 @@ public struct MacFontResource: Sendable, Equatable {
         } else {
             fullOWTLoc = Int(owTLocLow)
         }
-        let owTableOffset = (fullOWTLoc > 0 && 16 + fullOWTLoc * 2 + totalGlyphs * 2 <= data.count)
+        let owTableOffset = (fullOWTLoc > 0 && fullOWTLoc <= (data.count - 16 - totalGlyphs * 2) / 2)
             ? (16 + fullOWTLoc * 2)
             : (locTableOffset + locTableBytes)
 

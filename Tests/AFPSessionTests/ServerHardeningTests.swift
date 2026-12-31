@@ -123,7 +123,8 @@ struct ServerHardeningTests {
     }
 
     private func config(guest: Bool, users: [AFPServerUser] = users) -> AFPServerConfig {
-        AFPServerConfig(serverName: "Test", interface: "", localNode: 1, supportedUAMs: AFPServerUAM.allNames, allowGuest: guest, users: users)
+        AFPServerConfig(serverName: "Test", interface: "", localNode: 1, supportedUAMs: AFPServerUAM.allNames, allowGuest: guest, users: users,
+                        volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
     }
 
     private func cleartextLogin(_ user: String, _ password: String) -> Data {

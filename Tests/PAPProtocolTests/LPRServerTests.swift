@@ -948,5 +948,28 @@ struct LPRServerTests {
 
         await server1.stop()
     }
+
+    @Test("Connections above the limit are closed and idle ones end", .timeLimit(.minutes(1)))
+    func connectionLimits() async throws {
+        let server = LPRServer(configuration: LPRServerConfiguration(
+            bindHost: "127.0.0.1", port: 0, maxConnections: 1, connectionIdleTimeout: 1
+        ))
+        let port = try await server.start()
+        let first = try await LoopbackLPRClient.connect(port: port)
+        try await first.send(Data([0x02] + Array("lp\n".utf8)))
+        #expect(try await first.readAck() == 0)
+        let second = try await LoopbackLPRClient.connect(port: port)
+        #expect(try await second.readAllUntilEOF().isEmpty)
+        // The first connection sends nothing more and is closed after a second.
+        #expect(try await first.readAllUntilEOF().isEmpty)
+        await second.close()
+        await first.close()
+
+        let third = try await LoopbackLPRClient.connect(port: port)
+        try await third.send(Data([0x02] + Array("lp\n".utf8)))
+        #expect(try await third.readAck() == 0)
+        await third.close()
+        await server.stop()
+    }
     #endif
 }

@@ -62,10 +62,7 @@ struct NetworkMapInspectorDialog: Screen {
         let liveInfo = inspector.info
 
         if let node {
-            let layout = NetworkMapLayoutEngine.layout(
-                snapshot: snapshot,
-                orientation: state.networkMapState.orientation
-            )
+            let layout = state.networkMapState.builds.layout(state.networkMapState.orientation)
             let isDark = UI.isDarkMode
             let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
             let valueFont = AppFonts.genevaList ?? AppFonts.geneva

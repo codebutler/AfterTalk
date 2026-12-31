@@ -38,6 +38,25 @@ extension AFPSessionHandler {
         entry.isReadOnly || effectiveAccess(for: entry) != .readWrite
     }
 
+    /// The folder's offspring. The first request of an `FPEnumerate` sequence (Start Index 1)
+    /// reads the folder; the ones that continue it use the same listing for a few seconds unless
+    /// the volume was changed through AFP meanwhile. Reading it again for every page costs the
+    /// square of the folder's size, and a host change between pages would shift the index and
+    /// make a client miss or repeat entries (*Inside AppleTalk* p. 13-75).
+    func listing(
+        _ entry: AFPServerSharedState.LiveVolumeEntry, directoryID: UInt32, path: String, continuing: Bool
+    ) async throws -> [ServerFileInfo] {
+        let generation = shared.catalogGeneration(for: entry.volumeID)
+        if continuing, let kept = enumeration,
+           kept.volumeID == entry.volumeID, kept.directoryID == directoryID, kept.path == path,
+           kept.generation == generation, ContinuousClock.now - kept.taken < .seconds(10) {
+            return kept.items
+        }
+        let items = try await entry.volume.enumerate(directoryID: directoryID, path: path)
+        enumeration = (entry.volumeID, directoryID, path, generation, .now, items)
+        return items
+    }
+
     // MARK: - Volume Commands
 
     func handleOpenVol(_ payload: Data) async -> AFPServerResponse {
@@ -75,7 +94,11 @@ extension AFPSessionHandler {
                 }
             }
             if let required = access.password {
+                // Guessed passwords are counted per client, like logins, but apart from them.
+                let throttleKey = "vol\(entry.volumeID):\(session.clientThrottleKey)"
+                guard !loginThrottle.isLockedOut(throttleKey) else { return r(.accessDenied) }
                 guard let password, Self.constantTimeEqual(Self.paddedPassword(required), password) else {
+                    if password != nil { loginThrottle.failed(throttleKey) }
                     return .error(AFPServerResultCode.accessDenied.rawValue)
                 }
             }
@@ -108,10 +131,12 @@ extension AFPSessionHandler {
         let volumeID = payload.readUInt16(at: 2)
         // Inside AppleTalk Ch. 13 p. 13-62: closing a volume not currently open in this session
         // returns kFPParamErr (-5019).
-        guard openVolumes.remove(volumeID) != nil else {
+        guard openVolumes.contains(volumeID) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
-        desktopRefs = desktopRefs.filter { $0.value != volumeID }
+        // p. 13-62: "the user can make no further calls to this volume", so its forks are closed;
+        // left open, their deny modes and locks would keep other users out.
+        await invalidateVolume(volumeID)
 
         logger.debug("CloseVol: \(volumeID)")
         return .success()
@@ -410,7 +435,7 @@ extension AFPSessionHandler {
 
         do {
             let (directory, name) = try await resolve(entry, directoryID, pathname)
-            let rawItems = try await entry.volume.enumerate(directoryID: directory, path: name)
+            let rawItems = try await listing(entry, directoryID: directory, path: name, continuing: startIndex > 1)
 
             // Inside AppleTalk, 2nd Ed., Ch. 13, FPEnumerate, p. 13-74:
             // If File Bitmap is 0, enumerate only directory offspring (StartIndex indexes directories);
@@ -540,7 +565,7 @@ extension AFPSessionHandler {
 
         do {
             let (directory, name) = try await resolve(entry, directoryID, pathname)
-            let rawItems = try await entry.volume.enumerate(directoryID: directory, path: name)
+            let rawItems = try await listing(entry, directoryID: directory, path: name, continuing: startIndex > 1)
 
             // Inside AppleTalk, 2nd Ed., Ch. 13, FPEnumerate, p. 13-74 & Apple Filing Protocol Reference:
             // If File Bitmap is 0, enumerate only directories; if Directory Bitmap is 0, only files.

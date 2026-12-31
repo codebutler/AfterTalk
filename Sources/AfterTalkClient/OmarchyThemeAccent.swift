@@ -403,10 +403,6 @@ public struct PlatinumAccentRamp: Sendable, Equatable {
 /// `waybar.css`, `alacritty.toml`) using dedicated line/token scanners for each
 /// format.
 public enum OmarchyThemeParser {
-    /// `UserDefaults` key storing whether `AfterTalkGUI` should match the active
-    /// Omarchy theme accent on Linux.
-    public static let matchAccentUserDefaultsKey = "AfterTalkGUI.MatchOmarchyThemeAccent"
-
     /// Resolves the Omarchy active theme directory per the XDG Base Directory
     /// Specification (`$XDG_CONFIG_HOME/omarchy/current/theme`, falling back to
     /// `$HOME/.config/omarchy/current/theme`).

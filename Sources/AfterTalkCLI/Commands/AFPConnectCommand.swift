@@ -80,23 +80,17 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .shortAndLong, help: "Username for authentication")
         var user: String?
 
-        @Option(name: [.customShort("P"), .long], help: "Password (prefer --password-stdin or AFTERTALK_PASSWORD env var)")
-        var pass: String?
-
-        @Flag(name: .long, help: "Read password from stdin (avoids exposing password in process arguments)")
+        @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD)")
         var passwordStdin: Bool = false
 
         @Flag(name: .shortAndLong, help: "Connect as guest")
         var guest: Bool = false
 
-        @Option(name: .long, help: "Explicit UAM to use (guest, cleartext, randnum, 2way, dhcast128, dhx2)")
+        @Option(name: .long, help: "Explicit UAM to use (guest, cleartext, randnum, 2way, dhcast128, dhx2). An unencrypted password is sent only with --uam cleartext")
         var uam: String?
 
         @Option(name: .shortAndLong, help: "Volume name to open")
         var volume: String?
-
-        @Option(name: .long, help: "Volume password for password-protected AFP volumes (FPOpenVol)")
-        var volumePassword: String?
 
         @Option(name: .shortAndLong, help: "Execute command and exit (non-interactive)")
         var command: String?
@@ -129,7 +123,7 @@ struct AFPCommand: AsyncParsableCommand {
             }
         }
 
-        private static func parseLoginMethod(_ raw: String) -> AFPLoginMethod? {
+        static func parseLoginMethod(_ raw: String) -> AFPLoginMethod? {
             let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             switch normalized {
             case "guest", "no user authent", "nouserauthent":
@@ -259,8 +253,6 @@ struct AFPCommand: AsyncParsableCommand {
                             throw ValidationError("Failed to read password from stdin")
                         }
                         password = stdinPass
-                    } else if let p = pass {
-                        password = p
                     } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
                         password = envPass
                     } else {
@@ -279,7 +271,9 @@ struct AFPCommand: AsyncParsableCommand {
                         try await state.login(method: method, username: username, password: password)
                     } else {
                         if !nonInteractive { print("Logging in as \(username.sanitizedForDisplay())...") }
-                        try await state.login(username: username, password: password)
+                        try await explainingCleartextRefusal(repeatWith: "--uam cleartext") {
+                            try await state.login(username: username, password: password)
+                        }
                     }
                 } else {
                     if !nonInteractive { print("Logging in as guest...") }
@@ -291,6 +285,7 @@ struct AFPCommand: AsyncParsableCommand {
                 let volumes = try await state.getVolumes()
                 if volumes.isEmpty {
                     print("No volumes available.")
+                    if !listVolumes { throw ExitCode(1) }
                     await state.disconnect()
                     await serverEventTask.value
                     return
@@ -300,7 +295,7 @@ struct AFPCommand: AsyncParsableCommand {
                 if listVolumes {
                     for vol in volumes {
                         let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
-                        print("\(vol.name)\(passwordIndicator)")
+                        print("\(vol.name.sanitizedForDisplay())\(passwordIndicator)")
                     }
                     await state.disconnect()
                     await serverEventTask.value
@@ -313,31 +308,27 @@ struct AFPCommand: AsyncParsableCommand {
                     // Use specified volume
                     guard volumes.contains(where: { $0.name == vol }) else {
                         print("Volume not found: \(vol)")
-                        print("Available volumes: \(volumes.map { $0.name }.joined(separator: ", "))")
-                        await state.disconnect()
-                        await serverEventTask.value
-                        return
+                        print("Available volumes: \(volumes.map { $0.name.sanitizedForDisplay() }.joined(separator: ", "))")
+                        throw ExitCode(1)
                     }
                     selectedVolumeName = vol
                 } else if volumes.count == 1 {
                     // Auto-select single volume
                     selectedVolumeName = volumes[0].name
-                    if !nonInteractive { print("\nAuto-selecting: \(selectedVolumeName)") }
+                    if !nonInteractive { print("\nAuto-selecting: \(selectedVolumeName.sanitizedForDisplay())") }
                 } else if nonInteractive {
                     // Non-interactive mode requires volume selection
                     print("Multiple volumes available. Use -v to specify:")
                     for vol in volumes {
-                        print("  \(vol.name)")
+                        print("  \(vol.name.sanitizedForDisplay())")
                     }
-                    await state.disconnect()
-                    await serverEventTask.value
-                    return
+                    throw ExitCode(1)
                 } else {
                     // Interactive volume selection
                     print("\nAvailable volumes:")
                     for (index, vol) in volumes.enumerated() {
                         let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
-                        print("  \(index + 1). \(vol.name)\(passwordIndicator)")
+                        print("  \(index + 1). \(vol.name.sanitizedForDisplay())\(passwordIndicator)")
                     }
                     print("\nSelect volume (1-\(volumes.count)): ", terminator: "")
                     fflush(nil)
@@ -348,8 +339,12 @@ struct AFPCommand: AsyncParsableCommand {
                     }
                 }
 
-                if !nonInteractive { print("Opening volume: \(selectedVolumeName)") }
-                try await state.openVolume(selectedVolumeName, password: volumePassword)
+                if !nonInteractive { print("Opening volume: \(selectedVolumeName.sanitizedForDisplay())") }
+                let needsVolumePassword = volumes.first { $0.name == selectedVolumeName }?.hasPassword ?? false
+                try await state.openVolume(
+                    selectedVolumeName,
+                    password: try await AFPVolumePassword.resolve(ifNeeded: needsVolumePassword)
+                )
                 if !nonInteractive { print("Volume opened.\n") }
             } catch {
                 await state.disconnect()
@@ -526,17 +521,14 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/ltoudp (default: auto)")
         var localNode: UInt8?
 
-        @Option(name: .shortAndLong, help: "Username whose password to change")
+        @Option(name: .shortAndLong, help: "Username whose password to change. The passwords come from AFTERTALK_PASSWORD (current) and AFTERTALK_NEW_PASSWORD, or a prompt")
         var user: String
-
-        @Option(name: .long, help: "Current password (prefer AFTERTALK_PASSWORD env var or interactive prompt)")
-        var oldPassword: String?
-
-        @Option(name: .long, help: "New password (prefer AFTERTALK_NEW_PASSWORD env var or interactive prompt)")
-        var newPassword: String?
 
         @Option(name: .long, help: "Specific UAM to use (DHCAST128, Randnum Exchange, Cleartxt Passwrd)")
         var uam: String?
+
+        @Flag(name: .long, help: "Send the current password unencrypted if the server accepts nothing else. Anyone on the network could read it")
+        var allowCleartextPassword: Bool = false
 
         func validate() throws {
             if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "ltoudp" && t != "tashtalk" && t != "aurp" {
@@ -557,9 +549,7 @@ struct AFPCommand: AsyncParsableCommand {
             parent.root.globalOptions.configureLogging()
 
             let currentPwd: String
-            if let p = oldPassword {
-                currentPwd = p
-            } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
+            if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
                 currentPwd = envPass
             } else {
                 FileHandle.standardOutput.write(Data("Current password for \(user.sanitizedForDisplay()): ".utf8))
@@ -570,9 +560,7 @@ struct AFPCommand: AsyncParsableCommand {
             }
 
             let updatedPwd: String
-            if let p = newPassword {
-                updatedPwd = p
-            } else if let envNew = ProcessInfo.processInfo.environment["AFTERTALK_NEW_PASSWORD"] {
+            if let envNew = ProcessInfo.processInfo.environment["AFTERTALK_NEW_PASSWORD"] {
                 updatedPwd = envNew
             } else {
                 FileHandle.standardOutput.write(Data("New password: ".utf8))
@@ -649,7 +637,11 @@ struct AFPCommand: AsyncParsableCommand {
             do {
                 let serverDisplayName = await client.serverName
                 do {
-                    try await client.login(username: user, password: currentPwd)
+                    let allowCleartext = allowCleartextPassword
+                        || uam.flatMap(Connect.parseLoginMethod) == .cleartext
+                    try await explainingCleartextRefusal(repeatWith: "--allow-cleartext-password") {
+                        try await client.login(username: user, password: currentPwd, allowCleartext: allowCleartext)
+                    }
                 } catch let error as AFPError {
                     // AFP 2.1 p. 9: -5041/-5042/-5045 establish a restricted session allowing FPChangePassword
                     guard await client.requiresPasswordChange else {
@@ -690,7 +682,7 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, parsing: .upToNextOption, help: "Classic disk image to serve as a live read-only AFP volume (.dsk, .img, .iso, .toast, .hda, .smi; optional :VolumeName suffix; repeatable)")
         var image: [String] = []
 
-        @Option(name: .long, parsing: .upToNextOption, help: "Upstream AFP-over-TCP volume to bridge with zero host mounting: afp://[user[:pass]@]host[:port]/VolumeName[?name=DisplayName&ro=1] (repeatable)")
+        @Option(name: .long, parsing: .upToNextOption, help: "Upstream AFP-over-TCP volume to bridge with zero host mounting: afp://[user@]host[:port]/VolumeName[?name=DisplayName&ro=1] (repeatable). Set its password in AFTERTALK_PROXY_PASSWORD, or AFTERTALK_PROXY_PASSWORD_2 for the second --proxy-volume, and so on")
         var proxyVolume: [String] = []
 
         @Option(name: .long, help: "AppleTalk transport (ethertalk, ltoudp, tashtalk, or tcp)")
@@ -720,11 +712,8 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "TCP/DSI bind host (default: 0.0.0.0)")
         var tcpHost: String = AFPServerConfig.Defaults.tcpHost
 
-        @Option(name: .long, help: "TCP/DSI port (default: 548)")
-        var tcpPort: UInt16?
-
-        @Option(name: .long, help: "TCP port alias (default: 548)")
-        var port: UInt16 = AFPServerConfig.Defaults.tcpPort
+        @Option(name: .long, help: "TCP/DSI port")
+        var tcpPort: UInt16 = AFPServerConfig.Defaults.tcpPort
 
         @Flag(name: .long, help: "Disable Bonjour (_afpovertcp._tcp) advertisement when TCP/IP is enabled")
         var noBonjour: Bool = false
@@ -747,14 +736,18 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Optional maximum size cap per volume in megabytes (enforced on writes and reported in FPGetVolParms)")
         var quotaMB: UInt64?
 
-        @Option(name: .long, help: "Optional username for authenticated AFP login (enables password UAMs and FPChangePassword)")
+        @Option(name: .long, help: "Optional username for authenticated AFP login (enables password UAMs and FPChangePassword). Set its password in AFTERTALK_SERVER_PASSWORD")
         var authUser: String?
 
-        @Option(name: .long, help: "Password for --auth-user (or set AFTERTALK_SERVER_PASSWORD)")
-        var authPass: String?
+        private var authPassword: String {
+            ProcessInfo.processInfo.environment["AFTERTALK_SERVER_PASSWORD"] ?? ""
+        }
 
         @Flag(name: .long, help: "Disable guest login (requires --auth-user)")
         var noGuest: Bool = false
+
+        @Flag(name: .long, help: "Let guests change files on every share that is not read-only (default: guests can only read)")
+        var guestWrite: Bool = false
 
         @Flag(inversion: .prefixedNo, help: "Allow authenticated users to change passwords via FPChangePassword (default: --allow-change-password)")
         var allowChangePassword: Bool = AFPServerConfig.Defaults.allowChangePassword
@@ -771,7 +764,7 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Per-volume legacy free-space cap for System 7 / Mac OS 8–9: none, 2gb, or 4gb (default: none)")
         var legacyVolumeCap: String = AFPLegacyVolumeSizeCap.none.rawValue
 
-        @Option(name: .long, help: "Per-transport UAM security policy preset: uniform, strict-tcp (DHX2 only on TCP), or modern-tcp (default: uniform)")
+        @Option(name: .long, help: "Per-transport UAM security policy preset: uniform (all, but no unencrypted passwords on TCP), all, strict-tcp (DHX2 only on TCP), or modern-tcp (DHX2 and DHCAST128 on TCP) (default: uniform)")
         var uamPolicy: String = "uniform"
 
         @Option(
@@ -794,6 +787,19 @@ struct AFPCommand: AsyncParsableCommand {
 
         @Flag(name: .long, help: "Enable Fix-a-Fork automatic HFS Type/Creator restoration for files lacking persisted FinderInfo")
         var fixAFork: Bool = false
+
+        /// Access for every one of `volumes`. It is always explicit, because `AFPVolumeAccess` by itself
+        /// lets guests change files.
+        private static func volumeAccess(
+            for volumes: [any AFPServerVolume],
+            guestWrite: Bool
+        ) -> [UInt16: AFPVolumeAccess] {
+            var access: [UInt16: AFPVolumeAccess] = [:]
+            for volume in volumes {
+                access[volume.volumeID] = AFPVolumeAccess(guestReadOnly: !guestWrite || volume.isReadOnly)
+            }
+            return access
+        }
 
         private func resolveLegacyVolumeCap() throws -> AFPLegacyVolumeSizeCap {
             guard let parsed = AFPLegacyVolumeSizeCap.parse(legacyVolumeCap) else {
@@ -818,7 +824,7 @@ struct AFPCommand: AsyncParsableCommand {
 
         private func resolveTransportUAMPolicy() throws -> AFPTransportUAMPolicy {
             guard var policy = AFPTransportUAMPolicy.preset(named: uamPolicy) else {
-                throw ValidationError("Invalid --uam-policy '\(uamPolicy)'. Expected 'uniform', 'strict-tcp', or 'modern-tcp'.")
+                throw ValidationError("Invalid --uam-policy '\(uamPolicy)'. Expected 'uniform', 'all', 'strict-tcp', or 'modern-tcp'.")
             }
             if let rawAT = appletalkUAMs {
                 let tokens = rawAT.split(separator: ",").map(String.init)
@@ -838,17 +844,40 @@ struct AFPCommand: AsyncParsableCommand {
             return policy
         }
 
+        /// The `--proxy-volume` settings with passwords from the environment.
+        ///
+        /// A URL that contains a password is refused, because every local user can read it in the
+        /// process list. The error does not repeat the URL for the same reason.
+        private func proxyConfigs() throws -> [RemoteAFPProxyConfig] {
+            let environment = ProcessInfo.processInfo.environment
+            return try proxyVolume.enumerated().map { index, rawProxy in
+                let number = index + 1
+                var config: RemoteAFPProxyConfig
+                do {
+                    config = try RemoteAFPProxyConfig.parse(rawProxy)
+                } catch {
+                    throw ValidationError("Invalid --proxy-volume number \(number): \(error.localizedDescription)")
+                }
+                guard config.password == nil, config.volumePassword == nil else {
+                    throw ValidationError(
+                        "--proxy-volume number \(number) contains a password. Set AFTERTALK_PROXY_PASSWORD or AFTERTALK_PROXY_VOLUME_PASSWORD instead."
+                    )
+                }
+                /// The first volume uses the plain name, later ones add their number.
+                func secret(_ name: String) -> String? {
+                    environment[number == 1 ? name : "\(name)_\(number)"]
+                }
+                if !config.isGuest { config.password = secret("AFTERTALK_PROXY_PASSWORD") }
+                config.volumePassword = secret("AFTERTALK_PROXY_VOLUME_PASSWORD")
+                return config
+            }
+        }
+
         func validate() throws {
             if volume.isEmpty && image.isEmpty && proxyVolume.isEmpty {
                 throw ValidationError("At least one --volume, --image, or --proxy-volume is required")
             }
-            for rawProxy in proxyVolume {
-                do {
-                    _ = try RemoteAFPProxyConfig.parse(rawProxy)
-                } catch {
-                    throw ValidationError("Invalid --proxy-volume '\(rawProxy)': \(error.localizedDescription)")
-                }
-            }
+            _ = try proxyConfigs()
 
             let transportMode: String
             if serialDevice != nil || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
@@ -860,6 +889,12 @@ struct AFPCommand: AsyncParsableCommand {
             }
             if transportMode != "ethertalk" && transportMode != "ltoudp" && transportMode != "tashtalk" && transportMode != "tcp" {
                 throw ValidationError("Invalid transport. Use 'ethertalk', 'ltoudp', 'tashtalk', or 'tcp'.")
+            }
+            if let authUser, !authUser.isEmpty, authPassword.isEmpty {
+                throw ValidationError("--auth-user '\(authUser)' needs a non-empty password in AFTERTALK_SERVER_PASSWORD.")
+            }
+            if guestWrite && (noGuest || readOnly) {
+                throw ValidationError("--guest-write cannot be combined with --no-guest or --read-only.")
             }
             if noGuest && authUser == nil {
                 throw ValidationError("--no-guest requires --auth-user to be set.")
@@ -951,32 +986,26 @@ struct AFPCommand: AsyncParsableCommand {
                 }
             }
 
-            for rawProxySpec in proxyVolume {
-                do {
-                    var proxyCfg = try RemoteAFPProxyConfig.parse(rawProxySpec)
-                    if readOnly {
-                        proxyCfg.isReadOnly = true
-                    }
-                    let proxyVol = RemoteAFPProxyVolume(
-                        config: proxyCfg,
-                        volumeID: volumeID,
-                        forceReadOnly: readOnly || proxyCfg.isReadOnly,
-                        legacyVolumeSizeCap: resolvedCap,
-                        macEncoding: resolvedMacEncoding,
-                        unicodeNormalization: resolvedNormalization
-                    )
-                    volumes.append(proxyVol)
-                    volumeID += 1
-                    let roDesc = proxyVol.isReadOnly ? " (Read-Only)" : ""
-                    let capDesc = resolvedCap != .none ? ", cap=\(resolvedCap.rawValue)" : ""
-                    logger.info("Bridged Remote AFP Volume\(roDesc): \(proxyVol.name) -> \(proxyCfg.formattedURL(includeCredentials: false))\(capDesc)")
-                } catch {
-                    logger.error("Failed to configure proxy volume: \(error.localizedDescription)")
-                    Self.exit(withError: ExitCode(1))
+            for config in try proxyConfigs() {
+                var proxyCfg = config
+                if readOnly {
+                    proxyCfg.isReadOnly = true
                 }
+                let proxyVol = RemoteAFPProxyVolume(
+                    config: proxyCfg,
+                    volumeID: volumeID,
+                    forceReadOnly: readOnly || proxyCfg.isReadOnly,
+                    legacyVolumeSizeCap: resolvedCap,
+                    macEncoding: resolvedMacEncoding,
+                    unicodeNormalization: resolvedNormalization
+                )
+                volumes.append(proxyVol)
+                volumeID += 1
+                let roDesc = proxyVol.isReadOnly ? " (Read-Only)" : ""
+                let capDesc = resolvedCap != .none ? ", cap=\(resolvedCap.rawValue)" : ""
+                logger.info("Bridged Remote AFP Volume\(roDesc): \(proxyVol.name) -> \(proxyCfg.formattedURL(includeCredentials: false))\(capDesc)")
             }
 
-            let authPassword = authPass ?? ProcessInfo.processInfo.environment["AFTERTALK_SERVER_PASSWORD"] ?? ""
             let users = AFPServerConfig.makeUsers(
                 username: authUser,
                 password: authPassword,
@@ -987,7 +1016,7 @@ struct AFPCommand: AsyncParsableCommand {
             // Time Machine over AFP requires AFP-over-TCP (DSI) + Bonjour (_adisk._tcp).
             let enableTCP = tcp || isTCPOnly || timeMachine
             let enableAppleTalk = !isTCPOnly
-            let effectiveTCPPort = tcpPort ?? port
+            let effectiveTCPPort = tcpPort
             if timeMachine && noBonjour {
                 logger.warning("--time-machine set with --no-bonjour: _adisk._tcp Bonjour discovery is disabled.")
             }
@@ -1048,7 +1077,9 @@ struct AFPCommand: AsyncParsableCommand {
                     allowChangePassword: allowChangePassword,
                     minimumPasswordLength: minPasswordLength,
                     disallowSamePassword: disallowSamePassword,
-                    loginMessage: loginMessage ?? AFPServerConfig.Defaults.loginMessage
+                    loginMessage: loginMessage ?? AFPServerConfig.Defaults.loginMessage,
+                    volumeAccess: Self.volumeAccess(for: volumes, guestWrite: guestWrite),
+                    volumeStateDirectory: AFPVolumeStateStore.defaultDirectory
                 )
 
                 let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)?

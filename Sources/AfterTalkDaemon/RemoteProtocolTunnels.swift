@@ -47,34 +47,37 @@ public enum TunnelMessageFraming {
         return out
     }
 
+    /// Splits a channel into messages. Reads from the channel only when the consumer asks for
+    /// the next message, so the channel's flow control reaches the sender.
     public static func makeMessageStream(from channel: BinaryTunnelChannel) -> AsyncStream<Data> {
-        let (stream, cont) = AsyncStream.makeStream(of: Data.self)
-        Task {
-            var buffer = Data()
-            for await chunk in channel.incoming {
-                buffer.append(chunk)
-                while buffer.count >= 4 {
-                    let s = buffer.startIndex
-                    let b0: UInt32 = UInt32(buffer[s]) << 24
-                    let b1: UInt32 = UInt32(buffer[s + 1]) << 16
-                    let b2: UInt32 = UInt32(buffer[s + 2]) << 8
-                    let b3: UInt32 = UInt32(buffer[s + 3])
-                    let len = Int(b0 | b1 | b2 | b3)
-                    guard len <= 32 * 1024 * 1024 else {
-                        cont.finish()
-                        return
-                    }
-                    guard buffer.count >= 4 + len else { break }
-                    let payloadStart = buffer.index(s, offsetBy: 4)
-                    let payloadEnd = buffer.index(payloadStart, offsetBy: len)
-                    let msg = Data(buffer[payloadStart..<payloadEnd])
-                    buffer.removeFirst(4 + len)
-                    cont.yield(msg)
-                }
-            }
-            cont.finish()
+        let reader = MessageReader(channel: channel)
+        return AsyncStream(unfolding: { await reader.next() })
+    }
+
+    /// Reassembles length-prefixed messages for one consumer.
+    private actor MessageReader {
+        private let queue: TunnelInboundQueue
+        private var buffer = Data()
+
+        init(channel: BinaryTunnelChannel) {
+            self.queue = TunnelInboundQueue(stream: channel.incoming)
         }
-        return stream
+
+        func next() async -> Data? {
+            while true {
+                if buffer.count >= 4 {
+                    let length = buffer.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+                    guard length <= 32 * 1024 * 1024 else { return nil }
+                    if buffer.count >= 4 + length {
+                        let message = Data(buffer.dropFirst(4).prefix(length))
+                        buffer = Data(buffer.dropFirst(4 + length))
+                        return message
+                    }
+                }
+                guard let chunk = await queue.next() else { return nil }
+                buffer.append(chunk)
+            }
+        }
     }
 }
 
@@ -399,7 +402,12 @@ public actor TunneledAppleTalkDatagramIO: AppleTalkDatagramIO {
 
 /// Actor-isolated FIFO queue fed by a background `for await` pump task, cleanly
 /// avoiding Swift 6 `AsyncStream.AsyncIterator` actor-isolation / region-sending issues.
+///
+/// The pump pauses while ``highWaterMark`` items are unread. The channel then stops granting
+/// credit, so a slow reader holds the sender back instead of filling memory.
 private actor TunnelInboundQueue {
+    private static let highWaterMark = 16
+    private var pumpWaiter: CheckedContinuation<Void, Never>?
     private var pendingStream: AsyncStream<Data>?
     private var items: [Data] = []
     private var waiters: [CheckedContinuation<Data?, Never>] = []
@@ -422,16 +430,30 @@ private actor TunnelInboundQueue {
         }
     }
 
-    private func push(_ data: Data) {
+    private func push(_ data: Data) async {
         if !waiters.isEmpty {
             waiters.removeFirst().resume(returning: data)
         } else if !finished {
             items.append(data)
+            if items.count >= Self.highWaterMark {
+                await withCheckedContinuation { pumpWaiter = $0 }
+            }
         }
+    }
+
+    private func takeFirst() -> Data {
+        let item = items.removeFirst()
+        if items.count < Self.highWaterMark {
+            pumpWaiter?.resume()
+            pumpWaiter = nil
+        }
+        return item
     }
 
     func finish() {
         finished = true
+        pumpWaiter?.resume()
+        pumpWaiter = nil
         pendingStream = nil
         pumpTask?.cancel()
         pumpTask = nil
@@ -443,12 +465,12 @@ private actor TunnelInboundQueue {
     func next() async -> Data? {
         ensureStarted()
         if !items.isEmpty {
-            return items.removeFirst()
+            return takeFirst()
         }
         if finished { return nil }
         return await withCheckedContinuation { cont in
             if !items.isEmpty {
-                cont.resume(returning: items.removeFirst())
+                cont.resume(returning: takeFirst())
             } else if finished {
                 cont.resume(returning: nil)
             } else {
@@ -772,6 +794,64 @@ public actor TunneledPacketMonitorStream {
 
 // MARK: - Daemon-Side Protocol Tunnel Handler
 
+/// AFP commands that a `read_only` admin session may send through a tunnel.
+///
+/// This is a list of what is allowed, so a command that is added later or unknown stays
+/// blocked. Command codes are from *Inside AppleTalk, 2nd Ed.*, Ch. 13, *AppleTalk Filing
+/// Protocol Version 2.1*, and the *Apple Filing Protocol Reference* for AFP 3.x.
+enum ReadOnlyAFPCommands {
+    private static let openFork: UInt8 = 26
+    /// Bit 1 of the FPOpenFork `AccessMode` word asks for write access (*Inside AppleTalk,
+    /// 2nd Ed.*, Ch. 13, FPOpenFork).
+    private static let accessModeWrite: UInt8 = 0x02
+
+    private static let allowed: Set<UInt8> = [
+        1,  // FPByteRangeLock
+        2,  // FPCloseVol
+        3,  // FPCloseDir
+        4,  // FPCloseFork
+        9,  // FPEnumerate
+        10, // FPFlush
+        11, // FPFlushFork
+        14, // FPGetForkParms
+        15, // FPGetSrvrInfo
+        16, // FPGetSrvrParms
+        17, // FPGetVolParms
+        18, // FPLogin
+        19, // FPLoginCont
+        20, // FPLogout
+        21, // FPMapID
+        22, // FPMapName
+        24, // FPOpenVol
+        25, // FPOpenDir
+        26, // FPOpenFork, only without write access
+        27, // FPRead
+        34, // FPGetFileDirParms
+        38, // FPGetSrvrMsg
+        43, // FPCatSearch
+        48, // FPOpenDT
+        49, // FPCloseDT
+        51, // FPGetIcon
+        52, // FPGetIconInfo
+        55, // FPGetAPPL
+        58, // FPGetComment
+        60, // FPReadExt
+        63, // FPLoginExt
+        66, // FPEnumerateExt
+        67, // FPCatSearchExt
+        68, // FPEnumerateExt2
+    ]
+
+    static func permits(_ command: Data) -> Bool {
+        let bytes = Array(command.prefix(12))
+        guard let code = bytes.first, allowed.contains(code) else { return false }
+        guard code == openFork else { return true }
+        // FPOpenFork block: command, flag, volume ID (2), directory ID (4), bitmap (2),
+        // access mode (2, big endian), path. The mode's low byte is at offset 11.
+        return bytes.count == 12 && bytes[11] & accessModeWrite == 0
+    }
+}
+
 /// Daemon-side acceptor wiring Plane 2 `.afp`, `.ddp`, `.timbuktu`, `.eppc`,
 /// `.anaUDP`, and `.packetMonitor` channels to real network sockets and `DaemonSupervisor`.
 public final class DaemonProtocolTunnelHandler: Sendable {
@@ -795,7 +875,7 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         case .afp:
             return acceptAFP(channel: channel, request: request, role: role)
         case .ddp:
-            return await acceptDDP(channel: channel, request: request)
+            return await acceptDDP(channel: channel, request: request, role: role)
         case .timbuktu:
             return acceptTimbuktu(channel: channel, request: request, role: role)
         case .eppc:
@@ -819,9 +899,16 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         guard let host = request.params["host"]?.stringValue, !host.isEmpty else {
             return BinaryTunnelOpenAck(ok: false, error: "AFP tunnel requires 'host'.")
         }
-        let port = UInt16(clamping: request.params["port"]?.intValue ?? 548)
+        let port: UInt16
+        do {
+            port = try Self.port(request, default: 548)
+        } catch {
+            return BinaryTunnelOpenAck(ok: false, error: error.localizedDescription)
+        }
         let mode = (request.params["mode"]?.stringValue ?? "rpc").lowercased()
         if mode == "raw_dsi" {
+            // An opaque byte stream to any host and port. Its AFP commands cannot be checked.
+            if let refusal = Self.adminRequired(role, "Raw AFP/DSI (volume mounting)") { return refusal }
             // Raw DSI-over-TCP passthrough for native macOS Finder FSKit / Linux FUSE 3 mount forwarding.
             Task {
                 do {
@@ -871,6 +958,16 @@ public final class DaemonProtocolTunnelHandler: Sendable {
                         try await transport.openSession()
                         reply = .replyOK(reqID: rid, maxWriteSize: await transport.maximumWriteSize)
                     case .sendCommand(let rid, let cmdData):
+                        guard !isReadOnly || ReadOnlyAFPCommands.permits(cmdData) else {
+                            // The error a server gives when the volume is read-only.
+                            reply = .replyError(
+                                reqID: rid,
+                                message: "This AFP operation requires the 'admin' role.",
+                                afpErrorCode: Int32(AFPResultCode.accessDenied.rawValue),
+                                afpErrorPayload: nil
+                            )
+                            break
+                        }
                         let resp = try await transport.sendAFPCommand(cmdData)
                         reply = .replyData(reqID: rid, data: resp, maxWriteSize: nil)
                     case .sendWrite(let rid, let cmdData, let writeData):
@@ -912,8 +1009,12 @@ public final class DaemonProtocolTunnelHandler: Sendable {
 
     private func acceptDDP(
         channel: BinaryTunnelChannel,
-        request: BinaryTunnelOpenRequest
+        request: BinaryTunnelOpenRequest,
+        role: AdminRole
     ) async -> BinaryTunnelOpenAck {
+        // Raw datagrams reach every service on the AppleTalk network, printers and file servers
+        // included, so there is no read-only form.
+        if let refusal = Self.adminRequired(role, "AppleTalk (DDP)") { return refusal }
         let iface = request.params["interface"]?.stringValue ?? NetworkInterfaces.defaultEthernetInterface()
         let txType = request.params["transport_type"]?.stringValue ?? "ethertalk"
         let promiscuous = request.params["promiscuous"]?.boolValue ?? true
@@ -995,13 +1096,23 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         request: BinaryTunnelOpenRequest,
         role: AdminRole
     ) -> BinaryTunnelOpenAck {
-        _ = role
+        // Timbuktu controls the other computer, and the stream mode is a plain TCP connection to
+        // any host and port.
+        if let refusal = Self.adminRequired(role, "Timbuktu") { return refusal }
         guard let host = request.params["host"]?.stringValue, !host.isEmpty else {
             return BinaryTunnelOpenAck(ok: false, error: "Timbuktu tunnel requires 'host'.")
         }
-        let port = UInt16(clamping: request.params["port"]?.intValue ?? 407)
+        let port: UInt16
+        let timeoutMs: Int
+        do {
+            port = try Self.port(request, default: 407)
+            timeoutMs = try DaemonServiceConfigParser.integer(
+                request.params["timeout_ms"], "timeout_ms", default: 5000, in: 0...600_000
+            )
+        } catch {
+            return BinaryTunnelOpenAck(ok: false, error: error.localizedDescription)
+        }
         let mode = request.params["mode"]?.stringValue ?? "stream"
-        let timeoutMs = request.params["timeout_ms"]?.intValue ?? 5000
 
         if mode == "tx" {
             Task {
@@ -1043,7 +1154,12 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         guard let host = request.params["host"]?.stringValue, !host.isEmpty else {
             return BinaryTunnelOpenAck(ok: false, error: "EPPC tunnel requires 'host'.")
         }
-        let port = UInt16(clamping: request.params["port"]?.intValue ?? 3031)
+        let port: UInt16
+        do {
+            port = try Self.port(request, default: 3031)
+        } catch {
+            return BinaryTunnelOpenAck(ok: false, error: error.localizedDescription)
+        }
 
         Task {
             do {
@@ -1062,22 +1178,25 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         request: BinaryTunnelOpenRequest,
         role: AdminRole
     ) async -> BinaryTunnelOpenAck {
-        _ = role
+        // Apple Network Assistant can control and restart Macs, and this forwards any UDP payload.
+        if let refusal = Self.adminRequired(role, "Apple Network Assistant") { return refusal }
         guard let host = request.params["host"]?.stringValue, !host.isEmpty else {
             return BinaryTunnelOpenAck(ok: false, error: "ANA UDP tunnel requires 'host'.")
         }
-        let port = UInt16(clamping: request.params["port"]?.intValue ?? 3283)
-
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let (rxStream, rxCont) = AsyncStream.makeStream(of: Data.self)
+        let port: UInt16
         let remoteAddr: SocketAddress
         do {
-            remoteAddr = try SocketAddress.makeAddressResolvingHost(host, port: Int(port))
+            port = try Self.port(request, default: 3283)
+            // Name resolution blocks (getaddrinfo), so it must not run on Swift's own threads.
+            remoteAddr = try await ChunkedFileTransfer.runBlocking {
+                try SocketAddress.makeAddressResolvingHost(host, port: Int(port))
+            }
         } catch {
-            try? await group.shutdownGracefully()
             return BinaryTunnelOpenAck(ok: false, error: "Failed to resolve ANA host '\(host)': \(error.localizedDescription)")
         }
 
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let (rxStream, rxCont) = AsyncStream.makeStream(of: Data.self)
         let udpChannel: any Channel
         do {
             udpChannel = try await DatagramBootstrap(group: group)
@@ -1132,7 +1251,14 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         channel: BinaryTunnelChannel,
         request: BinaryTunnelOpenRequest
     ) -> BinaryTunnelOpenAck {
-        let batchMs = max(15, request.params["batch_ms"]?.intValue ?? 50)
+        let batchMs: Int
+        do {
+            batchMs = max(15, try DaemonServiceConfigParser.integer(
+                request.params["batch_ms"], "batch_ms", default: 50, in: 0...60_000
+            ))
+        } catch {
+            return BinaryTunnelOpenAck(ok: false, error: error.localizedDescription)
+        }
         let allowedProtos: Set<String> = Set(
             (request.params["protocols"]?.arrayValue?.compactMap(\.stringValue) ?? []).map { $0.lowercased() }
         )
@@ -1169,6 +1295,18 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         }
 
         return BinaryTunnelOpenAck(ok: true)
+    }
+
+    // MARK: Shared Checks
+
+    /// Refuses a tunnel to a session without the `admin` role.
+    private static func adminRequired(_ role: AdminRole, _ name: String) -> BinaryTunnelOpenAck? {
+        guard role != .admin else { return nil }
+        return BinaryTunnelOpenAck(ok: false, error: "\(name) tunnel requires the 'admin' role.")
+    }
+
+    private static func port(_ request: BinaryTunnelOpenRequest, default fallback: UInt16) throws -> UInt16 {
+        try DaemonServiceConfigParser.integer(request.params["port"], "port", default: fallback, in: 1...UInt16.max)
     }
 
     // MARK: Shared Non-Blocking SwiftNIO Raw TCP Proxy

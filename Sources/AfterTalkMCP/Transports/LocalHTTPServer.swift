@@ -7,7 +7,8 @@
 //
 // Authoritative specifications:
 // - Model Context Protocol (2025-11-25 / 2026-07-28), "Streamable HTTP Transport"
-// - RFC 9110: HTTP Semantics (parsed via SwiftNIO NIOHTTP1)
+// - RFC 9110: HTTP Semantics (parsed via SwiftNIO NIOHTTP1), §11 HTTP Authentication
+// - RFC 6750: Bearer Token Usage, §2.1 and §3
 
 #if !os(WASI)
 import Foundation
@@ -19,6 +20,9 @@ public import MCP
 
 /// SwiftNIO Streamable HTTP MCP server supporting both handshake (`Mcp-Session-Id`)
 /// and stateless (`2026-07-28`) MCP clients over `http://<bindHost>:<port>/mcp`.
+///
+/// Every request needs `Authorization: Bearer <token>` (RFC 6750 §2.1), also on loopback: any program or
+/// user account on this computer can open a loopback port, and the MCP tools can read and write files.
 public actor LocalMCPHTTPServer {
     private struct SessionEntry {
         let server: Server
@@ -28,12 +32,15 @@ public actor LocalMCPHTTPServer {
     }
 
     public static let defaultPort: Int = 8748
-    private static let maxSessions = 64
-    private static let maxBodyBytes = 4 * 1024 * 1024
+    public static let defaultMaxSessions = 64
+    fileprivate static let maxBodyBytes = 4 * 1024 * 1024
 
     private let bindHost: String
     private let port: Int
-    private let bearerToken: String?
+    private let bearerToken: String
+    private let maxSessions: Int
+    private let idleTimeout: Duration
+    private var idleSweepTask: Task<Void, Never>?
     private let makeServer: @Sendable (String) async -> Server
     private let logger = Logger(label: "com.codebutler.aftertalk.mcp.http")
 
@@ -46,15 +53,34 @@ public actor LocalMCPHTTPServer {
     public private(set) var boundPort: Int = 0
     public private(set) var isRunning = false
 
+    /// A new random bearer token: 256 bits from the system's secure generator, as 64 hexadecimal digits.
+    public static func makeBearerToken() -> String {
+        var rng = SystemRandomNumberGenerator()
+        return (0..<4).map { _ in
+            let digits = String(rng.next() as UInt64, radix: 16)
+            return String(repeating: "0", count: 16 - digits.count) + digits
+        }.joined()
+    }
+
+    /// - Parameters:
+    ///   - bearerToken: Token that every request must carry. `start()` throws when it is empty.
+    ///   - maxSessions: Most handshake sessions kept at once. A new client replaces the session that has
+    ///     been idle longest.
+    ///   - idleTimeout: How long a session without requests or an open event stream is kept. The client
+    ///     then gets `404` and starts a new session.
     public init(
         bindHost: String = "127.0.0.1",
         port: Int = LocalMCPHTTPServer.defaultPort,
-        bearerToken: String? = nil,
+        bearerToken: String,
+        maxSessions: Int = LocalMCPHTTPServer.defaultMaxSessions,
+        idleTimeout: Duration = .seconds(900),
         makeServer: @escaping @Sendable (String) async -> Server
     ) {
         self.bindHost = bindHost
         self.port = port
         self.bearerToken = bearerToken
+        self.maxSessions = max(1, maxSessions)
+        self.idleTimeout = idleTimeout
         self.makeServer = makeServer
     }
 
@@ -63,12 +89,10 @@ public actor LocalMCPHTTPServer {
 
     public func start() async throws {
         guard !isRunning, !isStarting else { return }
-        let isLoopback = bindHost == "127.0.0.1" || bindHost == "::1" || bindHost.lowercased() == "localhost"
-        if !isLoopback && (bearerToken == nil || bearerToken!.isEmpty) {
-            throw AfterTalkMCPError.invalidArgument(
-                "Binding MCP HTTP to non-loopback address '\(bindHost)' requires a bearer token."
-            )
+        guard !bearerToken.isEmpty else {
+            throw AfterTalkMCPError.invalidArgument("The MCP HTTP server requires a bearer token.")
         }
+        let isLoopback = bindHost == "127.0.0.1" || bindHost == "::1" || bindHost.lowercased() == "localhost"
 
         isStarting = true
         lifecycleGeneration &+= 1
@@ -123,6 +147,7 @@ public actor LocalMCPHTTPServer {
             self.channel = boundChannel
             self.boundPort = boundChannel.localAddress?.port ?? port
             self.isRunning = true
+            startIdleSweep()
             logger.info("AfterTalk MCP HTTP listening on http://\(bindHost):\(boundPort)/mcp")
         } catch {
             await sServer.stop()
@@ -136,6 +161,8 @@ public actor LocalMCPHTTPServer {
         isStarting = false
         guard isRunning || channel != nil || statelessServer != nil || group != nil else { return }
         isRunning = false
+        idleSweepTask?.cancel()
+        idleSweepTask = nil
         if let ch = channel {
             try? await ch.close().get()
             channel = nil
@@ -157,13 +184,14 @@ public actor LocalMCPHTTPServer {
     }
 
     fileprivate func handleHTTPRequest(_ request: HTTPRequest, path: String) async -> HTTPResponse {
-        // Constant-time bearer token check when configured
-        if let expected = bearerToken, !expected.isEmpty {
-            let authHeader = request.value(forHeader: "Authorization") ?? ""
-            guard authHeader.hasPrefix("Bearer "),
-                  Self.constantTimeEquals(String(authHeader.dropFirst(7)), expected) else {
-                return .error(statusCode: 401, .invalidRequest("Unauthorized"))
-            }
+        // Checked before the path, so that a caller without the token learns nothing about the server.
+        guard Self.isAuthorized(request.value(forHeader: "Authorization"), token: bearerToken) else {
+            // RFC 9110 §15.5.2: a 401 response carries a challenge.
+            return .error(
+                statusCode: 401,
+                .invalidRequest("Unauthorized. Send the header 'Authorization: Bearer <token>'."),
+                headers: ["WWW-Authenticate": "Bearer"]
+            )
         }
 
         let cleanPath = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
@@ -193,7 +221,10 @@ public actor LocalMCPHTTPServer {
         guard request.method == "POST", Self.isInitialize(request.body) else {
             return .error(statusCode: 400, .invalidRequest("Missing Mcp-Session-Id; send initialize first."))
         }
-        guard sessions.count + pendingSessions < Self.maxSessions else {
+        if sessions.count + pendingSessions >= maxSessions {
+            await closeLongestIdleSession()
+        }
+        guard sessions.count + pendingSessions < maxSessions else {
             return .error(statusCode: 503, .internalError("Too many MCP HTTP sessions."))
         }
 
@@ -244,6 +275,34 @@ public actor LocalMCPHTTPServer {
         }
     }
 
+    /// Closes sessions that nobody has used for `idleTimeout`. Clients often exit without `DELETE`.
+    private func startIdleSweep() {
+        let interval = max(.milliseconds(50), min(.seconds(60), idleTimeout / 4))
+        idleSweepTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self else { return }
+                await self.closeIdleSessions()
+            }
+        }
+    }
+
+    private func closeIdleSessions() async {
+        let limit = Double(idleTimeout.components.seconds) + Double(idleTimeout.components.attoseconds) / 1e18
+        let now = Date()
+        let expired = sessions.filter { $0.value.inFlight == 0 && now.timeIntervalSince($0.value.lastUsed) >= limit }
+        for id in expired.keys {
+            await closeSession(id)
+        }
+    }
+
+    private func closeLongestIdleSession() async {
+        let idle = sessions.filter { $0.value.inFlight == 0 }
+        if let oldest = idle.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
+            await closeSession(oldest.key)
+        }
+    }
+
     private func closeSession(_ id: String) async {
         if let entry = sessions.removeValue(forKey: id) {
             await entry.server.stop()
@@ -282,6 +341,14 @@ public actor LocalMCPHTTPServer {
         return obj["method"] as? String == "initialize"
     }
 
+    /// Whether an `Authorization` header value carries `token`. The scheme name ignores case (RFC 9110 §11.1).
+    private static func isAuthorized(_ header: String?, token: String) -> Bool {
+        let scheme = "Bearer "
+        guard let header, header.prefix(scheme.count).lowercased() == scheme.lowercased() else { return false }
+        return constantTimeEquals(String(header.dropFirst(scheme.count)), token)
+    }
+
+    /// Compares every byte, so the time taken does not show how much of a guess was right.
     private static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
         let a = Array(lhs.utf8)
         let b = Array(rhs.utf8)
@@ -300,6 +367,7 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
     private let server: LocalMCPHTTPServer
     private var requestHead: HTTPRequestHead?
     private var body = Data()
+    private var isBodyTooLarge = false
 
     init(server: LocalMCPHTTPServer) {
         self.server = server
@@ -311,9 +379,13 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
         case .head(let head):
             requestHead = head
             body.removeAll(keepingCapacity: true)
+            isBodyTooLarge = false
         case .body(var buffer):
             if let bytes = buffer.readBytes(length: buffer.readableBytes) {
-                if body.count + bytes.count <= 4 * 1024 * 1024 {
+                if isBodyTooLarge || body.count + bytes.count > LocalMCPHTTPServer.maxBodyBytes {
+                    isBodyTooLarge = true
+                    body.removeAll(keepingCapacity: false)
+                } else {
                     body.append(contentsOf: bytes)
                 }
             }
@@ -321,6 +393,17 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
             guard let head = requestHead else { return }
             let capturedBody = body
             requestHead = nil
+            if isBodyTooLarge {
+                let channel = context.channel
+                Task {
+                    await Self.writeResponse(
+                        .error(statusCode: 413, .invalidRequest("Request body exceeds \(LocalMCPHTTPServer.maxBodyBytes) bytes.")),
+                        to: channel,
+                        version: head.version
+                    )
+                }
+                return
+            }
             body.removeAll(keepingCapacity: false)
 
             var headers: [String: String] = [:]
@@ -376,7 +459,9 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
             try? await channel.eventLoop.submit {
                 channel.writeAndFlush(HTTPServerResponsePart.head(head), promise: nil)
             }.get()
-            do {
+            // An idle event stream writes nothing, so a client that went away is only noticed through
+            // `closeFuture`. Ending the stream lets the session become idle.
+            let pump = Task {
                 for try await chunk in stream {
                     var buf = channel.allocator.buffer(capacity: chunk.count)
                     buf.writeBytes(chunk)
@@ -385,7 +470,9 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
                         channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(immutableBuf)), promise: nil)
                     }.get()
                 }
-            } catch {}
+            }
+            channel.closeFuture.whenComplete { _ in pump.cancel() }
+            _ = await pump.result
             try? await channel.eventLoop.submit {
                 channel.writeAndFlush(HTTPServerResponsePart.end(nil), promise: nil)
             }.get()

@@ -734,4 +734,346 @@ struct AppleScriptEngineTests {
         let logEntry = try #require(res.eventLog.first(where: { $0.kind == .log }))
         #expect(logEntry.detail.contains("name: \"Macintosh HD\""))
     }
+
+    // MARK: - Numeric Limits
+
+    private func evaluate(_ source: String) async throws -> AppleScriptValue {
+        try await AppleScriptInterpreter.run(source).value
+    }
+
+    @Test func integerOverflowBecomesReal() async throws {
+        let max = "9223372036854775807"
+        #expect(try await evaluate("return \(max) + 1") == .real(9_223_372_036_854_775_808))
+        #expect(try await evaluate("return -\(max) - 2") == .real(-9_223_372_036_854_775_808))
+        #expect(try await evaluate("return \(max) * 2") == .real(18_446_744_073_709_551_616))
+        #expect(try await evaluate("return -(-\(max) - 1)") == .real(9_223_372_036_854_775_808))
+        #expect(try await evaluate("return (-\(max) - 1) div -1") == .real(9_223_372_036_854_775_808))
+        #expect(try await evaluate("return (-\(max) - 1) mod -1") == .integer(0))
+        #expect(try await evaluate("return 2 + 3") == .integer(5))
+    }
+
+    @Test func outOfRangeCoercionIsAnOrdinaryScriptError() async throws {
+        let value = try await evaluate("""
+        try
+            return (2 ^ 63) as integer
+        on error
+            return "caught"
+        end try
+        """)
+        #expect(value == .string("caught"))
+    }
+
+    @Test func extremePowersTerminate() async throws {
+        #expect(try await evaluate("return 2 ^ 1.0E+30") == .real(.infinity))
+        #expect(try await evaluate("return 2 ^ -1.0E+30") == .real(0))
+        #expect(try await evaluate("return (2 ^ 1.0E+30) ^ 0.5") == .real(.infinity))
+    }
+
+    @Test func repeatLoopEndsAtTheIntegerLimit() async throws {
+        let value = try await evaluate("""
+        set n to 0
+        repeat with i from 9223372036854775806 to 9223372036854775807
+            set n to n + 1
+        end repeat
+        return n
+        """)
+        #expect(value == .integer(2))
+    }
+
+    // MARK: - Operator and Scope Rules
+
+    @Test func isNotInAndNotPrecedence() async throws {
+        #expect(try await evaluate("return 3 is not in {1, 2}") == .boolean(true))
+        #expect(try await evaluate("return 1 is not in {1, 2}") == .boolean(false))
+        #expect(try await evaluate("return 1 is not 2") == .boolean(true))
+        #expect(try await evaluate("return not 1 = 2") == .boolean(true))
+        #expect(try await evaluate("return not 1 = 1 and false") == .boolean(false))
+        #expect(try await evaluate("return not 1 = 2 and not not true") == .boolean(true))
+    }
+
+    @Test func globalAndLocalDeclarations() async throws {
+        let insideHandler = try await evaluate("""
+        set total to 1
+        on bump()
+            global total
+            set total to total + 1
+        end bump
+        bump()
+        bump()
+        return total
+        """)
+        #expect(insideHandler == .integer(3))
+
+        let topLevel = try await evaluate("""
+        global total
+        set total to 1
+        on bump()
+            set total to total + 1
+        end bump
+        bump()
+        return total
+        """)
+        #expect(topLevel == .integer(2))
+
+        let undeclared = try await evaluate("""
+        set total to 1
+        on shadow()
+            local total
+            set total to 99
+        end shadow
+        shadow()
+        return total
+        """)
+        #expect(undeclared == .integer(1))
+    }
+
+    // MARK: - Nesting Limits
+
+    /// Parses `source` on a thread with a 512 KB stack, the size macOS gives secondary threads, and
+    /// releases the syntax tree there too. Returns the error message, or `nil` if the script is valid.
+    private func parseOnSmallStack(_ source: String) async -> String? {
+        await withCheckedContinuation { continuation in
+            let thread = Thread {
+                let message: String?
+                switch AppleScriptParser.checkSyntax(source) {
+                case .success(let program): message = program == program ? nil : "unequal"
+                case .failure(let error): message = error.localizedDescription
+                }
+                continuation.resume(returning: message)
+            }
+            thread.stackSize = 512 * 1024
+            thread.start()
+        }
+    }
+
+    /// Scripts that nest one construct `depth` times.
+    private static let nestedScripts: [(name: String, make: @Sendable (Int) -> String)] = [
+        ("parentheses", { "return " + String(repeating: "(", count: $0) + "1" + String(repeating: ")", count: $0) }),
+        ("lists", { "return " + String(repeating: "{", count: $0) + "1" + String(repeating: "}", count: $0) }),
+        ("records", { "return " + String(repeating: "{a:", count: $0) + "1" + String(repeating: "}", count: $0) }),
+        ("arguments", { "return " + String(repeating: "f(", count: $0) + "1" + String(repeating: ")", count: $0) }),
+        ("if blocks", { String(repeating: "if true then\n", count: $0) + "beep\n" + String(repeating: "end if\n", count: $0) }),
+        ("one-line ifs", { String(repeating: "if true then ", count: $0) + "beep" }),
+        ("repeat blocks", { String(repeating: "repeat 1 times\n", count: $0) + "beep\n" + String(repeating: "end repeat\n", count: $0) }),
+        ("tell blocks", { String(repeating: "tell application \"Finder\"\n", count: $0) + "beep\n" + String(repeating: "end tell\n", count: $0) }),
+        ("try blocks", { String(repeating: "try\n", count: $0) + "beep\n" + String(repeating: "end try\n", count: $0) }),
+        ("not", { "return " + String(repeating: "not ", count: $0) + "true" }),
+        ("minus", { "return " + String(repeating: "- ", count: $0) + "1" }),
+        ("powers", { "return " + String(repeating: "1 ^ ", count: $0) + "1" }),
+        ("get", { "return " + String(repeating: "get ", count: $0) + "1" }),
+        ("containers", { "return " + String(repeating: "name of ", count: $0) + "x" }),
+        ("whose clauses", {
+            "return every file whose " + String(repeating: "(", count: $0) + "name is 1" + String(repeating: ")", count: $0)
+        }),
+    ]
+
+    @Test(arguments: nestedScripts.indices)
+    func nestingLimitIsReportedAndFitsOnASmallStack(index: Int) async {
+        let script = Self.nestedScripts[index]
+        #expect(await parseOnSmallStack(script.make(12)) == nil, "\(script.name)")
+        // Every depth around the limit, so that the deepest accepted script is among them.
+        for depth in 13...70 {
+            let message = await parseOnSmallStack(script.make(depth))
+            #expect(message == nil || message?.contains("nested too deeply") == true, "\(script.name) \(depth)")
+        }
+        #expect(await parseOnSmallStack(script.make(20_000))?.contains("nested too deeply") == true, "\(script.name)")
+    }
+
+    @Test func operatorChainLimitIsReportedAndFitsOnASmallStack() async throws {
+        let limit = AppleScriptParser.maxOperatorHeight
+        for (first, next) in [("1", " + 1"), ("true", " and true"), ("\"a\"", " & \"b\""), ("x", "'s name")] {
+            #expect(await parseOnSmallStack("return " + first + String(repeating: next, count: limit)) == nil)
+            #expect(
+                await parseOnSmallStack("return " + first + String(repeating: next, count: 100_000))?
+                    .contains("too many operators") == true
+            )
+        }
+        // Chains inside parentheses add up when they end in one tall tree, but not between list items.
+        let half = String(repeating: " + 1", count: limit / 2 + 1)
+        #expect(await parseOnSmallStack("return (1\(half))\(half)")?.contains("too many operators") == true)
+        let items = Array(repeating: "1 + 1", count: 2_000).joined(separator: ", ")
+        #expect(await parseOnSmallStack("return {\(items)}") == nil)
+
+        #expect(try await evaluate("return 1" + String(repeating: " + 1", count: limit)) == .integer(Int64(limit) + 1))
+        #expect(try await evaluate("return " + String(repeating: "(", count: 12) + "7" + String(repeating: ")", count: 12)) == .integer(7))
+    }
+
+    // MARK: - Values Nested at Run Time
+
+    /// Evaluates `source` on a thread with a 512 KB stack, then prints, compares, and releases the
+    /// result there too. Returns the printed value or the error message.
+    @available(macOS 15.0, iOS 18.0, *)
+    private func evaluateOnSmallStack(_ source: String) async -> String {
+        // A function of its own: the closure itself may start on another thread.
+        await withTaskExecutorPreference(SmallStackExecutor()) { await Self.evaluateAndUse(source) }
+    }
+
+    @available(macOS 15.0, iOS 18.0, *)
+    private static func evaluateAndUse(_ source: String) async -> String {
+        do {
+            let result = try await AppleScriptInterpreter.run(source)
+            #expect(SmallStackExecutor.isCurrentThread())
+            #expect(AppleScriptValue.appleScriptEquals(result.value, result.value))
+            #expect(result.value == result.value)
+            #expect(!result.prettyFormattedResult().isEmpty)
+            #expect(AppleScriptValue.fromAEDesc(result.value.toAEDesc()) == result.value)
+            return result.formattedResult
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Loop bodies that wrap `x`, which starts as a list or record one level deep, in `levels` more levels.
+    private static let nestingSteps: [(name: String, start: String, step: String, levels: Int)] = [
+        ("list", "{1}", "set x to {x}", 1),
+        ("copied list", "{1}", "copy {x} to x", 1),
+        ("record", "{a:1}", "set x to {a:x}", 1),
+        ("list & list", "{1}", "set x to {} & {x}", 1),
+        ("list & record", "{a:1}", "set x to {} & {a:x}", 2),
+        ("record & record", "{a:1}", "set x to {b:1} & {a:x}", 1),
+        ("set item", "{1}", "set item 1 of x to x", 1),
+        ("set record field", "{a:1}", "set a of x to x", 1),
+        ("handler result", "{1}", "set x to wrap(x)", 1),
+    ]
+
+    private static func nestingScript(_ index: Int, times: Int, then last: String = "return x") -> String {
+        let test = nestingSteps[index]
+        return """
+        on wrap(v)
+            return {v}
+        end wrap
+        set x to \(test.start)
+        repeat \(times) times
+            \(test.step)
+        end repeat
+        \(last)
+        """
+    }
+
+    @available(macOS 15.0, iOS 18.0, *)
+    @Test(arguments: nestingSteps.indices)
+    func valueNestingLimitIsReportedAndFitsOnASmallStack(index: Int) async {
+        let (name, _, _, levels) = Self.nestingSteps[index]
+        let deepest = await evaluateOnSmallStack(Self.nestingScript(index, times: 63 / levels))
+        #expect(deepest.filter { $0 == "{" }.count == 1 + 63 / levels * levels, "\(name)")
+        for last in ["return x = x", "return x is in {x}", "return (x as string) = (x as string)", "log x\nreturn true"] {
+            #expect(await evaluateOnSmallStack(Self.nestingScript(index, times: 62 / levels, then: last)) == "true", "\(name): \(last)")
+        }
+        for times in [64, 100_000] {
+            #expect(
+                await evaluateOnSmallStack(Self.nestingScript(index, times: times)).contains("nested too deeply"),
+                "\(name) \(times)"
+            )
+        }
+    }
+
+    @Test func valueNestingErrorCanBeCaughtAndDepthCanShrink() async throws {
+        #expect(try await evaluate("""
+        set x to {}
+        try
+            repeat 1000 times
+                set x to {x}
+            end repeat
+        on error number n
+            return n
+        end try
+        """) == .integer(-2706))
+        // Replacing the deep item makes the list shallow again.
+        #expect(try await evaluate("""
+        set deep to {}
+        repeat 62 times
+            set deep to {deep}
+        end repeat
+        set x to {deep, 1}
+        set item 1 of x to 0
+        return {{x}}
+        """) == .list([.list([.list([.integer(0), .integer(1)])])]))
+    }
+
+    @available(macOS 15.0, iOS 18.0, *)
+    @Test func nestedTellTargetsAreLimited() async {
+        let message = await evaluateOnSmallStack("""
+        on dig(n)
+            if n > 0 then
+                tell folder "a"
+                    \(String(repeating: "tell folder \"a\"\n", count: 40))
+                    dig(n - 1)
+                    \(String(repeating: "end tell\n", count: 40))
+                end tell
+            end if
+        end dig
+        tell application "Finder"
+            dig(120)
+        end tell
+        """)
+        #expect(message.contains("nested too deeply"))
+    }
+
+    @Test func largeFlatListsStayFast() async throws {
+        let start = ContinuousClock.now
+        let literal = "{" + (1...100_000).map(String.init).joined(separator: ", ") + "}"
+        #expect(try await evaluate("set x to \(literal)\nreturn count of x") == .integer(100_000))
+        #expect(try await evaluate("""
+        set x to {0}
+        repeat 17 times
+            set x to x & x
+        end repeat
+        repeat with i from 1 to 500
+            set item 1 of x to i
+            set x to x & i
+        end repeat
+        return {count of x, item 1 of x, last item of x}
+        """) == .list([.integer(131_572), .integer(500), .integer(500)]))
+        #expect(ContinuousClock.now - start < .seconds(30))
+    }
+}
+
+/// Runs the jobs of a task on one thread with a 512 KB stack, the size macOS gives secondary threads.
+@available(macOS 15.0, iOS 18.0, *)
+private final class SmallStackExecutor: TaskExecutor {
+    private static let stackSize = 512 * 1024
+
+    static func isCurrentThread() -> Bool { Thread.current.stackSize == stackSize }
+
+    /// Waiting jobs. Separate from the executor, so that the thread does not keep the executor alive.
+    private final class Queue: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var jobs: [(UnownedJob, SmallStackExecutor)] = []
+        private var isClosed = false
+
+        func add(_ job: UnownedJob, for executor: SmallStackExecutor) {
+            condition.withLock { jobs.append((job, executor)) }
+            condition.signal()
+        }
+
+        func close() {
+            condition.withLock { isClosed = true }
+            condition.signal()
+        }
+
+        func next() -> (UnownedJob, SmallStackExecutor)? {
+            condition.withLock {
+                while jobs.isEmpty && !isClosed { condition.wait() }
+                return jobs.isEmpty ? nil : jobs.removeFirst()
+            }
+        }
+    }
+
+    private let queue = Queue()
+
+    init() {
+        let thread = Thread { [queue] in
+            while let (job, executor) = queue.next() {
+                job.runSynchronously(on: executor.asUnownedTaskExecutor())
+            }
+        }
+        thread.stackSize = Self.stackSize
+        thread.start()
+    }
+
+    deinit { queue.close() }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        queue.add(UnownedJob(job), for: self)
+    }
 }

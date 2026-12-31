@@ -48,17 +48,15 @@ public enum MCPToolRegistrar {
                 }
 
                 let effectiveMutating = isMutating?(args) ?? mutating
-                let clientReadOnly: Bool
-                if effectiveMutating, let store = approvalStore {
-                    clientReadOnly = await store.isClientReadOnly(resolvedClientName)
-                } else {
-                    clientReadOnly = false
-                }
-                if effectiveMutating && (backend.configuration.readOnly || clientReadOnly) {
+                let clientReadOnly = await approvalStore?.isClientReadOnly(resolvedClientName) ?? false
+                let isReadOnly = backend.configuration.readOnly || clientReadOnly
+                if effectiveMutating && isReadOnly {
                     throw AfterTalkMCPError.readOnlyMode(tool.name)
                 }
                 do {
-                    let result = try await handler(args, ctx)
+                    let result = try await MCPStoredSecrets.$areAllowed.withValue(!isReadOnly) {
+                        try await handler(args, ctx)
+                    }
                     await approvalStore?.recordActivity(
                         clientName: resolvedClientName,
                         operation: tool.name,
@@ -140,7 +138,7 @@ public enum MCPToolRegistrar {
     static func credentialSchema() -> Value {
         .object([
             "type": "object",
-            "description": "Optional CredentialRef: {mode: 'guest'|'saved'|'env'|'keychain'|'password', username?, password_env?, password?, volume_password_env?}. Prefer password_env or AFTERTALK_PASSWORD over inline password.",
+            "description": "Optional CredentialRef: {mode: 'guest'|'saved'|'env'|'keychain'|'password', username?, password_env?, password?, volume_password_env?, allow_cleartext_password?}. allow_cleartext_password (default false) lets an AFP login send the password unencrypted if the server accepts nothing else. Prefer password_env over an inline password; mode 'env' without password_env uses AFTERTALK_PASSWORD. Environment variable names must begin with AFTERTALK_. Read-only clients cannot use stored passwords (password_env, 'env', 'saved', 'keychain'): they pass password or mode 'guest'.",
         ])
     }
 
@@ -158,13 +156,39 @@ public enum MCPToolRegistrar {
         return str
     }
 
-    static func decodeOpt<T: Decodable>(_ type: T.Type, _ value: Value?) -> T? {
-        guard let value, let data = try? JSONEncoder().encode(value) else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
+    /// Decodes an optional object argument. Returns `nil` only when it was omitted or `null`.
+    ///
+    /// A malformed object is an error: ignoring it would, for example, sign in as guest or use the
+    /// default network instead of the requested one.
+    static func decodeOpt<T: Decodable>(_ type: T.Type, _ value: Value?) throws -> T? {
+        guard let value, !value.isNull else { return nil }
+        let decoded: T
+        do {
+            decoded = try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value))
+        } catch {
+            throw AfterTalkMCPError.invalidArgument("Malformed \(T.self) object: \(describeDecodingError(error))")
+        }
+        if let credentials = decoded as? CredentialRef {
+            try credentials.validatePasswordSources()
+        }
+        return decoded
+    }
+
+    private static func describeDecodingError(_ error: any Error) -> String {
+        guard let error = error as? DecodingError else { return error.localizedDescription }
+        switch error {
+        case .keyNotFound(let key, _):
+            return "missing '\(key.stringValue)'."
+        case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context):
+            let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+            return path.isEmpty ? context.debugDescription : "'\(path)': \(context.debugDescription)"
+        @unknown default:
+            return error.localizedDescription
+        }
     }
 
     static func resolveFileTargetArg(_ args: [String: Value], allowRootDefault: Bool = false) throws -> FileTarget {
-        if let tVal = args["target"], let target = decodeOpt(FileTarget.self, tVal) {
+        if let tVal = args["target"], let target = try decodeOpt(FileTarget.self, tVal) {
             return target
         }
         if let sid = args["session_id"]?.stringValue, !sid.isEmpty {

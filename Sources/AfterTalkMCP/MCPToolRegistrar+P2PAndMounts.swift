@@ -111,8 +111,8 @@ extension MCPToolRegistrar {
             MCPValueCodec.result(try await backend.mountVolume(
                 mountPoint: try reqString(args, "mount_point"),
                 savedServer: args["saved_server"]?.stringValue,
-                transport: decodeOpt(TransportSpec.self, args["transport"]),
-                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                transport: try decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: try decodeOpt(CredentialRef.self, args["credentials"]),
                 volume: args["volume"]?.stringValue,
                 readOnly: args["read_only"]?.boolValue ?? false
             ))

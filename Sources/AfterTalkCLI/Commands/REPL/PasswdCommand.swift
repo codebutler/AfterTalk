@@ -20,12 +20,6 @@ struct Passwd: AsyncParsableCommand {
     @Option(name: .shortAndLong, help: "Username (defaults to currently logged-in user)")
     var user: String?
 
-    @Option(name: .long, help: "Current password (prompted without echo if omitted)")
-    var oldPassword: String?
-
-    @Option(name: .long, help: "New password (prompted without echo if omitted)")
-    var newPassword: String?
-
     @Option(name: .long, help: "Specific UAM to use (DHCAST128, Randnum Exchange, Cleartxt Passwrd)")
     var uam: String?
 
@@ -41,7 +35,7 @@ struct Passwd: AsyncParsableCommand {
         }
 
         let currentPwd: String
-        if let provided = oldPassword {
+        if let provided = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
             currentPwd = provided
         } else {
             FileHandle.standardOutput.write(Data("Current password: ".utf8))
@@ -53,7 +47,7 @@ struct Passwd: AsyncParsableCommand {
         }
 
         let updatedPwd: String
-        if let provided = newPassword {
+        if let provided = ProcessInfo.processInfo.environment["AFTERTALK_NEW_PASSWORD"] {
             updatedPwd = provided
         } else {
             FileHandle.standardOutput.write(Data("New password: ".utf8))

@@ -37,10 +37,7 @@ struct NetworkMapView: Screen {
 
     @UIBuilder var body: Void {
         let snapshot = state.buildNetworkMapSnapshot()
-        let layout = NetworkMapLayoutEngine.layout(
-            snapshot: snapshot,
-            orientation: mapState.orientation
-        )
+        let layout = mapState.builds.layout(mapState.orientation)
 
         // Keep selection & focused service icon valid across live refreshes
         let selectedNode: NetworkMapNode? = {

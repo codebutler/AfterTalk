@@ -24,8 +24,8 @@ extension StandaloneMCPBackend {
         let tx = try resolveAppleTalkTransport(transport)
         let opened = try await openDatagramIO(transport: tx, replySocket: 0x20)
         do {
-            let probeMs = max(250, Int((timeoutSeconds * 350.0).rounded()))
-            let queryMs = max(600, Int((timeoutSeconds * 650.0).rounded()))
+            let probeMs = max(250, MCPArgument.milliseconds(seconds: timeoutSeconds * 0.35))
+            let queryMs = max(600, MCPArgument.milliseconds(seconds: timeoutSeconds * 0.65))
             let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                 interface: opened.interface,
                 io: opened.io,
@@ -73,7 +73,7 @@ extension StandaloneMCPBackend {
         gamesOnly: Bool = false
     ) async throws -> Value {
         let lowerType = transport?.type?.lowercased()
-        let timeoutDur = Duration.milliseconds(max(250, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 250)
 
         var nbpEntities: [Value] = []
         var gameLobbies: [Value] = []
@@ -379,9 +379,10 @@ extension StandaloneMCPBackend {
         )
 
         if runDeep {
+            let savedLogin = MCPStoredSecrets.areAllowed ? savedMatch : nil
             let creds = RemoteHostDeepProbeCredentials(
-                username: username ?? savedMatch?.username ?? "",
-                password: password ?? savedMatch?.password ?? "",
+                username: username ?? savedLogin?.username ?? "",
+                password: password ?? savedLogin?.password ?? "",
                 tryGuestPPC: true
             )
             hostInfo = await RemoteHostInspectorService.probeDeep(
@@ -392,47 +393,6 @@ extension StandaloneMCPBackend {
             )
         }
 
-        // Populate backward-compatible flat fields alongside the unified `host_info` object
-        if let firstNBP = hostInfo.nbpEntities.first {
-            out["nbp"] = .object([
-                "object": .string(firstNBP.object),
-                "type": .string(firstNBP.type),
-                "zone": .string(firstNBP.zone),
-                "address": .string(firstNBP.addressString),
-            ])
-        }
-        if !hostInfo.nbpEntities.isEmpty {
-            out["nbp_entities"] = MCPValueCodec.encodeValue(hostInfo.nbpEntities)
-        }
-        if let atAddr = hostInfo.appleTalkAddressString {
-            out["appletalk_address"] = .string(atAddr)
-        }
-        if let mac = hostInfo.bestMACAddress {
-            out["mac_address"] = .string(mac)
-        }
-        if let vendor = hostInfo.bestMACVendor {
-            out["mac_vendor"] = .string(vendor)
-        }
-        if let ping = hostInfo.ping {
-            var pingObj: [String: Value] = [
-                "transmitted": .int(ping.transmitted),
-                "received": .int(ping.received),
-                "loss_percent": .double(ping.lossPercent),
-                "min_ms": ping.minMs.map { .double($0) } ?? .null,
-                "avg_ms": ping.avgMs.map { .double($0) } ?? .null,
-                "max_ms": ping.maxMs.map { .double($0) } ?? .null,
-            ]
-            if let jitter = ping.jitterMs {
-                pingObj["jitter_ms"] = .double(jitter)
-            }
-            if let risk = ping.lockstepStallRisk {
-                pingObj["lockstep_stall_risk"] = .bool(risk)
-            }
-            out["ping"] = .object(pingObj)
-        }
-        if let afp = hostInfo.afp {
-            out["afp"] = MCPValueCodec.encodeValue(afp)
-        }
         if let detectedIcon = VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
             isDedicatedPrinter: false,
             machineType: hostInfo.bestMachineType,
@@ -440,21 +400,6 @@ extension StandaloneMCPBackend {
             nbpTypes: hostInfo.nbpEntities.map(\.type)
         ) {
             out["hardware_icon"] = .string(detectedIcon.rawValue)
-        }
-        if let ana = hostInfo.ana {
-            out["ana"] = MCPValueCodec.encodeValue(ana)
-        }
-        if let tb = hostInfo.timbuktu {
-            out["timbuktu"] = MCPValueCodec.encodeValue(tb)
-        }
-        if !hostInfo.ppcPorts.isEmpty {
-            out["ppc_ports"] = MCPValueCodec.encodeValue(hostInfo.ppcPorts)
-        }
-        if let pap = hostInfo.pap {
-            out["pap"] = MCPValueCodec.encodeValue(pap)
-        }
-        if let finder = hostInfo.finder {
-            out["finder"] = MCPValueCodec.encodeValue(finder)
         }
         if inferredMode == "tcp", wanted.contains("time") {
             if let timeVal = try? await queryTime(
@@ -499,7 +444,7 @@ extension StandaloneMCPBackend {
         timeoutSeconds: Double
     ) async throws -> Value {
         let lowerMode = protocolMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let timeoutDur = Duration.milliseconds(max(250, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 250)
 
         if lowerMode == "sntp" || lowerMode == "ntp" {
             let host = (target ?? transport?.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

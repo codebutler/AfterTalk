@@ -101,6 +101,7 @@ extension ANAService {
         let destLabel = destination.displayName
 
         if isDemoMode {
+            takeStagedCopyItem(at: trimmedPath).map(StagedItem.remove(at:))
             if copyAndOpen {
                 var state = machine.syntheticState ?? ANASyntheticDesktop.State(
                     computerName: machine.endpoint.name,
@@ -120,12 +121,14 @@ extension ANAService {
         }
 
         if let session = machine.activeSession {
+            let staged = takeStagedCopyItem(at: trimmedPath)
             copyItemsInProgress = true
             copyItemsProgressFraction = 0
             copyItemsProgressLabel = "Preparing \(displayName)..."
             statusFeedback = "Copying \"\(displayName)\" to \(machine.endpoint.name)..."
 
             Task { @MainActor [weak self] in
+                defer { staged.map(StagedItem.remove(at:)) }
                 guard let self else { return }
                 defer {
                     self.copyItemsInProgress = false

@@ -5,9 +5,7 @@
 
 import Foundation
 import Utilities
-#if os(macOS)
-import Security
-#endif
+import AfterTalkClient
 import SwiftImGui
 
 /// A saved server connection (credentials stored in macOS Keychain, never in JSON)
@@ -25,15 +23,11 @@ struct SavedServer: Codable, Identifiable, Equatable {
     var username: String
     var lastVolume: String        // Last opened volume name
     var hasSavedPassword: Bool
+    /// User names on this server that have a stored login password.
+    var savedAccounts: [String]
     var preferredReadOnly: Bool
     var preferredOpenInFinder: Bool
     var lastConnected: Date
-
-    private enum CodingKeys: String, CodingKey {
-        case name, transportType, host, port, interface, bonjourName
-        case isGuest, username, lastVolume, hasSavedPassword
-        case preferredReadOnly, preferredOpenInFinder, lastConnected
-    }
 
     init(
         name: String,
@@ -46,6 +40,7 @@ struct SavedServer: Codable, Identifiable, Equatable {
         username: String,
         lastVolume: String,
         hasSavedPassword: Bool = false,
+        savedAccounts: [String] = [],
         preferredReadOnly: Bool = false,
         preferredOpenInFinder: Bool = false,
         lastConnected: Date = Date()
@@ -60,26 +55,10 @@ struct SavedServer: Codable, Identifiable, Equatable {
         self.username = username
         self.lastVolume = lastVolume
         self.hasSavedPassword = hasSavedPassword
+        self.savedAccounts = savedAccounts
         self.preferredReadOnly = preferredReadOnly
         self.preferredOpenInFinder = preferredOpenInFinder
         self.lastConnected = lastConnected
-    }
-
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decode(String.self, forKey: .name)
-        transportType = try c.decode(String.self, forKey: .transportType)
-        host = try c.decode(String.self, forKey: .host)
-        port = try c.decode(UInt16.self, forKey: .port)
-        interface = try c.decodeIfPresent(String.self, forKey: .interface)
-        bonjourName = try c.decodeIfPresent(String.self, forKey: .bonjourName)
-        isGuest = try c.decode(Bool.self, forKey: .isGuest)
-        username = try c.decode(String.self, forKey: .username)
-        lastVolume = try c.decodeIfPresent(String.self, forKey: .lastVolume) ?? ""
-        hasSavedPassword = try c.decodeIfPresent(Bool.self, forKey: .hasSavedPassword) ?? false
-        preferredReadOnly = try c.decodeIfPresent(Bool.self, forKey: .preferredReadOnly) ?? false
-        preferredOpenInFinder = try c.decodeIfPresent(Bool.self, forKey: .preferredOpenInFinder) ?? false
-        lastConnected = try c.decode(Date.self, forKey: .lastConnected)
     }
 
     /// Unique key for deduplication (includes interface for EtherTalk)
@@ -95,9 +74,9 @@ struct SavedServer: Codable, Identifiable, Equatable {
         }
     }
 
-    /// Legacy key without interface, used as fallback when loading Keychain secrets
-    var legacyKey: String {
-        "\(transportType)://\(host):\(port)"
+    /// Slot that holds the login password of this entry's account.
+    var passwordAccount: String {
+        PasswordSlots.account(key: key, username: username)
     }
 
     /// Human-readable connection description
@@ -123,91 +102,100 @@ struct SavedServer: Codable, Identifiable, Equatable {
     }
 }
 
-/// Keychain storage for AfterTalkGUI server and volume passwords.
+/// Secret storage for server, volume, and sharing-service passwords. `SavedPasswordStore`, which the CLI
+/// and the MCP server also use, keeps them.
 enum GUIKeychain {
-    private static let loginService = "com.codebutler.aftertalk.gui.login"
-    private static let volumeService = "com.codebutler.aftertalk.gui.volume"
-    private static let proxyVolumeService = "com.codebutler.aftertalk.gui.proxy-volume"
+    /// Passwords of services this computer runs itself. The raw value is the stored account name.
+    enum ServiceSecret: String {
+        case appleShare = "appleshare"
+        case dialIn = "dial-in"
+        case turnServer = "turn"
+        case mcpHTTP = "mcp-http"
+    }
 
-    static func saveLoginPassword(_ password: String, account: String) {
-        save(password, service: loginService, account: account)
+    private static let store = SavedPasswordStore.app
+
+    @discardableResult
+    static func saveLoginPassword(_ password: String, account: String) -> Bool {
+        store.save(password, .login, account: account)
     }
 
     static func loadLoginPassword(account: String) -> String? {
-        load(service: loginService, account: account)
+        store.load(.login, account: account)
     }
 
     static func deleteLoginPassword(account: String) {
-        delete(service: loginService, account: account)
+        store.delete(.login, account: account)
     }
 
-    static func saveVolumePassword(_ password: String, account: String) {
-        save(password, service: volumeService, account: account)
+    @discardableResult
+    static func saveVolumePassword(_ password: String, account: String) -> Bool {
+        store.save(password, .volume, account: account)
     }
 
     static func loadVolumePassword(account: String) -> String? {
-        load(service: volumeService, account: account)
+        store.load(.volume, account: account)
     }
 
     static func deleteVolumePassword(account: String) {
-        delete(service: volumeService, account: account)
+        store.delete(.volume, account: account)
     }
 
-    static func saveProxyVolumePassword(_ password: String, account: String) {
-        save(password, service: proxyVolumeService, account: account)
+    @discardableResult
+    static func saveProxyVolumePassword(_ password: String, account: String) -> Bool {
+        store.save(password, .proxyVolume, account: account)
     }
 
     static func loadProxyVolumePassword(account: String) -> String? {
-        load(service: proxyVolumeService, account: account)
+        store.load(.proxyVolume, account: account)
     }
 
     static func deleteProxyVolumePassword(account: String) {
-        delete(service: proxyVolumeService, account: account)
+        store.delete(.proxyVolume, account: account)
     }
 
-    private static func save(_ secret: String, service: String, account: String) {
-        #if os(macOS)
-        guard let data = secret.data(using: .utf8) else { return }
-        delete(service: service, account: account)
-        guard !secret.isEmpty else { return }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        ]
-        SecItemAdd(query as CFDictionary, nil)
-        #endif
+    /// Store a service password; an empty one removes the stored entry.
+    /// - Returns: `false` when the store refused it, so the caller must not treat it as saved.
+    @discardableResult
+    static func saveServiceSecret(_ secret: String, for item: ServiceSecret) -> Bool {
+        store.save(secret, .ownService, account: item.rawValue)
     }
 
-    private static func load(service: String, account: String) -> String? {
-        #if os(macOS)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
-        #else
-        return nil
-        #endif
+    static func loadServiceSecret(_ item: ServiceSecret) -> String? {
+        store.load(.ownService, account: item.rawValue)
+    }
+}
+
+/// Reading and trimming rules for `servers.json`.
+enum SavedServerFile {
+    /// Largest number of remembered servers.
+    static let limit = 20
+
+    /// Decodes to `nil` instead of failing the whole array.
+    private struct Lossy: Decodable {
+        let server: SavedServer?
+        init(from decoder: any Decoder) throws {
+            server = try? SavedServer(from: decoder)
+        }
     }
 
-    private static func delete(service: String, account: String) {
-        #if os(macOS)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        SecItemDelete(query as CFDictionary)
-        #endif
+    /// Decode every readable entry. `isComplete` is `false` when anything had to be skipped.
+    static func decode(_ data: Data) -> (servers: [SavedServer], isComplete: Bool) {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let entries = try? decoder.decode([Lossy].self, from: data) else { return ([], false) }
+        let servers = entries.compactMap(\.server)
+        return (servers, servers.count == entries.count)
+    }
+
+    /// Keys of the least recently used servers beyond `limit`, never including `current`.
+    static func keysToEvict(from servers: [SavedServer], keeping current: String) -> [String] {
+        guard servers.count > limit else { return [] }
+        return servers
+            .filter { $0.key != current }
+            .sorted { $0.lastConnected < $1.lastConnected }
+            .prefix(servers.count - limit)
+            .map(\.key)
     }
 }
 
@@ -216,18 +204,24 @@ enum GUIKeychain {
 final class SavedServerStore {
     private(set) var servers: [SavedServer] = []
     private let fileURL: URL
+    private let passwords: PasswordSlots
 
-    init() {
-        let baseDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let dir = baseDir.appendingPathComponent("AfterTalkGUI")
+    init(fileURL: URL? = nil, passwords: PasswordSlots = .login) {
+        self.fileURL = fileURL
+            ?? Self.applicationSupportDirectory().appendingPathComponent("servers.json")
+        self.passwords = passwords
+        load()
+    }
+
+    /// Per-user settings folder, created with mode 0700 when missing.
+    nonisolated static func applicationSupportDirectory() -> URL {
+        let dir = SavedPasswordStore.applicationSupportDirectory()
         try? FileManager.default.createDirectory(
             at: dir,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        fileURL = dir.appendingPathComponent("servers.json")
-        load()
+        return dir
     }
 
     /// Replaces the in-memory saved server list for automated screenshot QA without touching disk.
@@ -236,15 +230,13 @@ final class SavedServerStore {
     }
 
     func save(server: SavedServer, password: String?, volumePassword: String?) {
-        if let password, !password.isEmpty {
-            GUIKeychain.saveLoginPassword(password, account: server.key)
-        } else if !server.hasSavedPassword {
-            GUIKeychain.deleteLoginPassword(account: server.key)
-        }
+        var server = server
+        let previous = servers.first { $0.key == server.key }
+        server.savedAccounts = updateAccounts(for: server, previous: previous, password: password ?? "")
 
         if let volumePassword, !volumePassword.isEmpty {
             GUIKeychain.saveVolumePassword(volumePassword, account: server.key)
-        } else if !server.hasSavedPassword {
+        } else if !server.hasSavedPassword, previous?.passwordAccount == server.passwordAccount {
             GUIKeychain.deleteVolumePassword(account: server.key)
         }
 
@@ -253,23 +245,46 @@ final class SavedServerStore {
         } else {
             servers.insert(server, at: 0)
         }
-        // Keep at most 20 saved servers
-        if servers.count > 20 {
-            let dropped = servers[20...]
-            for old in dropped {
-                GUIKeychain.deleteLoginPassword(account: old.key)
-                GUIKeychain.deleteVolumePassword(account: old.key)
-            }
-            servers = Array(servers.prefix(20))
+        for key in SavedServerFile.keysToEvict(from: servers, keeping: server.key) {
+            servers.filter { $0.key == key }.forEach(deletePasswords(of:))
+            servers.removeAll { $0.key == key }
         }
         persist()
     }
 
+    /// Store or delete the password of the account `server` names, leaving other accounts alone.
+    /// - Returns: the new `SavedServer.savedAccounts`.
+    private func updateAccounts(
+        for server: SavedServer, previous: SavedServer?, password: String
+    ) -> [String] {
+        var accounts = previous?.savedAccounts ?? []
+
+        guard !server.isGuest else { return accounts }
+
+        if !server.hasSavedPassword {
+            passwords.delete(server.passwordAccount)
+        } else if !password.isEmpty {
+            _ = passwords.save(password, server.passwordAccount)
+        }
+
+        accounts.removeAll { $0 == server.username }
+        if passwords.load(server.passwordAccount) != nil {
+            accounts.append(server.username)
+        }
+        return accounts
+    }
+
+    /// Delete the passwords of every account known for `server`.
+    private func deletePasswords(of server: SavedServer) {
+        for username in Set(server.savedAccounts + [server.username]) {
+            passwords.delete(PasswordSlots.account(key: server.key, username: username))
+        }
+        GUIKeychain.deleteVolumePassword(account: server.key)
+    }
+
     func remove(at index: Int) {
         guard index >= 0, index < servers.count else { return }
-        let removed = servers.remove(at: index)
-        GUIKeychain.deleteLoginPassword(account: removed.key)
-        GUIKeychain.deleteVolumePassword(account: removed.key)
+        deletePasswords(of: servers.remove(at: index))
         persist()
     }
 
@@ -284,14 +299,16 @@ final class SavedServerStore {
 
     private func load() {
         guard let data = try? Data(contentsOf: fileURL) else { return }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        servers = (try? decoder.decode([SavedServer].self, from: data)) ?? []
-
-        // If a legacy file contained plaintext "password" or "volumePassword" keys,
-        // scrub them from disk immediately and tighten file permissions to 0600.
-        if let rawText = String(data: data, encoding: .utf8),
-           rawText.contains("\"password\"") || rawText.contains("\"volumePassword\"") {
+        let decoded = SavedServerFile.decode(data)
+        servers = decoded.servers
+        if !decoded.isComplete {
+            // The next save rewrites the file, so keep what could not be read.
+            let folder = fileURL.deletingLastPathComponent()
+            let backup = folder.appendingPathComponent(
+                LocalNaming.uniqueName(for: "servers-unreadable.json", in: folder)
+            )
+            try? FileManager.default.moveItem(at: fileURL, to: backup)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
             persist()
         }
     }

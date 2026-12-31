@@ -617,6 +617,8 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
 
     /// Reads all currently queued Ethernet L2 frames (non-blocking, bounded to 64 per call).
     ///
+    /// Datagrams from anyone but the configured remote are discarded: the socket may be bound to all
+    /// interfaces, and a frame is trusted like one from the local cable.
     /// Control packets shorter than 14 bytes (such as `AFTL2REG`/`AFTL2BYE`) are discarded.
     /// When `enableSNAPFilter` is enabled, frames that do not carry EtherTalk DDP (`0x809B`)
     /// or AARP (`0x80F3`) over IEEE 802.3 LLC/SNAP or Ethernet II are filtered out.
@@ -629,10 +631,16 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
 
         for _ in 0..<maxFramesPerRead {
             var bytesRead = -1
+            var sender = sockaddr_in()
             while true {
                 bytesRead = unsafe withMutableByteBuffer(&buffer) { rawBuf -> Int in
                     guard let base = rawBuf.baseAddress else { return -1 }
-                    return unsafe recvfrom(currentFD, base, rawBuf.count, 0, nil, nil)
+                    var senderLength = socklen_t(MemoryLayout<sockaddr_in>.size)
+                    return unsafe withMutablePointerCompat(to: &sender) { senderPtr in
+                        unsafe senderPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                            unsafe recvfrom(currentFD, base, rawBuf.count, 0, sa, &senderLength)
+                        }
+                    }
                 }
                 if bytesRead < 0 && errno == EINTR { continue }
                 break
@@ -647,6 +655,7 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
                 }
                 throw UDPEthernetError.socketFailed(operation: "recvfrom", errno: err)
             }
+            guard isFromRemote(sender) else { continue }
             // Ignore zero-length datagrams and hub control datagrams (< 14-byte Ethernet header).
             if bytesRead < UDPEthernetSpec.minimumEthernetFrameLength {
                 continue
@@ -660,6 +669,17 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         }
 
         return frames
+    }
+
+    /// Whether `sender` is the configured hub or peer.
+    ///
+    /// Peers of a multicast or broadcast remote answer from their own addresses, and a remote of
+    /// `0.0.0.0` reaches whatever local address the system picks, so those match on less.
+    private func isFromRemote(_ sender: sockaddr_in) -> Bool {
+        let remote = UInt32(bigEndian: remoteAddr.sin_addr.s_addr)
+        if remote >> 28 == 0xE || remote == 0xFFFF_FFFF { return true }
+        guard sender.sin_port == remoteAddr.sin_port else { return false }
+        return remote == 0 || sender.sin_addr.s_addr == remoteAddr.sin_addr.s_addr
     }
 
     /// Transmits one raw Ethernet L2 frame to the configured hub or remote peer.

@@ -77,6 +77,7 @@ final class RemoteScreenCaptureState {
 
     /// Encodes the current 1× native framebuffer directly to lossless PNG and exports it
     /// via `PlatformBridge.exportFile` (native Save panel or WASI browser download).
+    /// Returns `true` if the file is already written. On Linux the Save panel is still open then.
     @discardableResult
     func saveScreenshot(computerName: String) -> Bool {
         guard let snap = latestSnapshot else {
@@ -91,15 +92,16 @@ final class RemoteScreenCaptureState {
             computerName: computerName,
             fileExtension: "png"
         )
-        let saved = PlatformBridge.exportFile(
+        var isSaved = false
+        PlatformBridge.exportFile(
             title: "Save Screenshot",
             defaultName: defaultName,
             data: pngData
-        )
-        if saved {
-            statusText = "Saved PNG (\(snap.width)×\(snap.height))"
+        ) { [weak self] saved in
+            isSaved = saved
+            if saved { self?.statusText = "Saved PNG (\(snap.width)×\(snap.height))" }
         }
-        return saved
+        return isSaved
     }
 
     /// Starts or stops live animated GIF89a screen recording.
@@ -160,16 +162,15 @@ final class RemoteScreenCaptureState {
                 computerName: computerName,
                 fileExtension: "gif"
             )
-            let saved = PlatformBridge.exportFile(
+            PlatformBridge.exportFile(
                 title: "Save Screen Recording",
                 defaultName: defaultName,
                 data: gifData
-            )
-            if saved {
+            ) { [weak self] saved in
                 let kb = max(1, (gifData.count + 512) / 1024)
-                self.statusText = "Saved GIF (\(capturedFrames)f, \(kb) KB)"
-            } else {
-                self.statusText = "Recording cancelled"
+                self?.statusText = saved
+                    ? "Saved GIF (\(capturedFrames)f, \(kb) KB)"
+                    : "Recording not saved"
             }
         }
     }

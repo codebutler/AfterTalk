@@ -719,6 +719,44 @@ struct PAPProtocolTests {
         await server.stop()
     }
 
+    @Test("PAPServer discards a job larger than maxJobBytes and stays available", .timeLimit(.minutes(1)))
+    func oversizeJobIsDiscarded() async throws {
+        let hub = VirtualHub()
+        defer { hub.closeAll() }
+        let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x0A, 0x01])
+        let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x0A, 0x02])
+        defer {
+            serverNode.close()
+            clientNode.close()
+        }
+        let collector = JobCollector()
+        let server = PAPServer(
+            node: serverNode,
+            configuration: PAPServerConfiguration(printerName: "Small", timing: Self.fastTiming, maxJobBytes: 6_000),
+            onJobReceived: { collector.append($0) }
+        )
+        let sls = try await server.start()
+
+        let big = PAPClient(node: clientNode, timing: Self.fastTiming)
+        _ = try await big.openConnection(to: sls)
+        await #expect(throws: (any Error).self) {
+            for _ in 0..<10 { try await big.write(Data(repeating: 0x20, count: 4_096), eof: false) }
+        }
+        await big.close()
+
+        let small = PAPClient(node: clientNode, timing: Self.fastTiming)
+        _ = try await small.openConnection(to: sls)
+        try await small.write(Data("%!PS-Adobe-2.0\rshowpage\r%%EOF\r".utf8), eof: true)
+        await small.close()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while collector.all.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(collector.all.count == 1)
+        #expect(collector.all.allSatisfy { $0.data.count < 100 })
+        await server.stop()
+    }
+
     @Test("PrintOutputBackend wraps plain text into valid DSC 2.0 PostScript and saves .ps")
     func testPrintOutputBackendPlainTextAndSavePS() throws {
         let ps = PrintOutputBackend.wrapPlainTextAsPostScript("Hello LaserWriter!\nLine 2", title: "Test Note")

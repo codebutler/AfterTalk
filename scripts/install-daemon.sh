@@ -72,7 +72,7 @@ APP_DST="/Applications/$APP_NAME"
 LEGACY_HOST_APP="/Applications/AfterTalkFSKitHost.app"
 HELPER_SRC="$APP_PATH/Contents/MacOS/AfterTalkHelper"
 HELPER_INSTALLED="$APP_DST/Contents/MacOS/AfterTalkHelper"
-LEGACY_HELPER_DST="/Library/PrivilegedHelperTools/com.codebutler.aftertalk.helper"
+HELPER_DST="/Library/PrivilegedHelperTools/com.codebutler.aftertalk.helper"
 PLIST_DST="/Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist"
 
 if [[ ! -d "$APP_PATH" ]]; then
@@ -111,13 +111,14 @@ rm -f ~/Library/LaunchAgents/com.codebutler.aftertalk.helper.plist
 echo "Unloading existing launchd daemon (if any)..."
 sudo launchctl bootout system/com.codebutler.aftertalk.helper 2>/dev/null || true
 
-# Remove legacy bare helper binary if present.
-# The daemon binary is a standalone tool embedded inside the root-owned app bundle
-# (supporting both SMAppService.daemon and direct launchd installation).
-sudo rm -f "$LEGACY_HELPER_DST"
+# Run a root-owned copy. Members of the admin group can replace an app in /Applications, and
+# launchd would then start their file as root.
 codesign --verify --strict "$HELPER_INSTALLED"
+sudo install -d -o root -g wheel -m 0755 "$(dirname "$HELPER_DST")"
+sudo install -o root -g wheel -m 0755 "$HELPER_INSTALLED" "$HELPER_DST"
+codesign --verify --strict "$HELPER_DST"
 
-# Install launchd daemon plist pointing to the root-owned embedded helper binary
+# Install launchd daemon plist pointing to the root-owned helper copy
 echo
 echo "Installing launchd daemon plist..."
 TMP_PLIST="$DERIVED_DATA/com.codebutler.aftertalk.helper.plist"
@@ -135,7 +136,7 @@ cat > "$TMP_PLIST" <<EOF
     </dict>
     <key>ProgramArguments</key>
     <array>
-        <string>$HELPER_INSTALLED</string>
+        <string>$HELPER_DST</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

@@ -410,9 +410,9 @@ public enum MacPaintDecoder {
             return (data, false, false)
         }
 
-        let dataForkLen = Int(data.readUInt32(at: 83))
+        let dataForkLen = data.readLength(at: 83)
         guard dataForkLen >= headerLength + 2,
-              macBinaryHeaderLength + dataForkLen <= data.count else {
+              dataForkLen <= data.count - macBinaryHeaderLength else {
             return (data, false, false)
         }
 

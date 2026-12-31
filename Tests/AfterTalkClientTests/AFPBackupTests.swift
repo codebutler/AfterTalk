@@ -72,7 +72,8 @@ struct AFPBackupTests {
             enableBonjour: false,
             supportedVersions: ["AFP2.2", "AFPVersion 2.1"],
             supportedUAMs: ["No User Authent"],
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
         let server = try await AFPServerCore(config: config, volumes: [volume])
         let task = Task<Void, Never> { _ = try? await server.start() }
@@ -583,10 +584,9 @@ struct AFPBackupTests {
         let sanitized = AFPBackupEngine.sanitizeLocalComponent(logName, fallback: "_file")
         #expect(sanitized == "Log File (12:26:26 12.42 PM)")
 
-        let relPath = AFPBackupEngine.safeLocalRelativePath(
-            dirPath: ["Installer Logs", "Mac OS 9.2.2"],
-            fileName: logName
-        )
+        let logFolder = ["Installer Logs", "Mac OS 9.2.2"]
+        var plan = AFPBackupEngine.LocalPathPlan(directories: [["Installer Logs"], logFolder])
+        let relPath = plan.addFile(logName, in: logFolder)
         #expect(relPath == "Installer Logs/Mac OS 9.2.2/Log File (12:26:26 12.42 PM)")
 
         // Distinct files sharing a trailing slash suffix must never collide or overwrite each other.
@@ -600,5 +600,246 @@ struct AFPBackupTests {
         #expect(AFPBackupEngine.sanitizeLocalComponent("..", fallback: "_file") == "_file")
         #expect(AFPBackupEngine.sanitizeLocalComponent(".", fallback: "_file") == "_file")
         #expect(AFPBackupEngine.sanitizeLocalComponent("manifest.json", fallback: "_file") == "_file")
+    }
+
+    // MARK: - Several Jobs, Failures & Name Collisions
+
+    private func makeManifest(
+        in destination: URL, id: String, jobID: String, status: AFPBackupSnapshotStatus, completedAt: Date
+    ) throws -> AFPBackupSnapshotManifest {
+        let folder = destination.appendingPathComponent(id, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let manifest = AFPBackupSnapshotManifest(
+            id: id, jobID: jobID, jobName: jobID, serverName: "Quadra", volumeName: "HD", remoteSubpath: "/",
+            contentSubdirectory: "HD", snapshotPath: folder.path, previousSnapshotID: nil,
+            startedAt: completedAt, completedAt: completedAt, durationSeconds: 0, status: status,
+            filesCopied: 1, filesSkipped: 0, directoriesCreated: 0, bytesTransferred: 0, totalLogicalBytes: 0,
+            errors: [], entries: []
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(manifest).write(to: folder.appendingPathComponent(AFPBackupSnapshotManifest.manifestFilename))
+        return manifest
+    }
+
+    @Test("Pruning keeps other jobs' snapshots, and a run with errors never removes a clean one")
+    func pruningScope() throws {
+        let dest = try makeTempDir("prune")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let start = Date(timeIntervalSince1970: 1_760_000_000)
+        _ = try makeManifest(in: dest, id: "2025-10-01_000000", jobID: "other", status: .completed, completedAt: start)
+        _ = try makeManifest(in: dest, id: "2025-10-02_000000", jobID: "mine", status: .completed, completedAt: start + 1)
+        let partial = try makeManifest(in: dest, id: "2025-10-03_000000", jobID: "mine", status: .completedWithErrors, completedAt: start + 2)
+
+        AFPBackupEngine.pruneOldSnapshotsSync(in: dest.path, keep: 1, newest: partial)
+        #expect(AFPBackupEngine.listSnapshotsSync(in: dest.path).count == 3)
+
+        let clean = try makeManifest(in: dest, id: "2025-10-04_000000", jobID: "mine", status: .completed, completedAt: start + 3)
+        AFPBackupEngine.pruneOldSnapshotsSync(in: dest.path, keep: 1, newest: clean)
+        #expect(Set(AFPBackupEngine.listSnapshotsSync(in: dest.path).map(\.id)) == ["2025-10-01_000000", clean.id])
+    }
+
+    @Test("Only staging folders that are older than a week are removed")
+    func abandonedStagingFolders() throws {
+        let dest = try makeTempDir("staging")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let old = ".in-progress-" + AFPBackupEngine.formatSnapshotTimestampUTC(now - 8 * 86_400)
+        let recent = ".in-progress-" + AFPBackupEngine.formatSnapshotTimestampUTC(now - 86_400)
+        for name in [old, recent, ".in-progress-notes"] {
+            try FileManager.default.createDirectory(at: dest.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        AFPBackupEngine.removeAbandonedStagingDirectoriesSync(in: dest.path, now: now)
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: dest.path)) == [recent, ".in-progress-notes"])
+    }
+
+    @Test("Remote names that become the same local name get separate files")
+    func collidingNames() {
+        var plan = AFPBackupEngine.LocalPathPlan(directories: [["A"], ["A "], ["A", ".."]])
+        #expect(plan.directoryPaths == ["A", "A (2)", "A/_dir"])
+        #expect(plan.addFile("Read Me", in: []) == "Read Me")
+        #expect(plan.addFile("Read Me ", in: []) == "Read Me (2)")
+        #expect(plan.addFile("read me", in: []) == "read me (3)")
+        #expect(plan.addFile("Note", in: ["A "]) == "A (2)/Note")
+    }
+
+    @Test("When the server goes away, the run fails and keeps the earlier copies", .timeLimit(.minutes(1)))
+    func lostConnection() async throws {
+        let sourceRoot = try makeTempDir("afp-lost-src")
+        let destRoot = try makeTempDir("afp-lost-dst")
+        defer {
+            try? FileManager.default.removeItem(at: sourceRoot)
+            try? FileManager.default.removeItem(at: destRoot)
+        }
+        for name in ["One", "Two", "Three"] {
+            try Data("first \(name)".utf8).write(to: sourceRoot.appendingPathComponent(name))
+        }
+        let (server, serverTask, port) = try await startLoopbackAFPServer(volumeRoot: sourceRoot)
+        defer {
+            Task {
+                await server.stop()
+                serverTask.cancel()
+            }
+        }
+        let job = AFPBackupJobConfig(
+            id: "lost", name: "Lost",
+            transport: AFPBackupTransportConfig(transportType: "tcp", host: "127.0.0.1", port: port),
+            isGuest: true, volumeName: "Macintosh HD", destinationPath: destRoot.path, maxSnapshotsToKeep: 1
+        )
+        let first = try await openGuestSession(port: port)
+        let good = try await AFPBackupEngine.runBackup(session: first, config: job, now: Date(timeIntervalSince1970: 1_760_000_000))
+        await first.disconnect()
+        #expect(good.status == .completed)
+
+        for name in ["One", "Two", "Three"] {
+            try Data("second version of \(name)".utf8).write(to: sourceRoot.appendingPathComponent(name))
+        }
+        let transport = DroppingTransport(port: port, readsBeforeDrop: 1)
+        let second = AFPSession(
+            config: AFPSessionConfig(transport: .tcp(host: "127.0.0.1", port: port), readOnly: true), transport: transport
+        )
+        try await second.connect()
+        try await second.loginGuest()
+        let broken = try await AFPBackupEngine.runBackup(session: second, config: job, now: Date(timeIntervalSince1970: 1_760_100_000))
+        await second.disconnect()
+
+        #expect(broken.status == .failed)
+        #expect(!broken.status.countsAsSuccess)
+        // The good snapshot stays although only one is to be kept.
+        #expect(FileManager.default.fileExists(atPath: good.snapshotPath))
+        // Every file is in the broken-off snapshot too, as the new or the earlier version.
+        let content = URL(fileURLWithPath: broken.snapshotPath).appendingPathComponent(broken.contentSubdirectory)
+        for name in ["One", "Two", "Three"] {
+            let text = String(decoding: try Data(contentsOf: content.appendingPathComponent(name)), as: UTF8.self)
+            #expect(text == "first \(name)" || text == "second version of \(name)")
+        }
+
+        let third = try await openGuestSession(port: port)
+        let recovered = try await AFPBackupEngine.runBackup(session: third, config: job, now: Date(timeIntervalSince1970: 1_760_200_000))
+        await third.disconnect()
+        #expect(recovered.status == .completed)
+        let restored = URL(fileURLWithPath: recovered.snapshotPath).appendingPathComponent(recovered.contentSubdirectory)
+        for name in ["One", "Two", "Three"] {
+            #expect(try Data(contentsOf: restored.appendingPathComponent(name)) == Data("second version of \(name)".utf8))
+        }
+        #expect(!FileManager.default.fileExists(atPath: broken.snapshotPath))
+    }
+
+    @Test("A job that fails is not tried again at every poll")
+    func retryBackoff() async throws {
+        let dest = try makeTempDir("backoff")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let attempts = AttemptCounter()
+        let manager = AFPBackupManager(sessionOpener: { _, _ in
+            await attempts.increment()
+            throw AFPBackupError.connectionFailed("switched off")
+        })
+        _ = try await manager.upsertJob(AFPBackupJobConfig(
+            id: "off", name: "Off", transport: AFPBackupTransportConfig(transportType: "tcp", host: "127.0.0.1", port: 9),
+            isGuest: true, volumeName: "HD", destinationPath: dest.path, interval: .hourly, enabled: true
+        ))
+        let start = Date(timeIntervalSince1970: 1_760_000_000)
+        for (seconds, expected) in [(0.0, 1), (30, 1), (61, 2), (120, 2), (182, 3)] {
+            await manager.runDueJobsIfNeeded(now: start + seconds)
+            #expect(await attempts.count == expected, "after \(seconds) s")
+        }
+    }
+
+    @Test("One unreadable job does not lose the others, and the original file is kept")
+    func unreadableJob() async throws {
+        let dir = try makeTempDir("jobs")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("backups.json")
+        let good = AFPBackupJobConfig(
+            id: "good", name: "Good", transport: AFPBackupTransportConfig(transportType: "tcp", host: "h", port: 548),
+            isGuest: true, volumeName: "HD", destinationPath: "/tmp/x"
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let goodText = String(decoding: try encoder.encode(good), as: UTF8.self)
+        try Data("[{\"id\": 7}, \(goodText)]".utf8).write(to: url)
+
+        let jobs = await AFPBackupManager(configURL: url).listJobs()
+        #expect(jobs.map(\.id) == ["good"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).contains { $0.hasPrefix("backups.json.unreadable-") })
+    }
+
+    @Test("A backup never sends the password unencrypted unless the job asks for it", .timeLimit(.minutes(1)))
+    func cleartextNeedsOptIn() async throws {
+        let sourceRoot = try makeTempDir("afp-clear-src")
+        let destRoot = try makeTempDir("afp-clear-dst")
+        defer {
+            try? FileManager.default.removeItem(at: sourceRoot)
+            try? FileManager.default.removeItem(at: destRoot)
+        }
+        try Data("x".utf8).write(to: sourceRoot.appendingPathComponent("Note"))
+        let config = AFPServerConfig(
+            serverName: "Old Mac", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
+            enableBonjour: false, supportedVersions: ["AFP2.2"], supportedUAMs: ["Cleartxt Passwrd"],
+            transportUAMPolicy: AFPTransportUAMPolicy(tcpUAMs: ["Cleartxt Passwrd"]),
+            allowGuest: false, users: AFPServerConfig.makeUsers(username: "alice", password: "secret")
+        )
+        let server = try await AFPServerCore(config: config, volumes: [
+            LocalFilesystemVolume(name: "Macintosh HD", volumeID: 1, rootPath: sourceRoot, readOnly: true)
+        ])
+        let serverTask = Task<Void, Never> { _ = try? await server.start() }
+        await server.waitUntilListening()
+        defer {
+            Task {
+                await server.stop()
+                serverTask.cancel()
+            }
+        }
+        let port = try #require(await server.boundTCPPort)
+
+        func run(uam: String?) async throws -> AFPBackupSnapshotManifest {
+            try await AFPBackupManager().runAdHocBackup(
+                config: AFPBackupJobConfig(
+                    id: "clear", name: "Clear",
+                    transport: AFPBackupTransportConfig(transportType: "tcp", host: "127.0.0.1", port: port, uam: uam),
+                    isGuest: false, username: "alice", volumeName: "Macintosh HD", destinationPath: destRoot.path
+                ),
+                credentials: AFPBackupCredentials(password: "secret")
+            )
+        }
+        do {
+            _ = try await run(uam: nil)
+            Issue.record("The password was sent unencrypted.")
+        } catch AFPError.cleartextPasswordRequired {
+            // The job owner has to decide.
+        }
+        #expect(try await run(uam: "cleartext").status == .completed)
+    }
+}
+
+private actor AttemptCounter {
+    private(set) var count = 0
+    func increment() { count += 1 }
+}
+
+/// A TCP transport whose connection breaks after a number of FPRead commands.
+private actor DroppingTransport: AFPTransport {
+    private let inner: DSITransport
+    private var readsLeft: Int
+
+    init(port: UInt16, readsBeforeDrop: Int) {
+        inner = DSITransport(host: "127.0.0.1", port: port)
+        readsLeft = readsBeforeDrop
+    }
+
+    func connect() async throws { try await inner.connect() }
+    func disconnect() async { await inner.disconnect() }
+    func getServerStatus() async throws -> Data { try await inner.getServerStatus() }
+    func openSession() async throws { try await inner.openSession() }
+
+    func sendAFPCommand(_ commandData: Data) async throws -> Data {
+        // FPRead is command 27 (Inside AppleTalk, 2nd Ed., page 13-41).
+        if commandData.first == 27 { readsLeft -= 1 }
+        guard readsLeft >= 0 else { throw DSIError.connectionClosed }
+        return try await inner.sendAFPCommand(commandData)
+    }
+
+    func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
+        try await inner.sendAFPWrite(commandData, writeData: writeData)
     }
 }

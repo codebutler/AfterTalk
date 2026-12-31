@@ -276,7 +276,7 @@ struct DiskImageBrowserScreen: Screen {
                 if item.offspringCount == 1 { return "1 item" }
                 return item.offspringCount > 0 ? "\(item.offspringCount) items" : "—"
             }
-            return Formatters.formatSize(item.dataForkLength + item.resourceForkLength)
+            return Formatters.formatSize(item.totalForkLength)
         }()
         let colW = UI.contentRegionAvail.x
         let sizeW = UI.calcTextSize(sizeText).x

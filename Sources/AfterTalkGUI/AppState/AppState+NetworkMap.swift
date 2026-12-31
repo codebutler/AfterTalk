@@ -92,6 +92,8 @@ final class NetworkMapViewState {
     var gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics] = [:]
     /// Background zero-idle-CPU periodic AEP Echo pinger (created lazily and active ONLY when games exist).
     var gameLatencyMonitor: NetworkMapGameLatencyMonitor?
+    /// Last built map, reused while nothing it shows has changed.
+    var builds = NetworkMapBuildCache()
     /// True while offline demo/screenshot latency metrics are seeded (prevents live probing).
     var isGameLatencyDemoSeeded: Bool = false
     /// Change-detection keys so idle render frames perform zero work when game lobbies don't change.
@@ -1331,7 +1333,8 @@ extension AppState {
             gameLatencyByNodeKey: networkMapState.gameLatencyByNodeKey,
             peerFlows: peerFlowInputs
         )
-        let snapshot = NetworkMapSnapshot.build(from: input)
+        networkMapState.builds.update(for: input)
+        let snapshot = networkMapState.builds.snapshot
         syncGameLobbyMonitoring(for: snapshot)
         return snapshot
     }

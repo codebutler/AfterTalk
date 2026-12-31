@@ -1,11 +1,12 @@
 // LiveP2PIntegrationTests.swift
 // AppleTalkP2PTests
 //
-// Full live end-to-end integration test over REAL public Nostr relays (wss://),
-// REAL STUN discovery, REAL WebRTC DataChannel (libdatachannel), REAL NBP discovery,
-// REAL AFPServerCore + REAL AFPClient file download & upload, and live revocation.
+// End-to-end test over a Nostr relay on this computer: WebRTC DataChannel (libdatachannel),
+// NBP discovery, AFPServerCore + AFPClient file download & upload, and revocation.
 //
-// Gated behind `AFTERTALK_LIVE_P2P_TEST=1` so offline CI remains deterministic.
+// It runs only when `AFTERTALK_P2P_TEST_RELAY` names a loopback relay, for example
+// `ws://127.0.0.1:7777`. Tests never contact internet nodes, so any other host is refused and
+// STUN is off.
 
 import Foundation
 import Testing
@@ -15,21 +16,21 @@ import AppleTalkP2P
 import AFPProtocol
 import AFPServer
 
-@Suite("Live Real-Network P2P Integration")
+@Suite("P2P Integration over a Loopback Relay")
 struct LiveP2PIntegrationTests {
 
-    @Test("Real Nostr relays + STUN + WebRTC DataChannel + NBP + AFP download/upload + ACLs + Revocation")
+    @Test("Nostr relay + WebRTC DataChannel + NBP + AFP download/upload + ACLs + Revocation")
     func fullLiveNostrAndAFPEndToEnd() async throws {
-        guard ProcessInfo.processInfo.environment["AFTERTALK_LIVE_P2P_TEST"] == "1" else {
-            return // Skipped unless explicitly opted in with AFTERTALK_LIVE_P2P_TEST=1
-        }
+        guard let relay = ProcessInfo.processInfo.environment["AFTERTALK_P2P_TEST_RELAY"] else { return }
+        let relayHost = URLComponents(string: relay)?.host
+        try #require(relayHost == "127.0.0.1" || relayHost == "localhost", "The test relay must be on this computer")
 
         let aliceID = try NodeIdentity()
         let bobID = try NodeIdentity()
         let aliceStore = TrustStore(storageURL: nil)
         let bobStore = TrustStore(storageURL: nil)
 
-        // Unique run suffix so directory discovery proves we found OUR live Bob on public relays
+        // Unique run suffix so directory discovery proves we found this Bob
         let runTag = String(UUID().uuidString.prefix(6))
         let aliceName = "AliceLive-\(runTag)"
         let bobName = "BobLive-\(runTag)"
@@ -37,15 +38,17 @@ struct LiveP2PIntegrationTests {
         let aliceMgr = P2PManager(
             identity: aliceID,
             trustStore: aliceStore,
-            config: P2PNodeConfig(displayName: aliceName, zoneName: "AliceLive", visibility: .unlisted, powDifficulty: 8)
+            config: P2PNodeConfig(displayName: aliceName, zoneName: "AliceLive", visibility: .unlisted, relays: [relay], powDifficulty: 8),
+            enableSTUN: false
         )
         let bobMgr = P2PManager(
             identity: bobID,
             trustStore: bobStore,
-            config: P2PNodeConfig(displayName: bobName, zoneName: "BobLive", visibility: .discoverable, powDifficulty: 8)
+            config: P2PNodeConfig(displayName: bobName, zoneName: "BobLive", visibility: .discoverable, relays: [relay], powDifficulty: 8),
+            enableSTUN: false
         )
 
-        print("[LIVE] Starting Bob & Alice on real public Nostr relays: \(TrysteroTopics.defaultRelays)")
+        print("[LIVE] Starting Bob & Alice on \(relay)")
         await bobMgr.start()
         await aliceMgr.start()
         defer {
@@ -55,7 +58,7 @@ struct LiveP2PIntegrationTests {
             }
         }
 
-        // 1. Wait for both nodes to connect to at least 1 real public Nostr relay
+        // 1. Wait for both nodes to connect to the relay
         var aliceRelays = 0
         var bobRelays = 0
         for _ in 0..<40 {
@@ -65,8 +68,8 @@ struct LiveP2PIntegrationTests {
             try await Task.sleep(for: .milliseconds(250))
         }
         print("[LIVE] Relay connections: Alice=\(aliceRelays), Bob=\(bobRelays)")
-        #expect(aliceRelays >= 1, "Alice failed to connect to any real public Nostr relay")
-        #expect(bobRelays >= 1, "Bob failed to connect to any real public Nostr relay")
+        #expect(aliceRelays >= 1, "Alice failed to connect to the relay")
+        #expect(bobRelays >= 1, "Bob failed to connect to the relay")
 
         // 2. Re-publish Bob's presence now that Alice is subscribed, and verify real Directory discovery!
         await bobMgr.setVisibility(.discoverable)
@@ -79,10 +82,10 @@ struct LiveP2PIntegrationTests {
             }
             try await Task.sleep(for: .milliseconds(250))
         }
-        print("[LIVE] Directory discovery over real Nostr relays: foundBob=\(foundBobInDir)")
-        #expect(foundBobInDir, "Alice did not discover Bob's signed presence card over real Nostr relays")
+        print("[LIVE] Directory discovery over the relay: foundBob=\(foundBobInDir)")
+        #expect(foundBobInDir, "Alice did not discover Bob's signed presence card over the relay")
 
-        // 3. Alice sends a real X25519-sealed Trust Request to Bob over real Nostr relays!
+        // 3. Alice sends a real X25519-sealed Trust Request to Bob over the relay!
         _ = try await aliceMgr.sendTrustRequest(peerReference: bobID.peerCode, note: "Live Nostr test \(runTag)")
         var bobGotReq = false
         for _ in 0..<30 {
@@ -92,10 +95,10 @@ struct LiveP2PIntegrationTests {
             }
             try await Task.sleep(for: .milliseconds(250))
         }
-        print("[LIVE] Sealed Trust Inbox over real Nostr relays: bobGotReq=\(bobGotReq)")
-        #expect(bobGotReq, "Bob did not receive Alice's sealed Trust Request over real Nostr relays")
+        print("[LIVE] Sealed Trust Inbox over the relay: bobGotReq=\(bobGotReq)")
+        #expect(bobGotReq, "Bob did not receive Alice's sealed Trust Request over the relay")
 
-        // 4. Bob approves Alice -> real pairwise ECDH SDP offer/answer over real Nostr relays -> real WebRTCDataChannelTransport!
+        // 4. Bob approves Alice -> real pairwise ECDH SDP offer/answer over the relay -> real WebRTCDataChannelTransport!
         _ = try await bobMgr.approveRequest(
             peerID: aliceID.peerID,
             permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false),

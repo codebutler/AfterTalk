@@ -68,7 +68,8 @@ struct NodeServer {
         let local = try await node.start()
         let socket = try await node.openSocket(250, capacity: 256)
         let volume = MemoryVolume(name: "Shared", volumeID: 1, files: files)
-        let config = AFPServerConfig(serverName: name, interface: "node", localNode: local.node, network: local.network, sessionTiming: timing)
+        let config = AFPServerConfig(serverName: name, interface: "node", localNode: local.node, network: local.network, sessionTiming: timing,
+                                     volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
         let core = try await AFPServerCore(config: config, volumes: [volume], ioFactory: { socket })
         try socket.registerNBPName(object: name, type: "AFPServer", zone: "*")
         let task = Task { try await core.start() }

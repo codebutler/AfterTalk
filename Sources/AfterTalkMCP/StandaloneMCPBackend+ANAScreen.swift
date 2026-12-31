@@ -38,7 +38,7 @@ extension StandaloneMCPBackend {
 
         do {
             let machineKey = "ana:\(managed.target)"
-            let timeoutDur = Duration.milliseconds(max(500, Int((timeoutSeconds * 1000.0).rounded())))
+            let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 500)
             let capture = try await coordinator.withExclusiveAccess(for: machineKey) {
                 try await managed.session.captureScreenshot(
                     controlMode: controlMode ? .controlShared : .observe,
@@ -231,7 +231,7 @@ extension StandaloneMCPBackend {
                     try? await Task.sleep(for: .milliseconds(settleMs))
                     let shot = try await managed.session.captureScreenshot(
                         controlMode: .controlShared,
-                        timeout: Duration.milliseconds(max(500, Int((timeoutSeconds * 1000.0).rounded()))),
+                        timeout: MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 500),
                         maxWidth: maxWidth,
                         maxHeight: maxHeight,
                         keepObserving: shouldPersist,

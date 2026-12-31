@@ -85,6 +85,11 @@ public enum RetroProxyDefaults {
     public static let tlsBindHost = "0.0.0.0"
     /// Default ring buffer capacity for ``RetroProxyLogBuffer``.
     public static let logBufferCapacity = 200
+    /// Ports a client may reach with `CONNECT`: HTTPS (443, 8443) and NNTPS (563). Other ports
+    /// would turn the proxy into a general relay, for example for SMTP (RFC 9110 §9.3.6).
+    public static let connectPorts: Set<UInt16> = [443, 563, 8443]
+    /// Most client connections served at once.
+    public static let maxClientConnections = 128
 }
 
 /// Validation errors thrown when building ``RetroHTTPProxyConfiguration`` or ``TLSBridgeForwardRule`` sets.
@@ -256,6 +261,14 @@ public struct RetroHTTPProxyConfiguration: Codable, Sendable, Equatable {
     /// Base URL for Wayback Machine archive lookups (defaults to
     /// `"https://web.archive.org"`; overrideable for offline loopback tests).
     public var waybackBaseURL: String
+    /// Lets clients reach services on this computer itself and link-local addresses through the
+    /// proxy. Off by default: such services often trust every connection from this computer.
+    public var allowLocalDestinations: Bool
+    /// Serves clients from the whole Internet, not only this computer, private address ranges
+    /// and directly attached networks.
+    public var allowPublicClients: Bool
+    /// Destination ports accepted for `CONNECT` tunnels.
+    public var allowedConnectPorts: Set<UInt16>
 
     /// Creates a new ``RetroHTTPProxyConfiguration`` with vintage-browser defaults.
     public init(
@@ -269,7 +282,10 @@ public struct RetroHTTPProxyConfiguration: Codable, Sendable, Equatable {
         allowInsecureUpstreamTLS: Bool = false,
         maxBodyBytes: Int = 32 * 1024 * 1024,
         connectTimeoutSeconds: Int = 20,
-        waybackBaseURL: String = "https://web.archive.org"
+        waybackBaseURL: String = "https://web.archive.org",
+        allowLocalDestinations: Bool = false,
+        allowPublicClients: Bool = false,
+        allowedConnectPorts: Set<UInt16> = RetroProxyDefaults.connectPorts
     ) {
         self.bindHost = bindHost
         self.port = port
@@ -282,6 +298,9 @@ public struct RetroHTTPProxyConfiguration: Codable, Sendable, Equatable {
         self.maxBodyBytes = maxBodyBytes
         self.connectTimeoutSeconds = connectTimeoutSeconds
         self.waybackBaseURL = waybackBaseURL
+        self.allowLocalDestinations = allowLocalDestinations
+        self.allowPublicClients = allowPublicClients
+        self.allowedConnectPorts = allowedConnectPorts
     }
 }
 

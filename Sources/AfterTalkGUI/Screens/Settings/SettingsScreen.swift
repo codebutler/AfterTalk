@@ -396,7 +396,7 @@ struct SettingsScreen: Screen {
         case .p2p:
             if p2p.snapshot.isRunning { return .running }
             if p2p.isStarting { return .starting }
-            if !p2p.errorMessage.isEmpty { return .error }
+            if !p2p.statusError.isEmpty { return .error }
             return .stopped
         case .router:
             if router.isRunning { return .running }

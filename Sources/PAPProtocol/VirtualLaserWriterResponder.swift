@@ -50,8 +50,12 @@ public struct VirtualLaserWriterState: Sendable {
     }
 
     /// Record completed printed pages so `statusdict/pagecount` advances realistically.
+    ///
+    /// `count` originates from the client's `%%Pages:` comment (*Inside AppleTalk* Ch. 14
+    /// p. 14-27), so the addition saturates instead of trapping on `Int` overflow.
     public mutating func recordPrintedPages(_ count: Int) {
-        pageCount += max(1, count)
+        let (sum, overflow) = pageCount.addingReportingOverflow(max(1, count))
+        pageCount = overflow ? Int.max : sum
     }
 
     /// Determine whether `data` is a LaserWriter Utility query, `exitserver` administrative job,
@@ -301,8 +305,25 @@ public struct VirtualLaserWriterState: Sendable {
                     stack.append(.real(a / b))
                 }
             case "idiv":
-                if let b = popNumber(&stack), let a = popNumber(&stack), Int(b) != 0 {
-                    stack.append(.int(Int(a) / Int(b)))
+                // PLRM §8.2 `idiv`: integer quotient truncated toward zero. `Int(Double)` traps
+                // on NaN, infinity and out-of-range magnitudes, and `Int.min / -1` overflows, so
+                // unrepresentable operands or results report a PostScript error instead.
+                if let b = popNumber(&stack), let a = popNumber(&stack) {
+                    guard let ai = Int(exactly: a.rounded(.towardZero)),
+                          let bi = Int(exactly: b.rounded(.towardZero)) else {
+                        output += "%%[ Error: rangecheck; OffendingCommand: idiv ]%%\r"
+                        return output
+                    }
+                    guard bi != 0 else {
+                        output += "%%[ Error: undefinedresult; OffendingCommand: idiv ]%%\r"
+                        return output
+                    }
+                    let (quotient, overflow) = ai.dividedReportingOverflow(by: bi)
+                    guard !overflow else {
+                        output += "%%[ Error: undefinedresult; OffendingCommand: idiv ]%%\r"
+                        return output
+                    }
+                    stack.append(.int(quotient))
                 }
             case "=":
                 if let top = stack.popLast() {

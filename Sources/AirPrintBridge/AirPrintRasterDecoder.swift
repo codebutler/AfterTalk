@@ -56,6 +56,8 @@ public enum AirPrintRasterError: Error, Equatable, Sendable, CustomStringConvert
     case truncatedData
     case invalidDimensions(width: Int, height: Int)
     case unsupportedColorFormat(colorSpace: UInt32, bitsPerPixel: Int)
+    /// The job has more pages or pixels than its ``RasterJobLimits`` allow.
+    case jobTooLarge
 
     public var description: String {
         switch self {
@@ -69,6 +71,8 @@ public enum AirPrintRasterError: Error, Equatable, Sendable, CustomStringConvert
             return "Invalid or out-of-bounds raster page dimensions \(w)x\(h)."
         case .unsupportedColorFormat(let cs, let bpp):
             return "Unsupported raster color format (colorSpace=\(cs), bitsPerPixel=\(bpp))."
+        case .jobTooLarge:
+            return "Raster print job has too many pages or pixels."
         }
     }
 }
@@ -109,8 +113,9 @@ public enum AppleURFCodec {
     public static let pageHeaderLength = 32
     /// Maximum single-page dimension accepted to prevent OOM on corrupt headers.
     public static let maxDimension = 20_000
-    /// Maximum total pixel count per page (~120 MP, > 600 DPI 11x17").
-    public static let maxPixelsPerPage = 120_000_000
+    /// Maximum total pixel count per page: 11 x 17 inches at 600 dpi. The largest page the
+    /// bridge advertises (`media-supported`, `printer-resolution-supported`) is US Legal at 300 dpi.
+    public static let maxPixelsPerPage = 6_600 * 10_200
 
     /// Returns `true` when `data` begins with the 8-byte `"UNIRAST\0"` magic.
     public static func isURF(_ data: Data) -> Bool {
@@ -118,7 +123,24 @@ public enum AppleURFCodec {
     }
 
     /// Decode an Apple Raster (`image/urf`) byte stream into one or more RGBA ``RasterPage`` values.
+    ///
+    /// All pages stay in memory, so this throws ``AirPrintRasterError/jobTooLarge`` beyond
+    /// `RasterJobLimits.collected`. Use ``decode(_:limits:onPage:)`` for untrusted jobs.
     public static func decode(_ data: Data) throws -> [RasterPage] {
+        var pages: [RasterPage] = []
+        try decode(data, limits: .collected) { pages.append($0) }
+        return pages
+    }
+
+    /// Decode an Apple Raster (`image/urf`) byte stream one page at a time.
+    ///
+    /// PackBits repeat codes describe a whole blank page in a few bytes, so the stream length
+    /// does not bound the decoded size; `limits` does.
+    public static func decode(
+        _ data: Data,
+        limits: RasterJobLimits,
+        onPage: (RasterPage) throws -> Void
+    ) throws {
         let bytes = Array(data)
         guard bytes.count >= fileHeaderLength else {
             throw AirPrintRasterError.truncatedHeader
@@ -130,10 +152,10 @@ public enum AppleURFCodec {
         let rawDeclaredPages = readUInt32BE(bytes, at: 8)
         let declaredPages = Int(exactly: rawDeclaredPages) ?? Int.max
         var cursor = fileHeaderLength
-        var pages: [RasterPage] = []
+        var budget = RasterJobBudget(limits: limits)
 
         while cursor < bytes.count {
-            if declaredPages > 0 && pages.count >= declaredPages {
+            if declaredPages > 0 && budget.pageCount >= declaredPages {
                 break
             }
             guard cursor + pageHeaderLength <= bytes.count else {
@@ -177,6 +199,9 @@ public enum AppleURFCodec {
 
             // White fill byte for `0x80` EOL marker: 0x00 (no ink) for CMYK, 0xFF (full white) for luminance/RGB.
             let whiteFillByte: UInt8 = (colorSpace == .deviceCMYK) ? 0x00 : 0xFF
+            guard budget.reservePage(width: width, height: height) else {
+                throw AirPrintRasterError.jobTooLarge
+            }
             var page = RasterPage(width: width, height: height, dpiX: dpi, dpiY: dpi)
             var scanline = [UInt8](repeating: whiteFillByte, count: width * bytesPerPixel)
 
@@ -252,10 +277,8 @@ public enum AppleURFCodec {
                 y += rowsToEmit
             }
 
-            pages.append(page)
+            try onPage(page)
         }
-
-        return pages
     }
 
     /// Encode one or more RGBA ``RasterPage`` values into an Apple Raster (`image/urf`) stream.
@@ -437,7 +460,21 @@ public enum PWGRasterCodec {
     }
 
     /// Decode a PWG 5102.4 (`image/pwg-raster`) byte stream into RGBA ``RasterPage`` values.
+    ///
+    /// All pages stay in memory, so this throws ``AirPrintRasterError/jobTooLarge`` beyond
+    /// `RasterJobLimits.collected`. Use ``decode(_:limits:onPage:)`` for untrusted jobs.
     public static func decode(_ data: Data) throws -> [RasterPage] {
+        var pages: [RasterPage] = []
+        try decode(data, limits: .collected) { pages.append($0) }
+        return pages
+    }
+
+    /// Decode a PWG 5102.4 (`image/pwg-raster`) byte stream one page at a time, within `limits`.
+    public static func decode(
+        _ data: Data,
+        limits: RasterJobLimits,
+        onPage: (RasterPage) throws -> Void
+    ) throws {
         let bytes = Array(data)
         guard bytes.count >= 4 else {
             throw AirPrintRasterError.truncatedHeader
@@ -453,7 +490,7 @@ public enum PWGRasterCodec {
         }
 
         var cursor = 4
-        var pages: [RasterPage] = []
+        var budget = RasterJobBudget(limits: limits)
 
         while cursor < bytes.count {
             guard cursor + pageHeaderLength <= bytes.count else {
@@ -513,6 +550,9 @@ public enum PWGRasterCodec {
                 throw AirPrintRasterError.unsupportedColorFormat(colorSpace: rawColorSpace, bitsPerPixel: bitsPerPixel)
             }
 
+            guard budget.reservePage(width: width, height: height) else {
+                throw AirPrintRasterError.jobTooLarge
+            }
             var page = RasterPage(width: width, height: height, dpiX: dpiX, dpiY: dpiY)
             var lineBuf = [UInt8](repeating: 0, count: bytesPerLine)
 
@@ -582,10 +622,8 @@ public enum PWGRasterCodec {
                 y += rowsToEmit
             }
 
-            pages.append(page)
+            try onPage(page)
         }
-
-        return pages
     }
 
     /// Encode one or more RGBA ``RasterPage`` values into a big-endian PWG 5102.4 (`RaS2`) stream.

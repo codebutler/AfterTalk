@@ -65,6 +65,25 @@ extension AFPSessionHandler {
         do {
             let (directoryID, path) = try await resolve(entry, requestDirectoryID, pathname)
             guard !path.isEmpty else { return .error(AFPServerResultCode.objectTypeErr.rawValue) }
+            var fileInfo = try await entry.volume.getFileDirParams(directoryID: directoryID, path: path)
+            // Inside AppleTalk p. 13-118: ObjectTypeErr, "Input parameters point to a directory."
+            guard !fileInfo.isDirectory else { return r(.objectTypeErr) }
+
+            guard let forkRef = allocateForkRef() else { return r(.tooManyFilesOpen) }
+            let syncKey = AFPByteRangeLockTable.ForkKey(
+                volumeID: entry.volumeID, item: fileInfo, isResourceFork: isResourceFork, encoding: config.macEncoding
+            )
+            guard shared.byteRangeLocks.open(forkKey: syncKey, sessionID: id, forkRef: forkRef, accessMode: accessMode) else {
+                // Inside AppleTalk p. 13-118: with DenyConflict "the server returns 0 for the
+                // OForkRefNum and also returns the requested parameters so that the user can
+                // determine whether he or she is the one who has the fork open."
+                var reply = Data()
+                reply.append(contentsOf: bitmap.bigEndianBytes)
+                reply.append(contentsOf: UInt16(0).bigEndianBytes)
+                reply.append(fileParameters(item: fileInfo, bitmap: bitmap, isReadOnlyVolume: isReadOnly(entry)))
+                return AFPServerResponse(errorCode: AFPServerResultCode.denyConflict.rawValue, payload: reply)
+            }
+            openedRef = forkRef
             let handle = try await entry.volume.openFork(
                 directoryID: directoryID,
                 path: path,
@@ -75,20 +94,19 @@ extension AFPSessionHandler {
             // Re-verify the volume is still open and mounted after suspension so a concurrent
             // `invalidateVolume` / live share removal never leaves an orphaned fork handle.
             guard openVolumes.contains(entry.volumeID), shared.volume(id: entry.volumeID) != nil else {
+                shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef)
                 try? await handle.close()
                 return r(.paramErr)
             }
 
-            let forkRef = allocateForkRef()
-            openedRef = forkRef
             openForks[forkRef] = OpenFork(
                 volumeID: entry.volumeID, volume: entry.volume, handle: handle, isResourceFork: isResourceFork,
-                canRead: wantsRead, canWrite: wantsWrite, directoryID: directoryID, path: path
+                canRead: wantsRead, canWrite: wantsWrite, directoryID: directoryID, path: path,
+                syncKey: syncKey
             )
 
             // Build response with file parameters in bitmap order via shared fileParameters encoder
             // (handles AFP 1.1/2.x ProDOSInfo and AFP 3.x UTF8Name, ExtDataForkLen, ExtRsrcForkLen, UnixPrivs).
-            var fileInfo = try await entry.volume.getFileDirParams(directoryID: directoryID, path: path)
             let liveForkLength = try await handle.getLength()
             if isResourceFork {
                 fileInfo.resourceForkLength = liveForkLength
@@ -109,8 +127,11 @@ extension AFPSessionHandler {
             logger.error("OpenFork failed: \(error)")
             // A fork opened before the failure is closed again: the client
             // never learnt its reference.
-            if let ref = openedRef, let fork = openForks.removeValue(forKey: ref) {
-                try? await fork.handle.close(reason: .cleanup)
+            if let ref = openedRef {
+                shared.byteRangeLocks.release(sessionID: id, forkRef: ref)
+                if let fork = openForks.removeValue(forKey: ref) {
+                    try? await fork.handle.close(reason: .cleanup)
+                }
             }
             return failure(error, default: .objectNotFound)
         }
@@ -258,12 +279,7 @@ extension AFPSessionHandler {
             // the truncated/affected range (or any range past the new EOF), return kFPLockErr (-5013).
             let currentLength = try await fork.handle.getLength()
             if forkLength < currentLength {
-                let forkKey = AFPByteRangeLockTable.ForkKey(
-                    volumeID: fork.volume.volumeID,
-                    directoryID: fork.directoryID,
-                    foldedPath: config.macEncoding.foldKey(fork.path),
-                    isResourceFork: fork.isResourceFork
-                )
+                let forkKey = fork.syncKey
                 if shared.byteRangeLocks.hasConflictingLock(
                     forkKey: forkKey,
                     sessionID: id,
@@ -329,8 +345,19 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
+        // Inside AppleTalk p. 13-123: "Fork was not opened for read access." Without this, an
+        // open asking for no access would read past another user's deny-read.
+        guard fork.canRead else { return r(.accessDenied) }
+
         do {
-            var data = try await fork.handle.read(offset: offset, length: actualCount)
+            // Inside AppleTalk p. 13-124: a read ends at the first byte locked by another open
+            // fork, returning what precedes it with kFPLockErr (-5013).
+            let lockedAt = shared.byteRangeLocks.firstConflict(
+                forkKey: fork.syncKey, sessionID: id, forkRef: forkRef, start: offset, length: Int64(actualCount)
+            )
+            if lockedAt == offset { return r(.lockErr) }
+            let readCount = lockedAt.map { Int32($0 - offset) } ?? actualCount
+            var data = try await fork.handle.read(offset: offset, length: readCount)
 
             if data.isEmpty && reqCount > 0 {
                 // Read at/past EOF with nothing to return
@@ -352,9 +379,12 @@ extension AFPSessionHandler {
             // Check if we hit EOF during this read (read less than requested)
             let forkLength = try await fork.handle.getLength()
             let newOffset = offset + Int64(data.count)
-            if data.count < Int(actualCount) && newOffset >= forkLength {
+            if data.count < Int(readCount) && newOffset >= forkLength {
                 logger.debug("Read hit EOF: returned \(data.count) bytes, fork length=\(forkLength)")
                 return AFPServerResponse(errorCode: AFPServerResultCode.eofErr.rawValue, payload: data)
+            }
+            if lockedAt != nil {
+                return AFPServerResponse(errorCode: AFPServerResultCode.lockErr.rawValue, payload: data)
             }
 
             return .success(data)
@@ -430,6 +460,12 @@ extension AFPSessionHandler {
                 return .error(AFPServerResultCode.paramErr.rawValue)
             }
             let writeSlice = data.count > Int(reqCount) ? Data(data.prefix(Int(reqCount))) : data
+            // Inside AppleTalk p. 13-145: if part of the range is locked by another open fork,
+            // kFPLockErr (-5013) and nothing is written.
+            guard !shared.byteRangeLocks.hasConflictingLock(
+                forkKey: fork.syncKey, sessionID: id, forkRef: forkRef,
+                start: actualOffset, length: Int64(writeSlice.count)
+            ) else { return r(.lockErr) }
             let written = try await fork.handle.write(offset: actualOffset, data: writeSlice)
 
             // Response: last written offset (4 bytes)
@@ -527,12 +563,7 @@ extension AFPSessionHandler {
             resolvedLength = Int64(signedLen)
         }
 
-        let forkKey = AFPByteRangeLockTable.ForkKey(
-            volumeID: fork.volume.volumeID,
-            directoryID: fork.directoryID,
-            foldedPath: MacRomanFastRelString.foldKey(fork.path),
-            isResourceFork: fork.isResourceFork
-        )
+        let forkKey = fork.syncKey
 
         if isUnlock {
             let rc = shared.byteRangeLocks.unlock(
@@ -589,6 +620,7 @@ extension AFPSessionHandler {
         guard let (fork, _) = await openForkEntry(forkRef) else {
             return r(.paramErr)
         }
+        guard fork.canRead else { return r(.accessDenied) }
         if reqCount == 0 {
             return .success(Data())
         }
@@ -597,14 +629,24 @@ extension AFPSessionHandler {
         let actualCount = Int32(min(reqCount, maxRead))
 
         do {
-            let data = try await fork.handle.read(offset: offset, length: actualCount)
+            // Inside AppleTalk p. 13-124: a read ends at the first byte locked by another open
+            // fork, returning what precedes it with kFPLockErr (-5013).
+            let lockedAt = shared.byteRangeLocks.firstConflict(
+                forkKey: fork.syncKey, sessionID: id, forkRef: forkRef, start: offset, length: Int64(actualCount)
+            )
+            if lockedAt == offset { return r(.lockErr) }
+            let readCount = lockedAt.map { Int32($0 - offset) } ?? actualCount
+            let data = try await fork.handle.read(offset: offset, length: readCount)
             if data.isEmpty {
                 return r(.eofErr)
             }
             let forkLength = try await fork.handle.getLength()
             let newOffset = offset + Int64(data.count)
-            if data.count < Int(actualCount) && newOffset >= forkLength {
+            if data.count < Int(readCount) && newOffset >= forkLength {
                 return AFPServerResponse(errorCode: AFPServerResultCode.eofErr.rawValue, payload: data)
+            }
+            if lockedAt != nil {
+                return AFPServerResponse(errorCode: AFPServerResultCode.lockErr.rawValue, payload: data)
             }
             return .success(data)
         } catch {
@@ -667,6 +709,12 @@ extension AFPSessionHandler {
             let writeSlice = Int64(rawData.count) > reqCount
                 ? Data(rawData.prefix(Int(reqCount)))
                 : rawData
+            // Inside AppleTalk p. 13-145: if part of the range is locked by another open fork,
+            // kFPLockErr (-5013) and nothing is written.
+            guard !shared.byteRangeLocks.hasConflictingLock(
+                forkKey: fork.syncKey, sessionID: id, forkRef: forkRef,
+                start: actualOffset, length: Int64(writeSlice.count)
+            ) else { return r(.lockErr) }
             let written = try await fork.handle.write(offset: actualOffset, data: writeSlice)
             return .success(Data(written.bigEndianBytes))
         } catch {
@@ -760,12 +808,7 @@ extension AFPSessionHandler {
             resolvedLength = signedLen
         }
 
-        let forkKey = AFPByteRangeLockTable.ForkKey(
-            volumeID: fork.volume.volumeID,
-            directoryID: fork.directoryID,
-            foldedPath: MacRomanFastRelString.foldKey(fork.path),
-            isResourceFork: fork.isResourceFork
-        )
+        let forkKey = fork.syncKey
 
         if isUnlock {
             let rc = shared.byteRangeLocks.unlock(
@@ -819,14 +862,9 @@ extension AFPSessionHandler {
                     if existing.isDirectory {
                         return r(.objectTypeErr)
                     }
-                    // Reject hard create with kFPFileBusy (-5010) if any open fork in this session
-                    // currently references the target file (Inside AppleTalk p. 13-69).
-                    let isOpen = openForks.values.contains { fork in
-                        fork.volumeID == entry.volumeID
-                            && fork.directoryID == directory
-                            && MacRomanFastRelString.equal(fork.path, name)
-                    }
-                    if isOpen {
+                    // Reject hard create with kFPFileBusy (-5010) if any session has the target
+                    // file open (Inside AppleTalk p. 13-69).
+                    if shared.byteRangeLocks.isOpen(volumeID: entry.volumeID, item: existing, encoding: config.macEncoding) {
                         return r(.fileBusy)
                     }
                     // Delete existing file (clearing both forks, FinderInfo, attributes, and
@@ -875,6 +913,12 @@ extension AFPSessionHandler {
             guard !(name.isEmpty && directory == 2) else { return .error(AFPServerResultCode.accessDenied.rawValue) }
             guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             logger.debug("Delete: vol=\(entry.volumeID) dir=\(directory)")
+            // Inside AppleTalk p. 13-71: a file to be deleted "must not be currently open by any
+            // user or a FileBusy result code is returned."
+            let item = try await entry.volume.getFileDirParams(directoryID: directory, path: name)
+            guard item.isDirectory
+                || !shared.byteRangeLocks.isOpen(volumeID: entry.volumeID, item: item, encoding: config.macEncoding)
+            else { return r(.fileBusy) }
             try await entry.volume.delete(directoryID: directory, path: name)
             shared.noteCatalogMutation(volumeID: entry.volumeID)
             return .success()
@@ -989,22 +1033,58 @@ extension AFPSessionHandler {
             let needed = UInt64(max(0, file.dataForkLength)) + UInt64(max(0, file.resourceForkLength))
             guard try await destination.volume.getVolumeInfo().freeBytes >= needed else { return r(.diskFull) }
             let name = newName ?? file.name
-            try await destination.volume.createFile(directoryID: parent.nodeID, name: name)
+            // Inside AppleTalk p. 13-64: "The server tries to open the source file for Read,
+            // DenyWrite access. If this fails, the server returns a DenyConflict result code."
+            // Both forks are held that way until the copy is done.
+            var held: [UInt16] = []
+            defer { for ref in held { shared.byteRangeLocks.release(sessionID: id, forkRef: ref) } }
+            guard let ref = allocateForkRef() else { return r(.tooManyFilesOpen) }
             for resource in [false, true] {
-                try await copyFork(from: source.volume, file: file, resource: resource, to: destination.volume, parent: parent.nodeID, name: name)
+                let key = AFPByteRangeLockTable.ForkKey(
+                    volumeID: source.volumeID, item: file, isResourceFork: resource, encoding: config.macEncoding
+                )
+                guard shared.byteRangeLocks.open(
+                    forkKey: key, sessionID: id, forkRef: ref, accessMode: Self.readAccess | Self.denyWrite
+                ) else { return r(.denyConflict) }
+                held = [ref]
             }
-            var params = SettableFileDirParams()
-            params.bitmap = SettableFileDirParams.creationDateBit | SettableFileDirParams.modificationDateBit
-                | SettableFileDirParams.finderInfoBit
-            params.creationDate = file.creationDate
-            params.modificationDate = file.modificationDate
-            params.finderInfo = file.finderInfo
-            try await destination.volume.setFileDirParams(directoryID: parent.nodeID, path: name, params: params)
+            try await destination.volume.createFile(directoryID: parent.nodeID, name: name)
+            do {
+                try await copyContents(of: file, from: source.volume, to: destination.volume, parent: parent.nodeID, name: name)
+            } catch {
+                // Not half a copy under the full copy's name.
+                try? await destination.volume.delete(directoryID: parent.nodeID, path: name)
+                throw error
+            }
             shared.noteCatalogMutation(volumeID: destination.volumeID)
             return .success()
         } catch {
             return failure(error)
         }
+    }
+
+    /// Both forks, then the Finder info, attributes and dates (dates last: writing changes them).
+    private func copyContents(
+        of file: ServerFileInfo, from source: any AFPServerVolume, to destination: any AFPServerVolume,
+        parent: UInt32, name: String
+    ) async throws {
+        for resource in [false, true] {
+            try await copyFork(from: source, file: file, resource: resource, to: destination, parent: parent, name: name)
+        }
+        var params = SettableFileDirParams()
+        params.bitmap = SettableFileDirParams.creationDateBit | SettableFileDirParams.modificationDateBit
+            | SettableFileDirParams.finderInfoBit
+        params.creationDate = file.creationDate
+        params.modificationDate = file.modificationDate
+        params.finderInfo = file.finderInfo
+        // The attributes a client may set (*Inside AppleTalk* p. 13-20), not the server's own
+        // DAlreadyOpen and RAlreadyOpen (bits 3 and 4); bit 15 means set rather than clear.
+        let attributes = file.attributes & 0x7FE7
+        if attributes != 0 {
+            params.bitmap |= SettableFileDirParams.attributesBit
+            params.attributes = attributes | 0x8000
+        }
+        try await destination.setFileDirParams(directoryID: parent, path: name, params: params)
     }
 
     private func copyFork(
@@ -1029,7 +1109,8 @@ extension AFPSessionHandler {
             let chunk: Int32 = 64 * 1024
             while offset < length {
                 let data = try await input.read(offset: offset, length: chunk)
-                if data.isEmpty { break }
+                // The source ended before the length it reported: not a complete copy.
+                if data.isEmpty { throw AFPVolumeError(.miscErr, "source shrank during the copy") }
                 _ = try await output.write(offset: offset, data: data)
                 offset += Int64(data.count)
             }

@@ -679,7 +679,8 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
             self.busSubscriptionID = sub.id
             stream = sub.stream
         } else {
-            let (s, continuation) = AsyncStream.makeStream(of: Data.self)
+            // Past this the newest are dropped, like a full receive ring.
+            let (s, continuation) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingOldest(1024))
             self.socketStreamContinuation = continuation
 
             let sock = LToUDPMulticastSocket()
@@ -964,6 +965,8 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
                     cont.resume(returning: self.pendingDatagrams.removeFirst())
                     return
                 }
+                // Only one reader can wait; a second one ends the first's wait early.
+                self.readWaiter?.resume(returning: nil)
                 self.readWaiter = cont
                 Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(20))

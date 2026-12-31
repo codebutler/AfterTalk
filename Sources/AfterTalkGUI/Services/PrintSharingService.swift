@@ -85,24 +85,24 @@ private struct PersistedPrintSharingConfig: Codable {
     var destinationKind: Int32
     var outputDirectory: String
     var cupsPrinterName: String
-    var enableLPR: Bool?
-    var lprPort: String?
-    var enableLaserWriter: Bool?
-    var enableImageWriterII: Bool?
-    var enableImageWriterLQ: Bool?
-    var enableDeskWriter: Bool?
-    var enableStyleWriter: Bool?
-    var imageWriterGreenBar: Bool?
-    var autoStart: Bool?
+    var enableLPR: Bool
+    var lprPort: String
+    var enableLaserWriter: Bool
+    var enableImageWriterII: Bool
+    var enableImageWriterLQ: Bool
+    var enableDeskWriter: Bool
+    var enableStyleWriter: Bool
+    var imageWriterGreenBar: Bool
+    var autoStart: Bool
     // AirPrint / IPP 2.0 Bridge persisted settings
-    var enableAirPrintBridge: Bool?
-    var airPrintBindHost: String?
-    var airPrintPort: String?
-    var airPrintEnableBonjour: Bool?
-    var airPrintInterface: String?
-    var airPrintZone: String?
-    var airPrintPrinters: [AirPrintBridgedPrinterConfig]?
-    var autoStartAirPrint: Bool?
+    var enableAirPrintBridge: Bool
+    var airPrintBindHost: String
+    var airPrintPort: String
+    var airPrintEnableBonjour: Bool
+    var airPrintInterface: String
+    var airPrintZone: String
+    var airPrintPrinters: [AirPrintBridgedPrinterConfig]
+    var autoStartAirPrint: Bool
 }
 
 @MainActor
@@ -291,24 +291,24 @@ final class PrintSharingService {
         }
         outputDirectory = cfg.outputDirectory
         cupsPrinterName = cfg.cupsPrinterName
-        enableLPR = cfg.enableLPR ?? false
-        lprPort = cfg.lprPort ?? "\(LPRConstants.defaultPort)"
-        enableLaserWriter = cfg.enableLaserWriter ?? true
-        enableImageWriterII = cfg.enableImageWriterII ?? false
-        enableImageWriterLQ = cfg.enableImageWriterLQ ?? false
-        enableDeskWriter = cfg.enableDeskWriter ?? false
-        enableStyleWriter = cfg.enableStyleWriter ?? false
-        imageWriterGreenBar = cfg.imageWriterGreenBar ?? false
-        autoStart = cfg.autoStart ?? false
+        enableLPR = cfg.enableLPR
+        lprPort = cfg.lprPort
+        enableLaserWriter = cfg.enableLaserWriter
+        enableImageWriterII = cfg.enableImageWriterII
+        enableImageWriterLQ = cfg.enableImageWriterLQ
+        enableDeskWriter = cfg.enableDeskWriter
+        enableStyleWriter = cfg.enableStyleWriter
+        imageWriterGreenBar = cfg.imageWriterGreenBar
+        autoStart = cfg.autoStart
 
-        enableAirPrintBridge = cfg.enableAirPrintBridge ?? false
-        airPrintBindHost = cfg.airPrintBindHost ?? AirPrintBridgeConfiguration.Defaults.bindHost
-        airPrintPort = cfg.airPrintPort ?? "\(AirPrintBridgeConfiguration.Defaults.port)"
-        airPrintEnableBonjour = cfg.airPrintEnableBonjour ?? AirPrintBridgeConfiguration.Defaults.enableBonjour
-        airPrintInterface = cfg.airPrintInterface ?? ""
-        airPrintZone = cfg.airPrintZone ?? AirPrintBridgeConfiguration.Defaults.zone
-        airPrintPrinters = AirPrintBridgeConfiguration.deduplicateSlugs(cfg.airPrintPrinters ?? [])
-        autoStartAirPrint = cfg.autoStartAirPrint ?? false
+        enableAirPrintBridge = cfg.enableAirPrintBridge
+        airPrintBindHost = cfg.airPrintBindHost
+        airPrintPort = cfg.airPrintPort
+        airPrintEnableBonjour = cfg.airPrintEnableBonjour
+        airPrintInterface = cfg.airPrintInterface
+        airPrintZone = cfg.airPrintZone
+        airPrintPrinters = AirPrintBridgeConfiguration.deduplicateSlugs(cfg.airPrintPrinters)
+        autoStartAirPrint = cfg.autoStartAirPrint
         if !airPrintPrinters.isEmpty {
             selectedAirPrintPrinterIndex = 0
         }

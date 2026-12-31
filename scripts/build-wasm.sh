@@ -34,7 +34,6 @@ if (( opt_bytes > 15000000 )); then
   exit 1
 fi
 
-node --check scripts/wasm/web/p2p-client.js
 node scripts/wasm/test/sizes.mjs "$out/AfterTalkEmbed.raw.wasm" "$out/AfterTalkEmbed.wasm"
 
 # Run the six independent in-memory Node.js WASI station proofs in parallel,

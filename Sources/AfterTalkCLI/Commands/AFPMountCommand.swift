@@ -10,6 +10,7 @@ import AFPProtocol
 import AFPSession
 import AFPFuse
 import Shared
+import Utilities
 import AppleTalkCore
 
 #if os(Linux)
@@ -66,10 +67,7 @@ struct AFPMountCommand: AsyncParsableCommand {
     @Option(name: .shortAndLong, help: "Username for authentication")
     var user: String?
 
-    @Option(name: [.customShort("P"), .long], help: "Password (prefer --password-stdin or AFTERTALK_PASSWORD env var)")
-    var pass: String?
-
-    @Flag(name: .long, help: "Read password from stdin")
+    @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD)")
     var passwordStdin: Bool = false
 
     @Flag(name: .shortAndLong, help: "Connect as guest")
@@ -78,8 +76,8 @@ struct AFPMountCommand: AsyncParsableCommand {
     @Option(name: .shortAndLong, help: "Volume name to mount (auto-selected if server has only one)")
     var volume: String?
 
-    @Option(name: .long, help: "Volume password (if the volume requires one)")
-    var volumePassword: String?
+    @Flag(name: .long, help: "Send the login password unencrypted if the server accepts nothing else. Anyone on the network could read it")
+    var allowCleartextPassword: Bool = false
 
     @Flag(name: .long, help: "Mount volume read-only")
     var readOnly: Bool = false
@@ -206,8 +204,6 @@ struct AFPMountCommand: AsyncParsableCommand {
                         throw ValidationError("Failed to read password from stdin")
                     }
                     password = stdinPass
-                } else if let p = pass {
-                    password = p
                 } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
                     password = envPass
                 } else {
@@ -221,7 +217,13 @@ struct AFPMountCommand: AsyncParsableCommand {
                 }
                 authUsername = username
                 authPassword = password
-                try await client.login(username: username, password: password)
+                try await explainingCleartextRefusal(repeatWith: "--allow-cleartext-password") {
+                    try await client.login(
+                        username: username,
+                        password: password,
+                        allowCleartext: allowCleartextPassword
+                    )
+                }
             }
 
             let volumes = try await client.getVolumes()
@@ -235,7 +237,7 @@ struct AFPMountCommand: AsyncParsableCommand {
             if let requested = volume {
                 guard volumes.contains(where: { $0.name == requested }) else {
                     print("Volume not found: \(requested)")
-                    print("Available volumes: \(volumes.map(\.name).joined(separator: ", "))")
+                    print("Available volumes: \(volumes.map { $0.name.sanitizedForDisplay() }.joined(separator: ", "))")
                     await client.disconnect()
                     throw ExitCode(1)
                 }
@@ -245,18 +247,20 @@ struct AFPMountCommand: AsyncParsableCommand {
             } else {
                 print("Multiple volumes available. Specify one with --volume:")
                 for v in volumes {
-                    print("  \(v.name)\(v.hasPassword ? " (password protected)" : "")")
+                    print("  \(v.name.sanitizedForDisplay())\(v.hasPassword ? " (password protected)" : "")")
                 }
                 await client.disconnect()
                 throw ExitCode(1)
             }
 
-            let volID = try await client.openVolume(name: selectedVolumeName, password: volumePassword)
+            let needsVolumePassword = volumes.first { $0.name == selectedVolumeName }?.hasPassword ?? false
+            let volumeLoginPassword = try await AFPVolumePassword.resolve(ifNeeded: needsVolumePassword)
+            let volID = try await client.openVolume(name: selectedVolumeName, password: volumeLoginPassword)
             let reconnectCreds = AFPFuseReconnectCredentials(
                 username: authUsername,
                 password: authPassword,
                 isGuest: effectiveGuest,
-                volumePassword: volumePassword
+                volumePassword: volumeLoginPassword
             )
             let config = AFPFuseConfiguration(
                 volumeID: volID,

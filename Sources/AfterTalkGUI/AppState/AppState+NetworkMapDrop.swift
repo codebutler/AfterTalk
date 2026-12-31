@@ -482,12 +482,14 @@ extension AppState {
         if let idx = discoveredPrinters.firstIndex(where: { $0.id == printer.id }) {
             selectPrinter(at: Int32(idx))
         }
-        printFile(fileURL, to: printer)
+        printFile(fileURL, to: printer) {
+            if pending.isTemporaryFile { StagedItem.remove(at: fileURL) }
+        }
     }
 
     func cancelPendingNetworkMapPrint() {
         if let pending = networkMapState.pendingPrintDrop, pending.isTemporaryFile {
-            try? FileManager.default.removeItem(at: pending.fileURL)
+            StagedItem.remove(at: pending.fileURL)
         }
         networkMapState.pendingPrintDrop = nil
     }
@@ -575,25 +577,20 @@ extension AppState {
         }
         guard let payload = inAppPayload else { return }
         switch payload.source {
-        case .afpBrowser(let srcSession, let srcDirID):
+        case .afpBrowser(let srcSession):
             if ObjectIdentifier(srcSession.client) == ObjectIdentifier(targetSession.client)
                 && srcSession.volumeID == targetSession.volumeID {
-                if srcDirID != targetSession.currentDirectoryID {
-                    targetSession.moveItems(
-                        payload.items,
-                        from: srcDirID,
-                        to: targetSession.currentDirectoryID,
-                        sourceSession: srcSession
-                    )
-                }
+                targetSession.moveItems(
+                    payload.items,
+                    to: targetSession.currentDirectoryID,
+                    sourceSession: srcSession
+                )
             } else {
-                let clip = FileClipboard(
+                targetSession.pasteItems(from: FileClipboard(
                     client: srcSession.client,
                     volumeID: srcSession.volumeID,
-                    sourceDirectoryID: srcDirID,
                     items: payload.items
-                )
-                targetSession.pasteItems(from: clip)
+                ))
             }
         case .diskImage(let diskSession):
             diskSession.copyItems(payload.items, to: targetSession)
@@ -618,7 +615,7 @@ extension AppState {
 
         if let firstURL = externalURLs.first {
             anaService.copyItemsTargetMachineID = machine.id
-            anaService.copyItemsSourcePathDraft = firstURL.path
+            anaService.setCopySource(firstURL)
             anaService.copyItemsErrorText = ""
             networkMapState.dropANACopyTargetMachineID = machine.id
             networkMapState.showDropANACopyModal = true
@@ -631,7 +628,7 @@ extension AppState {
                 switch result {
                 case .success(let staged):
                     self.anaService.copyItemsTargetMachineID = machine.id
-                    self.anaService.copyItemsSourcePathDraft = staged.url.path
+                    self.anaService.setCopySource(staged.url, isStaged: true)
                     self.anaService.copyItemsErrorText = ""
                     self.networkMapState.dropANACopyTargetMachineID = machine.id
                     self.networkMapState.showDropANACopyModal = true
@@ -678,13 +675,14 @@ extension AppState {
            let item = payload.items.first(where: {
                NetworkMapDroppedFileClassifier.classify(filename: $0.name, isDirectory: $0.isDirectory) == .diskImage
            }) {
-            if case .afpBrowser(let srcSession, _) = payload.source {
+            if case .afpBrowser(let srcSession) = payload.source {
                 srcSession.openDiskImageItem(item, appState: self)
             } else {
                 stageInAppSingleFile(item: item, from: payload.source) { [weak self] result in
                     guard let self else { return }
                     if case .success(let staged) = result {
                         self.openLocalDiskImage(url: staged.url)
+                        StagedItem.remove(at: staged.url)
                     }
                 }
             }
@@ -710,7 +708,9 @@ extension AppState {
                 guard let self else { return }
                 switch result {
                 case .success(let staged):
-                    self.inspectLocalClassicArchive(url: staged.url, displayName: item.name)
+                    self.inspectLocalClassicArchive(url: staged.url, displayName: item.name) {
+                        StagedItem.remove(at: staged.url)
+                    }
                 case .failure(let error):
                     self.showError(title: "Could Not Open Archive", message: PlatinumForm.friendlyError(error))
                 }
@@ -718,80 +718,99 @@ extension AppState {
         }
     }
 
-    func inspectLocalClassicArchive(url: URL, displayName: String? = nil) {
+    /// Largest local archive read into memory for inspection.
+    nonisolated private static let maximumArchiveBytes: Int64 = 128 * 1024 * 1024
+
+    /// Read and list a local archive in the background, then show the archive window.
+    /// - Parameter finished: called on the main actor once `url` is no longer needed.
+    func inspectLocalClassicArchive(
+        url: URL, displayName: String? = nil, finished: (@MainActor () -> Void)? = nil
+    ) {
         let name = displayName ?? url.lastPathComponent
-        do {
-            let data = try Data(contentsOf: url)
-            let detected = ClassicMacArchiveFormat.detect(filename: name)
-            var entries: [NetworkMapArchiveEntryRow] = []
-            let formatLabel: String
-            let resolvedFormat: ClassicMacArchiveFormat
-
-            if detected == .stuffIt || StuffItArchive.isStuffIt(data) {
-                let archive = try StuffItArchive.parse(data)
-                formatLabel = "StuffIt Archive"
-                resolvedFormat = .stuffIt
-                entries = archive.entries.map { entry in
-                    NetworkMapArchiveEntryRow(
-                        name: entry.relativePath.isEmpty ? entry.name : entry.relativePath,
-                        isDirectory: entry.isDirectory,
-                        dataSize: Int64(entry.dataUncompressedLength),
-                        resourceSize: Int64(entry.resourceUncompressedLength),
-                        fileType: entry.fileType.stringValue,
-                        creator: entry.creator.stringValue
-                    )
-                }
-            } else if detected == .binHex || BinHex4.isBinHex(data) {
-                let file = try BinHex4.decode(data)
-                formatLabel = "BinHex 4.0 (.hqx)"
-                resolvedFormat = .binHex
-                entries = [
-                    NetworkMapArchiveEntryRow(
-                        name: file.filename,
-                        isDirectory: false,
-                        dataSize: Int64(file.dataFork.count),
-                        resourceSize: Int64(file.resourceFork.count),
-                        fileType: file.fileType.stringValue,
-                        creator: file.creator.stringValue
-                    ),
-                ]
-            } else if detected == .macBinary || MacBinary.detectVersion(data) != nil {
-                let file = try MacBinary.decode(data)
-                formatLabel = "MacBinary (.bin)"
-                resolvedFormat = .macBinary
-                entries = [
-                    NetworkMapArchiveEntryRow(
-                        name: file.filename,
-                        isDirectory: false,
-                        dataSize: Int64(file.dataFork.count),
-                        resourceSize: Int64(file.resourceFork.count),
-                        fileType: file.fileType.stringValue,
-                        creator: file.creator.stringValue
-                    ),
-                ]
-            } else {
-                showError(
-                    title: "Unsupported Archive Format",
-                    message: "AfterTalk could not recognize \"\(name)\" as a StuffIt, BinHex, or MacBinary archive."
+        Task { @MainActor [weak self] in
+            defer { finished?() }
+            do {
+                let data = try await PlatformBridge.readLocalFileForksAsync(
+                    at: url, maxBytes: Self.maximumArchiveBytes
+                ).dataFork
+                let listing = try await Task.detached(priority: .userInitiated) {
+                    try Self.listClassicArchive(data, name: name)
+                }.value
+                guard let self else { return }
+                self.networkMapState.pendingArchiveDrop = NetworkMapPendingArchiveDrop(
+                    fileURL: url,
+                    archiveName: name,
+                    formatLabel: listing.formatLabel,
+                    entries: listing.entries,
+                    rawArchiveData: data,
+                    archiveFormat: listing.format
                 )
-                return
+                SetWindowFocus.now(AfterTalkWindowID.networkMapArchiveDrop)
+            } catch {
+                self?.showError(
+                    title: "Could Not Inspect \"\(name)\"",
+                    message: PlatinumForm.friendlyError(error)
+                )
             }
+        }
+    }
 
-            networkMapState.pendingArchiveDrop = NetworkMapPendingArchiveDrop(
-                fileURL: url,
-                archiveName: name,
-                formatLabel: formatLabel,
-                entries: entries,
-                rawArchiveData: data,
-                archiveFormat: resolvedFormat
-            )
-            SetWindowFocus.now(AfterTalkWindowID.networkMapArchiveDrop)
-        } catch {
-            showError(
-                title: "Could Not Inspect \"\(name)\"",
-                message: PlatinumForm.friendlyError(error)
+    nonisolated private static func listClassicArchive(
+        _ data: Data, name: String
+    ) throws -> (formatLabel: String, format: ClassicMacArchiveFormat, entries: [NetworkMapArchiveEntryRow]) {
+        let detected = ClassicMacArchiveFormat.detect(filename: name)
+        let entries: [NetworkMapArchiveEntryRow]
+        let formatLabel: String
+        let resolvedFormat: ClassicMacArchiveFormat
+
+        if detected == .stuffIt || StuffItArchive.isStuffIt(data) {
+            let archive = try StuffItArchive.parse(data)
+            formatLabel = "StuffIt Archive"
+            resolvedFormat = .stuffIt
+            entries = archive.entries.map { entry in
+                NetworkMapArchiveEntryRow(
+                    name: entry.relativePath.isEmpty ? entry.name : entry.relativePath,
+                    isDirectory: entry.isDirectory,
+                    dataSize: Int64(entry.dataUncompressedLength),
+                    resourceSize: Int64(entry.resourceUncompressedLength),
+                    fileType: entry.fileType.stringValue,
+                    creator: entry.creator.stringValue
+                )
+            }
+        } else if detected == .binHex || BinHex4.isBinHex(data) {
+            let file = try BinHex4.decode(data)
+            formatLabel = "BinHex 4.0 (.hqx)"
+            resolvedFormat = .binHex
+            entries = [
+                NetworkMapArchiveEntryRow(
+                    name: file.filename,
+                    isDirectory: false,
+                    dataSize: Int64(file.dataFork.count),
+                    resourceSize: Int64(file.resourceFork.count),
+                    fileType: file.fileType.stringValue,
+                    creator: file.creator.stringValue
+                ),
+            ]
+        } else if detected == .macBinary || MacBinary.detectVersion(data) != nil {
+            let file = try MacBinary.decode(data)
+            formatLabel = "MacBinary (.bin)"
+            resolvedFormat = .macBinary
+            entries = [
+                NetworkMapArchiveEntryRow(
+                    name: file.filename,
+                    isDirectory: false,
+                    dataSize: Int64(file.dataFork.count),
+                    resourceSize: Int64(file.resourceFork.count),
+                    fileType: file.fileType.stringValue,
+                    creator: file.creator.stringValue
+                ),
+            ]
+        } else {
+            throw ClassicMacArchiveError.invalidFormat(
+                "AfterTalk could not recognize \"\(name)\" as a StuffIt, BinHex, or MacBinary archive."
             )
         }
+        return (formatLabel, resolvedFormat, entries)
     }
 
     private func handleDropShareOntoHub(
@@ -822,7 +841,9 @@ extension AppState {
                 do {
                     try FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
                     for srcURL in urls {
-                        let destURL = Self.uniqueLocalDestinationURL(in: destRoot, preferredName: srcURL.lastPathComponent)
+                        let destURL = destRoot.appendingPathComponent(
+                            LocalNaming.uniqueName(for: srcURL.lastPathComponent, in: destRoot)
+                        )
                         try FileManager.default.copyItem(at: srcURL, to: destURL)
                     }
                     await MainActor.run { [weak self] in
@@ -843,30 +864,11 @@ extension AppState {
         // In-app drag onto AfterTalk Hub -> download/extract directly into the local shared AFP volume!
         guard let payload = inAppPayload else { return }
         switch payload.source {
-        case .afpBrowser(let srcSession, _):
+        case .afpBrowser(let srcSession):
             srcSession.downloadItems(payload.items, to: destRoot)
         case .diskImage(let diskSession):
             diskSession.extractItems(payload.items, to: destRoot)
         }
-    }
-
-    nonisolated private static func uniqueLocalDestinationURL(in directory: URL, preferredName: String) -> URL {
-        let fm = FileManager.default
-        let safeName = preferredName.isEmpty ? "Dropped Item" : preferredName
-        let initial = directory.appendingPathComponent(safeName)
-        if !fm.fileExists(atPath: initial.path) {
-            return initial
-        }
-        let ext = initial.pathExtension
-        let stem = ext.isEmpty ? safeName : String(safeName.dropLast(ext.count + 1))
-        for n in 2..<10_000 {
-            let candidateName = ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
-            let candidate = directory.appendingPathComponent(candidateName)
-            if !fm.fileExists(atPath: candidate.path) {
-                return candidate
-            }
-        }
-        return directory.appendingPathComponent("\(safeName)-\(UUID().uuidString.prefix(6))")
     }
 
     // MARK: - In-App Item Local Staging (for Printing / ANA Copy / Archive Inspection)
@@ -877,12 +879,14 @@ extension AppState {
         completion: @escaping @MainActor (Result<(url: URL, size: Int64), any Error>) -> Void
     ) {
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-drop-\(UUID().uuidString)", isDirectory: true)
-        let safeName = item.name.isEmpty ? "Item" : item.name
-        let destURL = tempDir.appendingPathComponent(safeName)
+            .appendingPathComponent("\(StagedItem.folderPrefix)\(UUID().uuidString)", isDirectory: true)
+        // The name comes from a server or disk image and may contain "/" or "..".
+        let destURL = tempDir.appendingPathComponent(
+            DiskImageSession.safeLocalName(item.name), isDirectory: false
+        )
 
         switch source {
-        case .afpBrowser(let session, let srcDirID):
+        case .afpBrowser(let session):
             let client = session.client
             let volID = session.volumeID
             Task.detached(priority: .userInitiated) {
@@ -891,16 +895,17 @@ extension AppState {
                     try await BrowserSession.downloadSingleFile(
                         client: client,
                         volumeID: volID,
-                        directoryID: srcDirID,
+                        directoryID: item.parentDirectoryID,
                         item: item,
                         to: destURL,
                         onBytes: nil
                     )
-                    let size = max(Int64(0), item.dataForkLength) + max(Int64(0), item.resourceForkLength)
+                    let size = item.totalForkLength
                     await MainActor.run {
                         completion(.success((destURL, size)))
                     }
                 } catch {
+                    StagedItem.remove(at: destURL)
                     await MainActor.run {
                         completion(.failure(error))
                     }
@@ -912,9 +917,10 @@ extension AppState {
             do {
                 try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
                 let macFile = try diskSession.volume.extractFile(hfsItem)
-                try macFile.dataFork.write(to: destURL)
-                completion(.success((destURL, Int64(macFile.dataFork.count))))
+                try DiskImageSession.writeClassicMacFileLocally(macFile, to: destURL)
+                completion(.success((destURL, item.totalForkLength)))
             } catch {
+                StagedItem.remove(at: destURL)
                 completion(.failure(error))
             }
         }

@@ -843,10 +843,12 @@ public final class Application {
     @MainActor public static var externalFileDragState: ExternalFileDragState = .inactive
     @MainActor public static var onReopen: ((Bool) -> Void)?
     @MainActor public static var onOpenURLs: (([URL]) -> Void)?
+    /// Optional callback that returns `false` to keep the application running, for example while it asks the user.
+    @MainActor public static var onShouldQuit: (() -> Bool)?
     @MainActor public static private(set) var needsAnimationFrame: Bool = false
     private static let redrawLock = NSLock()
     nonisolated(unsafe) private static var pendingRedrawFlag: Bool = false
-    @MainActor private static var pendingSnapshot: (url: URL, focusedOnly: Bool, completion: (() -> Void)?)?
+    @MainActor private static var pendingSnapshots: [(url: URL, focusedOnly: Bool, completion: (() -> Void)?)] = []
 
     @MainActor
     public static func requestAnimationFrame() {
@@ -890,7 +892,7 @@ public final class Application {
         if NativeWindowManager.shared.isEnabled {
             NativeWindowManager.shared.requestSnapshot(to: url, focusedOnly: focusedOnly, completion: completion)
         } else {
-            pendingSnapshot = (url, focusedOnly, completion)
+            pendingSnapshots.append((url, focusedOnly, completion))
         }
     }
 
@@ -953,8 +955,9 @@ public final class Application {
                 }
                 SDL_GL_SwapWindow(window)
 
-                if let snap = Application.pendingSnapshot {
-                    Application.pendingSnapshot = nil
+                let snapshots = Application.pendingSnapshots
+                Application.pendingSnapshots.removeAll()
+                for snap in snapshots {
                     captureGLFramebuffer(displayW: displayW, displayH: displayH, to: snap.url.path)
                     snap.completion?()
                 }
@@ -981,8 +984,10 @@ public final class Application {
         shutdown()
     }
 
-    /// Signals the application to quit after the current frame.
+    /// Signals the application to quit after the current frame, unless `onShouldQuit` refuses.
+    @MainActor
     public static func quit() {
+        guard onShouldQuit?() ?? true else { return }
         activeInstance?.running = false
         shared.running = false
     }
@@ -1184,17 +1189,17 @@ public final class Application {
         while SDL_PollEvent(&event) {
             if let linuxHost {
                 if linuxHost.processEvent(&event) {
-                    running = false
+                    Application.quit()
                 }
             } else {
                 ImGui_ImplSDL3_ProcessEvent(&event)
 
                 if event.type == SDL_EVENT_QUIT.rawValue {
-                    running = false
+                    Application.quit()
                 }
                 if event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED.rawValue,
                    event.window.windowID == SDL_GetWindowID(window) {
-                    running = false
+                    Application.quit()
                 }
                 if event.type == SDL_EVENT_DROP_BEGIN.rawValue {
                     pendingSingleWindowDropURLs.removeAll()

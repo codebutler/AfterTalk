@@ -82,10 +82,21 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
         #endif
         logger.info("Connecting to \(self.host):\(self.port)")
 
-        let handler = NIODSIFrameHandler { [weak self] frameData in
-            Task { await self?.handleFrame(frameData, generation: gen) }
-        } onError: { [weak self] error in
-            Task { await self?.handleError(error, generation: gen) }
+        // One consumer, so frames and the end of the connection arrive in order.
+        let (events, continuation) = AsyncStream.makeStream(of: Result<Data, any Error>.self)
+        let handler = NIODSIFrameHandler { frameData in
+            continuation.yield(.success(frameData))
+        } onError: { error in
+            continuation.yield(.failure(error ?? DSIError.connectionClosed))
+            continuation.finish()
+        }
+        Task { [weak self] in
+            for await event in events {
+                switch event {
+                case .success(let frame): await self?.handleFrame(frame, generation: gen)
+                case .failure(let error): await self?.handleError(error, generation: gen)
+                }
+            }
         }
 
         let bootstrap = ClientBootstrap(group: eventLoopGroup)
@@ -113,6 +124,7 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
             isConnected = true
             logger.info("Connected to \(self.host):\(self.port)")
         } catch {
+            continuation.finish()
             logger.error("Connection failed: \(error)")
             throw error
         }

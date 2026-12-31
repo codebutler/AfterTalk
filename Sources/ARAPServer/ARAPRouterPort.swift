@@ -347,7 +347,8 @@ public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
     private struct BoundClient {
         let sessionID: String
         let node: UInt8
-        let deliverOutbound: @Sendable (DDPDatagram) async -> Void
+        /// Own queue, so a client with a stalled link does not delay the router or other clients.
+        let outbound: DialInPacketQueue<DDPDatagram>
     }
 
     public nonisolated let id: String
@@ -500,7 +501,7 @@ public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
         clientsBySessionID[sessionID] = BoundClient(
             sessionID: sessionID,
             node: node,
-            deliverOutbound: deliverOutbound
+            outbound: DialInPacketQueue(capacity: 64, deliver: deliverOutbound)
         )
         sessionIDByNode[node] = sessionID
 
@@ -529,11 +530,14 @@ public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
     public func forwardInboundDDP(_ datagram: DDPDatagram, fromSessionID sessionID: String) async {
         guard isOpen, let onPacket, let client = clientsBySessionID[sessionID] else { return }
 
-        // Ensure source address matches the client's assigned virtual node when net/node are unset.
-        let srcNet = datagram.source.network == 0 ? address.network : datagram.source.network
-        let srcNode = datagram.source.node == 0 ? client.node : datagram.source.node
+        // The client may leave its net/node unset, but may not use another node's address.
+        guard datagram.source.network == 0 || datagram.source.network == address.network,
+              datagram.source.node == 0 || datagram.source.node == client.node else {
+            arapPortLogger.debug("ARAP port '\(id)' dropped DDP with source \(datagram.source) from node \(client.node)")
+            return
+        }
         let normalized = DDPDatagram(
-            source: AppleTalkAddress(network: srcNet, node: srcNode, socket: datagram.source.socket),
+            source: AppleTalkAddress(network: address.network, node: client.node, socket: datagram.source.socket),
             destination: datagram.destination,
             protocolType: datagram.protocolType,
             payload: datagram.payload,
@@ -581,7 +585,7 @@ public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
         ) else {
             return
         }
-        await client.deliverOutbound(filtered)
+        client.outbound.send(filtered)
     }
 
     private func allocateNode(preferred: UInt8) -> UInt8? {

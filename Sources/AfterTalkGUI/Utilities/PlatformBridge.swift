@@ -51,24 +51,31 @@ enum PlatformCapabilities {
 @MainActor
 enum PlatformBridge {
     /// Save an exported binary payload either via the OS Save panel (native) or a browser
-    /// download (WASI). Returns `true` if the export was written/triggered.
-    @discardableResult
-    static func exportFile(title: String, defaultName: String, data: Data) -> Bool {
+    /// download (WASI). A write failure is reported through `reportFileError`.
+    /// `completion` gets `true` once the file is written and `false` after a failure or Cancel.
+    static func exportFile(
+        title: String, defaultName: String, data: Data, completion: (@MainActor (Bool) -> Void)? = nil
+    ) {
         if PlatformCapabilities.isBrowserHosted {
-            do {
-                try writeExportFile(data: data, to: URL(fileURLWithPath: "/\(defaultName)"))
-                return true
-            } catch {
-                return false
-            }
+            let saved = write(data, to: URL(fileURLWithPath: "/\(defaultName)"))
+            completion?(saved)
+            return
         }
-        guard let url = chooseSaveURL(title: title, defaultName: defaultName) else {
-            return false
+        chooseSaveURLAsync(title: title, defaultName: defaultName) { url in
+            let saved = url.map { write(data, to: $0) } ?? false
+            completion?(saved)
         }
+    }
+
+    /// Shows file panel and export failures. Set by `AppState`.
+    static var reportFileError: ((String) -> Void)?
+
+    private static func write(_ data: Data, to url: URL) -> Bool {
         do {
             try writeExportFile(data: data, to: url)
             return true
         } catch {
+            reportFileError?("\"\(url.lastPathComponent)\" could not be saved: \(error.localizedDescription)")
             return false
         }
     }

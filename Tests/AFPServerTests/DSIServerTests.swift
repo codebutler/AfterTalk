@@ -45,7 +45,8 @@ struct DSIServerTests {
             enableSLP: false,
             supportedUAMs: AFPServerUAM.allNames,
             allowGuest: true,
-            users: [AFPServerUser(username: "alice", password: "secret")]
+            users: [AFPServerUser(username: "alice", password: "secret")],
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
 
         let server = try await AFPServerCore(config: config, volumes: [volume])
@@ -273,7 +274,8 @@ struct DSIServerTests {
             enableBonjour: false,
             enableSLP: false,
             supportedUAMs: ["No User Authent"],
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
 
         let server = try await AFPServerCore(

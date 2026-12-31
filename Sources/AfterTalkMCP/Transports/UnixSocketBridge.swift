@@ -100,6 +100,68 @@ private final class OnceFlag: @unchecked Sendable {
     }
 }
 
+/// Counts JSON-RPC requests that ``UnixSocketStdioProxy`` has forwarded and that have no reply yet.
+///
+/// The app ends an MCP session as soon as its input ends, so the proxy keeps the socket open until
+/// the replies are in. Messages are newline-delimited JSON-RPC 2.0 objects or batch arrays
+/// (Model Context Protocol, "Transports", stdio).
+private final class OutstandingReplies: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: Set<String> = []
+    private var requestBytes = Data()
+    private var replyBytes = Data()
+    private var inputEnded = false
+
+    /// Notes bytes sent to the app.
+    func sent(_ bytes: Data) {
+        lock.withLock {
+            for message in Self.takeMessages(from: &requestBytes, adding: bytes) {
+                // `subscriptions/listen` stays open for the whole session and has no reply to wait for.
+                if let method = message["method"] as? String, method != "subscriptions/listen",
+                   let id = message["id"] {
+                    pending.insert("\(id)")
+                }
+            }
+        }
+    }
+
+    /// Notes bytes received from the app. Returns true when input has ended and nothing is outstanding.
+    func received(_ bytes: Data) -> Bool {
+        lock.withLock {
+            for message in Self.takeMessages(from: &replyBytes, adding: bytes) {
+                if message["method"] == nil, let id = message["id"] {
+                    pending.remove("\(id)")
+                }
+            }
+            return inputEnded && pending.isEmpty
+        }
+    }
+
+    /// Notes the end of input. Returns true when nothing is outstanding.
+    func endInput() -> Bool {
+        lock.withLock {
+            inputEnded = true
+            return pending.isEmpty
+        }
+    }
+
+    private static func takeMessages(from buffer: inout Data, adding bytes: Data) -> [[String: Any]] {
+        buffer.append(bytes)
+        guard bytes.contains(0x0A) else { return [] }
+        var messages: [[String: Any]] = []
+        while let newline = buffer.firstIndex(of: 0x0A) {
+            let json = try? JSONSerialization.jsonObject(with: Data(buffer[buffer.startIndex..<newline]))
+            if let object = json as? [String: Any] {
+                messages.append(object)
+            } else if let batch = json as? [[String: Any]] {
+                messages += batch
+            }
+            buffer = Data(buffer[buffer.index(after: newline)...])
+        }
+        return messages
+    }
+}
+
 /// Mutable newline-framing state confined strictly to a `UnixSocketTransport`'s serial I/O queue.
 private final class UnixSocketReaderState: @unchecked Sendable {
     var buffer = Data()
@@ -629,6 +691,14 @@ public enum UnixSocketStdioProxy {
     ///
     /// - Returns: `true` if the proxy connected and ran to completion, or `false` if no listener was running.
     public static func runIfAvailable(socketPath: String) async throws -> Bool {
+        try await runIfAvailable(socketPath: socketPath, input: STDIN_FILENO, output: STDOUT_FILENO)
+    }
+
+    /// Longest wait for outstanding replies after `input` ends.
+    private static let replyDrainSeconds = 30
+
+    /// ``runIfAvailable(socketPath:)`` with explicit descriptors, which the caller keeps ownership of.
+    static func runIfAvailable(socketPath: String, input: Int32, output: Int32) async throws -> Bool {
         let preamble = MCPBridgePreamble(
             pid: ProcessInfo.processInfo.processIdentifier,
             parentProcess: "aft mcp"
@@ -667,6 +737,7 @@ public enum UnixSocketStdioProxy {
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let latch = OnceFlag()
+            let replies = OutstandingReplies()
             let finishOnce: @Sendable () -> Void = {
                 if latch.triggerOnce() {
                     // Shutdown the socket to immediately unblock the peer splice thread.
@@ -680,23 +751,25 @@ public enum UnixSocketStdioProxy {
                 var buf = [UInt8](repeating: 0, count: 16384)
                 while true {
                     #if canImport(Darwin)
-                    let n = Darwin.read(STDIN_FILENO, &buf, buf.count)
+                    let n = Darwin.read(input, &buf, buf.count)
                     #elseif canImport(Glibc)
-                    let n = Glibc.read(STDIN_FILENO, &buf, buf.count)
+                    let n = Glibc.read(input, &buf, buf.count)
                     #endif
                     if n > 0 {
                         do {
+                            replies.sent(Data(buf[0..<n]))
                             try UnixSocketTransport.writeAll(fd: fd, data: Data(buf[0..<n]))
                         } catch {
                             break
                         }
                     } else if n == 0 {
-                        #if canImport(Darwin)
-                        _ = Darwin.shutdown(fd, SHUT_WR)
-                        #elseif canImport(Glibc)
-                        _ = Glibc.shutdown(fd, Int32(SHUT_WR))
-                        #endif
-                        break
+                        if replies.endInput() { break }
+                        // The reader below finishes once the last reply is through.
+                        DispatchQueue.global(qos: .utility).asyncAfter(
+                            deadline: .now() + .seconds(Self.replyDrainSeconds),
+                            execute: finishOnce
+                        )
+                        return
                     } else if errno == EINTR {
                         continue
                     } else {
@@ -721,9 +794,9 @@ public enum UnixSocketStdioProxy {
                             let w = buf.withUnsafeBytes { raw -> Int in
                                 guard let base = raw.baseAddress else { return -1 }
                                 #if canImport(Darwin)
-                                return Darwin.write(STDOUT_FILENO, base.advanced(by: offset), n - offset)
+                                return Darwin.write(output, base.advanced(by: offset), n - offset)
                                 #elseif canImport(Glibc)
-                                return Glibc.write(STDOUT_FILENO, base.advanced(by: offset), n - offset)
+                                return Glibc.write(output, base.advanced(by: offset), n - offset)
                                 #endif
                             }
                             if w > 0 {
@@ -735,6 +808,7 @@ public enum UnixSocketStdioProxy {
                                 return
                             }
                         }
+                        if replies.received(Data(buf[0..<n])) { break }
                     } else if n == 0 {
                         break
                     } else if errno == EINTR {

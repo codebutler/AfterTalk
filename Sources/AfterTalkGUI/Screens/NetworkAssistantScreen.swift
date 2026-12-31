@@ -203,10 +203,7 @@ struct ANAActionModals: Screen {
         PopupModal(
             "Connect to Client###ana_password_modal",
             flags: modalFlags,
-            onDismiss: { [self] in
-                ana.showPasswordModal = false
-                ana.passwordPromptError = ""
-            }
+            onDismiss: { ana.cancelPasswordPrompt() }
         ) { [self] in
             let startX = UI.cursorPos.x
             let modalW: Float = 360
@@ -249,7 +246,7 @@ struct ANAActionModals: Screen {
             DialogButtonBar(
                 trailing: [
                     DialogButton("Cancel", minWidth: 84) { [self] in
-                        ana.showPasswordModal = false
+                        ana.cancelPasswordPrompt()
                         ana.passwordPromptError = ""
                         CloseCurrentPopup.now()
                     },

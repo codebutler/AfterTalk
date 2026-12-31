@@ -16,11 +16,13 @@ import SwiftImGui
 import Utilities
 
 /// Bridges `AfterTalkClient`'s `CredentialStoring` protocol to `AfterTalkGUI`'s `GUIKeychain`
-/// so backups automatically reuse Keychain passwords stored for saved servers.
+/// for the passwords of targets that name their server themselves. A target linked to a saved server
+/// reads its login password with `PasswordSlots`, because `serverKey` does not say which account it uses.
 private struct GUIBackupCredentialStore: CredentialStoring {
     func get(serverKey: String, kind: CredentialKind) -> String {
         switch kind {
         case .loginPassword:
+            guard serverKey.hasPrefix("backup://") else { return "" }
             return GUIKeychain.loadLoginPassword(account: serverKey) ?? ""
         case .volumePassword:
             return GUIKeychain.loadVolumePassword(account: serverKey) ?? ""
@@ -233,9 +235,9 @@ final class BackupService {
     func addBlankTarget(defaultInterface: String) {
         isDemoMode = false
         errorMessage = ""
-        let defaultDest = Self.defaultBackupBaseDirectory()
-            .appendingPathComponent("Vintage-Mac", isDirectory: true).path
+        let jobID = UUID().uuidString
         let job = AFPBackupJobConfig(
+            id: jobID,
             name: "Vintage Mac",
             transport: AFPBackupTransportConfig(
                 transportType: "tcp",
@@ -247,7 +249,7 @@ final class BackupService {
             username: "",
             volumeName: "Macintosh HD",
             remoteSubpath: "/",
-            destinationPath: defaultDest,
+            destinationPath: Self.defaultDestination(name: "Vintage-Mac", jobID: jobID),
             interval: .daily,
             enabled: true,
             maxSnapshotsToKeep: 14
@@ -258,12 +260,11 @@ final class BackupService {
     func addTarget(from saved: SavedServer) {
         isDemoMode = false
         errorMessage = ""
-        let safeFolder = Self.sanitizeFolderSlug(saved.name)
-        let dest = Self.defaultBackupBaseDirectory()
-            .appendingPathComponent(safeFolder, isDirectory: true).path
+        let jobID = UUID().uuidString
         let vol = saved.lastVolume
         let displayName = vol.isEmpty ? saved.name : "\(saved.name) — \(vol)"
         let job = AFPBackupJobConfig(
+            id: jobID,
             name: displayName,
             transport: AFPBackupTransportConfig(
                 transportType: saved.transportType,
@@ -276,7 +277,7 @@ final class BackupService {
             username: saved.username,
             volumeName: vol,
             remoteSubpath: "/",
-            destinationPath: dest,
+            destinationPath: Self.defaultDestination(name: saved.name, jobID: jobID),
             interval: .daily,
             enabled: true,
             maxSnapshotsToKeep: 14
@@ -348,7 +349,7 @@ final class BackupService {
         errorMessage = ""
         Task { [weak self] in
             guard let self else { return }
-            await self.manager.removeJob(id: removeID)
+            await self.removeJob(id: removeID)
             let snap = await self.manager.snapshot()
             self.applyManagerSnapshot(snap)
         }
@@ -391,8 +392,7 @@ final class BackupService {
             draftPort = "548"
             draftInterface = defaultInterface
             draftVolumeName = "Macintosh HD"
-            draftDestinationPath = Self.defaultBackupBaseDirectory()
-                .appendingPathComponent("Vintage-Mac", isDirectory: true).path
+            draftDestinationPath = Self.defaultDestination(name: "Vintage-Mac", jobID: draftJobID)
             draftIsGuest = true
             draftUsername = ""
         }
@@ -431,9 +431,7 @@ final class BackupService {
             draftName = vol.isEmpty ? saved.name : "\(saved.name) — \(vol)"
         }
         if !isEditingTargetModal || Self.trimASCII(draftDestinationPath).isEmpty {
-            let safeFolder = Self.sanitizeFolderSlug(saved.name)
-            draftDestinationPath = Self.defaultBackupBaseDirectory()
-                .appendingPathComponent(safeFolder, isDirectory: true).path
+            draftDestinationPath = Self.defaultDestination(name: saved.name, jobID: draftJobID)
         }
         targetModalError = ""
     }
@@ -648,11 +646,14 @@ final class BackupService {
             useXPC: useXPC
         )
 
+        // A password given for this run wins over the stored one.
+        let password = credentials.password.flatMap { $0.isEmpty ? nil : $0 }
+            ?? PasswordSlots.login.password(forLinked: job)
         let session = AFPSession(
             config: AFPSessionConfig(
                 transport: netTransport,
                 username: job.isGuest ? nil : job.username,
-                password: job.isGuest ? nil : credentials.password,
+                password: job.isGuest ? nil : password,
                 initialVolume: nil,
                 readOnly: true
             ),
@@ -662,19 +663,50 @@ final class BackupService {
         if job.isGuest || Self.trimASCII(job.username).isEmpty {
             try await session.loginGuest()
         } else {
-            try await session.login(username: job.username, password: credentials.password ?? "")
+            try await session.login(username: job.username, password: password ?? "")
         }
         return session
     }
 
     // MARK: - State Sync Helpers
 
+    /// Add or update a target. The password of a target linked to a saved server goes to the slot of
+    /// its account; the manager would store it where every account of that server finds it.
+    func upsertJob(
+        _ job: AFPBackupJobConfig, credentials: AFPBackupCredentials?
+    ) async throws -> AFPBackupJobConfig {
+        guard job.transport.savedServerKey?.isEmpty == false else {
+            return try await manager.upsertJob(job, credentials: credentials)
+        }
+        let previous = await manager.listJobs().first { $0.id == job.id }
+        let saved = try await manager.upsertJob(
+            job, credentials: AFPBackupCredentials(volumePassword: credentials?.volumePassword)
+        )
+        if let previous, previous.username != job.username
+            || previous.transport.savedServerKey != job.transport.savedServerKey {
+            PasswordSlots.login.forgetOwnPassword(of: previous)
+        }
+        if let password = credentials?.password, !password.isEmpty, !job.isGuest,
+           !PasswordSlots.login.store(password, forLinked: job) {
+            throw AFPBackupError.invalidConfiguration("The password could not be saved.")
+        }
+        return saved
+    }
+
+    func removeJob(id: String) async {
+        let removed = await manager.listJobs().first { $0.id == id }
+        await manager.removeJob(id: id)
+        if let removed {
+            PasswordSlots.login.forgetOwnPassword(of: removed)
+        }
+    }
+
     private func upsertAndSelect(job: AFPBackupJobConfig, password: String?) {
         let creds: AFPBackupCredentials? = password.map { AFPBackupCredentials(password: $0) }
         Task { [weak self] in
             guard let self else { return }
             do {
-                _ = try await self.manager.upsertJob(job, credentials: creds)
+                _ = try await self.upsertJob(job, credentials: creds)
                 let snap = await self.manager.snapshot()
                 self.applyManagerSnapshot(snap)
                 if let idx = self.jobStatuses.firstIndex(where: { $0.job.id == job.id }) {
@@ -1018,6 +1050,13 @@ final class BackupService {
     }
 
     // MARK: - Pure Swift WASI-Safe Helpers
+
+    /// Folder suggested for a new target. The start of its ID keeps two targets for the same server, or for
+    /// servers with the same name, out of one folder.
+    static func defaultDestination(name: String, jobID: String) -> String {
+        defaultBackupBaseDirectory()
+            .appendingPathComponent("\(sanitizeFolderSlug(name))-\(jobID.prefix(8))", isDirectory: true).path
+    }
 
     static func defaultBackupBaseDirectory() -> URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first

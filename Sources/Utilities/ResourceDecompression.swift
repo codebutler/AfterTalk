@@ -95,7 +95,11 @@ public enum ResourceDecompression {
             let workingBufferFrac = Int(data.byte(at: 12) ?? 0)
             let expansionSizeByte = data.byte(at: 13) ?? 0
             let decompressorID = Int16(bitPattern: data.readUInt16(at: 14))
-            let workingBufferSize = decompressedSize + (decompressedSize * workingBufferFrac + 255) / 256 + Int(expansionSizeByte) + 2
+            // `(decompressedSize * workingBufferFrac + 255) / 256`, split so that the product (up to
+            // 16 MiB * 255) also fits in a 32-bit `Int`.
+            let scaledSize = (decompressedSize / 256) * workingBufferFrac
+                + ((decompressedSize % 256) * workingBufferFrac + 255) / 256
+            let workingBufferSize = decompressedSize + scaledSize + Int(expansionSizeByte) + 2
 
             return CompressedHeader(
                 headerType: 8,
@@ -176,7 +180,8 @@ public enum ResourceDecompression {
     }
 }
 
-private extension Int {
+extension Int {
+    /// Returns `self * other`, or `Int.max` when the product does not fit.
     func saturatingMultiply(_ other: Int) -> Int {
         let (result, overflow) = multipliedReportingOverflow(by: other)
         return overflow ? Int.max : result

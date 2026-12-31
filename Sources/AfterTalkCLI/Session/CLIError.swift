@@ -3,6 +3,7 @@
 //
 // CLI-specific errors (local file system issues, etc.)
 
+import AFPProtocol
 import Foundation
 
 enum CLIError: Error, LocalizedError {
@@ -16,5 +17,17 @@ enum CLIError: Error, LocalizedError {
         case .commandFailed(let message):
             return message
         }
+    }
+}
+
+/// Runs an AFP login. When the server accepts only unencrypted passwords, the error also says which
+/// `option` sends one anyway. Nothing is retried: sending the password is the person's decision.
+func explainingCleartextRefusal(repeatWith option: String, _ login: () async throws -> Void) async throws {
+    do {
+        try await login()
+    } catch AFPError.cleartextPasswordRequired {
+        throw CLIError.commandFailed(
+            "\(AFPError.cleartextPasswordRequired.localizedDescription) To send it anyway, repeat the command with \(option)."
+        )
     }
 }

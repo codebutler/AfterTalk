@@ -131,6 +131,65 @@ public enum DaemonConfigStore {
         try EncryptedFileCredentialStore.writeAtomically0600(data: data, to: url)
     }
 
+    /// Serial queue for config access from `async` code: the file lock can block.
+    private static let configQueue = DispatchQueue(
+        label: "com.codebutler.aftertalk.daemon.config",
+        qos: .userInitiated
+    )
+    /// Number of config operations done, only touched on ``configQueue``.
+    nonisolated(unsafe) private static var configRevision: UInt64 = 0
+
+    /// Loads `daemon.json`, lets `edit` change it, and saves it, all under an inter-process lock.
+    ///
+    /// Every writer that changes only part of the configuration must use this. Saving a copy
+    /// that was loaded earlier would undo what the owner, `aft daemon keys revoke` or another
+    /// process wrote in between.
+    ///
+    /// - Parameter fallback: Used when the file does not exist. A file that exists but cannot
+    ///   be read is an error and stays untouched.
+    /// - Returns: The saved configuration, a number that is higher for later operations, and
+    ///   the result of `edit`.
+    @discardableResult
+    public static func update<T: Sendable>(
+        at url: URL = defaultConfigURL(),
+        ifMissing fallback: DaemonConfig? = nil,
+        _ edit: @escaping @Sendable (inout DaemonConfig) throws -> T
+    ) async throws -> (config: DaemonConfig, revision: UInt64, value: T) {
+        try await onConfigQueue {
+            try InterProcessFileLock.withExclusiveLock(for: url) {
+                var config: DaemonConfig
+                do {
+                    config = try load(from: url)
+                } catch DaemonError.configNotFound(let path) {
+                    guard let fallback else { throw DaemonError.configNotFound(path) }
+                    config = fallback
+                }
+                let value = try edit(&config)
+                try save(config, to: url)
+                configRevision += 1
+                return (config, configRevision, value)
+            }
+        }
+    }
+
+    /// Loads `daemon.json` without blocking the caller's executor. See ``update(at:ifMissing:_:)``
+    /// for `revision`.
+    public static func loadLatest(from url: URL) async throws -> (config: DaemonConfig, revision: UInt64) {
+        try await onConfigQueue {
+            let config = try load(from: url)
+            configRevision += 1
+            return (config, configRevision)
+        }
+    }
+
+    private static func onConfigQueue<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            configQueue.async {
+                continuation.resume(with: Result { try work() })
+            }
+        }
+    }
+
     /// Creates a starter `daemon.json` and initializes its companion `0600` encrypted
     /// credential vault.
     @discardableResult

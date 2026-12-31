@@ -77,7 +77,7 @@ jobs:
     runs-on: macos-26
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Ensure XcodeGen is installed
         run: |
@@ -89,7 +89,7 @@ jobs:
           xcodebuild -version
 
       - name: Cache Xcode DerivedData (macOS Release)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-release-macos/DerivedData
           key: macos-release-deriveddata-${{ hashFiles('project.yml', 'Package.swift', 'Package.resolved') }}
@@ -97,7 +97,7 @@ jobs:
             macos-release-deriveddata-
 
       - name: Cache SwiftPM Release build (macOS)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
           key: macos-release-spm-${{ hashFiles('Package.swift', 'Package.resolved') }}
@@ -296,37 +296,17 @@ jobs:
           DMG_FILE="$(ls dist/macos/AfterTalk-*.dmg | head -n 1)"
           SIGN_TOOL="$(find .build -path '*/Sparkle/bin/sign_update' -type f 2>/dev/null | head -n 1 || true)"
           if [ -z "$SIGN_TOOL" ] || [ ! -x "$SIGN_TOOL" ]; then
-            echo "::warning::Sparkle sign_update binary not found in .build/artifacts; skipping Sparkle EdDSA signature."
-            exit 0
+            echo "::error::Sparkle sign_update not found in .build/artifacts; without a signature macOS users get no update."
+            exit 1
           fi
           SIG="$(printf '%s' "$SPARKLE_PRIVATE_ED_KEY" | "$SIGN_TOOL" --ed-key-file - -p "$DMG_FILE" | tr -d '\r\n')"
           if [ -z "$SIG" ]; then
-            echo "::warning::Sparkle sign_update produced an empty signature; skipping appcast.xml."
-            exit 0
+            echo "::error::Sparkle sign_update produced an empty signature."
+            exit 1
           fi
           printf '%s\n' "$SIG" > dist/macos/sparkle-ed-signature.txt
           echo "Generated Sparkle EdDSA signature for $(basename "$DMG_FILE")."
 
-      - name: Upload macOS debug symbols (.dSYM) to Sentry
-        if: steps.sentry.outputs.can_upload == 'true'
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
-          SENTRY_URL: ${{ secrets.SENTRY_URL }}
-        run: |
-          set -euo pipefail
-          [ -n "${SENTRY_URL:-}" ] || unset SENTRY_URL
-          if ! command -v sentry-cli >/dev/null 2>&1; then
-            mkdir -p "${RUNNER_TEMP}/bin"
-            curl -fsSL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION=2 INSTALL_PATH="${RUNNER_TEMP}/bin/sentry-cli" sh
-            export PATH="${RUNNER_TEMP}/bin:${PATH}"
-          fi
-          if [ -d dist/macos/dsyms ]; then
-            sentry-cli debug-files upload --include-sources dist/macos/dsyms
-          else
-            echo "::warning::dist/macos/dsyms not found; skipping macOS .dSYM upload."
-          fi
       - name: Clean up temporary keychain and secrets
         if: always()
         run: |
@@ -339,8 +319,29 @@ jobs:
             "${RUNNER_TEMP}/aftertalk-app.provisionprofile" \
             "${RUNNER_TEMP}/aftertalk-fs.provisionprofile"
 
+      # After the clean-up above: nothing downloaded here runs while signing keys are present.
+      - name: Upload macOS debug symbols (.dSYM) to Sentry
+        if: steps.sentry.outputs.can_upload == 'true'
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
+          SENTRY_URL: ${{ secrets.SENTRY_URL }}
+        run: |
+          set -euo pipefail
+          [ -n "${SENTRY_URL:-}" ] || unset SENTRY_URL
+          if ! command -v sentry-cli >/dev/null 2>&1; then
+            .github/scripts/install-sentry-cli.sh "${RUNNER_TEMP}/bin"
+            export PATH="${RUNNER_TEMP}/bin:${PATH}"
+          fi
+          if [ -d dist/macos/dsyms ]; then
+            sentry-cli debug-files upload --include-sources dist/macos/dsyms
+          else
+            echo "::warning::dist/macos/dsyms not found; skipping macOS .dSYM upload."
+          fi
+
       - name: Upload macOS .dmg artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-macos-dmg
           path: |
@@ -367,10 +368,11 @@ jobs:
     container: swift:6.4.4-bookworm
     env:
       SDL3_VERSION: "3.2.8"
+      SDL3_SHA256: "13388fabb361de768ecdf2b65e52bb27d1054cae6ccb6942ba926e378e00db03"
       DEBIAN_FRONTEND: noninteractive
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check Swift and glibc versions
         run: |
@@ -387,7 +389,7 @@ jobs:
             libdbus-1-dev libfuse3-dev libpng-dev
 
       - name: Cache SDL3
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /root/.local/sdl3
           key: linux-bookworm-sdl3-${{ env.SDL3_VERSION }}-${{ runner.arch }}
@@ -396,7 +398,9 @@ jobs:
         run: |
           if [ ! -f "/root/.local/sdl3/lib/pkgconfig/sdl3.pc" ]; then
             curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz" \
-              | tar -xz -C /tmp
+              -o /tmp/sdl3.tar.gz
+            echo "${SDL3_SHA256}  /tmp/sdl3.tar.gz" | sha256sum -c -
+            tar -xzf /tmp/sdl3.tar.gz -C /tmp
             cmake -S "/tmp/SDL3-${SDL3_VERSION}" -B /tmp/sdl3-build -G Ninja \
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_INSTALL_PREFIX=/usr/local \
@@ -413,7 +417,7 @@ jobs:
           pkg-config --modversion sdl3
 
       - name: Cache SwiftPM dependencies (Linux Bookworm Release ${{ matrix.arch }})
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
           key: linux-bookworm-swift-6.4.4-release-${{ matrix.arch }}-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
@@ -460,8 +464,7 @@ jobs:
           set -euo pipefail
           [ -n "${SENTRY_URL:-}" ] || unset SENTRY_URL
           if ! command -v sentry-cli >/dev/null 2>&1; then
-            mkdir -p "${RUNNER_TEMP}/bin"
-            curl -fsSL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION=2 INSTALL_PATH="${RUNNER_TEMP}/bin/sentry-cli" sh
+            .github/scripts/install-sentry-cli.sh "${RUNNER_TEMP}/bin"
             export PATH="${RUNNER_TEMP}/bin:${PATH}"
           fi
           if [ -d dist/linux/debug-symbols ]; then
@@ -492,7 +495,7 @@ jobs:
           done
 
       - name: Upload Linux release artifacts (${{ matrix.arch }})
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-linux-${{ matrix.arch }}
           path: |
@@ -511,10 +514,10 @@ jobs:
     container: swift:6.4.4-noble
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
 
@@ -522,7 +525,7 @@ jobs:
         run: apt-get update -qq && apt-get install -y --no-install-recommends curl ca-certificates zstd
 
       - name: Cache Swift WASI SDK
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /root/.swiftpm/swift-sdks
           key: ubuntu-24.04-swift-6.4.4-wasm-sdk-01e9c7af
@@ -536,7 +539,7 @@ jobs:
           fi
 
       - name: Cache wasm-opt (binaryen)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /tmp/binaryen-version_132
           key: ubuntu-24.04-binaryen-132-x86_64
@@ -553,7 +556,7 @@ jobs:
           echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
 
       - name: Cache SwiftPM WASI embed build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-wasm
           key: ${{ runner.os }}-swift-6.4.4-wasm-embed-v1-${{ hashFiles('Package.swift', 'Package.resolved') }}
@@ -567,7 +570,7 @@ jobs:
             --out-dir dist/wasm
 
       - name: Upload WebAssembly release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-wasm-embed
           path: dist/wasm/AfterTalkEmbed-*.wasm
@@ -582,10 +585,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Download all release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: release-*
           merge-multiple: true
@@ -668,6 +671,8 @@ jobs:
               "$TAG"
               "${assets[@]}"
               --repo "$REPO"
+              # A tag made here must name the commit the artifacts were built from.
+              --target "$GITHUB_SHA"
               --title "AfterTalk ${TAG}"
               --notes-file release-notes.md
               --generate-notes
@@ -746,7 +751,7 @@ jobs:
 
       - name: Download Linux .deb packages
         if: steps.checks.outputs.gpg_enabled == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: release-linux-*
           merge-multiple: true
@@ -765,8 +770,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/apt-repo/pool/main
+          # Fails the job on error: an index built from part of the pool would drop older versions.
+          # (An empty pool is not an error.)
           aws s3 sync "s3://${R2_BUCKET}/apt/pool/main/" dist/apt-repo/pool/main/ \
-            --endpoint-url "$R2_ENDPOINT" || true
+            --endpoint-url "$R2_ENDPOINT"
 
       - name: Build and GPG-sign static APT repository
         if: steps.checks.outputs.gpg_enabled == 'true'
@@ -823,7 +830,7 @@ jobs:
 
       - name: Upload static APT repository artifact
         if: steps.checks.outputs.gpg_enabled == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-apt-repo
           path: dist/apt-repo
@@ -898,11 +905,11 @@ jobs:
 
       - name: Checkout
         if: steps.checks.outputs.gpg_enabled == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Download Linux release tarballs
         if: steps.checks.outputs.gpg_enabled == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: release-linux-*
           merge-multiple: true
@@ -921,15 +928,18 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/arch-repo
+          # Fails the job on error, as for the APT pool.
           aws s3 sync "s3://${R2_BUCKET}/arch/" dist/arch-repo/ \
-            --endpoint-url "$R2_ENDPOINT" || true
+            --endpoint-url "$R2_ENDPOINT"
 
-      - name: Build and GPG-sign Pacman repository in archlinux:latest
+      - name: Build and GPG-sign Pacman repository in Arch Linux
         if: steps.checks.outputs.gpg_enabled == 'true'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY || secrets.PACKAGE_GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE || secrets.PACKAGE_GPG_PASSPHRASE }}
+          # The container gets the signing key, so its contents are pinned (archlinux:latest, 2026-12-27).
+          ARCH_IMAGE: archlinux@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
         run: |
           set -euo pipefail
           mkdir -p dist/arch-repo
@@ -937,7 +947,7 @@ jobs:
             -e GPG_PRIVATE_KEY \
             -e GPG_PASSPHRASE \
             -v "${GITHUB_WORKSPACE}:/work" \
-            archlinux:latest \
+            "$ARCH_IMAGE" \
             /work/scripts/build-arch-repo.sh \
               --version "$VERSION" \
               --tarball-dir /work/linux-inputs \
@@ -946,7 +956,7 @@ jobs:
 
       - name: Upload Pacman repository artifact
         if: steps.checks.outputs.gpg_enabled == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-arch-repo
           path: dist/arch-repo
@@ -1027,7 +1037,7 @@ jobs:
 
       - name: Download macOS .dmg artifact
         if: steps.checks.outputs.enabled == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-macos-dmg
           path: macos-dmg
@@ -1060,7 +1070,7 @@ jobs:
 
       - name: Checkout codebutler/homebrew-tap (deploy key)
         if: steps.checks.outputs.auth_mode == 'deploy_key'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: codebutler/homebrew-tap
           ref: main
@@ -1069,7 +1079,7 @@ jobs:
 
       - name: Checkout codebutler/homebrew-tap (token)
         if: steps.checks.outputs.auth_mode == 'token'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: codebutler/homebrew-tap
           ref: main

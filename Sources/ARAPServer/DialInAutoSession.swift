@@ -21,29 +21,21 @@ final class ForwardingSerialByteStream: SerialByteStream, @unchecked Sendable {
     let deviceDescription: String
 
     private let underlying: any SerialByteStream
-    private let incoming: AsyncStream<Data>
-    private let continuation: AsyncStream<Data>.Continuation
+    private let incoming = DialInByteQueue()
 
     init(underlying: any SerialByteStream, initialBytes: Data) {
         self.underlying = underlying
         self.deviceDescription = underlying.deviceDescription
-        var cont: AsyncStream<Data>.Continuation!
-        self.incoming = AsyncStream<Data>(bufferingPolicy: .unbounded) { c in
-            cont = c
-        }
-        self.continuation = cont
-        if !initialBytes.isEmpty {
-            cont.yield(initialBytes)
-        }
+        _ = incoming.offer(initialBytes)
     }
 
-    func yieldIncoming(_ data: Data) {
-        guard !data.isEmpty else { return }
-        continuation.yield(data)
+    /// Pass received bytes on, waiting while the child session is behind.
+    func forwardIncoming(_ data: Data) async {
+        await incoming.send(data)
     }
 
     func finishIncoming() {
-        continuation.finish()
+        incoming.finish()
     }
 
     func open() async throws {
@@ -55,11 +47,11 @@ final class ForwardingSerialByteStream: SerialByteStream, @unchecked Sendable {
     }
 
     func incomingBytes() async -> AsyncStream<Data> {
-        incoming
+        incoming.stream()
     }
 
     func close() async {
-        continuation.finish()
+        incoming.finish()
         await underlying.close()
     }
 }
@@ -231,7 +223,7 @@ public actor DialInAutoSession {
 
         // Already handed off to ARAP or PPP child session: forward directly.
         if let forwardStream {
-            forwardStream.yieldIncoming(data)
+            await forwardStream.forwardIncoming(data)
             return
         }
 

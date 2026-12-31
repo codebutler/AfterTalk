@@ -287,6 +287,8 @@ final class ANAService {
     // Copy Items & Quit Applications modal state (see ANAService+CopyQuit.swift)
     @State var showCopyItemsModal: Bool = false
     @State var copyItemsSourcePathDraft: String = ""
+    /// Temporary copy behind `copyItemsSourcePathDraft`, removed once it is copied or given up.
+    private(set) var stagedCopyItem: URL?
     @State var copyItemsDestIndex: Int32 = 0
     @State var copyItemsCustomPathDraft: String = "Macintosh HD:"
     @State var copyItemsConflictMode: Int32 = 0
@@ -1226,6 +1228,39 @@ final class ANAService {
         promptPassword(for: machine, action: .openAudioDialog)
     }
 
+    /// Use `url` as the item to copy, dropping the temporary copy made for an earlier drop.
+    func setCopySource(_ url: URL, isStaged: Bool = false) {
+        discardStagedCopyItem()
+        copyItemsSourcePathDraft = url.path
+        if isStaged { stagedCopyItem = url }
+    }
+
+    /// Remove the temporary copy, if there is one, and any reference to it in the Copy Items dialog.
+    func discardStagedCopyItem() {
+        guard let staged = stagedCopyItem else { return }
+        stagedCopyItem = nil
+        if copyItemsSourcePathDraft == staged.path { copyItemsSourcePathDraft = "" }
+        StagedItem.remove(at: staged)
+    }
+
+    /// Hand the temporary copy over to the caller, which removes it, when it is the item at `path`.
+    /// Any other temporary copy is no longer wanted and is removed here.
+    func takeStagedCopyItem(at path: String) -> URL? {
+        guard let staged = stagedCopyItem, staged.path == path else {
+            discardStagedCopyItem()
+            return nil
+        }
+        stagedCopyItem = nil
+        return staged
+    }
+
+    /// The Connect dialog was closed without connecting, so its action will not happen.
+    func cancelPasswordPrompt() {
+        showPasswordModal = false
+        if case .copyItems = pendingAuthAction { discardStagedCopyItem() }
+        pendingAuthAction = nil
+    }
+
     func promptPassword(for machine: ANALabMachine, action: PendingAuthAction) {
         pendingAuthMachineID = machine.id
         pendingAuthAction = action
@@ -1239,7 +1274,7 @@ final class ANAService {
         guard let machineID = pendingAuthMachineID,
               let machine = machines.first(where: { $0.id == machineID }),
               let action = pendingAuthAction else {
-            showPasswordModal = false
+            cancelPasswordPrompt()
             return
         }
         let user = usernameDraft.trimmingCharacters(in: .whitespacesAndNewlines)

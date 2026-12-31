@@ -435,6 +435,10 @@ public struct GrayShareServerConfiguration: Sendable, Equatable {
     public var installedScripts: Set<UInt16>
     /// Underlying ADSP configuration applied to the ``ADSPListener``.
     public var adspConfiguration: ADSPConfiguration
+    /// Maximum bytes one session may spool (data fork plus resources) before it is disconnected.
+    public var maxSpoolBytes: Int
+    /// Maximum simultaneous client sessions; further connections are closed at once.
+    public var maxSessions: Int
 
     /// Default host driver resources advertised for opcode `0x10` (`Get Driver Resource`).
     ///
@@ -502,8 +506,12 @@ public struct GrayShareServerConfiguration: Sendable, Equatable {
         driverResources: [GrayShareSpoolResource] = GrayShareServerConfiguration.defaultDriverResources,
         installedFonts: [String: Int16] = [:],
         installedScripts: Set<UInt16> = [0],
-        adspConfiguration: ADSPConfiguration = .standard
+        adspConfiguration: ADSPConfiguration = .standard,
+        maxSpoolBytes: Int = PAPServerConfiguration.defaultMaxJobBytes,
+        maxSessions: Int = 8
     ) {
+        self.maxSpoolBytes = max(1, maxSpoolBytes)
+        self.maxSessions = max(1, maxSessions)
         self.printerName = printerName
         self.nbpType = nbpType
         self.additionalNBPTypes = additionalNBPTypes
@@ -527,7 +535,8 @@ public struct GrayShareServerConfiguration: Sendable, Equatable {
             additionalNBPTypes: papConfig.additionalNBPTypes,
             zone: papConfig.zone,
             listenerSocket: papConfig.slsSocket,
-            adspConfiguration: adspConfiguration
+            adspConfiguration: adspConfiguration,
+            maxSpoolBytes: papConfig.maxJobBytes
         )
     }
 
@@ -578,6 +587,8 @@ public struct GrayShareSessionHandler: Sendable {
     private var spoolResources: [GrayShareSpoolResource] = []
     private var namedResources: [GrayShareNamedResource] = []
     private var nextAutoResourceID: Int16 = 128
+    /// Bytes held by `dataFork`, `spoolResources` and `namedResources`.
+    private var spooledBytes = 0
     private var tokenGenerator: UInt32
 
     /// Create a new GrayShare session state machine for one accepted ADSP connection.
@@ -610,6 +621,17 @@ public struct GrayShareSessionHandler: Sendable {
                 errorCode: GrayShareErrorCode.invalidJobToken
             )
             return DispatchResult(replyFrame: hdr.encode())
+        }
+
+        // Writes accumulate until commit, so bound them per session. Ending the session (`nil`)
+        // discards the spool, as if the client had disconnected.
+        switch opcode {
+        case .writeDataForkRequest, .sendNamedResourceRequest, .addSpoolResourceRequest:
+            // The 10-byte request header is counted too, so empty resources are not free.
+            spooledBytes += message.count
+            guard spooledBytes <= configuration.maxSpoolBytes else { return nil }
+        default:
+            break
         }
 
         switch opcode {
@@ -649,6 +671,7 @@ public struct GrayShareSessionHandler: Sendable {
     private mutating func handleOpen(txID: UInt32, replyOpcode: GrayShareOpcode) -> DispatchResult {
         let token = allocateJobToken()
         activeJobToken = token
+        spooledBytes = 0
         dataFork.removeAll(keepingCapacity: true)
         spoolResources.removeAll(keepingCapacity: true)
         namedResources.removeAll(keepingCapacity: true)
@@ -852,6 +875,11 @@ public struct GrayShareSessionHandler: Sendable {
         guard isValidSpoolToken(token) else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.invalidSpoolJob)
         }
+        // The open-session token doubles as a spool token here, so check authentication like
+        // every other opcode (`FUN_00000622` returns `0x0702` for an unauthenticated session).
+        guard isAuthenticated else {
+            return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.badPassword)
+        }
         let cancelFlag = payload[s + 4]
 
         var committed: GrayShareSpoolJob?
@@ -889,6 +917,10 @@ public struct GrayShareSessionHandler: Sendable {
         let token = readBE32(payload, at: s)
         guard isValidSpoolToken(token) else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.invalidSpoolJob)
+        }
+
+        guard isAuthenticated else {
+            return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.badPassword)
         }
 
         if payload.count >= 10 {
@@ -1050,6 +1082,7 @@ public struct GrayShareSessionHandler: Sendable {
 
     private mutating func resetSpoolBuffers() {
         activeSpoolToken = nil
+        spooledBytes = 0
         dataFork.removeAll(keepingCapacity: false)
         spoolResources.removeAll(keepingCapacity: false)
         namedResources.removeAll(keepingCapacity: false)
@@ -1338,6 +1371,12 @@ public actor GrayShareServer {
             guard !Task.isCancelled && isRunning else {
                 await conn.close()
                 break
+            }
+
+            guard sessionTasks.count < configuration.maxSessions else {
+                grayShareLogger.warning("GrayShareServer refusing connection: \(configuration.maxSessions) sessions already open")
+                Task { await conn.close() }
+                continue
             }
 
             let sessionID = UUID()

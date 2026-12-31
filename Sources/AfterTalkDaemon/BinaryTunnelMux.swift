@@ -183,45 +183,162 @@ public struct BinaryTunnelFrame: Equatable, Sendable {
 
 // MARK: - Flow-Controlled Multiplexed Channel & Multiplexer
 
+/// Received chunks of one ``BinaryTunnelChannel`` that its consumer has not read yet.
+///
+/// A `.credit` frame lets the peer send that many more bytes, so it is sent when the consumer
+/// takes a chunk and not when the chunk arrives. Unread data then stays within the receive
+/// window, however slow the consumer (a disk, a TCP peer, a UI) is.
+actor BinaryTunnelInbox {
+    private var chunks: [Data] = []
+    private var bufferedBytes = 0
+    private var consumedBytes = 0
+    private var finished = false
+    private var nextWaiterID: UInt64 = 0
+    private var waiter: (id: UInt64, cont: CheckedContinuation<Data?, Never>)?
+
+    /// Consumed bytes after which a grant is sent: half the window, so that grants overlap sends.
+    private let grantThreshold: Int
+    /// Most unread bytes kept before the peer counts as ignoring flow control.
+    private let bufferLimit: Int
+    private let sendGrant: @Sendable (UInt32) async -> Void
+
+    init(windowBytes: UInt32, sendGrant: @escaping @Sendable (UInt32) async -> Void) {
+        let window = max(BinaryTunnelFrame.defaultChunkSize, Int(windowBytes))
+        self.grantThreshold = max(BinaryTunnelFrame.defaultChunkSize, window / 2)
+        // A conforming peer never has more than one window outstanding. The second window
+        // allows for peers that were granted credit for data they had already sent.
+        self.bufferLimit = window * 2
+        self.sendGrant = sendGrant
+    }
+
+    /// Adds a received chunk. Returns `false` when the peer sent more than its window allows.
+    func push(_ chunk: Data) async -> Bool {
+        guard !finished else { return true }
+        if let waiter {
+            self.waiter = nil
+            waiter.cont.resume(returning: chunk)
+            await consumed(chunk.count)
+            return true
+        }
+        guard bufferedBytes + chunk.count <= bufferLimit else { return false }
+        chunks.append(chunk)
+        bufferedBytes += chunk.count
+        return true
+    }
+
+    /// Returns the next chunk, or `nil` at the end of the stream or when the task is cancelled.
+    func next() async -> Data? {
+        if !chunks.isEmpty {
+            let chunk = chunks.removeFirst()
+            bufferedBytes -= chunk.count
+            await consumed(chunk.count)
+            return chunk
+        }
+        guard !finished, !Task.isCancelled else { return nil }
+        nextWaiterID += 1
+        let id = nextWaiterID
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                // Only one consumer reads a channel. A second one ends the first one's wait.
+                waiter?.cont.resume(returning: nil)
+                waiter = (id, cont)
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
+    }
+
+    /// Ends the stream. Chunks that were already received can still be read.
+    func finish() {
+        finished = true
+        waiter?.cont.resume(returning: nil)
+        waiter = nil
+    }
+
+    private func cancelWaiter(_ id: UInt64) {
+        guard waiter?.id == id else { return }
+        waiter?.cont.resume(returning: nil)
+        waiter = nil
+    }
+
+    private func consumed(_ count: Int) async {
+        consumedBytes += count
+        guard consumedBytes >= grantThreshold, !finished else { return }
+        let grant = UInt32(clamping: consumedBytes)
+        consumedBytes = 0
+        await sendGrant(grant)
+    }
+}
+
 /// Flow-controlled bidirectional byte/chunk channel multiplexed over Plane 2.
 ///
 /// Tracks remote send credits so producers suspend cooperatively when the
 /// peer's receive window reaches zero (preventing OOM in WASI browsers or slow
 /// WAN WebRTC sessions) and automatically sends `.credit` grants as local
-/// consumers drain received chunks.
+/// consumers drain received chunks (``BinaryTunnelInbox``).
 public actor BinaryTunnelChannel {
     public nonisolated let channelID: UInt32
     public nonisolated let kind: BinaryTunnelChannelKind
     public nonisolated let incoming: AsyncStream<Data>
 
-    private let incomingContinuation: AsyncStream<Data>.Continuation
+    private let inbox: BinaryTunnelInbox
     private let sendRawFrame: @Sendable (Data) async throws -> Void
     private let onClosed: @Sendable (UInt32) async -> Void
 
     private var sendWindowRemaining: Int
     private var creditWaiters: [CheckedContinuation<Void, any Error>] = []
-    private var unackedReceivedBytes: Int = 0
-    private let receiveWindowThreshold: Int
     private var closed = false
+    private var remoteEOF = false
     private var remoteError: String?
+    /// Frames sent before the peer was told that the channel is open, or `nil` afterwards.
+    private var heldFrames: [Data]?
 
     init(
         channelID: UInt32,
         kind: BinaryTunnelChannelKind,
         initialSendWindow: UInt32,
         receiveWindowBytes: UInt32 = BinaryTunnelFrame.defaultWindowBytes,
+        holdsFramesUntilAcknowledged: Bool = false,
         sendRawFrame: @escaping @Sendable (Data) async throws -> Void,
         onClosed: @escaping @Sendable (UInt32) async -> Void
     ) {
         self.channelID = channelID
         self.kind = kind
+        self.heldFrames = holdsFramesUntilAcknowledged ? [] : nil
         self.sendWindowRemaining = max(BinaryTunnelFrame.defaultChunkSize, Int(initialSendWindow))
-        self.receiveWindowThreshold = max(BinaryTunnelFrame.defaultChunkSize, Int(receiveWindowBytes) / 2)
         self.sendRawFrame = sendRawFrame
         self.onClosed = onClosed
-        let (stream, cont) = AsyncStream.makeStream(of: Data.self)
-        self.incoming = stream
-        self.incomingContinuation = cont
+        let inbox = BinaryTunnelInbox(windowBytes: receiveWindowBytes) { grant in
+            try? await sendRawFrame(
+                BinaryTunnelFrame(channelID: channelID, opcode: .credit, payload: BinaryTunnelFrame.encodeCredit(grant)).encode()
+            )
+        }
+        self.inbox = inbox
+        self.incoming = AsyncStream(unfolding: { await inbox.next() })
+    }
+
+    /// Sends a frame, or keeps it while the `.openAck` is still to be sent.
+    ///
+    /// The peer creates the channel when the `.openAck` arrives and drops frames for a channel
+    /// that it does not know. The open handler starts its work before it returns the
+    /// acknowledgement, so its first data could otherwise overtake it and be lost. The send window
+    /// limits how much is kept.
+    private func sendFrame(_ frame: Data) async throws {
+        if heldFrames != nil {
+            heldFrames?.append(frame)
+        } else {
+            try await sendRawFrame(frame)
+        }
+    }
+
+    /// Sends the kept frames in order, after the `.openAck`.
+    func releaseHeldFrames() async {
+        while let frames = heldFrames, !frames.isEmpty {
+            // Frames that are added meanwhile are sent in the next round.
+            heldFrames = []
+            for frame in frames { try? await sendRawFrame(frame) }
+        }
+        heldFrames = nil
     }
 
     /// Sends raw bytes in flow-controlled chunks (default ≤ 32 KiB per SCTP/WS frame).
@@ -230,7 +347,7 @@ public actor BinaryTunnelChannel {
             throw DaemonError.operationFailed(remoteError ?? "Binary tunnel channel \(channelID) is closed.")
         }
         if data.isEmpty {
-            try await sendRawFrame(BinaryTunnelFrame(channelID: channelID, opcode: .data, payload: Data()).encode())
+            try await sendFrame(BinaryTunnelFrame(channelID: channelID, opcode: .data, payload: Data()).encode())
             return
         }
 
@@ -259,7 +376,7 @@ public actor BinaryTunnelChannel {
             let nextOffset = data.index(offset, offsetBy: chunkLen)
             let slice = Data(data[offset..<nextOffset])
             sendWindowRemaining -= chunkLen
-            try await sendRawFrame(BinaryTunnelFrame(channelID: channelID, opcode: .data, payload: slice).encode())
+            try await sendFrame(BinaryTunnelFrame(channelID: channelID, opcode: .data, payload: slice).encode())
             offset = nextOffset
         }
     }
@@ -267,13 +384,13 @@ public actor BinaryTunnelChannel {
     /// Sends an explicit `.eof` half-close marker indicating no more outgoing data.
     public func sendEOF() async throws {
         guard !closed else { return }
-        try await sendRawFrame(BinaryTunnelFrame(channelID: channelID, opcode: .eof).encode())
+        try await sendFrame(BinaryTunnelFrame(channelID: channelID, opcode: .eof).encode())
     }
 
     /// Sends an explicit `.error` frame and closes the channel.
     public func sendError(_ message: String) async {
         if !closed {
-            try? await sendRawFrame(
+            try? await sendFrame(
                 BinaryTunnelFrame(channelID: channelID, opcode: .error, payload: Data(message.utf8)).encode()
             )
         }
@@ -283,7 +400,7 @@ public actor BinaryTunnelChannel {
     /// Closes this channel and notifies the remote peer.
     public func close() async {
         if !closed {
-            try? await sendRawFrame(BinaryTunnelFrame(channelID: channelID, opcode: .close).encode())
+            try? await sendFrame(BinaryTunnelFrame(channelID: channelID, opcode: .close).encode())
         }
         await finishLocally(error: nil)
     }
@@ -293,30 +410,35 @@ public actor BinaryTunnelChannel {
         remoteError
     }
 
+    /// Whether the peer marked the end of its data with an `.eof` frame.
+    ///
+    /// ``incoming`` ends the same way after an `.eof`, a `.close` and a lost connection, so a
+    /// receiver that needs the complete data must check this before it uses what it received.
+    public func receivedEOF() -> Bool {
+        remoteEOF
+    }
+
     // MARK: - Internal Demux Callbacks
 
     func deliverIncomingData(_ payload: Data) async {
-        guard !closed else { return }
-        incomingContinuation.yield(payload)
-        unackedReceivedBytes += payload.count
-        if unackedReceivedBytes >= receiveWindowThreshold {
-            let grant = UInt32(clamping: unackedReceivedBytes)
-            unackedReceivedBytes = 0
-            try? await sendRawFrame(
-                BinaryTunnelFrame(channelID: channelID, opcode: .credit, payload: BinaryTunnelFrame.encodeCredit(grant)).encode()
-            )
+        guard !closed, !remoteEOF else { return }
+        if await !inbox.push(payload) {
+            await sendError("Peer exceeded the receive window of channel \(channelID).")
         }
     }
 
     func grantSendCredits(_ bytes: UInt32) {
-        sendWindowRemaining += Int(bytes)
+        // Capped so that repeated grants from a faulty peer cannot overflow the counter.
+        sendWindowRemaining = min(sendWindowRemaining + Int(bytes), Int(Int32.max))
         let waiters = creditWaiters
         creditWaiters.removeAll()
         for w in waiters { w.resume() }
     }
 
-    func handleRemoteEOF() {
-        incomingContinuation.finish()
+    func handleRemoteEOF() async {
+        guard !closed else { return }
+        remoteEOF = true
+        await inbox.finish()
     }
 
     func handleRemoteClose(error: String?) async {
@@ -327,11 +449,11 @@ public actor BinaryTunnelChannel {
         guard !closed else { return }
         closed = true
         if let error { remoteError = error }
-        incomingContinuation.finish()
         let waiters = creditWaiters
         creditWaiters.removeAll()
         let err = DaemonError.operationFailed(error ?? "Binary tunnel channel \(channelID) closed.")
         for w in waiters { w.resume(throwing: err) }
+        await inbox.finish()
         await onClosed(channelID)
     }
 }
@@ -347,6 +469,8 @@ public actor BinaryTunnelMultiplexer {
     private var pendingOpens: [UInt32: (kind: BinaryTunnelChannelKind, cont: CheckedContinuation<(BinaryTunnelChannel, BinaryTunnelOpenAck), any Error>)] = [:]
     private var openHandler: OpenHandler?
     private var closed = false
+    /// Most channels one peer may have open at once. Each holds sockets, tasks and buffers.
+    private static let maximumOpenChannels = 256
 
     public init(
         isClient: Bool,
@@ -414,10 +538,22 @@ public actor BinaryTunnelMultiplexer {
                 }
                 return
             }
+            // Reusing the ID of an open channel would orphan the old one with its sockets open.
+            guard channels[frame.channelID] == nil, channels.count < Self.maximumOpenChannels else {
+                let reason = channels[frame.channelID] != nil
+                    ? "Tunnel channel ID \(frame.channelID) is already open."
+                    : "Too many open tunnel channels."
+                if channels[frame.channelID] == nil,
+                   let payload = try? CBORCodableEncoder().encode(BinaryTunnelOpenAck(ok: false, error: reason)) {
+                    try? await sendRawFrame(BinaryTunnelFrame(channelID: frame.channelID, opcode: .openAck, payload: payload).encode())
+                }
+                return
+            }
             let channel = BinaryTunnelChannel(
                 channelID: frame.channelID,
                 kind: req.kind,
                 initialSendWindow: req.initialWindowBytes,
+                holdsFramesUntilAcknowledged: true,
                 sendRawFrame: sendRawFrame,
                 onClosed: { [weak self] cid in
                     await self?.removeChannel(cid)
@@ -432,6 +568,7 @@ public actor BinaryTunnelMultiplexer {
             if let payload = try? CBORCodableEncoder().encode(ack) {
                 try? await sendRawFrame(BinaryTunnelFrame(channelID: frame.channelID, opcode: .openAck, payload: payload).encode())
             }
+            if ack.ok { await channel.releaseHeldFrames() }
 
         case .openAck:
             guard let pending = pendingOpens.removeValue(forKey: frame.channelID) else { return }

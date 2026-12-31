@@ -5,7 +5,7 @@
 // Remapping into 40000..64999.
 //
 // Wire-format parity with Sources/AppleTalkP2P/:
-// - Pairwise topic: SHA-256("aftertalk.pair.v1:<lo>:<hi>") (scripts/wasm/web/p2p-client.js)
+// - Pairwise topic: SHA-256("aftertalk.pair.v1:<lo>:<hi>") (docs/P2P_PROTOCOL.md 3.1)
 // - Ephemeral X25519 ECDH punch handshake: [0xAF, 0x50, pub32, tag16] (PeerTransport.swift)
 // - Directional HKDF-SHA256 keys ("lo->hi" / "hi->lo") + AES-256-GCM framing:
 //   [0xAF, 0x54, seq(8B BE), ciphertext([ch(1B), subSeq(4B BE), payload]), tag(16B)]

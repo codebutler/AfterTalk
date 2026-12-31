@@ -419,8 +419,8 @@ struct ASPProtocolAuditTests {
         try Data("hello world".utf8).write(to: fileURL)
 
         let vol = LocalFilesystemVolume(name: "AuditVol", volumeID: 1, rootPath: tmpDir)
-        let config = AFPServerConfig(serverName: "AuditServer", allowGuest: true)
-        let shared = AFPServerSharedState(users: config.users, volumes: [vol])
+        let config = AFPServerConfig(serverName: "AuditServer", allowGuest: true, volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
+        let shared = AFPServerSharedState(users: config.users, volumes: [vol], volumeAccess: config.volumeAccess)
         let session = AuditAFPSession(supportsAFP3: true)
         let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [vol], shared: shared)
 

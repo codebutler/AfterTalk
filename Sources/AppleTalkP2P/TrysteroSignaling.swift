@@ -95,7 +95,7 @@ public struct SignedDirectoryCard: Codable, Equatable, Sendable {
 
     public func verify(minPowDifficulty: Int = 0, maxAgeSeconds: Int64 = 300, now: Date = Date()) -> Bool {
         guard version == 1,
-              let pub = Data(p2pHexString: peerID), pub.count == 32,
+              let pub = Data(canonicalPeerID: peerID),
               let enc = Data(p2pHexString: encryptionPublicKeyHex), enc.count == 32,
               let sig = Data(p2pHexString: signatureHex), sig.count == 64 else {
             return false
@@ -152,14 +152,32 @@ public enum TrustInboxKind: String, Codable, Sendable {
     case publicHello = "public_hello"
 }
 
+/// A signed Trust Inbox message (`docs/P2P_PROTOCOL.md` §3.4), wire version 2.
+///
+/// Version 1 did not name the recipient, so whoever received a message could seal it again to
+/// somebody else, who would take it as sent by the original author. Version 1 messages are not
+/// accepted.
 public struct SignedInboxMessage: Codable, Equatable, Sendable {
+    /// Wire version written and accepted.
+    public static let currentVersion = 2
+    /// How long relays keep Trust Requests and replies for a peer that is offline.
+    public static let retentionSeconds: Int64 = 7 * 24 * 3600
+    /// Accepted clock difference; also the lifetime of a `public_hello`, which is never stored.
+    public static let clockToleranceSeconds: Int64 = 300
+
+    public let version: Int
     public let kind: TrustInboxKind
     public let fromPeerID: String
+    /// The peer this message is meant for.
+    public let toPeerID: String
     public let fromEncryptionPublicKeyHex: String
     public let displayName: String
     public let zoneName: String
     public let note: String
     public let inviteToken: String?
+    /// Set when the sender picked the recipient from the public Directory. It is the sender's
+    /// own statement: a modified client can leave it out.
+    public let viaDirectory: Bool?
     public let timestamp: Int64
     public let powNonce: UInt64
     public let signatureHex: String
@@ -167,27 +185,33 @@ public struct SignedInboxMessage: Codable, Equatable, Sendable {
     public init(
         kind: TrustInboxKind,
         identity: NodeIdentity,
+        recipientPeerID: String,
         displayName: String,
         zoneName: String,
         note: String = "",
         inviteToken: String? = nil,
+        viaDirectory: Bool = false,
         powDifficulty: Int = 12,
         now: Date = Date()
     ) throws {
+        self.version = Self.currentVersion
         self.kind = kind
         self.fromPeerID = identity.peerID
+        self.toPeerID = recipientPeerID.lowercased()
         self.fromEncryptionPublicKeyHex = identity.encryptionPublicKey.p2pHexString
         self.displayName = String(displayName.prefix(48))
         self.zoneName = String(zoneName.prefix(32))
         self.note = String(note.prefix(140))
         self.inviteToken = inviteToken
+        self.viaDirectory = viaDirectory ? true : nil
         self.timestamp = Int64(now.timeIntervalSince1970)
         let canonical = Self.canonicalBytes(
-            kind: kind, fromPeerID: identity.peerID, encHex: self.fromEncryptionPublicKeyHex,
+            kind: kind, fromPeerID: identity.peerID, toPeerID: self.toPeerID,
+            encHex: self.fromEncryptionPublicKeyHex,
             displayName: self.displayName, zoneName: self.zoneName, note: self.note,
-            inviteToken: inviteToken, timestamp: self.timestamp
+            inviteToken: inviteToken, viaDirectory: viaDirectory, timestamp: self.timestamp
         )
-        self.powNonce = (kind == .trustRequest && inviteToken == nil)
+        self.powNonce = Self.requiresProofOfWork(kind)
             ? NIP13PoW.mine(payload: canonical, difficulty: powDifficulty)
             : 0
         var signedData = canonical
@@ -195,18 +219,31 @@ public struct SignedInboxMessage: Codable, Equatable, Sendable {
         self.signatureHex = try identity.sign(signedData).p2pHexString
     }
 
-    public func verify(minRequestPowDifficulty: Int = 0) -> Bool {
-        guard let pub = Data(p2pHexString: fromPeerID), pub.count == 32,
+    /// Messages a stranger can send unasked carry NIP-13 work. An invite token does not replace
+    /// it: only the recipient can tell whether a token is valid, so the sender always works.
+    private static func requiresProofOfWork(_ kind: TrustInboxKind) -> Bool {
+        kind == .trustRequest || kind == .publicHello
+    }
+
+    /// Checks recipient, age, proof of work and signature.
+    public func verify(recipientPeerID: String, minRequestPowDifficulty: Int = 0, now: Date = Date()) -> Bool {
+        guard version == Self.currentVersion,
+              toPeerID == recipientPeerID.lowercased(),
+              let pub = Data(canonicalPeerID: fromPeerID),
               let enc = Data(p2pHexString: fromEncryptionPublicKeyHex), enc.count == 32,
               let sig = Data(p2pHexString: signatureHex), sig.count == 64 else {
             return false
         }
+        // Overflow-safe age check: `timestamp` comes from the network.
+        let (age, overflow) = Int64(now.timeIntervalSince1970).subtractingReportingOverflow(timestamp)
+        let maxAge = kind == .publicHello ? Self.clockToleranceSeconds : Self.retentionSeconds
+        guard !overflow, age >= -Self.clockToleranceSeconds, age <= maxAge else { return false }
         let canonical = Self.canonicalBytes(
-            kind: kind, fromPeerID: fromPeerID, encHex: fromEncryptionPublicKeyHex,
+            kind: kind, fromPeerID: fromPeerID, toPeerID: toPeerID, encHex: fromEncryptionPublicKeyHex,
             displayName: displayName, zoneName: zoneName, note: note,
-            inviteToken: inviteToken, timestamp: timestamp
+            inviteToken: inviteToken, viaDirectory: viaDirectory == true, timestamp: timestamp
         )
-        if kind == .trustRequest && inviteToken == nil && minRequestPowDifficulty > 0 {
+        if Self.requiresProofOfWork(kind) && minRequestPowDifficulty > 0 {
             guard NIP13PoW.verify(payload: canonical, nonce: powNonce, difficulty: minRequestPowDifficulty) else {
                 return false
             }
@@ -216,16 +253,25 @@ public struct SignedInboxMessage: Codable, Equatable, Sendable {
         return NodeIdentity.verify(signature: sig, for: signedData, publicKey: pub)
     }
 
+    /// The signed bytes: every field as `<UTF-8 length in decimal>:<bytes>`, so no field can
+    /// run into the next one whatever it contains.
     private static func canonicalBytes(
-        kind: TrustInboxKind, fromPeerID: String, encHex: String,
+        kind: TrustInboxKind, fromPeerID: String, toPeerID: String, encHex: String,
         displayName: String, zoneName: String, note: String,
-        inviteToken: String?, timestamp: Int64
+        inviteToken: String?, viaDirectory: Bool, timestamp: Int64
     ) -> Data {
-        let joined = [
-            "inbox", kind.rawValue, fromPeerID.lowercased(), encHex.lowercased(),
-            displayName, zoneName, note, inviteToken ?? "", "\(timestamp)"
-        ].joined(separator: "|")
-        return Data(joined.utf8)
+        let fields = [
+            "aftertalk.inbox", "\(currentVersion)", kind.rawValue,
+            fromPeerID.lowercased(), toPeerID.lowercased(), encHex.lowercased(),
+            displayName, zoneName, note, inviteToken ?? "", viaDirectory ? "directory" : "", "\(timestamp)",
+        ]
+        var bytes = Data()
+        for field in fields {
+            let utf8 = Data(field.utf8)
+            bytes.append(contentsOf: "\(utf8.count):".utf8)
+            bytes.append(utf8)
+        }
+        return bytes
     }
 }
 
@@ -239,53 +285,33 @@ public struct PairwiseSignalMessage: Codable, Equatable, Sendable {
         case bye = "bye"
     }
 
-    public struct EndpointCandidate: Codable, Equatable, Sendable {
-        public let host: String
-        public let port: UInt16
-        /// `"host"`, `"srflx"`, or `"relay"`
-        public let kind: String
-
-        public init(host: String, port: UInt16, kind: String) {
-            self.host = host
-            self.port = port
-            self.kind = kind
-        }
-    }
-
     public let kind: Kind
     public let fromPeerID: String
     public let sessionNonce: String
-    /// Optional legacy ephemeral X25519 key (unused by standard WebRTC DTLS-SCTP).
-    public let ephemeralPublicKeyHex: String?
     /// Standard WebRTC SDP string (RFC 8866 / RFC 8841 DataChannel offer or answer).
     public let sdp: String?
     /// Optional trickle ICE candidate line (`a=candidate:...`).
     public let candidate: String?
     /// Optional SDP media ID (`mid`) for trickle ICE candidates.
     public let mid: String?
-    /// Optional legacy endpoint candidates list (defaults to empty for WebRTC SDP signaling).
-    public let candidates: [EndpointCandidate]
+    /// Unix time in seconds. A message without it does not decode and is dropped.
     public let timestamp: Int64
 
     public init(
         kind: Kind,
         fromPeerID: String,
         sessionNonce: String,
-        ephemeralPublicKeyHex: String? = nil,
         sdp: String? = nil,
         candidate: String? = nil,
         mid: String? = nil,
-        candidates: [EndpointCandidate] = [],
         now: Date = Date()
     ) {
         self.kind = kind
         self.fromPeerID = fromPeerID.lowercased()
         self.sessionNonce = sessionNonce
-        self.ephemeralPublicKeyHex = ephemeralPublicKeyHex
         self.sdp = sdp
         self.candidate = candidate
         self.mid = mid
-        self.candidates = candidates
         self.timestamp = Int64(now.timeIntervalSince1970)
     }
 
@@ -294,12 +320,20 @@ public struct PairwiseSignalMessage: Codable, Equatable, Sendable {
         self.kind = try c.decode(Kind.self, forKey: .kind)
         self.fromPeerID = try c.decode(String.self, forKey: .fromPeerID).lowercased()
         self.sessionNonce = try c.decode(String.self, forKey: .sessionNonce)
-        self.ephemeralPublicKeyHex = try c.decodeIfPresent(String.self, forKey: .ephemeralPublicKeyHex)
         self.sdp = try c.decodeIfPresent(String.self, forKey: .sdp)
         self.candidate = try c.decodeIfPresent(String.self, forKey: .candidate)
         self.mid = try c.decodeIfPresent(String.self, forKey: .mid)
-        self.candidates = try c.decodeIfPresent([EndpointCandidate].self, forKey: .candidates) ?? []
-        self.timestamp = try c.decodeIfPresent(Int64.self, forKey: .timestamp) ?? Int64(Date().timeIntervalSince1970)
+        self.timestamp = try c.decode(Int64.self, forKey: .timestamp)
+    }
+
+    /// Accepted age, in either direction, of a pairwise signal. It equals the tolerance for
+    /// Directory cards. Receivers also remember every signal for at least this long, so a
+    /// recorded one cannot be used again (`docs/P2P_PROTOCOL.md` §3.5).
+    public static let maxAgeSeconds: Int64 = 300
+
+    public func isFresh(now: Date = Date()) -> Bool {
+        let (age, overflow) = Int64(now.timeIntervalSince1970).subtractingReportingOverflow(timestamp)
+        return !overflow && age != Int64.min && abs(age) <= Self.maxAgeSeconds
     }
 
     public func encrypt(with key: SymmetricKey) throws -> String {
@@ -490,15 +524,13 @@ public enum NostrEventBuilder {
         // NIP-01 canonical commitment: [0, pubkey, created_at, kind, tags, content]
         // Include a unique "d" tag for NIP-33 parameterized replaceable events (kind 30078)
         let escapedContent = jsonEscape(content)
-        let tagsJSON: String
+        var tags = [["t", topicTag]]
         if kind >= 30000 && kind < 40000 {
             let dTag = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(16)
-            tagsJSON = "[[\"t\",\"\(topicTag)\"],[\"d\",\"\(dTag)\"]]"
-        } else {
-            tagsJSON = "[[\"t\",\"\(topicTag)\"]]"
+            tags.append(["d", String(dTag)])
         }
-        let canonical = "[0,\"\(pubHex)\",\(createdAt),\(kind),\(tagsJSON),\(escapedContent)]"
-        let idBytes = Data(SHA256.hash(data: Data(canonical.utf8)))
+        let tagsJSON = serialize(tags: tags)
+        let idBytes = eventID(pubkey: pubHex, createdAt: createdAt, kind: kind, tags: tags, content: content)
         let idHex = idBytes.p2pHexString
 
         var aux = Data(count: 32)
@@ -542,22 +574,70 @@ public enum NostrEventBuilder {
         return SignalingEvent(id: id, topicTag: tTag, content: content, createdAt: createdAt)
     }
 
-    private static func jsonEscape(_ string: String) -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .withoutEscapingSlashes
-        if let encoded = try? encoder.encode(string),
-           let str = String(data: encoded, encoding: .utf8) {
-            return str
+    /// Checks that the event in an `["EVENT", subId, { ... }]` message really has the id it
+    /// claims and is signed by its public key (NIP-01, "Events and signatures"). Only then may
+    /// the id be remembered: a relay could otherwise suppress a real event by sending garbage
+    /// under its id first.
+    public static func verifyEventFrame(_ text: String) -> Bool {
+        guard let arr = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any],
+              arr.count >= 3,
+              let obj = arr[2] as? [String: Any],
+              let id = obj["id"] as? String,
+              let pubkey = obj["pubkey"] as? String, let pubkeyBytes = Data(canonicalPeerID: pubkey),
+              let createdAt = (obj["created_at"] as? NSNumber)?.int64Value,
+              let kind = (obj["kind"] as? NSNumber)?.intValue,
+              let tags = obj["tags"] as? [[String]],
+              let content = obj["content"] as? String,
+              let sig = (obj["sig"] as? String).flatMap({ Data(p2pHexString: $0) }) else {
+            return false
         }
-        return "\"\""
+        let expected = eventID(pubkey: pubkey, createdAt: createdAt, kind: kind, tags: tags, content: content)
+        guard expected.p2pHexString == id else { return false }
+        return Secp256k1Schnorr.verify(signature: sig, message32: expected, xOnlyPublicKey: pubkeyBytes)
+    }
+
+    /// NIP-01 event id: SHA-256 of `[0,pubkey,created_at,kind,tags,content]` without whitespace.
+    private static func eventID(pubkey: String, createdAt: Int64, kind: Int, tags: [[String]], content: String) -> Data {
+        let canonical = "[0,\(jsonEscape(pubkey)),\(createdAt),\(kind),\(serialize(tags: tags)),\(jsonEscape(content))]"
+        return Data(SHA256.hash(data: Data(canonical.utf8)))
+    }
+
+    private static func serialize(tags: [[String]]) -> String {
+        "[" + tags.map { "[" + $0.map(jsonEscape).joined(separator: ",") + "]" }.joined(separator: ",") + "]"
+    }
+
+    /// JSON string literal with the escapes NIP-01 prescribes for the event id. Other control
+    /// characters are written `\u00xx`, as JavaScript's `JSON.stringify` does in the browser.
+    private static func jsonEscape(_ string: String) -> String {
+        var out = "\""
+        for scalar in string.unicodeScalars {
+            switch scalar {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            case "\u{08}": out += "\\b"
+            case "\u{0C}": out += "\\f"
+            case _ where scalar.value < 0x20:
+                out += "\\u" + String(format: "%04x", scalar.value)
+            default:
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out + "\""
     }
 }
 
 // MARK: - NostrRelayPool (Real Cross-Platform SwiftNIO WebSocket + TLS Client)
 
-private final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
+final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = WebSocketFrame
     typealias OutboundOut = WebSocketFrame
+
+    /// Largest text message accepted, whether it comes in one frame or in fragments
+    /// (RFC 6455 §5.4). The upgrader applies the same limit to a single frame.
+    static let maxMessageBytes = 1 << 20
 
     private let onText: @Sendable (String) -> Void
     private let onClose: @Sendable () -> Void
@@ -573,6 +653,12 @@ private final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandl
         switch frame.opcode {
         case .text, .continuation:
             var payload = frame.unmaskedData
+            guard accumulated.readableBytes + payload.readableBytes <= Self.maxMessageBytes else {
+                sigLogger.warning("Closing Nostr relay connection: message larger than \(Self.maxMessageBytes) bytes")
+                accumulated = ByteBuffer()
+                context.close(promise: nil)
+                return
+            }
             accumulated.writeBuffer(&payload)
             if frame.fin {
                 if let str = accumulated.readString(length: accumulated.readableBytes) {
@@ -838,7 +924,7 @@ public actor NostrRelayPool: SignalingTransport {
                     let httpHandler = NostrHTTPUpgradeHandler(host: host, path: path)
                     let wsUpgrader = NIOWebSocketClientUpgrader(
                         requestKey: Data((0..<16).map { _ in UInt8.random(in: 0...255) }).base64EncodedString(),
-                        maxFrameSize: 1 << 20,
+                        maxFrameSize: NostrWSHandler.maxMessageBytes,
                         automaticErrorHandling: true
                     ) { ch, _ in
                         let handler = NostrWSHandler(
@@ -957,20 +1043,22 @@ public actor NostrRelayPool: SignalingTransport {
                 eventsPublished: prev.eventsPublished
             )
         }
-        guard recordSeen(ev.id) else { return }
+        guard !seenEventIDs.contains(ev.id) else { return }
+        guard NostrEventBuilder.verifyEventFrame(text) else {
+            sigLogger.debug("Dropping event with a wrong id or signature from \(relayURL)")
+            return
+        }
+        recordSeen(ev.id)
         continuation.yield(ev)
     }
 
-    @discardableResult
-    private func recordSeen(_ id: String) -> Bool {
-        if seenEventIDs.contains(id) { return false }
-        seenEventIDs.insert(id)
+    private func recordSeen(_ id: String) {
+        guard seenEventIDs.insert(id).inserted else { return }
         seenOrder.append(id)
         if seenOrder.count > 4096 {
             let evicted = seenOrder.removeFirst()
             seenEventIDs.remove(evicted)
         }
-        return true
     }
 
     private func subID(for topicTag: String) -> String {

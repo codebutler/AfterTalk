@@ -261,6 +261,7 @@ struct ConfiguredServer {
         let local = try await node.start()
         let socket = try await node.openSocket(250, capacity: 256)
         var config = AFPServerConfig(serverName: name, interface: "node", localNode: local.node, network: local.network)
+        for volume in volumes { config.volumeAccess[volume.volumeID] = AFPVolumeAccess(guestReadOnly: false) }
         configure(&config)
         let core = try await AFPServerCore(config: config, volumes: volumes, ioFactory: { socket })
         try socket.registerNBPName(object: name, type: "AFPServer", zone: "*")
@@ -553,7 +554,7 @@ struct EmbedClientOpsTests {
         let open = TreeVolume(name: "Shared", volumeID: 1)
         let secret = TreeVolume(name: "Secret", volumeID: 2)
         let alpha = try await ConfiguredServer.start(on: lan, last: 1, name: "Alpha", volumes: [open, secret]) {
-            $0.volumeAccess = [2: AFPVolumeAccess(password: Array("vpw".utf8))]
+            $0.volumeAccess[2] = AFPVolumeAccess(password: Array("vpw".utf8))
         }
         let c = OpsDriver(lan: lan, last: 3)
         defer { c.station.close() }

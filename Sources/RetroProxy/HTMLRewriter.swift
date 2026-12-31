@@ -593,14 +593,18 @@ public enum HTMLRewriter {
         }
     }
 
-    /// Recursively removes all `SwiftSoup.Comment` nodes beneath `node`.
+    /// Removes all `SwiftSoup.Comment` nodes beneath `node`. Not recursive: the page chooses
+    /// the nesting depth (up to the parser's limit), and the proxy runs this on threads with small
+    /// stacks.
     private static func removeCommentNodes(in node: Node) {
-        let children = node.getChildNodes()
-        for child in children {
-            if child is Comment {
-                try? child.remove()
-            } else {
-                removeCommentNodes(in: child)
+        var remaining = [node]
+        while let current = remaining.popLast() {
+            for child in current.getChildNodes() {
+                if child is Comment {
+                    try? child.remove()
+                } else {
+                    remaining.append(child)
+                }
             }
         }
     }

@@ -86,13 +86,17 @@ public struct StyleWriterDecodeResult: Equatable, Sendable {
     public let summary: String
     /// Original raw bytes received over PAP.
     public let rawByteCount: Int
+    /// True when rendering stopped early because the job reached its ``RasterJobLimits``.
+    public let isTruncated: Bool
 
     public init(
         detectedFormat: StyleWriterStreamFormat,
         pages: [RasterPage],
         summary: String,
-        rawByteCount: Int
+        rawByteCount: Int,
+        isTruncated: Bool = false
     ) {
+        self.isTruncated = isTruncated
         self.detectedFormat = detectedFormat
         self.pages = pages
         self.summary = summary
@@ -115,7 +119,30 @@ public struct StyleWriterDecoder: Sendable {
     }
 
     /// Analyze and (when supported) render a StyleWriter / GrayShare job stream.
+    ///
+    /// Keeps every page in memory, within ``RasterJobLimits/collected``. Use
+    /// ``decode(_:limits:onPage:)`` for long jobs.
     public func decode(_ data: Data) -> StyleWriterDecodeResult {
+        var pages: [RasterPage] = []
+        let result = decode(data, limits: .collected) { pages.append($0) }
+        return StyleWriterDecodeResult(
+            detectedFormat: result.detectedFormat,
+            pages: pages,
+            summary: result.summary,
+            rawByteCount: result.rawByteCount,
+            isTruncated: result.isTruncated
+        )
+    }
+
+    /// Analyze a job stream and render it page by page: `onPage` receives each page in document
+    /// order and the returned result has an empty `pages` array.
+    ///
+    /// Rendering stops when the job exceeds `limits` (`isTruncated`) or `onPage` throws.
+    public func decode(
+        _ data: Data,
+        limits: RasterJobLimits,
+        onPage: (RasterPage) throws -> Void
+    ) rethrows -> StyleWriterDecodeResult {
         guard !data.isEmpty else {
             return StyleWriterDecodeResult(
                 detectedFormat: .proprietarySpool,
@@ -141,13 +168,18 @@ public struct StyleWriterDecoder: Sendable {
         // 2. Check for PCL3 escape sequences (`ESC E` or `ESC *` / `ESC &`) used by
         //    Color StyleWriter Pro (HP DeskJet-based engine) or PCL3 test senders.
         if looksLikePCL3(data) {
-            let pclResult = PCL3Decoder().decode(data)
-            if !pclResult.pages.isEmpty {
+            var pageCount = 0
+            let pclResult = try PCL3Decoder().decode(data, limits: limits) { page in
+                pageCount += 1
+                try onPage(page)
+            }
+            if pageCount > 0 {
                 return StyleWriterDecodeResult(
                     detectedFormat: .pcl3Raster,
-                    pages: pclResult.pages,
-                    summary: "Decoded StyleWriter PCL3 stream (\(pclResult.pages.count) page(s), \(pclResult.resolutionDPI) dpi)",
-                    rawByteCount: data.count
+                    pages: [],
+                    summary: "Decoded StyleWriter PCL3 stream (\(pageCount) page(s), \(pclResult.resolutionDPI) dpi)",
+                    rawByteCount: data.count,
+                    isTruncated: pclResult.isTruncated
                 )
             }
         }
@@ -163,12 +195,22 @@ public struct StyleWriterDecoder: Sendable {
             let scaleX = max(1, charAdvance / 8)
             let scaleY = max(1, textDPI / 72)
 
-            var pages: [RasterPage] = []
+            var budget = RasterJobBudget(limits: limits)
             var page = RasterPage(width: pageW, height: pageH, dpiX: textDPI, dpiY: textDPI)
             var x = marginX
             var y = marginY
 
+            /// Deliver the finished page if the job's limits allow it and start a new one.
+            func commitPage() throws {
+                if budget.reservePage(width: pageW, height: pageH) {
+                    try onPage(page)
+                }
+                page = RasterPage(width: pageW, height: pageH, dpiX: textDPI, dpiY: textDPI)
+            }
+
             for byte in data {
+                // Stop at the job's page or pixel limit instead of rendering without bound.
+                if budget.isExhausted { break }
                 switch byte {
                 case 0x0D:
                     x = marginX
@@ -176,14 +218,12 @@ public struct StyleWriterDecoder: Sendable {
                     x = marginX
                     y += lineHeight
                     if y + lineHeight > pageH - marginY && page.hasInk {
-                        pages.append(page)
-                        page = RasterPage(width: pageW, height: pageH, dpiX: textDPI, dpiY: textDPI)
+                        try commitPage()
                         y = marginY
                     }
                 case 0x0C:
                     if page.hasInk {
-                        pages.append(page)
-                        page = RasterPage(width: pageW, height: pageH, dpiX: textDPI, dpiY: textDPI)
+                        try commitPage()
                     }
                     x = marginX
                     y = marginY
@@ -208,14 +248,15 @@ public struct StyleWriterDecoder: Sendable {
                     }
                 }
             }
-            if page.hasInk || pages.isEmpty {
-                pages.append(page)
+            if !budget.isExhausted, page.hasInk || budget.pageCount == 0 {
+                try commitPage()
             }
             return StyleWriterDecodeResult(
                 detectedFormat: .plainText,
-                pages: pages,
-                summary: "Rendered StyleWriter text job (\(pages.count) page(s))",
-                rawByteCount: data.count
+                pages: [],
+                summary: "Rendered StyleWriter text job (\(budget.pageCount) page(s))",
+                rawByteCount: data.count,
+                isTruncated: budget.isExhausted
             )
         }
 

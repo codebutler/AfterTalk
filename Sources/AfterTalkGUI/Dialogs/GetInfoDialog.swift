@@ -124,7 +124,7 @@ struct GetInfoDialog: Screen {
                 let countStr = item.offspringCount == 1 ? "1 item" : "\(item.offspringCount) items"
                 infoRow("Size:", countStr, labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
             } else {
-                let totalBytes = item.dataForkLength + item.resourceForkLength
+                let totalBytes = item.totalForkLength
                 let formattedSize = Formatters.formatSize(totalBytes)
                 let exactBytes = Formatters.formatNumber(totalBytes)
                 infoRow("Size:", "\(formattedSize) (\(exactBytes) bytes)", labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)

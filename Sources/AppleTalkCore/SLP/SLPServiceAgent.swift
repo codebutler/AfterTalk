@@ -736,6 +736,7 @@ public actor SLPServiceAgent {
 
     private var registrations: [String: SLPServiceRegistration] = [:]
     private var socket: SLPServiceAgentSocket?
+    private var receiveTask: Task<Void, Never>?
     private var busSubscriptionID: UUID?
 
     /// True while the SA is actively listening on UDP or the injected test bus.
@@ -854,13 +855,26 @@ public actor SLPServiceAgent {
         }
 
         let sock = SLPServiceAgentSocket()
-        let agent = self
-        try sock.open(
-            port: requestedPort,
-            multicastGroups: Array(groups)
-        ) { received in
-            Task {
-                await agent.handleSocketPacket(received, socket: sock)
+        // One consumer behind a bounded queue: a flood of requests must not pile up tasks.
+        let (received, continuation) = AsyncStream.makeStream(
+            of: SLPServiceAgentSocket.ReceivedPacket.self,
+            bufferingPolicy: .bufferingOldest(256)
+        )
+        do {
+            try sock.open(
+                port: requestedPort,
+                multicastGroups: Array(groups)
+            ) { packet in
+                continuation.yield(packet)
+            }
+        } catch {
+            continuation.finish()
+            throw error
+        }
+        receiveTask = Task { [weak self] in
+            for await packet in received {
+                guard let self else { return }
+                await self.handleSocketPacket(packet, socket: sock)
             }
         }
         self.socket = sock
@@ -893,6 +907,8 @@ public actor SLPServiceAgent {
 
         if let sock = socket {
             socket = nil
+            receiveTask?.cancel()
+            receiveTask = nil
             sock.closeSocket()
         }
         if let subID = busSubscriptionID, let bus {

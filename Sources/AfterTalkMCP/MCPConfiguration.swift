@@ -68,6 +68,12 @@ public struct MCPConfiguration: Sendable, Equatable {
     public var sessionIdleTimeoutSeconds: TimeInterval
     public var perMachinePacingMilliseconds: Int
     public var socketPath: String
+    /// Host folders that tools may read or write, or `nil` for no limit. Set for clients that reach
+    /// this server through a daemon's remote tunnel.
+    public var allowedLocalRoots: [String]?
+    /// Where folders shared by `afp_server` keep file IDs, comments and attributes between runs
+    /// (`AFPServerConfig.volumeStateDirectory`); nil keeps them in memory.
+    public var volumeStateDirectory: URL?
 
     public init(
         serverName: String = "AfterTalk",
@@ -81,7 +87,8 @@ public struct MCPConfiguration: Sendable, Equatable {
         useXPC: Bool = false,
         sessionIdleTimeoutSeconds: TimeInterval = 900,
         perMachinePacingMilliseconds: Int = 0,
-        socketPath: String = MCPConfiguration.defaultSocketPath()
+        socketPath: String = MCPConfiguration.defaultSocketPath(),
+        allowedLocalRoots: [String]? = nil
     ) {
         self.serverName = serverName
         self.serverVersion = serverVersion
@@ -95,6 +102,7 @@ public struct MCPConfiguration: Sendable, Equatable {
         self.sessionIdleTimeoutSeconds = max(30, sessionIdleTimeoutSeconds)
         self.perMachinePacingMilliseconds = max(0, perMachinePacingMilliseconds)
         self.socketPath = socketPath
+        self.allowedLocalRoots = allowedLocalRoots
     }
 
     /// Default owner-only (`0600`) Unix domain socket path used by `AfterTalkGUI` and `aft mcp`.

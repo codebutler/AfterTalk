@@ -276,11 +276,19 @@ struct AFP3ServerTests {
     private func be64Signed(_ v: Int64) -> [UInt8] { be64(UInt64(bitPattern: v)) }
 
     private func readBE16(_ data: Data, at offset: Int) -> UInt16 {
+        guard offset >= 0, data.count - offset >= 2 else {
+            Issue.record("Reply of \(data.count) bytes has no 16-bit field at \(offset)")
+            return 0
+        }
         let b = data.startIndex + offset
         return (UInt16(data[b]) << 8) | UInt16(data[b + 1])
     }
 
     private func readBE32(_ data: Data, at offset: Int) -> UInt32 {
+        guard offset >= 0, data.count - offset >= 4 else {
+            Issue.record("Reply of \(data.count) bytes has no 32-bit field at \(offset)")
+            return 0
+        }
         let b = data.startIndex + offset
         return (UInt32(data[b]) << 24) | (UInt32(data[b + 1]) << 16) | (UInt32(data[b + 2]) << 8) | UInt32(data[b + 3])
     }
@@ -631,11 +639,11 @@ struct AFP3ServerTests {
         defer { try? FileManager.default.removeItem(at: rootDir) }
 
         let volume = LocalFilesystemVolume(name: "UnicodeShare", volumeID: 1, rootPath: rootDir)
-        let config = AFPServerConfig(serverName: "UTF8Host", enableAppleTalk: false, enableTCP: true, allowGuest: true)
+        let config = AFPServerConfig(serverName: "UTF8Host", enableAppleTalk: false, enableTCP: true, allowGuest: true, volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
         let session = StubSession()
         let handler = AFPSessionHandler(
             session: session, id: 1, config: config, volumes: [volume],
-            shared: AFPServerSharedState(volumes: [volume])
+            shared: AFPServerSharedState(volumes: [volume], volumeAccess: config.volumeAccess)
         )
 
         // Login as AFP 3.2 Guest via FPLoginExt and open volume
@@ -781,8 +789,8 @@ struct AFP3ServerTests {
             totalBytes: 10_995_116_277_760, // 10 TiB
             blockSize: 4096
         )
-        let config = AFPServerConfig(serverName: "LargeFileHost", enableAppleTalk: false, enableTCP: true, allowGuest: true)
-        let shared = AFPServerSharedState(volumes: [sparseVol])
+        let config = AFPServerConfig(serverName: "LargeFileHost", enableAppleTalk: false, enableTCP: true, allowGuest: true, volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
+        let shared = AFPServerSharedState(volumes: [sparseVol], volumeAccess: config.volumeAccess)
         let session1 = StubSession(clientDescription: "client-1")
         let handler1 = AFPSessionHandler(session: session1, id: 1, config: config, volumes: [sparseVol], shared: shared)
         let session2 = StubSession(clientDescription: "client-2")
@@ -904,12 +912,13 @@ struct AFP3ServerTests {
             enableTCP: true,
             supportedUAMs: AFPServerUAM.allNames,
             allowGuest: true,
-            users: [AFPServerUser(username: "alice", password: "pw")]
+            users: [AFPServerUser(username: "alice", password: "pw")],
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
         let session = StubSession()
         let handler = AFPSessionHandler(
             session: session, id: 1, config: config, volumes: [volume],
-            shared: AFPServerSharedState(users: config.users, volumes: [volume])
+            shared: AFPServerSharedState(users: config.users, volumes: [volume], volumeAccess: config.volumeAccess)
         )
 
         #expect(try await performDHX2LoginExt(version: "AFP3.2", user: "alice", password: "pw", handler: handler, session: session).errorCode == 0)
@@ -998,9 +1007,10 @@ struct AFP3ServerTests {
             enableTCP: true,
             supportedUAMs: AFPServerUAM.allNames,
             allowGuest: true,
-            users: [AFPServerUser(username: "alice", password: "secret")]
+            users: [AFPServerUser(username: "alice", password: "secret")],
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
-        let shared = AFPServerSharedState(users: config.users, volumes: [volume])
+        let shared = AFPServerSharedState(users: config.users, volumes: [volume], volumeAccess: config.volumeAccess)
 
         let s11 = StubSession(clientDescription: "afp11")
         let h11 = AFPSessionHandler(session: s11, id: 1, config: config, volumes: [volume], shared: shared)
@@ -1098,9 +1108,10 @@ struct AFP3ServerTests {
             enableTCP: true,
             supportedUAMs: AFPServerUAM.allNames,
             allowGuest: true,
-            users: [AFPServerUser(username: "alice", password: "secret")]
+            users: [AFPServerUser(username: "alice", password: "secret")],
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
-        let shared = AFPServerSharedState(users: config.users, volumes: [volume])
+        let shared = AFPServerSharedState(users: config.users, volumes: [volume], volumeAccess: config.volumeAccess)
 
         // 1. AFP 3.2 registered user: fixed 8-byte request [0x25, flags, uid(4), bitmap(2)]
         let s32 = StubSession(clientDescription: "gvfs-afp32")
@@ -1153,9 +1164,10 @@ struct AFP3ServerTests {
             enableTCP: true,
             supportedUAMs: AFPServerUAM.allNames,
             allowGuest: true,
-            users: [AFPServerUser(username: "alice", password: "pw")]
+            users: [AFPServerUser(username: "alice", password: "pw")],
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
-        let shared = AFPServerSharedState(users: config.users, volumes: [volume])
+        let shared = AFPServerSharedState(users: config.users, volumes: [volume], volumeAccess: config.volumeAccess)
 
         let s1 = StubSession(clientDescription: "alice-1")
         let h1 = AFPSessionHandler(session: s1, id: 1, config: config, volumes: [volume], shared: shared)

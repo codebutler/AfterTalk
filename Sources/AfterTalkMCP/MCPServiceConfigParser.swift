@@ -46,6 +46,11 @@ public enum MCPServiceConfigParser {
         public let legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
         public let autoRestoreTypeCreator: Bool
         public let remoteAFPConfig: RemoteAFPProxyConfig?
+        /// Whether guests may change files. `false` unless the caller asks for it with `guest_write`.
+        public let guestWrite: Bool
+
+        /// Whether guests get read-only access, given the volume's own access mode.
+        public var guestReadOnly: Bool { readOnly || !guestWrite }
 
         public var isDiskImage: Bool { kind == .diskImage }
         public var isRemoteAFP: Bool { kind == .remoteAFP }
@@ -59,8 +64,10 @@ public enum MCPServiceConfigParser {
             quotaMegabytes: UInt64? = nil,
             legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
             autoRestoreTypeCreator: Bool = false,
-            remoteAFPConfig: RemoteAFPProxyConfig? = nil
+            remoteAFPConfig: RemoteAFPProxyConfig? = nil,
+            guestWrite: Bool = false
         ) {
+            self.guestWrite = guestWrite
             self.localPath = localPath
             self.name = name
             self.kind = kind
@@ -74,11 +81,12 @@ public enum MCPServiceConfigParser {
     }
 
     /// Parse a single MCP remote AFP proxy volume definition (either an `afp://...` string or
-    /// an object `{ host, port?, volume|remote_volume, display_name|name?, username?, password?, password_env?, guest?, read_only? }`).
+    /// an object `{ host, port?, volume, display_name|name?, username?, password?, password_env?, guest?, read_only? }`).
     public static func parseProxyVolumeValue(
         _ value: Value,
         defaultReadOnly: Bool = false,
-        defaultLegacyCap: AFPLegacyVolumeSizeCap = .none
+        defaultLegacyCap: AFPLegacyVolumeSizeCap = .none,
+        defaultGuestWrite: Bool = false
     ) throws -> ParsedAFPVolumeSpec {
         if let rawURL = value.stringValue, !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             do {
@@ -90,7 +98,8 @@ public enum MCPServiceConfigParser {
                     kind: .remoteAFP,
                     readOnly: parsed.isReadOnly,
                     legacyVolumeSizeCap: defaultLegacyCap,
-                    remoteAFPConfig: parsed
+                    remoteAFPConfig: parsed,
+                    guestWrite: defaultGuestWrite
                 )
             } catch {
                 throw AfterTalkMCPError.invalidArgument("Invalid proxy_volumes URL '\(rawURL)': \(error.localizedDescription)")
@@ -98,8 +107,9 @@ public enum MCPServiceConfigParser {
         }
 
         guard let obj = value.objectValue else {
-            throw AfterTalkMCPError.invalidArgument("Each proxy_volumes entry must be an afp:// URL string or {host, volume, port?, display_name?, username?, password?, read_only?}.")
+            throw AfterTalkMCPError.invalidArgument("Each proxy_volumes entry must be an afp:// URL string or {host, volume, port?, display_name?, username?, password?, read_only?, guest_write?, allow_cleartext_password?}.")
         }
+        let guestWrite = obj["guest_write"]?.boolValue ?? defaultGuestWrite
 
         if let rawURL = obj["url"]?.stringValue, !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             var parsed: RemoteAFPProxyConfig
@@ -117,9 +127,11 @@ public enum MCPServiceConfigParser {
             } else if defaultReadOnly {
                 parsed.isReadOnly = true
             }
-            if let pwd = obj["password"]?.stringValue
-                ?? obj["password_env"]?.stringValue.flatMap({ ProcessInfo.processInfo.environment[$0] }) {
+            if let pwd = try secret(obj, key: "password", envKey: "password_env") {
                 parsed.password = pwd
+            }
+            if let allowCleartext = obj["allow_cleartext_password"]?.boolValue {
+                parsed.allowCleartextPassword = allowCleartext
             }
             let volLegacyCap: AFPLegacyVolumeSizeCap
             if let rawCap = obj["legacy_volume_cap"]?.stringValue {
@@ -136,7 +148,8 @@ public enum MCPServiceConfigParser {
                 kind: .remoteAFP,
                 readOnly: parsed.isReadOnly,
                 legacyVolumeSizeCap: volLegacyCap,
-                remoteAFPConfig: parsed
+                remoteAFPConfig: parsed,
+                guestWrite: guestWrite
             )
         }
 
@@ -144,10 +157,10 @@ public enum MCPServiceConfigParser {
               !rawHost.isEmpty else {
             throw AfterTalkMCPError.invalidArgument("Each proxy_volumes object requires a non-empty 'host'.")
         }
-        guard let rawVol = (obj["volume"]?.stringValue ?? obj["remote_volume"]?.stringValue)?
+        guard let rawVol = obj["volume"]?.stringValue?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
               !rawVol.isEmpty else {
-            throw AfterTalkMCPError.invalidArgument("Each proxy_volumes object requires a non-empty 'volume' (or 'remote_volume').")
+            throw AfterTalkMCPError.invalidArgument("Each proxy_volumes object requires a non-empty 'volume'.")
         }
         let portInt = obj["port"]?.intValue ?? Int(RemoteAFPProxyConfig.defaultPort)
         guard portInt >= 1 && portInt <= Int(UInt16.max) else {
@@ -155,10 +168,9 @@ public enum MCPServiceConfigParser {
         }
         let displayName = (obj["display_name"]?.stringValue ?? obj["name"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let username = (obj["username"]?.stringValue ?? obj["user"]?.stringValue ?? "")
+        let username = (obj["username"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let password = obj["password"]?.stringValue
-            ?? obj["password_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
+        let password = try secret(obj, key: "password", envKey: "password_env")
         let volumePassword = obj["volume_password"]?.stringValue
         let isGuest = obj["guest"]?.boolValue ?? username.isEmpty
         let isReadOnly = obj["read_only"]?.boolValue ?? defaultReadOnly
@@ -182,7 +194,8 @@ public enum MCPServiceConfigParser {
             username: username,
             password: password,
             volumePassword: volumePassword,
-            isReadOnly: isReadOnly
+            isReadOnly: isReadOnly,
+            allowCleartextPassword: obj["allow_cleartext_password"]?.boolValue
         )
         return ParsedAFPVolumeSpec(
             localPath: proxyCfg.formattedURL(includeCredentials: false),
@@ -190,7 +203,8 @@ public enum MCPServiceConfigParser {
             kind: .remoteAFP,
             readOnly: proxyCfg.isReadOnly,
             legacyVolumeSizeCap: volLegacyCap,
-            remoteAFPConfig: proxyCfg
+            remoteAFPConfig: proxyCfg,
+            guestWrite: guestWrite
         )
     }
 
@@ -217,6 +231,7 @@ public enum MCPServiceConfigParser {
     ) throws -> ParsedAFPServerConfig {
         let serverName = cfg["server_name"]?.stringValue ?? AFPServerConfig.Defaults.serverName
         let defaultReadOnly = cfg["read_only"]?.boolValue ?? false
+        let defaultGuestWrite = cfg["guest_write"]?.boolValue ?? false
         let defaultTimeMachine = cfg["time_machine"]?.boolValue ?? false
         let defaultQuotaMB: UInt64? = cfg["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
         let defaultLegacyCap: AFPLegacyVolumeSizeCap
@@ -228,9 +243,7 @@ public enum MCPServiceConfigParser {
         } else {
             defaultLegacyCap = .none
         }
-        let defaultFixAFork = cfg["fix_a_fork"]?.boolValue
-            ?? cfg["auto_restore_type_creator"]?.boolValue
-            ?? false
+        let defaultFixAFork = cfg["fix_a_fork"]?.boolValue ?? false
 
         let macEncoding: MacScriptEncoding
         if let rawEnc = cfg["mac_encoding"]?.stringValue {
@@ -255,7 +268,7 @@ public enum MCPServiceConfigParser {
         var transportUAMPolicy: AFPTransportUAMPolicy = AFPServerConfig.Defaults.transportUAMPolicy
         if let rawPreset = cfg["uam_policy"]?.stringValue {
             guard let parsed = AFPTransportUAMPolicy.preset(named: rawPreset) else {
-                throw AfterTalkMCPError.invalidArgument("Invalid uam_policy '\(rawPreset)'. Expected 'uniform', 'strict-tcp', or 'modern-tcp'.")
+                throw AfterTalkMCPError.invalidArgument("Invalid uam_policy '\(rawPreset)'. Expected 'uniform' (no unencrypted passwords on TCP), 'all', 'strict-tcp', or 'modern-tcp'.")
             }
             transportUAMPolicy = parsed
         }
@@ -292,7 +305,8 @@ public enum MCPServiceConfigParser {
                     parsedVolumes.append(try parseProxyVolumeValue(
                         v,
                         defaultReadOnly: defaultReadOnly,
-                        defaultLegacyCap: defaultLegacyCap
+                        defaultLegacyCap: defaultLegacyCap,
+                        defaultGuestWrite: defaultGuestWrite
                     ))
                     continue
                 }
@@ -341,7 +355,7 @@ public enum MCPServiceConfigParser {
                 }
                 let volFixAFork = isDiskImage
                     ? false
-                    : (obj["fix_a_fork"]?.boolValue ?? obj["auto_restore_type_creator"]?.boolValue ?? defaultFixAFork)
+                    : (obj["fix_a_fork"]?.boolValue ?? defaultFixAFork)
                 parsedVolumes.append(ParsedAFPVolumeSpec(
                     localPath: expandedPath,
                     name: volName,
@@ -350,7 +364,8 @@ public enum MCPServiceConfigParser {
                     isTimeMachineTarget: volTimeMachine,
                     quotaMegabytes: volQuotaMB,
                     legacyVolumeSizeCap: volLegacyCap,
-                    autoRestoreTypeCreator: volFixAFork
+                    autoRestoreTypeCreator: volFixAFork,
+                    guestWrite: obj["guest_write"]?.boolValue ?? defaultGuestWrite
                 ))
             }
         }
@@ -388,7 +403,8 @@ public enum MCPServiceConfigParser {
                 parsedVolumes.append(try parseProxyVolumeValue(
                     entry,
                     defaultReadOnly: defaultReadOnly,
-                    defaultLegacyCap: defaultLegacyCap
+                    defaultLegacyCap: defaultLegacyCap,
+                    defaultGuestWrite: defaultGuestWrite
                 ))
             }
         }
@@ -397,7 +413,7 @@ public enum MCPServiceConfigParser {
             throw AfterTalkMCPError.invalidArgument("afp_server requires config.volumes, config.images, or config.proxy_volumes.")
         }
 
-        let transportSpec = decodeTransport(cfg["transport"])
+        let transportSpec = try requireTransport(cfg["transport"])
         let hasAppleTalkFlag = cfg["enable_appletalk"]?.boolValue != nil
         let hasTCPFlag = cfg["enable_tcp"]?.boolValue != nil
         let enableAppleTalk: Bool
@@ -414,10 +430,10 @@ public enum MCPServiceConfigParser {
         }
 
         let tcpHost = cfg["tcp_host"]?.stringValue ?? AFPServerConfig.Defaults.tcpHost
-        let tcpPort = UInt16(cfg["tcp_port"]?.intValue ?? Int(AFPServerConfig.Defaults.tcpPort))
+        let tcpPort = try MCPArgument.port(cfg["tcp_port"]?.intValue, name: "tcp_port", default: AFPServerConfig.Defaults.tcpPort)
         let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? AFPServerConfig.Defaults.enableBonjour
         let enableSLP = cfg["enable_slp"]?.boolValue ?? AFPServerConfig.Defaults.enableSLP
-        let slpPort = UInt16(cfg["slp_port"]?.intValue ?? Int(AFPServerConfig.Defaults.slpPort))
+        let slpPort = try MCPArgument.port(cfg["slp_port"]?.intValue, name: "slp_port", default: AFPServerConfig.Defaults.slpPort)
         let allowGuest = cfg["allow_guest"]?.boolValue ?? AFPServerConfig.Defaults.allowGuest
         let allowChangePassword = cfg["allow_change_password"]?.boolValue ?? AFPServerConfig.Defaults.allowChangePassword
         let minPasswordLength = cfg["minimum_password_length"]?.intValue ?? AFPServerConfig.Defaults.minimumPasswordLength
@@ -429,9 +445,10 @@ public enum MCPServiceConfigParser {
 
         let authUserRaw = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let authUser: String? = authUserRaw.isEmpty ? nil : authUserRaw
-        let authPass: String = cfg["auth_pass"]?.stringValue
-            ?? cfg["auth_pass_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
-            ?? ""
+        let authPass = try secret(cfg, key: "auth_pass", envKey: "auth_pass_env") ?? ""
+        if let authUser {
+            try requirePassword(authPass, service: "afp_server", username: authUser, hint: "'auth_pass' or 'auth_pass_env'")
+        }
 
         var extraUsers: [(username: String, password: String)] = []
         if let usersArr = cfg["users"]?.arrayValue {
@@ -440,9 +457,8 @@ public enum MCPServiceConfigParser {
                       let u = obj["username"]?.stringValue, !u.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     continue
                 }
-                let p = obj["password"]?.stringValue
-                    ?? obj["password_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
-                    ?? ""
+                let p = try secret(obj, key: "password", envKey: "password_env") ?? ""
+                try requirePassword(p, service: "afp_server", username: u, hint: "'password' or 'password_env'")
                 extraUsers.append((username: u, password: p))
             }
         }
@@ -510,10 +526,10 @@ public enum MCPServiceConfigParser {
 
     /// Parse MCP `retro_proxy` config using ``RetroHTTPProxyConfiguration/build`` and ``TLSBridgeRuleBuilder``.
     public static func parseRetroProxy(_ cfg: [String: Value]) throws -> ParsedRetroProxyConfig {
-        let enableHTTP = cfg["enable_http"]?.boolValue ?? cfg["enable_http_proxy"]?.boolValue ?? true
-        let enableTLS = cfg["enable_tls_bridge"]?.boolValue ?? cfg["enable_tls"]?.boolValue ?? false
+        let enableHTTP = cfg["enable_http"]?.boolValue ?? true
+        let enableTLS = cfg["enable_tls_bridge"]?.boolValue ?? false
 
-        let rawMode = (cfg["mode"] ?? cfg["transform_mode"] ?? cfg["transform"])?.stringValue
+        let rawMode = (cfg["mode"] ?? cfg["transform_mode"])?.stringValue
         let transformMode: RetroTransformMode
         if let rawMode, !rawMode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard let parsed = RetroTransformMode.parse(rawMode) else {
@@ -524,7 +540,7 @@ public enum MCPServiceConfigParser {
             transformMode = RetroProxyDefaults.transformMode
         }
 
-        let httpPort = UInt16(cfg["http_port"]?.intValue ?? cfg["port"]?.intValue ?? Int(RetroProxyDefaults.httpPort))
+        let httpPort = try MCPArgument.port(cfg["http_port"]?.intValue ?? cfg["port"]?.intValue, name: "http_port", default: RetroProxyDefaults.httpPort)
         let httpConfig = try RetroHTTPProxyConfiguration.build(
             bindHost: cfg["bind_host"]?.stringValue,
             port: httpPort,
@@ -540,12 +556,8 @@ public enum MCPServiceConfigParser {
         )
 
         let tlsBindHost = cfg["tls_bind_host"]?.stringValue ?? RetroProxyDefaults.tlsBindHost
-        let presets = cfg["tls_presets"]?.arrayValue?.compactMap(\.stringValue)
-            ?? cfg["presets"]?.arrayValue?.compactMap(\.stringValue)
-            ?? []
-        let forwards = cfg["tls_forwards"]?.arrayValue?.compactMap(\.stringValue)
-            ?? cfg["forwards"]?.arrayValue?.compactMap(\.stringValue)
-            ?? []
+        let presets = cfg["tls_presets"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        let forwards = cfg["tls_forwards"]?.arrayValue?.compactMap(\.stringValue) ?? []
         let allowInsecureTLS = cfg["allow_insecure_tls"]?.boolValue ?? false
 
         let explicitRules: [TLSBridgeForwardRule]?
@@ -589,11 +601,11 @@ public enum MCPServiceConfigParser {
 
         let lprObj = cfg["lpr"]?.objectValue
         let enableLPR = lprObj?["enabled"]?.boolValue ?? cfg["enable_lpr"]?.boolValue ?? (lowerKind == "lpr")
-        let lprPort = UInt16(lprObj?["port"]?.intValue ?? cfg["lpr_port"]?.intValue ?? Int(PrintServerServiceConfiguration.Defaults.lprPort))
+        let lprPort = try MCPArgument.port(lprObj?["port"]?.intValue ?? cfg["lpr_port"]?.intValue, name: "lpr_port", default: PrintServerServiceConfiguration.Defaults.lprPort)
         let lprBindHost = lprObj?["bind_host"]?.stringValue ?? cfg["lpr_bind_host"]?.stringValue
 
         var rawTypes: [String] = []
-        if let arr = (cfg["printer_types"] ?? cfg["types"])?.arrayValue {
+        if let arr = cfg["printer_types"]?.arrayValue {
             rawTypes = arr.compactMap(\.stringValue)
         } else if let single = (cfg["printer_type"] ?? cfg["type"])?.stringValue {
             rawTypes = [single]
@@ -603,8 +615,8 @@ public enum MCPServiceConfigParser {
             printerName: cfg["printer_name"]?.stringValue ?? cfg["name"]?.stringValue,
             printerTypeTokens: rawTypes,
             zone: cfg["zone"]?.stringValue,
-            maxConcurrentJobs: cfg["max_concurrent_jobs"]?.intValue ?? cfg["max_jobs"]?.intValue ?? PrintServerServiceConfiguration.Defaults.maxConcurrentJobs,
-            greenBarPaper: cfg["green_bar"]?.boolValue ?? cfg["green_bar_paper"]?.boolValue ?? PrintServerServiceConfiguration.Defaults.greenBarPaper,
+            maxConcurrentJobs: cfg["max_concurrent_jobs"]?.intValue ?? PrintServerServiceConfiguration.Defaults.maxConcurrentJobs,
+            greenBarPaper: cfg["green_bar"]?.boolValue ?? PrintServerServiceConfiguration.Defaults.greenBarPaper,
             enableLPR: enableLPR,
             lprOnly: !enablePAP && enableLPR,
             lprBindHost: lprBindHost,
@@ -645,7 +657,7 @@ public enum MCPServiceConfigParser {
             outputDirectory: outDir,
             cupsPrinterName: cupsName,
             enablePAP: enablePAP,
-            transportSpec: decodeTransport(cfg["transport"])
+            transportSpec: try requireTransport(cfg["transport"])
         )
     }
 
@@ -661,12 +673,12 @@ public enum MCPServiceConfigParser {
         _ cfg: [String: Value],
         defaultEnableTimeLord: Bool = false
     ) throws -> ParsedTimeServerConfig {
-        let transportSpec = decodeTransport(cfg["transport"])
+        let transportSpec = try requireTransport(cfg["transport"])
         let enableTL = cfg["enable_timelord"]?.boolValue ?? (transportSpec != nil ? true : defaultEnableTimeLord)
         let enableSNTP = cfg["enable_sntp"]?.boolValue ?? TimeServerServiceConfiguration.Defaults.enableSNTP
 
         let tzMode: TimeLordTimeZoneMode
-        if let rawTZ = cfg["time_zone_mode"]?.stringValue ?? cfg["timezone_mode"]?.stringValue {
+        if let rawTZ = cfg["time_zone_mode"]?.stringValue {
             tzMode = try TimeServerServiceConfiguration.parseTimeZoneMode(rawTZ)
         } else if cfg["gmt"]?.boolValue == true {
             tzMode = .gmt
@@ -675,7 +687,7 @@ public enum MCPServiceConfigParser {
         }
 
         let socket = cfg["socket"]?.intValue.map { UInt8(clamping: $0) }
-        let sntpPort = UInt16(cfg["sntp_port"]?.intValue ?? Int(TimeServerServiceConfiguration.Defaults.sntpPort))
+        let sntpPort = try MCPArgument.port(cfg["sntp_port"]?.intValue, name: "sntp_port", default: TimeServerServiceConfiguration.Defaults.sntpPort)
         let stratum = UInt8(clamping: cfg["stratum"]?.intValue ?? Int(TimeServerServiceConfiguration.Defaults.sntpStratum))
 
         let serviceConfig = try TimeServerServiceConfiguration.build(
@@ -719,9 +731,21 @@ public enum MCPServiceConfigParser {
             socket: socket,
             mtu: mtu,
             leaseDuration: leaseDuration,
-            enableICMPProxy: enableICMP
+            enableICMPProxy: enableICMP,
+            additionalHostPorts: try additionalHostPorts(cfg)
         )
-        return ParsedMacIPConfig(config: config, transportSpec: decodeTransport(cfg["transport"]))
+        return ParsedMacIPConfig(config: config, transportSpec: try requireTransport(cfg["transport"]))
+    }
+
+    /// `additional_host_ports`: ports on this computer that MacIP and PPP clients may reach besides the
+    /// standard service ports (``NATHostServices/standard``).
+    private static func additionalHostPorts(_ cfg: [String: Value]) throws -> [UInt16] {
+        guard let value = cfg["additional_host_ports"], !value.isNull else { return [] }
+        let ports = value.arrayValue?.map { $0.intValue.flatMap(UInt16.init(exactly:)) ?? 0 }
+        guard let ports, !ports.contains(0) else {
+            throw AfterTalkMCPError.invalidArgument("'additional_host_ports' must be a list of port numbers (1-65535).")
+        }
+        return ports
     }
 
     // MARK: 6. ARAP Dial-In Server
@@ -749,7 +773,7 @@ public enum MCPServiceConfigParser {
         }
 
         let pppAuthMode: PPPAuthMode
-        if let rawAuth = (cfg["ppp_auth_mode"] ?? cfg["ppp_auth"])?.stringValue {
+        if let rawAuth = cfg["ppp_auth_mode"]?.stringValue {
             guard let parsed = PPPAuthMode.parse(rawAuth) else {
                 throw AfterTalkMCPError.invalidArgument("Invalid ppp_auth_mode '\(rawAuth)'. Expected 'auto', 'pap', 'chap', or 'none'.")
             }
@@ -758,13 +782,13 @@ public enum MCPServiceConfigParser {
             pppAuthMode = ARAPServerConfiguration.Defaults.pppAuthMode
         }
 
-        let serialPath = cfg["serial_device"]?.stringValue ?? cfg["serial_device_path"]?.stringValue
+        let serialPath = cfg["serial_device"]?.stringValue
         let enableSerialFlag = cfg["enable_serial"]?.boolValue
         let effectiveSerial: String? = (enableSerialFlag == false) ? nil : serialPath
-        let baud = UInt32(cfg["serial_baud_rate"]?.intValue ?? cfg["baud_rate"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.serialBaudRate))
-        let flowControl = cfg["serial_hardware_flow_control"]?.boolValue ?? cfg["hardware_flow_control"]?.boolValue ?? ARAPServerConfiguration.Defaults.serialHardwareFlowControl
+        let baud = try MCPArgument.uint32(cfg["serial_baud_rate"]?.intValue, name: "serial_baud_rate", default: ARAPServerConfiguration.Defaults.serialBaudRate)
+        let flowControl = cfg["serial_hardware_flow_control"]?.boolValue ?? ARAPServerConfiguration.Defaults.serialHardwareFlowControl
         let enableTCP = cfg["enable_tcp"]?.boolValue ?? (effectiveSerial == nil || cfg["tcp_port"] != nil)
-        let tcpPort = cfg["tcp_port"]?.intValue.map { UInt16($0) }
+        let tcpPort = try cfg["tcp_port"]?.intValue.map { try MCPArgument.port($0, name: "tcp_port", default: 0) }
         let tcpBindHost = cfg["tcp_bind_host"]?.stringValue
 
         let modemMode: ATModemMode
@@ -784,14 +808,14 @@ public enum MCPServiceConfigParser {
         }
 
         let network = UInt16(clamping: cfg["network"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.network))
-        let allowGuest = cfg["allow_guest"]?.boolValue ?? ARAPServerConfiguration.Defaults.allowGuest
-        let maxConnect = UInt32(max(0, cfg["max_connect_time_seconds"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.maxConnectTimeSeconds)))
+        // Without a value, the library lets guests in only while there are no accounts.
+        let allowGuest = cfg["allow_guest"]?.boolValue
+        let maxConnect = UInt32(clamping: cfg["max_connect_time_seconds"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.maxConnectTimeSeconds))
 
         var users: [ARAPUserAccount] = []
         if let authUser = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !authUser.isEmpty {
-            let authPass = cfg["auth_pass"]?.stringValue
-                ?? cfg["auth_pass_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
-                ?? ""
+            let authPass = try secret(cfg, key: "auth_pass", envKey: "auth_pass_env") ?? ""
+            try requirePassword(authPass, service: "arap", username: authUser, hint: "'auth_pass' or 'auth_pass_env'")
             users.append(ARAPUserAccount(username: authUser, password: authPass))
         }
         if let arr = cfg["users"]?.arrayValue {
@@ -800,9 +824,8 @@ public enum MCPServiceConfigParser {
                       let u = obj["username"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty else {
                     continue
                 }
-                let p = obj["password"]?.stringValue
-                    ?? obj["password_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
-                    ?? ""
+                let p = try secret(obj, key: "password", envKey: "password_env") ?? ""
+                try requirePassword(p, service: "arap", username: u, hint: "'password' or 'password_env'")
                 users.append(ARAPUserAccount(username: u, password: p))
             }
         }
@@ -819,7 +842,7 @@ public enum MCPServiceConfigParser {
             enableTCP: enableTCP,
             tcpPort: tcpPort,
             modemMode: modemMode,
-            physicalModemInit: cfg["physical_modem_init"]?.stringValue ?? cfg["modem_init"]?.stringValue,
+            physicalModemInit: cfg["physical_modem_init"]?.stringValue,
             network: network,
             zone: cfg["zone"]?.stringValue,
             serverName: cfg["server_name"]?.stringValue,
@@ -827,15 +850,16 @@ public enum MCPServiceConfigParser {
             allowGuest: allowGuest,
             users: users,
             maxConnectTimeSeconds: maxConnect,
-            pppSubnetCIDR: (cfg["ppp_subnet"] ?? cfg["ppp_subnet_cidr"])?.stringValue,
-            pppGatewayIP: (cfg["ppp_gateway_ip"] ?? cfg["ppp_gateway"])?.stringValue,
+            pppSubnetCIDR: cfg["ppp_subnet"]?.stringValue,
+            pppGatewayIP: cfg["ppp_gateway_ip"]?.stringValue,
             pppPoolStart: cfg["ppp_pool_start"]?.stringValue,
             pppPoolEnd: cfg["ppp_pool_end"]?.stringValue,
-            pppPrimaryDNS: (cfg["ppp_primary_dns"] ?? cfg["ppp_dns"])?.stringValue,
+            pppPrimaryDNS: cfg["ppp_primary_dns"]?.stringValue,
             pppSecondaryDNS: cfg["ppp_secondary_dns"]?.stringValue,
             pppAuthMode: pppAuthMode,
             pppMRU: pppMRU,
-            pppEnableICMPProxy: pppICMP
+            pppEnableICMPProxy: pppICMP,
+            pppAdditionalHostPorts: try additionalHostPorts(cfg)
         )
 
         let bridgeSpecs = cfg["bridge_ports"]?.arrayValue?.compactMap(\.stringValue) ?? []
@@ -863,7 +887,7 @@ public enum MCPServiceConfigParser {
                 if let specStr = obj["spec"]?.stringValue {
                     portSpecs.append(specStr)
                 } else if let peer = obj["aurp_peer"]?.stringValue {
-                    let localPort = UInt16(obj["local_port"]?.intValue ?? Int(AppleTalkRouterConfig.Defaults.aurpLocalPort))
+                    let localPort = try MCPArgument.port(obj["local_port"]?.intValue, name: "local_port", default: AppleTalkRouterConfig.Defaults.aurpLocalPort)
                     var aurpCfg = try RouterPortConfig.parseAURPPeerSpec(peer, localPort: localPort)
                     aurpCfg.passiveOnly = obj["passive_only"]?.boolValue ?? false
                     structuredPorts.append(aurpCfg)
@@ -890,7 +914,7 @@ public enum MCPServiceConfigParser {
                     }
                     let zones = obj["zones"]?.arrayValue?.compactMap(\.stringValue) ?? []
                     let preferredNode = obj["preferred_node"]?.intValue.map { UInt8(clamping: $0) }
-                    let localPort = UInt16(obj["local_port"]?.intValue ?? Int(AppleTalkRouterConfig.Defaults.aurpLocalPort))
+                    let localPort = try MCPArgument.port(obj["local_port"]?.intValue, name: "local_port", default: AppleTalkRouterConfig.Defaults.aurpLocalPort)
                     let passiveOnly = obj["passive_only"]?.boolValue ?? false
                     let phase1Transition = obj["phase1_transition"]?.boolValue ?? false
                     let tashTalkHotplug = obj["tashtalk_hotplug"]?.boolValue ?? (cfg["tashtalk_hotplug"]?.boolValue ?? true)
@@ -913,7 +937,7 @@ public enum MCPServiceConfigParser {
         }
 
         let aurpPeers = cfg["aurp_peers"]?.arrayValue?.compactMap(\.stringValue) ?? []
-        let aurpLocalPort = UInt16(cfg["aurp_local_port"]?.intValue ?? Int(AppleTalkRouterConfig.Defaults.aurpLocalPort))
+        let aurpLocalPort = try MCPArgument.port(cfg["aurp_local_port"]?.intValue, name: "aurp_local_port", default: AppleTalkRouterConfig.Defaults.aurpLocalPort)
         let aurpPassive = cfg["aurp_passive_only"]?.boolValue ?? false
         let phase1TransitionRouting = cfg["phase1_transition_routing"]?.boolValue
             ?? cfg["phase1_transition"]?.boolValue
@@ -967,7 +991,7 @@ public enum MCPServiceConfigParser {
         let nb1Mask = nb1Obj?["subnet_mask"]?.stringValue ?? cfg["netboot1_mask"]?.stringValue
         let nb1Router = nb1Obj?["router"]?.stringValue ?? cfg["netboot1_router"]?.stringValue
         let nb1DNS = nb1Obj?["dns_server"]?.stringValue ?? cfg["netboot1_dns"]?.stringValue
-        let nb1Lease = UInt32(nb1Obj?["lease_time_seconds"]?.intValue ?? Int(NetBootServerConfiguration.Defaults.netBoot1LeaseSeconds))
+        let nb1Lease = try MCPArgument.uint32(nb1Obj?["lease_time_seconds"]?.intValue, name: "netboot1.lease_time_seconds", default: NetBootServerConfiguration.Defaults.netBoot1LeaseSeconds)
 
         var nb1Reservations: [String] = []
         if let arr = (nb1Obj?["reservations"] ?? cfg["netboot1_reservations"])?.arrayValue {
@@ -983,7 +1007,7 @@ public enum MCPServiceConfigParser {
         let a2Obj = cfg["apple2"]?.objectValue
         let enableA2 = a2Obj?["enabled"]?.boolValue ?? cfg["enable_apple2"]?.boolValue ?? false
         let a2BootDir = a2Obj?["boot_dir"]?.stringValue ?? cfg["apple2_boot_dir"]?.stringValue
-        let a2Tx = decodeTransport(a2Obj?["transport"] ?? cfg["apple2_transport"])
+        let a2Tx = try requireTransport(a2Obj?["transport"] ?? cfg["apple2_transport"])
         let a2ExplicitIface = a2Obj?["interface"]?.stringValue ?? cfg["apple2_interface"]?.stringValue
         let a2Iface = (a2ExplicitIface != nil || a2Tx != nil)
             ? resolveAppleTalkInterfaceString(explicitInterface: a2ExplicitIface, transport: a2Tx, defaultInterface: nil)
@@ -1014,14 +1038,14 @@ public enum MCPServiceConfigParser {
             clientsDirectoryPath: cfg["clients_dir"]?.stringValue,
             serverIP: cfg["server_ip"]?.stringValue,
             bindHost: cfg["bind_host"]?.stringValue,
-            tftpPort: UInt16(cfg["tftp_port"]?.intValue ?? Int(NetBootServerConfiguration.Defaults.tftpPort)),
-            bsdpPort: UInt16(cfg["bsdp_port"]?.intValue ?? Int(NetBootServerConfiguration.Defaults.bsdpPort)),
+            tftpPort: try MCPArgument.port(cfg["tftp_port"]?.intValue, name: "tftp_port", default: NetBootServerConfiguration.Defaults.tftpPort),
+            bsdpPort: try MCPArgument.port(cfg["bsdp_port"]?.intValue, name: "bsdp_port", default: NetBootServerConfiguration.Defaults.bsdpPort),
             startAFPServer: cfg["start_afp_server"]?.boolValue ?? NetBootServerConfiguration.Defaults.startAFPServer,
-            afpPort: UInt16(cfg["afp_port"]?.intValue ?? Int(NetBootServerConfiguration.Defaults.afpPort)),
+            afpPort: try MCPArgument.port(cfg["afp_port"]?.intValue, name: "afp_port", default: NetBootServerConfiguration.Defaults.afpPort),
             serverName: cfg["server_name"]?.stringValue,
             sharedVolumeName: cfg["shared_volume_name"]?.stringValue,
             shadowVolumeName: cfg["shadow_volume_name"]?.stringValue,
-            afpUsername: cfg["afp_username"]?.stringValue ?? cfg["afp_user"]?.stringValue,
+            afpUsername: cfg["afp_username"]?.stringValue,
             afpPassword: cfg["afp_password"]?.stringValue,
             defaultShadowSizeBytes: shadowBytes,
             enableNetBoot1: enableNB1,
@@ -1070,9 +1094,9 @@ public enum MCPServiceConfigParser {
             throw AirPrintConfigError.invalidPort(rawPort)
         }
         let port = UInt16(rawPort)
-        let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? cfg["bonjour"]?.boolValue ?? AirPrintBridgeConfiguration.Defaults.enableBonjour
+        let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? AirPrintBridgeConfiguration.Defaults.enableBonjour
         let zone = cfg["zone"]?.stringValue ?? AirPrintBridgeConfiguration.Defaults.zone
-        let transportSpec = decodeTransport(cfg["transport"])
+        let transportSpec = try requireTransport(cfg["transport"])
         let attachAppleTalk = cfg["attach_appletalk"]?.boolValue ?? (transportSpec != nil || cfg["interface"] != nil)
 
         var printers: [AirPrintBridgedPrinterConfig] = []
@@ -1133,6 +1157,12 @@ public enum MCPServiceConfigParser {
 
     // MARK: - Helpers
 
+    /// Decodes a `transport` object; throws when one is present but malformed.
+    private static func requireTransport(_ value: Value?) throws -> TransportSpec? {
+        guard case .object? = value else { return nil }
+        return try MCPToolRegistrar.decodeOpt(TransportSpec.self, value)
+    }
+
     public static func decodeTransport(_ value: Value?) -> TransportSpec? {
         guard let value, case .object(let dict) = value else { return nil }
         return try? MCPValueCodec.decodeArguments(TransportSpec.self, from: dict)
@@ -1187,7 +1217,7 @@ public enum MCPServiceConfigParser {
         guard !host.isEmpty else {
             throw AfterTalkMCPError.invalidArgument("'host' is required for a backup target.")
         }
-        let rawDest = (dict["destination"]?.stringValue ?? dict["dest"]?.stringValue ?? dict["destination_path"]?.stringValue ?? "")
+        let rawDest = (dict["destination"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawDest.isEmpty else {
             throw AfterTalkMCPError.invalidArgument("'destination' (local snapshot directory) is required for a backup target.")
@@ -1204,23 +1234,23 @@ public enum MCPServiceConfigParser {
         let localNode = (dict["local_node"]?.intValue ?? transportObj?["local_node"]?.intValue).flatMap { UInt8(exactly: $0) }
         let uam = dict["uam"]?.stringValue
 
-        let volumeName = (dict["volume"]?.stringValue ?? dict["volume_name"]?.stringValue ?? "")
+        let volumeName = (dict["volume"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let subpath = (dict["subpath"]?.stringValue ?? dict["remote_subpath"]?.stringValue ?? "/")
+        let subpath = (dict["subpath"]?.stringValue ?? "/")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (dict["name"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName = name.isEmpty ? (volumeName.isEmpty ? host : "\(host) — \(volumeName)") : name
 
-        let scheduleRaw = dict["schedule"]?.stringValue ?? dict["interval"]?.stringValue ?? "daily"
+        let scheduleRaw = dict["schedule"]?.stringValue ?? "daily"
         guard let interval = AFPBackupScheduleInterval.parse(scheduleRaw) else {
             throw AfterTalkMCPError.invalidArgument("Invalid backup schedule '\(scheduleRaw)'. Use manual, hourly, daily, or weekly.")
         }
 
-        let username = (dict["username"]?.stringValue ?? dict["user"]?.stringValue ?? "")
+        let username = (dict["username"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let isGuest = dict["is_guest"]?.boolValue ?? dict["guest"]?.boolValue ?? username.isEmpty
+        let isGuest = dict["is_guest"]?.boolValue ?? username.isEmpty
 
-        let keep: Int? = (dict["keep"]?.intValue ?? dict["max_snapshots"]?.intValue).flatMap { $0 > 0 ? $0 : nil }
+        let keep: Int? = dict["keep"]?.intValue.flatMap { $0 > 0 ? $0 : nil }
         let overdueSeconds: Double? = {
             if let hrs = dict["overdue_hours"]?.doubleValue ?? dict["overdue_hours"]?.intValue.map(Double.init), hrs > 0 {
                 return hrs * 3600.0
@@ -1231,22 +1261,30 @@ public enum MCPServiceConfigParser {
             return nil
         }()
 
+        let transport = AFPBackupTransportConfig(
+            transportType: transportType,
+            host: host,
+            port: port,
+            interface: iface,
+            localNode: localNode,
+            uam: uam,
+            savedServerKey: dict["saved_server_key"]?.stringValue
+        )
+        let remoteSubpath = subpath.isEmpty ? "/" : subpath
         let job = AFPBackupJobConfig(
-            id: dict["id"]?.stringValue ?? dict["job_id"]?.stringValue ?? UUID().uuidString,
-            name: resolvedName,
-            transport: AFPBackupTransportConfig(
-                transportType: transportType,
-                host: host,
-                port: port,
-                interface: iface,
-                localNode: localNode,
-                uam: uam,
-                savedServerKey: dict["saved_server_key"]?.stringValue
+            // Snapshots belong to a job ID, so a job without one must get the same ID every time.
+            id: dict["id"]?.stringValue ?? AFPBackupJobConfig.stableID(
+                transport: transport,
+                volumeName: volumeName,
+                remoteSubpath: remoteSubpath,
+                destinationPath: destination
             ),
+            name: resolvedName,
+            transport: transport,
             isGuest: isGuest,
             username: username,
             volumeName: volumeName,
-            remoteSubpath: subpath.isEmpty ? "/" : subpath,
+            remoteSubpath: remoteSubpath,
             destinationPath: destination,
             interval: interval,
             enabled: dict["enabled"]?.boolValue ?? true,
@@ -1257,9 +1295,23 @@ public enum MCPServiceConfigParser {
 
         let passwordEnv = dict["password_env"]?.stringValue
         let volPasswordEnv = dict["volume_password_env"]?.stringValue
-        let loginPW = passwordEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
-        let volPW = volPasswordEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
+        let loginPW = try passwordEnv.map { try MCPCredentialEnvironment.value(named: $0, argument: "password_env") }
+        let volPW = try volPasswordEnv.map { try MCPCredentialEnvironment.value(named: $0, argument: "volume_password_env") }
         return (job, AFPBackupCredentials(password: loginPW, volumePassword: volPW))
+    }
+
+    /// The inline secret under `key`, else the value of the environment variable named by `envKey`.
+    private static func secret(_ dict: [String: Value], key: String, envKey: String) throws -> String? {
+        if let inline = dict[key]?.stringValue { return inline }
+        guard let name = dict[envKey]?.stringValue, !name.isEmpty else { return nil }
+        return try MCPCredentialEnvironment.value(named: name, argument: envKey)
+    }
+
+    /// Refuses an account with an empty password, which would let anyone in under that name.
+    private static func requirePassword(_ password: String, service: String, username: String, hint: String) throws {
+        guard !password.isEmpty else {
+            throw AfterTalkMCPError.invalidArgument("\(service) user '\(username)' needs a non-empty password. Set \(hint).")
+        }
     }
 
     private static func parseUAMValue(_ value: Value?) -> [String]? {

@@ -311,6 +311,9 @@ public struct ClassicMacUnpackResult: Equatable, Sendable {
     }
 
     /// Pre-order flattened sequence of all directories and files in ``nodes``.
+    ///
+    /// Names come straight from the archive and are untrusted: they can contain `/` or be `..`.
+    /// Sanitize every component before using it to build a local or remote path.
     public var flattenedEntries: [ClassicMacUnpackedFlatEntry] {
         var result: [ClassicMacUnpackedFlatEntry] = []
         func visit(_ list: [ClassicMacUnpackedNode], prefix: [String]) {
@@ -431,13 +434,17 @@ public enum ClassicMacUnpacker {
             }
         }
 
-        mutating func chargeIntermediateBytes(_ bytes: Int64, context: String) throws {
+        /// Count `bytes` of decoded data against the cumulative work limit.
+        ///
+        /// - Parameter limit: Most bytes this one item may have; ``singleFileLimit`` when `nil`.
+        mutating func chargeIntermediateBytes(_ bytes: Int64, limit: Int64? = nil, context: String) throws {
+            let itemLimit = limit ?? singleFileLimit
             guard bytes >= 0 else {
                 throw ClassicMacArchiveError.corruptedStructure("Negative byte count in '\(context)'")
             }
-            guard bytes <= singleFileLimit else {
+            guard bytes <= itemLimit else {
                 throw ClassicMacArchiveError.archiveLimitExceeded(
-                    "'\(context)' size (\(bytes) bytes) exceeds single-file limit (\(singleFileLimit) bytes)"
+                    "'\(context)' size (\(bytes) bytes) exceeds single-file limit (\(itemLimit) bytes)"
                 )
             }
             let (next, overflow) = intermediateBytes.addingReportingOverflow(bytes)
@@ -661,9 +668,9 @@ public enum ClassicMacUnpacker {
     /// Decide whether an extracted `ClassicMacFile` should be peeled further or emitted as a leaf.
     ///
     /// Enforces `options.maxDepth` and `options.depthLimitPolicy`, and on inner layers (`depth > 0`)
-    /// gracefully preserves non-fatal unsupported inner archives (e.g., encrypted `.sit`, `.sitx`,
-    /// or HFS+ `.img` files bundled inside a larger archive) as untouched leaves with a warning,
-    /// while always propagating safety-limit breaches (`archiveLimitExceeded`).
+    /// preserves any inner archive that cannot be read (encrypted, unsupported, damaged, or a plain
+    /// file that only resembles an archive) as an untouched leaf with a warning, while always
+    /// propagating safety-limit breaches (`archiveLimitExceeded`).
     private static func processExtractedFile(
         _ file: ClassicMacFile,
         depth: Int,
@@ -697,9 +704,9 @@ public enum ClassicMacUnpacker {
             }
         }
 
-        // Peel the inner container; for non-security codec failures on inner files (e.g. an
-        // encrypted .sit, .sitx, or HFS+ .img sitting inside a larger archive), keep the inner
+        // Peel the inner container; if that fails for any reason except a safety limit, keep the inner
         // file intact with a warning instead of discarding the rest of the archive.
+        let budgetBeforePeel = budget
         do {
             return try peelLayer(
                 format: nextFormat,
@@ -710,26 +717,21 @@ public enum ClassicMacUnpacker {
                 budget: &budget
             )
         } catch let err as ClassicMacArchiveError {
-            switch err {
-            case .archiveLimitExceeded:
-                throw err
-            case .encryptedArchive, .unsupportedCompressionMethod, .unsupportedDiskImageFormat:
-                let detail = err.errorDescription ?? String(describing: err)
-                budget.warnings.append("Kept '\(file.filename)' as-is: \(detail)")
-                try budget.chargeLeafFile(file)
-                return [.file(file)]
-            case .invalidFormat, .truncatedData, .checksumMismatch, .corruptedStructure:
-                // False-positive heuristic match (e.g., raw binary file mimicking MacBinary I)
-                // or malformed inner file: keep as leaf on depth > 0 if MacBinary, otherwise propagate
-                // genuine checksum/corruption errors.
-                if nextFormat == .macBinary {
-                    let detail = err.errorDescription ?? String(describing: err)
-                    budget.warnings.append("Kept '\(file.filename)' as-is: \(detail)")
-                    try budget.chargeLeafFile(file)
-                    return [.file(file)]
-                }
+            if case .archiveLimitExceeded = err {
                 throw err
             }
+            // Covers encrypted, unsupported and damaged inner archives, and false positives such as a
+            // raw file mimicking MacBinary I or a ReadMe that quotes the BinHex 4.0 banner line.
+            // Undo the counts of whatever the failed peel produced, since those nodes are discarded,
+            // but keep the bytes it processed so repeated failures still use up the work budget.
+            let intermediateBytes = budget.intermediateBytes
+            budget = budgetBeforePeel
+            budget.intermediateBytes = intermediateBytes
+
+            let detail = err.errorDescription ?? String(describing: err)
+            budget.warnings.append("Kept '\(file.filename)' as-is: \(detail)")
+            try budget.chargeLeafFile(file)
+            return [.file(file)]
         }
     }
 
@@ -829,14 +831,10 @@ public enum ClassicMacUnpacker {
         depth: Int,
         budget: inout Budget
     ) throws -> [ClassicMacUnpackedNode] {
-        let archive = try StuffItArchive.parse(data)
+        // The entry limit applies while headers are read, before every entry's folder path is stored.
+        let archive = try StuffItArchive.parse(data, maxEntries: budget.remainingEntries())
 
-        // Pre-flight entry count and declared uncompressed size check before decompressing any fork.
-        guard archive.entries.count <= budget.remainingEntries() else {
-            throw ClassicMacArchiveError.archiveLimitExceeded(
-                "StuffIt archive '\(sourceName)' contains \(archive.entries.count) entries, exceeding limit of \(budget.options.maxFileCount)"
-            )
-        }
+        // Pre-flight declared uncompressed size check before decompressing any fork.
         var declaredBytes: Int64 = 0
         for entry in archive.entries where !entry.isDirectory {
             let entrySize = Int64(entry.dataUncompressedLength) + Int64(entry.resourceUncompressedLength)
@@ -972,6 +970,17 @@ public enum ClassicMacUnpacker {
         depth: Int,
         budget: inout Budget
     ) throws -> [ClassicMacUnpackedNode] {
+        // An NDIF chunk map of a few hundred bytes can declare a 256 MiB image, so charge its expanded
+        // size before HFSVolume.parse allocates it. The image is a container for many files, so it may
+        // use the whole-archive limit (256 MiB by default, also the NDIF decoder's own cap); the files
+        // on it are still held to the single-file limit one by one.
+        if let expandedBytes = try HFSVolume.ndifExpandedByteCount(resourceFork: resourceFork) {
+            try budget.chargeIntermediateBytes(
+                Int64(expandedBytes),
+                limit: budget.options.maxTotalBytes,
+                context: sourceName
+            )
+        }
         let volume = try HFSVolume.parse(dataFork: dataFork, resourceFork: resourceFork)
 
         let label: String

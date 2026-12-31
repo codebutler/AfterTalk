@@ -139,7 +139,8 @@ private actor FaultInjectingAFPTransport: AFPTransport {
         volumeIDCounter &+= 1
         let vol = LocalFilesystemVolume(name: "Macintosh HD", volumeID: volumeIDCounter, rootPath: rootDir, readOnly: false)
         let s = FaultServerSession()
-        let h = AFPSessionHandler(session: s, serverName: serverName, volumes: [vol])
+        let h = AFPSessionHandler(session: s, serverName: serverName, volumes: [vol],
+            volumeAccess: [volumeIDCounter: AFPVolumeAccess(guestReadOnly: false)])
         self.session = s
         self.handler = h
         self.dropped = false
@@ -633,6 +634,39 @@ struct AFPFuseEndToEndReconnectTests {
         #expect(statHdr.error == 0)
         #expect(await rig.fs.activeVolumeID == 4)
         #expect(await rig.fs.reconnectCount() == 3)
+    }
+
+    @Test("An open file that was replaced while the session was away gives ESTALE, not the new file's data")
+    func replacedFileIsStale() async throws {
+        let rig = try await ReconnectTestRig.create()
+        defer { Task { await rig.tearDown() } }
+        let url = rig.tempDir.appendingPathComponent("Notes")
+        try Data("mine".utf8).write(to: url)
+        let (_, entry) = try decodeFuseReply(await rig.fs.handleRequest(buildFuseFrame(opcode: .lookup, unique: 1, nodeid: 1, payload: cStr("Notes"))))
+        let node = entry.readLE64(at: 0)
+        let (openHeader, openBody) = try decodeFuseReply(await rig.fs.handleRequest(buildFuseFrame(opcode: .open, unique: 2, nodeid: node, payload: Data(count: 8))))
+        #expect(openHeader.error == 0)
+
+        await rig.transport.simulateDisconnect()
+        // A request for the root starts the new session. The handle has no fork in it yet.
+        _ = await rig.fs.handleRequest(buildFuseFrame(opcode: .statfs, unique: 10, nodeid: 1))
+        #expect(await rig.fs.activeOpenForkCount == 0)
+        // Creation dates have a resolution of one second.
+        try await Task.sleep(for: .milliseconds(2100))
+        // Another AFP client deletes the file and makes a new one, which gets a new file ID.
+        let volume = await rig.fs.activeVolumeID
+        try await rig.client.delete(volumeID: volume, directoryID: 2, path: "Notes")
+        try await rig.client.createFile(volumeID: volume, directoryID: 2, name: "Notes")
+        try Data("other".utf8).write(to: url)
+
+        var read = Data()
+        read.appendLE64(openBody.readLE64(at: 0))
+        read.appendLE64(0)
+        read.appendLE32(100)
+        read.append(Data(count: 20))
+        let (header, body) = try decodeFuseReply(await rig.fs.handleRequest(buildFuseFrame(opcode: .read, unique: 3, nodeid: node, payload: read)))
+        #expect(header.error == -FuseErrno.estale.rawValue)
+        #expect(body.isEmpty)
     }
 
     @Test("Concurrent FUSE requests during disconnect coalesce into a single reconnect")

@@ -89,6 +89,10 @@ public struct DirectoryScan: Sendable {
     /// Local paths for creating directories
     public var directories: [String] = []
 
+    /// The same directories as remote names from the scanned root, parents first.
+    /// The root itself is the empty list.
+    public var directoryComponents: [[String]] = []
+
     /// Total bytes across all files
     public var totalBytes: Int64 = 0
 
@@ -140,13 +144,23 @@ public struct ClosureScanProgressHandler: ScanProgressHandler {
 /// Scans AFP directory trees for file transfer planning
 public enum DirectoryScanner {
 
+    /// The deepest folder that is scanned. Classic Mac paths are far shorter; a server that
+    /// reports more is broken or hostile.
+    static let maximumDepth = 64
+
     /// Scan a directory tree to build a complete file list
+    ///
+    /// Folders are entered by directory ID, so names containing "/" work and the session's
+    /// current directory does not change.
+    ///
     /// - Parameters:
     ///   - session: AFP session to use for enumeration
     ///   - remotePath: Path to the remote directory to scan
     ///   - localBasePath: Local base path for destination files
     ///   - progress: Optional progress handler for updates during scan
     /// - Returns: DirectoryScan with all files and directories found
+    /// - Throws: The error of a lost connection, or of a root folder that cannot be listed. A
+    ///   folder below it that the server refuses to list goes to ``DirectoryScan/skippedDirs``.
     public static func scan(
         session: AFPSession,
         remotePath: String,
@@ -155,114 +169,105 @@ public enum DirectoryScanner {
         progress: (any ScanProgressHandler)? = nil
     ) async throws -> DirectoryScan {
         var scan = DirectoryScan()
-
-        // Remember current path to restore later
-        let originalPath = await session.getCurrentPath()
-
-        do {
-            try await scanDirectory(
-                session: session,
-                remotePath: remotePath,
-                localPath: localBasePath,
-                currentDirPath: [],
-                skipSystemFolders: skipSystemFolders,
-                scan: &scan,
-                progress: progress
-            )
-        } catch {
-            // Try to restore original path
-            try? await session.changeDirectory(originalPath)
-            throw error
-        }
-
-        // Restore original path
-        try? await session.changeDirectory(originalPath)
-
+        var visited: Set<UInt32> = []
+        try await scanDirectory(
+            session: session,
+            directoryID: try await session.directoryID(atPath: remotePath),
+            localPath: localBasePath,
+            currentDirPath: [],
+            skipSystemFolders: skipSystemFolders,
+            visited: &visited,
+            scan: &scan,
+            progress: progress
+        )
         return scan
     }
 
     /// Recursively scan a directory tree
     private static func scanDirectory(
         session: AFPSession,
-        remotePath: String,
+        directoryID: UInt32,
         localPath: String,
         currentDirPath: [String],
         skipSystemFolders: Bool,
+        visited: inout Set<UInt32>,
         scan: inout DirectoryScan,
         progress: (any ScanProgressHandler)?
     ) async throws {
         try Task.checkCancellation()
 
-        // Record this directory
+        // A folder that contains itself would never end.
+        visited.insert(directoryID)
+
         scan.directories.append(localPath)
+        scan.directoryComponents.append(currentDirPath)
 
-        // Navigate into directory
-        try await session.changeDirectory(remotePath)
+        for item in try await session.listDirectory(directoryID: directoryID) {
+            try Task.checkCancellation()
 
-        do {
-            let result = try await session.listDirectory()
-
-            for item in result.items {
-                try Task.checkCancellation()
-
-                if skipSystemFolders && item.isSystemFolder {
-                    continue
-                }
-
-                // Preserve embedded '/' inside Classic Mac HFS filenames (e.g., "Log (12/26/26)")
-                // as a single path component via HFS↔POSIX '/'↔':' translation rather than splitting
-                // on '/' as a directory separator (*Inside AppleTalk*, 2nd Ed., Ch. 13 pp. 13-14–13-16).
-                let localItemName = AFPPath(components: [item.name]).localName
-                let localItemPath = localPath.hasSuffix("/") ? localPath + localItemName : localPath + "/" + localItemName
-
-                if item.isDirectory {
-                    do {
-                        try await scanDirectory(
-                            session: session,
-                            remotePath: item.name,
-                            localPath: localItemPath,
-                            currentDirPath: currentDirPath + [item.name],
-                            skipSystemFolders: skipSystemFolders,
-                            scan: &scan,
-                            progress: progress
-                        )
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        // Skip inaccessible directories
-                        let fullPath = (currentDirPath + [item.name]).joined(separator: "/")
-                        scan.skippedDirs.append(fullPath)
-                    }
-                } else {
-                    let entry = FileEntry(
-                        fileName: item.name,
-                        dirPath: currentDirPath,
-                        localPath: localItemPath,
-                        dataSize: item.dataForkLength,
-                        rsrcSize: item.resourceForkLength,
-                        creationDate: item.creationDate,
-                        modificationDate: item.modificationDate,
-                        finderInfo: item.finderInfo,
-                        nodeID: item.nodeID,
-                        parentDirectoryID: item.parentDirectoryID
-                    )
-                    scan.files.append(entry)
-                    scan.totalBytes += entry.totalSize
-
-                    // Report progress
-                    await progress?.handleScanProgress(ScanProgressUpdate(
-                        fileCount: scan.fileCount,
-                        totalBytes: scan.totalBytes
-                    ))
-                }
+            if skipSystemFolders && item.isSystemFolder {
+                continue
             }
 
-            // Navigate back up after successful scan
-            try await session.changeDirectory("..")
-        } catch {
-            // Ensure we navigate back up even on error
-            try? await session.changeDirectory("..")
-            throw error
+            // Preserve embedded '/' inside Classic Mac HFS filenames (e.g., "Log (12/26/26)")
+            // as a single path component via HFS↔POSIX '/'↔':' translation rather than splitting
+            // on '/' as a directory separator (*Inside AppleTalk*, 2nd Ed., Ch. 13 pp. 13-14–13-16).
+            // ':' separates path elements there, so no name can contain it. A server that sends
+            // one must not be able to add a local path level.
+            let localItemName = String(AFPPath(components: [item.name]).localName.map { $0 == "/" ? "_" : $0 })
+            let itemPath = currentDirPath + [item.name]
+            guard !localItemName.isEmpty, localItemName != ".", localItemName != ".." else {
+                scan.skippedDirs.append(itemPath.joined(separator: "/"))
+                continue
+            }
+            let localItemPath = localPath.hasSuffix("/") ? localPath + localItemName : localPath + "/" + localItemName
+
+            if item.isDirectory {
+                guard itemPath.count <= maximumDepth, !visited.contains(item.nodeID) else {
+                    scan.skippedDirs.append(itemPath.joined(separator: "/"))
+                    continue
+                }
+                do {
+                    try await scanDirectory(
+                        session: session,
+                        directoryID: item.nodeID,
+                        localPath: localItemPath,
+                        currentDirPath: itemPath,
+                        skipSystemFolders: skipSystemFolders,
+                        visited: &visited,
+                        scan: &scan,
+                        progress: progress
+                    )
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // Skip a folder that cannot be listed, but not everything after a lost
+                    // connection.
+                    guard await session.isResponding() else { throw error }
+                    scan.skippedDirs.append(itemPath.joined(separator: "/"))
+                }
+            } else {
+                let entry = FileEntry(
+                    fileName: item.name,
+                    dirPath: currentDirPath,
+                    localPath: localItemPath,
+                    dataSize: item.dataForkLength,
+                    rsrcSize: item.resourceForkLength,
+                    creationDate: item.creationDate,
+                    modificationDate: item.modificationDate,
+                    finderInfo: item.finderInfo,
+                    nodeID: item.nodeID,
+                    parentDirectoryID: item.parentDirectoryID
+                )
+                scan.files.append(entry)
+                scan.totalBytes += entry.totalSize
+
+                // Report progress
+                await progress?.handleScanProgress(ScanProgressUpdate(
+                    fileCount: scan.fileCount,
+                    totalBytes: scan.totalBytes
+                ))
+            }
         }
     }
 }

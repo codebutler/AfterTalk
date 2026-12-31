@@ -23,6 +23,13 @@ public struct AppleScriptInterpreter: Sendable {
     /// Maximum recursion depth for user-defined handlers to prevent stack overflow.
     public static let maxCallDepth = 128
 
+    /// Most levels of lists and records inside one another in a value, and of containers in a `tell` target.
+    ///
+    /// Same as `AEDescCodec.maxNestingDepth`, so every reply that can be decoded is allowed and anything
+    /// deeper could not be sent. Printing, comparing, or releasing a value this deep fits on a 512 KB stack
+    /// in an unoptimized build.
+    public static let maxValueNesting = AEDescCodec.maxNestingDepth
+
     /// Parse and execute an AppleScript `source` string, automatically closing all
     /// transport sessions upon completion or error.
     public static func run(
@@ -65,12 +72,29 @@ private final class ExecutionContext {
         let container: PPCToolbox.AEDesc
     }
 
+    /// A user-defined handler and the names that refer to script-wide variables inside it.
+    private struct Handler {
+        let params: [String]
+        let body: [AppleScriptStatement]
+        let globals: Set<String>
+    }
+
+    /// Variables of one running handler call (*AppleScript Language Guide*, Ch. 8, "Scope of
+    /// Script Variables and Properties"). Keys are lowercased names.
+    private struct HandlerScope {
+        var variables: [String: AppleScriptValue]
+        /// Names declared `global`, which bypass `variables`.
+        var globals: Set<String>
+    }
+
     private let transport: (any AppleScriptSessionTransport)?
     private let defaultTarget: AppleScriptTargetSpec?
 
     private var globalVars: [String: AppleScriptValue] = [:]
-    private var localScopes: [[String: AppleScriptValue]] = []
-    private var handlers: [String: (params: [String], body: [AppleScriptStatement])] = [:]
+    private var localScopes: [HandlerScope] = []
+    private var handlers: [String: Handler] = [:]
+    /// Names declared `global` at the top level so far. Handlers that follow the declaration see them.
+    private var scriptGlobals: Set<String> = []
     private var targetStack: [ActiveTarget] = []
     private var lastResult: AppleScriptValue = .null
     private var logs: [String] = []
@@ -86,9 +110,15 @@ private final class ExecutionContext {
 
     func execute(_ program: AppleScriptProgram) async throws -> AppleScriptExecutionResult {
         // First pass: hoist top-level `on handler(...)` declarations so handlers can be called before definition.
+        // A top-level `global` declaration applies to the handlers after it, so collect both in order.
         for stmt in program.statements {
-            if case .handlerDecl(let name, let params, let body, _) = stmt {
-                handlers[name.lowercased()] = (params: params, body: body)
+            switch stmt {
+            case .globalDeclaration(let names, _):
+                scriptGlobals.formUnion(names.map { $0.lowercased() })
+            case .handlerDecl(let name, let params, let body, _):
+                handlers[name.lowercased()] = Handler(params: params, body: body, globals: scriptGlobals)
+            default:
+                continue
             }
         }
 
@@ -186,7 +216,18 @@ private final class ExecutionContext {
             }
 
         case .handlerDecl(let name, let params, let body, _):
-            handlers[name.lowercased()] = (params: params, body: body)
+            handlers[name.lowercased()] = Handler(params: params, body: body, globals: scriptGlobals)
+
+        case .globalDeclaration(let names, _):
+            // Top-level declarations were collected before execution; variables there are global anyway.
+            if !localScopes.isEmpty {
+                localScopes[localScopes.count - 1].globals.formUnion(names.map { $0.lowercased() })
+            }
+
+        case .localDeclaration(let names, _):
+            if !localScopes.isEmpty {
+                localScopes[localScopes.count - 1].globals.subtract(names.map { $0.lowercased() })
+            }
 
         case .returnStatement(let expr, _):
             let val: AppleScriptValue
@@ -319,6 +360,17 @@ private final class ExecutionContext {
                 let evaluated = try await evalExpression(objExpr)
                 containerDesc = evaluated.toAEDesc(termResolver: parent.resolver)
             }
+            // Each `tell` adds to the container of the one around it, and a handler that calls itself
+            // can repeat that, so limit the chain as well. It could not be sent beyond this anyway.
+            var levels = 0
+            var outer = containerDesc
+            while case .objectSpecifier(let spec) = outer {
+                levels += 1
+                outer = spec.container
+            }
+            guard levels <= AppleScriptInterpreter.maxValueNesting else {
+                throw nestingError("'tell' targets are", at: nil)
+            }
             targetStack.append(ActiveTarget(spec: parent.spec, resolver: parent.resolver, container: containerDesc))
             defer { _ = targetStack.popLast() }
             try await executeStatements(body)
@@ -400,14 +452,17 @@ private final class ExecutionContext {
                     try checkNotCancelled()
                     setVariable(variable, value: .integer(i))
                     try await executeStatements(body)
-                    i += step
+                    // Past the Int64 range there is no further value that could still be in bounds.
+                    let (next, overflow) = i.addingReportingOverflow(step)
+                    if overflow { break }
+                    i = next
                 }
 
             case .withIn(let variable, let listExpr):
                 let seqVal = try await evalExpression(listExpr)
                 let items: [AppleScriptValue]
                 switch seqVal {
-                case .list(let arr): items = arr
+                case .list(let arr): items = arr.elements
                 default: items = [seqVal]
                 }
                 for item in items {
@@ -419,6 +474,26 @@ private final class ExecutionContext {
         } catch ControlFlow.exitRepeat {
             // Normal loop exit
         }
+    }
+
+    // MARK: - Nesting Limit
+
+    /// Returns a list or record that was just built or changed, or throws if it nests past
+    /// ``AppleScriptInterpreter/maxValueNesting``. The depth is stored with the value, so this is cheap.
+    private func checkedNesting(_ value: AppleScriptValue, at loc: AppleScriptSourceLocation?) throws -> AppleScriptValue {
+        guard value.nesting <= AppleScriptInterpreter.maxValueNesting else {
+            throw nestingError("Lists and records are", at: loc)
+        }
+        return value
+    }
+
+    /// -2706 is the stack overflow error, also used for handler recursion.
+    private func nestingError(_ subject: String, at loc: AppleScriptSourceLocation?) -> AppleScriptError {
+        .runtimeError(
+            message: "\(subject) nested too deeply (more than \(AppleScriptInterpreter.maxValueNesting) levels).",
+            number: -2706,
+            location: loc
+        )
     }
 
     // MARK: - Assignment (`set` / `copy`)
@@ -433,7 +508,7 @@ private final class ExecutionContext {
             setVariable(name, value: value)
 
         case .listElement(let listVar, let indexExpr):
-            guard var current = lookupVariable(listVar), case .list(var arr) = current else {
+            guard case .list(var arr)? = lookupVariable(listVar) else {
                 throw AppleScriptError.runtimeError(
                     message: "Variable '\(listVar)' is not a list.",
                     number: -1700,
@@ -448,21 +523,21 @@ private final class ExecutionContext {
                 )
             }
             let zeroIdx = try resolveAppleScriptIndex(rawIdx, count: arr.count, at: loc)
-            arr[zeroIdx] = value
-            current = .list(arr)
-            setVariable(listVar, value: current)
+            arr.replace(at: zeroIdx, with: value)
+            setVariable(listVar, value: try checkedNesting(.list(arr), at: loc))
 
         case .objectReference(let refNode):
             // Local record mutation: `set foo of myRec to 123`
             if case .property(let propName, .containerExpr(.identifier(let varName, _))) = refNode,
                let existing = lookupVariable(varName),
-               case .record(var fields) = existing {
+               case .record(let record) = existing {
+                var fields = record.fields
                 if let idx = fields.firstIndex(where: { $0.key.lowercased() == propName.lowercased() }) {
                     fields[idx] = (key: fields[idx].key, value: value)
                 } else {
                     fields.append((key: propName, value: value))
                 }
-                setVariable(varName, value: .record(fields))
+                setVariable(varName, value: try checkedNesting(.record(AppleScriptRecord(fields)), at: loc))
                 return
             }
 
@@ -506,7 +581,7 @@ private final class ExecutionContext {
             for item in items {
                 out.append(try await evalExpression(item))
             }
-            return .list(out)
+            return try checkedNesting(.list(AppleScriptList(out)), at: nil)
 
         case .record(let pairs):
             var out: [(key: String, value: AppleScriptValue)] = []
@@ -514,7 +589,7 @@ private final class ExecutionContext {
             for pair in pairs {
                 out.append((key: pair.key, value: try await evalExpression(pair.value)))
             }
-            return .record(out)
+            return try checkedNesting(.record(AppleScriptRecord(out)), at: nil)
 
         case .rawChevron(let inner, _):
             return parseRawChevronValue(inner)
@@ -527,7 +602,9 @@ private final class ExecutionContext {
             switch op {
             case .negate:
                 switch v {
-                case .integer(let i): return .integer(-i)
+                case .integer(let i):
+                    let (negated, overflow) = Int64(0).subtractingReportingOverflow(i)
+                    return overflow ? .real(-Double(i)) : .integer(negated)
                 case .real(let d): return .real(-d)
                 default:
                     throw AppleScriptError.runtimeError(
@@ -545,7 +622,8 @@ private final class ExecutionContext {
 
         case .coerce(let inner, let typeName, let loc):
             let v = try await evalExpression(inner)
-            return try v.coerced(to: typeName, at: loc)
+            // `as list` puts a record inside a new list.
+            return try checkedNesting(v.coerced(to: typeName, at: loc), at: loc)
 
         case .handlerCall(let name, let argExprs, let loc):
             return try await evalHandlerCall(name: name, argExprs: argExprs, at: loc)
@@ -658,11 +736,11 @@ private final class ExecutionContext {
 
         switch op {
         case .add:
-            return try numericBinary(lhs, rhs, intOp: +, doubleOp: +, at: loc)
+            return try numericBinary(lhs, rhs, intOp: { $0.addingReportingOverflow($1) }, doubleOp: +, at: loc)
         case .subtract:
-            return try numericBinary(lhs, rhs, intOp: -, doubleOp: -, at: loc)
+            return try numericBinary(lhs, rhs, intOp: { $0.subtractingReportingOverflow($1) }, doubleOp: -, at: loc)
         case .multiply:
-            return try numericBinary(lhs, rhs, intOp: *, doubleOp: *, at: loc)
+            return try numericBinary(lhs, rhs, intOp: { $0.multipliedReportingOverflow(by: $1) }, doubleOp: *, at: loc)
         case .divide:
             guard let a = lhs.asDouble, let b = rhs.asDouble else {
                 throw AppleScriptError.runtimeError(message: "Cannot divide non-numeric values.", number: -1700, location: loc)
@@ -678,7 +756,9 @@ private final class ExecutionContext {
             guard b != 0 else {
                 throw AppleScriptError.runtimeError(message: "Can't divide by zero.", number: -2701, location: loc)
             }
-            return .integer(a / b)
+            // Int64.min div -1 is the one quotient outside the Int64 range.
+            let (quotient, overflow) = a.dividedReportingOverflow(by: b)
+            return overflow ? .real(Double(a) / Double(b)) : .integer(quotient)
         case .modulo:
             guard let a = lhs.asInteger, let b = rhs.asInteger else {
                 throw AppleScriptError.runtimeError(message: "'mod' requires numeric operands.", number: -1700, location: loc)
@@ -686,7 +766,8 @@ private final class ExecutionContext {
             guard b != 0 else {
                 throw AppleScriptError.runtimeError(message: "Can't divide by zero.", number: -2701, location: loc)
             }
-            return .integer(a % b)
+            // Every remainder by -1 is 0, but `Int64.min % -1` traps because its quotient overflows.
+            return .integer(b == -1 ? 0 : a % b)
         case .power:
             guard let a = lhs.asDouble, let b = rhs.asDouble else {
                 throw AppleScriptError.runtimeError(message: "'^' requires numeric operands.", number: -1700, location: loc)
@@ -694,7 +775,7 @@ private final class ExecutionContext {
             return .real(AppleScriptValue.power(a, b))
 
         case .concatenate:
-            return concatenate(lhs, rhs)
+            return try checkedNesting(concatenate(lhs, rhs), at: loc)
 
         case .equal:
             return .boolean(AppleScriptValue.appleScriptEquals(lhs, rhs))
@@ -715,6 +796,8 @@ private final class ExecutionContext {
             return .boolean(!evalContains(haystack: lhs, needle: rhs))
         case .isIn:
             return .boolean(evalContains(haystack: rhs, needle: lhs))
+        case .isNotIn:
+            return .boolean(!evalContains(haystack: rhs, needle: lhs))
         case .startsWith:
             return .boolean(lhs.stringValue.lowercased().hasPrefix(rhs.stringValue.lowercased()))
         case .endsWith:
@@ -725,15 +808,19 @@ private final class ExecutionContext {
         }
     }
 
+    /// Applies `+`, `-`, or `*`. Two integers give an integer while the result fits `Int64`;
+    /// otherwise the result becomes a real, as AppleScript does when a number outgrows its integer
+    /// class (*AppleScript Language Guide*, Ch. 3, "Integer").
     private func numericBinary(
         _ lhs: AppleScriptValue,
         _ rhs: AppleScriptValue,
-        intOp: (Int64, Int64) -> Int64,
+        intOp: (Int64, Int64) -> (partialValue: Int64, overflow: Bool),
         doubleOp: (Double, Double) -> Double,
         at loc: AppleScriptSourceLocation
     ) throws -> AppleScriptValue {
         if case .integer(let a) = lhs, case .integer(let b) = rhs {
-            return .integer(intOp(a, b))
+            let result = intOp(a, b)
+            return result.overflow ? .real(doubleOp(Double(a), Double(b))) : .integer(result.partialValue)
         }
         guard let a = lhs.asDouble, let b = rhs.asDouble else {
             throw AppleScriptError.runtimeError(
@@ -748,15 +835,19 @@ private final class ExecutionContext {
     private func concatenate(_ lhs: AppleScriptValue, _ rhs: AppleScriptValue) -> AppleScriptValue {
         switch (lhs, rhs) {
         case (.list(let a), .list(let b)):
-            return .list(a + b)
+            var joined = a
+            joined.append(contentsOf: b)
+            return .list(joined)
         case (.list(let a), _):
-            return .list(a + [rhs])
+            var joined = a
+            joined.append(contentsOf: [rhs])
+            return .list(joined)
         case (.record(let a), .record(let b)):
-            var merged = a
+            var merged = a.fields
             for pair in b where !merged.contains(where: { $0.key.lowercased() == pair.key.lowercased() }) {
                 merged.append(pair)
             }
-            return .record(merged)
+            return .record(AppleScriptRecord(merged))
         default:
             return .string(lhs.stringValue + rhs.stringValue)
         }
@@ -807,7 +898,8 @@ private final class ExecutionContext {
         }
 
         callDepth += 1
-        localScopes.append(frame)
+        // A parameter hides a script-wide variable of the same name.
+        localScopes.append(HandlerScope(variables: frame, globals: handler.globals.subtracting(frame.keys)))
         let savedResult = lastResult
         lastResult = .null
         defer {
@@ -866,8 +958,8 @@ private final class ExecutionContext {
             switch owner {
             case .list(let arr):
                 if lower == "length" || lower == "count" { return .integer(Int64(arr.count)) }
-                if lower == "rest" { return .list(arr.isEmpty ? [] : Array(arr.dropFirst())) }
-                if lower == "reverse" { return .list(Array(arr.reversed())) }
+                if lower == "rest" { return .list(AppleScriptList(Array(arr.dropFirst()))) }
+                if lower == "reverse" { return .list(AppleScriptList(arr.reversed())) }
             case .string(let s):
                 if lower == "length" || lower == "count" { return .integer(Int64(s.count)) }
             case .record(let fields):
@@ -930,7 +1022,7 @@ private final class ExecutionContext {
                 } else {
                     elements = s.map { .string(String($0)) }
                 }
-                return try selectOrdinal(ordinal, from: elements, at: loc)
+                return try selectOrdinal(ordinal, from: AppleScriptList(elements), at: loc)
             default:
                 return nil
             }
@@ -947,7 +1039,7 @@ private final class ExecutionContext {
                 let eIdx = try resolveAppleScriptIndex(endRaw, count: arr.count, at: loc)
                 let lo = min(sIdx, eIdx)
                 let hi = max(sIdx, eIdx)
-                return .list(Array(arr[lo...hi]))
+                return .list(AppleScriptList(Array(arr[lo...hi])))
             case .string(let str):
                 let c = cls.lowercased()
                 if c == "character" || c == "characters" || c == "text" {
@@ -990,7 +1082,7 @@ private final class ExecutionContext {
 
     private func selectOrdinal(
         _ ordinal: AppleScriptOrdinalForm,
-        from items: [AppleScriptValue],
+        from items: AppleScriptList,
         at loc: AppleScriptSourceLocation
     ) throws -> AppleScriptValue {
         if ordinal == .every { return .list(items) }
@@ -1022,9 +1114,9 @@ private final class ExecutionContext {
     ) throws -> Int {
         let resolved: Int
         if index > 0 {
-            resolved = Int(index - 1)
+            resolved = Int(clamping: index - 1)
         } else if index < 0 {
-            resolved = count + Int(index)
+            resolved = count + Int(clamping: index)
         } else {
             throw AppleScriptError.runtimeError(
                 message: "AppleScript indices are 1-based; index 0 is out of range.",
@@ -1438,7 +1530,7 @@ private final class ExecutionContext {
 
         let decoded: AppleScriptValue
         if let direct = reply.directObject {
-            decoded = AppleScriptValue.fromAEDesc(direct, termResolver: target.resolver)
+            decoded = try checkedNesting(AppleScriptValue.fromAEDesc(direct, termResolver: target.resolver), at: nil)
         } else {
             decoded = .null
         }
@@ -1472,7 +1564,7 @@ private final class ExecutionContext {
 
     private func lookupVariable(_ name: String) -> AppleScriptValue? {
         let key = name.lowercased()
-        if let local = localScopes.last, let val = local[key] {
+        if let scope = localScopes.last, !scope.globals.contains(key), let val = scope.variables[key] {
             return val
         }
         return globalVars[key]
@@ -1480,8 +1572,8 @@ private final class ExecutionContext {
 
     private func setVariable(_ name: String, value: AppleScriptValue) {
         let key = name.lowercased()
-        if !localScopes.isEmpty {
-            localScopes[localScopes.count - 1][key] = value
+        if let scope = localScopes.last, !scope.globals.contains(key) {
+            localScopes[localScopes.count - 1].variables[key] = value
         } else {
             globalVars[key] = value
         }

@@ -79,6 +79,16 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
     }
 
     #if !os(WASI)
+    /// Decodes like ``decode(from:)`` but fails on a port or node number that does not fit,
+    /// where `decode(from:)` ignores it and the service would run on the default instead.
+    public static func decodeChecked(from value: DaemonValue?) throws -> DaemonTransportSpec? {
+        guard let obj = value?.objectValue else { return nil }
+        _ = try DaemonServiceConfigParser.optionalInteger(obj["port"], "transport port") as UInt16?
+        _ = try DaemonServiceConfigParser.optionalInteger(obj["aurp_local_port"], "transport aurp_local_port") as UInt16?
+        _ = try DaemonServiceConfigParser.optionalInteger(obj["local_node"], "transport local_node") as UInt8?
+        return decode(from: value)
+    }
+
     /// Resolves this transport specification to an AfterTalk ``Shared/NetworkTransport``.
     public func resolveNetworkTransport(
         defaultInterface: String? = nil,

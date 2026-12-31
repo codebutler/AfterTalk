@@ -48,7 +48,7 @@ public struct LPRServerConfiguration: Sendable, Equatable {
     public var port: UInt16
     /// Maximum accepted RFC 1179 §6.2 control file byte count per connection.
     public var maxControlFileBytes: Int
-    /// Maximum accepted RFC 1179 §6.3 data file byte count per connection.
+    /// Maximum accepted RFC 1179 §6.3 data byte count per connection, over all data files.
     public var maxDataFileBytes: Int
     /// Maximum wire-byte shortfall tolerated on fixed-length RFC 1179 §6.2/§6.3 files when the
     /// client sends its trailing `0x00` terminator early (Classic Mac OS 8.1 `PCFSharedLib68K.pef`).
@@ -56,6 +56,13 @@ public struct LPRServerConfiguration: Sendable, Equatable {
     /// Idle grace period (seconds) before committing a shortfall-with-terminator fixed-length file
     /// and returning `0x00` ACK to unblock clients waiting in `ESTABLISHED` state (set `0` to disable).
     public var shortfallIdleTimeout: TimeInterval
+    /// Maximum simultaneous client connections; further ones are closed at once.
+    public var maxConnections: Int
+    /// Maximum bytes buffered over all connections and undelivered jobs. A connection whose data
+    /// would exceed it is closed.
+    public var maxTotalBufferedBytes: Int
+    /// Seconds a connection may stay silent before it is closed (`0` disables the timeout).
+    public var connectionIdleTimeout: TimeInterval
 
     /// Create an LPR server configuration.
     public init(
@@ -65,8 +72,14 @@ public struct LPRServerConfiguration: Sendable, Equatable {
         maxControlFileBytes: Int = LPRConstants.defaultMaxControlFileBytes,
         maxDataFileBytes: Int = LPRConstants.defaultMaxDataFileBytes,
         maxShortfallBytes: Int = LPRConstants.defaultMaxShortfallBytes,
-        shortfallIdleTimeout: TimeInterval = LPRConstants.defaultShortfallIdleTimeoutSeconds
+        shortfallIdleTimeout: TimeInterval = LPRConstants.defaultShortfallIdleTimeoutSeconds,
+        maxConnections: Int = 32,
+        maxTotalBufferedBytes: Int = 512 * 1024 * 1024,
+        connectionIdleTimeout: TimeInterval = 300
     ) {
+        self.maxConnections = max(1, maxConnections)
+        self.maxTotalBufferedBytes = max(1, maxTotalBufferedBytes)
+        self.connectionIdleTimeout = max(0, connectionIdleTimeout)
         self.printerName = printerName
         self.bindHost = bindHost
         self.port = port
@@ -182,13 +195,19 @@ public actor LPRServer {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let server = self
         let config = configuration
+        let budget = ServerResourceBudget(
+            maxConnections: config.maxConnections,
+            maxBytes: config.maxTotalBufferedBytes
+        )
 
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 64)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    let handler = LPRConnectionHandler(server: server, configuration: config, channel: channel)
+                    let handler = LPRConnectionHandler(
+                        server: server, configuration: config, channel: channel, budget: budget
+                    )
                     try channel.pipeline.syncOperations.addHandler(handler)
                 }
             }
@@ -328,8 +347,24 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
     private let peerAddress: String
     private let shortfallIdleTimeoutNanoseconds: Int64
     private var shortfallTimer: Scheduled<Void>?
+    private let budget: ServerResourceBudget
+    /// True while this connection holds a slot of `budget`.
+    private var holdsConnectionSlot = false
+    /// Bytes reserved from `budget` for data received on this connection.
+    private var reservedBytes = 0
+    /// Jobs emitted but not yet handled; their bytes stay reserved until then.
+    private var pendingDeliveries: [Task<Void, Never>] = []
+    private let connectionIdleTimeoutNanoseconds: Int64
+    private var idleTimer: Scheduled<Void>?
 
-    init(server: LPRServer, configuration: LPRServerConfiguration, channel: any Channel) {
+    init(
+        server: LPRServer,
+        configuration: LPRServerConfiguration,
+        channel: any Channel,
+        budget: ServerResourceBudget
+    ) {
+        self.budget = budget
+        self.connectionIdleTimeoutNanoseconds = Int64((min(configuration.connectionIdleTimeout, 86_400) * 1_000_000_000.0).rounded())
         self.server = server
         self.channel = channel
         self.stateMachine = LPRSessionStateMachine(
@@ -346,6 +381,13 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
     }
 
     func channelActive(context: ChannelHandlerContext) {
+        guard budget.openConnection() else {
+            lprServerLogger.warning("LPR refusing \(peerAddress): too many connections")
+            context.close(promise: nil)
+            return
+        }
+        holdsConnectionSlot = true
+        armIdleTimer()
         let ch = channel
         let srv = server
         Task { await srv.registerChannel(ch) }
@@ -354,7 +396,15 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         cancelShortfallTimer()
         var buf = unwrapInboundIn(data)
-        guard let bytes = buf.readBytes(length: buf.readableBytes), !bytes.isEmpty else { return }
+        guard holdsConnectionSlot,
+              let bytes = buf.readBytes(length: buf.readableBytes), !bytes.isEmpty else { return }
+        armIdleTimer()
+        guard budget.reserve(bytes.count) else {
+            lprServerLogger.warning("LPR closing \(peerAddress): print data of all connections exceeds the memory limit")
+            context.close(promise: nil)
+            return
+        }
+        reservedBytes += bytes.count
         let actions = stateMachine.feed(Data(bytes))
         execute(actions)
         armShortfallTimerIfNeeded()
@@ -376,17 +426,46 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
     func channelInactive(context: ChannelHandlerContext) {
         cancelShortfallTimer()
         // Ensure fixed-length or un-half-closed sessions still emit completed jobs on full disconnect.
+        idleTimer?.cancel()
+        idleTimer = nil
+        guard holdsConnectionSlot else { return }
+        holdsConnectionSlot = false
         let actions = stateMachine.finishEOF()
         execute(actions)
+        budget.closeConnection()
         let ch = channel
         let srv = server
-        Task { await srv.unregisterChannel(ch) }
+        let deliveries = pendingDeliveries
+        pendingDeliveries = []
+        let bytes = reservedBytes
+        reservedBytes = 0
+        Task { [budget] in
+            await srv.unregisterChannel(ch)
+            // The job handlers still hold the received data, so return the bytes only afterwards.
+            for delivery in deliveries {
+                await delivery.value
+            }
+            budget.release(bytes)
+        }
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
         cancelShortfallTimer()
         lprServerLogger.debug("LPR connection error from \(peerAddress): \(error)")
         context.close(promise: nil)
+    }
+
+    /// (Re)start the idle timer that closes a connection without traffic. RFC 1179 defines no
+    /// keep-alive, so a peer that vanished would otherwise hold its buffers forever.
+    private func armIdleTimer() {
+        idleTimer?.cancel()
+        guard connectionIdleTimeoutNanoseconds > 0 else { return }
+        let ch = channel
+        idleTimer = ch.eventLoop.scheduleTask(in: .nanoseconds(connectionIdleTimeoutNanoseconds)) { [weak self] in
+            guard let self, ch.isActive else { return }
+            lprServerLogger.info("LPR closing idle connection from \(self.peerAddress)")
+            ch.close(promise: nil)
+        }
     }
 
     /// Cancel any armed Classic Mac fixed-length shortfall idle timer.
@@ -465,9 +544,9 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
             case .emitJob(let rawJob):
                 let srv = self.server
                 let peer = self.peerAddress
-                Task {
+                pendingDeliveries.append(Task {
                     await srv.deliverJob(rawJob, peerAddress: peer)
-                }
+                })
 
             case .closeConnection:
                 shouldClose = true

@@ -549,8 +549,10 @@ extension PlatformBridge {
         return nil
     }
 
-    nonisolated static func writeXattr(_ path: String, name: String, data: Data) {
+    @discardableResult
+    nonisolated static func writeXattr(_ path: String, name: String, data: Data) -> Bool {
         _ = (path, name, data)
+        return false
     }
 
     nonisolated static func exitProcess(_ code: Int32) -> Never {

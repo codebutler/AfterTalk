@@ -70,7 +70,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **AppleTalk, LPR & AirPrint Printing (`PAPProtocol`, `AirPrintBridge`)** - Discover and print to classic AppleTalk printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, and **Color StyleWriter / GrayShare**), host multiple simultaneous virtual AppleTalk printers on distinct ATP/PAP sockets (with pure-Swift PNG & multi-page PDF rendering, 4-color CMYK ribbon & PCL3 color support, optional classic green-bar tractor-feed paper styling, raw spool capture, or CUPS forwarding), run **LaserWriter Utility** over PAP, or bridge physical AppleTalk printers onto **AirPrint / IPP 2.0 / IPP Everywhere** (RFC 8010/8011, PWG 5100.14, pure-Swift Apple `image/urf` & `image/pwg-raster` decoding, FIFO PAP queuing) in both `aft print` and Settings → Printing
 - **Program Linking / PPC Toolbox (`Sources/PPCToolbox`, `aft ppc`, `Program Linking`)** - Remote Apple Events over AppleTalk ADSP (`PPCToolBox` NBP discovery, `IPCListPorts`, `PPCStart` with Guest and Users & Groups DES authentication, `PPCWrite`/`PPCRead`/`PPCEnd`) and Mac OS 9 `eppc://` (TCP port 3031 with COBS-ZPE framing and PBKDF2-DES/HMAC-SHA1). Includes pure-Swift WASI-safe `AEDesc` / `'aevt'` binary wire codecs, live `GetAETE` (`'ascr'`/`'gdte'`) scripting dictionary inspection, built-in Finder/Required remote actions (`restart`, `shutdown`, `sleep`, `empty-trash`, `open`, `quit`), and a Platinum **Program Linking** window in AfterTalk
 - **Pure-Swift AppleScript Interpreter & Script Editor (`Sources/AppleScriptEngine`, `aft ppc eval`, `aft ppc run`, `Script Editor`, MCP `applescript_run`)** - Cross-platform, WASI-safe AppleScript lexer, parser, real-time syntax highlighter, evaluator, and live `'aete'` term resolver built on `PPCToolbox`. Supports `tell application ... [of machine ... [of zone ...]]` and `eppc://` targets, nested `'obj '` object specifiers, `whose` filter clauses (`'test'`/`'cmpd'`/`'logi'`), control flow (`if`, `repeat`, `try`/`on error`), user handlers, `delay`, `log`, and a Classic Mac OS Platinum **Script Editor** window with real-time Light & Dark Platinum syntax highlighting, **Check Syntax / Run / Stop**, **Open Dictionary…**, and **Result / Event Log** panes
-- **WebAssembly / WASI Embed, Browser App & Virtual LAN Demo** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend browser P2P client (`scripts/wasm/web/`, see [`docs/WASM_EMBED.md`](WASM_EMBED.md)), the full AfterTalk Platinum app compiled to `wasm32-unknown-wasip1` rendering live in any WebGL2 browser (`scripts/build-wasm-gui.sh` + `scripts/wasm/gui/`), and an interactive browser desktop demo wiring AfterTalk into a pure-JS L2 learning Ethernet switch alongside live Classic Mac OS emulators (`scripts/build-wasm-demo.sh` + `scripts/wasm/demo/`).
+- **WebAssembly / WASI Embed, Browser App & Virtual LAN Demo** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) (see [`docs/WASM_EMBED.md`](WASM_EMBED.md)), the full AfterTalk Platinum app compiled to `wasm32-unknown-wasip1` rendering live in any WebGL2 browser (`scripts/build-wasm-gui.sh` + `scripts/wasm/gui/`), and an interactive browser desktop demo wiring AfterTalk into a pure-JS L2 learning Ethernet switch alongside live Classic Mac OS emulators (`scripts/build-wasm-demo.sh` + `scripts/wasm/demo/`).
 - **Classic Mac Archives, Recursive Unpacker & HFS Disk Images (`Sources/ClassicMacArchives`, `aft mac`, `aft afp unpack`, `AFPServer`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), **lossless macOS `.zip` (`__MACOSX` AppleDouble v2)** archives, read-only **Classic HFS / Disk Copy 4.2 / Disk Copy 6.x NDIF (`bcem`) / Apple Partition Map** disk images (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, `.hfv`), and **`ClassicMacUnpacker`** for automatic recursive multi-layer peeling (e.g., `.hqx` → `.bin` → `.sit` → `.zip` → `.dsk`/`.img`/`.smi`) with configurable depth and zip-bomb/size/file-count safety guards. Integrated into Platinum Finder with drag-and-drop & **"Unpack Local Archive Here…"** local upload-and-unpack, **"Unpack All Layers Here"** remote nested unpack (with a dismissible Platinum layer-summary banner), context-menu single-step decode/unpack/extract/export actions (including **"Export as Mac .zip…"** for files and folders), a read-only Platinum HFS Disk Image browser window, MCP `mac_unpack_archive`, and live read-only AFP disk image sharing (`DiskImageVolume`) preserving CNIDs, data/resource forks, 32-byte FinderInfo, dates, and blessed System Folder metadata
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
 - **Linux FUSE 3 (`Sources/AFPFuse`)** - Pure-Swift `/dev/fuse` mounting via `aft afp mount` and the AfterTalk desktop app (zero `libfuse3-dev` dependency) with automatic single-flight session reconnection, volume/fork recovery, and native Linux **Settings → FUSE Mounts** status and mount management
@@ -93,10 +93,10 @@ When connected to an AFP server, login greetings, live server broadcast messages
 
 ## Requirements
 
-- **Swift 6.2+** (uses `swift-binary-parsing` which requires Swift 6.2)
+- **Swift 6.4+**
 - **macOS 14+** for the CLI tool and AfterTalk desktop app
 - **macOS 26 (Tahoe)** for the FSKit extension app
-- **Linux** - Building from source requires Swift 6.2+; prebuilt release packages statically link the Swift runtime (`--static-swift-stdlib`) with a **Debian 12 Bookworm (`glibc 2.36`) compatibility floor** so they run with zero Swift installation on Raspberry Pi OS Bookworm (Debian 12, glibc 2.36) and Trixie (Debian 13, glibc 2.41), Debian 12+, Ubuntu 22.04/24.04+, and Arch Linux / Omarchy (`x86_64` & `aarch64`). Root privileges or `setcap cap_net_raw,cap_net_admin=eip` are required for raw EtherTalk (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges). The AfterTalk desktop app uses SDL3, OpenGL 3.3 Core (or automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), `libpng`, and `fuse3`.
+- **Linux** - Building from source requires Swift 6.4+; prebuilt release packages statically link the Swift runtime (`--static-swift-stdlib`) with a **Debian 12 Bookworm (`glibc 2.36`) compatibility floor** so they run with zero Swift installation on Raspberry Pi OS Bookworm (Debian 12, glibc 2.36) and Trixie (Debian 13, glibc 2.41), Debian 12+, Ubuntu 22.04/24.04+, and Arch Linux / Omarchy (`x86_64` & `aarch64`). Root privileges or `setcap cap_net_raw,cap_net_admin=eip` are required for raw EtherTalk (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges). The AfterTalk desktop app uses SDL3, OpenGL 3.3 Core (or automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), `libpng`, and `fuse3`.
 
 ## Installation & Packaging
 
@@ -166,7 +166,7 @@ sudo pacman -Syu aftertalk
 Source-build and binary `PKGBUILD` files also live in [`packaging/arch/`](../packaging/arch/) (`PKGBUILD` / `aftertalk` and `PKGBUILD-bin` / `aftertalk-bin`) for both `x86_64` and `aarch64` (Apple Silicon Asahi/VMs, Raspberry Pi, etc.):
 
 ```bash
-# Optional: build and install from source (requires Swift 6.2+, sdl3, libgl, libpng, fuse3)
+# Optional: build and install from source (requires Swift 6.4+, sdl3, libgl, libpng, fuse3)
 cd packaging/arch
 makepkg -si
 ```
@@ -276,7 +276,8 @@ aft talk sniff --aurp router.example.com
 
 **Run a unified ARAP & PPP dial-in / serial server** (Auto-detects Apple `AR2`/MNP4 ARAP vs RFC 1662 PPP over USB serial, real modem, or WiModem232/emulator TCP):
 ```bash
-# Auto-detect ARAP & PPP on TCP port 2323 (WiModem232 / QEMU / SheepShaver / Basilisk II)
+# Auto-detect ARAP & PPP on TCP port 2323 (QEMU / SheepShaver / Basilisk II on this computer;
+# add --tcp-host 0.0.0.0 for a WiModem232 or other computers)
 aft talk dialin --tcp-port 2323 --guest --network 500 --zone "Dial-In" \
   --ppp-subnet 192.168.200.0/24 --ppp-dns 1.1.1.1 --ppp-secondary-dns 8.8.8.8
 
@@ -298,9 +299,9 @@ aft talk dialin --serial /dev/ttyUSB0 --baud 57600 --modem-answer --guest
 aft talk dialin --list-serial-ports
 ```
 
-Supported PPP flags on `aft talk arap` / `aft talk dialin`: `--protocol <auto|arap|ppp>`, `--ppp`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip|none>`, `--ppp-auth <auto|pap|chap|none>`, `--ppp-mru <bytes>`, and `--no-icmp-proxy`.
+Supported PPP flags on `aft talk arap` / `aft talk dialin`: `--protocol <auto|arap|ppp>`, `--ppp`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip|none>`, `--ppp-auth <auto|pap|chap|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, and `--host-port <port>` (repeatable; lets PPP clients reach a service on a non-standard port of this computer).
 
-In AfterTalk, configure protocol mode (`Auto (ARAP & PPP)` / `ARAP Only` / `PPP Only`), serial/TCP dial-in ports, PPP IPv4 subnet/DNS, user accounts, and AppleTalk network/zone in **Settings → Dial-In**, and monitor live connected ARAP & PPP dial-in Macs (protocol, assigned address, bytes in/out) and session logs in the dedicated **Dial-In Activity** window. PPP clients can reach host-local AfterTalk services directly at the virtual PPP gateway IP (for example, pointing a browser's HTTP proxy at `<gatewayIP>:<proxyPort>`, e.g. `192.168.200.1:1984`, or connecting to AFP `:548` / LPR `:515`), even offline or across Wi-Fi IP changes.
+In AfterTalk, configure protocol mode (`Auto (ARAP & PPP)` / `ARAP Only` / `PPP Only`), serial/TCP dial-in ports, PPP IPv4 subnet/DNS, user accounts, and AppleTalk network/zone in **Settings → Dial-In**, and monitor live connected ARAP & PPP dial-in Macs (protocol, assigned address, bytes in/out) and session logs in the dedicated **Dial-In Activity** window. PPP clients can reach host-local AfterTalk services directly at the virtual PPP gateway IP (for example, pointing a browser's HTTP proxy at `<gatewayIP>:<proxyPort>`, e.g. `192.168.200.1:1984`, or connecting to AFP `:548` / LPR `:515`), even offline or across Wi-Fi IP changes. The gateway only passes traffic to the standard ports of AfterTalk's own services on the host (LPR `515`, AFP `548`, Retro Proxy `1984`, Program Linking `3031`, the TLS Bridge presets, and UDP `123` / `427`); other host ports, and loopback or link-local addresses, are refused. `aft daemon` also adds the ports of its own AFP, LPR and Retro Proxy services and those listed in `additional_host_ports` of the `macip` service; PPP dial-in (`arap`) works the same way.
 
 ### Serverless P2P Trusted Peers (`aft p2p`)
 
@@ -339,11 +340,11 @@ aft p2p run --no-auto-lan-bridge                 # opt out of automatic soft-see
 aft p2p run --trust aft1...                      # send a Trust Request on startup (repeatable)
 
 # Encrypted passphrase-protected identity backup & restore
-aft p2p export --out ~/aftertalk-id.aftkey --passphrase "<passphrase>"
-aft p2p import ~/aftertalk-id.aftkey --passphrase "<passphrase>"
+aft p2p export --out ~/aftertalk-id.aftkey --passphrase-stdin
+aft p2p import ~/aftertalk-id.aftkey --passphrase-stdin
 ```
 
-In AfterTalk, configure Peer Sharing, toggle **Automatically bridge local AppleTalk LAN for bridged peers** (enabled by default, using safe `.softSeed` probing so an existing LAN seed router is joined non-seed without conflicting broadcasts and automatically handing off whenever you run your own **AppleTalk Router**), manage **Trusted** peers, verify full 64-character public key fingerprints on **Requests**, browse **Directory**, and generate invite links in **Settings → Peers**, monitor live connected peers, signaling relays, and events in **Peers Activity**, and configure per-folder Peer Access permissions in **Settings → AppleShare**. A zero-backend static web client is also included in `scripts/wasm/web/`.
+In AfterTalk, configure Peer Sharing, toggle **Automatically bridge local AppleTalk LAN for bridged peers** (enabled by default, using safe `.softSeed` probing so an existing LAN seed router is joined non-seed without conflicting broadcasts and automatically handing off whenever you run your own **AppleTalk Router**), manage **Trusted** peers, verify full 64-character public key fingerprints on **Requests**, browse **Directory**, and generate invite links in **Settings → Peers**, monitor live connected peers, signaling relays, and events in **Peers Activity**, and configure per-folder Peer Access permissions in **Settings → AppleShare**.
 
 ### Model Context Protocol Server (`aft mcp`)
 
@@ -355,12 +356,18 @@ Expose all AfterTalk capabilities (**65 native tools across 6 profiles**, **16 `
 aft mcp
 
 # Standalone headless server with optional read-only safety or subset of profiles
-aft mcp --standalone --read-only
+aft mcp --read-only              # --read-only and --profile always run standalone
 aft mcp --standalone --profile core,services,remote --default-interface vmenet0
 
 # Streamable HTTP MCP endpoint on localhost (127.0.0.1:8748/mcp)
+# (prints the bearer token that clients must send)
 aft mcp --standalone --transport http --port 8748
+
+# The same, with your own token
+AFTERTALK_MCP_TOKEN="$(openssl rand -hex 32)" aft mcp --standalone --transport http --auth-token-env AFTERTALK_MCP_TOKEN
 ```
+
+The HTTP endpoint answers only requests with `Authorization: Bearer <token>` (otherwise `401`), also on localhost. The desktop app keeps its token with the other passwords; copy or regenerate it in **Settings → MCP**.
 
 Claude Desktop / Cursor configuration (`claude_desktop_config.json` or `.cursor/mcp.json`):
 ```json
@@ -532,9 +539,12 @@ Provide IPv4/Internet connectivity to Classic Macs running MacTCP or Open Transp
 # Start MacIP Gateway on EtherTalk or LocalTalk over UDP
 aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 aft macip start --interface ltoudp --name "AfterTalk MacIP"
+
+# Also let clients reach a Retro Proxy on a non-standard port (repeatable)
+aft macip start --interface ltoudp --host-port 8080
 ```
 
-In AfterTalk, configure the MacIP Gateway in **Settings → MacIP** and monitor active client IP leases in **AppleTalk Tools → MacIP Leases** (via the **Leases…** button in the Settings header). MacIP clients can also point their browser's HTTP proxy directly at `<gatewayIP>:<proxyPort>` (for example, `192.168.199.1:1984`) — as well as host-local AFP (`:548`) and LPR (`:515`) — because the userspace NAT engine maps virtual `gatewayIP` traffic to host loopback (`127.0.0.1`).
+In AfterTalk, configure the MacIP Gateway in **Settings → MacIP** and monitor active client IP leases in **AppleTalk Tools → MacIP Leases** (via the **Leases…** button in the Settings header). MacIP clients can also point their browser's HTTP proxy directly at `<gatewayIP>:<proxyPort>` (for example, `192.168.199.1:1984`) — as well as host-local AFP (`:548`) and LPR (`:515`) — because the userspace NAT engine maps virtual `gatewayIP` traffic to host loopback (`127.0.0.1`). The gateway only passes traffic to the standard ports of AfterTalk's own services on the host (LPR `515`, AFP `548`, Retro Proxy `1984`, Program Linking `3031`, the TLS Bridge presets, and UDP `123` / `427`); other host ports, and loopback or link-local addresses, are refused.
 
 ### Retro HTTP Proxy & TLS Bridge (`aft proxy`)
 
@@ -554,6 +564,8 @@ aft proxy tls --list-presets
 # Run TLS bridge standalone with a preset or custom localPort:remoteHost:remotePort[:none|smtp|imap|pop3] rule
 aft proxy tls --preset irc --forward 1143:imap.example.com:993:none
 ```
+
+The HTTP proxy serves only clients on private or directly attached networks. It does not connect them to services on this computer or to link-local addresses, however the address is written, and opens `CONNECT` tunnels only to ports 443, 563, and 8443. Other computers on the LAN stay reachable. A site that has once worked over HTTPS is never requested over plain HTTP again while the proxy runs.
 
 In AfterTalk, configure the Retro HTTP Proxy and TLS Bridge forwards in **Settings → Proxy** and inspect live request/connection logs in **Proxy Activity**.
 
@@ -714,6 +726,7 @@ AFTERTALK_PASSWORD="<password>" aft afp connect \
 # Standalone subcommand (supports normal and expired-password accounts)
 AFTERTALK_PASSWORD="<old>" AFTERTALK_NEW_PASSWORD="<new>" \
   aft afp passwd --host 192.168.1.100 --user <username>
+# Add --allow-cleartext-password if the server accepts passwords only unencrypted
 
 # Or inside an interactive `aft afp connect` REPL session:
 # afp:/Macintosh HD> passwd
@@ -739,7 +752,7 @@ AFP login greetings, live server broadcast messages, and server shutdown countdo
 
 ### AFP Server (`aft afp serve`)
 
-Share local directories (`--volume local_path:VolumeName`), live **read-only classic Mac disk images** (`--image path[:VolumeName]` for `.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, and Disk Copy 6.x NDIF), and **bridged remote AFP-over-TCP (DSI) volumes** (`--proxy-volume afp://[user[:pass]@]host[:port]/VolumeName[?name=DisplayName&ro=1]`) over native EtherTalk, LToUDP, AFP-over-TCP (DSI, port 548), or **AppleTalk + TCP/IP simultaneously**. Bridged remote AFP volumes (`RemoteAFPProxyVolume`) connect directly to upstream TCP-only AFP servers (Mac OS X 10.6+, Netatalk, NAS) with **zero host OS mounting**, preserving both data and resource forks, 32-byte FinderInfo, timestamps, and node IDs, with transparent upstream TCP reconnect recovery. Disk image volumes preserve HFS CNIDs, data & resource forks, 32-byte FinderInfo, creation/modification/backup dates, and blessed System Folder metadata, advertise `kReadOnly`, reject writes with `kFPVolLocked` (`-5031`, or `kFPAccessDenied` `-5000` on AFP 1.1), and support `FPCatSearch` / `FPCatSearchExt`:
+Share local directories (`--volume local_path:VolumeName`), live **read-only classic Mac disk images** (`--image path[:VolumeName]` for `.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, and Disk Copy 6.x NDIF), and **bridged remote AFP-over-TCP (DSI) volumes** (`--proxy-volume afp://[user@]host[:port]/VolumeName[?name=DisplayName&ro=1]`, with the password in `AFTERTALK_PROXY_PASSWORD`, or `AFTERTALK_PROXY_PASSWORD_2` for the second one, and so on) over native EtherTalk, LToUDP, AFP-over-TCP (DSI, port 548), or **AppleTalk + TCP/IP simultaneously**. Bridged remote AFP volumes (`RemoteAFPProxyVolume`) connect directly to upstream TCP-only AFP servers (Mac OS X 10.6+, Netatalk, NAS) with **zero host OS mounting**, preserving both data and resource forks, 32-byte FinderInfo, timestamps, and node IDs, with transparent upstream TCP reconnect recovery. Disk image volumes preserve HFS CNIDs, data & resource forks, 32-byte FinderInfo, creation/modification/backup dates, and blessed System Folder metadata, advertise `kReadOnly`, reject writes with `kFPVolLocked` (`-5031`, or `kFPAccessDenied` `-5000` on AFP 1.1), and support `FPCatSearch` / `FPCatSearchExt`:
 
 ```bash
 # EtherTalk only
@@ -756,9 +769,9 @@ aft afp serve --transport ethertalk --interface vmenet0 --tcp \
 
 # Bridge an AFP-over-TCP-only server (e.g. Mac OS X 10.6 Snow Leopard or Netatalk NAS) to Classic Macs
 # over AppleTalk with zero host OS mounting (supports Guest, Cleartext, Randnum, DHCAST128, and DHX2 upstream)
-aft afp serve --transport ethertalk --interface vmenet0 \
+AFTERTALK_PROXY_PASSWORD="<password>" aft afp serve --transport ethertalk --interface vmenet0 \
   --name "Snow Leopard Bridge" \
-  --proxy-volume "afp://alex:secret@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD" \
+  --proxy-volume "afp://alex@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD" \
   --proxy-volume "afp://192.168.1.20/Archive?name=NAS+Archive&ro=1"
 
 # EtherTalk + TCP/IP (port 548) simultaneously (Classic Macs auto-upgrade to TCP/IP)
@@ -771,9 +784,9 @@ aft afp serve --tcp-only --tcp-port 548 \
 
 # Native Time Machine AFP backup target for Mac OS X 10.5–10.7 (advertises _adisk._tcp + _afpovertcp._tcp,
 # enforces optional --quota-mb size cap via FPGetVolParms / kFPDiskFull, and commits FPSyncDir / FPSyncFork)
-aft afp serve --tcp-only --time-machine --quota-mb 512000 \
+AFTERTALK_SERVER_PASSWORD="<password>" aft afp serve --tcp-only --time-machine --quota-mb 512000 \
   --name "AfterTalk Time Capsule" --volume /path/to/backups:"Time Machine Backups" \
-  --auth-user backup --auth-pass secret --no-guest
+  --auth-user backup --no-guest
 
 # Zero-privilege LToUDP (239.192.76.84:1954)
 aft afp serve --ltoudp --name "AfterTalk" --volume /path/to/share:Share
@@ -785,8 +798,8 @@ aft afp serve --transport tashtalk --serial-device auto \
 # Real-hardware interop quirk guards: System 7 / Mac OS 8–9 2 GB or 4 GB free-space cap,
 # strict per-transport UAM policy (classic UAMs on AppleTalk, DHX2-only on TCP/IP),
 # MacJapanese Shift-JIS script encoding, NFC/NFD normalization, and Fix-a-Fork Type/Creator restoration
-aft afp serve --interface en0 --tcp --name "Retro Studio" \
-  --auth-user alex --auth-pass secret \
+AFTERTALK_SERVER_PASSWORD="<password>" aft afp serve --interface en0 --tcp --name "Retro Studio" \
+  --auth-user alex \
   --legacy-volume-cap 2gb --uam-policy strict-tcp \
   --mac-encoding shift-jis --unicode-normalization nfc --fix-a-fork \
   --volume /path/to/share:Share
@@ -796,7 +809,10 @@ In AfterTalk, manage shared volumes in **Settings → AppleShare → Shared Volu
 
 Real-hardware AFP & AppleTalk quirk guards built into `aft afp serve` and `aft router`:
 - **Legacy free-space caps (`--legacy-volume-cap <none|2gb|4gb>`):** Caps both 32-bit and 64-bit `FPGetVolParms` / `FPOpenVol` space fields to 2 GiB − 1 (System 7) or 4 GiB − 4 KiB (System 7.5–Mac OS 9 / AppleShare 3.7.4), alongside automatic AppleShare 3.7.4 ASP single-packet `<= 578B` `FPGetSrvrInfo` framing and `volumeIconOffset >= 0x2A` `ICN#` safety.
-- **Per-transport UAM policies (`--uam-policy <uniform|strict-tcp|modern-tcp>`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest / Cleartext / 2-Way Randnum on LocalTalk and EtherTalk while enforcing `DHX2` on TCP/IP.
+- **Per-transport UAM policies (`--uam-policy <uniform|all|strict-tcp|modern-tcp>`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest / Cleartext / 2-Way Randnum on LocalTalk and EtherTalk while enforcing `DHX2` on TCP/IP. The default, `uniform`, offers every method on AppleTalk and every method except Cleartext on TCP/IP; `all` or `--tcp-uams` offers Cleartext there too.
+- **Guest access:** Guests may open shares but not change them. `--guest-write` lets them write; `--no-guest` turns guests away.
+- **Resource forks on Linux:** Kept with FinderInfo (Type, Creator, icon position) in AppleDouble `._name` files beside each file. Bare `._name` resource forks written by earlier versions are read as they are and converted when next opened for writing.
+- **What survives a restart:** File and folder IDs (so aliases on client Macs keep working), locked and other AFP attributes, backup dates, creation dates (on Linux, which cannot store them itself), ProDOS info, Finder comments and the Desktop database are saved per shared folder in `~/Library/Application Support/AfterTalk/Shared Folders` on macOS and `$XDG_DATA_HOME/aftertalk/shared-folders` (default `~/.local/share/aftertalk/shared-folders`) on Linux, readable only by you. The desktop app, `aft afp serve`, `aft p2p` and the daemon share it. Changes are written within a few seconds, for very large folders within half a minute; after a crash an ID is never given to another file. They are kept in memory only, with a warning in the log, when another process already serves the same folder or when that directory lies inside the shared folder (for example when you share your whole home folder). An item replaced by another program while the server was stopped gets a new ID and keeps its comment.
 - **Long filename & script safety (`--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`):** Deterministically CNID-mangles >31-byte host filenames on AFP 2.x and preserves the full >31-char host filename across Finder `FPMoveAndRename` drag-moves; supports Shift-JIS trail-byte-safe folding/truncation and optional automatic Type/Creator restoration without overwriting existing FinderInfo.
 - **L2/DDP Wire Doctor & TashTalk guards:** Tolerates BlueSCSI Wi-Fi DaynaPORT 4-byte-padded 802.3 LLC lengths by slicing against the inner DDP length, drops bogus Linux 6.9+ `0.0` source datagrams, uses Extended/Long DDP for LocalTalk NBP lookups targeting ImageWriter LocalTalk cards, bootstraps non-seed Ethernet router ports via ZIP `GetNetInfo`, and recovers TashTalk USB hotplug disconnects cleanly.
 
@@ -820,6 +836,8 @@ AFTERTALK_PASSWORD="secret" aft afp backup --host 192.168.1.54 --user alex \
 # List existing snapshots and check overdue health (supports --json and --overdue-hours)
 aft afp backup --dest ~/VintageBackups/Quadra800 --list-snapshots --overdue-hours 36
 ```
+
+`--keep` counts the snapshots of one job; other jobs in the same destination keep theirs. A run during which the connection breaks is recorded as failed, contains the earlier copies of the files it did not reach, and never removes a complete snapshot. A scheduled job that fails is tried again after 1 minute, then after longer pauses up to 1 hour. A server that accepts only unencrypted passwords is refused unless the job sets `uam` to `cleartext`.
 
 In the AfterTalk desktop app, configure vintage Mac backup targets and schedules under **Settings → Backups** and monitor live progress, snapshot history, and overdue warnings in **Backup Activity**. Over MCP, manage scheduled backups through `service_start(kind: "backup")`, `service_status`, and `service_action` (`list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, `refresh`).
 ### Classic Mac NetBoot Server (`aft netboot`)
@@ -905,7 +923,7 @@ aft mac hypercard Home.stak --scripts
 
 ### Headless Daemon & Remote Management (`aft daemon`)
 
-`AfterTalkDaemon` unifies multi-service supervision, versioned `daemon.json` persistence, cross-platform encrypted credential storage (`EncryptedFileCredentialStore`, ChaCha20-Poly1305 AEAD RFC 8439 + HKDF-SHA256 RFC 5869, atomic `0600` file permissions), and encrypted remote control across the native desktop app, static Browser Admin GUI (`/admin/`), CLI, and MCP (`aft mcp --remote`):
+`AfterTalkDaemon` unifies multi-service supervision, versioned `daemon.json` persistence, cross-platform encrypted credential storage (`EncryptedFileCredentialStore`, ChaCha20-Poly1305 AEAD RFC 8439, key file or PBKDF2-HMAC-SHA256 passphrase RFC 8018, atomic `0600` file permissions), and encrypted remote control across the native desktop app, static Browser Admin GUI (`/admin/`), CLI, and MCP (`aft mcp --remote`):
 
 - **Wire Protocol (Two Binary Planes, Zero Base64):**
   - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed envelopes (`DaemonRequest`, `DaemonResponse`, `DaemonEvent`) over WebRTC ordered/reliable `"admin"` DataChannel (alongside untouched `"ddp"` & `"ctrl"`) or direct LAN RFC 6455 WebSocket `/ws`.
@@ -918,7 +936,9 @@ aft mac hypercard Home.stak --scripts
     - `eppc` (`TunneledEPPCByteStream` for Program Linking TCP 3031)
     - `ana_udp` (`TunneledANADatagramTransport` for ANA UDP 3283 + audio)
     - `packet_monitor` (`TunneledPacketMonitorStream` batched CBOR packet streaming)
-- **Single-Key Pairing (`aftadmin1…` / `aftertalk://admin/…`):** Encodes `daemonPeerID` + 256-bit `oneTimeSecret`. The daemon persists only `SHA256(oneTimeSecret)` + role (`admin` or `read_only`), verifies constant-time HMAC-SHA256 + Ed25519 signature, burns the invite immediately on use, and records the client's persistent Ed25519 `aft1…` key in `authorized_admins`.
+- **Single-Key Pairing (`aftadmin1…` / `aftertalk://admin/…`):** Encodes `daemonPeerID` + 256-bit `oneTimeSecret`. The daemon persists only `SHA256(oneTimeSecret)` + role (`admin` or `read_only`), verifies constant-time HMAC-SHA256 + Ed25519 signature, burns the invite immediately on use, and records the client's persistent Ed25519 `aft1…` key in `authorized_admins`. The secret is never sent. Every connection starts with the signed handshake version 2 ([`P2P_PROTOCOL.md`](P2P_PROTOCOL.md), Section 10), in which the daemon proves its key first; older clients and daemons are refused.
+- **Roles:** `read_only` sessions get no raw DSI, DDP, Timbuktu, Program Linking or ANA tunnels, only read commands on `afp` tunnels, and downloads only below configured `allowed_browse_roots`. Tools of a tunnelled MCP session follow the same folders for local files; a read-write session is limited only when at least one folder is configured. Revoking a key ends its open sessions.
+- **AFP service options:** `guest_write` (default `false`, server-wide or per volume), `allow_cleartext_password` (default `false`, on a bridged AFP volume). A configured user without a password is an error.
 - **Direct LAN HTTPS/WSS Connections (`--listen`):** Serves `/ws` (identical CBOR + binary tunnel frames), Ed25519-signed streaming `PUT`/`GET /api/v1/transfers/{id}?path=...`, `/healthz`, and optional static Browser Admin GUI assets (`/admin/`) over TLS with persistent pure-Swift RFC 5280 self-signed X.509 v3 ECDSA P-256 certificates (`--tls-mode auto|custom|proxy`) and SHA-256 fingerprint pinning.
 
 ```bash
@@ -1000,7 +1020,7 @@ When connected to an AFP server, the following commands are available:
 | `ldetecttype [-a] <local-file>` | Detect type/creator of a local file (`-a` writes xattr) |
 | `resdump <file> [type] [id]` | Display resource fork |
 | `dtdb <creator> [type]` | Inspect Desktop Database entries |
-| `passwd [-u user] [--old-password ...] [--new-password ...] [--uam ...]` | Change AFP user password (`FPChangePassword`) |
+| `passwd [-u user] [--uam ...]` | Change AFP user password (`FPChangePassword`) |
 
 ## Channel-Aware Auto-Updates & Release Automation
 
@@ -1118,7 +1138,7 @@ All R2, Sparkle, GPG, and Sentry upload steps are gracefully gated so dry-run or
 - **LToUDP** - Zero-privilege LocalTalk over UDP multicast (`239.192.76.84:1954`) for Mini vMac, Snow, and TashRouter
 - **TashTalk USB LocalTalk** - Native 1 Mbps / 8N1 / RTS-CTS USB serial LocalTalk transport and Phase 1 router port (`AppleTalkCore/TashTalk`, no `tashtalkd` daemon needed) for Ethernet-less Classic Macs over PhoneNET
 - **ARAP 1.0 / 2.0 Dial-In (`Sources/ARAPServer`)** - MNP4 async framing (V.42 Annex A), Hayes AT null-modem emulator & physical modem answerer (`RING` → `ATA`), DES mutual challenge-response & guest auth, and virtual `ARAPRouterPort` bridging dial-in Macs over USB serial or TCP (WiModem232) into `AppleTalkRouter`
-- **AURP (RFC 1504)** - AppleTalk over IP exterior-router tunneling (UDP port 387) for Apple Internet Router, `jrouter`, and GlobalTalk (including passive/wildcard LAN AURP peering for BlueSCSI Wi-Fi Macs)
+- **AURP (RFC 1504)** - AppleTalk over IP exterior-router tunneling (UDP port 387) for Apple Internet Router, `jrouter`, and GlobalTalk (including passive/wildcard LAN AURP peering for BlueSCSI Wi-Fi Macs; the first peer that opens a connection keeps the tunnel until it goes silent)
 - **Serverless P2P (Trystero/Nostr + WebRTC)** - Mutual-consent encrypted peer-to-peer AppleTalk tunneling over standard WebRTC DataChannels (`libdatachannel` native ↔ browser `RTCPeerConnection`, STUN/TURN), with automatic network-number collision remapping (`40000–64999`)
 - **AppleTalk Routing & Zones** - Built-in Phase 2 RTMP/ZIP router (Seed, Soft-Seed, Non-Seed), ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` / `FwdReq`
 - **Apple Network Assistant (ANA 3.6–4.0) & ARD 1.0–1.2 (`NetCommander`)** - Authentic AppleTalk DDP (`socket 0x27`, `type 0xAF`, NBP `"MLS 2.0"`) & IPv4 UDP `3283` admin client (`Sources/AppleNetworkAssistant`, `aft ana`, and **Chooser → Remote Control** + live Remote Screen windows): 4-tier auth (Classic `Hash32`+`"Mike"`, ANA 3.x `Hash32`, ARD 1.2 `"DHEX"` 512-bit DH + MD5 + AES-128-ECB, ARD 1.0 `crypt`+SHA-1), unauthenticated discovery (`0x15`→`0x06`) & 226 B status (`0x14`→`0x01`), inventory, messages, Screen Curtain, open apps, Empty Trash, logout, power, Wake-on-LAN, 32×32 adaptive-palette RGB555 tiles + 4,001-slot cache + Classic CLUT/rects + 32-packet ARQ, and interactive Control (`0x20`)
@@ -1167,7 +1187,7 @@ AfterTalk/
 │   ├── AFPSession/            # High-level AFP session management
 │   ├── ARAPServer/            # ARAP 1.0/2.0 & PPP dial-in server (MNP4/HDLC framing, DES/PAP/CHAP auth, AT modem, RouterPort)
 │   ├── AfterTalkCLI/          # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy, ana, timbuktu, mac, mcp, update)
-│   ├── AfterTalkClient/       # Shared client services (browser tree, transfers, AFP probing, Keychain store)
+│   ├── AfterTalkClient/       # Shared client services (browser tree, transfers, AFP probing, saved passwords)
 │   ├── AfterTalkEmbed/        # WebAssembly (WASI) station reactor module (AfterTalkEmbed.wasm)
 │   ├── AfterTalkEmbedKit/     # Pure-Swift embeddable station ABI, records & host-backed volume
 │   ├── AfterTalkFS/           # macOS 26+ FSKit extension

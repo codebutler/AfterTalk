@@ -9,7 +9,7 @@ description: Run AfterTalk’s AppleTalk and file sharing engine in a web browse
 
 - **Classic Mac emulators in the browser.** An emulator such as [Infinite Mac](https://infinitemac.org) can connect its virtual Ethernet port to the module. The emulated Mac then sees an AppleShare server in its Chooser, backed by storage that the web page provides.
 - **Web apps that browse Mac disks.** A page can list the AppleTalk file servers it can reach and copy files to and from their shared disks.
-- **Browser-to-browser networks & Web Demo `wasm0` peering:** With the [sample web client](https://github.com/codebutler/AfterTalk/tree/main/scripts/wasm/web) or the interactive [Web Demo](/AfterTalk/demo/) (which bridges its booted System 6.0.8 / System 7.5.5 virtual Macs on `wasm0` directly across WebRTC and `BroadcastChannel` tabs with deterministic `AfterTalk-<4HEX>` display names), two browsers — or a browser and native AfterTalk — connect over WebRTC as [Trusted Peers](/AfterTalk/docs/peers/). JavaScript handles discovery and the connection, and the module handles AppleTalk and file sharing.
+- **Browser-to-browser networks & Web Demo `wasm0` peering:** With the interactive [Web Demo](/AfterTalk/demo/) (which bridges its booted System 6.0.8 / System 7.5.5 virtual Macs on `wasm0` directly across WebRTC and `BroadcastChannel` tabs with deterministic `AfterTalk-<4HEX>` display names), two browsers — or a browser and native AfterTalk — connect over WebRTC as [Trusted Peers](/AfterTalk/docs/peers/). JavaScript handles discovery and the connection, and the module handles AppleTalk and file sharing.
 - **Resizable Classic Mac windows:** In the [Web Demo](/AfterTalk/demo/), drag the grow box in the bottom-right corner of any Classic Mac window to scale its screen. The aspect ratio stays locked, and the size snaps to 1x and 2x for sharp pixels. The zoom box returns the window to actual size (click again for your previous size), and the collapse box rolls it up to its title bar.
 
 The web page supplies the network connection and the storage. The module doesn’t open network connections of its own.
@@ -86,7 +86,7 @@ export async function openStation(channel, mac, wasi) {
 }
 ```
 
-The sample web client's `ddp` channel carries only AppleTalk datagrams. Its `window.afterTalkWasmStation.deliverDDP` hook needs a router that converts between datagrams and Ethernet frames before calling `at_receive_frame`. Keep control messages on the separate `ctrl` channel.
+The `ddp` channel of an AfterTalk peer carries only AppleTalk datagrams. Your page needs a router that converts between datagrams and Ethernet frames before calling `at_receive_frame`. Keep control messages on the separate `ctrl` channel.
 
 ## Browse or share a disk
 

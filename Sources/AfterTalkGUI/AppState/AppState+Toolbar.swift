@@ -79,7 +79,7 @@ extension AppState {
             return ToolbarServiceRuntimeState(
                 isRunning: snap.isRunning,
                 isStarting: p2pService.isStarting,
-                hasError: !p2pService.errorMessage.isEmpty,
+                hasError: !p2pService.statusError.isEmpty,
                 pendingBadgeCount: snap.pendingRequestCount,
                 canToggle: true
             )

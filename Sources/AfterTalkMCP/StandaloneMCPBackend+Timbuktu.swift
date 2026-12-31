@@ -25,7 +25,7 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         let tx = try resolveAppleTalkTransport(transport)
         let effectiveZone = (zone?.isEmpty == false) ? zone! : "*"
-        let timeoutDur = Duration.milliseconds(max(300, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 300)
 
         if case .etherTalk(let iface) = tx {
             let device = try await PlatformFactory.createRawEthernetDeviceAsync(
@@ -81,7 +81,7 @@ extension StandaloneMCPBackend {
         timeoutSeconds: Double
     ) async throws -> Value {
         let svc = try parseTimbuktuService(service ?? "observe")
-        let timeoutDur = Duration.milliseconds(max(500, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 500)
         let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
         defer { Task { await cleanup() } }
         let info = try await TimbuktuClient.queryHostInfo(provider: provider, service: svc, timeout: timeoutDur)
@@ -96,7 +96,7 @@ extension StandaloneMCPBackend {
         credentials: CredentialRef?,
         timeoutSeconds: Double
     ) async throws -> (payload: Value, pngData: Data?) {
-        let timeoutDur = Duration.milliseconds(max(1000, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let creds = resolveTimbuktuCredentials(credentials)
         let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
         defer { Task { await cleanup() } }
@@ -116,14 +116,14 @@ extension StandaloneMCPBackend {
         credentials: CredentialRef?,
         timeoutSeconds: Double
     ) async throws -> Value {
-        let timeoutDur = Duration.milliseconds(max(1000, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let creds = resolveTimbuktuCredentials(credentials)
         let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
         defer { Task { await cleanup() } }
         return try await Self.executeTimbuktuClipboardSet(
             provider: provider,
             text: text,
-            imagePath: imagePath,
+            imagePath: try imagePath.map(resolveLocalPath),
             imageBase64: imageBase64,
             credentials: creds,
             timeout: timeoutDur
@@ -181,7 +181,7 @@ extension StandaloneMCPBackend {
         settleMilliseconds: Int?,
         timeoutSeconds: Double
     ) async throws -> (payload: Value, pngData: Data) {
-        let timeoutDur = Duration.milliseconds(max(1000, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let settleDur = Duration.milliseconds(max(50, settleMilliseconds ?? 600))
         let creds = resolveTimbuktuCredentials(credentials)
         let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
@@ -211,7 +211,7 @@ extension StandaloneMCPBackend {
         credentials: CredentialRef?,
         timeoutSeconds: Double
     ) async throws -> (payload: Value, pngData: Data?) {
-        let timeoutDur = Duration.milliseconds(max(1000, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let creds = resolveTimbuktuCredentials(credentials)
         let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
         defer { Task { await cleanup() } }
@@ -240,11 +240,11 @@ extension StandaloneMCPBackend {
         credentials: CredentialRef?,
         timeoutSeconds: Double
     ) async throws -> Value {
-        let timeoutDur = Duration.milliseconds(max(1000, Int((timeoutSeconds * 1000.0).rounded())))
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let creds = resolveTimbuktuCredentials(credentials)
         var files: [TimbuktuFileAttachment] = []
         for path in attachments ?? [] {
-            let url = URL(fileURLWithPath: path)
+            let url = URL(fileURLWithPath: try resolveLocalPath(path))
             let data = try Data(contentsOf: url)
             files.append(TimbuktuFileAttachment(filename: url.lastPathComponent, dataFork: data))
         }
@@ -417,7 +417,7 @@ extension StandaloneMCPBackend {
     private func resolveTimbuktuCredentials(_ ref: CredentialRef?) -> TimbuktuCredentials {
         let (username, password, isGuest) = ref?.resolve() ?? (nil, nil, true)
         if !isGuest, let user = username?.trimmingCharacters(in: .whitespacesAndNewlines), !user.isEmpty {
-            let pw = password ?? ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] ?? ""
+            let pw = password ?? ""
             return .registeredUser(username: user, password: pw)
         }
         return .guest

@@ -24,6 +24,32 @@ import TimeServer
 
 extension GUIMCPBackend {
 
+    /// The share the app keeps for a volume named in `service_start`. Passwords are left out.
+    static func sharedVolume(from spec: MCPServiceConfigParser.ParsedAFPVolumeSpec) throws -> SharedVolumeConfig {
+        if spec.isRemoteAFP, let proxy = spec.remoteAFPConfig?.withoutSecrets() {
+            return SharedVolumeConfig(
+                name: proxy.effectiveDisplayName,
+                path: proxy.formattedURL(includeCredentials: false),
+                kind: .remoteAFP,
+                isReadOnly: spec.readOnly,
+                remoteAFPConfig: proxy,
+                guestReadOnly: spec.guestReadOnly
+            )
+        }
+        let name = spec.isDiskImage && spec.name.isEmpty
+            ? try AFPVolumeFactory.probeDiskImage(at: spec.localPath).volumeName
+            : spec.name
+        return SharedVolumeConfig(
+            name: name,
+            path: spec.localPath,
+            kind: spec.kind,
+            isReadOnly: spec.readOnly,
+            isTimeMachineTarget: spec.isTimeMachineTarget,
+            quotaMegabytes: spec.quotaMegabytes,
+            guestReadOnly: spec.guestReadOnly
+        )
+    }
+
     // MARK: - Canonical Service Mapping
 
     private static func canonicalGUIServiceID(for kind: String) -> String? {
@@ -125,7 +151,6 @@ extension GUIMCPBackend {
             case "gui:netboot": return appState.netBootService.isRunning
             case "gui:retro_proxy":
                 let wantTLS = cfg["enable_tls_bridge"]?.boolValue == true
-                    || cfg["enable_tls"]?.boolValue == true
                     || cfg["tls_presets"] != nil
                     || cfg["tls_forwards"] != nil
                 return appState.retroProxyService.isHTTPRunning && (!wantTLS || appState.retroProxyService.isTLSRunning)
@@ -164,35 +189,12 @@ extension GUIMCPBackend {
                     if !parsed.volumes.isEmpty {
                         svc.proxyVolumePasswords.removeAll()
                         svc.volumes = try parsed.volumes.map { volSpec in
-                            if volSpec.isRemoteAFP, let proxyCfg = volSpec.remoteAFPConfig {
-                                let sanitized = proxyCfg.withoutSecrets()
-                                let vol = SharedVolumeConfig(
-                                    name: sanitized.effectiveDisplayName,
-                                    path: sanitized.formattedURL(includeCredentials: false),
-                                    kind: .remoteAFP,
-                                    isReadOnly: volSpec.readOnly,
-                                    remoteAFPConfig: sanitized
-                                )
-                                if !sanitized.isGuest, let pwd = proxyCfg.password, !pwd.isEmpty {
-                                    svc.proxyVolumePasswords[vol.id] = pwd
-                                }
-                                return vol
+                            let vol = try Self.sharedVolume(from: volSpec)
+                            if let proxyCfg = volSpec.remoteAFPConfig, vol.isRemoteAFP, !proxyCfg.isGuest,
+                               let pwd = proxyCfg.password, !pwd.isEmpty {
+                                svc.proxyVolumePasswords[vol.id] = pwd
                             }
-                            let resolvedName: String
-                            if volSpec.isDiskImage && volSpec.name.isEmpty {
-                                let probed = try AFPVolumeFactory.probeDiskImage(at: volSpec.localPath)
-                                resolvedName = probed.volumeName
-                            } else {
-                                resolvedName = volSpec.name
-                            }
-                            return SharedVolumeConfig(
-                                name: resolvedName,
-                                path: volSpec.localPath,
-                                kind: volSpec.kind,
-                                isReadOnly: volSpec.readOnly,
-                                isTimeMachineTarget: volSpec.isTimeMachineTarget,
-                                quotaMegabytes: volSpec.quotaMegabytes
-                            )
+                            return vol
                         }
                         svc.selectedVolumeIndex = 0
                         if cfg["read_only"] == nil {

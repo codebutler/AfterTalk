@@ -91,6 +91,14 @@ public enum MacPICTDecoder {
     public static let maxDimension: Int = 4096
     /// Maximum total pixel count permitted (16 megapixels).
     public static let maxPixels: Int = 4096 * 4096
+    /// Maximum rasterizer work per picture, counted in pixels written plus source pixels expanded.
+    ///
+    /// Two-byte opcodes such as `PaintSameRect` (`0x0039`) can each repaint the whole canvas, so an
+    /// opcode count alone does not bound decoding time. The limit is 16 full repaints of the largest
+    /// canvas this decoder accepts (`maxPixels`), which is more than 800 full repaints of a 640 x 480
+    /// picture. Drawings and scans paint each pixel a handful of times. When the budget runs out,
+    /// decoding stops and the picture drawn so far is returned.
+    static let maxPixelWork: Int = 16 * maxPixels
 
     /// QuickDraw coordinate rectangle (`top`, `left`, `bottom`, `right` in big-endian `Int16` order).
     private struct QDRect {
@@ -126,6 +134,11 @@ public enum MacPICTDecoder {
     ///     raw `PICT` resources, or `nil` (default) to auto-detect offset `0` vs `512`.
     /// - Returns: A `DecodedPICT` bitmap and metadata, or `nil` if the header is invalid.
     public static func decode(_ data: Data, hasFileHeader: Bool? = nil) -> DecodedPICT? {
+        decode(data, hasFileHeader: hasFileHeader, pixelWorkLimit: maxPixelWork)
+    }
+
+    /// Decodes a picture with an explicit rasterizer work limit (see ``maxPixelWork``).
+    static func decode(_ data: Data, hasFileHeader: Bool? = nil, pixelWorkLimit: Int) -> DecodedPICT? {
         let pictStart: Int
         let hadHeader: Bool
         let header: ProbedHeader
@@ -158,7 +171,13 @@ public enum MacPICTDecoder {
 
         // Initialize QuickDraw GrafPort state with white background and black foreground
         // (Inside Macintosh: Imaging with QuickDraw, Chapter 2 "Basic QuickDraw").
-        var canvas = CanvasBuffer(width: width, height: height, originX: header.frame.left, originY: header.frame.top)
+        var canvas = CanvasBuffer(
+            width: width,
+            height: height,
+            originX: header.frame.left,
+            originY: header.frame.top,
+            workLimit: pixelWorkLimit
+        )
         var reader = ByteReader(data: data, pictStart: pictStart, cursor: header.opcodesStart)
         let isV2 = header.version == 2
 
@@ -178,7 +197,7 @@ public enum MacPICTDecoder {
         var opcodeCount = 0
 
         let maxOpcodes = 200_000
-        while reader.remaining > 0 && opcodeCount < maxOpcodes {
+        opcodeLoop: while reader.remaining > 0 && opcodeCount < maxOpcodes && !canvas.isWorkBudgetExhausted {
             if isV2 {
                 // Inside Macintosh: Imaging with QuickDraw, Appendix A: all Version 2 opcodes
                 // must begin on an even byte offset relative to the start of the Picture record.
@@ -242,8 +261,8 @@ public enum MacPICTDecoder {
             case 0x000C: // Origin (dh: Int16, dv: Int16 — shifts coordinate origin)
                 let dh = Int(reader.readInt16())
                 let dv = Int(reader.readInt16())
-                canvas.originX += dh
-                canvas.originY += dv
+                canvas.originX = advance(canvas.originX, by: dh)
+                canvas.originY = advance(canvas.originY, by: dv)
 
             case 0x000D: // TxSize (UInt16 font size in points)
                 textSize = max(6, min(72, Int(reader.readUInt16())))
@@ -311,8 +330,8 @@ public enum MacPICTDecoder {
             case 0x0023: // ShortLineFrom (signed 8-bit dh, dv from current penPos)
                 let dh = Int(Int8(bitPattern: reader.readUInt8()))
                 let dv = Int(Int8(bitPattern: reader.readUInt8()))
-                let x1 = penPos.x + dh
-                let y1 = penPos.y + dv
+                let x1 = advance(penPos.x, by: dh)
+                let y1 = advance(penPos.y, by: dv)
                 canvas.drawLine(x0: penPos.x, y0: penPos.y, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: fgColor)
                 penPos = (x: x1, y: y1)
 
@@ -332,7 +351,7 @@ public enum MacPICTDecoder {
             case 0x0029: // DHText (unsigned 8-bit dh + 1-byte count + MacRoman text bytes)
                 let dh = Int(reader.readUInt8())
                 let count = Int(reader.readUInt8())
-                textPos.x += dh
+                textPos.x = advance(textPos.x, by: dh)
                 if let textBytes = reader.readBytes(count) {
                     let str = MacRomanCodec.decode(textBytes) ?? ""
                     if !str.isEmpty {
@@ -344,7 +363,7 @@ public enum MacPICTDecoder {
             case 0x002A: // DVText (unsigned 8-bit dv + 1-byte count + MacRoman text bytes)
                 let dv = Int(reader.readUInt8())
                 let count = Int(reader.readUInt8())
-                textPos.y += dv
+                textPos.y = advance(textPos.y, by: dv)
                 if let textBytes = reader.readBytes(count) {
                     let str = MacRomanCodec.decode(textBytes) ?? ""
                     if !str.isEmpty {
@@ -357,8 +376,8 @@ public enum MacPICTDecoder {
                 let dh = Int(reader.readUInt8())
                 let dv = Int(reader.readUInt8())
                 let count = Int(reader.readUInt8())
-                textPos.x += dh
-                textPos.y += dv
+                textPos.x = advance(textPos.x, by: dh)
+                textPos.y = advance(textPos.y, by: dv)
                 if let textBytes = reader.readBytes(count) {
                     let str = MacRomanCodec.decode(textBytes) ?? ""
                     if !str.isEmpty {
@@ -528,9 +547,11 @@ public enum MacPICTDecoder {
                 reader.skip(len)
 
             default:
-                // Skip unrecognized Version 2 opcodes using Appendix A length rules.
+                // Skip unrecognized Version 2 opcodes using Appendix A length rules. When the operand
+                // length is unknown (any unlisted v1 opcode, or a truncated v2 length field) the next
+                // opcode cannot be located, so stop instead of executing operand bytes as opcodes.
                 if !skipUnknownOpcode(opcode, isV2: isV2, reader: &reader) {
-                    break
+                    break opcodeLoop
                 }
             }
         }
@@ -661,6 +682,12 @@ public enum MacPICTDecoder {
 
         // QuickDraw stores PackBits rows uncompressed whenever rowBytes < 8.
         let usePackBits = packed && rowBytes >= 8
+        // Every stored row takes at least its length byte (packed) or `rowBytes` bytes (unpacked).
+        // Check that before allocating, so a truncated opcode cannot demand a 64 MB row buffer.
+        guard reader.remaining >= srcH * (usePackBits ? 1 : rowBytes),
+              canvas.charge(srcH * rowBytes) else {
+            return
+        }
         var pixels = [UInt8](repeating: 0, count: srcH * rowBytes)
 
         for y in 0..<srcH {
@@ -699,14 +726,28 @@ public enum MacPICTDecoder {
         // QuickDraw srcOr (1) and transparent (36) modes leave background pixels untouched.
         let transparentWhite = (mode & 0x07) == 1 || (mode & 0x3F) == 36
 
-        for dy in 0..<copyDstH {
-            let sy = (srcRect.top - bounds.top) + (dy * copySrcH) / copyDstH
+        // `rowBytes` and `bounds` are independent fields of the BitMap/PixMap record, so a malformed
+        // picture can claim more pixels per row than its rows hold. Only pixels backed by row data
+        // are drawn; the rest of the destination keeps its previous contents.
+        let storedPixelsPerRow: Int
+        switch pixelSize {
+        case 1, 2, 4: storedPixelsPerRow = rowBytes * 8 / pixelSize
+        default: storedPixelsPerRow = rowBytes
+        }
+        let readableW = min(srcW, storedPixelsPerRow)
+
+        // `dstRect` is any Int16 Rect (up to 65535 x 65535); walk only its visible part.
+        guard let visible = canvas.visiblePart(of: dstRect), canvas.charge(visible.width * visible.height) else {
+            return
+        }
+        for dy in (visible.top - dstRect.top)..<(visible.bottom - dstRect.top) {
+            let sy = (srcRect.top - bounds.top) + scale(dy, by: copySrcH, over: copyDstH)
             guard sy >= 0, sy < srcH else { continue }
             let rowBase = sy * rowBytes
 
-            for dx in 0..<copyDstW {
-                let sx = (srcRect.left - bounds.left) + (dx * copySrcW) / copyDstW
-                guard sx >= 0, sx < srcW else { continue }
+            for dx in (visible.left - dstRect.left)..<(visible.right - dstRect.left) {
+                let sx = (srcRect.left - bounds.left) + scale(dx, by: copySrcW, over: copyDstW)
+                guard sx >= 0, sx < readableW else { continue }
 
                 let color: RGB
                 let isBg: Bool
@@ -812,6 +853,8 @@ public enum MacPICTDecoder {
             effectivePackType = packType
         }
 
+        // Every stored row takes at least one byte; check before allocating the expanded image.
+        guard reader.remaining >= srcH, canvas.charge(srcW.saturatingMultiply(srcH)) else { return }
         var rowRGBA = [UInt8](repeating: 255, count: srcW * srcH * 4)
 
         for y in 0..<srcH {
@@ -916,11 +959,15 @@ public enum MacPICTDecoder {
         let copyDstH = dstRect.height
         guard copyDstW > 0, copyDstH > 0 else { return }
 
-        for dy in 0..<copyDstH {
-            let sy = (srcRect.top - bounds.top) + (dy * copySrcH) / copyDstH
+        // `dstRect` is any Int16 Rect (up to 65535 x 65535); walk only its visible part.
+        guard let visible = canvas.visiblePart(of: dstRect), canvas.charge(visible.width * visible.height) else {
+            return
+        }
+        for dy in (visible.top - dstRect.top)..<(visible.bottom - dstRect.top) {
+            let sy = (srcRect.top - bounds.top) + scale(dy, by: copySrcH, over: copyDstH)
             guard sy >= 0, sy < srcH else { continue }
-            for dx in 0..<copyDstW {
-                let sx = (srcRect.left - bounds.left) + (dx * copySrcW) / copyDstW
+            for dx in (visible.left - dstRect.left)..<(visible.right - dstRect.left) {
+                let sx = (srcRect.left - bounds.left) + scale(dx, by: copySrcW, over: copyDstW)
                 guard sx >= 0, sx < srcW else { continue }
                 let idx = (sy * srcW + sx) * 4
                 let color = RGB(r: rowRGBA[idx], g: rowRGBA[idx + 1], b: rowRGBA[idx + 2])
@@ -1196,6 +1243,25 @@ public enum MacPICTDecoder {
         }
     }
 
+    // MARK: - Coordinate Arithmetic
+
+    /// Returns `value * numerator / denominator`.
+    ///
+    /// Each factor is a difference of two `Int16` coordinates, up to 65,535. Their product does not fit
+    /// in the 32-bit `Int` of the browser build, so it is computed with 64 bits.
+    private static func scale(_ value: Int, by numerator: Int, over denominator: Int) -> Int {
+        Int(clamping: Int64(value) * Int64(numerator) / Int64(denominator))
+    }
+
+    /// Moves a pen, text, or origin coordinate by a relative opcode's `delta`.
+    ///
+    /// QuickDraw coordinates are `Int16`, but nothing stops a crafted picture from repeating relative
+    /// moves. The limit is far outside every canvas and keeps later sums and differences within a
+    /// 32-bit `Int`.
+    private static func advance(_ coordinate: Int, by delta: Int) -> Int {
+        min(max(coordinate + delta, -(1 << 29)), 1 << 29)
+    }
+
     // MARK: - ByteReader
 
     /// Bounds-checked big-endian sequential cursor for QuickDraw `PICT` binary streams.
@@ -1295,14 +1361,50 @@ public enum MacPICTDecoder {
         var originY: Int
         var clipRect: QDRect?
         var rgba: [UInt8]
+        /// Rasterizer work left for this picture (see `MacPICTDecoder.maxPixelWork`).
+        private var remainingWork: Int
+        /// Set once an operation did not fit in the remaining budget; the opcode loop then stops.
+        private(set) var isWorkBudgetExhausted = false
 
-        init(width: Int, height: Int, originX: Int, originY: Int) {
+        init(width: Int, height: Int, originX: Int, originY: Int, workLimit: Int) {
+            self.remainingWork = workLimit
             self.width = width
             self.height = height
             self.originX = originX
             self.originY = originY
             // QuickDraw GrafPorts default to an opaque white canvas.
             self.rgba = [UInt8](repeating: 255, count: width * height * 4)
+        }
+
+        /// Reserves `pixels` units of rasterizer work before an operation starts.
+        ///
+        /// - Returns: `false` when the budget does not cover the operation, which must then draw nothing.
+        mutating func charge(_ pixels: Int) -> Bool {
+            guard !isWorkBudgetExhausted, pixels <= remainingWork else {
+                isWorkBudgetExhausted = true
+                return false
+            }
+            remainingWork -= pixels
+            return true
+        }
+
+        /// Returns the part of `rect` inside both the canvas and the clip rectangle, in QuickDraw
+        /// coordinates, or `nil` when nothing of it is visible. An `Origin` opcode or a cropped
+        /// `picFrame` routinely leaves shapes entirely outside the canvas.
+        func visiblePart(of rect: QDRect) -> QDRect? {
+            var part = QDRect(
+                top: max(originY, rect.top),
+                left: max(originX, rect.left),
+                bottom: min(originY + height, rect.bottom),
+                right: min(originX + width, rect.right)
+            )
+            if let clip = clipRect {
+                part.top = max(part.top, clip.top)
+                part.left = max(part.left, clip.left)
+                part.bottom = min(part.bottom, clip.bottom)
+                part.right = min(part.right, clip.right)
+            }
+            return part.width > 0 && part.height > 0 ? part : nil
         }
 
         mutating func setPixel(qdX: Int, qdY: Int, color: RGB) {
@@ -1326,7 +1428,7 @@ public enum MacPICTDecoder {
             let x1 = min(originX + width, rect.right)
             let y0 = max(originY, rect.top)
             let y1 = min(originY + height, rect.bottom)
-            guard x0 < x1, y0 < y1 else { return }
+            guard x0 < x1, y0 < y1, charge((x1 - x0) * (y1 - y0)) else { return }
             for y in y0..<y1 {
                 for x in x0..<x1 {
                     setPixel(qdX: x, qdY: y, color: color)
@@ -1340,7 +1442,7 @@ public enum MacPICTDecoder {
             let x1 = min(originX + width, rect.right)
             let y0 = max(originY, rect.top)
             let y1 = min(originY + height, rect.bottom)
-            guard x0 < x1, y0 < y1 else { return }
+            guard x0 < x1, y0 < y1, charge((x1 - x0) * (y1 - y0)) else { return }
             for y in y0..<y1 {
                 let patRow = pattern[(y & 7)]
                 for x in x0..<x1 {
@@ -1355,7 +1457,7 @@ public enum MacPICTDecoder {
             let x1 = min(originX + width, rect.right)
             let y0 = max(originY, rect.top)
             let y1 = min(originY + height, rect.bottom)
-            guard x0 < x1, y0 < y1 else { return }
+            guard x0 < x1, y0 < y1, charge((x1 - x0) * (y1 - y0)) else { return }
             for y in y0..<y1 {
                 for x in x0..<x1 {
                     let cx = x - originX
@@ -1389,6 +1491,7 @@ public enum MacPICTDecoder {
             var err = dx - dy
             let pw = max(1, min(penW, 32))
             let ph = max(1, min(penH, 32))
+            guard charge((max(dx, dy) + 1).saturatingMultiply(pw * ph)) else { return }
 
             while true {
                 for py in 0..<ph {
@@ -1404,16 +1507,16 @@ public enum MacPICTDecoder {
         }
 
         mutating func fillOval(_ rect: QDRect, color: RGB) {
-            guard rect.width > 0, rect.height > 0 else { return }
+            guard let visible = visiblePart(of: rect), charge(visible.width * visible.height) else { return }
             let cx = Double(rect.left + rect.right) / 2.0
             let cy = Double(rect.top + rect.bottom) / 2.0
             let rx = Double(rect.width) / 2.0
             let ry = Double(rect.height) / 2.0
-            for y in max(originY, rect.top)..<min(originY + height, rect.bottom) {
+            for y in visible.top..<visible.bottom {
                 let ny = (Double(y) + 0.5 - cy) / ry
                 let ny2 = ny * ny
                 if ny2 > 1.0 { continue }
-                for x in max(originX, rect.left)..<min(originX + width, rect.right) {
+                for x in visible.left..<visible.right {
                     let nx = (Double(x) + 0.5 - cx) / rx
                     if nx * nx + ny2 <= 1.0 {
                         setPixel(qdX: x, qdY: y, color: color)
@@ -1423,16 +1526,16 @@ public enum MacPICTDecoder {
         }
 
         mutating func frameOval(_ rect: QDRect, penW: Int, penH: Int, color: RGB) {
-            guard rect.width > 0, rect.height > 0 else { return }
+            guard let visible = visiblePart(of: rect), charge(visible.width * visible.height) else { return }
             let cx = Double(rect.left + rect.right) / 2.0
             let cy = Double(rect.top + rect.bottom) / 2.0
             let rx = Double(rect.width) / 2.0
             let ry = Double(rect.height) / 2.0
             let irx = max(0.0, rx - Double(max(1, penW)))
             let iry = max(0.0, ry - Double(max(1, penH)))
-            for y in max(originY, rect.top)..<min(originY + height, rect.bottom) {
+            for y in visible.top..<visible.bottom {
                 let dy = Double(y) + 0.5 - cy
-                for x in max(originX, rect.left)..<min(originX + width, rect.right) {
+                for x in visible.left..<visible.right {
                     let dx = Double(x) + 0.5 - cx
                     let outer = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry)
                     if outer <= 1.0 {
@@ -1455,6 +1558,9 @@ public enum MacPICTDecoder {
             let minY = max(originY, pts.map(\.y).min() ?? originY)
             let maxY = min(originY + height - 1, pts.map(\.y).max() ?? originY)
             guard minY <= maxY else { return }
+            // Each scanline tests every edge and paints at most one canvas row. An edge test is much
+            // cheaper than a pixel write, so eight of them count as one unit of work.
+            guard charge((maxY - minY + 1) * (width + pts.count / 8)) else { return }
 
             for y in minY...maxY {
                 var nodes: [Int] = []
@@ -1463,7 +1569,7 @@ public enum MacPICTDecoder {
                     let yi = pts[i].y
                     let yj = pts[j].y
                     if (yi < y && yj >= y) || (yj < y && yi >= y) {
-                        let x = pts[i].x + (y - yi) * (pts[j].x - pts[i].x) / (yj - yi)
+                        let x = pts[i].x + MacPICTDecoder.scale(y - yi, by: pts[j].x - pts[i].x, over: yj - yi)
                         nodes.append(x)
                     }
                     j = i
@@ -1489,6 +1595,7 @@ public enum MacPICTDecoder {
             let scale = max(1, min(4, (size + 5) / 10))
             var penX = x
             let topY = baselineY - 7 * scale
+            guard charge(text.unicodeScalars.count * 7 * 5 * scale * scale) else { return }
             for scalar in text.unicodeScalars {
                 let code = scalar.value
                 let glyph = Self.glyph5x7(code)

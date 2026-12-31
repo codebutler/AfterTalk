@@ -118,8 +118,7 @@ public enum AppleTalkAddressAcquirer {
                     }
                 }
             }
-            // No sleep: a BPF read times out after 1 ms, and a queued
-            // device parks until a frame or the deadline.
+            // No sleep: `readFrame(until:)` waits for a frame or the deadline.
         }
         return false
     }

@@ -166,7 +166,8 @@ struct LiveSharedFoldersAndP2PAuthTests {
             advertisedTCPAddresses: ["127.0.0.1"],
             enableBonjour: false,
             enableSLP: false,
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false), 2: AFPVolumeAccess(guestReadOnly: false)]
         )
 
         let server = try await AFPServerCore(config: config, volumes: [alphaVol, betaVol])
@@ -272,7 +273,8 @@ struct LiveSharedFoldersAndP2PAuthTests {
             advertisedTCPAddresses: ["127.0.0.1"],
             enableBonjour: false,
             enableSLP: false,
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
 
         let server = try await AFPServerCore(config: config, volumes: [vol])

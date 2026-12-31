@@ -136,6 +136,9 @@ public protocol AFPServerSession: Sendable {
     /// ``AFPTransportUAMPolicy`` to enforce per-transport UAM rules (`Netatalk #3280`).
     var transportKind: AFPTransportKind { get }
 
+    /// The AFP login state changed: a transport may drop sessions that never log in.
+    func noteLogin(_ loggedIn: Bool) async
+
     /// Maximum single-reply payload size (in bytes) supported by this session's transport
     /// (`kATPMaxTransactionPayload` = 4,624 bytes for ASP/ATP; `131_072` bytes for DSI/TCP).
     var maxReplyQuantum: Int { get }
@@ -146,6 +149,8 @@ public protocol AFPServerSession: Sendable {
 }
 
 extension AFPServerSession {
+    public func noteLogin(_ loggedIn: Bool) async {}
+
     public func beginDrain(reply: Int32) async {}
     public var workstationAddress: AppleTalkAddress? { nil }
     public var clientThrottleKey: String {

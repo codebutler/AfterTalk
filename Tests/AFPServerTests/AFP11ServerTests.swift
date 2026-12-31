@@ -26,6 +26,7 @@ struct AFP11ServerTests {
     private actor StubSession: AFPServerSession {
         nonisolated let sessionID: UInt8 = 1
         nonisolated let clientDescription = "afp11-test"
+        nonisolated let transportKind = AFPTransportKind.etherTalk
         private var queue: [AFPIncomingCommand] = []
         private(set) var responses: [AFPServerResponse] = []
 
@@ -444,7 +445,7 @@ struct AFP11ServerTests {
         let rwVol = LocalFilesystemVolume(name: "PassVol", volumeID: 1, rootPath: rwDir, readOnly: false)
         let roVol = LocalFilesystemVolume(name: "ROVol", volumeID: 2, rootPath: roDir, readOnly: true)
         var config = AFPServerConfig(serverName: "AttrServer", enableAppleTalk: false, enableTCP: false)
-        config.volumeAccess[1] = AFPVolumeAccess(password: Array("volpass".utf8))
+        config.volumeAccess[1] = AFPVolumeAccess(guestReadOnly: false, password: Array("volpass".utf8))
 
         // AFP 1.1 session: password-protected RW volume MUST return attributes == 0x0000 (NO bit 1 HasVolumePassword!)
         let s11 = StubSession()
@@ -507,8 +508,8 @@ struct AFP11ServerTests {
         try FileManager.default.createDirectory(at: rootDir.appendingPathComponent("Folder"), withIntermediateDirectories: false)
 
         let volume = LocalFilesystemVolume(name: "HD", volumeID: 1, rootPath: rootDir)
-        let shared = AFPServerSharedState(volumes: [volume])
-        let config = AFPServerConfig(serverName: "AttrTest", enableAppleTalk: false, enableTCP: false)
+        let config = AFPServerConfig(serverName: "AttrTest", enableAppleTalk: false, enableTCP: false, volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
+        let shared = AFPServerSharedState(volumes: [volume], volumeAccess: config.volumeAccess)
 
         let s11 = StubSession()
         let h11 = AFPSessionHandler(session: s11, id: 1, config: config, shared: shared)
@@ -622,7 +623,7 @@ struct AFP11ServerTests {
 
         let volume = LocalFilesystemVolume(name: "GSOS", volumeID: 1, rootPath: rootDir)
         let session = StubSession()
-        let handler = AFPSessionHandler(session: session, serverName: "AppleIIgs", volumes: [volume])
+        let handler = AFPSessionHandler(session: session, serverName: "AppleIIgs", volumes: [volume], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
 
         #expect(await send(buildLogin(version: "AFPVersion 2.0", uam: "No User Authent"), to: handler, session: session).errorCode == 0)
         #expect(await send(buildOpenVol(bitmap: 0x0021, name: "GSOS"), to: handler, session: session).errorCode == 0)
@@ -706,7 +707,7 @@ struct AFP11ServerTests {
 
         let volume = LocalFilesystemVolume(name: "WorkVol", volumeID: 1, rootPath: rootDir)
         let s11 = StubSession()
-        let h11 = AFPSessionHandler(session: s11, serverName: "Sys6", volumes: [volume])
+        let h11 = AFPSessionHandler(session: s11, serverName: "Sys6", volumes: [volume], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
 
         #expect(await send(buildLogin(version: "AFPVersion 1.1", uam: "No User Authent"), to: h11, session: s11).errorCode == 0)
         #expect(await send(buildOpenVol(bitmap: 0x0021, name: "WorkVol"), to: h11, session: s11).errorCode == 0)
@@ -753,13 +754,17 @@ struct AFP11ServerTests {
 
         // Contrast: on AFP 2.0, write-only FPGetForkParms AND NewlineMask = $7F BOTH succeed!
         let s20 = StubSession()
-        let h20 = AFPSessionHandler(session: s20, serverName: "Sys7", volumes: [volume])
+        let h20 = AFPSessionHandler(session: s20, serverName: "Sys7", volumes: [volume], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
         #expect(await send(buildLogin(version: "AFPVersion 2.0", uam: "No User Authent"), to: h20, session: s20).errorCode == 0)
         #expect(await send(buildOpenVol(bitmap: 0x0021, name: "WorkVol"), to: h20, session: s20).errorCode == 0)
         let openWO20 = await send(buildOpenFork(volID: 1, dirID: 2, bitmap: 0, accessMode: 0x0002, path: "NOTES.TXT"), to: h20, session: s20)
         let woRef20 = openWO20.payload.readUInt16(at: 2)
         #expect(await send(buildGetForkParms(forkRef: woRef20, bitmap: 0x0200), to: h20, session: s20).errorCode == 0)
-        let nlRead20 = await send(buildRead(forkRef: woRef20, offset: 0, reqCount: 100, newlineMask: 0x7F, newlineChar: 0x0D), to: h20, session: s20)
+        // Reading needs read access (p. 13-123), so NewlineMask = $7F is tried on a readable fork.
+        #expect(await send(buildRead(forkRef: woRef20, offset: 0, reqCount: 100, newlineMask: 0, newlineChar: 0), to: h20, session: s20).errorCode == AFPServerResultCode.accessDenied.rawValue)
+        let openRO20 = await send(buildOpenFork(volID: 1, dirID: 2, bitmap: 0, accessMode: 0x0001, path: "NOTES.TXT"), to: h20, session: s20)
+        let roRef20 = openRO20.payload.readUInt16(at: 2)
+        let nlRead20 = await send(buildRead(forkRef: roRef20, offset: 0, reqCount: 100, newlineMask: 0x7F, newlineChar: 0x0D), to: h20, session: s20)
         #expect(nlRead20.errorCode == 0)
         #expect(nlRead20.payload == Data("Line1\r".utf8))
     }
@@ -780,7 +785,7 @@ struct AFP11ServerTests {
 
         let volume = LocalFilesystemVolume(name: "BootShare", volumeID: 1, rootPath: rootDir)
         let session = StubSession()
-        let handler = AFPSessionHandler(session: session, serverName: "WorkstationBoot", volumes: [volume])
+        let handler = AFPSessionHandler(session: session, serverName: "WorkstationBoot", volumes: [volume], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
 
         // 1. Login AFP 1.1 + FPGetSrvrParms + FPOpenVol
         #expect(await send(buildLogin(version: "AFPVersion 1.1", uam: "No User Authent"), to: handler, session: session).errorCode == 0)

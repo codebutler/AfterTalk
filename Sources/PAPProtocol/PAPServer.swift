@@ -41,6 +41,12 @@ public struct PAPServerConfiguration: Sendable, Equatable {
     public var slsSocket: UInt8
     public var timing: PAPTiming
     public var printerProfile: PostScriptPrinterProfile
+    /// Maximum bytes accepted for one job. A client that sends more is disconnected and its job
+    /// is discarded: PAP (*Inside AppleTalk* Ch. 10) announces no job length to check up front.
+    public var maxJobBytes: Int
+
+    /// Default for ``maxJobBytes`` (256 MiB, the same as the LPR data file cap).
+    public static let defaultMaxJobBytes = 256 * 1024 * 1024
 
     public init(
         printerName: String? = nil,
@@ -57,8 +63,10 @@ public struct PAPServerConfiguration: Sendable, Equatable {
         imageWriterLQDeviceIDResponse: String = "LQC\r",
         slsSocket: UInt8? = nil,
         timing: PAPTiming = .standard,
-        printerProfile: PostScriptPrinterProfile = .laserWriter16_600PS
+        printerProfile: PostScriptPrinterProfile = .laserWriter16_600PS,
+        maxJobBytes: Int = PAPServerConfiguration.defaultMaxJobBytes
     ) {
+        self.maxJobBytes = max(1, maxJobBytes)
         self.printerType = printerType
         self.printerName = printerName ?? printerType.defaultPrinterName
         self.nbpType = nbpType ?? printerType.nbpType
@@ -1257,6 +1265,14 @@ public actor PAPServer {
                         }
                     }
                     if !result.data.isEmpty {
+                        guard accumulated.count + result.data.count <= configuration.maxJobBytes else {
+                            papServerLogger.warning(
+                                "PAPServer '\(configuration.printerName)' discarding job from \(sourceAddress): larger than \(configuration.maxJobBytes) bytes"
+                            )
+                            await connection.close()
+                            finishJob(jobID: jobID)
+                            return
+                        }
                         accumulated.append(result.data)
                     }
 
@@ -1266,9 +1282,12 @@ public actor PAPServer {
                     // 2) Classic Mac LaserWriter 8 Auto Setup sends `%!PS-Adobe-3.0 Query ... flush %%EOF`
                     //    with PAP `EOF = 0` and blocks waiting for the query reply before sending
                     //    PAP `EOF = 1` or `CloseConn` (verified live on System 7.5.5 LaserWriter 8).
+                    // Only the start of a transfer can be a query: a longer one is a print job, and
+                    // re-reading it after every 4 KB read would take quadratic time.
                     if handleDSCQueries,
                        !receivedEOF,
                        !accumulated.isEmpty,
+                       accumulated.count <= Self.maxInteractiveQueryBytes,
                        !virtualLaserWriter.isUtilityPayload(accumulated),
                        queryResponder.isQueryDocument(accumulated) {
                         if startsWithQueryHeader(accumulated) {
@@ -1371,6 +1390,10 @@ public actor PAPServer {
         await connection.close()
         finishJob(jobID: jobID)
     }
+
+    /// Longest DSC query transfer answered before PAP EOF (*Inside AppleTalk* Ch. 14
+    /// pp. 14-34–14-40: queries are short comment blocks, at most a few KB with a font list).
+    private static let maxInteractiveQueryBytes = 65_536
 
     /// Two-byte ImageWriter LQ device identification query (`ESC ?`, `0x1B 0x3F`;
     /// `LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_00001820` -> `FUN_00001cca`).

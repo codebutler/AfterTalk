@@ -80,6 +80,7 @@ final class MCPBridgeService {
 
     func loadPersistedConfig() {}
     func persistConfig() {}
+    func currentHTTPToken() -> String { "" }
 
     func startIfEnabled(appState: AppState) {
         WASIMCPBridge.shared.attach(appState: appState)

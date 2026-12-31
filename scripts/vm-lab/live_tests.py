@@ -33,6 +33,7 @@ from live_mac import (  # noqa: E402
     Mac,
     Network,
     Server,
+    appledouble_resource,
     log,
     print_screenshots,
     wait_until,
@@ -165,6 +166,7 @@ class Lab:
         server = Server("file server", [
             str(self.aft), "--log-level", "debug", "afp", "serve", "--name", SERVER_NAME,
             "--volume", f"{self.share}:{VOLUME_NAME}", "--interface", self.network.add_host_port("fs"),
+            "--guest-write",  # The Macs log in as guests, who can otherwise only read
         ], self.dir / "file-server.log")
         self.servers.append(server)
         server.wait_for("ready - listening", 30)
@@ -317,7 +319,7 @@ def test_mount_and_copy(lab: Lab) -> None:
     log(f"Share now holds: {sorted((p.name, p.stat().st_size) for p in lab.share.iterdir())}")
     expect(uploaded.is_file(), "The Mac's file never reached the server")
     expect_same("Uploaded data fork", uploaded.read_bytes(), data)
-    expect_same("Uploaded resource fork", sidecar.read_bytes() if sidecar.exists() else b"", resource)
+    expect_same("Uploaded resource fork", appledouble_resource(sidecar.read_bytes()), resource)
 
     lab.mac.act(lambda: lab.mac.click(*lab.at.hard_disk, count=2))
     lab.mac.type("AfterT")  # Selects the copied folder by name

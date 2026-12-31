@@ -222,6 +222,8 @@ struct P2PWebDemoWasm0BridgeTests {
         afpConfigB.machineType = "Macintosh"
         afpConfigB.enableAppleTalk = true
         afpConfigB.enableTCP = false
+        // This test writes as a guest, which a share has to allow.
+        afpConfigB.volumeAccess[1] = AFPVolumeAccess(guestReadOnly: false)
         let afpServerB = try await AFPServerCore(config: afpConfigB, volumes: [volumeB], ioFactory: { afpSockB })
         try afpSockB.registerNBPName(object: "Quadra 650", type: "AFPServer", zone: "*")
         let afpTask = Task { _ = try? await afpServerB.start() }
@@ -281,8 +283,6 @@ struct P2PWebDemoWasm0BridgeTests {
         try await routerB.attachPort(portB)
 
         // Wait for `"ctrl"` `routesSync` + automatic collision-avoiding remapping (`100-105 -> 40000-40005`).
-        // Note: `P2PRouterPort` applies a transient 1-hop fallback alias on `hello` before `routesSync`
-        // arrives with the local `wasm0` cable range `100-105`, so wait specifically for `sharedRange`.
         let syncDeadline = ContinuousClock.now + .seconds(10)
         var aliasesA: [NetworkRangeAlias] = []
         var aliasesB: [NetworkRangeAlias] = []

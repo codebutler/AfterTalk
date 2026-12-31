@@ -204,6 +204,8 @@ public actor TimeLordServer {
     }
 
     private static let maxRecentSyncs = 50
+    /// Most `RspCB` entries kept for exactly-once replies.
+    private static let maxCachedReplies = 256
 
     /// Immutable server configuration provided at initialization.
     public let configuration: TimeLordServerConfiguration
@@ -632,6 +634,12 @@ public actor TimeLordServer {
 
         let replyPayload = response.encodeATPResponse(transactionID: atp.transactionID)
         if atp.isXO {
+            // Requester addresses are unauthenticated, so bound the RspCBs that lost or missing
+            // TRels leave behind. Losing one is harmless: every request here is read-only.
+            if xoCache.count >= Self.maxCachedReplies,
+               let oldest = xoCache.min(by: { $0.value.lastActivityAt < $1.value.lastActivityAt }) {
+                xoCache.removeValue(forKey: oldest.key)
+            }
             // Ch. 9 pp. 9-15, 9-24: store RspCB with release timer from TReq CI bits 2..0 (30s..8m).
             xoCache[xoKey] = CachedXOReply(
                 payload: replyPayload,

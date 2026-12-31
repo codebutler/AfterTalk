@@ -102,7 +102,7 @@ struct AFPServerREFixesTests {
             AFPServerUser(username: "locked", password: "pass1", canChangePassword: false),
         ])
         let volume = LocalFilesystemVolume(name: "UsersVol", volumeID: 1, rootPath: rootDir)
-        let config = AFPServerConfig(
+        var config = AFPServerConfig(
             serverName: "ChgPwd Server",
             enableAppleTalk: false,
             enableTCP: true,
@@ -117,6 +117,7 @@ struct AFPServerREFixesTests {
             minimumPasswordLength: 4,
             disallowSamePassword: true
         )
+        config.transportUAMPolicy = AFPTransportUAMPolicy(tcpUAMs: AFPServerUAM.allNames)
 
         let server = try await AFPServerCore(config: config, volumes: [volume])
         let serverTask = Task { try? await server.start() }
@@ -268,7 +269,7 @@ struct AFPServerREFixesTests {
         defer { try? FileManager.default.removeItem(at: rootDir) }
 
         let volume = LocalFilesystemVolume(name: "ROUsers", volumeID: 1, rootPath: rootDir)
-        let config = AFPServerConfig(
+        var config = AFPServerConfig(
             serverName: "ReadOnly Users",
             enableAppleTalk: false,
             enableTCP: true,
@@ -282,6 +283,7 @@ struct AFPServerREFixesTests {
             allowGuest: false,
             users: [AFPServerUser(username: "bob", password: "secret")]
         )
+        config.transportUAMPolicy = AFPTransportUAMPolicy(tcpUAMs: AFPServerUAM.allNames)
 
         let server = try await AFPServerCore(config: config, volumes: [volume])
         #expect(await server.advertisedFlags & AFPServerFlags.supportsChangePassword == 0)
@@ -299,7 +301,7 @@ struct AFPServerREFixesTests {
         let client = AFPClient(transport: DSITransport(host: "127.0.0.1", port: port))
         try await client.connect()
         #expect(await client.supportsChangePassword == false)
-        try await client.login(username: "bob", password: "secret")
+        try await client.login(username: "bob", password: "secret", allowCleartext: true)
         do {
             try await client.changePassword(username: "bob", oldPassword: "secret", newPassword: "newpass")
             Issue.record("Expected kFPCallNotSupported (-5024)")
@@ -449,7 +451,8 @@ struct AFPServerREFixesTests {
             enableBonjour: false,
             enableSLP: false,
             supportedUAMs: ["No User Authent"],
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
 
         let server = try await AFPServerCore(config: config, volumes: [volume])
@@ -567,7 +570,7 @@ struct AFPServerREFixesTests {
         defer { try? FileManager.default.removeItem(at: rootDir) }
 
         let volume = LocalFilesystemVolume(name: "ThrottleVol", volumeID: 1, rootPath: rootDir)
-        let config = AFPServerConfig(
+        var config = AFPServerConfig(
             serverName: "Throttle Server",
             enableAppleTalk: false,
             enableTCP: true,
@@ -580,6 +583,7 @@ struct AFPServerREFixesTests {
             allowGuest: false,
             users: [AFPServerUser(username: "alice", password: "correct")]
         )
+        config.transportUAMPolicy = AFPTransportUAMPolicy(tcpUAMs: AFPServerUAM.allNames)
         let server = try await AFPServerCore(config: config, volumes: [volume])
         let serverTask = Task { try? await server.start() }
         await server.waitUntilListening()
@@ -596,25 +600,25 @@ struct AFPServerREFixesTests {
         // 4 failed logins (< max 5), then 1 valid login resets loginFailures = 0
         for _ in 0..<4 {
             do {
-                try await client.login(username: "alice", password: "wrong")
+                try await client.login(username: "alice", password: "wrong", allowCleartext: true)
                 Issue.record("Expected failure")
             } catch let err as AFPError {
                 #expect(err.resultCode == AFPResultCode.userNotAuth.rawValue)
             }
         }
-        try await client.login(username: "alice", password: "correct")
+        try await client.login(username: "alice", password: "correct", allowCleartext: true)
         _ = try await client.command(AFPWire.logout())
         // If loginFailures was NOT reset, the 1st failure after logout (total 5) would trigger lockout (-5019) on the 2nd;
         // because loginFailures reset to 0, we can fail 4 more times and STILL log in with the correct password!
         for _ in 0..<4 {
             do {
-                try await client.login(username: "alice", password: "wrong")
+                try await client.login(username: "alice", password: "wrong", allowCleartext: true)
                 Issue.record("Expected failure")
             } catch let err as AFPError {
                 #expect(err.resultCode == AFPResultCode.userNotAuth.rawValue)
             }
         }
-        try await client.login(username: "alice", password: "correct")
+        try await client.login(username: "alice", password: "correct", allowCleartext: true)
         await client.disconnect()
 
         await server.stop()
@@ -637,7 +641,8 @@ struct AFPServerREFixesTests {
         defer { try? FileManager.default.removeItem(at: rootDir) }
 
         let volume = LocalFilesystemVolume(name: "AlignVol", volumeID: 1, rootPath: rootDir)
-        let handler = AFPSessionHandler(session: StubSession(), serverName: "AlignServer", volumes: [volume])
+        let handler = AFPSessionHandler(session: StubSession(), serverName: "AlignServer", volumes: [volume],
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
 
         // Guest login
         let loginResp = await handler.handleLogin(

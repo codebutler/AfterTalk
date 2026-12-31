@@ -7,7 +7,7 @@
 // Every generator takes the resolved full path to the `aft` executable (GUI MCP hosts
 // such as Claude Desktop, Cursor, and VS Code do not inherit a login shell `PATH`), the
 // host platform (config file locations differ between macOS and Linux), and an optional
-// local Streamable HTTP endpoint URL. Output is deterministic so it can be unit-tested
+// local Streamable HTTP endpoint URL with its bearer token. Output is deterministic so it can be unit-tested
 // and shared verbatim by the desktop app, CLI, and MCP frontends.
 //
 // Formats produced (and the authoritative grammar each one follows):
@@ -54,8 +54,6 @@ public enum MCPAgentSnippetFormat: String, Sendable, Codable {
     case json
     /// A TOML table.
     case toml
-    /// A bare URL.
-    case url
 }
 
 /// One copyable code block inside an agent's instructions.
@@ -82,7 +80,6 @@ public struct MCPAgentSnippet: Sendable, Codable, Equatable, Identifiable {
         case .shell: return "Copy Command"
         case .json: return "Copy JSON"
         case .toml: return "Copy TOML"
-        case .url: return "Copy URL"
         }
     }
 
@@ -127,11 +124,19 @@ public struct MCPAgentSetupContext: Sendable, Equatable {
     public var platform: MountPlatformKind
     /// Local Streamable HTTP MCP endpoint, or `nil` when the HTTP endpoint is disabled.
     public var httpURL: String?
+    /// Bearer token that the HTTP endpoint requires.
+    public var httpToken: String
 
-    public init(command: String, platform: MountPlatformKind = .current, httpURL: String? = nil) {
+    public init(
+        command: String,
+        platform: MountPlatformKind = .current,
+        httpURL: String? = nil,
+        httpToken: String = ""
+    ) {
         self.command = command
         self.platform = platform
         self.httpURL = httpURL
+        self.httpToken = httpToken
     }
 }
 
@@ -263,7 +268,12 @@ public enum MCPAgentSetupInstructions {
             var note: String?
             if let url = context.httpURL, !url.isEmpty {
                 snippets.append(
-                    MCPAgentSnippet(id: "other.http", title: "Local HTTP URL:", format: .url, text: url)
+                    MCPAgentSnippet(
+                        id: "other.http",
+                        title: "Local HTTP config:",
+                        format: .json,
+                        text: httpConfigJSON(url: url, token: context.httpToken)
+                    )
                 )
             } else {
                 note = "To connect over HTTP, turn on the Local HTTP Endpoint in Settings > MCP."
@@ -319,6 +329,24 @@ public enum MCPAgentSetupInstructions {
             "\(serverName)": {
               "command": \(jsonStringLiteral(command)),
               "args": [\(argsJSON)]
+            }
+          }
+        }
+        """
+    }
+
+    /// `mcpServers` JSON for clients that connect over Streamable HTTP. The endpoint refuses requests
+    /// without the token (RFC 6750 §2.1).
+    public static func httpConfigJSON(url: String, token: String) -> String {
+        """
+        {
+          "mcpServers": {
+            "\(serverName)": {
+              "type": "http",
+              "url": \(jsonStringLiteral(url)),
+              "headers": {
+                "Authorization": \(jsonStringLiteral("Bearer \(token)"))
+              }
             }
           }
         }

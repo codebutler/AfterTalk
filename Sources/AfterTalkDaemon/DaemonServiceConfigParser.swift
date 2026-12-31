@@ -48,6 +48,126 @@ public enum DaemonServiceConfigParser {
         return nil
     }
 
+    /// Resolves a secret like ``resolveSecret(literal:secretKey:envVar:credentialStore:)`` but
+    /// fails when a vault key or environment variable was named and none of them produced a value.
+    ///
+    /// A mistyped vault key, a lost vault or a missing environment variable is a configuration
+    /// error. It must never turn into "no password", because the service would then start with
+    /// weaker protection than its owner configured.
+    ///
+    /// - Returns: The secret, or `nil` only when the configuration names no secret at all.
+    public static func resolveConfiguredSecret(
+        literal: String?,
+        secretKey: String?,
+        envVar: String?,
+        credentialStore: EncryptedFileCredentialStore?,
+        field: String
+    ) throws -> String? {
+        if let value = resolveSecret(
+            literal: literal,
+            secretKey: secretKey,
+            envVar: envVar,
+            credentialStore: credentialStore
+        ) {
+            return value
+        }
+        var problems: [String] = []
+        if let secretKey, !secretKey.isEmpty {
+            if let credentialStore {
+                do {
+                    _ = try credentialStore.getSecret(forKey: secretKey)
+                    problems.append("credential vault has no value for '\(secretKey)'")
+                } catch {
+                    problems.append("credential vault could not be read for '\(secretKey)' (\(error.localizedDescription))")
+                }
+            } else {
+                problems.append("no credential vault is available for '\(secretKey)'")
+            }
+        }
+        if let envVar, !envVar.isEmpty {
+            problems.append("environment variable '\(envVar)' is not set")
+        }
+        guard problems.isEmpty else {
+            throw DaemonError.invalidArgument("Could not resolve '\(field)': \(problems.joined(separator: ", ")).")
+        }
+        return nil
+    }
+
+    /// Resolves the password of an account that this host will accept logins for.
+    ///
+    /// An account without a password would let anyone in under that name, so a missing or empty
+    /// password is a configuration error. Guest access has its own explicit `allow_guest` switch.
+    private static func requiredAccountPassword(
+        _ cfg: [String: DaemonValue],
+        prefix: String,
+        username: String,
+        credentialStore: EncryptedFileCredentialStore?
+    ) throws -> String {
+        guard let password = try resolveConfiguredSecret(
+            literal: cfg[prefix]?.stringValue,
+            secretKey: cfg["\(prefix)_secret"]?.stringValue,
+            envVar: cfg["\(prefix)_env"]?.stringValue,
+            credentialStore: credentialStore,
+            field: prefix
+        ) else {
+            throw DaemonError.invalidArgument(
+                "User '\(username)' has no password. Set '\(prefix)', '\(prefix)_secret' or '\(prefix)_env', or use 'allow_guest' for access without a password."
+            )
+        }
+        return password
+    }
+
+    // MARK: Checked Numbers
+
+    /// Largest accepted `quota_mb`: the byte count (`MiB << 20`) must stay inside `UInt64`.
+    static let maximumQuotaMegabytes = UInt64.max >> 20
+
+    /// Converts a configuration or RPC number to `T`, or fails with the field name and range.
+    ///
+    /// `T(value)` traps on an out-of-range value, so one bad number in `daemon.json` or in a
+    /// `startService` request would stop the process and every service in it.
+    ///
+    /// - Returns: `nil` when the field is absent or JSON `null`.
+    static func optionalInteger<T: FixedWidthInteger & Sendable>(
+        _ value: DaemonValue?,
+        _ field: String,
+        in range: ClosedRange<T> = T.min...T.max
+    ) throws -> T? {
+        guard let value, !value.isNull else { return nil }
+        guard let raw = value.intValue, let exact = T(exactly: raw), range.contains(exact) else {
+            let shown: String
+            switch value {
+            case .int(let i): shown = String(i)
+            case .double(let d): shown = String(d)
+            case .string(let s): shown = "'\(s)'"
+            default: shown = "value"
+            }
+            throw DaemonError.invalidArgument(
+                "Invalid \(field) \(shown); expected a whole number from \(range.lowerBound) to \(range.upperBound)."
+            )
+        }
+        return exact
+    }
+
+    /// ``optionalInteger(_:_:in:)`` with a default for an absent field.
+    static func integer<T: FixedWidthInteger & Sendable>(
+        _ value: DaemonValue?,
+        _ field: String,
+        default fallback: T,
+        in range: ClosedRange<T> = T.min...T.max
+    ) throws -> T {
+        try optionalInteger(value, field, in: range) ?? fallback
+    }
+
+    /// Reads a `quota_mb` field. Zero or a negative number means "no quota".
+    static func quotaMegabytes(_ value: DaemonValue?) throws -> UInt64? {
+        guard let raw: Int = try optionalInteger(value, "quota_mb"), raw > 0 else { return nil }
+        guard UInt64(raw) <= maximumQuotaMegabytes else {
+            throw DaemonError.invalidArgument("Invalid quota_mb \(raw); the largest supported quota is \(maximumQuotaMegabytes) MB.")
+        }
+        return UInt64(raw)
+    }
+
     // MARK: 1. AFP Server
 
     public struct ParsedAFPVolumeSpec: Sendable, Equatable {
@@ -60,7 +180,11 @@ public enum DaemonServiceConfigParser {
         public let legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
         public let autoRestoreTypeCreator: Bool
         public let remoteAFPConfig: RemoteAFPProxyConfig?
+        /// Whether guests may change files. `false` unless the owner asks for it with `guest_write`.
+        public let guestWrite: Bool
 
+        /// Whether guests get read-only access, given the volume's own access mode.
+        public var guestReadOnly: Bool { readOnly || !guestWrite }
         public var isDiskImage: Bool { kind == .diskImage }
         public var isRemoteAFP: Bool { kind == .remoteAFP }
 
@@ -73,8 +197,10 @@ public enum DaemonServiceConfigParser {
             quotaMegabytes: UInt64? = nil,
             legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
             autoRestoreTypeCreator: Bool = false,
-            remoteAFPConfig: RemoteAFPProxyConfig? = nil
+            remoteAFPConfig: RemoteAFPProxyConfig? = nil,
+            guestWrite: Bool = false
         ) {
+            self.guestWrite = guestWrite
             self.localPath = localPath
             self.name = name
             self.kind = kind
@@ -90,6 +216,7 @@ public enum DaemonServiceConfigParser {
     public static func parseProxyVolumeValue(
         _ value: DaemonValue,
         defaultReadOnly: Bool = false,
+        defaultGuestWrite: Bool = false,
         defaultLegacyCap: AFPLegacyVolumeSizeCap = .none,
         credentialStore: EncryptedFileCredentialStore? = nil
     ) throws -> ParsedAFPVolumeSpec {
@@ -103,7 +230,8 @@ public enum DaemonServiceConfigParser {
                     kind: .remoteAFP,
                     readOnly: parsed.isReadOnly,
                     legacyVolumeSizeCap: defaultLegacyCap,
-                    remoteAFPConfig: parsed
+                    remoteAFPConfig: parsed,
+                    guestWrite: defaultGuestWrite
                 )
             } catch {
                 throw DaemonError.invalidArgument("Invalid proxy_volumes URL '\(rawURL)': \(error.localizedDescription)")
@@ -111,8 +239,10 @@ public enum DaemonServiceConfigParser {
         }
 
         guard let obj = value.objectValue else {
-            throw DaemonError.invalidArgument("Each proxy_volumes entry must be an afp:// URL string or {host, volume, port?, display_name?, username?, password?, read_only?}.")
+            throw DaemonError.invalidArgument("Each proxy_volumes entry must be an afp:// URL string or {host, volume, port?, display_name?, username?, password?, read_only?, guest_write?, allow_cleartext_password?}.")
         }
+
+        let guestWrite = obj["guest_write"]?.boolValue ?? defaultGuestWrite
 
         if let rawURL = obj["url"]?.stringValue, !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             var parsed: RemoteAFPProxyConfig
@@ -130,13 +260,17 @@ public enum DaemonServiceConfigParser {
             } else if defaultReadOnly {
                 parsed.isReadOnly = true
             }
-            if let pwd = resolveSecret(
+            if let pwd = try resolveConfiguredSecret(
                 literal: obj["password"]?.stringValue,
                 secretKey: obj["password_secret"]?.stringValue,
                 envVar: obj["password_env"]?.stringValue,
-                credentialStore: credentialStore
+                credentialStore: credentialStore,
+                field: "password"
             ) {
                 parsed.password = pwd
+            }
+            if let allowCleartext = obj["allow_cleartext_password"]?.boolValue {
+                parsed.allowCleartextPassword = allowCleartext
             }
             let volLegacyCap: AFPLegacyVolumeSizeCap
             if let rawCap = obj["legacy_volume_cap"]?.stringValue {
@@ -153,7 +287,8 @@ public enum DaemonServiceConfigParser {
                 kind: .remoteAFP,
                 readOnly: parsed.isReadOnly,
                 legacyVolumeSizeCap: volLegacyCap,
-                remoteAFPConfig: parsed
+                remoteAFPConfig: parsed,
+                guestWrite: guestWrite
             )
         }
 
@@ -161,30 +296,29 @@ public enum DaemonServiceConfigParser {
               !rawHost.isEmpty else {
             throw DaemonError.invalidArgument("Each proxy_volumes object requires a non-empty 'host'.")
         }
-        guard let rawVol = (obj["volume"]?.stringValue ?? obj["remote_volume"]?.stringValue)?
+        guard let rawVol = (obj["volume"]?.stringValue)?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
               !rawVol.isEmpty else {
             throw DaemonError.invalidArgument("Each proxy_volumes object requires a non-empty 'volume' (or 'remote_volume').")
         }
-        let portInt = obj["port"]?.intValue ?? Int(RemoteAFPProxyConfig.defaultPort)
-        guard portInt >= 1 && portInt <= Int(UInt16.max) else {
-            throw DaemonError.invalidArgument("Invalid proxy_volumes port \(portInt); expected 1–65535.")
-        }
+        let port: UInt16 = try integer(obj["port"], "proxy_volumes port", default: RemoteAFPProxyConfig.defaultPort, in: 1...UInt16.max)
         let displayName = (obj["display_name"]?.stringValue ?? obj["name"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let username = (obj["username"]?.stringValue ?? obj["user"]?.stringValue ?? "")
+        let username = (obj["username"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let password = resolveSecret(
+        let password = try resolveConfiguredSecret(
             literal: obj["password"]?.stringValue,
             secretKey: obj["password_secret"]?.stringValue,
             envVar: obj["password_env"]?.stringValue,
-            credentialStore: credentialStore
+            credentialStore: credentialStore,
+            field: "password"
         )
-        let volumePassword = resolveSecret(
+        let volumePassword = try resolveConfiguredSecret(
             literal: obj["volume_password"]?.stringValue,
             secretKey: obj["volume_password_secret"]?.stringValue,
             envVar: obj["volume_password_env"]?.stringValue,
-            credentialStore: credentialStore
+            credentialStore: credentialStore,
+            field: "volume_password"
         )
         let isGuest = obj["guest"]?.boolValue ?? username.isEmpty
         let isReadOnly = obj["read_only"]?.boolValue ?? defaultReadOnly
@@ -201,14 +335,15 @@ public enum DaemonServiceConfigParser {
 
         let proxyCfg = RemoteAFPProxyConfig(
             host: rawHost,
-            port: UInt16(portInt),
+            port: port,
             remoteVolume: rawVol,
             displayName: displayName,
             isGuest: isGuest,
             username: username,
             password: password,
             volumePassword: volumePassword,
-            isReadOnly: isReadOnly
+            isReadOnly: isReadOnly,
+            allowCleartextPassword: obj["allow_cleartext_password"]?.boolValue
         )
         return ParsedAFPVolumeSpec(
             localPath: proxyCfg.formattedURL(includeCredentials: false),
@@ -216,7 +351,8 @@ public enum DaemonServiceConfigParser {
             kind: .remoteAFP,
             readOnly: proxyCfg.isReadOnly,
             legacyVolumeSizeCap: volLegacyCap,
-            remoteAFPConfig: proxyCfg
+            remoteAFPConfig: proxyCfg,
+            guestWrite: guestWrite
         )
     }
 
@@ -239,8 +375,9 @@ public enum DaemonServiceConfigParser {
     ) throws -> ParsedAFPServerConfig {
         let serverName = cfg["server_name"]?.stringValue ?? AFPServerConfig.Defaults.serverName
         let defaultReadOnly = cfg["read_only"]?.boolValue ?? false
+        let defaultGuestWrite = cfg["guest_write"]?.boolValue ?? false
         let defaultTimeMachine = cfg["time_machine"]?.boolValue ?? false
-        let defaultQuotaMB: UInt64? = cfg["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
+        let defaultQuotaMB: UInt64? = try quotaMegabytes(cfg["quota_mb"])
         let defaultLegacyCap: AFPLegacyVolumeSizeCap
         if let rawCap = cfg["legacy_volume_cap"]?.stringValue {
             guard let parsed = AFPLegacyVolumeSizeCap.parse(rawCap) else {
@@ -251,7 +388,6 @@ public enum DaemonServiceConfigParser {
             defaultLegacyCap = .none
         }
         let defaultFixAFork = cfg["fix_a_fork"]?.boolValue
-            ?? cfg["auto_restore_type_creator"]?.boolValue
             ?? false
 
         let macEncoding: MacScriptEncoding
@@ -277,7 +413,7 @@ public enum DaemonServiceConfigParser {
         var transportUAMPolicy: AFPTransportUAMPolicy = AFPServerConfig.Defaults.transportUAMPolicy
         if let rawPreset = cfg["uam_policy"]?.stringValue {
             guard let parsed = AFPTransportUAMPolicy.preset(named: rawPreset) else {
-                throw DaemonError.invalidArgument("Invalid uam_policy '\(rawPreset)'. Expected 'uniform', 'strict-tcp', or 'modern-tcp'.")
+                throw DaemonError.invalidArgument("Invalid uam_policy '\(rawPreset)'. Expected 'uniform' (no cleartext passwords over TCP), 'all', 'strict-tcp', or 'modern-tcp'.")
             }
             transportUAMPolicy = parsed
         }
@@ -314,6 +450,7 @@ public enum DaemonServiceConfigParser {
                     parsedVolumes.append(try parseProxyVolumeValue(
                         v,
                         defaultReadOnly: defaultReadOnly,
+                        defaultGuestWrite: defaultGuestWrite,
                         defaultLegacyCap: defaultLegacyCap,
                         credentialStore: credentialStore
                     ))
@@ -347,8 +484,8 @@ public enum DaemonServiceConfigParser {
                 let volQuotaMB: UInt64?
                 if isDiskImage {
                     volQuotaMB = nil
-                } else if let qVal = obj["quota_mb"]?.intValue {
-                    volQuotaMB = qVal > 0 ? UInt64(qVal) : nil
+                } else if let qVal = obj["quota_mb"], !qVal.isNull {
+                    volQuotaMB = try quotaMegabytes(qVal)
                 } else {
                     volQuotaMB = defaultQuotaMB
                 }
@@ -363,7 +500,7 @@ public enum DaemonServiceConfigParser {
                 }
                 let volFixAFork = isDiskImage
                     ? false
-                    : (obj["fix_a_fork"]?.boolValue ?? obj["auto_restore_type_creator"]?.boolValue ?? defaultFixAFork)
+                    : (obj["fix_a_fork"]?.boolValue ?? defaultFixAFork)
                 parsedVolumes.append(ParsedAFPVolumeSpec(
                     localPath: expandedPath,
                     name: volName,
@@ -372,7 +509,8 @@ public enum DaemonServiceConfigParser {
                     isTimeMachineTarget: volTimeMachine,
                     quotaMegabytes: volQuotaMB,
                     legacyVolumeSizeCap: volLegacyCap,
-                    autoRestoreTypeCreator: volFixAFork
+                    autoRestoreTypeCreator: volFixAFork,
+                    guestWrite: obj["guest_write"]?.boolValue ?? defaultGuestWrite
                 ))
             }
         }
@@ -408,6 +546,7 @@ public enum DaemonServiceConfigParser {
                 parsedVolumes.append(try parseProxyVolumeValue(
                     entry,
                     defaultReadOnly: defaultReadOnly,
+                    defaultGuestWrite: defaultGuestWrite,
                     defaultLegacyCap: defaultLegacyCap,
                     credentialStore: credentialStore
                 ))
@@ -418,7 +557,7 @@ public enum DaemonServiceConfigParser {
             throw DaemonError.invalidArgument("afp_server requires config.volumes, config.images, or config.proxy_volumes.")
         }
 
-        let transportSpec = DaemonTransportSpec.decode(from: cfg["transport"])
+        let transportSpec = try DaemonTransportSpec.decodeChecked(from: cfg["transport"])
         let hasAppleTalkFlag = cfg["enable_appletalk"]?.boolValue != nil
         let hasTCPFlag = cfg["enable_tcp"]?.boolValue != nil
         let enableAppleTalk: Bool
@@ -435,27 +574,24 @@ public enum DaemonServiceConfigParser {
         }
 
         let tcpHost = cfg["tcp_host"]?.stringValue ?? AFPServerConfig.Defaults.tcpHost
-        let tcpPort = UInt16(cfg["tcp_port"]?.intValue ?? Int(AFPServerConfig.Defaults.tcpPort))
+        let tcpPort = try integer(cfg["tcp_port"], "tcp_port", default: AFPServerConfig.Defaults.tcpPort)
         let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? AFPServerConfig.Defaults.enableBonjour
         let enableSLP = cfg["enable_slp"]?.boolValue ?? AFPServerConfig.Defaults.enableSLP
-        let slpPort = UInt16(cfg["slp_port"]?.intValue ?? Int(AFPServerConfig.Defaults.slpPort))
+        let slpPort = try integer(cfg["slp_port"], "slp_port", default: AFPServerConfig.Defaults.slpPort)
         let allowGuest = cfg["allow_guest"]?.boolValue ?? AFPServerConfig.Defaults.allowGuest
         let allowChangePassword = cfg["allow_change_password"]?.boolValue ?? AFPServerConfig.Defaults.allowChangePassword
-        let minPasswordLength = cfg["minimum_password_length"]?.intValue ?? AFPServerConfig.Defaults.minimumPasswordLength
+        let minPasswordLength = try integer(cfg["minimum_password_length"], "minimum_password_length", default: AFPServerConfig.Defaults.minimumPasswordLength)
         let disallowSamePassword = cfg["disallow_same_password"]?.boolValue ?? AFPServerConfig.Defaults.disallowSamePassword
         let loginMessage = cfg["login_message"]?.stringValue ?? AFPServerConfig.Defaults.loginMessage
-        let localNode = UInt8(clamping: cfg["local_node"]?.intValue ?? Int(AFPServerConfig.Defaults.localNode))
-        let network = UInt16(clamping: cfg["network"]?.intValue ?? Int(AFPServerConfig.Defaults.network))
+        let localNode = try integer(cfg["local_node"], "local_node", default: AFPServerConfig.Defaults.localNode)
+        let network = try integer(cfg["network"], "network", default: AFPServerConfig.Defaults.network)
         let machineType = cfg["machine_type"]?.stringValue ?? AFPServerConfig.Defaults.machineType
 
         let authUserRaw = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let authUser: String? = authUserRaw.isEmpty ? nil : authUserRaw
-        let authPass: String = resolveSecret(
-            literal: cfg["auth_pass"]?.stringValue,
-            secretKey: cfg["auth_pass_secret"]?.stringValue,
-            envVar: cfg["auth_pass_env"]?.stringValue,
-            credentialStore: credentialStore
-        ) ?? ""
+        let authPass = try authUser.map {
+            try requiredAccountPassword(cfg, prefix: "auth_pass", username: $0, credentialStore: credentialStore)
+        } ?? ""
 
         var extraUsers: [(username: String, password: String)] = []
         if let usersArr = cfg["users"]?.arrayValue {
@@ -464,12 +600,7 @@ public enum DaemonServiceConfigParser {
                       let u = obj["username"]?.stringValue, !u.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     continue
                 }
-                let p = resolveSecret(
-                    literal: obj["password"]?.stringValue,
-                    secretKey: obj["password_secret"]?.stringValue,
-                    envVar: obj["password_env"]?.stringValue,
-                    credentialStore: credentialStore
-                ) ?? ""
+                let p = try requiredAccountPassword(obj, prefix: "password", username: u, credentialStore: credentialStore)
                 extraUsers.append((username: u, password: p))
             }
         }
@@ -535,10 +666,10 @@ public enum DaemonServiceConfigParser {
     }
 
     public static func parseRetroProxy(_ cfg: [String: DaemonValue]) throws -> ParsedRetroProxyConfig {
-        let enableHTTP = cfg["enable_http"]?.boolValue ?? cfg["enable_http_proxy"]?.boolValue ?? true
-        let enableTLS = cfg["enable_tls_bridge"]?.boolValue ?? cfg["enable_tls"]?.boolValue ?? false
+        let enableHTTP = cfg["enable_http"]?.boolValue ?? true
+        let enableTLS = cfg["enable_tls_bridge"]?.boolValue ?? false
 
-        let rawMode = (cfg["mode"] ?? cfg["transform_mode"] ?? cfg["transform"])?.stringValue
+        let rawMode = (cfg["mode"] ?? cfg["transform_mode"])?.stringValue
         let transformMode: RetroTransformMode
         if let rawMode, !rawMode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard let parsed = RetroTransformMode.parse(rawMode) else {
@@ -549,7 +680,7 @@ public enum DaemonServiceConfigParser {
             transformMode = RetroProxyDefaults.transformMode
         }
 
-        let httpPort = UInt16(cfg["http_port"]?.intValue ?? cfg["port"]?.intValue ?? Int(RetroProxyDefaults.httpPort))
+        let httpPort = try integer(cfg["http_port"] ?? cfg["port"], "http_port", default: RetroProxyDefaults.httpPort)
         let httpConfig = try RetroHTTPProxyConfiguration.build(
             bindHost: cfg["bind_host"]?.stringValue,
             port: httpPort,
@@ -557,19 +688,17 @@ public enum DaemonServiceConfigParser {
             upgradeHTTPToHTTPS: cfg["upgrade_http_to_https"]?.boolValue ?? RetroProxyDefaults.upgradeHTTPToHTTPS,
             waybackDate: cfg["wayback_date"]?.stringValue,
             transcodeModernImages: cfg["transcode_modern_images"]?.boolValue ?? RetroProxyDefaults.transcodeModernImages,
-            maxImageWidth: cfg["max_image_width"]?.intValue ?? RetroProxyDefaults.maxImageWidth,
+            maxImageWidth: try integer(cfg["max_image_width"], "max_image_width", default: RetroProxyDefaults.maxImageWidth),
             allowInsecureUpstreamTLS: cfg["allow_insecure_upstream_tls"]?.boolValue ?? RetroProxyDefaults.allowInsecureUpstreamTLS,
-            maxBodyBytes: cfg["max_body_bytes"]?.intValue ?? RetroProxyDefaults.maxBodyBytes,
-            connectTimeoutSeconds: cfg["connect_timeout_seconds"]?.intValue ?? RetroProxyDefaults.connectTimeoutSeconds,
+            maxBodyBytes: try integer(cfg["max_body_bytes"], "max_body_bytes", default: RetroProxyDefaults.maxBodyBytes),
+            connectTimeoutSeconds: try integer(cfg["connect_timeout_seconds"], "connect_timeout_seconds", default: RetroProxyDefaults.connectTimeoutSeconds, in: 0...86_400),
             waybackBaseURL: cfg["wayback_base_url"]?.stringValue
         )
 
         let tlsBindHost = cfg["tls_bind_host"]?.stringValue ?? RetroProxyDefaults.tlsBindHost
         let presets = cfg["tls_presets"]?.arrayValue?.compactMap(\.stringValue)
-            ?? cfg["presets"]?.arrayValue?.compactMap(\.stringValue)
             ?? []
         let forwards = cfg["tls_forwards"]?.arrayValue?.compactMap(\.stringValue)
-            ?? cfg["forwards"]?.arrayValue?.compactMap(\.stringValue)
             ?? []
         let allowInsecureTLS = cfg["allow_insecure_tls"]?.boolValue ?? false
 
@@ -613,11 +742,11 @@ public enum DaemonServiceConfigParser {
 
         let lprObj = cfg["lpr"]?.objectValue
         let enableLPR = lprObj?["enabled"]?.boolValue ?? cfg["enable_lpr"]?.boolValue ?? (lowerKind == "lpr")
-        let lprPort = UInt16(lprObj?["port"]?.intValue ?? cfg["lpr_port"]?.intValue ?? Int(PrintServerServiceConfiguration.Defaults.lprPort))
+        let lprPort = try integer(lprObj?["port"] ?? cfg["lpr_port"], "lpr_port", default: PrintServerServiceConfiguration.Defaults.lprPort)
         let lprBindHost = lprObj?["bind_host"]?.stringValue ?? cfg["lpr_bind_host"]?.stringValue
 
         var rawTypes: [String] = []
-        if let arr = (cfg["printer_types"] ?? cfg["types"])?.arrayValue {
+        if let arr = cfg["printer_types"]?.arrayValue {
             rawTypes = arr.compactMap(\.stringValue)
         } else if let single = (cfg["printer_type"] ?? cfg["type"])?.stringValue {
             rawTypes = [single]
@@ -627,8 +756,8 @@ public enum DaemonServiceConfigParser {
             printerName: cfg["printer_name"]?.stringValue ?? cfg["name"]?.stringValue,
             printerTypeTokens: rawTypes,
             zone: cfg["zone"]?.stringValue,
-            maxConcurrentJobs: cfg["max_concurrent_jobs"]?.intValue ?? cfg["max_jobs"]?.intValue ?? PrintServerServiceConfiguration.Defaults.maxConcurrentJobs,
-            greenBarPaper: cfg["green_bar"]?.boolValue ?? cfg["green_bar_paper"]?.boolValue ?? PrintServerServiceConfiguration.Defaults.greenBarPaper,
+            maxConcurrentJobs: try integer(cfg["max_concurrent_jobs"], "max_concurrent_jobs", default: PrintServerServiceConfiguration.Defaults.maxConcurrentJobs),
+            greenBarPaper: cfg["green_bar"]?.boolValue ?? PrintServerServiceConfiguration.Defaults.greenBarPaper,
             enableLPR: enableLPR,
             lprOnly: !enablePAP && enableLPR,
             lprBindHost: lprBindHost,
@@ -669,7 +798,7 @@ public enum DaemonServiceConfigParser {
             outputDirectory: outDir,
             cupsPrinterName: cupsName,
             enablePAP: enablePAP,
-            transportSpec: DaemonTransportSpec.decode(from: cfg["transport"])
+            transportSpec: try DaemonTransportSpec.decodeChecked(from: cfg["transport"])
         )
     }
 
@@ -684,12 +813,12 @@ public enum DaemonServiceConfigParser {
         _ cfg: [String: DaemonValue],
         defaultEnableTimeLord: Bool = false
     ) throws -> ParsedTimeServerConfig {
-        let transportSpec = DaemonTransportSpec.decode(from: cfg["transport"])
+        let transportSpec = try DaemonTransportSpec.decodeChecked(from: cfg["transport"])
         let enableTL = cfg["enable_timelord"]?.boolValue ?? (transportSpec != nil ? true : defaultEnableTimeLord)
         let enableSNTP = cfg["enable_sntp"]?.boolValue ?? TimeServerServiceConfiguration.Defaults.enableSNTP
 
         let tzMode: TimeLordTimeZoneMode
-        if let rawTZ = cfg["time_zone_mode"]?.stringValue ?? cfg["timezone_mode"]?.stringValue {
+        if let rawTZ = cfg["time_zone_mode"]?.stringValue {
             tzMode = try TimeServerServiceConfiguration.parseTimeZoneMode(rawTZ)
         } else if cfg["gmt"]?.boolValue == true {
             tzMode = .gmt
@@ -697,9 +826,9 @@ public enum DaemonServiceConfigParser {
             tzMode = TimeServerServiceConfiguration.Defaults.timeZoneMode
         }
 
-        let socket = cfg["socket"]?.intValue.map { UInt8(clamping: $0) }
-        let sntpPort = UInt16(cfg["sntp_port"]?.intValue ?? Int(TimeServerServiceConfiguration.Defaults.sntpPort))
-        let stratum = UInt8(clamping: cfg["stratum"]?.intValue ?? Int(TimeServerServiceConfiguration.Defaults.sntpStratum))
+        let socket = try optionalInteger(cfg["socket"], "socket") as UInt8?
+        let sntpPort = try integer(cfg["sntp_port"], "sntp_port", default: TimeServerServiceConfiguration.Defaults.sntpPort)
+        let stratum = try integer(cfg["stratum"], "stratum", default: TimeServerServiceConfiguration.Defaults.sntpStratum)
 
         let serviceConfig = try TimeServerServiceConfiguration.build(
             enableTimeLord: enableTL,
@@ -723,10 +852,33 @@ public enum DaemonServiceConfigParser {
         public let transportSpec: DaemonTransportSpec?
     }
 
-    public static func parseMacIP(_ cfg: [String: DaemonValue]) throws -> ParsedMacIPConfig {
-        let socket = UInt8(clamping: cfg["socket"]?.intValue ?? Int(MacIPGatewayConfiguration.Defaults.socket))
-        let mtu = cfg["mtu"]?.intValue ?? MacIPGatewayConfiguration.Defaults.mtu
+    /// Reads `additional_host_ports` of a MacIP or dial-in service: ports on this computer that
+    /// its Macs may reach besides the standard ones.
+    private static func additionalHostPorts(_ cfg: [String: DaemonValue]) throws -> [UInt16] {
+        guard let value = cfg["additional_host_ports"], !value.isNull else { return [] }
+        let invalid = DaemonError.invalidArgument("Invalid additional_host_ports; expected a list of port numbers from 1 to 65535.")
+        guard let list = value.arrayValue else { throw invalid }
+        return try list.map { item in
+            guard let port: UInt16 = try optionalInteger(item, "additional_host_ports", in: 1...UInt16.max) else { throw invalid }
+            return port
+        }
+    }
+
+    /// Reads a MacIP gateway configuration.
+    ///
+    /// - Parameter serviceHostPorts: Ports of the daemon's own services, which Macs behind the
+    ///   gateway may reach in addition to the standard ones and `additional_host_ports`.
+    public static func parseMacIP(
+        _ cfg: [String: DaemonValue],
+        serviceHostPorts: [UInt16] = []
+    ) throws -> ParsedMacIPConfig {
+        let hostPorts = serviceHostPorts + (try additionalHostPorts(cfg))
+        let socket = try integer(cfg["socket"], "socket", default: MacIPGatewayConfiguration.Defaults.socket)
+        let mtu = try integer(cfg["mtu"], "mtu", default: MacIPGatewayConfiguration.Defaults.mtu)
         let leaseDuration = cfg["lease_duration"]?.doubleValue ?? MacIPGatewayConfiguration.Defaults.leaseDuration
+        guard leaseDuration.isFinite, leaseDuration >= 0 else {
+            throw DaemonError.invalidArgument("Invalid lease_duration \(leaseDuration); expected a number of seconds that is not negative.")
+        }
         let enableICMP = cfg["enable_icmp_proxy"]?.boolValue ?? MacIPGatewayConfiguration.Defaults.enableICMPProxy
 
         let config = try MacIPGatewayConfiguration.build(
@@ -741,9 +893,33 @@ public enum DaemonServiceConfigParser {
             socket: socket,
             mtu: mtu,
             leaseDuration: leaseDuration,
-            enableICMPProxy: enableICMP
+            enableICMPProxy: enableICMP,
+            additionalHostPorts: hostPorts
         )
-        return ParsedMacIPConfig(config: config, transportSpec: DaemonTransportSpec.decode(from: cfg["transport"]))
+        return ParsedMacIPConfig(config: config, transportSpec: try DaemonTransportSpec.decodeChecked(from: cfg["transport"]))
+    }
+
+    /// TCP ports that a service with this configuration listens on for classic Macs: AFP, LPR,
+    /// Retro Proxy and TLS bridge. Empty for other kinds, for port 0 (chosen at start) and for a
+    /// configuration that is not valid.
+    static func macServicePorts(kind: DaemonServiceKind, _ cfg: [String: DaemonValue]) -> [UInt16] {
+        let ports: [UInt16?]
+        switch kind {
+        case .afpServer:
+            guard cfg["enable_tcp"]?.boolValue != false else { return [] }
+            ports = [try? optionalInteger(cfg["tcp_port"], "tcp_port")]
+        case .printServer:
+            let lpr = cfg["lpr"]?.objectValue
+            guard lpr?["enabled"]?.boolValue ?? cfg["enable_lpr"]?.boolValue ?? false else { return [] }
+            ports = [try? optionalInteger(lpr?["port"] ?? cfg["lpr_port"], "lpr_port")]
+        case .retroProxy:
+            guard let proxy = try? parseRetroProxy(cfg) else { return [] }
+            ports = (proxy.enableHTTP ? [proxy.httpConfig.port] : [])
+                + (proxy.enableTLS ? (proxy.tlsRules ?? []).map(\.localPort) : [])
+        default:
+            return []
+        }
+        return ports.compactMap { $0 }.filter { $0 != 0 }
     }
 
     // MARK: 6. ARAP Dial-In Server
@@ -756,9 +932,14 @@ public enum DaemonServiceConfigParser {
         public let primaryAuthPassword: String
     }
 
+    /// Reads a dial-in configuration.
+    ///
+    /// - Parameter serviceHostPorts: Ports of the daemon's own services, which PPP callers may
+    ///   reach in addition to the standard ones and `additional_host_ports`.
     public static func parseARAP(
         _ cfg: [String: DaemonValue],
-        credentialStore: EncryptedFileCredentialStore? = nil
+        credentialStore: EncryptedFileCredentialStore? = nil,
+        serviceHostPorts: [UInt16] = []
     ) throws -> ParsedARAPConfig {
         let protocolMode: DialInProtocolMode
         if let rawProto = (cfg["protocol_mode"] ?? cfg["mode"])?.stringValue {
@@ -773,7 +954,7 @@ public enum DaemonServiceConfigParser {
         }
 
         let pppAuthMode: PPPAuthMode
-        if let rawAuth = (cfg["ppp_auth_mode"] ?? cfg["ppp_auth"])?.stringValue {
+        if let rawAuth = cfg["ppp_auth_mode"]?.stringValue {
             guard let parsed = PPPAuthMode.parse(rawAuth) else {
                 throw DaemonError.invalidArgument("Invalid ppp_auth_mode '\(rawAuth)'. Expected 'auto', 'pap', 'chap', or 'none'.")
             }
@@ -782,13 +963,13 @@ public enum DaemonServiceConfigParser {
             pppAuthMode = ARAPServerConfiguration.Defaults.pppAuthMode
         }
 
-        let serialPath = cfg["serial_device"]?.stringValue ?? cfg["serial_device_path"]?.stringValue
+        let serialPath = cfg["serial_device"]?.stringValue
         let enableSerialFlag = cfg["enable_serial"]?.boolValue
         let effectiveSerial: String? = (enableSerialFlag == false) ? nil : serialPath
-        let baud = UInt32(cfg["serial_baud_rate"]?.intValue ?? cfg["baud_rate"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.serialBaudRate))
-        let flowControl = cfg["serial_hardware_flow_control"]?.boolValue ?? cfg["hardware_flow_control"]?.boolValue ?? ARAPServerConfiguration.Defaults.serialHardwareFlowControl
+        let baud = try integer(cfg["serial_baud_rate"], "serial_baud_rate", default: ARAPServerConfiguration.Defaults.serialBaudRate)
+        let flowControl = cfg["serial_hardware_flow_control"]?.boolValue ?? ARAPServerConfiguration.Defaults.serialHardwareFlowControl
         let enableTCP = cfg["enable_tcp"]?.boolValue ?? (effectiveSerial == nil || cfg["tcp_port"] != nil)
-        let tcpPort = cfg["tcp_port"]?.intValue.map { UInt16($0) }
+        let tcpPort = try optionalInteger(cfg["tcp_port"], "tcp_port") as UInt16?
         let tcpBindHost = cfg["tcp_bind_host"]?.stringValue
 
         let modemMode: ATModemMode
@@ -807,18 +988,14 @@ public enum DaemonServiceConfigParser {
             modemMode = ARAPServerConfiguration.Defaults.modemMode
         }
 
-        let network = UInt16(clamping: cfg["network"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.network))
-        let allowGuest = cfg["allow_guest"]?.boolValue ?? ARAPServerConfiguration.Defaults.allowGuest
-        let maxConnect = UInt32(max(0, cfg["max_connect_time_seconds"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.maxConnectTimeSeconds)))
+        let network = try integer(cfg["network"], "network", default: ARAPServerConfiguration.Defaults.network)
+        // Unset, guests may only dial in when there are no accounts (``ARAPAuthPolicy``).
+        let allowGuest = cfg["allow_guest"]?.boolValue
+        let maxConnect = try integer(cfg["max_connect_time_seconds"], "max_connect_time_seconds", default: ARAPServerConfiguration.Defaults.maxConnectTimeSeconds)
 
         var users: [ARAPUserAccount] = []
         if let authUser = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !authUser.isEmpty {
-            let authPass = resolveSecret(
-                literal: cfg["auth_pass"]?.stringValue,
-                secretKey: cfg["auth_pass_secret"]?.stringValue,
-                envVar: cfg["auth_pass_env"]?.stringValue,
-                credentialStore: credentialStore
-            ) ?? ""
+            let authPass = try requiredAccountPassword(cfg, prefix: "auth_pass", username: authUser, credentialStore: credentialStore)
             users.append(ARAPUserAccount(username: authUser, password: authPass))
         }
         if let arr = cfg["users"]?.arrayValue {
@@ -827,17 +1004,12 @@ public enum DaemonServiceConfigParser {
                       let u = obj["username"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty else {
                     continue
                 }
-                let p = resolveSecret(
-                    literal: obj["password"]?.stringValue,
-                    secretKey: obj["password_secret"]?.stringValue,
-                    envVar: obj["password_env"]?.stringValue,
-                    credentialStore: credentialStore
-                ) ?? ""
+                let p = try requiredAccountPassword(obj, prefix: "password", username: u, credentialStore: credentialStore)
                 users.append(ARAPUserAccount(username: u, password: p))
             }
         }
 
-        let pppMRU = UInt16(clamping: cfg["ppp_mru"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.pppMRU))
+        let pppMRU = try integer(cfg["ppp_mru"], "ppp_mru", default: ARAPServerConfiguration.Defaults.pppMRU)
         let pppICMP = cfg["ppp_enable_icmp_proxy"]?.boolValue ?? ARAPServerConfiguration.Defaults.pppEnableICMPProxy
 
         let config = try ARAPServerConfiguration.build(
@@ -849,7 +1021,7 @@ public enum DaemonServiceConfigParser {
             enableTCP: enableTCP,
             tcpPort: tcpPort,
             modemMode: modemMode,
-            physicalModemInit: cfg["physical_modem_init"]?.stringValue ?? cfg["modem_init"]?.stringValue,
+            physicalModemInit: cfg["physical_modem_init"]?.stringValue,
             network: network,
             zone: cfg["zone"]?.stringValue,
             serverName: cfg["server_name"]?.stringValue,
@@ -857,15 +1029,16 @@ public enum DaemonServiceConfigParser {
             allowGuest: allowGuest,
             users: users,
             maxConnectTimeSeconds: maxConnect,
-            pppSubnetCIDR: (cfg["ppp_subnet"] ?? cfg["ppp_subnet_cidr"])?.stringValue,
-            pppGatewayIP: (cfg["ppp_gateway_ip"] ?? cfg["ppp_gateway"])?.stringValue,
+            pppSubnetCIDR: cfg["ppp_subnet"]?.stringValue,
+            pppGatewayIP: cfg["ppp_gateway_ip"]?.stringValue,
             pppPoolStart: cfg["ppp_pool_start"]?.stringValue,
             pppPoolEnd: cfg["ppp_pool_end"]?.stringValue,
-            pppPrimaryDNS: (cfg["ppp_primary_dns"] ?? cfg["ppp_dns"])?.stringValue,
+            pppPrimaryDNS: cfg["ppp_primary_dns"]?.stringValue,
             pppSecondaryDNS: cfg["ppp_secondary_dns"]?.stringValue,
             pppAuthMode: pppAuthMode,
             pppMRU: pppMRU,
-            pppEnableICMPProxy: pppICMP
+            pppEnableICMPProxy: pppICMP,
+            pppAdditionalHostPorts: serviceHostPorts + (try additionalHostPorts(cfg))
         )
 
         let bridgeSpecs = cfg["bridge_ports"]?.arrayValue?.compactMap(\.stringValue) ?? []
@@ -892,7 +1065,7 @@ public enum DaemonServiceConfigParser {
                 if let specStr = obj["spec"]?.stringValue {
                     portSpecs.append(specStr)
                 } else if let peer = obj["aurp_peer"]?.stringValue {
-                    let localPort = UInt16(obj["local_port"]?.intValue ?? Int(AppleTalkRouterConfig.Defaults.aurpLocalPort))
+                    let localPort = try integer(obj["local_port"], "local_port", default: AppleTalkRouterConfig.Defaults.aurpLocalPort)
                     var aurpCfg = try RouterPortConfig.parseAURPPeerSpec(peer, localPort: localPort)
                     aurpCfg.passiveOnly = obj["passive_only"]?.boolValue ?? false
                     structuredPorts.append(aurpCfg)
@@ -911,15 +1084,15 @@ public enum DaemonServiceConfigParser {
                     let range: AppleTalkNetworkRange?
                     if let rangeStr = obj["network_range"]?.stringValue {
                         range = try RouterPortConfig.parseNetworkRange(rangeStr)
-                    } else if let start = obj["network_start"]?.intValue {
-                        let end = obj["network_end"]?.intValue ?? start
-                        range = AppleTalkNetworkRange(start: UInt16(clamping: start), end: UInt16(clamping: end))
+                    } else if let start: UInt16 = try optionalInteger(obj["network_start"], "network_start") {
+                        let end: UInt16 = try integer(obj["network_end"], "network_end", default: start)
+                        range = AppleTalkNetworkRange(start: start, end: end)
                     } else {
                         range = nil
                     }
                     let zones = obj["zones"]?.arrayValue?.compactMap(\.stringValue) ?? []
-                    let preferredNode = obj["preferred_node"]?.intValue.map { UInt8(clamping: $0) }
-                    let localPort = UInt16(obj["local_port"]?.intValue ?? Int(AppleTalkRouterConfig.Defaults.aurpLocalPort))
+                    let preferredNode = try optionalInteger(obj["preferred_node"], "preferred_node") as UInt8?
+                    let localPort = try integer(obj["local_port"], "local_port", default: AppleTalkRouterConfig.Defaults.aurpLocalPort)
                     let passiveOnly = obj["passive_only"]?.boolValue ?? false
                     let phase1Transition = obj["phase1_transition"]?.boolValue ?? false
                     let tashTalkHotplug = obj["tashtalk_hotplug"]?.boolValue ?? (cfg["tashtalk_hotplug"]?.boolValue ?? true)
@@ -942,7 +1115,7 @@ public enum DaemonServiceConfigParser {
         }
 
         let aurpPeers = cfg["aurp_peers"]?.arrayValue?.compactMap(\.stringValue) ?? []
-        let aurpLocalPort = UInt16(cfg["aurp_local_port"]?.intValue ?? Int(AppleTalkRouterConfig.Defaults.aurpLocalPort))
+        let aurpLocalPort = try integer(cfg["aurp_local_port"], "aurp_local_port", default: AppleTalkRouterConfig.Defaults.aurpLocalPort)
         let aurpPassive = cfg["aurp_passive_only"]?.boolValue ?? false
         let phase1TransitionRouting = cfg["phase1_transition_routing"]?.boolValue
             ?? cfg["phase1_transition"]?.boolValue
@@ -998,7 +1171,7 @@ public enum DaemonServiceConfigParser {
         let nb1Mask = nb1Obj?["subnet_mask"]?.stringValue ?? cfg["netboot1_mask"]?.stringValue
         let nb1Router = nb1Obj?["router"]?.stringValue ?? cfg["netboot1_router"]?.stringValue
         let nb1DNS = nb1Obj?["dns_server"]?.stringValue ?? cfg["netboot1_dns"]?.stringValue
-        let nb1Lease = UInt32(nb1Obj?["lease_time_seconds"]?.intValue ?? Int(NetBootServerConfiguration.Defaults.netBoot1LeaseSeconds))
+        let nb1Lease = try integer(nb1Obj?["lease_time_seconds"], "lease_time_seconds", default: NetBootServerConfiguration.Defaults.netBoot1LeaseSeconds)
 
         var nb1Reservations: [String] = []
         if let arr = (nb1Obj?["reservations"] ?? cfg["netboot1_reservations"])?.arrayValue {
@@ -1014,16 +1187,14 @@ public enum DaemonServiceConfigParser {
         let a2Obj = cfg["apple2"]?.objectValue
         let enableA2 = a2Obj?["enabled"]?.boolValue ?? cfg["enable_apple2"]?.boolValue ?? false
         let a2BootDir = a2Obj?["boot_dir"]?.stringValue ?? cfg["apple2_boot_dir"]?.stringValue
-        let a2Tx = DaemonTransportSpec.decode(from: a2Obj?["transport"] ?? cfg["apple2_transport"])
+        let a2Tx = try DaemonTransportSpec.decodeChecked(from: a2Obj?["transport"] ?? cfg["apple2_transport"])
         let a2ExplicitIface = a2Obj?["interface"]?.stringValue ?? cfg["apple2_interface"]?.stringValue
         let a2Iface = (a2ExplicitIface != nil || a2Tx != nil)
             ? resolveAppleTalkInterfaceString(explicitInterface: a2ExplicitIface, transport: a2Tx, defaultInterface: nil)
             : nil
         let a2Name = a2Obj?["server_name"]?.stringValue ?? cfg["apple2_server_name"]?.stringValue
         let a2Zone = a2Obj?["zone"]?.stringValue ?? cfg["apple2_zone"]?.stringValue
-        let a2Socket = (a2Obj?["socket"]?.intValue ?? cfg["apple2_socket"]?.intValue).flatMap { v -> UInt8? in
-            (1...254).contains(v) ? UInt8(v) : nil
-        }
+        let a2Socket: UInt8? = try optionalInteger(a2Obj?["socket"] ?? cfg["apple2_socket"], "apple2 socket", in: 1...254)
         let a2P16Blocks = a2Obj?["prodos16_boot_blocks"]?.stringValue ?? cfg["apple2_prodos16_boot_blocks"]?.stringValue
         let a2IIeBlocks = a2Obj?["apple2e_boot_blocks"]?.stringValue ?? cfg["apple2_apple2e_boot_blocks"]?.stringValue
         let a2P16Img = a2Obj?["prodos16_image"]?.stringValue ?? cfg["apple2_prodos16_image"]?.stringValue
@@ -1034,13 +1205,14 @@ public enum DaemonServiceConfigParser {
 
         let defaultEnablePPC = !(enableA2 && cfg["images_dir"] == nil)
         let enablePPC = cfg["enable_ppc"]?.boolValue ?? defaultEnablePPC
-        let shadowBytes = cfg["default_shadow_size_bytes"]?.intValue.map { UInt64(max(0, $0)) }
+        let shadowBytes = try optionalInteger(cfg["default_shadow_size_bytes"], "default_shadow_size_bytes")
             ?? NetBootServerConfiguration.Defaults.defaultShadowSizeBytes
-        let afpPassword = resolveSecret(
+        let afpPassword = try resolveConfiguredSecret(
             literal: cfg["afp_password"]?.stringValue,
             secretKey: cfg["afp_password_secret"]?.stringValue,
             envVar: cfg["afp_password_env"]?.stringValue,
-            credentialStore: credentialStore
+            credentialStore: credentialStore,
+            field: "afp_password"
         )
 
         return try NetBootServerConfiguration.build(
@@ -1049,14 +1221,14 @@ public enum DaemonServiceConfigParser {
             clientsDirectoryPath: cfg["clients_dir"]?.stringValue,
             serverIP: cfg["server_ip"]?.stringValue,
             bindHost: cfg["bind_host"]?.stringValue,
-            tftpPort: UInt16(cfg["tftp_port"]?.intValue ?? Int(NetBootServerConfiguration.Defaults.tftpPort)),
-            bsdpPort: UInt16(cfg["bsdp_port"]?.intValue ?? Int(NetBootServerConfiguration.Defaults.bsdpPort)),
+            tftpPort: try integer(cfg["tftp_port"], "tftp_port", default: NetBootServerConfiguration.Defaults.tftpPort),
+            bsdpPort: try integer(cfg["bsdp_port"], "bsdp_port", default: NetBootServerConfiguration.Defaults.bsdpPort),
             startAFPServer: cfg["start_afp_server"]?.boolValue ?? NetBootServerConfiguration.Defaults.startAFPServer,
-            afpPort: UInt16(cfg["afp_port"]?.intValue ?? Int(NetBootServerConfiguration.Defaults.afpPort)),
+            afpPort: try integer(cfg["afp_port"], "afp_port", default: NetBootServerConfiguration.Defaults.afpPort),
             serverName: cfg["server_name"]?.stringValue,
             sharedVolumeName: cfg["shared_volume_name"]?.stringValue,
             shadowVolumeName: cfg["shadow_volume_name"]?.stringValue,
-            afpUsername: cfg["afp_username"]?.stringValue ?? cfg["afp_user"]?.stringValue,
+            afpUsername: cfg["afp_username"]?.stringValue,
             afpPassword: afpPassword,
             defaultShadowSizeBytes: shadowBytes,
             enableNetBoot1: enableNB1,
@@ -1100,9 +1272,9 @@ public enum DaemonServiceConfigParser {
             throw AirPrintConfigError.invalidPort(rawPort)
         }
         let port = UInt16(rawPort)
-        let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? cfg["bonjour"]?.boolValue ?? AirPrintBridgeConfiguration.Defaults.enableBonjour
+        let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? AirPrintBridgeConfiguration.Defaults.enableBonjour
         let zone = cfg["zone"]?.stringValue ?? AirPrintBridgeConfiguration.Defaults.zone
-        let transportSpec = DaemonTransportSpec.decode(from: cfg["transport"])
+        let transportSpec = try DaemonTransportSpec.decodeChecked(from: cfg["transport"])
         let attachAppleTalk = cfg["attach_appletalk"]?.boolValue ?? (transportSpec != nil || cfg["interface"] != nil)
 
         var printers: [AirPrintBridgedPrinterConfig] = []
@@ -1172,7 +1344,7 @@ public enum DaemonServiceConfigParser {
         guard !host.isEmpty else {
             throw DaemonError.invalidArgument("'host' is required for a backup target.")
         }
-        let rawDest = (dict["destination"]?.stringValue ?? dict["dest"]?.stringValue ?? dict["destination_path"]?.stringValue ?? "")
+        let rawDest = (dict["destination"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawDest.isEmpty else {
             throw DaemonError.invalidArgument("'destination' (local snapshot directory) is required for a backup target.")
@@ -1184,28 +1356,28 @@ public enum DaemonServiceConfigParser {
             ?? transportObj?["type"]?.stringValue
             ?? dict["transport"]?.stringValue
             ?? "tcp").lowercased()
-        let port = UInt16(clamping: dict["port"]?.intValue ?? transportObj?["port"]?.intValue ?? 548)
+        let port = try integer(dict["port"] ?? transportObj?["port"], "port", default: UInt16(548))
         let iface = dict["interface"]?.stringValue ?? transportObj?["interface"]?.stringValue
-        let localNode = (dict["local_node"]?.intValue ?? transportObj?["local_node"]?.intValue).flatMap { UInt8(exactly: $0) }
+        let localNode = try optionalInteger(dict["local_node"] ?? transportObj?["local_node"], "local_node") as UInt8?
         let uam = dict["uam"]?.stringValue
 
-        let volumeName = (dict["volume"]?.stringValue ?? dict["volume_name"]?.stringValue ?? "")
+        let volumeName = (dict["volume"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let subpath = (dict["subpath"]?.stringValue ?? dict["remote_subpath"]?.stringValue ?? "/")
+        let subpath = (dict["subpath"]?.stringValue ?? "/")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (dict["name"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName = name.isEmpty ? (volumeName.isEmpty ? host : "\(host) — \(volumeName)") : name
 
-        let scheduleRaw = dict["schedule"]?.stringValue ?? dict["interval"]?.stringValue ?? "daily"
+        let scheduleRaw = dict["schedule"]?.stringValue ?? "daily"
         guard let interval = AFPBackupScheduleInterval.parse(scheduleRaw) else {
             throw DaemonError.invalidArgument("Invalid backup schedule '\(scheduleRaw)'. Use manual, hourly, daily, or weekly.")
         }
 
-        let username = (dict["username"]?.stringValue ?? dict["user"]?.stringValue ?? "")
+        let username = (dict["username"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let isGuest = dict["is_guest"]?.boolValue ?? dict["guest"]?.boolValue ?? username.isEmpty
+        let isGuest = dict["is_guest"]?.boolValue ?? username.isEmpty
 
-        let keep: Int? = (dict["keep"]?.intValue ?? dict["max_snapshots"]?.intValue).flatMap { $0 > 0 ? $0 : nil }
+        let keep: Int? = try (optionalInteger(dict["keep"], "keep") as Int?).flatMap { $0 > 0 ? $0 : nil }
         let overdueSeconds: Double? = {
             if let hrs = dict["overdue_hours"]?.doubleValue, hrs > 0 {
                 return hrs * 3600.0
@@ -1216,22 +1388,31 @@ public enum DaemonServiceConfigParser {
             return nil
         }()
 
+        let transport = AFPBackupTransportConfig(
+            transportType: transportType,
+            host: host,
+            port: port,
+            interface: iface,
+            localNode: localNode,
+            uam: uam,
+            savedServerKey: dict["saved_server_key"]?.stringValue
+        )
+        let remoteSubpath = subpath.isEmpty ? "/" : subpath
         let job = AFPBackupJobConfig(
-            id: dict["id"]?.stringValue ?? dict["job_id"]?.stringValue ?? UUID().uuidString,
-            name: resolvedName,
-            transport: AFPBackupTransportConfig(
-                transportType: transportType,
-                host: host,
-                port: port,
-                interface: iface,
-                localNode: localNode,
-                uam: uam,
-                savedServerKey: dict["saved_server_key"]?.stringValue
+            // Snapshots belong to a job ID, so a job without one must get the same ID after a
+            // daemon restart.
+            id: dict["id"]?.stringValue ?? AFPBackupJobConfig.stableID(
+                transport: transport,
+                volumeName: volumeName,
+                remoteSubpath: remoteSubpath,
+                destinationPath: destination
             ),
+            name: resolvedName,
+            transport: transport,
             isGuest: isGuest,
             username: username,
             volumeName: volumeName,
-            remoteSubpath: subpath.isEmpty ? "/" : subpath,
+            remoteSubpath: remoteSubpath,
             destinationPath: destination,
             interval: interval,
             enabled: dict["enabled"]?.boolValue ?? true,
@@ -1240,17 +1421,19 @@ public enum DaemonServiceConfigParser {
             includeSystemFolders: dict["include_system_folders"]?.boolValue ?? false
         )
 
-        let loginPW = resolveSecret(
+        let loginPW = try resolveConfiguredSecret(
             literal: dict["password"]?.stringValue,
             secretKey: dict["password_secret"]?.stringValue,
             envVar: dict["password_env"]?.stringValue,
-            credentialStore: credentialStore
+            credentialStore: credentialStore,
+            field: "password"
         )
-        let volPW = resolveSecret(
+        let volPW = try resolveConfiguredSecret(
             literal: dict["volume_password"]?.stringValue,
             secretKey: dict["volume_password_secret"]?.stringValue,
             envVar: dict["volume_password_env"]?.stringValue,
-            credentialStore: credentialStore
+            credentialStore: credentialStore,
+            field: "volume_password"
         )
         return (job, AFPBackupCredentials(password: loginPW, volumePassword: volPW))
     }

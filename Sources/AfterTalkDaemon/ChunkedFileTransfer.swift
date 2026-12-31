@@ -45,144 +45,191 @@ public enum ChunkedFileTransfer {
 
     // MARK: - Path Sandbox Validation
 
-    /// Validates that `rawPath` resolves inside one of `config`'s allowed browse roots.
-    public static func validatePath(_ rawPath: String, config: DaemonConfig) throws -> URL {
+    /// Validates that `rawPath` resolves inside one of `config`'s allowed browse roots and is
+    /// not one of the daemon's own configuration or key files.
+    ///
+    /// - Parameter configURL: Location of `daemon.json`, whose sibling files are protected.
+    /// - Returns: The path with every symbolic link resolved.
+    public static func validatePath(_ rawPath: String, config: DaemonConfig, configURL: URL? = nil) throws -> URL {
         let expanded = DaemonConfigStore.expandPath(rawPath)
         guard !expanded.isEmpty else {
             throw DaemonError.invalidArgument("File transfer path must not be empty.")
         }
+        // `resolvingSymlinksInPath` leaves components that do not exist as they are, so this
+        // also works for a new file. The last component must be resolved too: a link inside an
+        // allowed folder could otherwise point anywhere.
         let url = URL(fileURLWithPath: expanded).standardizedFileURL
-        let allowedRoots = RemoteHostPathBrowser.effectiveAllowedRoots(for: config)
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        var resolved = parent.appendingPathComponent(url.lastPathComponent)
+        if let link = try? FileManager.default.destinationOfSymbolicLink(atPath: resolved.path) {
+            let target = (link.hasPrefix("/") ? URL(fileURLWithPath: link) : parent.appendingPathComponent(link))
+                .standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
+            // A dangling link resolves to itself. Writing through it would create its target.
+            guard FileManager.default.fileExists(atPath: target.path) else {
+                throw DaemonError.unauthorized("Transfer path '\(resolved.path)' is a broken symbolic link.")
+            }
+            resolved = target
+        }
 
-        // Resolve parent directory symlinks so uploads to a not-yet-existing file still validate cleanly.
-        let parentResolved = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-        let candidatePath = parentResolved.appendingPathComponent(url.lastPathComponent).path
-
-        let isAllowed = allowedRoots.contains { root in
-            let rootNorm = URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path
-            return candidatePath == rootNorm
-                || candidatePath.hasPrefix(rootNorm.hasSuffix("/") ? rootNorm : rootNorm + "/")
+        let isAllowed = RemoteHostPathBrowser.effectiveAllowedRoots(for: config).contains { root in
+            contains(root: URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path, resolved.path)
         }
         guard isAllowed else {
-            throw DaemonError.unauthorized("Transfer path '\(candidatePath)' is outside the daemon's allowed browse roots.")
+            throw DaemonError.unauthorized("Transfer path '\(resolved.path)' is outside the daemon's allowed browse roots.")
         }
-        return URL(fileURLWithPath: candidatePath)
+        let isProtected = protectedPaths(config: config, configURL: configURL).contains {
+            contains(root: $0, resolved.path)
+        }
+        guard !isProtected else {
+            throw DaemonError.unauthorized("Transfer path '\(resolved.path)' belongs to the daemon's own configuration and keys.")
+        }
+        return resolved
+    }
+
+    /// Validates a path that a client with `role` wants to read.
+    ///
+    /// Without configured roots the root is the whole home folder, with SSH keys and browser
+    /// profiles in it. A `read_only` client may therefore read files only from folders that the
+    /// owner listed in `allowed_browse_roots`.
+    public static func validateDownloadPath(
+        _ rawPath: String,
+        config: DaemonConfig,
+        configURL: URL? = nil,
+        role: AdminRole
+    ) throws -> URL {
+        let hasConfiguredRoots = config.remoteManagement.allowedBrowseRoots.contains {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard role == .admin || hasConfiguredRoots else {
+            throw DaemonError.unauthorized(
+                "File downloads require the 'admin' role unless 'allowed_browse_roots' is set in the daemon configuration."
+            )
+        }
+        return try validatePath(rawPath, config: config, configURL: configURL)
+    }
+
+    /// Files and folders that hold the daemon's configuration, keys and secrets. No role can
+    /// transfer them: whoever has the identity key can pose as this daemon.
+    private static func protectedPaths(config: DaemonConfig, configURL: URL?) -> [String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        // Whole folders that only AfterTalk uses.
+        var urls = [
+            home.appendingPathComponent(".config/aftertalk"),
+            home.appendingPathComponent("Library/Application Support/AfterTalk"),
+            home.appendingPathComponent("Library/Application Support/AfterTalkGUI"),
+        ]
+        if let xdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"], !xdg.isEmpty {
+            urls.append(URL(fileURLWithPath: DaemonConfigStore.expandPath(xdg)).appendingPathComponent("aftertalk"))
+        }
+        // A configuration elsewhere may share its folder with other files, so protect by name.
+        let configFile = configURL ?? DaemonConfigStore.defaultConfigURL()
+        let folder = configFile.deletingLastPathComponent()
+        urls.append(configFile)
+        urls.append(folder.appendingPathComponent(configFile.lastPathComponent + ".lock"))
+        urls.append(DaemonConfigStore.statusFileURL(for: config, configURL: configFile))
+        for name in [
+            "daemon-identity.json", "client-identity.json", "credentials.enc", "credentials.enc.lock",
+            "credentials.key", "lan-tls-cert.pem", "lan-tls-key.pem",
+        ] {
+            urls.append(folder.appendingPathComponent(name))
+        }
+        let lan = config.remoteManagement.lanFallback
+        for custom in [config.credentialsPath, config.credentialsKeyPath, lan.privateKeyPath] {
+            if let custom, !custom.isEmpty {
+                urls.append(URL(fileURLWithPath: DaemonConfigStore.expandPath(custom)))
+            }
+        }
+        return urls.map { $0.resolvingSymlinksInPath().standardizedFileURL.path }
+    }
+
+    /// Whether `path` is `root` or lies below it.
+    private static func contains(root: String, _ path: String) -> Bool {
+        #if os(macOS)
+        // The default macOS file system ignores case, so "DAEMON.JSON" is the same file.
+        let root = root.lowercased(), path = path.lowercased()
+        #endif
+        return path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
     }
 
     // MARK: - Daemon-Side Channel Handlers
 
     /// Handles an incoming `.fileUpload` binary tunnel channel on the daemon host,
     /// streaming received chunks to a temp file and atomically moving into place on EOF.
-    public static func acceptUpload(
+    ///
+    /// The file replaces an existing one only after an explicit `.eof` and, when the client
+    /// announced them, a matching `total_bytes` and `sha256`. A closed channel or a lost
+    /// connection discards the upload.
+    static func acceptUpload(
         channel: BinaryTunnelChannel,
         request: BinaryTunnelOpenRequest,
-        config: DaemonConfig,
+        dispatcher: RemoteAdminDispatcher,
         role: AdminRole
-    ) -> BinaryTunnelOpenAck {
+    ) async -> BinaryTunnelOpenAck {
         guard role == .admin else {
             return BinaryTunnelOpenAck(ok: false, error: "File uploads require the 'admin' role.")
         }
         guard let rawPath = request.params["path"]?.stringValue else {
             return BinaryTunnelOpenAck(ok: false, error: "Missing required 'path' parameter for file_upload.")
         }
-        let destURL: URL
+        let writer: StagedFileWriter
+        let expectedBytes: UInt64?
         do {
-            destURL = try validatePath(rawPath, config: config)
+            expectedBytes = try DaemonServiceConfigParser.optionalInteger(
+                request.params["total_bytes"], "total_bytes", in: 0...UInt64(Int.max)
+            )
+            writer = StagedFileWriter(destination: try await dispatcher.validateWritablePath(rawPath))
         } catch {
             return BinaryTunnelOpenAck(ok: false, error: error.localizedDescription)
         }
-
-        let expectedSHA256 = request.params["sha256"]?.stringValue?.lowercased()
-        let tempURL = destURL.deletingLastPathComponent()
-            .appendingPathComponent(".\(destURL.lastPathComponent).aftupload.\(UUID().uuidString)")
+        let expectedSHA256 = request.params["sha256"]?.stringValue
 
         Task {
             do {
-                try await runFileIO {
-                    let fm = FileManager.default
-                    try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    guard fm.createFile(atPath: tempURL.path, contents: nil) else {
-                        throw DaemonError.operationFailed("Cannot create temporary upload file '\(tempURL.path)'.")
-                    }
+                try await writer.open(expectedByteCount: expectedBytes)
+                for await chunk in channel.incoming {
+                    try await writer.write(chunk)
                 }
-                let handle = try await runFileIO { try FileHandle(forWritingTo: tempURL) }
-                var hasher = SHA256()
-                var total: UInt64 = 0
-                do {
-                    for await chunk in channel.incoming {
-                        hasher.update(data: chunk)
-                        total += UInt64(chunk.count)
-                        try await runFileIO {
-                            try handle.write(contentsOf: chunk)
-                        }
-                    }
-                    try await runFileIO {
-                        try handle.synchronize()
-                        try handle.close()
-                    }
-                } catch {
-                    try? await runFileIO { try? handle.close() }
-                    try? FileManager.default.removeItem(at: tempURL)
-                    await channel.sendError(error.localizedDescription)
-                    return
+                guard await channel.receivedEOF() else {
+                    throw DaemonError.operationFailed("Upload ended before the file was complete.")
                 }
-
-                let actualSHA = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-                if let expected = expectedSHA256, !expected.isEmpty, expected != actualSHA {
-                    try? FileManager.default.removeItem(at: tempURL)
-                    await channel.sendError("SHA-256 mismatch on uploaded file (expected \(expected), got \(actualSHA)).")
-                    return
-                }
-
-                try await runFileIO {
-                    let fm = FileManager.default
-                    if fm.fileExists(atPath: destURL.path) {
-                        _ = try fm.replaceItemAt(destURL, withItemAt: tempURL)
-                    } else {
-                        try fm.moveItem(at: tempURL, to: destURL)
-                    }
-                }
+                let summary = try await writer.commit(expectedByteCount: expectedBytes, expectedSHA256: expectedSHA256)
 
                 // Send final CBOR summary frame back over the channel, then EOF.
-                let summary = ChunkedTransferSummary(path: destURL.path, bytesTransferred: total, sha256Hex: actualSHA)
                 if let summaryBytes = try? CBORCodableEncoder().encode(summary) {
                     try? await channel.send(summaryBytes)
                 }
                 try? await channel.sendEOF()
             } catch {
-                try? FileManager.default.removeItem(at: tempURL)
+                await writer.discard()
                 await channel.sendError(error.localizedDescription)
             }
         }
 
         return BinaryTunnelOpenAck(
             ok: true,
-            metadata: ["destination": .string(destURL.path)]
+            metadata: ["destination": .string(writer.destination.path)]
         )
     }
 
     /// Handles an incoming `.fileDownload` binary tunnel channel on the daemon host,
-    /// streaming file chunks with flow control and returning total size + SHA-256 in metadata.
-    public static func acceptDownload(
+    /// streaming file chunks with flow control and returning total size in metadata.
+    static func acceptDownload(
         channel: BinaryTunnelChannel,
         request: BinaryTunnelOpenRequest,
-        config: DaemonConfig
-    ) -> BinaryTunnelOpenAck {
+        dispatcher: RemoteAdminDispatcher,
+        role: AdminRole
+    ) async -> BinaryTunnelOpenAck {
         guard let rawPath = request.params["path"]?.stringValue else {
             return BinaryTunnelOpenAck(ok: false, error: "Missing required 'path' parameter for file_download.")
         }
         let sourceURL: URL
+        let fileSize: UInt64
         do {
-            sourceURL = try validatePath(rawPath, config: config)
+            sourceURL = try await dispatcher.validateReadablePath(rawPath, role: role)
+            fileSize = try await runFileIO { try regularFileSize(at: sourceURL) }
         } catch {
             return BinaryTunnelOpenAck(ok: false, error: error.localizedDescription)
         }
-
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: sourceURL.path, isDirectory: &isDir), !isDir.boolValue else {
-            return BinaryTunnelOpenAck(ok: false, error: "File not found or is a directory: \(sourceURL.path)")
-        }
-        let fileSize = (try? FileManager.default.attributesOfItem(atPath: sourceURL.path)[.size] as? NSNumber)?.uint64Value ?? 0
 
         Task {
             do {
@@ -208,6 +255,16 @@ public enum ChunkedFileTransfer {
                 "total_bytes": .int(Int(clamping: fileSize)),
             ]
         )
+    }
+
+    /// Size of a regular file. Folders, devices and FIFOs are refused, as reading one of the
+    /// latter may never end.
+    static func regularFileSize(at url: URL) throws -> UInt64 {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw DaemonError.operationFailed("File not found or not a regular file: \(url.path)")
+        }
+        return (attributes[.size] as? NSNumber)?.uint64Value ?? 0
     }
 
     // MARK: - Client-Side Streaming API
@@ -256,21 +313,28 @@ public enum ChunkedFileTransfer {
         for await part in channel.incoming {
             summaryData.append(part)
         }
-        if let err = await channel.lastError() {
-            throw DaemonError.operationFailed(err)
+        let complete = await channel.receivedEOF()
+        let remoteError = await channel.lastError()
+        await channel.close()
+        if let remoteError {
+            throw DaemonError.operationFailed(remoteError)
         }
         let localSHA = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        if !summaryData.isEmpty,
-           let summary = try? CBORCodableDecoder().decode(ChunkedTransferSummary.self, from: summaryData) {
-            guard summary.sha256Hex.lowercased() == localSHA else {
-                throw DaemonError.operationFailed("Upload SHA-256 mismatch: local=\(localSHA), remote=\(summary.sha256Hex)")
-            }
-            return summary
+        // Only the summary shows that the daemon stored the file. A closed channel without one
+        // means the upload was lost.
+        guard complete,
+              let summary = try? CBORCodableDecoder().decode(ChunkedTransferSummary.self, from: summaryData) else {
+            throw DaemonError.operationFailed("The connection closed before the daemon confirmed the upload.")
         }
-        return ChunkedTransferSummary(path: remotePath, bytesTransferred: sent, sha256Hex: localSHA)
+        guard summary.sha256Hex.lowercased() == localSHA else {
+            throw DaemonError.operationFailed("Upload SHA-256 mismatch: local=\(localSHA), remote=\(summary.sha256Hex)")
+        }
+        return summary
     }
 
     /// Streams a remote file from `remotePath` on the daemon host to `localURL` with SHA-256 digest.
+    ///
+    /// An existing file at `localURL` is replaced only when the whole file has arrived.
     public static func downloadFile(
         fromRemotePath remotePath: String,
         toLocalURL localURL: URL,
@@ -283,41 +347,45 @@ public enum ChunkedFileTransfer {
         )
         let totalBytes = UInt64(max(0, ack.metadata["total_bytes"]?.intValue ?? 0))
 
-        try await runFileIO {
-            let fm = FileManager.default
-            try fm.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard fm.createFile(atPath: localURL.path, contents: nil) else {
-                throw DaemonError.operationFailed("Cannot create local file '\(localURL.path)'.")
-            }
-        }
-        let handle = try await runFileIO { try FileHandle(forWritingTo: localURL) }
-        var hasher = SHA256()
-        var received: UInt64 = 0
+        let writer = StagedFileWriter(destination: localURL)
         do {
+            try await writer.open()
+            var received: UInt64 = 0
             for await chunk in channel.incoming {
-                hasher.update(data: chunk)
-                try await runFileIO { try handle.write(contentsOf: chunk) }
+                try await writer.write(chunk)
                 received += UInt64(chunk.count)
                 onProgress?(received, totalBytes)
             }
-            try await runFileIO {
-                try handle.synchronize()
-                try handle.close()
+            if let err = await channel.lastError() {
+                throw DaemonError.operationFailed(err)
             }
+            guard await channel.receivedEOF() else {
+                throw DaemonError.operationFailed("The connection closed before the download was complete.")
+            }
+            // More than `total_bytes` is fine: a log file may grow while it is being read.
+            guard received >= totalBytes else {
+                throw DaemonError.operationFailed("The download is incomplete: \(received) of \(totalBytes) bytes arrived.")
+            }
+            let summary = try await writer.commit(expectedByteCount: nil, expectedSHA256: nil)
+            await channel.close()
+            return summary
         } catch {
-            try? await runFileIO { try? handle.close() }
+            await writer.discard()
             await channel.close()
             throw error
         }
-
-        if let err = await channel.lastError() {
-            throw DaemonError.operationFailed(err)
-        }
-        let shaHex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        return ChunkedTransferSummary(path: localURL.path, bytesTransferred: received, sha256Hex: shaHex)
     }
 
-    private static func runFileIO<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    /// Runs a call that may block for long, such as `getaddrinfo`, without holding up file I/O.
+    static func runBlocking<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                cont.resume(with: Result { try work() })
+            }
+        }
+    }
+
+    static func runFileIO<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { cont in
             ioQueue.async {
                 do {

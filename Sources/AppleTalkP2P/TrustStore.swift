@@ -7,7 +7,10 @@
 public import Foundation
 public import AFPServer
 public import AppleTalkRouter
+import Logging
 import Utilities
+
+private let trustLogger = Logger(label: "com.codebutler.aftertalk.p2p.trust")
 
 // MARK: - Visibility & Privacy Policies
 
@@ -314,11 +317,26 @@ public final class TrustStore: @unchecked Sendable {
         var blockedPeers: [BlockedPeerRecord] = []
         var inviteTokens: [OneTimeInviteToken] = []
         var ignoredCooldownUntil: [String: Date] = [:]
+        /// Newest inbox message handled per sender.
+        var inboxMarks: [String: InboxMark] = [:]
     }
+
+    /// The newest `timestamp` handled from one sender, with the signatures seen at that second.
+    private struct InboxMark: Codable {
+        var timestamp: Int64
+        var signatures: [String]
+    }
+
+    /// Most requests waiting for a decision. When it is reached the oldest one is dropped.
+    static let maxPendingIncomingRequests = 100
+    /// Most senders remembered for replay detection.
+    private static let maxInboxMarks = 2000
 
     private let lock = NSLock()
     private let storageURL: URL?
     private var state = PersistedState()
+    private var loadError: String?
+    private var saveError: String?
 
     public static var defaultStorageURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -330,6 +348,11 @@ public final class TrustStore: @unchecked Sendable {
     public init(storageURL: URL? = defaultStorageURL) {
         self.storageURL = storageURL
         load()
+    }
+
+    /// Why the store on disk could not be read or written, or nil when it is up to date.
+    public var lastStorageError: String? {
+        lock.withLock { saveError ?? loadError }
     }
 
     // MARK: - Queries
@@ -396,6 +419,41 @@ public final class TrustStore: @unchecked Sendable {
         return token
     }
 
+    // MARK: - Inbox Replay Protection
+
+    /// Records a verified Trust Inbox message as handled.
+    ///
+    /// Relays keep inbox messages for a week and deliver them again at every start, so a message
+    /// is handled only once, and never after a newer one from the same sender: an old
+    /// `trust_revoked` must not undo a later approval.
+    ///
+    /// - Returns: false if the message was handled before or is older than the last handled one.
+    public func markInboxMessageHandled(peerID: String, timestamp: Int64, signatureHex: String) -> Bool {
+        let key = peerID.lowercased()
+        let signature = signatureHex.lowercased()
+        return lock.withLock {
+            var marks = state.inboxMarks
+            if let mark = marks[key], timestamp <= mark.timestamp {
+                guard timestamp == mark.timestamp, !mark.signatures.contains(signature),
+                      mark.signatures.count < 16 else { return false }
+                marks[key]?.signatures.append(signature)
+            } else {
+                marks[key] = InboxMark(timestamp: timestamp, signatures: [signature])
+            }
+            if marks.count > Self.maxInboxMarks {
+                // Forget the oldest strangers first. Known peers stay.
+                let known = Set(state.trustedPeers.map(\.peerID) + state.pendingRequests.map(\.peerID))
+                let strangers = marks.filter { !known.contains($0.key) && $0.key != key }
+                if let oldest = strangers.min(by: { $0.value.timestamp < $1.value.timestamp }) {
+                    marks.removeValue(forKey: oldest.key)
+                }
+            }
+            state.inboxMarks = marks
+            persistLocked()
+            return true
+        }
+    }
+
     // MARK: - Trust Request Lifecycle
 
     public func recordOutgoingRequest(
@@ -437,6 +495,9 @@ public final class TrustStore: @unchecked Sendable {
 
     /// Process an incoming signed Trust Request, enforcing blocklist, 24h ignore cooldown,
     /// privacy policy, and one-time invite auto-approval.
+    ///
+    /// - Parameter viaDirectory: the sender says it found this node in the public Directory;
+    ///   such requests are ignored under `.codesAndInvitesOnly`.
     public func recordIncomingRequest(
         peerID: String,
         encryptionPublicKeyHex: String,
@@ -445,6 +506,7 @@ public final class TrustStore: @unchecked Sendable {
         note: String,
         inviteToken: String?,
         privacyPolicy: RequestPrivacyPolicy,
+        viaDirectory: Bool = false,
         now: Date = Date()
     ) -> IncomingRequestDisposition {
         let key = peerID.lowercased()
@@ -502,6 +564,9 @@ public final class TrustStore: @unchecked Sendable {
             if privacyPolicy == .paused {
                 return .ignored(reason: "Incoming requests are paused.")
             }
+            if privacyPolicy == .codesAndInvitesOnly && viaDirectory {
+                return .ignored(reason: "Only requests by peer code or invite link are accepted.")
+            }
 
             // Deduplicate: at most 1 pending incoming request per pubkey
             if let existingIdx = state.pendingRequests.firstIndex(where: { $0.peerID == key && $0.direction == .incoming }) {
@@ -526,6 +591,11 @@ public final class TrustStore: @unchecked Sendable {
                 draftPermissions: .defaultTrusted,
                 inviteToken: inviteToken
             )
+            // Newest first, so the last incoming entry is the oldest.
+            if state.pendingRequests.count(where: { $0.direction == .incoming }) >= Self.maxPendingIncomingRequests,
+               let oldest = state.pendingRequests.lastIndex(where: { $0.direction == .incoming }) {
+                state.pendingRequests.remove(at: oldest)
+            }
             state.pendingRequests.insert(req, at: 0)
             persistLocked()
             return .queued(req)
@@ -707,22 +777,32 @@ public final class TrustStore: @unchecked Sendable {
     // MARK: - Persistence
 
     private func load() {
-        guard let url = storageURL,
-              FileManager.default.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(PersistedState.self, from: data) else {
-            return
+        guard let url = storageURL, FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            state = try JSONDecoder().decode(PersistedState.self, from: Data(contentsOf: url))
+        } catch {
+            // Keep the damaged file: the next save would otherwise destroy the blocklist and
+            // the trusted peers for good.
+            let kept = url.appendingPathExtension("unreadable")
+            try? FileManager.default.removeItem(at: kept)
+            try? FileManager.default.moveItem(at: url, to: kept)
+            loadError = "Could not read '\(url.path)' (\(error.localizedDescription)); it was kept as '\(kept.lastPathComponent)'."
+            trustLogger.error("\(loadError ?? "")")
         }
-        state = decoded
     }
 
     private func persistLocked() {
         guard let url = storageURL else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(state) {
-            try? data.writeAtomicallyIfSupported(to: url)
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            // The file holds live invite tokens.
+            try PrivateFile.write(encoder.encode(state), to: url)
+            saveError = nil
+        } catch {
+            saveError = "Could not save '\(url.path)': \(error.localizedDescription)"
+            trustLogger.error("\(saveError ?? "")")
         }
     }
 }

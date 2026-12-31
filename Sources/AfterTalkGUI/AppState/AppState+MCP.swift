@@ -79,6 +79,8 @@ extension AppState {
             case .getInfo: return "get_info"
             case .connectionInfo: return "connection_info"
             case .errorAlert: return "error_alert"
+            case .cleartextPassword: return "cleartext_password_alert"
+            case .closeDuringTransfer: return "close_during_transfer_alert"
             case .widgetGallery: return "widget_gallery"
             case .settings: return "settings"
             case .appleShareActivity: return "appleshare_activity"

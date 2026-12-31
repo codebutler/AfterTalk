@@ -104,19 +104,24 @@ public struct DaemonSupervisorOptions: Sendable, Equatable {
     public var defaultTransportType: String?
     public var defaultReceiveInterface: String?
     public var afterTalkVersion: String
+    /// Where shared folders keep file IDs, comments and attributes between runs
+    /// (``AFPServerConfig/volumeStateDirectory``); nil keeps them in memory.
+    public var volumeStateDirectory: URL?
 
     public init(
         useXPC: Bool = false,
         defaultInterface: String? = nil,
         defaultTransportType: String? = nil,
         defaultReceiveInterface: String? = nil,
-        afterTalkVersion: String = "1.0.0"
+        afterTalkVersion: String = "1.0.0",
+        volumeStateDirectory: URL? = nil
     ) {
         self.useXPC = useXPC
         self.defaultInterface = defaultInterface
         self.defaultTransportType = defaultTransportType
         self.defaultReceiveInterface = defaultReceiveInterface
         self.afterTalkVersion = afterTalkVersion
+        self.volumeStateDirectory = volumeStateDirectory
     }
 }
 
@@ -205,6 +210,9 @@ public actor DaemonSupervisor {
     private var services: [String: ManagedServiceEntry] = [:]
     private var failedServices: [String: (kind: DaemonServiceKind, error: String)] = [:]
     private var nextServiceNumber: Int = 1
+    /// Service IDs whose start is still in progress. A start suspends many times before the
+    /// service appears in ``services``, so the ID is reserved here before the first suspension.
+    private var startingServiceIDs: Set<String> = []
 
     // MARK: - Lazy P2P Manager
 
@@ -232,6 +240,30 @@ public actor DaemonSupervisor {
     ) {
         if let onServiceChanged { self.onServiceChanged = onServiceChanged }
         if let onPacketCaptured { self.onPacketCaptured = onPacketCaptured }
+    }
+
+    /// Ports of this daemon's AFP, LPR, Retro Proxy and TLS bridge services, for the MacIP
+    /// gateway and PPP dial-in. Services declared in `daemon.json` count before they run, because the gateway may
+    /// start first. A service that is started by hand later is not included.
+    func macServicePorts() async -> [UInt16] {
+        var ports = Set<UInt16>()
+        for service in config.services where service.enabled {
+            ports.formUnion(DaemonServiceConfigParser.macServicePorts(kind: service.kind, service.config))
+        }
+        for entry in services.values {
+            switch entry.handle {
+            case .afpServer(let server, _, _):
+                if let port = await server.boundTCPPort { ports.insert(port) }
+            case .printServer(_, let lprServer?, _, _, _):
+                ports.insert(await lprServer.boundPort)
+            case .retroProxy:
+                ports.formUnion(DaemonServiceConfigParser.macServicePorts(kind: entry.kind, entry.rawConfig))
+            default:
+                break
+            }
+        }
+        ports.remove(0)
+        return ports.sorted()
     }
 
     // MARK: - Declarative Supervision (`daemon.json`)
@@ -452,8 +484,26 @@ public actor DaemonSupervisor {
             throw DaemonError.operationFailed("Daemon supervisor is shutting down.")
         }
         let lowerKind = kind.lowercased()
-        let sid = serviceID ?? "\(lowerKind)_\(nextServiceNumber)"
-        nextServiceNumber += 1
+        let sid: String
+        if let serviceID {
+            sid = serviceID
+        } else {
+            while services["\(lowerKind)_\(nextServiceNumber)"] != nil
+                    || startingServiceIDs.contains("\(lowerKind)_\(nextServiceNumber)") {
+                nextServiceNumber += 1
+            }
+            sid = "\(lowerKind)_\(nextServiceNumber)"
+            nextServiceNumber += 1
+        }
+        // Replacing the registry entry of a running service would leave its listener open with
+        // no way to stop it, so an ID that is in use is refused.
+        guard services[sid] == nil, !startingServiceIDs.contains(sid) else {
+            throw DaemonError.operationFailed(
+                "A service with ID '\(sid)' is already running or starting. Stop or restart it, or choose another ID."
+            )
+        }
+        startingServiceIDs.insert(sid)
+        defer { startingServiceIDs.remove(sid) }
         let cfg = rawCfg ?? [:]
         let effectiveDefaultInterface = options.defaultInterface ?? self.config.defaultInterface
 
@@ -553,7 +603,15 @@ public actor DaemonSupervisor {
                     autoRestoreTypeCreator: vol.autoRestoreTypeCreator
                 )
             }
-            let server = try await AFPServerCore(config: parsed.config, volumes: volumes)
+            var serverConfig = parsed.config
+            serverConfig.volumeStateDirectory = options.volumeStateDirectory
+            for (idx, vol) in parsed.volumes.enumerated() {
+                serverConfig.volumeAccess[UInt16(idx + 1)] = AFPVolumeAccess(
+                    guestAllowed: serverConfig.allowGuest,
+                    guestReadOnly: vol.guestReadOnly
+                )
+            }
+            let server = try await AFPServerCore(config: serverConfig, volumes: volumes)
             let startErrorBox = DaemonStartErrorBox()
             let task = Task<Void, Never> {
                 do {
@@ -738,7 +796,7 @@ public actor DaemonSupervisor {
             )
 
         case "macip":
-            let parsed = try DaemonServiceConfigParser.parseMacIP(cfg)
+            let parsed = try DaemonServiceConfigParser.parseMacIP(cfg, serviceHostPorts: await macServicePorts())
             let tx = try resolveAppleTalkTransport(parsed.transportSpec)
             let opened = try await openDatagramIO(transport: tx, replySocket: parsed.config.socket, isServerNode: true)
             let gw = MacIPGateway(io: opened.io, interface: opened.interface, ownsIO: false, configuration: parsed.config)
@@ -828,7 +886,9 @@ public actor DaemonSupervisor {
             )
 
         case "arap":
-            let parsed = try DaemonServiceConfigParser.parseARAP(cfg, credentialStore: credentialStore)
+            let parsed = try DaemonServiceConfigParser.parseARAP(
+                cfg, credentialStore: credentialStore, serviceHostPorts: await macServicePorts()
+            )
             var attachedRouter: AppleTalkRouter? = nil
             if let routerID = parsed.routerServiceID,
                let entry = services[routerID],
@@ -986,7 +1046,7 @@ public actor DaemonSupervisor {
             packetBuffer.isCapturing = false
         case .afpServer(let server, let task, _):
             if let grace = graceSeconds, grace > 0 {
-                await server.stop(grace: .seconds(grace), message: message)
+                await server.stop(grace: .seconds(min(grace, 86_400)), message: message)
             } else {
                 await server.stop()
             }
@@ -1142,7 +1202,7 @@ public actor DaemonSupervisor {
         case .arap(let arap):
             return DaemonServiceSnapshots.encodeARAPSnapshot(await arap.snapshot(), serviceID: serviceID)
         case .adspBridge(_, let summary):
-            return .object(["service_id": .string(serviceID), "kind": .string("adsp_bridge"), "config": summary])
+            return .object(["service_id": .string(serviceID), "kind": .string("adsp_bridge"), "config": DaemonSecretRedactor.redact(summary)])
         case .backup(let manager):
             let snap = await manager.snapshot()
             return .object([
@@ -1220,7 +1280,7 @@ public actor DaemonSupervisor {
             ])
         }
         if serviceID.lowercased() == "backup" && lowerAction == "list_snapshots" {
-            guard let rawDest = (p["destination"]?.stringValue ?? p["dest"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard let rawDest = p["destination"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !rawDest.isEmpty else {
                 throw DaemonError.invalidArgument("'destination' is required for stateless backup list_snapshots.")
             }
@@ -1244,7 +1304,7 @@ public actor DaemonSupervisor {
             return .object(["service_id": .string(serviceID), "action": .string("clear"), "ok": .bool(true)])
 
         case (.packetMonitor, "select_packet"):
-            let pid = p["packet_id"]?.intValue.map { UInt64(max(0, $0)) }
+            let pid = try DaemonServiceConfigParser.optionalInteger(p["packet_id"], "packet_id", in: 0...UInt64(Int.max)) as UInt64?
             selectPacket(id: pid)
             await onServiceChanged?("packets")
             return .object(["service_id": .string(serviceID), "selected_packet_id": pid.map { .int(Int($0)) } ?? .null])
@@ -1282,6 +1342,7 @@ public actor DaemonSupervisor {
                     "legacy_volume_cap": .string(v.legacyVolumeSizeCap.rawValue),
                     "fix_a_fork": .bool(v.autoRestoreTypeCreator),
                     "p2p_audience": .string(v.access.p2pAudience.rawValue),
+                    "guest_write": .bool(!v.access.guestReadOnly),
                 ]
                 if v.isRemoteAFP, let cfg = v.remoteAFPConfig {
                     dict["remote_afp"] = .object([
@@ -1301,6 +1362,8 @@ public actor DaemonSupervisor {
             let explicitKind = p["kind"]?.stringValue?.lowercased()
             let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
             let allowGuest = await server.config.allowGuest
+            // Guests can only read unless the caller asks for more, as in the configuration file.
+            let guestWrite = p["guest_write"]?.boolValue ?? false
 
             if explicitKind == "remote_afp" || explicitKind == "proxy" || p["host"] != nil || p["url"] != nil {
                 let parsedProxy = try DaemonServiceConfigParser.parseProxyVolumeValue(.object(p), credentialStore: credentialStore)
@@ -1316,7 +1379,7 @@ public actor DaemonSupervisor {
                     macEncoding: await server.config.macEncoding,
                     unicodeNormalization: await server.config.unicodeNormalization
                 )
-                let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: proxyVol.isReadOnly, p2pAudience: audience)
+                let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: proxyVol.isReadOnly || !guestWrite, p2pAudience: audience)
                 await server.addVolume(proxyVol, access: access)
                 return .object([
                     "service_id": .string(serviceID),
@@ -1390,7 +1453,7 @@ public actor DaemonSupervisor {
             let name = rawName.isEmpty ? (fallbackName.isEmpty ? "Shared" : fallbackName) : rawName
             let readOnly = p["read_only"]?.boolValue ?? false
             let timeMachine = (p["time_machine"]?.boolValue ?? false) && !readOnly
-            let quotaMB: UInt64? = p["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
+            let quotaMB: UInt64? = try DaemonServiceConfigParser.quotaMegabytes(p["quota_mb"])
             let legacyCap: AFPLegacyVolumeSizeCap
             if let rawCap = p["legacy_volume_cap"]?.stringValue {
                 guard let parsedCap = AFPLegacyVolumeSizeCap.parse(rawCap) else {
@@ -1400,7 +1463,7 @@ public actor DaemonSupervisor {
             } else {
                 legacyCap = .none
             }
-            let fixAFork = p["fix_a_fork"]?.boolValue ?? p["auto_restore_type_creator"]?.boolValue ?? false
+            let fixAFork = p["fix_a_fork"]?.boolValue ?? false
             let vid = await server.allocateVolumeID()
             let vol = LocalFilesystemVolume(
                 name: name,
@@ -1414,7 +1477,7 @@ public actor DaemonSupervisor {
                 unicodeNormalization: await server.config.unicodeNormalization,
                 autoRestoreTypeCreator: fixAFork
             )
-            let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: readOnly, p2pAudience: audience)
+            let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: readOnly || !guestWrite, p2pAudience: audience)
             await server.addVolume(vol, access: access)
             return .object([
                 "service_id": .string(serviceID),
@@ -1465,11 +1528,7 @@ public actor DaemonSupervisor {
             let newTimeMachine = p["time_machine"]?.boolValue
             let newQuotaMB: UInt64??
             if p.keys.contains("quota_mb") {
-                if let q = p["quota_mb"]?.intValue, q > 0 {
-                    newQuotaMB = .some(UInt64(q))
-                } else {
-                    newQuotaMB = .some(nil)
-                }
+                newQuotaMB = .some(try DaemonServiceConfigParser.quotaMegabytes(p["quota_mb"]))
             } else {
                 newQuotaMB = nil
             }
@@ -1482,10 +1541,12 @@ public actor DaemonSupervisor {
             } else {
                 newLegacyCap = nil
             }
-            let newFixAFork = p["fix_a_fork"]?.boolValue ?? p["auto_restore_type_creator"]?.boolValue
+            let newFixAFork = p["fix_a_fork"]?.boolValue
             let newAudience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:))
             var access = snap.access
-            if let newReadOnly { access.guestReadOnly = newReadOnly }
+            // Without an explicit `guest_write`, guests keep write access only if they have it now.
+            let guestWrite = p["guest_write"]?.boolValue ?? !access.guestReadOnly
+            access.guestReadOnly = (newReadOnly ?? snap.isReadOnly) || !guestWrite
             if let newAudience { access.p2pAudience = newAudience }
             let updated = await server.updateVolume(
                 volumeID: snap.volumeID,
@@ -1519,17 +1580,17 @@ public actor DaemonSupervisor {
             return .object(["service_id": .string(serviceID), "disconnected_peer": .string(pid), "ok": .bool(true)])
 
         case (.afpServer(let server, _, _), "disconnect_session"):
-            guard let sessionIDInt = p["session_id"]?.intValue else {
+            guard let sessionID: UInt32 = try DaemonServiceConfigParser.optionalInteger(p["session_id"], "session_id") else {
                 throw DaemonError.invalidArgument("'session_id' (integer) is required for disconnect_session.")
             }
-            let grace = p["grace_seconds"]?.intValue
+            let grace: Int? = try DaemonServiceConfigParser.optionalInteger(p["grace_seconds"], "grace_seconds", in: 0...86_400)
             let msg = p["message"]?.stringValue
             let ok = await server.disconnectSession(
-                id: UInt32(max(0, sessionIDInt)),
-                grace: grace.map { .seconds(max(0, $0)) } ?? .zero,
+                id: sessionID,
+                grace: grace.map { .seconds($0) } ?? .zero,
                 message: msg
             )
-            return .object(["service_id": .string(serviceID), "disconnected_session_id": .int(sessionIDInt), "ok": .bool(ok)])
+            return .object(["service_id": .string(serviceID), "disconnected_session_id": .int(Int(sessionID)), "ok": .bool(ok)])
 
         case (.afpServer(let server, _, _), "cancel_shutdown"):
             let msg = p["message"]?.stringValue
@@ -1597,7 +1658,7 @@ public actor DaemonSupervisor {
             let updated = RetroHTTPProxyConfiguration(
                 bindHost: current.bindHost,
                 port: current.port,
-                transformMode: p["mode"] != nil || p["transform_mode"] != nil || p["transform"] != nil ? parsed.httpConfig.transformMode : current.transformMode,
+                transformMode: p["mode"] != nil || p["transform_mode"] != nil ? parsed.httpConfig.transformMode : current.transformMode,
                 upgradeHTTPToHTTPS: p["upgrade_http_to_https"]?.boolValue ?? current.upgradeHTTPToHTTPS,
                 waybackDate: p["wayback_date"] != nil ? parsed.httpConfig.waybackDate : current.waybackDate,
                 transcodeModernImages: p["transcode_modern_images"]?.boolValue ?? current.transcodeModernImages,
@@ -1679,17 +1740,19 @@ public actor DaemonSupervisor {
                 throw DaemonError.invalidArgument("'job_id' is required for run_now.")
             }
             let dryRun = p["dry_run"]?.boolValue ?? false
-            let pw = DaemonServiceConfigParser.resolveSecret(
+            let pw = try DaemonServiceConfigParser.resolveConfiguredSecret(
                 literal: p["password"]?.stringValue,
                 secretKey: p["password_secret"]?.stringValue,
                 envVar: p["password_env"]?.stringValue,
-                credentialStore: credentialStore
+                credentialStore: credentialStore,
+                field: "password"
             )
-            let vpw = DaemonServiceConfigParser.resolveSecret(
+            let vpw = try DaemonServiceConfigParser.resolveConfiguredSecret(
                 literal: p["volume_password"]?.stringValue,
                 secretKey: p["volume_password_secret"]?.stringValue,
                 envVar: p["volume_password_env"]?.stringValue,
-                credentialStore: credentialStore
+                credentialStore: credentialStore,
+                field: "volume_password"
             )
             let creds: AFPBackupCredentials? = (pw != nil || vpw != nil)
                 ? AFPBackupCredentials(password: pw, volumePassword: vpw)
@@ -1719,7 +1782,7 @@ public actor DaemonSupervisor {
                     "snapshots": DaemonValue.fromEncodable(snaps),
                 ])
             }
-            guard let rawDest = (p["destination"]?.stringValue ?? p["dest"]?.stringValue), !rawDest.isEmpty else {
+            guard let rawDest = p["destination"]?.stringValue, !rawDest.isEmpty else {
                 throw DaemonError.invalidArgument("'job_id' or 'destination' is required for list_snapshots.")
             }
             let dest = DaemonConfigStore.expandPath(rawDest)

@@ -44,11 +44,12 @@ jobs:
       macos_xcode: ${{ steps.filter.outputs.macos_xcode }}
       wayland_gui: ${{ steps.filter.outputs.wayland_gui }}
       wasm: ${{ steps.filter.outputs.wasm }}
+      vm_lab: ${{ steps.filter.outputs.vm_lab }}
     steps:
       - name: Filter changed paths
         id: filter
         if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         with:
           # `dorny/paths-filter@v3` evaluates list items with `some` by default, where a
           # negated pattern (`!**/*.md`) matches every non-Markdown file in the repo and fails
@@ -92,6 +93,7 @@ jobs:
                   - 'Packages/SwiftImGui/**'
                   - 'Packages/CLibDataChannel/**'
                   - 'Tests/SwiftImGuiTests/**'
+                  - 'Tests/AfterTalkGUITests/**'
                   - 'scripts/test-wayland-headless.sh'
                   - '.github/workflows/swift.yml'
                   - '.github/scripts/**'
@@ -117,10 +119,26 @@ jobs:
                   - 'Sources/AFPSession/**'
                   - 'scripts/build-wasm.sh'
                   - 'scripts/wasm/test/**'
-                  - 'scripts/wasm/web/**'
                   - '.github/workflows/swift.yml'
                   - '.github/scripts/**'
               - '!**/*.md'
+            vm_lab:
+              - added|copied|deleted|modified|renamed|unmerged:
+                  - 'scripts/vm-lab/**'
+                  - '.github/workflows/swift.yml'
+              - '!**/*.md'
+
+  vm-lab-tests:
+    name: VM lab script tests
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.vm_lab == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Run VM lab unit tests
+        run: python3 scripts/vm-lab/test_vm_lab.py
 
   build-macos:
     name: Build & Test (macOS)
@@ -130,7 +148,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check Swift and Xcode versions
         run: |
@@ -138,7 +156,7 @@ jobs:
           xcodebuild -version
 
       - name: Cache SwiftPM dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
           key: ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
@@ -170,7 +188,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Ensure XcodeGen is installed
         run: |
@@ -182,7 +200,7 @@ jobs:
           xcodebuild -version
 
       - name: Cache Xcode SwiftPM packages and intermediates
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             DerivedData/SourcePackages
@@ -233,7 +251,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check Swift and install cache/test tools
         run: |
@@ -242,7 +260,7 @@ jobs:
           python3 --version
 
       - name: Cache SwiftPM dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
           key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
@@ -272,10 +290,11 @@ jobs:
     timeout-minutes: 25
     env:
       SDL3_VERSION: "3.2.8"
+      SDL3_SHA256: "13388fabb361de768ecdf2b65e52bb27d1054cae6ccb6942ba926e378e00db03"
       DEBIAN_FRONTEND: noninteractive
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Linux GUI & Wayland dependencies
         run: |
@@ -290,7 +309,7 @@ jobs:
 
       - name: Cache SDL3
         id: cache-sdl3
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.local/sdl3
           key: linux-sdl3-${{ env.SDL3_VERSION }}-${{ runner.arch }}
@@ -299,7 +318,9 @@ jobs:
         run: |
           if [ ! -f "$HOME/.local/sdl3/lib/pkgconfig/sdl3.pc" ]; then
             curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz" \
-              | tar -xz -C /tmp
+              -o /tmp/sdl3.tar.gz
+            echo "${SDL3_SHA256}  /tmp/sdl3.tar.gz" | sha256sum -c -
+            tar -xzf /tmp/sdl3.tar.gz -C /tmp
             cmake -S "/tmp/SDL3-${SDL3_VERSION}" -B /tmp/sdl3-build -G Ninja \
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_INSTALL_PREFIX=/usr/local \
@@ -316,7 +337,7 @@ jobs:
           pkg-config --modversion sdl3
 
       - name: Cache SwiftPM dependencies (Linux GUI)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
           key: ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
@@ -325,7 +346,7 @@ jobs:
 
       - name: Build AfterTalkGUI & run SwiftImGuiTests
         env:
-          # Only register SwiftImGuiTests in this job so `swift test --filter SwiftImGuiTests`
+          # Only register the GUI tests in this job so `swift test`
           # does not waste ~4.5 minutes compiling all 23 non-GUI test targets (already tested in
           # `Build & Test (Linux)`).
           AFTERTALK_ONLY_GUI_TESTS: "1"
@@ -335,14 +356,14 @@ jobs:
             trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
             swift build --product AfterTalkGUI --disable-index-store
           )
-          python3 .github/scripts/annotate-swift-test.py --title "SwiftImGuiTests (Linux)" -- swift test --disable-index-store --filter SwiftImGuiTests
+          python3 .github/scripts/annotate-swift-test.py --title "SwiftImGuiTests (Linux)" -- swift test --disable-index-store --filter "SwiftImGuiTests|AfterTalkGUITests"
 
       - name: Run headless Wayland (Sway) multi-window verification
         run: python3 .github/scripts/annotate-swift-test.py --title "Headless Wayland (Sway)" -- ./scripts/test-wayland-headless.sh --skip-build --out /tmp/wayland-sway-multiwindow.png
 
       - name: Upload live Wayland screenshot
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: wayland-sway-screenshot
           path: /tmp/wayland-sway-multiwindow.png
@@ -359,10 +380,10 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
 
@@ -370,7 +391,7 @@ jobs:
         run: apt-get update -qq && apt-get install -y --no-install-recommends curl ca-certificates python3 zstd
 
       - name: Cache Swift WASI SDK
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /root/.swiftpm/swift-sdks
           key: ubuntu-24.04-swift-6.4.4-wasm-sdk-01e9c7af
@@ -384,7 +405,7 @@ jobs:
           fi
 
       - name: Cache wasm-opt (binaryen)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /tmp/binaryen-version_132
           key: ubuntu-24.04-binaryen-132-x86_64
@@ -401,7 +422,7 @@ jobs:
           echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
 
       - name: Cache SwiftPM WASI embed build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-wasm
           key: ${{ runner.os }}-swift-6.4.4-wasm-embed-v1-${{ hashFiles('Package.swift', 'Package.resolved') }}
@@ -412,7 +433,7 @@ jobs:
         run: python3 .github/scripts/annotate-swift-test.py --title "WebAssembly Embed (build + proofs)" -- scripts/build-wasm.sh
 
       - name: Upload the module
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: AfterTalkEmbed
           path: .build-wasm/dist/AfterTalkEmbed.wasm
@@ -429,13 +450,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check Swift version
         run: swift --version
 
       - name: Restore SwiftPM checkouts (read-only)
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
           key: ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
@@ -454,13 +475,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check Swift version
         run: swift --version
 
       - name: Restore SwiftPM checkouts (read-only)
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
           key: ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
@@ -477,13 +498,13 @@ jobs:
     timeout-minutes: 35
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check Swift version
         run: swift --version
 
       - name: Restore SwiftPM checkouts (read-only)
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
           key: ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
@@ -501,7 +522,7 @@ jobs:
     timeout-minutes: 35
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check Swift and install cache/test tools
         run: |
@@ -510,7 +531,7 @@ jobs:
           python3 --version
 
       - name: Restore SwiftPM checkouts (read-only)
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
           key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}

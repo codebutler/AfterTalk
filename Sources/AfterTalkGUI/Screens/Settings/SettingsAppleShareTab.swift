@@ -477,7 +477,7 @@ extension SettingsScreen {
                 let startX = UI.cursorPos.x
                 let modalW: Float = 468
                 let lblX = PlatinumForm.labelColumnX(
-                    labels: ["Volume Name:", "Path:", "Time Machine:", "Max Size (GB):", "Peer Access:"],
+                    labels: ["Volume Name:", "Path:", "Guests:", "Time Machine:", "Max Size (GB):", "Peer Access:"],
                     startX: startX,
                     gap: 10
                 )
@@ -498,6 +498,13 @@ extension SettingsScreen {
                     }
                 )
                 let modalEffectiveRO = sharing.readOnly || vol.isReadOnly || isDiskImg
+                let guestWriteBinding = Binding<Bool>(
+                    get: { !modalEffectiveRO && !sharing.volumes[idx].guestReadOnly },
+                    set: { val in
+                        guard val == sharing.volumes[idx].guestReadOnly else { return }
+                        sharing.updateVolume(at: idx, guestReadOnly: !val)
+                    }
+                )
                 let folderTMBinding = Binding<Bool>(
                     get: { !modalEffectiveRO && sharing.volumes[idx].isTimeMachineTarget },
                     set: { val in
@@ -551,6 +558,13 @@ extension SettingsScreen {
                     BeginDisabled(sharing.isStarting) {
                         Checkbox("Read-only", value: folderROBinding)
                     }
+                }
+
+                Text("Guests:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                BeginDisabled(sharing.isStarting || modalEffectiveRO || !sharing.allowGuest) {
+                    Checkbox("Guests can change files", value: guestWriteBinding)
+                        .tooltip(guestWriteTooltip(isReadOnly: modalEffectiveRO), allowWhenDisabled: true)
                 }
 
                 Text("Time Machine:").alignTextToFramePadding()
@@ -698,7 +712,7 @@ extension SettingsScreen {
             let padX: Float = UI.cursorPos.x
             let modalW: Float = 456
             let lblX = PlatinumForm.labelColumnX(
-                labels: ["Server:", "Server Host:", "Remote Volume:", "Display Name:", "Access:", "Options:", "Username:", "Password:", "Peer Access:"],
+                labels: ["Server:", "Server Host:", "Remote Volume:", "Display Name:", "Access:", "Options:", "Guests:", "Username:", "Password:", "Peer Access:"],
                 startX: padX,
                 gap: 10
             )
@@ -811,6 +825,17 @@ extension SettingsScreen {
                 }
             }
 
+            Text("Guests:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: lblX)
+            let proxyEffectiveRO = sharing.readOnly || sharing.proxyIsReadOnly
+            BeginDisabled(proxyEffectiveRO || !sharing.allowGuest) {
+                Checkbox("Guests can change files", value: Binding<Bool>(
+                    get: { !proxyEffectiveRO && sharing.proxyGuestsCanWrite },
+                    set: { sharing.proxyGuestsCanWrite = $0 }
+                ))
+                .tooltip(guestWriteTooltip(isReadOnly: proxyEffectiveRO), allowWhenDisabled: true)
+            }
+
             Text("Peer Access:").alignTextToFramePadding()
             SameLine(offsetFromStartX: lblX)
             Combo(
@@ -854,8 +879,7 @@ extension SettingsScreen {
                         let resolvedPassword: String?
                         if let srv = selectedSavedServer {
                             resolvedPassword = srv.isGuest ? nil : (
-                                GUIKeychain.loadLoginPassword(account: srv.key)
-                                ?? GUIKeychain.loadLoginPassword(account: srv.legacyKey)
+                                PasswordSlots.login.password(for: srv)
                                 ?? (sharing.proxyPassword.isEmpty ? nil : sharing.proxyPassword)
                             )
                         } else {
@@ -877,13 +901,15 @@ extension SettingsScreen {
                                 config: cfg,
                                 password: resolvedPassword,
                                 keepExistingPassword: sharing.proxyHasSavedPassword,
-                                p2pAudience: audience
+                                p2pAudience: audience,
+                                guestReadOnly: !sharing.proxyGuestsCanWrite
                             )
                         } else {
                             sharing.addProxyVolume(
                                 config: cfg,
                                 password: resolvedPassword,
-                                p2pAudience: audience
+                                p2pAudience: audience,
+                                guestReadOnly: !sharing.proxyGuestsCanWrite
                             )
                         }
                         sharing.proxyPassword = ""
@@ -895,6 +921,12 @@ extension SettingsScreen {
                 width: modalW
             )
         }
+    }
+
+    private func guestWriteTooltip(isReadOnly: Bool) -> String {
+        if isReadOnly { return "Nobody can change files on a read-only volume." }
+        if !sharing.allowGuest { return "Guest access is off." }
+        return "When this is off, guests can open and copy files but not add, change, or delete them."
     }
 
     private var hasSelectedVolume: Bool {

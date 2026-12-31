@@ -9,18 +9,18 @@ import RetroProxy
 import SwiftImGui
 
 private struct PersistedRetroProxyConfig: Codable {
-    var enableHTTPProxy: Bool?
-    var enableTLSBridge: Bool?
+    var enableHTTPProxy: Bool
+    var enableTLSBridge: Bool
     var httpBindHost: String
     var httpPort: String
     var transformMode: RetroTransformMode
     var upgradeHTTPToHTTPS: Bool
     var transcodeModernImages: Bool
-    var maxImageWidth: Int?
+    var maxImageWidth: Int
     var waybackDate: String
     var tlsRules: [TLSBridgeForwardRule]
-    var autoStartHTTP: Bool?
-    var autoStartTLS: Bool?
+    var autoStartHTTP: Bool
+    var autoStartTLS: Bool
 }
 
 @MainActor
@@ -191,8 +191,8 @@ final class RetroProxyService {
               let cfg = try? JSONDecoder().decode(PersistedRetroProxyConfig.self, from: data) else {
             return
         }
-        enableHTTPProxy = cfg.enableHTTPProxy ?? true
-        enableTLSBridge = cfg.enableTLSBridge ?? true
+        enableHTTPProxy = cfg.enableHTTPProxy
+        enableTLSBridge = cfg.enableTLSBridge
         httpBindHost = cfg.httpBindHost
         httpPort = cfg.httpPort
         if let idx = RetroTransformMode.allCases.firstIndex(of: cfg.transformMode) {
@@ -200,13 +200,13 @@ final class RetroProxyService {
         }
         upgradeHTTPToHTTPS = cfg.upgradeHTTPToHTTPS
         transcodeModernImages = cfg.transcodeModernImages
-        maxImageWidth = cfg.maxImageWidth ?? RetroProxyDefaults.maxImageWidth
+        maxImageWidth = cfg.maxImageWidth
         waybackDate = cfg.waybackDate
         if !cfg.tlsRules.isEmpty {
             tlsRules = cfg.tlsRules
         }
-        autoStartHTTP = cfg.autoStartHTTP ?? false
-        autoStartTLS = cfg.autoStartTLS ?? false
+        autoStartHTTP = cfg.autoStartHTTP
+        autoStartTLS = cfg.autoStartTLS
     }
 
     func makeHTTPConfiguration(port: UInt16) throws -> RetroHTTPProxyConfiguration {

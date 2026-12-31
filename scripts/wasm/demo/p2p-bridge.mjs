@@ -19,6 +19,9 @@
 import {
   DEFAULT_NOSTR_RELAYS,
   DIRECTORY_TOPIC_HASH,
+  INBOX_RETENTION_SECONDS,
+  SIGNAL_MAX_AGE_SECONDS,
+  base64ToBytes,
   createSignedDirectoryCard,
   createSignedInboxMessage,
   decryptPairwiseSignal,
@@ -34,6 +37,7 @@ import {
   pairwiseTopicHash,
   randomBytes,
   sealSignedInboxMessage,
+  sha256,
   unsealSignedInboxMessage,
   verifySignedDirectoryCard,
   bytesToHex,
@@ -74,6 +78,23 @@ const SNAP_AARP_HEADER = new Uint8Array([0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00, 0x8
 const DIRECTORY_TTL_MS = 180_000;
 const DIRECTORY_MAX_ENTRIES = 500;
 const DIRECTORY_PUBLISH_INTERVAL_MS = 60_000;
+// Same limits as native `P2PManager` (`docs/P2P_PROTOCOL.md` §2.4, §3.5, §4.1).
+const MAX_INBOUND_GUESTS = 16;
+const GUEST_CONNECT_TIMEOUT_MS = 60_000;
+const OFFER_LIFETIME_MS = 60_000;
+const RECONNECT_MIN_MS = 10_000;
+const RECONNECT_MAX_MS = 300_000;
+const MAX_HANDLED_SIGNALS_PER_PEER = 1024;
+const MAX_INBOX_MARKS = 2000;
+
+/** The page's `localStorage`, or null where there is none or access is denied. */
+function defaultStorage() {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
 
 function toBase64Url(bytes) {
   let bin = '';
@@ -263,6 +284,7 @@ export class BrowserP2PBridge {
    * @param {typeof RTCPeerConnection|null} [opts.RTCPeerConnectionImpl]
    * @param {typeof WebSocket|null} [opts.WebSocketImpl]
    * @param {Array<object>} [opts.iceServers]
+   * @param {Storage|null} [opts.storage] - Where handled inbox messages are remembered
    */
   constructor(opts) {
     this.ethSwitch = opts.ethSwitch;
@@ -329,6 +351,14 @@ export class BrowserP2PBridge {
     this._pairwisePeers = new Map();
     /** @type {Map<string, object>} peerId -> active Nostr WebRTC negotiation */
     this._webrtcSessions = new Map();
+    /** @type {Map<string, { timer: any, attempts: number, sessionNonce: string }>} trusted links that are down */
+    this._reconnects = new Map();
+    /** @type {Map<string, Map<string, number>>} peerId -> digest of a handled signal -> expiry (ms) */
+    this._handledSignals = new Map();
+    this._storage = opts.storage !== undefined ? opts.storage : defaultStorage();
+    this._inboxMarksKey = `aftertalk.p2p.inbox-marks.${this.identity.peerID}`;
+    /** @type {Map<string, { timestamp: number, signatures: string[] }>} newest inbox message per sender */
+    this._inboxMarks = this._loadInboxMarks();
     /** @type {Map<string, object>} offerId -> manual copy/paste WebRTC session */
     this._pendingWebRTC = new Map();
     /** @type {Map<string, Uint8Array>} `"net.node"` -> local MAC learned from local switch traffic */
@@ -468,6 +498,8 @@ export class BrowserP2PBridge {
     this._pruneTimer = setInterval(() => {
       this._pruneStaleTabPeers();
       this._pruneStaleDirectoryPeers();
+      this._pruneUnconnectedGuests();
+      this._pruneHandledSignals();
     }, 5000);
     this._pruneTimer.unref?.();
 
@@ -488,6 +520,7 @@ export class BrowserP2PBridge {
     if (Array.isArray(cfg.relays) && cfg.relays.length > 0 && !this._relaysLockedByUrl) {
       this.nostrPool.setRelays(cfg.relays);
     }
+    if (this.visibility !== 'public') this._dropInboundGuests();
     if (this.running && (this.visibility !== oldVis || this.visibility !== 'unlisted')) {
       this.publishPresenceIfVisible();
     }
@@ -522,6 +555,8 @@ export class BrowserP2PBridge {
       this._closeWebRTCSession(session);
     }
     this._webrtcSessions.clear();
+    for (const { timer } of this._reconnects.values()) clearTimeout(timer);
+    this._reconnects.clear();
     for (const entry of this._pendingWebRTC.values()) {
       try { entry.dc?.close(); } catch {}
       try { entry.pc?.close(); } catch {}
@@ -561,15 +596,17 @@ export class BrowserP2PBridge {
   /**
    * Sends a signed, X25519-sealed `SignedInboxMessage` to `peerID`'s Nostr inbox.
    */
-  async sendSealedInboxMessage({ kind, toPeerID, recipientEncPubHex, note = '', inviteToken = null }) {
+  async sendSealedInboxMessage({ kind, toPeerID, recipientEncPubHex, note = '', inviteToken = null, viaDirectory = false }) {
     const targetId = String(toPeerID).toLowerCase();
     const msg = createSignedInboxMessage({
       kind,
       identity: this.identity,
+      recipientPeerID: targetId,
       displayName: this.displayName,
       zoneName: this.zoneName,
       note,
       inviteToken,
+      viaDirectory,
       powDifficulty: this.powDifficulty,
     });
     const sealedBase64 = await sealSignedInboxMessage(msg, recipientEncPubHex);
@@ -598,6 +635,7 @@ export class BrowserP2PBridge {
           recipientEncPubHex: encHex,
           note: actionObj.note || '',
           inviteToken: actionObj.inviteToken || null,
+          viaDirectory: String(actionObj.viaDirectory) === 'true',
         });
         break;
       }
@@ -615,8 +653,17 @@ export class BrowserP2PBridge {
         break;
       }
       case 'accept_public_guest': {
-        if (!peerID || !encHex) return;
+        if (!peerID || !encHex || this.visibility !== 'public') return;
+        const known = this._pairwisePeers.get(peerID);
+        // A trusted peer is never downgraded to a guest.
+        if (known && !known.isPublicGuest) {
+          await this.initiateWebRTCConnection(peerID, known.encryptionPublicKeyHex, known.displayName, false);
+          break;
+        }
+        const guests = Array.from(this._pairwisePeers.values()).filter((p) => p.isInbound).length;
+        if (!known && guests >= MAX_INBOUND_GUESTS) return;
         this._registerPairwisePeer(peerID, encHex, displayName, true);
+        this._pairwisePeers.get(peerID).isInbound = true;
         await this.initiateWebRTCConnection(peerID, encHex, displayName, true);
         break;
       }
@@ -656,7 +703,8 @@ export class BrowserP2PBridge {
       }
       case 'disconnect_peer': {
         if (!peerID) return;
-        this.disconnectWebRTCPeer(peerID, false);
+        // Tell the peer this is deliberate; it would otherwise try to reconnect.
+        this.disconnectWebRTCPeer(peerID, this._webrtcSessions.has(peerID));
         break;
       }
       default:
@@ -672,6 +720,8 @@ export class BrowserP2PBridge {
       encryptionPublicKeyHex: String(encryptionPublicKeyHex || existing?.encryptionPublicKeyHex || '').toLowerCase(),
       displayName: displayName || existing?.displayName || key.slice(0, 8),
       isPublicGuest: Boolean(isPublicGuest),
+      isInbound: Boolean(isPublicGuest && existing?.isInbound),
+      registeredAtMs: existing?.registeredAtMs ?? Date.now(),
     });
     if (this.running) {
       this.nostrPool.subscribe(pairwiseTopicHash(this.identity.peerID, key), null);
@@ -683,6 +733,98 @@ export class BrowserP2PBridge {
     this._pairwisePeers.delete(key);
     if (this.running) {
       this.nostrPool.unsubscribe(pairwiseTopicHash(this.identity.peerID, key));
+    }
+  }
+
+  _dropGuest(peerID) {
+    this.disconnectWebRTCPeer(peerID, this._webrtcSessions.has(peerID));
+    this._unregisterPairwisePeer(peerID);
+  }
+
+  /** Ends the sessions of guests that came to this node while it was Public. */
+  _dropInboundGuests() {
+    for (const info of Array.from(this._pairwisePeers.values())) {
+      if (info.isInbound) this._dropGuest(info.peerID);
+    }
+  }
+
+  /** Forgets guests, in either direction, whose link did not come up in time. */
+  _pruneUnconnectedGuests() {
+    const cutoff = Date.now() - GUEST_CONNECT_TIMEOUT_MS;
+    for (const info of Array.from(this._pairwisePeers.values())) {
+      if (info.isPublicGuest && info.registeredAtMs < cutoff && this.peers.get(info.peerID)?.transport !== 'webrtc') {
+        this._dropGuest(info.peerID);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Replay protection (`docs/P2P_PROTOCOL.md` §3.4, §3.5)
+  // -------------------------------------------------------------------------
+
+  _loadInboxMarks() {
+    try {
+      const entries = JSON.parse(this._storage?.getItem(this._inboxMarksKey) || '[]');
+      return new Map(entries.filter(([, mark]) => Number.isSafeInteger(mark?.timestamp) && Array.isArray(mark.signatures)));
+    } catch {
+      return new Map();
+    }
+  }
+
+  /**
+   * Records an inbox message as handled. Relays deliver stored messages again at every start;
+   * an old `trust_revoked` must not undo a later approval.
+   * @returns {boolean} false if it was handled before or is older than the last one handled
+   */
+  _markInboxMessageHandled(msg) {
+    const signature = String(msg.signatureHex).toLowerCase();
+    const mark = this._inboxMarks.get(msg.fromPeerID);
+    if (mark && msg.timestamp <= mark.timestamp) {
+      if (msg.timestamp < mark.timestamp || mark.signatures.includes(signature) || mark.signatures.length >= 16) {
+        return false;
+      }
+      mark.signatures.push(signature);
+    } else {
+      this._inboxMarks.set(msg.fromPeerID, { timestamp: msg.timestamp, signatures: [signature] });
+    }
+    if (this._inboxMarks.size > MAX_INBOX_MARKS) {
+      // Marks older than the relays' retention protect nothing any more; then the oldest goes.
+      const expired = Math.floor(Date.now() / 1000) - INBOX_RETENTION_SECONDS;
+      const byAge = Array.from(this._inboxMarks.entries())
+        .filter(([peerID]) => peerID !== msg.fromPeerID)
+        .sort((a, b) => a[1].timestamp - b[1].timestamp);
+      byAge.forEach(([peerID, { timestamp }], i) => {
+        if (i === 0 || timestamp < expired) this._inboxMarks.delete(peerID);
+      });
+    }
+    try {
+      this._storage?.setItem(this._inboxMarksKey, JSON.stringify(Array.from(this._inboxMarks.entries())));
+    } catch {}
+    return true;
+  }
+
+  /** Records a sealed pairwise signal. Returns false if the same ciphertext came before. */
+  _markSignalHandled(peerID, sealedBytes) {
+    let handled = this._handledSignals.get(peerID);
+    if (!handled) {
+      handled = new Map();
+      this._handledSignals.set(peerID, handled);
+    }
+    const now = Date.now();
+    for (const [digest, expiry] of handled) {
+      if (expiry <= now) handled.delete(digest);
+    }
+    const digest = bytesToHex(sha256(sealedBytes));
+    if (handled.has(digest) || handled.size >= MAX_HANDLED_SIGNALS_PER_PEER) return false;
+    // A signal dated up to the tolerance ahead stays acceptable for twice the tolerance.
+    handled.set(digest, now + 2 * SIGNAL_MAX_AGE_SECONDS * 1000);
+    return true;
+  }
+
+  _pruneHandledSignals() {
+    const now = Date.now();
+    for (const [peerID, handled] of this._handledSignals) {
+      if (Array.from(handled.values()).every((expiry) => expiry <= now)) this._handledSignals.delete(peerID);
     }
   }
 
@@ -763,7 +905,8 @@ export class BrowserP2PBridge {
     const msg = await unsealSignedInboxMessage(content, this.identity, {
       minRequestPowDifficulty: Math.min(this.powDifficulty, 8),
     });
-    if (!msg || String(msg.fromPeerID || '').toLowerCase() === this.identity.peerID) return;
+    if (!msg || msg.fromPeerID === this.identity.peerID) return;
+    if (!this._markInboxMessageHandled(msg)) return;
 
     // Deliver into WASI `P2PManager` (or JS test listener)
     try {
@@ -797,6 +940,7 @@ export class BrowserP2PBridge {
       isPublicGuest,
       sessionNonce,
       isOfferer: true,
+      createdAtMs: Date.now(),
       answered: false,
       localOfferSDP: null,
       pc,
@@ -821,7 +965,6 @@ export class BrowserP2PBridge {
         fromPeerID: this.identity.peerID,
         sessionNonce,
         sdp,
-        candidates: [],
         timestamp: Math.floor(Date.now() / 1000),
       });
     } catch (err) {
@@ -843,11 +986,18 @@ export class BrowserP2PBridge {
     }
     const signal = await decryptPairwiseSignal(content, pairKey);
     if (!signal || String(signal.fromPeerID || '').toLowerCase() !== peerInfo.peerID) return;
+    if (!Number.isSafeInteger(signal.timestamp)
+        || Math.abs(Math.floor(Date.now() / 1000) - signal.timestamp) > SIGNAL_MAX_AGE_SECONDS) return;
+    // Every signal is sealed with a new AES-GCM nonce, so the same ciphertext twice is a replay.
+    if (!this._markSignalHandled(peerInfo.peerID, base64ToBytes(content))) return;
 
     const key = peerInfo.peerID;
     const kind = signal.kind;
 
     if (kind === 'bye') {
+      // Only for the session it was sent in; a late one must not end its successor.
+      const current = this._webrtcSessions.get(key)?.sessionNonce ?? this._reconnects.get(key)?.sessionNonce;
+      if (!current || signal.sessionNonce !== current) return;
       this.disconnectWebRTCPeer(key, false);
       return;
     }
@@ -859,6 +1009,15 @@ export class BrowserP2PBridge {
         if (existing.sessionNonce === signal.sessionNonce && existing.answered) return;
         if (existing.isOfferer && !existing.answered) {
           const iAmInitiator = isInitiator(this.identity.peerID, key);
+          if (iAmInitiator && Date.now() - existing.createdAtMs > OFFER_LIFETIME_MS) {
+            // The peer was offline when this offer was made; its ICE candidates are stale.
+            this._closeWebRTCSession(existing);
+            this._webrtcSessions.delete(key);
+            await this.initiateWebRTCConnection(
+              key, peerInfo.encryptionPublicKeyHex, peerInfo.displayName, peerInfo.isPublicGuest,
+            );
+            return;
+          }
           if (iAmInitiator) {
             // Impolite initiator wins glare: re-send our offer if ready, or let our in-flight
             // ICE gather publish it without closing our active RTCPeerConnection!
@@ -868,7 +1027,6 @@ export class BrowserP2PBridge {
                 fromPeerID: this.identity.peerID,
                 sessionNonce: existing.sessionNonce,
                 sdp: existing.localOfferSDP,
-                candidates: [],
                 timestamp: Math.floor(Date.now() / 1000),
               });
             }
@@ -905,7 +1063,7 @@ export class BrowserP2PBridge {
         const ch = ev.channel;
         ch.binaryType = 'arraybuffer';
         const label = String(ch.label || '').toLowerCase();
-        if (label === 'ddp' || label === 'aftertalk-l2') {
+        if (label === 'ddp') {
           session.ddpDc = ch;
           this._attachDataChannel(session, ch, 'ddp');
         } else if (label === 'ctrl') {
@@ -926,7 +1084,6 @@ export class BrowserP2PBridge {
           fromPeerID: this.identity.peerID,
           sessionNonce: signal.sessionNonce,
           sdp: answerSdp,
-          candidates: [],
           timestamp: Math.floor(Date.now() / 1000),
         });
       } catch {
@@ -978,9 +1135,37 @@ export class BrowserP2PBridge {
           if (this.peers.get(session.peerID)?.transport === 'webrtc') {
             this._removePeer(session.peerID);
           }
+          this._closeWebRTCSession(session);
+          this._scheduleReconnect(session);
         }
       }
     };
+  }
+
+  /** Offers a lost link again after 10 s, 20 s, 40 s ... up to 5 minutes. Guests are forgotten. */
+  _scheduleReconnect(session) {
+    const key = session.peerID;
+    const info = this._pairwisePeers.get(key);
+    if (!this.running || !info) return;
+    if (info.isPublicGuest) {
+      this._unregisterPairwisePeer(key);
+      return;
+    }
+    const attempts = (this._reconnects.get(key)?.attempts ?? 0) + 1;
+    clearTimeout(this._reconnects.get(key)?.timer);
+    const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_MIN_MS * 2 ** Math.min(attempts - 1, 5));
+    const timer = setTimeout(() => {
+      const current = this._pairwisePeers.get(key);
+      if (!this.running || !current || current.isPublicGuest) return;
+      this.initiateWebRTCConnection(key, current.encryptionPublicKeyHex, current.displayName, false).catch(() => {});
+    }, delay);
+    timer.unref?.();
+    this._reconnects.set(key, { timer, attempts, sessionNonce: session.sessionNonce });
+  }
+
+  _cancelReconnect(peerID) {
+    clearTimeout(this._reconnects.get(peerID)?.timer);
+    this._reconnects.delete(peerID);
   }
 
   _attachDataChannel(session, dc, channelKind) {
@@ -1017,6 +1202,7 @@ export class BrowserP2PBridge {
       }
 
       // `ddp` DataChannel is open
+      this._cancelReconnect(session.peerID);
       const vMac = peerVirtualMac(session.peerID);
       const remotePubBytes = hexToBytes(session.peerID);
       const remoteKnownAddrs = new Set();
@@ -1151,8 +1337,14 @@ export class BrowserP2PBridge {
     };
 
     dc.onclose = () => {
-      if (channelKind === 'ddp' && this.peers.get(session.peerID)?.transport === 'webrtc') {
+      if (channelKind !== 'ddp') return;
+      if (this.peers.get(session.peerID)?.transport === 'webrtc') {
         this._removePeer(session.peerID);
+      }
+      if (this._webrtcSessions.get(session.peerID) === session) {
+        this._webrtcSessions.delete(session.peerID);
+        this._closeWebRTCSession(session);
+        this._scheduleReconnect(session);
       }
     };
 
@@ -1170,10 +1362,10 @@ export class BrowserP2PBridge {
         kind: 'bye',
         fromPeerID: this.identity.peerID,
         sessionNonce: session?.sessionNonce || '',
-        candidates: [],
         timestamp: Math.floor(Date.now() / 1000),
       }).catch(() => {});
     }
+    this._cancelReconnect(key);
     if (session) {
       this._webrtcSessions.delete(key);
       this._closeWebRTCSession(session);
@@ -1191,7 +1383,7 @@ export class BrowserP2PBridge {
   }
 
   // -------------------------------------------------------------------------
-  // Manual WebRTC Copy/Paste Offer/Answer Peering (Backward Compatibility)
+  // Manual WebRTC Copy/Paste Offer/Answer Peering
   // -------------------------------------------------------------------------
 
   async createWebRTCOffer(iceTimeoutMs = 2500) {

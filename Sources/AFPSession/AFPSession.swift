@@ -53,11 +53,12 @@ public actor AFPSession {
         logger.info("Connected to server")
     }
 
-    /// Login with username and password
-    public func login(username: String, password: String) async throws {
+    /// Login with username and password. An unencrypted password is only sent with `allowCleartext`
+    /// (see `AFPClient.login(username:password:allowCleartext:)`).
+    public func login(username: String, password: String, allowCleartext: Bool = false) async throws {
         guard _isConnected else { throw AFPSessionError.notConnected }
         let gen = lifecycleGeneration
-        try await client.login(username: username, password: password)
+        try await client.login(username: username, password: password, allowCleartext: allowCleartext)
         guard lifecycleGeneration == gen, _isConnected else {
             throw AFPSessionError.notConnected
         }
@@ -298,6 +299,24 @@ public actor AFPSession {
         return try await client.getVolumeParams(volume.volumeID)
     }
 
+    /// Asks the server for the open volume's parameters, to find out whether an earlier error
+    /// concerned one item or the whole session. Any other answer, even an error, is a yes.
+    public func isResponding() async -> Bool {
+        do {
+            _ = try await getVolumeStats()
+            return true
+        } catch AFPError.afpError(let code, _) {
+            // *Inside AppleTalk, 2nd Ed.*, Ch. 13, result codes: no session, no server, or no
+            // valid login.
+            switch AFPResultCode(rawValue: code) {
+            case .sessClsd, .noServer, .serverGoingDown, .userNotAuth: return false
+            default: return true
+            }
+        } catch {
+            return false
+        }
+    }
+
     // MARK: - Navigation
 
     /// Get the current working path
@@ -328,43 +347,7 @@ public actor AFPSession {
         let startLifecycleGen = lifecycleGeneration
         let startNavGen = navigationGeneration
 
-        // Parse path
-        let components = parsePath(path)
-
-        // Navigate
-        var dirID: UInt32 = path.hasPrefix("/") ? 2 : currentDirectoryID
-        var newPath = path.hasPrefix("/") ? [] : currentPath
-
-        for component in components {
-            if component == ".." {
-                if !newPath.isEmpty {
-                    newPath.removeLast()
-                    // Re-navigate from root to find parent dirID
-                    dirID = 2
-                    for p in newPath {
-                        let info = try await client.getFileDirParams(
-                            volumeID: volume.volumeID,
-                            directoryID: dirID,
-                            path: p
-                        )
-                        dirID = info.nodeID
-                    }
-                }
-            } else if component != "." {
-                let info = try await client.getFileDirParams(
-                    volumeID: volume.volumeID,
-                    directoryID: dirID,
-                    path: component
-                )
-
-                guard info.isDirectory else {
-                    throw AFPSessionError.notADirectory(component)
-                }
-
-                dirID = info.nodeID
-                newPath.append(component)
-            }
-        }
+        let (newPath, dirID) = try await resolveDirectory(path, volumeID: volume.volumeID)
 
         // Re-verify session, active volume, and navigation epoch after `await` so a concurrent
         // volume switch, close, disconnect, or newer `changeDirectory` is never clobbered.
@@ -378,6 +361,55 @@ public actor AFPSession {
         navigationGeneration &+= 1
         currentPath = newPath
         currentDirectoryID = dirID
+    }
+
+    /// The ID of the directory at `path`, without changing the current directory.
+    func directoryID(atPath path: String) async throws -> UInt32 {
+        let (volume, _) = try requireVolume()
+        return try await resolveDirectory(path, volumeID: volume.volumeID).directoryID
+    }
+
+    /// Walks `path` one component at a time, from the volume root (directory ID 2, *Inside
+    /// AppleTalk, 2nd Ed.*, Ch. 13, "Directory IDs") or from the current directory.
+    private func resolveDirectory(
+        _ path: String, volumeID: UInt16
+    ) async throws -> (path: [String], directoryID: UInt32) {
+        let components = parsePath(path)
+        var dirID: UInt32 = path.hasPrefix("/") ? 2 : currentDirectoryID
+        var newPath = path.hasPrefix("/") ? [] : currentPath
+
+        for component in components {
+            if component == ".." {
+                if !newPath.isEmpty {
+                    newPath.removeLast()
+                    // Re-navigate from root to find parent dirID
+                    dirID = 2
+                    for p in newPath {
+                        let info = try await client.getFileDirParams(
+                            volumeID: volumeID,
+                            directoryID: dirID,
+                            path: p
+                        )
+                        dirID = info.nodeID
+                    }
+                }
+            } else if component != "." {
+                let info = try await client.getFileDirParams(
+                    volumeID: volumeID,
+                    directoryID: dirID,
+                    path: component
+                )
+
+                guard info.isDirectory else {
+                    throw AFPSessionError.notADirectory(component)
+                }
+
+                dirID = info.nodeID
+                newPath.append(component)
+            }
+        }
+
+        return (newPath, dirID)
     }
 
     /// List contents of the current directory or specified path
@@ -402,6 +434,15 @@ public actor AFPSession {
 
         let items = try await client.enumerate(volumeID: volume.volumeID, directoryID: dirID)
         return ListDirectoryResult(items: items, directoryID: dirID, isSingleFile: false)
+    }
+
+    /// List a directory by ID, without changing the current directory.
+    ///
+    /// A Mac name may contain "/", which ``changeDirectory(_:)`` treats as a separator. The ID
+    /// from the parent's listing has no such ambiguity.
+    func listDirectory(directoryID: UInt32) async throws -> [AFPFileInfo] {
+        let (volume, _) = try requireVolume()
+        return try await client.enumerate(volumeID: volume.volumeID, directoryID: directoryID)
     }
 
     // MARK: - File Information

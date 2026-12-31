@@ -1963,9 +1963,15 @@ public struct SLPPredicateParser: Sendable {
     private let chars: [Character]
     private let version: SLPVersion
     private var pos: Int = 0
+    private var depth: Int = 0
+
+    /// Deepest accepted nesting of parentheses. Neither RFC 2254 §4 nor RFC 2165 §5.4 sets a
+    /// limit, but parsing, evaluating and freeing the tree are recursive and a single UDP request
+    /// has room for thousands of levels, which would overflow the stack.
+    public static let maxNesting = 32
 
     /// Parse `raw` into a structured `SLPPredicateNode` AST using escape rules for `version`.
-    /// Returns `nil` for empty or malformed filters.
+    /// Returns `nil` for empty or malformed filters, and for ones nested deeper than ``maxNesting``.
     public static func parse(_ raw: String, version: SLPVersion = .v2) -> SLPPredicateNode? {
         let trimmed = slpTrimWhitespace(raw)
         guard !trimmed.isEmpty else { return nil }
@@ -2006,6 +2012,9 @@ public struct SLPPredicateParser: Sendable {
         skipWhitespace()
         guard let ch = peek() else { return nil }
         if ch == "(" {
+            guard depth < Self.maxNesting else { return nil }
+            depth += 1
+            defer { depth -= 1 }
             pos += 1 // consume '('
             skipWhitespace()
             guard let inner = parseFilterComp() else { return nil }

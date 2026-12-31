@@ -180,7 +180,7 @@ struct ANACommand: AsyncParsableCommand {
     }
 
     struct AuthOptions: ParsableArguments {
-        @Option(name: [.short, .long], help: "Username for Mac OS X ARD 1.0/1.2 DHEX authentication (unused on Classic Mac OS)")
+        @Option(name: [.short, .long], help: "Username for Mac OS X ARD 1.0/1.2 DHEX authentication. Leave it out for Classic Mac OS, which has no user names")
         var user: String = ""
 
         @Flag(name: .long, help: "Read ANA/ARD administrator password from standard input (Classic default is 'xyzzy')")

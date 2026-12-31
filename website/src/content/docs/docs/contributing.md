@@ -3,7 +3,7 @@ title: Contributing
 description: How AfterTalk is structured, how to build and test locally with SwiftPM and XcodeGen, and how to submit a pull request.
 ---
 
-AfterTalk is written in Swift 6.2+ as a modular SwiftPM package so the desktop app, the `aft` CLI, the MCP server, and the WebAssembly module share the same protocol and codec libraries without duplicating logic.
+AfterTalk is written in Swift 6.4+ as a modular SwiftPM package so the desktop app, the `aft` CLI, the MCP server, and the WebAssembly module share the same protocol and codec libraries without duplicating logic.
 
 ## Project layout
 
@@ -21,7 +21,7 @@ For example, tracing `aft afp connect --list-volumes` starts in [`AFPConnectComm
 
 ## Build & test locally
 
-Building requires **Swift 6.2 or later** on macOS 15+ or Linux:
+Building requires **Swift 6.4 or later** on macOS 15+ or Linux:
 
 ```bash
 git clone https://github.com/codebutler/AfterTalk.git

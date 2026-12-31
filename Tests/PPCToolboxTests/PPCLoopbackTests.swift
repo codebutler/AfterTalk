@@ -574,5 +574,48 @@ struct PPCLoopbackTests {
         let reply = try await client.sendAppleEvent(.openApplication(), expectReply: true, throwOnReplyError: true)
         #expect(reply?.directObject == .text("Finder 9.2.2 via custom EPPCByteStream"))
     }
+
+    /// Accepts writes and never answers until it is closed.
+    private final class SilentEPPCStream: EPPCByteStream {
+        private let queue = EPPCInboundQueue()
+        func write(_ data: Data) async throws {}
+        func read() async throws -> Data? { try await queue.next() }
+        func close() async { queue.finish() }
+    }
+
+    @Test("A peer that accepts the connection and stays silent times out")
+    func eppcSilentPeerTimesOut() async throws {
+        await #expect {
+            _ = try await EPPCClient.connect(stream: SilentEPPCStream(), phaseTimeout: .milliseconds(100))
+        } throws: { error in
+            if case PPCError.timedOut = error { return true }
+            return false
+        }
+    }
+
+    @Test("EPPCFrameReader and EPPCInboundQueue limit how much a peer can make them hold")
+    func eppcBuffersAreBounded() async throws {
+        var reader = EPPCFrameReader()
+        // One byte at a time: with the delimiter search restarting from the beginning this takes minutes.
+        let started = ContinuousClock.now
+        for _ in 0..<200_000 {
+            try reader.append(Data([0x01]))
+            #expect(reader.takeFrame() == nil)
+        }
+        #expect(ContinuousClock.now - started < .seconds(30))
+        try reader.append(Data([0x02, 0x00, 0x03]))
+        #expect(reader.takeFrame()?.count == 200_001)
+        #expect(reader.takeExact(1) == Data([0x03]))
+
+        let half = Data(repeating: 0x01, count: PPCConstants.maxInboundMessageBytes / 2 + 1)
+        try reader.append(half)
+        #expect(throws: PPCError.self) { try reader.append(half) }
+
+        let queue = EPPCInboundQueue()
+        queue.push(half)
+        queue.push(half)
+        #expect(try await queue.next()?.count == half.count)
+        await #expect(throws: PPCError.self) { _ = try await queue.next() }
+    }
     #endif
 }

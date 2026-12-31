@@ -8,6 +8,7 @@ import ArgumentParser
 import Dispatch
 import Foundation
 import Logging
+import AFPServer
 import AfterTalkClient
 import AfterTalkDaemon
 import AfterTalkMCP
@@ -162,7 +163,8 @@ struct DaemonCommand: AsyncParsableCommand {
                 defaultInterface: interface ?? daemonConfig.defaultInterface,
                 defaultTransportType: daemonConfig.defaultTransport,
                 defaultReceiveInterface: root.globalOptions.receiveInterface ?? daemonConfig.defaultReceiveInterface,
-                afterTalkVersion: version
+                afterTalkVersion: version,
+                volumeStateDirectory: AFPVolumeStateStore.defaultDirectory
             )
 
             let supervisor = DaemonSupervisor(
@@ -543,9 +545,10 @@ struct DaemonCommand: AsyncParsableCommand {
                 label: label,
                 ttlSeconds: ttl
             )
-            daemonCfg.remoteManagement.enabled = true
-            daemonCfg.remoteManagement.pendingInvites.append(pending)
-            try DaemonConfigStore.save(daemonCfg, to: configURL)
+            daemonCfg = try await DaemonConfigStore.update(at: configURL) {
+                $0.remoteManagement.enabled = true
+                $0.remoteManagement.pendingInvites.append(pending)
+            }.config
 
             if json {
                 let enc = JSONEncoder()
@@ -609,16 +612,17 @@ struct DaemonCommand: AsyncParsableCommand {
             func run() async throws {
                 root.globalOptions.configureLogging()
                 let url = resolveConfigURL(config)
-                var cfg = try DaemonConfigStore.load(from: url)
-                let before = cfg.remoteManagement.authorizedAdmins.count
-                cfg.remoteManagement.authorizedAdmins.removeAll {
-                    $0.peerID.caseInsensitiveCompare(peerOrFingerprint) == .orderedSame
-                        || $0.fingerprint.caseInsensitiveCompare(peerOrFingerprint) == .orderedSame
+                let target = peerOrFingerprint
+                try await DaemonConfigStore.update(at: url) { cfg in
+                    let before = cfg.remoteManagement.authorizedAdmins.count
+                    cfg.remoteManagement.authorizedAdmins.removeAll {
+                        $0.peerID.caseInsensitiveCompare(target) == .orderedSame
+                            || $0.fingerprint.caseInsensitiveCompare(target) == .orderedSame
+                    }
+                    guard cfg.remoteManagement.authorizedAdmins.count != before else {
+                        throw ValidationError("No authorized admin key matching '\(target)'.")
+                    }
                 }
-                guard cfg.remoteManagement.authorizedAdmins.count != before else {
-                    throw ValidationError("No authorized admin key matching '\(peerOrFingerprint)'.")
-                }
-                try DaemonConfigStore.save(cfg, to: url)
                 print("Revoked authorized admin key '\(peerOrFingerprint)'.")
             }
         }
@@ -1104,15 +1108,15 @@ struct DaemonCommand: AsyncParsableCommand {
                     throw ValidationError("--config-json must be a valid JSON object.")
                 }
                 let url = resolveConfigURL(config)
-                var daemonCfg = try DaemonConfigStore.load(from: url)
                 let sid = (id?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? parsedKind.rawValue
                 let entry = DaemonServiceConfig(id: sid, kind: parsedKind, enabled: !disabled, autoRestart: true, config: svcCfg)
-                if let idx = daemonCfg.services.firstIndex(where: { $0.id == sid }) {
-                    daemonCfg.services[idx] = entry
-                } else {
-                    daemonCfg.services.append(entry)
+                try await DaemonConfigStore.update(at: url) { cfg in
+                    if let idx = cfg.services.firstIndex(where: { $0.id == sid }) {
+                        cfg.services[idx] = entry
+                    } else {
+                        cfg.services.append(entry)
+                    }
                 }
-                try DaemonConfigStore.save(daemonCfg, to: url)
                 print("Saved service '\(sid)' (\(parsedKind.rawValue)) in \(url.path).")
             }
         }
@@ -1126,13 +1130,12 @@ struct DaemonCommand: AsyncParsableCommand {
             func run() async throws {
                 root.globalOptions.configureLogging()
                 let url = resolveConfigURL(config)
-                var daemonCfg = try DaemonConfigStore.load(from: url)
-                let before = daemonCfg.services.count
-                daemonCfg.services.removeAll { $0.id == id }
-                guard daemonCfg.services.count != before else {
-                    throw DaemonError.serviceNotFound(id)
+                let sid = id
+                try await DaemonConfigStore.update(at: url) { cfg in
+                    let before = cfg.services.count
+                    cfg.services.removeAll { $0.id == sid }
+                    guard cfg.services.count != before else { throw DaemonError.serviceNotFound(sid) }
                 }
-                try DaemonConfigStore.save(daemonCfg, to: url)
                 print("Removed service '\(id)' from \(url.path).")
             }
         }
@@ -1146,12 +1149,13 @@ struct DaemonCommand: AsyncParsableCommand {
             func run() async throws {
                 root.globalOptions.configureLogging()
                 let url = resolveConfigURL(config)
-                var daemonCfg = try DaemonConfigStore.load(from: url)
-                guard let idx = daemonCfg.services.firstIndex(where: { $0.id == id }) else {
-                    throw DaemonError.serviceNotFound(id)
+                let sid = id
+                try await DaemonConfigStore.update(at: url) { cfg in
+                    guard let idx = cfg.services.firstIndex(where: { $0.id == sid }) else {
+                        throw DaemonError.serviceNotFound(sid)
+                    }
+                    cfg.services[idx].enabled = true
                 }
-                daemonCfg.services[idx].enabled = true
-                try DaemonConfigStore.save(daemonCfg, to: url)
                 print("Enabled service '\(id)'.")
             }
         }
@@ -1165,12 +1169,13 @@ struct DaemonCommand: AsyncParsableCommand {
             func run() async throws {
                 root.globalOptions.configureLogging()
                 let url = resolveConfigURL(config)
-                var daemonCfg = try DaemonConfigStore.load(from: url)
-                guard let idx = daemonCfg.services.firstIndex(where: { $0.id == id }) else {
-                    throw DaemonError.serviceNotFound(id)
+                let sid = id
+                try await DaemonConfigStore.update(at: url) { cfg in
+                    guard let idx = cfg.services.firstIndex(where: { $0.id == sid }) else {
+                        throw DaemonError.serviceNotFound(sid)
+                    }
+                    cfg.services[idx].enabled = false
                 }
-                daemonCfg.services[idx].enabled = false
-                try DaemonConfigStore.save(daemonCfg, to: url)
                 print("Disabled service '\(id)'.")
             }
         }

@@ -4,6 +4,11 @@
 import PackageDescription
 import Foundation
 
+// Swift 6.4 is the supported version. Xcode 26.6 has 6.3.3, which works too; 6.2 does not.
+#if compiler(<6.3)
+#error("AfterTalk needs Swift 6.4 or newer. See CLAUDE.md for how to install it.")
+#endif
+
 /// Every platform but WASI. swift-nio (NIOPosix needs Dispatch and sockets)
 /// is not built for wasm; the files that use it are `#if !os(WASI)`.
 let nonWASI: [Platform] = [.macOS, .linux, .iOS, .tvOS, .watchOS, .visionOS, .windows, .android, .openbsd]
@@ -833,6 +838,18 @@ if enableGUI {
             ]
         )
     )
+    packageTargets.append(
+        .testTarget(
+            name: "AfterTalkGUITests",
+            dependencies: ["AfterTalkGUI", "AFPProtocol"],
+            swiftSettings: [
+                .interoperabilityMode(.Cxx),
+            ],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "--allow-multiple-definition"], .when(platforms: [.linux])),
+            ]
+        )
+    )
 }
 
 /// Pure-Swift protocol, codec, and archive libraries hardened with SE-0458
@@ -872,7 +889,7 @@ let nonisolatedNonsendingTargets: Set<String> = [
 /// `swift test --filter SwiftImGuiTests` does not spend ~4.5 minutes building unrelated
 /// test bundles just to run `SwiftImGuiTests`.
 if ProcessInfo.processInfo.environment["AFTERTALK_ONLY_GUI_TESTS"] == "1" {
-    packageTargets.removeAll { $0.type == .test && $0.name != "SwiftImGuiTests" }
+    packageTargets.removeAll { $0.type == .test && !["SwiftImGuiTests", "AfterTalkGUITests"].contains($0.name) }
 }
 
 // Enforce warnings-as-errors (SE-0443) and Swift 6.2 compile-time hardening

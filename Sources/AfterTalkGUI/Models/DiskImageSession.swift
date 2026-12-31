@@ -174,8 +174,8 @@ final class DiskImageSession: Identifiable {
                 let cmp = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
                 if cmp != .orderedSame { return cmp == .orderedAscending }
             case .size:
-                let lSize = lhs.dataForkLength + lhs.resourceForkLength
-                let rSize = rhs.dataForkLength + rhs.resourceForkLength
+                let lSize = lhs.totalForkLength
+                let rSize = rhs.totalForkLength
                 if lSize != rSize { return lSize < rSize }
             case .kind:
                 let cmp = Formatters.kindString(for: lhs).localizedCaseInsensitiveCompare(Formatters.kindString(for: rhs))
@@ -406,62 +406,77 @@ final class DiskImageSession: Identifiable {
 
     // MARK: - Extraction & Export
 
+    /// Run extraction or encoding away from the main actor and report a failure in an alert.
+    private func runExport(_ work: @escaping @Sendable () throws -> Void) {
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                try work()
+            } catch {
+                let message = error.localizedDescription
+                await MainActor.run { [weak self] in self?.onError?(message) }
+            }
+        }
+    }
+
     /// Extract a single file from the HFS volume to a local file URL with ResourceFork + FinderInfo xattrs.
     func extractSingleFile(_ item: AFPFileInfo, to localURL: URL) {
         guard !item.isDirectory, let hfsItem = volume.item(nodeID: item.nodeID) else { return }
-        do {
-            let macFile = try volume.extractFile(hfsItem)
-            try Self.writeClassicMacFileLocally(macFile, to: localURL)
+        let volume = self.volume
+        runExport {
+            try Self.writeClassicMacFileLocally(volume.extractFile(hfsItem), to: localURL)
             PlatformBridge.finalizeExportFile(at: localURL)
-        } catch {
-            onError?(error.localizedDescription)
         }
     }
 
     /// Extract one or more files/folders (recursively) into a local directory with ResourceFork + FinderInfo preserved.
     func extractItems(_ targetItems: [AFPFileInfo], to destinationDirectory: URL) {
+        let volume = self.volume
         let hfsItems = targetItems.compactMap { volume.item(nodeID: $0.nodeID) }
         guard !hfsItems.isEmpty else { return }
-        do {
-            try FileManager.default.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
-            let canonicalRoot = destinationDirectory.standardizedFileURL.resolvingSymlinksInPath().path
-            for hfsItem in hfsItems {
-                try extractRecursive(hfsItem, canonicalRoot: canonicalRoot, into: destinationDirectory, depth: 0)
-            }
+        runExport {
+            try Self.extract(hfsItems, of: volume, into: destinationDirectory)
             PlatformBridge.finalizeExportDirectory(at: destinationDirectory)
-        } catch {
-            onError?(error.localizedDescription)
         }
     }
 
     /// Extract the entire HFS volume into a local folder named after the volume.
     func extractEntireVolume(to parentDirectory: URL) {
-        do {
+        let volume = self.volume
+        runExport {
             try FileManager.default.createDirectory(at: parentDirectory, withIntermediateDirectories: true)
             let canonicalParent = parentDirectory.standardizedFileURL.resolvingSymlinksInPath().path
             let volFolder = try Self.resolveSafeExtractionURL(
                 canonicalRootPath: canonicalParent,
                 parentURL: parentDirectory,
-                componentName: Self.safeLocalName(volume.volumeName),
+                componentName: LocalNaming.uniqueName(
+                    for: Self.safeLocalName(volume.volumeName), in: parentDirectory
+                ),
                 isDirectory: true
             )
-            let rootItems = volume.contents(ofDirectoryID: HFSVolume.rootDirectoryID).map(Self.makeAFPFileInfo)
-            extractItems(rootItems, to: volFolder)
+            try Self.extract(volume.contents(ofDirectoryID: HFSVolume.rootDirectoryID), of: volume, into: volFolder)
             PlatformBridge.finalizeExportDirectory(at: parentDirectory)
-        } catch {
-            onError?(error.localizedDescription)
+        }
+    }
+
+    nonisolated private static func extract(
+        _ items: [HFSCatalogItem], of volume: HFSVolume, into destinationDirectory: URL
+    ) throws {
+        try FileManager.default.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
+        let canonicalRoot = destinationDirectory.standardizedFileURL.resolvingSymlinksInPath().path
+        for item in items {
+            try extractRecursive(
+                item, of: volume, canonicalRoot: canonicalRoot, into: destinationDirectory, depth: 0
+            )
         }
     }
 
     /// Export a single HFS file cleanly as MacBinary III (`.bin`).
     func exportAsMacBinary(_ item: AFPFileInfo, to localURL: URL) {
         guard !item.isDirectory, let hfsItem = volume.item(nodeID: item.nodeID) else { return }
-        do {
-            let macFile = try volume.extractFile(hfsItem)
-            let encoded = MacBinary.encode(macFile, version: .v3)
+        let volume = self.volume
+        runExport {
+            let encoded = MacBinary.encode(try volume.extractFile(hfsItem), version: .v3)
             try PlatformBridge.writeExportFile(data: encoded, to: localURL)
-        } catch {
-            onError?(error.localizedDescription)
         }
     }
 
@@ -472,8 +487,9 @@ final class DiskImageSession: Identifiable {
         targetSession.uploadHFSItems(hfsItems, from: volume)
     }
 
-    private func extractRecursive(
+    nonisolated private static func extractRecursive(
         _ item: HFSCatalogItem,
+        of volume: HFSVolume,
         canonicalRoot: String,
         into parentDir: URL,
         depth: Int
@@ -481,7 +497,7 @@ final class DiskImageSession: Identifiable {
         guard depth < 64 else {
             throw BrowserTransferError.maxDepthExceeded
         }
-        let safeName = Self.safeLocalName(item.name)
+        let safeName = LocalNaming.uniqueName(for: safeLocalName(item.name), in: parentDir)
         let targetURL = try Self.resolveSafeExtractionURL(
             canonicalRootPath: canonicalRoot,
             parentURL: parentDir,
@@ -491,7 +507,9 @@ final class DiskImageSession: Identifiable {
         if item.isDirectory {
             try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
             for child in volume.contents(ofDirectoryID: item.nodeID) {
-                try extractRecursive(child, canonicalRoot: canonicalRoot, into: targetURL, depth: depth + 1)
+                try extractRecursive(
+                    child, of: volume, canonicalRoot: canonicalRoot, into: targetURL, depth: depth + 1
+                )
             }
             // Restore directory FinderInfo and timestamps AFTER extracting children so child creation
             // does not overwrite the directory's modification date.
@@ -547,32 +565,47 @@ final class DiskImageSession: Identifiable {
     /// file whenever a resource fork or non-zero FinderInfo is present so metadata is never silently lost.
     nonisolated static func writeClassicMacFileLocally(_ file: ClassicMacFile, to localURL: URL) throws {
         try file.dataFork.writeAtomicallyIfSupported(to: localURL)
-        let fiData = file.finderInfo.data
-        #if os(macOS)
-        if !file.resourceFork.isEmpty {
-            PlatformBridge.writeXattr(localURL.path, name: ClassicMacMetadata.resourceFork, data: file.resourceFork)
-        }
-        if fiData.count == 32 {
-            PlatformBridge.writeXattr(localURL.path, name: ClassicMacMetadata.finderInfo, data: fiData)
-        }
-        #else
-        let hasFinderInfo = fiData.count == 32 && fiData.contains(where: { $0 != 0 })
-        if !file.resourceFork.isEmpty || hasFinderInfo {
-            let sidecarURL = localURL.deletingLastPathComponent()
-                .appendingPathComponent("._\(localURL.lastPathComponent)", isDirectory: false)
-            let adData = AppleDouble.build(
-                finderInfo: hasFinderInfo ? fiData : nil,
-                resourceFork: file.resourceFork.isEmpty ? nil : file.resourceFork
-            )
-            try adData.writeAtomicallyIfSupported(to: sidecarURL)
-        }
-        #endif
+        try writeLocalMetadata(resourceFork: file.resourceFork, finderInfo: file.finderInfo.data, to: localURL)
         var attrs: [FileAttributeKey: Any] = [:]
         if let cr = file.creationDate { attrs[.creationDate] = cr }
         if let md = file.modificationDate { attrs[.modificationDate] = md }
         if !attrs.isEmpty {
             try? FileManager.default.setAttributes(attrs, ofItemAtPath: localURL.path)
         }
+    }
+
+    /// AppleDouble companion (`._<name>`) that holds a file's Mac metadata where extended attributes
+    /// are unavailable (RFC 1740, Appendix B).
+    nonisolated static func appleDoubleURL(for localURL: URL) -> URL {
+        localURL.deletingLastPathComponent()
+            .appendingPathComponent("._\(localURL.lastPathComponent)", isDirectory: false)
+    }
+
+    /// Store a resource fork and 32-byte FinderInfo with a local file: as extended attributes on
+    /// macOS, in an AppleDouble companion elsewhere. Throws when the disk refuses them, because
+    /// losing the resource fork of a classic application loses its code.
+    nonisolated static func writeLocalMetadata(
+        resourceFork: Data, finderInfo: Data?, to localURL: URL
+    ) throws {
+        let info = finderInfo?.count == 32 ? finderInfo : nil
+        #if os(macOS)
+        if !resourceFork.isEmpty,
+           !PlatformBridge.writeXattr(localURL.path, name: ClassicMacMetadata.resourceFork, data: resourceFork) {
+            throw BrowserTransferError.metadataNotSaved(localURL.lastPathComponent)
+        }
+        if let info, !PlatformBridge.writeXattr(localURL.path, name: ClassicMacMetadata.finderInfo, data: info) {
+            throw BrowserTransferError.metadataNotSaved(localURL.lastPathComponent)
+        }
+        #else
+        let usefulInfo = info?.contains(where: { $0 != 0 }) == true ? info : nil
+        if !resourceFork.isEmpty || usefulInfo != nil {
+            let sidecar = AppleDouble.build(
+                finderInfo: usefulInfo,
+                resourceFork: resourceFork.isEmpty ? nil : resourceFork
+            )
+            try sidecar.writeAtomicallyIfSupported(to: appleDoubleURL(for: localURL))
+        }
+        #endif
     }
 
     /// Apply Classic Mac FinderInfo and creation/modification timestamps to a locally extracted directory.

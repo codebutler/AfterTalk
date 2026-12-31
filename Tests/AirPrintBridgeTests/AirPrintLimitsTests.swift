@@ -1,0 +1,210 @@
+// AirPrintLimitsTests.swift
+// AirPrintBridgeTests
+//
+// Regression tests for raster limits, job retention, hold timeouts and job ownership.
+
+import AppleTalkCore
+import Foundation
+import NIOHTTP1
+import PAPProtocol
+import Testing
+@testable import AirPrintBridge
+
+@Suite("AirPrint Limits")
+struct AirPrintLimitsTests {
+
+    /// An IPP server that is not listening; requests go straight to its HTTP dispatcher.
+    private func makeServer(holdTimeout: Int32 = 60) throws -> AirPrintIPPServer {
+        let printer = AirPrintBridgedPrinterConfig(
+            displayName: "Lab", appleTalkTarget: "Lab:LaserWriter", printerType: .laserWriter,
+            address: "65280.50.251", colorSupported: false, enabled: true
+        )
+        let configuration = try AirPrintBridgeConfiguration.build(
+            bindHost: "127.0.0.1", port: 0, enableBonjour: false, printers: [printer]
+        )
+        return AirPrintIPPServer(configuration: configuration, multipleOperationTimeout: holdTimeout, deliverJob: { job in
+            (job.documentData.count, "ok")
+        })
+    }
+
+    private func send(
+        _ operation: IPPOperation,
+        to server: AirPrintIPPServer,
+        from address: String = "192.168.1.5",
+        user: String? = nil,
+        jobID: Int32? = nil,
+        extra: [IPPAttribute] = [],
+        data: Data = Data()
+    ) async throws -> IPPMessage {
+        var attributes = [
+            IPPAttribute(name: "attributes-charset", value: .charset("utf-8")),
+            IPPAttribute(name: "attributes-natural-language", value: .naturalLanguage("en")),
+            IPPAttribute(name: "printer-uri", value: .uri("ipp://127.0.0.1/printers/lab")),
+        ]
+        if let jobID { attributes.append(IPPAttribute(name: "job-id", value: .integer(jobID))) }
+        if let user { attributes.append(IPPAttribute(name: "requesting-user-name", value: .nameWithoutLanguage(user))) }
+        let request = IPPMessage(
+            version: .v2_0, operation: operation, requestID: 1,
+            groups: [IPPAttributeGroup(tag: .operationAttributes, attributes: attributes + extra)], data: data
+        )
+        let response = await server.handleHTTPRequest(
+            method: .POST, uri: "/printers/lab", hostHeader: nil, remoteAddress: address, body: request.encode()
+        )
+        return try IPPMessage.decode(from: response.body)
+    }
+
+    private func createJob(on server: AirPrintIPPServer, user: String? = nil) async throws -> Int32 {
+        try #require(try await send(.createJob, to: server, user: user).jobAttributes?.intValue(for: "job-id"))
+    }
+
+    private let lastDocument = [
+        IPPAttribute(name: "last-document", value: .boolean(true)),
+        IPPAttribute(name: "document-format", value: .mimeMediaType("text/plain")),
+    ]
+
+    @Test("Another computer or user cannot cancel or add to a job")
+    func ownership() async throws {
+        let server = try makeServer()
+        let job = try await createJob(on: server, user: "alice")
+        #expect(try await send(.cancelJob, to: server, from: "192.168.1.6", user: "alice", jobID: job).statusCode == .clientErrorNotAuthorized)
+        #expect(try await send(.cancelJob, to: server, user: "bob", jobID: job).statusCode == .clientErrorNotAuthorized)
+        #expect(try await send(.sendDocument, to: server, from: "192.168.1.6", jobID: job, extra: lastDocument, data: Data("x".utf8)).statusCode == .clientErrorNotAuthorized)
+        #expect(try await send(.cancelJob, to: server, user: "alice", jobID: job).statusCode == .successfulOK)
+
+        // The computer that runs the bridge may cancel any job.
+        let second = try await createJob(on: server, user: "alice")
+        #expect(try await send(.cancelJob, to: server, from: "127.0.0.1", jobID: second).statusCode == .successfulOK)
+    }
+
+    @Test("A finished job accepts no more documents")
+    func sendToFinishedJob() async throws {
+        let server = try makeServer()
+        let job = try await createJob(on: server)
+        #expect(try await send(.cancelJob, to: server, jobID: job).statusCode == .successfulOK)
+        #expect(try await send(.sendDocument, to: server, jobID: job, extra: lastDocument, data: Data("x".utf8)).statusCode == .clientErrorNotPossible)
+    }
+
+    @Test("A held job without documents is aborted after the advertised timeout", .timeLimit(.minutes(1)))
+    func holdTimeout() async throws {
+        let server = try makeServer(holdTimeout: 1)
+        let job = try await createJob(on: server)
+        var state = Int32(IPPJobState.pendingHeld.rawValue)
+        while state == Int32(IPPJobState.pendingHeld.rawValue) {
+            try await Task.sleep(for: .milliseconds(100))
+            state = try #require(try await send(.getJobAttributes, to: server, jobID: job).jobAttributes?.intValue(for: "job-state"))
+        }
+        #expect(state == Int32(IPPJobState.aborted.rawValue))
+    }
+
+    @Test("Unfinished jobs are limited and finished ones are forgotten after a while")
+    func jobLimits() async throws {
+        let server = try makeServer()
+        let first = try await createJob(on: server)
+        for _ in 1..<100 { _ = try await createJob(on: server) }
+        #expect(try await send(.createJob, to: server).statusCode == .serverErrorBusy)
+
+        // Finish more jobs than the history keeps.
+        for job in first..<(first + 100) {
+            _ = try await send(.cancelJob, to: server, jobID: job)
+        }
+        for _ in 0..<150 {
+            let job = try await createJob(on: server)
+            _ = try await send(.cancelJob, to: server, jobID: job)
+        }
+        #expect(try await send(.getJobAttributes, to: server, jobID: first).statusCode == .clientErrorNotFound)
+    }
+
+    @Test("Raster headers that claim enormous pages are refused")
+    func hugeRasterPage() {
+        // URF page header: bits per pixel, color space, duplex, quality, 8 reserved bytes,
+        // then big-endian width, height and resolution.
+        func number(_ value: UInt32) -> [UInt8] { (0..<4).map { UInt8(truncatingIfNeeded: value >> (24 - 8 * $0)) } }
+        let header = [8, 0, 1, 4] + [UInt8](repeating: 0, count: 8) + number(20_000) + number(20_000) + number(300)
+        let stream = Data(AppleURFCodec.fileMagic + number(1) + header + [UInt8](repeating: 0, count: 8))
+        #expect(throws: AirPrintRasterError.self) { try AppleURFCodec.decode(stream) }
+    }
+
+    @Test("Blank pages in a few bytes cannot expand without limit")
+    func manyBlankPages() throws {
+        let page = RasterPage(width: 100, height: 100, dpiX: 72, dpiY: 72)
+        let stream = AppleURFCodec.encode(Array(repeating: page, count: 20), colorSpace: .sGray)
+        var count = 0
+        #expect(throws: AirPrintRasterError.jobTooLarge) {
+            try AppleURFCodec.decode(stream, limits: RasterJobLimits(maxPages: 5, maxTotalPixels: .max)) { _ in count += 1 }
+        }
+        #expect(count == 5)
+    }
+
+    // MARK: - Shared PAP socket
+
+    /// An AppleTalk network without printers that records who uses the socket.
+    private actor SilentIO: AppleTalkDatagramIO {
+        private var readers = 0
+        private(set) var mostReaders = 0
+        private(set) var contactedNodes: Set<UInt8> = []
+
+        func open(interface: String, promiscuous: Bool) async throws {}
+        func close() async {}
+        func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+        func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
+            contactedNodes.insert(destination.node)
+        }
+        func sendDDPBatch(
+            destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]
+        ) async throws {
+            contactedNodes.insert(destination.node)
+        }
+        func readDDP() async throws -> AppleTalkDatagram? {
+            readers += 1
+            mostReaders = max(mostReaders, readers)
+            defer { readers -= 1 }
+            try await Task.sleep(for: .milliseconds(10))
+            return nil
+        }
+    }
+
+    @Test("Jobs for two printers use the shared reply socket one after the other", .timeLimit(.minutes(1)))
+    func serializedPAPAccess() async throws {
+        let printers = [50, 51].map { node in
+            AirPrintBridgedPrinterConfig(
+                displayName: "Lab \(node)", appleTalkTarget: "Lab \(node):LaserWriter", printerType: .laserWriter,
+                address: "65280.\(node).251", colorSupported: false, enabled: true
+            )
+        }
+        let io = SilentIO()
+        let bridge = AirPrintBridge(
+            configuration: try AirPrintBridgeConfiguration.build(
+                bindHost: "127.0.0.1", port: 0, enableBonjour: false, printers: printers
+            ),
+            io: io
+        )
+        _ = try await bridge.start()
+        func startJob(_ index: Int) -> Task<Void, any Error> {
+            Task {
+                _ = try await bridge.renderAndForwardViaAppleTalk(AirPrintSubmittedJob(
+                    jobID: Int32(index), recordID: UUID(), printer: printers[index], jobName: "Job",
+                    requestingUser: "user", remoteAddress: "127.0.0.1", documentFormat: "text/plain",
+                    colorRequested: false, copies: 1, documentData: Data("Hello".utf8)
+                ))
+            }
+        }
+        func waitForContact(with node: UInt8) async throws {
+            while await !io.contactedNodes.contains(node) { try await Task.sleep(for: .milliseconds(10)) }
+        }
+
+        // The first printer never answers, so its job keeps the socket until it is cancelled.
+        let first = startJob(0)
+        try await waitForContact(with: 50)
+        let second = startJob(1)
+        _ = await bridge.probeAppleTalkPrinterStatus(printers[1])
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await !io.contactedNodes.contains(51))
+
+        first.cancel()
+        try await waitForContact(with: 51)
+        second.cancel()
+        _ = await (first.result, second.result)
+        #expect(await io.mostReaders == 1)
+        await bridge.stop()
+    }
+}

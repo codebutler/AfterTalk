@@ -87,6 +87,13 @@ public actor AirPrintBridge {
     private var _boundPort: UInt16 = 0
     private var _advertisedHost: String = "127.0.0.1"
 
+    /// True while a job or status probe uses the shared AppleTalk reply socket.
+    private var isPAPBusy = false
+    /// Operations waiting for the reply socket, in arrival order.
+    private var papWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Last status received from each printer, by slug.
+    private var lastStatus: [String: AirPrintLivePrinterStatus] = [:]
+
     /// Create an ``AirPrintBridge`` backed by a live `AppleTalkDatagramIO` transport.
     public init(
         configuration: AirPrintBridgeConfiguration,
@@ -259,7 +266,31 @@ public actor AirPrintBridge {
 
     // MARK: - Live AppleTalk PAP Rendering & Delivery
 
-    private func renderAndForwardViaAppleTalk(_ job: AirPrintSubmittedJob) async throws -> (forwardedBytes: Int, detail: String) {
+    /// Run `operation` while no other PAP or NBP operation of this bridge is active.
+    ///
+    /// Every client shares one DDP reply socket and one datagram queue, and PAP replies
+    /// (*Inside AppleTalk* Ch. 10) are matched by their reader, so two concurrent operations
+    /// would take and drop each other's packets.
+    private func withPAPAccess<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
+        if isPAPBusy {
+            await withCheckedContinuation { papWaiters.append($0) }
+        } else {
+            isPAPBusy = true
+        }
+        // Hand the socket to the next waiter directly, so arrival order is kept.
+        defer {
+            if papWaiters.isEmpty {
+                isPAPBusy = false
+            } else {
+                papWaiters.removeFirst().resume()
+            }
+        }
+        try Task.checkCancellation()
+        return try await operation()
+    }
+
+    /// Render `job` and send it to its printer once the reply socket is free.
+    func renderAndForwardViaAppleTalk(_ job: AirPrintSubmittedJob) async throws -> (forwardedBytes: Int, detail: String) {
         guard let io = appleTalkIO, let localAddr = localAppleTalkAddress else {
             throw AirPrintServerError.notStarted
         }
@@ -272,6 +303,18 @@ public actor AirPrintBridge {
             colorMode: job.colorRequested && job.printer.colorSupported
         )
 
+        return try await withPAPAccess {
+            try await sendRenderedJob(rendered, for: job, io: io, localAddr: localAddr)
+        }
+    }
+
+    /// Resolve the job's printer and stream all copies to it over PAP.
+    private func sendRenderedJob(
+        _ rendered: AirPrintRenderedJob,
+        for job: AirPrintSubmittedJob,
+        io: any AppleTalkDatagramIO,
+        localAddr: AppleTalkAddress
+    ) async throws -> (forwardedBytes: Int, detail: String) {
         // Prefer cached `net.node.socket` when valid, otherwise resolve via NBP lookup.
         let targetSpec = !job.printer.address.isEmpty ? job.printer.address : job.printer.appleTalkTarget
         let resolved = try await PAPPrinterResolver.resolve(
@@ -300,10 +343,28 @@ public actor AirPrintBridge {
     /// Query live PAP status of an AppleTalk printer and map it to RFC 8011 `printer-state` /
     /// `printer-state-reasons`, decoding binary ``ImageWriterStatusBitmask`` for ImageWriter II/LQ
     /// and ASCII `"status: ..."` for LaserWriter/DeskWriter (`docs/reverse-engineering/05-printers.md`).
-    private func probeAppleTalkPrinterStatus(_ printer: AirPrintBridgedPrinterConfig) async -> AirPrintLivePrinterStatus {
+    func probeAppleTalkPrinterStatus(_ printer: AirPrintBridgedPrinterConfig) async -> AirPrintLivePrinterStatus {
         guard let io = appleTalkIO, let localAddr = localAppleTalkAddress else {
             return .idle
         }
+        // A job may hold the reply socket for minutes, so answer from the last known status
+        // instead of making the IPP client wait.
+        guard !isPAPBusy else {
+            return lastStatus[printer.id] ?? .idle
+        }
+        let status = (try? await withPAPAccess {
+            await queryPrinterStatus(printer, io: io, localAddr: localAddr)
+        }) ?? .idle
+        lastStatus[printer.id] = status
+        return status
+    }
+
+    /// Resolve `printer` and read its PAP status.
+    private func queryPrinterStatus(
+        _ printer: AirPrintBridgedPrinterConfig,
+        io: any AppleTalkDatagramIO,
+        localAddr: AppleTalkAddress
+    ) async -> AirPrintLivePrinterStatus {
         let targetSpec = !printer.address.isEmpty ? printer.address : printer.appleTalkTarget
         guard let resolved = try? await PAPPrinterResolver.resolve(
             target: targetSpec,

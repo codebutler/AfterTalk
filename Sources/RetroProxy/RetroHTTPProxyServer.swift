@@ -39,6 +39,11 @@ public enum RetroProxyServerError: Error, LocalizedError, Equatable, Sendable {
     case upstreamTimeout
     /// Configured Wayback Machine date pin failed ``WaybackURLRewriter/isValidDatePin(_:)``.
     case invalidWaybackDate(String)
+    /// The destination is this computer or a link-local address, which clients may not reach
+    /// through the proxy (``RetroHTTPProxyConfiguration/allowLocalDestinations``).
+    case destinationNotAllowed(String)
+    /// The destination is the proxy's own listener.
+    case destinationIsProxy
 
     public var errorDescription: String? {
         switch self {
@@ -54,6 +59,10 @@ public enum RetroProxyServerError: Error, LocalizedError, Equatable, Sendable {
             return "Upstream server timed out."
         case .invalidWaybackDate(let date):
             return "Invalid Wayback Machine date '\(date)'. Expected YYYYMMDD (e.g. 19991231)."
+        case .destinationNotAllowed(let host):
+            return "\(host) is an address of the computer running the proxy or of its own network link. The proxy does not connect clients to it."
+        case .destinationIsProxy:
+            return "The request names the proxy itself."
         }
     }
 }
@@ -102,13 +111,44 @@ public actor RetroHTTPProxyServer {
     /// HTML/CSS/Location headers, including explicit non-80 TLS ports like `:8443`).
     private var httpsAuthorities: Set<HTTPSAuthorityKey> = []
 
+    /// Name of this proxy in `Via` headers (RFC 9110 §7.6.3). It is random so that only this
+    /// instance's own requests, coming back through some detour, count as a loop.
+    private let viaPseudonym = "aftertalk-\(UInt32.random(in: .min ... .max))"
+    fileprivate nonisolated let limits: Limits
+    fileprivate nonisolated let connectionLimiter: ConnectionLimiter
+    /// Bounds the connections that wait for the client to close after a response. Refused clients
+    /// are not in ``connectionLimiter``, so they need a bound of their own.
+    fileprivate nonisolated let lingerLimiter: ConnectionLimiter
+
+    /// Time and connection limits and the standard ports. Fixed for users; tests use shorter
+    /// times and unprivileged ports.
+    struct Limits: Sendable {
+        var clientConnections = RetroProxyDefaults.maxClientConnections
+        /// A client that sends nothing for this long before its request is complete, or accepts
+        /// no data for this long afterwards, is disconnected.
+        var clientIdle: TimeAmount = .seconds(120)
+        /// A `CONNECT` tunnel without traffic in either direction for this long is closed.
+        var tunnelIdle: TimeAmount = .minutes(30)
+        /// How long a client may take to close its side after a response (RFC 9112 §9.6).
+        var lingeringClose: TimeAmount = .seconds(2)
+        var httpPort: UInt16 = 80
+        var httpsPort: UInt16 = 443
+    }
+
     /// Creates a new ``RetroHTTPProxyServer`` with the given configuration and shared log buffer.
     public init(
         configuration: RetroHTTPProxyConfiguration = RetroHTTPProxyConfiguration(),
         logBuffer: RetroProxyLogBuffer = RetroProxyLogBuffer()
     ) {
+        self.init(configuration: configuration, logBuffer: logBuffer, limits: Limits())
+    }
+
+    init(configuration: RetroHTTPProxyConfiguration, logBuffer: RetroProxyLogBuffer = RetroProxyLogBuffer(), limits: Limits) {
         self.configuration = configuration
         self.logBuffer = logBuffer
+        self.limits = limits
+        self.connectionLimiter = ConnectionLimiter(limit: limits.clientConnections)
+        self.lingerLimiter = ConnectionLimiter(limit: limits.clientConnections)
     }
 
     /// `true` while the TCP listening socket is bound and accepting Classic Mac connections.
@@ -166,9 +206,13 @@ public actor RetroHTTPProxyServer {
             .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 16)
             .childChannelInitializer { channel in
-                channel.pipeline.addHandler(
-                    HTTPProxyClientHandler(server: serverRef, eventLoopGroup: elg)
-                )
+                channel.eventLoop.makeCompletedFuture {
+                    // Not Sendable, so it is added on the event loop itself.
+                    try channel.pipeline.syncOperations.addHandlers([
+                        IdleStateHandler(allTimeout: serverRef.limits.clientIdle),
+                        HTTPProxyClientHandler(server: serverRef),
+                    ])
+                }
             }
 
         do {
@@ -257,6 +301,26 @@ public actor RetroHTTPProxyServer {
     ) async -> HTTPResponse {
         let cfg = self.configuration
 
+        // An earlier hop was this proxy (RFC 9110 §7.6.3).
+        if request.headers.contains(where: { $0.name.lowercased() == "via" && $0.value.contains(viaPseudonym) }) {
+            return answerLocally(
+                .plainError(
+                    statusCode: 502,
+                    title: "Bad Gateway",
+                    message: "The request came back to the proxy it was sent from.",
+                    clientHTTPVersion: request.version
+                ),
+                to: request, clientAddress: clientAddress
+            )
+        }
+        // Without an absolute URL and a Host header, the request is for the proxy itself: somebody
+        // typed its address into a browser.
+        if request.target.hasPrefix("/"), (request.headerValue(named: "Host") ?? "").isEmpty {
+            return answerLocally(Self.statusPage(clientHTTPVersion: request.version), to: request, clientAddress: clientAddress)
+        }
+        let access = UpstreamAccess(allowLocalDestinations: cfg.allowLocalDestinations, proxyPort: boundPort)
+        let via = viaPseudonym
+
         let originalEndpoint: HTTPTargetEndpoint
         do {
             originalEndpoint = try request.resolvedEndpoint()
@@ -298,17 +362,19 @@ public actor RetroHTTPProxyServer {
             // - explicit non-80 TLS port (e.g. :8443, :443) -> same port over HTTPS!
             let tlsPort: UInt16 = originalEndpoint.port == 80 ? 443 : originalEndpoint.port
             initialEndpoint = originalEndpoint.withScheme("https", port: tlsPort)
-            allowPlainHTTPFallback = true
+            // No plaintext fallback: the host is known to use HTTPS, so its cookies and
+            // passwords must not go out in the clear because someone blocks or fakes port 443.
         } else if originalEndpoint.scheme == "http" &&
-                  originalEndpoint.port == 80 &&
+                  originalEndpoint.port == limits.httpPort &&
                   cfg.upgradeHTTPToHTTPS &&
                   !HTTPTargetEndpoint.isLocalOrPrivateHost(originalEndpoint.host) {
             // Optimistically try HTTPS on port 443 for public hosts; fall back to plaintext
-            // port 80 if TLS fails. Local/private origins (127.0.0.1, 10.0.2.2, 192.168.x.x,
+            // port 80 if no HTTPS connection can be made. Local/private origins (127.0.0.1, 10.0.2.2, 192.168.x.x,
             // localhost, *.local) fetch plain HTTP directly without stalling on port 443 while
             // still running full HTML/CSS/image transformations in `transformResponse`.
-            initialEndpoint = originalEndpoint.withScheme("https")
-            allowPlainHTTPFallback = true
+            initialEndpoint = originalEndpoint.withScheme("https", port: limits.httpsPort)
+            // A request with side effects is never sent twice.
+            allowPlainHTTPFallback = request.method == "GET" || request.method == "HEAD"
         } else {
             initialEndpoint = originalEndpoint
         }
@@ -320,20 +386,31 @@ public actor RetroHTTPProxyServer {
                 upstreamResponse = try await Self.fetchUpstream(
                     request: request,
                     endpoint: currentEndpoint,
+                    access: access,
+                    via: via,
                     allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
                     stripCredentials: stripCredentials,
                     timeoutSeconds: cfg.connectTimeoutSeconds,
                     maxBodyBytes: cfg.maxBodyBytes,
                     eventLoopGroup: eventLoopGroup
                 )
+                if allowPlainHTTPFallback, (200..<300).contains(upstreamResponse.statusCode) {
+                    // It works over HTTPS, so from now on it must.
+                    rememberHTTPSAuthority(HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port))
+                }
             } catch {
-                if allowPlainHTTPFallback {
+                if allowPlainHTTPFallback, let failure = Self.httpsSetupFailure(error) {
                     currentEndpoint = originalEndpoint
                     upstreamResponse = try await Self.fetchUpstream(
                         request: request,
                         endpoint: currentEndpoint,
+                        access: access,
+                        via: via,
                         allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
-                        stripCredentials: stripCredentials,
+                        // The client asked for plain HTTP, and many old sites answer on port 443
+                        // with a certificate for another name. But a bad certificate may also
+                        // come from an attacker, so send nothing that identifies the user.
+                        stripCredentials: stripCredentials || failure == .tls,
                         timeoutSeconds: cfg.connectTimeoutSeconds,
                         maxBodyBytes: cfg.maxBodyBytes,
                         eventLoopGroup: eventLoopGroup
@@ -374,6 +451,8 @@ public actor RetroHTTPProxyServer {
                     upstreamResponse = try await Self.fetchUpstream(
                         request: request,
                         endpoint: currentEndpoint,
+                        access: access,
+                        via: via,
                         allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
                         stripCredentials: stripCredentials,
                         timeoutSeconds: cfg.connectTimeoutSeconds,
@@ -390,16 +469,12 @@ public actor RetroHTTPProxyServer {
                 }
             }
 
-            var discoveredHTTPSAuthorities: [HTTPSAuthorityKey] = []
-            let transformed = try Self.transformResponse(
+            let (transformed, discoveredHTTPSAuthorities) = try await Self.transformOffActor(
                 upstreamResponse,
                 originalEndpoint: originalEndpoint,
                 clientHTTPVersion: request.version,
                 isHeadRequest: request.method == "HEAD",
-                configuration: cfg,
-                onDowngradedAuthority: { auth in
-                    discoveredHTTPSAuthorities.append(auth)
-                }
+                configuration: cfg
             )
             if !discoveredHTTPSAuthorities.isEmpty {
                 rememberHTTPSAuthorities(discoveredHTTPSAuthorities)
@@ -419,8 +494,18 @@ public actor RetroHTTPProxyServer {
         } catch {
             // Map upstream timeouts to 504 Gateway Timeout (RFC 9110 §15.6.5) and transport,
             // TLS, or upstream decompression errors to 502 Bad Gateway (RFC 9110 §15.6.3).
-            let statusCode = (error as? RetroProxyServerError) == .upstreamTimeout ? 504 : 502
-            let title = statusCode == 504 ? "Gateway Timeout" : "Bad Gateway"
+            let statusCode: Int
+            let title: String
+            switch error as? RetroProxyServerError {
+            case .destinationIsProxy:
+                return answerLocally(Self.statusPage(clientHTTPVersion: request.version), to: request, clientAddress: clientAddress)
+            case .destinationNotAllowed:
+                (statusCode, title) = (403, "Forbidden")
+            case .upstreamTimeout:
+                (statusCode, title) = (504, "Gateway Timeout")
+            default:
+                (statusCode, title) = (502, "Bad Gateway")
+            }
             let errResp = HTTPResponse.plainError(
                 statusCode: statusCode,
                 title: title,
@@ -440,7 +525,90 @@ public actor RetroHTTPProxyServer {
         }
     }
 
+    /// Records and returns a response the proxy makes itself.
+    private func answerLocally(_ response: HTTPResponse, to request: HTTPRequest, clientAddress: String) -> HTTPResponse {
+        recordRequest(bytes: UInt64(response.body.count))
+        logBuffer.append(
+            kind: .httpProxy,
+            clientAddress: clientAddress,
+            summary: "\(request.method) \(request.target)",
+            status: "\(response.statusCode) \(response.reasonPhrase)",
+            bytesTransferred: UInt64(response.body.count),
+            isError: response.statusCode >= 400
+        )
+        return response
+    }
+
+    /// Page shown to a browser that opens the proxy's own address.
+    private static func statusPage(clientHTTPVersion: String) -> HTTPResponse {
+        let html = """
+        <html><head><title>AfterTalk Retro Proxy</title></head><body bgcolor="#FFFFFF" text="#000000">
+        <h2>AfterTalk Retro Proxy</h2>
+        <p>The proxy is running. To use it, enter this address and port as the HTTP proxy in your browser's settings.</p>
+        </body></html>
+        """
+        return HTTPResponse(
+            version: clientHTTPVersion,
+            statusCode: 200,
+            headers: [("Content-Type", "text/html; charset=iso-8859-1")],
+            body: Data(html.utf8)
+        )
+    }
+
+    /// Why no HTTPS connection could be set up.
+    private enum HTTPSSetupFailure {
+        case connection
+        case tls
+    }
+
+    /// Classifies errors from before the origin could act on the request. Others, such as a
+    /// timeout, give `nil`.
+    private static func httpsSetupFailure(_ error: any Error) -> HTTPSSetupFailure? {
+        if case RetroProxyServerError.upstreamConnectionFailed = error { return .connection }
+        return error is NIOSSLError || error is NIOSSLExtraError || error is BoringSSLError ? .tls : nil
+    }
+
     // MARK: - Response Transformation
+
+    /// Threads for ``transformResponse(_:originalEndpoint:clientHTTPVersion:isHeadRequest:configuration:onDowngradedAuthority:)``,
+    /// which can take seconds for a large page and must hold up neither the actor nor Swift's
+    /// cooperative thread pool.
+    private static let transformQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.codebutler.aftertalk.retroproxy.transform"
+        queue.maxConcurrentOperationCount = max(2, System.coreCount / 2)
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
+    private static func transformOffActor(
+        _ upstream: HTTPResponse,
+        originalEndpoint: HTTPTargetEndpoint,
+        clientHTTPVersion: String,
+        isHeadRequest: Bool,
+        configuration: RetroHTTPProxyConfiguration
+    ) async throws -> (HTTPResponse, [HTTPSAuthorityKey]) {
+        try await withCheckedThrowingContinuation { continuation in
+            transformQueue.addOperation {
+                continuation.resume(with: Result {
+                    var authorities: [HTTPSAuthorityKey] = []
+                    let response = try transformResponse(
+                        upstream,
+                        originalEndpoint: originalEndpoint,
+                        clientHTTPVersion: clientHTTPVersion,
+                        isHeadRequest: isHeadRequest,
+                        configuration: configuration,
+                        onDowngradedAuthority: { authorities.append($0) }
+                    )
+                    return (response, authorities)
+                })
+            }
+        }
+    }
+
+    /// Largest HTML or CSS document rewritten. Parsing takes many times its size in memory, and
+    /// no Classic Mac browser could show a larger one.
+    static let maxTextDocumentBytes = 8 * 1024 * 1024
 
     /// Applies decompression, header rewriting, DOM-based HTML/CSS transformation with
     /// strict charset agreement, and optional image transcoding to an upstream ``HTTPResponse``.
@@ -494,8 +662,12 @@ public actor RetroHTTPProxyServer {
                 .first?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased() ?? ""
+            let isHTML = mediaType == "text/html" || mediaType == "application/xhtml+xml"
+            if (isHTML || mediaType == "text/css") && response.body.count > maxTextDocumentBytes {
+                throw HTTPParseError.bodyTooLarge
+            }
 
-            if mediaType == "text/html" || mediaType == "application/xhtml+xml" {
+            if isHTML {
                 let decoded = decodeTextPayload(response.body, contentType: effectiveCT)
                 let rewritten: String
                 switch configuration.transformMode {
@@ -670,6 +842,8 @@ public actor RetroHTTPProxyServer {
     private static func fetchUpstream(
         request: HTTPRequest,
         endpoint: HTTPTargetEndpoint,
+        access: UpstreamAccess,
+        via: String,
         allowInsecureTLS: Bool,
         stripCredentials: Bool,
         timeoutSeconds: Int,
@@ -688,16 +862,20 @@ public actor RetroHTTPProxyServer {
             sslContext = nil
         }
 
-        let responsePromise = eventLoopGroup.next().makePromise(of: HTTPResponse.self)
+        let eventLoop = eventLoopGroup.next()
+        let responsePromise = eventLoop.makePromise(of: HTTPResponse.self)
+        let resolver = PermittedAddressResolver(access: access, eventLoop: eventLoop)
         let requestBytes = request.serializeUpstreamRequest(
             endpoint: endpoint,
-            stripCredentials: stripCredentials
+            stripCredentials: stripCredentials,
+            via: via
         )
         let isHead = (request.method.uppercased() == "HEAD")
         // RFC 6066 §3 forbids IP address literals in the TLS SNI extension.
         let sniHost = RetroTLSBridgeServer.sniHostname(for: endpoint.host)
 
-        let bootstrap = ClientBootstrap(group: eventLoopGroup)
+        let bootstrap = ClientBootstrap(group: eventLoop)
+            .resolver(resolver)
             .connectTimeout(.seconds(Int64(max(1, timeoutSeconds))))
             .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .channelInitializer { channel in
@@ -712,6 +890,7 @@ public actor RetroHTTPProxyServer {
                     try channel.pipeline.syncOperations.addHandler(
                         UpstreamHTTPResponseHandler(
                             requestBytes: requestBytes,
+                            access: access,
                             isHeadRequest: isHead,
                             maxBodyBytes: maxBodyBytes,
                             promise: responsePromise
@@ -725,6 +904,7 @@ public actor RetroHTTPProxyServer {
             channel = try await bootstrap.connect(host: endpoint.host, port: Int(endpoint.port)).get()
         } catch {
             responsePromise.fail(error)
+            if let refusal = resolver.refusal { throw refusal.error(host: endpoint.host) }
             throw RetroProxyServerError.upstreamConnectionFailed("\(endpoint.host):\(endpoint.port) — \(error.localizedDescription)")
         }
 
@@ -745,22 +925,65 @@ public actor RetroHTTPProxyServer {
 
 // MARK: - Client Connection Channel Handler
 
+extension UpstreamAccess.Refusal {
+    func error(host: String) -> RetroProxyServerError {
+        switch self {
+        case .proxyItself: return .destinationIsProxy
+        case .localAddress: return .destinationNotAllowed(host)
+        }
+    }
+}
+
+/// Counts client connections up to a limit.
+private final class ConnectionLimiter: @unchecked Sendable {
+    private let limit: Int
+    private let lock = NSLock()
+    private var count = 0
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    func acquire() -> Bool {
+        lock.withLock {
+            guard count < limit else { return false }
+            count += 1
+            return true
+        }
+    }
+
+    func release() {
+        lock.withLock { count -= 1 }
+    }
+}
+
 /// Per-connection SwiftNIO inbound handler reading one Classic Mac HTTP proxy request
 /// and dispatching either to ``RetroHTTPProxyServer/processRequest(_:clientAddress:eventLoopGroup:)``
 /// or to a transparent RFC 9110 §9.3.6 `CONNECT` TCP tunnel.
+///
+/// All state is confined to the client channel's event loop.
 private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
 
+    /// Responses are written in pieces of this size, so that a slow link shows progress to the
+    /// idle timer.
+    private static let writeSliceBytes = 32 * 1024
+
+    private enum Phase {
+        case readingRequest
+        /// Working on the request; silence on the connection is normal.
+        case processing
+        case responding
+    }
+
     private let server: RetroHTTPProxyServer
-    private let eventLoopGroup: any EventLoopGroup
-    private var buffer = Data()
-    private var handlingRequest = false
+    private var reader = HTTPRequestReader()
+    private var phase = Phase.readingRequest
     private var clientAddressString = "unknown"
 
-    init(server: RetroHTTPProxyServer, eventLoopGroup: any EventLoopGroup) {
+    init(server: RetroHTTPProxyServer) {
         self.server = server
-        self.eventLoopGroup = eventLoopGroup
     }
 
     func channelActive(context: ChannelHandlerContext) {
@@ -768,75 +991,44 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
             clientAddressString = remote.ipAddress ?? remote.description
         }
         let srv = server
+        guard srv.connectionLimiter.acquire() else {
+            respond(statusCode: 503, title: "Service Unavailable", message: "The proxy has too many open connections.", channel: context.channel)
+            return
+        }
         Task { await srv.incrementActiveConnections() }
         // Bind decrement directly to `channel.closeFuture` so `activeConnections` ALWAYS
         // decrements exactly once even after this handler is removed during CONNECT handoff.
         context.channel.closeFuture.whenComplete { _ in
+            srv.connectionLimiter.release()
             Task { await srv.decrementActiveConnections() }
         }
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        guard !handlingRequest else { return }
-        var buf = unwrapInboundIn(data)
-        if let bytes = buf.readBytes(length: buf.readableBytes) {
-            buffer.append(contentsOf: bytes)
+        let bytes = Data(unwrapInboundIn(data).readableBytesView)
+        guard phase == .readingRequest else {
+            // Bytes after a CONNECT request already belong to the tunnel.
+            if phase == .processing, reader.buffer.count < HTTPWireParser.maxHeaderBytes {
+                reader.appendTrailing(bytes)
+            }
+            return
         }
-
         do {
-            guard let parsed = try HTTPWireParser.parseRequest(from: buffer) else {
-                return
-            }
-            handlingRequest = true
-            let request = parsed.request
+            guard let request = try reader.feed(bytes) else { return }
+            phase = .processing
             let channel = context.channel
-            let clientAddr = clientAddressString
-            let srv = server
-            let elg = eventLoopGroup
-
-            if request.method.uppercased() == "CONNECT" {
-                handleConnectTunnel(
-                    request: request,
-                    channel: channel,
-                    clientAddress: clientAddr,
-                    server: srv,
-                    eventLoopGroup: elg
-                )
-                return
-            }
-
-            Task {
-                let response = await srv.processRequest(
-                    request,
-                    clientAddress: clientAddr,
-                    eventLoopGroup: elg
-                )
-                let wire = response.serializeForClassicClient(
-                    clientHTTPVersion: request.version,
-                    omitBody: request.method.uppercased() == "HEAD"
-                )
-                channel.eventLoop.execute {
-                    var outBuf = channel.allocator.buffer(capacity: wire.count)
-                    outBuf.writeBytes(wire)
-                    channel.writeAndFlush(outBuf).whenComplete { _ in
-                        channel.close(promise: nil)
-                    }
-                }
-            }
+            let remote = channel.remoteAddress
+            Task { await self.handle(request, channel: channel, remote: remote) }
         } catch {
-            handlingRequest = true
-            let errResp = HTTPResponse.plainError(
-                statusCode: 400,
-                title: "Bad Request",
-                message: error.localizedDescription
-            )
-            let wire = errResp.serializeForClassicClient()
-            let ch = context.channel
-            var outBuf = ch.allocator.buffer(capacity: wire.count)
-            outBuf.writeBytes(wire)
-            context.writeAndFlush(wrapOutboundOut(outBuf)).whenComplete { _ in
-                ch.close(promise: nil)
-            }
+            respond(statusCode: 400, title: "Bad Request", message: error.localizedDescription, channel: context.channel)
+        }
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if event is IdleStateHandler.IdleStateEvent {
+            if phase != .processing { context.close(promise: nil) }
+        } else {
+            context.fireUserInboundEventTriggered(event)
         }
     }
 
@@ -845,80 +1037,188 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
         context.close(promise: nil)
     }
 
-    /// Establishes a transparent RFC 9110 §9.3.6 `HTTP CONNECT` TCP tunnel for browsers
-    /// (such as Classilla) that explicitly request end-to-end tunneling.
-    private func handleConnectTunnel(
-        request: HTTPRequest,
-        channel: any Channel,
-        clientAddress: String,
-        server: RetroHTTPProxyServer,
-        eventLoopGroup: any EventLoopGroup
+    private func handle(_ request: HTTPRequest, channel: any Channel, remote: SocketAddress?) async {
+        let clientAddress = remote?.ipAddress ?? remote?.description ?? "unknown"
+        let configuration = await server.configuration
+        if !configuration.allowPublicClients, let remote, !ProxyAddressRules.isLocalClient(remote) {
+            refuse(
+                "The proxy serves only computers on its own network.",
+                logStatus: "403 Client not on a local network",
+                request: request, clientAddress: clientAddress, channel: channel
+            )
+        } else if request.method == "CONNECT" {
+            await openTunnel(request, configuration: configuration, clientAddress: clientAddress, channel: channel)
+        } else {
+            let response = await server.processRequest(request, clientAddress: clientAddress, eventLoopGroup: channel.eventLoop)
+            send(response, clientHTTPVersion: request.version, omitBody: request.method == "HEAD", channel: channel)
+        }
+    }
+
+    private func refuse(_ message: String, logStatus: String, request: HTTPRequest, clientAddress: String, channel: any Channel) {
+        server.logBuffer.append(
+            kind: .httpProxy,
+            clientAddress: clientAddress,
+            summary: "\(request.method) \(request.target)",
+            status: logStatus,
+            isError: true
+        )
+        respond(statusCode: 403, title: "Forbidden", message: message, clientHTTPVersion: request.version, channel: channel)
+    }
+
+    private func respond(
+        statusCode: Int,
+        title: String,
+        message: String,
+        clientHTTPVersion: String = "HTTP/1.0",
+        channel: any Channel
     ) {
-        guard let endpoint = try? request.resolvedEndpoint() else {
-            let err = HTTPResponse.plainError(statusCode: 400, title: "Bad Request", message: "Invalid CONNECT target")
-            let wire = err.serializeForClassicClient(clientHTTPVersion: request.version)
+        let response = HTTPResponse.plainError(
+            statusCode: statusCode, title: title, message: message, clientHTTPVersion: clientHTTPVersion
+        )
+        send(response, clientHTTPVersion: clientHTTPVersion, omitBody: false, channel: channel)
+    }
+
+    /// Writes `response` and closes the connection.
+    private func send(_ response: HTTPResponse, clientHTTPVersion: String, omitBody: Bool, channel: any Channel) {
+        let wire = response.serializeForClassicClient(clientHTTPVersion: clientHTTPVersion, omitBody: omitBody)
+        let write: @Sendable () -> Void = {
+            self.phase = .responding
             var out = channel.allocator.buffer(capacity: wire.count)
             out.writeBytes(wire)
-            channel.writeAndFlush(out).whenComplete { _ in channel.close(promise: nil) }
-            return
-        }
-
-        // Pause client reads until the upstream TCP socket is connected and relay handlers are wired.
-        _ = channel.setOption(ChannelOptions.autoRead, value: false)
-        let bootstrap = ClientBootstrap(group: eventLoopGroup)
-            .connectTimeout(.seconds(15))
-            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-
-        bootstrap.connect(host: endpoint.host, port: Int(endpoint.port)).whenComplete { result in
-            switch result {
-            case .success(let upstream):
-                let okLine = "\(request.version) 200 Connection Established\r\n\r\n"
-                var out = channel.allocator.buffer(capacity: okLine.utf8.count)
-                out.writeString(okLine)
-                channel.writeAndFlush(out).whenComplete { writeResult in
-                    guard case .success = writeResult else {
-                        upstream.close(promise: nil)
-                        channel.close(promise: nil)
-                        return
-                    }
-                    let clientToUpstream = ProxyByteRelayHandler(peer: upstream)
-                    let upstreamToClient = ProxyByteRelayHandler(peer: channel)
-                    _ = channel.pipeline.removeHandler(self).flatMap {
-                        channel.pipeline.addHandler(clientToUpstream)
-                    }.flatMap {
-                        upstream.pipeline.addHandler(upstreamToClient)
-                    }.always { _ in
-                        _ = channel.setOption(ChannelOptions.autoRead, value: true)
-                    }
-                    server.logBuffer.append(
-                        kind: .httpProxy,
-                        clientAddress: clientAddress,
-                        summary: "CONNECT \(endpoint.host):\(endpoint.port)",
-                        status: "200 Tunnel",
-                        bytesTransferred: 0
-                    )
-                    Task { await server.recordRequest(bytes: 0) }
+            while let slice = out.readSlice(length: min(Self.writeSliceBytes, out.readableBytes)), slice.readableBytes > 0 {
+                channel.write(slice, promise: nil)
+            }
+            channel.writeAndFlush(channel.allocator.buffer(capacity: 0)).whenComplete { result in
+                guard case .success = result, self.server.lingerLimiter.acquire() else {
+                    channel.close(promise: nil)
+                    return
                 }
-            case .failure(let err):
-                let resp = HTTPResponse.plainError(
-                    statusCode: 502,
-                    title: "Bad Gateway",
-                    message: "CONNECT failed: \(err.localizedDescription)",
-                    clientHTTPVersion: request.version
-                )
-                let wire = resp.serializeForClassicClient(clientHTTPVersion: request.version)
-                var out = channel.allocator.buffer(capacity: wire.count)
-                out.writeBytes(wire)
-                channel.writeAndFlush(out).whenComplete { _ in channel.close(promise: nil) }
-                server.logBuffer.append(
-                    kind: .httpProxy,
-                    clientAddress: clientAddress,
-                    summary: "CONNECT \(endpoint.host):\(endpoint.port)",
-                    status: "502 Bad Gateway",
-                    isError: true
-                )
+                // RFC 9112 §9.6: closing while request bytes are unread makes TCP reset the
+                // connection, and the client may lose this response. Close only our side, discard
+                // what still arrives, and close fully when the client does or the time is up.
+                let deadline = channel.eventLoop.scheduleTask(in: self.server.limits.lingeringClose) {
+                    channel.close(promise: nil)
+                }
+                channel.closeFuture.whenComplete { _ in
+                    deadline.cancel()
+                    self.server.lingerLimiter.release()
+                }
+                channel.close(mode: .output).whenFailure { _ in channel.close(promise: nil) }
             }
         }
+        if channel.eventLoop.inEventLoop {
+            write()
+        } else {
+            channel.eventLoop.execute(write)
+        }
+    }
+
+    // MARK: CONNECT
+
+    /// Establishes a transparent RFC 9110 §9.3.6 `HTTP CONNECT` TCP tunnel for browsers
+    /// (such as Classilla) that explicitly request end-to-end tunneling.
+    private func openTunnel(
+        _ request: HTTPRequest,
+        configuration: RetroHTTPProxyConfiguration,
+        clientAddress: String,
+        channel: any Channel
+    ) async {
+        guard let endpoint = try? request.resolvedEndpoint() else {
+            respond(statusCode: 400, title: "Bad Request", message: "Invalid CONNECT target", clientHTTPVersion: request.version, channel: channel)
+            return
+        }
+        guard configuration.allowedConnectPorts.contains(endpoint.port) else {
+            refuse(
+                "The proxy does not open tunnels to port \(endpoint.port).",
+                logStatus: "403 Port not allowed",
+                request: request, clientAddress: clientAddress, channel: channel
+            )
+            return
+        }
+        let access = UpstreamAccess(
+            allowLocalDestinations: configuration.allowLocalDestinations,
+            proxyPort: await server.stats().boundPort
+        )
+        let resolver = PermittedAddressResolver(access: access, eventLoop: channel.eventLoop)
+        // The upstream channel reads nothing until its relay is in place. It shares the client's
+        // event loop, so the hand-over below is a single step on that loop.
+        let bootstrap = ClientBootstrap(group: channel.eventLoop)
+            .resolver(resolver)
+            .connectTimeout(.seconds(15))
+            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .channelOption(ChannelOptions.autoRead, value: false)
+
+        do {
+            let upstream = try await bootstrap.connect(host: endpoint.host, port: Int(endpoint.port)).get()
+            if let refusal = upstream.remoteAddress.flatMap(access.refusal(for:)) {
+                upstream.close(promise: nil)
+                throw refusal.error(host: endpoint.host)
+            }
+            do {
+                try await channel.eventLoop.submit {
+                    try self.startRelay(client: channel, upstream: upstream, httpVersion: request.version)
+                }.get()
+            } catch {
+                upstream.close(promise: nil)
+                channel.close(promise: nil)
+                return
+            }
+            server.logBuffer.append(
+                kind: .httpProxy,
+                clientAddress: clientAddress,
+                summary: "CONNECT \(endpoint.host):\(endpoint.port)",
+                status: "200 Tunnel",
+                bytesTransferred: 0
+            )
+            await server.recordRequest(bytes: 0)
+        } catch {
+            let cause = resolver.refusal?.error(host: endpoint.host) ?? error
+            if cause is RetroProxyServerError {
+                refuse(
+                    cause.localizedDescription, logStatus: "403 Destination not allowed",
+                    request: request, clientAddress: clientAddress, channel: channel
+                )
+                return
+            }
+            server.logBuffer.append(
+                kind: .httpProxy,
+                clientAddress: clientAddress,
+                summary: "CONNECT \(endpoint.host):\(endpoint.port)",
+                status: "502 Bad Gateway",
+                isError: true
+            )
+            respond(
+                statusCode: 502, title: "Bad Gateway", message: "CONNECT failed: \(cause.localizedDescription)",
+                clientHTTPVersion: request.version, channel: channel
+            )
+        }
+    }
+
+    /// Replaces this handler with relays in both directions. Runs on the shared event loop.
+    private func startRelay(client: any Channel, upstream: any Channel, httpVersion: String) throws {
+        guard client.isActive, upstream.isActive else { throw ChannelError.ioOnClosedChannel }
+        try upstream.pipeline.syncOperations.addHandler(ProxyByteRelayHandler(peer: client))
+
+        let clientPipeline = client.pipeline.syncOperations
+        // This handler stays in place, passing everything on, until its removal completes.
+        try clientPipeline.addHandlers([
+            IdleStateHandler(allTimeout: server.limits.tunnelIdle),
+            ProxyByteRelayHandler(peer: upstream),
+        ])
+        var ok = client.allocator.buffer(capacity: 64)
+        ok.writeString("\(httpVersion) 200 Connection Established\r\n\r\n")
+        client.writeAndFlush(ok, promise: nil)
+        // What the client sent right behind its request belongs to the tunnel.
+        if !reader.buffer.isEmpty {
+            var early = upstream.allocator.buffer(capacity: reader.buffer.count)
+            early.writeBytes(reader.buffer)
+            upstream.writeAndFlush(early, promise: nil)
+        }
+        clientPipeline.removeHandler(self, promise: nil)
+        if let requestTimer = try? clientPipeline.handler(type: IdleStateHandler.self) {
+            clientPipeline.removeHandler(requestTimer, promise: nil)
+        }
+        upstream.setOption(ChannelOptions.autoRead, value: true).whenFailure { _ in upstream.close(promise: nil) }
     }
 }
 
@@ -931,17 +1231,20 @@ private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @uncheck
     typealias OutboundOut = ByteBuffer
 
     private let requestBytes: Data
+    private let access: UpstreamAccess
     private let promise: EventLoopPromise<HTTPResponse>
     private var parser: IncrementalHTTPResponseParser
     private var completed = false
 
     init(
         requestBytes: Data,
+        access: UpstreamAccess,
         isHeadRequest: Bool,
         maxBodyBytes: Int,
         promise: EventLoopPromise<HTTPResponse>
     ) {
         self.requestBytes = requestBytes
+        self.access = access
         self.promise = promise
         self.parser = IncrementalHTTPResponseParser(
             isHeadResponse: isHeadRequest,
@@ -950,6 +1253,13 @@ private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @uncheck
     }
 
     func channelActive(context: ChannelHandlerContext) {
+        // Last check, on the address actually connected to.
+        if let refusal = context.remoteAddress.flatMap(access.refusal(for:)) {
+            completed = true
+            promise.fail(refusal.error(host: context.remoteAddress?.ipAddress ?? ""))
+            context.close(promise: nil)
+            return
+        }
         var out = context.channel.allocator.buffer(capacity: requestBytes.count)
         out.writeBytes(requestBytes)
         context.writeAndFlush(wrapOutboundOut(out), promise: nil)
@@ -1061,6 +1371,14 @@ final class ProxyByteRelayHandler: ChannelInboundHandler, @unchecked Sendable {
         // resume reading on `peer` (which was paused when writing into this channel).
         if context.channel.isWritable {
             _ = peer.setOption(ChannelOptions.autoRead, value: true)
+        }
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if event is IdleStateHandler.IdleStateEvent {
+            context.close(promise: nil)
+        } else {
+            context.fireUserInboundEventTriggered(event)
         }
     }
 

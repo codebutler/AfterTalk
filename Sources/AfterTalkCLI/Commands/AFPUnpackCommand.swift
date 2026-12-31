@@ -34,7 +34,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
 
     // MARK: - Local Dry-Run / Extraction Modes
 
-    @Flag(name: [.long, .customLong("inspect")], help: "Unpack in memory and print the unwrapped layer chain and file tree without writing or connecting")
+    @Flag(name: .long, help: "Unpack in memory and print the unwrapped layer chain and file tree without writing or connecting")
     var dryRun: Bool = false
 
     @Option(name: [.short, .long], help: "Extract all unpacked layers into a local directory instead of uploading to AFP")
@@ -107,10 +107,7 @@ struct AFPUnpackCommand: AsyncParsableCommand {
     @Option(name: .shortAndLong, help: "Username for AFP authentication")
     var user: String?
 
-    @Option(name: [.customShort("P"), .long], help: "Password (prefer --password-stdin or AFTERTALK_PASSWORD env var)")
-    var pass: String?
-
-    @Flag(name: .long, help: "Read password from stdin")
+    @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD)")
     var passwordStdin: Bool = false
 
     @Flag(name: .shortAndLong, help: "Connect as guest")
@@ -121,9 +118,6 @@ struct AFPUnpackCommand: AsyncParsableCommand {
 
     @Option(name: .shortAndLong, help: "Volume name to open")
     var volume: String?
-
-    @Option(name: .long, help: "Volume password for password-protected AFP volumes")
-    var volumePassword: String?
 
     func validate() throws {
         guard maxDepth >= 1 && maxDepth <= 16 else {
@@ -295,8 +289,6 @@ struct AFPUnpackCommand: AsyncParsableCommand {
                         throw ValidationError("Failed to read password from stdin")
                     }
                     password = stdinPass
-                } else if let p = pass {
-                    password = p
                 } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
                     password = envPass
                 } else {
@@ -313,7 +305,9 @@ struct AFPUnpackCommand: AsyncParsableCommand {
                     let passBytes = Array(MacRomanCodec.encodeWithReplacement(password))
                     try await session.login(method: method, user: userBytes, password: passBytes)
                 } else {
-                    try await session.login(username: username, password: password)
+                    try await explainingCleartextRefusal(repeatWith: "--uam cleartext") {
+                        try await session.login(username: username, password: password)
+                    }
                 }
             } else {
                 try await session.loginGuest()
@@ -326,16 +320,20 @@ struct AFPUnpackCommand: AsyncParsableCommand {
             let selectedVolume: String
             if let vol = volume {
                 guard volumes.contains(where: { $0.name == vol }) else {
-                    throw ValidationError("Volume '\(vol)' not found. Available: \(volumes.map(\.name).joined(separator: ", "))")
+                    throw ValidationError("Volume '\(vol)' not found. Available: \(volumes.map { $0.name.sanitizedForDisplay() }.joined(separator: ", "))")
                 }
                 selectedVolume = vol
             } else if volumes.count == 1 {
                 selectedVolume = volumes[0].name
             } else {
-                throw ValidationError("Multiple volumes available (\(volumes.map(\.name).joined(separator: ", "))). Specify --volume <name>.")
+                throw ValidationError("Multiple volumes available (\(volumes.map { $0.name.sanitizedForDisplay() }.joined(separator: ", "))). Specify --volume <name>.")
             }
 
-            try await session.openVolume(selectedVolume, password: volumePassword)
+            let needsVolumePassword = volumes.first { $0.name == selectedVolume }?.hasPassword ?? false
+            try await session.openVolume(
+                selectedVolume,
+                password: try await AFPVolumePassword.resolve(ifNeeded: needsVolumePassword)
+            )
             guard let volumeID = await session.currentVolumeID else {
                 throw ValidationError("Failed to open AFP volume '\(selectedVolume)'.")
             }

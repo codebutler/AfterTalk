@@ -1012,6 +1012,41 @@ struct ClassicPrintersTests {
         await multiServer.stop()
     }
 
+    @Test("GrayShareServer refuses connections beyond maxSessions until a session ends", .timeLimit(.minutes(1)))
+    func grayShareSessionLimit() async throws {
+        let hub = ClassicPrintersVirtualHub()
+        defer { hub.closeAll() }
+        let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0xBB, 0x02, 0x00, 0x01])
+        let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0xBB, 0x02, 0x00, 0x02])
+        defer {
+            serverNode.close()
+            clientNode.close()
+        }
+        let server = GrayShareServer(
+            node: serverNode,
+            configuration: GrayShareServerConfiguration(printerName: "StyleWriter", maxSessions: 1)
+        )
+        let address = try await server.start()
+
+        let first = try await GrayShareClient.connect(to: address, using: clientNode)
+        let token = try await first.open().jobToken
+        await #expect(throws: (any Error).self) {
+            let second = try await GrayShareClient.connect(to: address, using: clientNode)
+            _ = try await second.open()
+        }
+        // The refusal does not disturb the open session, and its end frees the place.
+        #expect(try await first.getStatus(jobToken: token) != 0)
+        try await first.closeSession(jobToken: token)
+        await first.close()
+        var isAccepted = false
+        while !isAccepted {
+            let next = try? await GrayShareClient.connect(to: address, using: clientNode)
+            isAccepted = (try? await next?.open()) != nil
+            await next?.close()
+        }
+        await server.stop()
+    }
+
     @Test("PAPMultiPrinterServer shared-IO standalone mode answers NBP for all printers and demultiplexes jobs by SLS socket")
     func testMultiPrinterSharedIOStandaloneMode() async throws {
         // Paired in-memory AppleTalkDatagramIO simulating a standalone EtherTalk/LToUDP link

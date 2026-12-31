@@ -49,6 +49,9 @@ public struct AFPFuseItem: Sendable {
 }
 
 /// Bounded cache for FUSE <-> AFP node resolution.
+///
+/// The bound applies to items that the kernel does not know. The kernel may use a node ID that
+/// it got in a reply at any time until it sends FORGET, so those items must stay.
 public struct AFPFuseItemCache: Sendable {
     public static let maxEntries = 10_000
 
@@ -69,6 +72,9 @@ public struct AFPFuseItemCache: Sendable {
 
     private var byFuseID: [UInt64: Entry] = [:]
     private var byParentAndName: [CacheKey: UInt64] = [:]
+    /// How often each node ID was given to the kernel and not yet forgotten (`nlookup` in
+    /// libfuse; `fuse_forget_in` in `include/uapi/linux/fuse.h`).
+    private var kernelLookups: [UInt64: UInt64] = [:]
 
     public init() {}
 
@@ -84,7 +90,7 @@ public struct AFPFuseItemCache: Sendable {
             if oldKey != newKey, byParentAndName[oldKey] == fid {
                 byParentAndName.removeValue(forKey: oldKey)
             }
-        } else if byFuseID.count >= Self.maxEntries {
+        } else if byFuseID.count >= Self.maxEntries + kernelLookups.count {
             evictOldest()
         }
 
@@ -93,6 +99,18 @@ public struct AFPFuseItemCache: Sendable {
             let key = CacheKey(parentAFPDirID: item.parentDirectoryID, name: item.name)
             byParentAndName[key] = fid
         }
+    }
+
+    /// Counts one more reference to `fuseNodeID` that a reply gives to the kernel.
+    public mutating func addKernelLookup(_ fuseNodeID: UInt64) {
+        guard fuseNodeID != FuseProtocolConstants.rootNodeID else { return }
+        kernelLookups[fuseNodeID, default: 0] += 1
+    }
+
+    /// Drops `count` references, as the kernel asks in FORGET.
+    public mutating func forgetKernelLookups(_ fuseNodeID: UInt64, count: UInt64) {
+        guard let current = kernelLookups[fuseNodeID] else { return }
+        kernelLookups[fuseNodeID] = current > count ? current - count : nil
     }
 
     public func get(fuseNodeID: UInt64) -> AFPFuseItem? {
@@ -145,7 +163,7 @@ public struct AFPFuseItemCache: Sendable {
     private mutating func evictOldest() {
         let evictCount = max(1, Self.maxEntries / 10)
         let sorted = byFuseID
-            .filter { $0.key != FuseProtocolConstants.rootNodeID }
+            .filter { $0.key != FuseProtocolConstants.rootNodeID && kernelLookups[$0.key] == nil }
             .sorted { $0.value.cachedAt < $1.value.cachedAt }
         for (fid, entry) in sorted.prefix(evictCount) {
             byFuseID.removeValue(forKey: fid)

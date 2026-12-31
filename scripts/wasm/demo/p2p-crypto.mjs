@@ -1177,32 +1177,62 @@ export function createSignedDirectoryCard({
 
 export function verifySignedDirectoryCard(card, { minPowDifficulty = 0, maxAgeSeconds = 300, nowSeconds = Math.floor(Date.now() / 1000) } = {}) {
   if (!card || card.version !== 1) return false;
-  const pub = hexToBytes(card.peerID);
+  // `Math.abs(NaN) > max` is false, so a missing or non-numeric timestamp must fail here.
+  if (!Number.isSafeInteger(card.timestamp)) return false;
+  const pub = canonicalPeerIDToBytes(card.peerID);
   const enc = hexToBytes(card.encryptionPublicKeyHex);
   const sig = hexToBytes(card.signatureHex);
   if (!pub || pub.byteLength !== 32 || !enc || enc.byteLength !== 32 || !sig || sig.byteLength !== 64) {
     return false;
   }
-  if (Math.abs(Math.trunc(nowSeconds) - Math.trunc(card.timestamp)) > maxAgeSeconds) return false;
+  if (Math.abs(Math.trunc(nowSeconds) - card.timestamp) > maxAgeSeconds) return false;
   const canonical = directoryCanonicalBytes(card);
   if (!verifyPoW(canonical, card.powNonce, minPowDifficulty)) return false;
   const signedData = concatBytes(canonical, utf8(`:${card.powNonce}`));
   return ed25519Verify(sig, signedData, pub);
 }
 
+/**
+ * Decodes a 32-byte key only from its canonical spelling, 64 lowercase hex digits. Peer IDs are
+ * compared as strings, so a signed message must use this one.
+ */
+function canonicalPeerIDToBytes(hex) {
+  const bytes = hexToBytes(hex);
+  return bytes && bytes.byteLength === 32 && bytesToHex(bytes) === hex ? bytes : null;
+}
+
+/** Wire version of `SignedInboxMessage` written and accepted (`docs/P2P_PROTOCOL.md` §3.4). */
+export const INBOX_MESSAGE_VERSION = 2;
+/** How long relays keep Trust Requests and replies for a peer that is offline. */
+export const INBOX_RETENTION_SECONDS = 7 * 24 * 3600;
+/** Accepted clock difference; also the lifetime of a `public_hello` and of a pairwise signal. */
+export const SIGNAL_MAX_AGE_SECONDS = 300;
+
+/** Messages a stranger can send unasked carry proof of work, with or without an invite token. */
+function inboxKindRequiresPoW(kind) {
+  return kind === 'trust_request' || kind === 'public_hello';
+}
+
+/** The signed bytes: every field as `<UTF-8 length in decimal>:<bytes>`. */
 function inboxCanonicalBytes(msg) {
-  const joined = [
-    'inbox',
+  const fields = [
+    'aftertalk.inbox',
+    String(msg.version),
     String(msg.kind),
     String(msg.fromPeerID).toLowerCase(),
+    String(msg.toPeerID).toLowerCase(),
     String(msg.fromEncryptionPublicKeyHex).toLowerCase(),
     String(msg.displayName ?? ''),
     String(msg.zoneName ?? ''),
     String(msg.note ?? ''),
     String(msg.inviteToken ?? ''),
+    msg.viaDirectory === true ? 'directory' : '',
     String(msg.timestamp),
-  ].join('|');
-  return utf8(joined);
+  ];
+  return concatBytes(...fields.flatMap((field) => {
+    const bytes = utf8(field);
+    return [utf8(`${bytes.byteLength}:`), bytes];
+  }));
 }
 
 /**
@@ -1211,42 +1241,57 @@ function inboxCanonicalBytes(msg) {
 export function createSignedInboxMessage({
   kind,
   identity,
+  recipientPeerID,
   displayName,
   zoneName = 'AfterTalk',
   note = '',
   inviteToken = null,
+  viaDirectory = false,
   powDifficulty = 12,
   nowSeconds = Math.floor(Date.now() / 1000),
 }) {
   const msg = {
+    version: INBOX_MESSAGE_VERSION,
     kind,
     fromPeerID: identity.peerID,
+    toPeerID: String(recipientPeerID).toLowerCase(),
     fromEncryptionPublicKeyHex: identity.encryptionPublicKeyHex,
     displayName: String(displayName || '').slice(0, 48),
     zoneName: String(zoneName || '').slice(0, 32),
     note: String(note || '').slice(0, 140),
     ...(inviteToken ? { inviteToken } : {}),
+    ...(viaDirectory ? { viaDirectory: true } : {}),
     timestamp: Math.trunc(nowSeconds),
     powNonce: 0,
     signatureHex: '',
   };
   const canonical = inboxCanonicalBytes(msg);
-  msg.powNonce = (kind === 'trust_request' && !inviteToken) ? minePoW(canonical, powDifficulty) : 0;
+  msg.powNonce = inboxKindRequiresPoW(kind) ? minePoW(canonical, powDifficulty) : 0;
   const signedData = concatBytes(canonical, utf8(`:${msg.powNonce}`));
   msg.signatureHex = bytesToHex(identity.sign(signedData));
   return msg;
 }
 
-export function verifySignedInboxMessage(msg, { minRequestPowDifficulty = 0 } = {}) {
-  if (!msg || typeof msg.kind !== 'string') return false;
-  const pub = hexToBytes(msg.fromPeerID);
+/** Checks recipient, age, proof of work and signature. */
+export function verifySignedInboxMessage(msg, {
+  recipientPeerID,
+  minRequestPowDifficulty = 0,
+  nowSeconds = Math.floor(Date.now() / 1000),
+} = {}) {
+  if (!msg || msg.version !== INBOX_MESSAGE_VERSION || typeof msg.kind !== 'string') return false;
+  if (typeof recipientPeerID !== 'string' || msg.toPeerID !== recipientPeerID.toLowerCase()) return false;
+  if (!Number.isSafeInteger(msg.timestamp)) return false;
+  const age = Math.trunc(nowSeconds) - msg.timestamp;
+  const maxAge = msg.kind === 'public_hello' ? SIGNAL_MAX_AGE_SECONDS : INBOX_RETENTION_SECONDS;
+  if (age < -SIGNAL_MAX_AGE_SECONDS || age > maxAge) return false;
+  const pub = canonicalPeerIDToBytes(msg.fromPeerID);
   const enc = hexToBytes(msg.fromEncryptionPublicKeyHex);
   const sig = hexToBytes(msg.signatureHex);
   if (!pub || pub.byteLength !== 32 || !enc || enc.byteLength !== 32 || !sig || sig.byteLength !== 64) {
     return false;
   }
   const canonical = inboxCanonicalBytes(msg);
-  if (msg.kind === 'trust_request' && !msg.inviteToken && minRequestPowDifficulty > 0) {
+  if (inboxKindRequiresPoW(msg.kind) && minRequestPowDifficulty > 0) {
     if (!verifyPoW(canonical, msg.powNonce, minRequestPowDifficulty)) return false;
   }
   const signedData = concatBytes(canonical, utf8(`:${msg.powNonce}`));
@@ -1265,7 +1310,7 @@ export async function unsealSignedInboxMessage(base64Content, identity, opts = {
   try {
     const plaintext = await unsealInboxBox(raw, identity);
     const msg = JSON.parse(textDecoder.decode(plaintext));
-    if (!verifySignedInboxMessage(msg, opts)) return null;
+    if (!verifySignedInboxMessage(msg, { ...opts, recipientPeerID: identity.peerID })) return null;
     return msg;
   } catch {
     return null;
@@ -1341,6 +1386,6 @@ export function verifyNostrEvent(event) {
   }
   const canonical = JSON.stringify([0, event.pubkey, event.created_at, event.kind, event.tags, event.content]);
   const expectedId = sha256(utf8(canonical));
-  if (bytesToHex(expectedId) !== event.id.toLowerCase()) return false;
+  if (bytesToHex(expectedId) !== event.id) return false;
   return bip340Verify(sig, expectedId, pub);
 }

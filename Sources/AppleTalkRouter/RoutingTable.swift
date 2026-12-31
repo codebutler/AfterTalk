@@ -134,6 +134,11 @@ public struct RoutingTable: Sendable {
             if existing.distance == 0 {
                 return delta
             }
+            // Nor a working one learned from a router on a local cable (RTMP routes name their next
+            // hop, exterior routes do not): a peer elsewhere must not be able to take it over.
+            if existing.portID != portID && existing.nextIR != nil && !existing.state.isBad {
+                return delta
+            }
             if existing.portID == portID || existing.state.isBad || existing.distance >= clampedDist {
                 entries[idx] = RouteEntry(
                     networkRange: range,

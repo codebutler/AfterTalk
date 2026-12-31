@@ -374,8 +374,8 @@ struct SharedConfigAndParityTests {
         )
         let port = try #require(started.objectValue?["config"]?.objectValue?["tcp_port"]?.intValue)
 
-        let oldKey = "AFT_TEST_OLD_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
-        let newKey = "AFT_TEST_NEW_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let oldKey = "AFTERTALK_TEST_OLD_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let newKey = "AFTERTALK_TEST_NEW_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         setenv(oldKey, "oldpass1", 1)
         setenv(newKey, "newpass2", 1)
         defer {
@@ -690,10 +690,10 @@ struct SharedConfigAndParityTests {
             "tcp_port": .int(0),
             "tcp_bind_host": .string("127.0.0.1"),
             "ppp_subnet": .string("10.77.0.0/24"),
-            "ppp_gateway": .string("10.77.0.1"),
+            "ppp_gateway_ip": .string("10.77.0.1"),
             "ppp_pool_start": .string("10.77.0.20"),
             "ppp_pool_end": .string("10.77.0.40"),
-            "ppp_dns": .string("9.9.9.9"),
+            "ppp_primary_dns": .string("9.9.9.9"),
             "ppp_secondary_dns": .string("1.0.0.1"),
             "ppp_auth_mode": .string("chap"),
             "ppp_mru": .int(1492),
@@ -725,7 +725,7 @@ struct SharedConfigAndParityTests {
                 "tcp_port": .int(0),
                 "tcp_bind_host": .string("127.0.0.1"),
                 "ppp_subnet": .string("192.168.205.0/24"),
-                "ppp_dns": .string("1.1.1.1"),
+                "ppp_primary_dns": .string("1.1.1.1"),
                 "ppp_secondary_dns": .string("8.8.8.8"),
             ],
             serviceID: "dialin_ppp"

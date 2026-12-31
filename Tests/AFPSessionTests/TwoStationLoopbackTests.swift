@@ -194,7 +194,8 @@ struct TwoStationLoopbackTests {
         let volume = MemoryVolume(name: "Shared", volumeID: 1, files: ["Read Me": Data("hello, world".utf8)])
         let config = AFPServerConfig(
             serverName: "Test Server", interface: "lan",
-            localNode: serverAddress.node, network: serverAddress.network
+            localNode: serverAddress.node, network: serverAddress.network,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
         let server = try await AFPServerCore(config: config, volumes: [volume], ioFactory: { serverIO })
         let serverTask = Task { try await server.start() }

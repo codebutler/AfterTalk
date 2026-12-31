@@ -111,6 +111,13 @@ public enum MNP4Constants {
     public static let ltRetransmitIntervalMilliseconds: Int = 2_000
     public static let ltMaxRetries: Int = 32
 
+    /// `LT` retransmit timer `T401` for a line speed: 2,000 ms at >= 38,400 bps, 3,000 ms at
+    /// 19,200–38,399 bps, 4,000 ms below (`OTLib_AR2.pef` `FUN_10001210`, `FUN_10001408`).
+    public static func ltRetransmitInterval(bitsPerSecond: UInt32) -> Int {
+        if bitsPerSecond >= 38_400 { return ltRetransmitIntervalMilliseconds }
+        return bitsPerSecond >= 19_200 ? 3_000 : 4_000
+    }
+
     /// Link inactivity timer `T403`: 180,000 ms (3 minutes) before `LD(reason=5)`
     /// (`OTLib_AR2.pef` `FUN_10002e04`).
     public static let inactivityTimeoutMilliseconds: Int = 180_000
@@ -869,6 +876,19 @@ public struct MNP4LinkStateMachine: Sendable {
 
     /// Unacknowledged outbound server `LT` frames kept in send order for Go-Back-N retransmission.
     private var unackedFrames: [(seq: UInt8, payload: Data)] = []
+    /// Segmented payloads waiting for the peer's credit window to open.
+    private var queuedPayloads: [Data] = []
+    /// Bytes in `unackedFrames` and `queuedPayloads`.
+    private var bufferedBytes = 0
+    /// Most outbound bytes held for the peer before ``canQueue(_:)`` refuses more.
+    private static let maxBufferedBytes = 65_536
+
+    /// Milliseconds since `T401` was (re)started by an `LT` transmission or an acknowledgement.
+    private var retransmitElapsed = 0
+    /// Consecutive `T401` expiries without progress.
+    private var retransmitCount = 0
+    /// Milliseconds since the last LPDU from the peer (`T403`).
+    private var receiveElapsed = 0
 
     public init(localParameters: MNP4LinkParameters = .arapDefault) {
         self.localParameters = localParameters
@@ -880,6 +900,7 @@ public struct MNP4LinkStateMachine: Sendable {
     /// frames plus any delivered user payload bytes.
     public mutating func handleIncoming(_ lpdu: MNP4LPDU) -> MNP4LinkStepResult {
         var result = MNP4LinkStepResult()
+        receiveElapsed = 0
 
         switch lpdu {
         case .linkRequest(let peerParams):
@@ -893,7 +914,7 @@ public struct MNP4LinkStateMachine: Sendable {
                 nextSendSequence = 1
                 lastReceivedSequence = 0
                 peerCredit = negotiatedParameters.windowSize
-                unackedFrames.removeAll()
+                clearSendQueue()
                 state = .waitLA
             }
 
@@ -942,12 +963,14 @@ public struct MNP4LinkStateMachine: Sendable {
                 peerCredit = nk
                 result.linkEstablished = true
                 acknowledgeUpTo(nr)
+                result.framesToSend = sendQueuedPayloads()
                 return result
             }
             guard state == .established else { return result }
             peerCredit = nk
             // Remove all unacknowledged frames cumulatively acknowledged through N(R) (mod 256).
             acknowledgeUpTo(nr)
+            result.framesToSend = sendQueuedPayloads()
             return result
 
         case .linkAttention(let seq, _):
@@ -961,7 +984,7 @@ public struct MNP4LinkStateMachine: Sendable {
 
         case .linkDisconnect(let reason, _):
             state = .disconnected
-            unackedFrames.removeAll()
+            clearSendQueue()
             result.disconnectedReason = reason
             return result
         }
@@ -969,43 +992,116 @@ public struct MNP4LinkStateMachine: Sendable {
 
     /// Segment and frame outbound upper-layer ARAP bytes into one or more server `LT` frames
     /// (wire type `0x04`, `isOriginator == false`) respecting `negotiatedParameters.maxInfoLength` (`N401`).
+    ///
+    /// Returns the frames that fit the peer's credit window `N(k)` now. ``handleIncoming(_:)``
+    /// returns the rest as acknowledgements open the window (ITU-T V.42 Annex A §A.6.3).
     public mutating func enqueueUserData(_ data: Data) -> [Data] {
         guard state == .established, !data.isEmpty else { return [] }
         let maxChunk = max(MNP4Constants.minimumMaxInfoLength, Int(negotiatedParameters.maxInfoLength))
-        var outFrames: [Data] = []
         var offset = data.startIndex
 
         while offset < data.endIndex {
             let end = data.index(offset, offsetBy: min(maxChunk, data.distance(from: offset, to: data.endIndex)))
-            let chunk = Data(data[offset..<end])
-            let seq = nextSendSequence
-            nextSendSequence = nextSendSequence &+ 1
-
-            unackedFrames.append((seq: seq, payload: chunk))
-            // OTLib_AR2.pef FUN_100000c0: Server (Answerer) ALWAYS transmits LT with type 0x04.
-            let lpdu = MNP4LPDU.linkTransfer(sequenceNumber: seq, payload: chunk, isOriginator: false)
-                .encode(optimizedHeaders: negotiatedParameters.usesOptimizedHeaders)
-            outFrames.append(MNP4AsyncFramer.encodeFrame(lpdu))
+            queuedPayloads.append(Data(data[offset..<end]))
             offset = end
         }
+        bufferedBytes += data.count
+        return sendQueuedPayloads()
+    }
+
+    /// Whether `count` more bytes fit the send buffer. A best-effort packet that does not fit
+    /// must be dropped as a whole before ``enqueueUserData(_:)``.
+    public func canQueue(_ count: Int) -> Bool {
+        bufferedBytes + count <= Self.maxBufferedBytes
+    }
+
+    /// Assign sequence numbers to queued payloads and frame them while the window is open.
+    private mutating func sendQueuedPayloads() -> [Data] {
+        let window = Int(min(peerCredit, negotiatedParameters.windowSize))
+        var outFrames: [Data] = []
+        while unackedFrames.count < window, !queuedPayloads.isEmpty {
+            let payload = queuedPayloads.removeFirst()
+            let seq = nextSendSequence
+            nextSendSequence = nextSendSequence &+ 1
+            unackedFrames.append((seq: seq, payload: payload))
+            outFrames.append(encodeTransfer(sequence: seq, payload: payload))
+        }
+        if !outFrames.isEmpty {
+            retransmitElapsed = 0
+        }
         return outFrames
+    }
+
+    /// Frame one server `LT` (`OTLib_AR2.pef` `FUN_100000c0`: the answerer always uses type `0x04`).
+    private func encodeTransfer(sequence: UInt8, payload: Data) -> Data {
+        MNP4AsyncFramer.encodeFrame(
+            MNP4LPDU.linkTransfer(sequenceNumber: sequence, payload: payload, isOriginator: false)
+                .encode(optimizedHeaders: negotiatedParameters.usesOptimizedHeaders)
+        )
+    }
+
+    /// Drop all unacknowledged and queued data and reset the retransmission state.
+    private mutating func clearSendQueue() {
+        unackedFrames.removeAll()
+        queuedPayloads.removeAll()
+        bufferedBytes = 0
+        retransmitElapsed = 0
+        retransmitCount = 0
+    }
+
+    /// Advance the `T401` and `T403` timers of an established link.
+    ///
+    /// When `T401` expires, all unacknowledged frames are sent again (Go-Back-N); after
+    /// `ltMaxRetries` expiries without progress the link ends with `LD` reason 4. Without any
+    /// LPDU from the peer for `T403` it ends with `LD` reason 5 (`OTLib_AR2.pef`
+    /// `FUN_10001210`, `FUN_10001408`, `FUN_10002e04`).
+    ///
+    /// - Parameters:
+    ///   - milliseconds: Time since the previous call.
+    ///   - bitsPerSecond: Line speed, which selects `T401`.
+    public mutating func advanceTimers(milliseconds: Int, bitsPerSecond: UInt32) -> MNP4LinkStepResult {
+        var result = MNP4LinkStepResult()
+        guard state == .established else { return result }
+
+        receiveElapsed += milliseconds
+        if receiveElapsed >= MNP4Constants.inactivityTimeoutMilliseconds {
+            result.framesToSend = [disconnect(reason: .inactivityTimeout)]
+            result.disconnectedReason = MNP4DisconnectReason.inactivityTimeout.rawValue
+            return result
+        }
+
+        guard !unackedFrames.isEmpty else { return result }
+        retransmitElapsed += milliseconds
+        // T401 runs from the end of the transmission. Frames are handed over faster than a slow
+        // line sends them, so add the line time of the outstanding bytes (10 bits per octet).
+        let outstandingBytes = unackedFrames.reduce(0) { $0 + $1.payload.count }
+        // `Int` has 32 bits on WASI.
+        let lineTime = Int(Int64(outstandingBytes) * 10_000 / Int64(max(300, bitsPerSecond)))
+        guard retransmitElapsed >= MNP4Constants.ltRetransmitInterval(bitsPerSecond: bitsPerSecond) + lineTime else {
+            return result
+        }
+        retransmitElapsed = 0
+        retransmitCount += 1
+        if retransmitCount > MNP4Constants.ltMaxRetries {
+            result.framesToSend = [disconnect(reason: .retryLimitExceeded)]
+            result.disconnectedReason = MNP4DisconnectReason.retryLimitExceeded.rawValue
+        } else {
+            result.framesToSend = retransmitUnackedFrames()
+        }
+        return result
     }
 
     /// Re-encode any currently unacknowledged server `LT` frames (`0x04`) for Go-Back-N
     /// timeout retransmission per `OTLib_AR2.pef` `FUN_10001210` / ITU-T V.42 Annex A §A.6.3 (`T401`).
     public func retransmitUnackedFrames() -> [Data] {
         guard state == .established else { return [] }
-        return unackedFrames.map { entry in
-            let lpdu = MNP4LPDU.linkTransfer(sequenceNumber: entry.seq, payload: entry.payload, isOriginator: false)
-                .encode(optimizedHeaders: negotiatedParameters.usesOptimizedHeaders)
-            return MNP4AsyncFramer.encodeFrame(lpdu)
-        }
+        return unackedFrames.map { encodeTransfer(sequence: $0.seq, payload: $0.payload) }
     }
 
     /// Build a framed `LD` (Link Disconnect) frame and transition the link to `.disconnected`.
     public mutating func disconnect(reason: MNP4DisconnectReason = .userInitiated) -> Data {
         state = .disconnected
-        unackedFrames.removeAll()
+        clearSendQueue()
         let ld = MNP4LPDU.linkDisconnect(reason: reason.rawValue, userCode: nil).encode(optimizedHeaders: false)
         return MNP4AsyncFramer.encodeFrame(ld)
     }
@@ -1018,15 +1114,14 @@ public struct MNP4LinkStateMachine: Sendable {
     /// Retire all unacknowledged frames whose sequence numbers are cumulatively covered
     /// by `nr` in modulo-256 arithmetic (ITU-T V.42 Annex A §A.6.3).
     private mutating func acknowledgeUpTo(_ nr: UInt8) {
-        while let first = unackedFrames.first {
-            // Compute unsigned modular distance from first.seq to nr.
-            // If distance < 128, then nr is at or ahead of first.seq in mod-256 order.
-            let delta = nr &- first.seq
-            if delta < 128 {
-                unackedFrames.removeFirst()
-            } else {
-                break
-            }
-        }
+        guard let first = unackedFrames.first else { return }
+        // Outstanding sequence numbers are consecutive, so N(R) acknowledges frames only when
+        // its modulo-256 distance from the oldest one falls inside the outstanding range.
+        let count = Int(nr &- first.seq) + 1
+        guard count <= unackedFrames.count else { return }
+        bufferedBytes -= unackedFrames.prefix(count).reduce(0) { $0 + $1.payload.count }
+        unackedFrames.removeFirst(count)
+        retransmitElapsed = 0
+        retransmitCount = 0
     }
 }

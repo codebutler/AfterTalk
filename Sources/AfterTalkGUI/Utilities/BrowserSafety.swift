@@ -1,0 +1,186 @@
+// BrowserSafety.swift
+// AfterTalkGUI
+//
+// Pure helpers for Finder windows: overflow-safe fork totals, stored window geometry, multi-folder
+// selections, and collision-free names. No SwiftImGui, AFP client, or platform dependencies, so
+// every rule here can be unit-tested on its own.
+
+import Foundation
+import AFPProtocol
+import Utilities
+
+/// Byte counts reported by a server are untrusted: a bad reply can carry fork lengths whose sum
+/// does not fit in 64 bits. These helpers saturate instead of trapping.
+enum ForkLengths {
+    /// Sum of two byte counts, treating negative values as zero and saturating at `Int64.max`.
+    static func sum(_ a: Int64, _ b: Int64) -> Int64 {
+        let (value, overflow) = max(0, a).addingReportingOverflow(max(0, b))
+        return overflow ? .max : value
+    }
+
+    /// Saturating total of both forks of every item.
+    static func total(of items: [AFPFileInfo]) -> Int64 {
+        items.reduce(Int64(0)) { sum($0, $1.totalForkLength) }
+    }
+
+    /// Initial buffer reservation for a fork of `length` bytes. The length is only a server's claim,
+    /// so at most 1 MB is reserved up front and the buffer grows as bytes really arrive.
+    static func initialCapacity(for length: Int64) -> Int {
+        Int(min(max(0, length), 1024 * 1024))
+    }
+}
+
+extension AFPFileInfo {
+    /// Data fork plus resource fork length, saturating on nonsensical server replies.
+    var totalForkLength: Int64 { ForkLengths.sum(dataForkLength, resourceForkLength) }
+}
+
+/// Window bounds saved in a folder's `DInfo.frRect` (*Inside Macintosh: Macintosh Toolbox
+/// Essentials*, Finder Interface, "DInfo"). The QuickDraw `Rect` holds four signed 16-bit
+/// coordinates, so a corrupt rectangle's width can exceed `Int16.max`.
+enum StoredWindowGeometry {
+    typealias Rect = (top: Int16, left: Int16, bottom: Int16, right: Int16)
+
+    /// Largest usable width or height; anything bigger is a damaged record.
+    static let maximumExtent = 4096
+
+    /// Width and height of `rect`, or `nil` when it is empty or inverted.
+    static func size(of rect: Rect) -> (width: Int, height: Int)? {
+        let width = Int(rect.right) - Int(rect.left)
+        let height = Int(rect.bottom) - Int(rect.top)
+        guard width > 0, height > 0 else { return nil }
+        return (min(width, maximumExtent), min(height, maximumExtent))
+    }
+}
+
+/// Helpers for a List View selection that spans several expanded folders.
+enum SelectionScope {
+    /// Drop every item that sits inside another selected folder, so acting on the folder does not
+    /// also act on its already-moved, already-copied, or already-deleted contents.
+    /// - Parameter parents: node ID to parent directory ID for every visible row.
+    static func topLevel(_ items: [AFPFileInfo], parents: [UInt32: UInt32]) -> [AFPFileInfo] {
+        let selectedFolders = Set(items.filter(\.isDirectory).map(\.nodeID))
+        guard !selectedFolders.isEmpty else { return items }
+        return items.filter { item in
+            var current = parents[item.nodeID] ?? item.parentDirectoryID
+            var visited: Set<UInt32> = [item.nodeID]
+            while visited.insert(current).inserted {
+                if selectedFolders.contains(current) { return false }
+                guard let next = parents[current] else { return true }
+                current = next
+            }
+            return true
+        }
+    }
+}
+
+/// Names for files created on an AFP volume.
+///
+/// AFP 2.x long names are at most 31 MacRoman bytes (*Inside AppleTalk, 2nd Ed.*, Ch. 13, "Catalog
+/// node names"); AFP 3.x servers accept Unicode names of up to 255 UTF-16 units.
+enum RemoteNaming {
+    /// Length of `name` in the unit the server limits.
+    static func length(_ name: String, longNames: Bool) -> Int {
+        longNames ? name.utf16.count : MacRomanCodec.encodeWithReplacement(name).count
+    }
+
+    /// `base` followed by `suffix`, shortening `base` until the result fits the server's limit.
+    static func fitting(_ base: String, suffix: String = "", longNames: Bool) -> String {
+        let limit = (longNames ? 255 : 31) - length(suffix, longNames: longNames)
+        var stem = base
+        while stem.count > 1, length(stem, longNames: longNames) > limit { stem.removeLast() }
+        return stem + suffix
+    }
+
+    /// Collision-free name for a file coming from the local computer. The characters AFP and the
+    /// Finder cannot store are replaced.
+    static func unique(base: String, used: inout Set<String>, longNames: Bool = false) -> String {
+        let clean = MacRomanCodec.sanitizeFilename(base, forHFSPlus: longNames)
+        return firstFree(used: &used, longNames: longNames) { n in
+            fitting(clean, suffix: n == 1 ? "" : " \(n)", longNames: longNames)
+        }
+    }
+
+    /// Finder-style duplicate name: "Name copy", "Name copy 2", ...
+    static func copyName(base: String, used: inout Set<String>, longNames: Bool = false) -> String {
+        firstFree(used: &used, longNames: longNames) { n in
+            fitting(base, suffix: n == 1 ? " copy" : " copy \(n)", longNames: longNames)
+        }
+    }
+
+    /// Name for an item copied between servers: unchanged when it fits and is free.
+    static func transferName(base: String, used: inout Set<String>, longNames: Bool) -> String {
+        firstFree(used: &used, longNames: longNames) { n in
+            fitting(base, suffix: n == 1 ? "" : " \(n)", longNames: longNames)
+        }
+    }
+
+    /// First candidate not in `used` (compared without case, like HFS), which is then recorded.
+    private static func firstFree(
+        used: inout Set<String>, longNames: Bool, candidate: (Int) -> String
+    ) -> String {
+        // `used` is finite, and every candidate differs by its number, so this always ends.
+        var n = 1
+        while true {
+            let name = candidate(n)
+            if used.insert(name.lowercased()).inserted { return name }
+            n += 1
+        }
+    }
+}
+
+/// Names for files created on this computer.
+enum LocalNaming {
+    /// `name`, or "stem 2.ext", "stem 3.ext", ... when `exists` reports that the name is taken.
+    static func uniqueName(for name: String, exists: (String) -> Bool) -> String {
+        guard exists(name) else { return name }
+        let ext = (name as NSString).pathExtension
+        let stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+        var n = 2
+        while true {
+            let candidate = ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
+            if !exists(candidate) { return candidate }
+            n += 1
+        }
+    }
+
+    /// `uniqueName(for:exists:)` against the contents of `directory`, broken links included.
+    static func uniqueName(for name: String, in directory: URL) -> String {
+        uniqueName(for: name) { candidate in
+            let path = directory.appendingPathComponent(candidate).path
+            return (try? FileManager.default.attributesOfItem(atPath: path)) != nil
+                || FileManager.default.fileExists(atPath: path)
+        }
+    }
+}
+
+/// Account checks made before AppleShare or dial-in starts accepting connections.
+enum SharingAccounts {
+    /// Name of the first registered account that has no password, or `nil` when all are complete.
+    /// Starting with one would let anybody who knows the name sign in with an empty password.
+    static func firstMissingPassword(_ accounts: [(name: String, password: String)]) -> String? {
+        for account in accounts where account.password.isEmpty {
+            let name = account.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { return name }
+        }
+        return nil
+    }
+
+    /// Message shown when a service refuses to start.
+    static func missingPasswordMessage(account: String, service: String) -> String {
+        "Enter a password for \"\(account)\" before starting \(service)."
+    }
+}
+
+/// Private temporary copy of an item dragged out of a server or disk image window.
+enum StagedItem {
+    /// Start of the name of the folder made for each copy.
+    static let folderPrefix = "aftertalk-drop-"
+
+    /// Remove a staged file together with its folder. Any other file is left alone.
+    static func remove(at url: URL) {
+        let folder = url.deletingLastPathComponent()
+        guard folder.lastPathComponent.hasPrefix(folderPrefix) else { return }
+        try? FileManager.default.removeItem(at: folder)
+    }
+}

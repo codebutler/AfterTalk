@@ -420,7 +420,12 @@ extension AFPSessionHandler {
 
     func handleLogout() async -> AFPServerResponse {
         logger.info("Logout")
+        // Whoever logs in next on this session must not inherit the volumes, forks, locks and
+        // desktop databases this user opened.
+        await closeForks()
+        desktopRefs.removeAll()
         isLoggedIn = false
+        await session.noteLogin(false)
         awaitingPasswordChange = false
         isGuest = false
         username = nil
@@ -906,6 +911,16 @@ extension AFPSessionHandler {
             return r(.badUAM)
         }
 
+        if isAFP3 && (uam == .dhcast128 || uam == .dhx2) {
+            // These UAMs carry UTF-8 on AFP 3.x (`expectedPasswordBytes(for:useUTF8:)`); users are stored in MacRoman (`AFPServerUser`),
+            // which every login converts from. Stored unconverted, a password with a non-ASCII
+            // character would lock its user out. One MacRoman cannot hold is refused.
+            guard let converted = MacRomanCodec.encode(String(decoding: newPasswordBytes, as: UTF8.self)) else {
+                return r(.pwdPolicyErr)
+            }
+            newPasswordBytes = [UInt8](converted)
+        }
+
         // Enforce password change policies (ASIP 6.2.0 ChangePassword__6FPUser @ 10103fe4 & AFP 2.1 pp. 9–10)
         guard targetUser.canChangePassword else {
             return r(.accessDenied) // -5000 (OAMErrPasswordChangeDisabled)
@@ -916,7 +931,7 @@ extension AFPSessionHandler {
         let forbidSame = config.disallowSamePassword || targetUser.passwordExpired || targetUser.passwordNeedsChange || awaitingPasswordChange
         if forbidSame && Self.constantTimeEqual(
             Self.paddedPassword256(newPasswordBytes),
-            Self.paddedPassword256(Self.expectedPasswordBytes(for: targetUser, useUTF8: isAFP3))
+            Self.paddedPassword256(targetUser.passwordBytes)
         ) {
             return r(.pwdSameErr) // -5040
         }
@@ -943,6 +958,7 @@ extension AFPSessionHandler {
         if awaitingPasswordChange {
             awaitingPasswordChange = false
             isLoggedIn = true
+            await session.noteLogin(true)
         }
         logger.info("Session \(id): password changed successfully")
         return .success()
@@ -1005,8 +1021,7 @@ extension AFPSessionHandler {
 
         // Server time (AFP epoch: Jan 1, 2000)
         let now = Date()
-        let afpEpoch: TimeInterval = 946_684_800  // Jan 1, 2000 UTC
-        let timestamp = UInt32(bitPattern: Int32(now.timeIntervalSince1970 - afpEpoch))
+        let timestamp = AFPDateConverter.toAFPTimestamp(now)
         response.append(contentsOf: timestamp.bigEndianBytes)
 
         // Volume count (one byte: at most 255 volumes are listed, read live from shared state
@@ -1140,6 +1155,7 @@ extension AFPSessionHandler {
             userID = 0
         }
         isLoggedIn = true
+        await session.noteLogin(true)
         awaitingPasswordChange = false
         logger.info("Session \(id): logged in as \(isGuest ? "guest" : "a registered user")")
         return .success()

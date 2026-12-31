@@ -4,6 +4,7 @@
 // Terminal output helpers with ANSI sequences and progress bars
 
 import Foundation
+import Utilities
 
 // Wrapper to safely flush stdout in Swift concurrency
 // FileHandle.standardOutput is concurrency-safe
@@ -116,6 +117,13 @@ enum TerminalProgress {
         print("\(cursorStart)\(clearLine)\(message)")
     }
 
+    /// A server-supplied name made safe for the terminal and shortened to its last characters.
+    /// AFP names may hold any byte, including the escape sequences a terminal acts on.
+    private static func displayName(_ name: String, maxLength: Int) -> String {
+        let safe = name.sanitizedForDisplay()
+        return safe.count > maxLength ? "…" + String(safe.suffix(maxLength - 1)) : safe
+    }
+
     // MARK: - File Download Progress
 
     /// Show file download progress (single line, updates in place)
@@ -130,13 +138,7 @@ enum TerminalProgress {
         let bar = progressBar(current: current, total: total)
 
         // Truncate name if too long (keep last 30 chars with ellipsis)
-        let maxNameLen = 30
-        let displayName: String
-        if name.count > maxNameLen {
-            displayName = "…" + String(name.suffix(maxNameLen - 1))
-        } else {
-            displayName = name
-        }
+        let displayName = Self.displayName(name, maxLength: 30)
 
         let line = "\(colorCyan)\(iconDownload)\(colorReset) \(displayName) [\(colorBlue)\(bar)\(colorReset)] \(pct) \(colorDim)\(sizeInfo)\(colorReset)"
         printProgress(line)
@@ -144,13 +146,7 @@ enum TerminalProgress {
 
     /// Show file download starting (for small files without progress)
     static func showFileStart(name: String) {
-        let maxNameLen = 40
-        let displayName: String
-        if name.count > maxNameLen {
-            displayName = "…" + String(name.suffix(maxNameLen - 1))
-        } else {
-            displayName = name
-        }
+        let displayName = Self.displayName(name, maxLength: 40)
 
         let line = "\(colorCyan)\(iconDownload)\(colorReset) \(displayName) \(colorDim)...\(colorReset)"
         printProgress(line)
@@ -163,13 +159,7 @@ enum TerminalProgress {
         dataSize: Int64,
         rsrcSize: Int64
     ) {
-        let maxNameLen = 35
-        let displayName: String
-        if name.count > maxNameLen {
-            displayName = "…" + String(name.suffix(maxNameLen - 1))
-        } else {
-            displayName = name
-        }
+        let displayName = Self.displayName(name, maxLength: 35)
 
         var info = "[\(formatSize(dataSize))"
         if rsrcSize > 0 {
@@ -197,13 +187,7 @@ enum TerminalProgress {
         let bar = progressBar(current: current, total: total)
 
         // Truncate name if too long (keep last 30 chars with ellipsis)
-        let maxNameLen = 30
-        let displayName: String
-        if name.count > maxNameLen {
-            displayName = "…" + String(name.suffix(maxNameLen - 1))
-        } else {
-            displayName = name
-        }
+        let displayName = Self.displayName(name, maxLength: 30)
 
         let forkIndicator = isResourceFork ? " \(colorDim)(rsrc)\(colorReset)" : ""
         let line = "\(colorMagenta)\(iconUpload)\(colorReset) \(displayName)\(forkIndicator) [\(colorMagenta)\(bar)\(colorReset)] \(pct) \(colorDim)\(sizeInfo)\(colorReset)"
@@ -212,13 +196,7 @@ enum TerminalProgress {
 
     /// Show file upload starting (for small files without progress)
     static func showUploadStart(name: String) {
-        let maxNameLen = 40
-        let displayName: String
-        if name.count > maxNameLen {
-            displayName = "…" + String(name.suffix(maxNameLen - 1))
-        } else {
-            displayName = name
-        }
+        let displayName = Self.displayName(name, maxLength: 40)
 
         let line = "\(colorMagenta)\(iconUpload)\(colorReset) \(displayName) \(colorDim)...\(colorReset)"
         printProgress(line)
@@ -231,13 +209,7 @@ enum TerminalProgress {
         dataSize: Int64,
         rsrcSize: Int64
     ) {
-        let maxNameLen = 35
-        let displayName: String
-        if name.count > maxNameLen {
-            displayName = "…" + String(name.suffix(maxNameLen - 1))
-        } else {
-            displayName = name
-        }
+        let displayName = Self.displayName(name, maxLength: 35)
 
         var info = "[\(formatSize(dataSize))"
         if rsrcSize > 0 {
@@ -255,14 +227,14 @@ enum TerminalProgress {
 
     /// Show directory download starting
     static func showDirectoryStart(name: String) {
-        let line = "\(colorYellow)\(iconFolderOpen)\(colorReset) \(name)/"
+        let line = "\(colorYellow)\(iconFolderOpen)\(colorReset) \(name.sanitizedForDisplay())/"
         printLine(line)
     }
 
     /// Show directory download complete
     static func showDirectoryComplete(name: String, itemCount: Int, errorCount: Int) {
         if errorCount > 0 {
-            let line = "\(colorYellow)\(iconWarning)\(colorReset) \(name)/ \(colorDim)(\(itemCount) items, \(errorCount) failed)\(colorReset)"
+            let line = "\(colorYellow)\(iconWarning)\(colorReset) \(name.sanitizedForDisplay())/ \(colorDim)(\(itemCount) items, \(errorCount) failed)\(colorReset)"
             printLine(line)
         }
         // Don't print anything for successful directories - cleaner output
@@ -289,7 +261,7 @@ enum TerminalProgress {
     /// Show scanning progress (Phase 1)
     static func showScanning(name: String, fileCount: Int, totalBytes: Int64) {
         let sizeStr = formatSize(totalBytes)
-        let line = "\(colorCyan)\(iconSearch)\(colorReset) Scanning \(name)/... \(colorDim)\(fileCount) files (\(sizeStr))\(colorReset)"
+        let line = "\(colorCyan)\(iconSearch)\(colorReset) Scanning \(name.sanitizedForDisplay())/... \(colorDim)\(fileCount) files (\(sizeStr))\(colorReset)"
         printProgress(line)
     }
 
@@ -312,13 +284,7 @@ enum TerminalProgress {
 
     /// Show current file being downloaded (line 1) with spinner
     static func showCurrentFile(name: String) {
-        let maxNameLen = 40
-        let displayName: String
-        if name.count > maxNameLen {
-            displayName = "…" + String(name.suffix(maxNameLen - 1))
-        } else {
-            displayName = name
-        }
+        let displayName = Self.displayName(name, maxLength: 40)
 
         spinnerFrame = (spinnerFrame + 1) % iconSpinner.count
         let spinner = iconSpinner[spinnerFrame]
@@ -354,13 +320,7 @@ enum TerminalProgress {
         dataSize: Int64,
         rsrcSize: Int64
     ) {
-        let maxNameLen = 35
-        let displayName: String
-        if name.count > maxNameLen {
-            displayName = "…" + String(name.suffix(maxNameLen - 1))
-        } else {
-            displayName = name
-        }
+        let displayName = Self.displayName(name, maxLength: 35)
 
         var info = "[\(formatSize(dataSize))"
         if rsrcSize > 0 {
@@ -377,13 +337,7 @@ enum TerminalProgress {
 
     /// Show file error - replaces spinner line with error
     static func showFileError(name: String, error: String) {
-        let maxNameLen = 35
-        let displayName: String
-        if name.count > maxNameLen {
-            displayName = "…" + String(name.suffix(maxNameLen - 1))
-        } else {
-            displayName = name
-        }
+        let displayName = Self.displayName(name, maxLength: 35)
 
         // Replace current line (spinner) with error
         print("\(cursorStart)\(clearLine)  \(colorRed)\(iconCross)\(colorReset) \(displayName) \(colorDim)\(error)\(colorReset)")
@@ -399,7 +353,7 @@ enum TerminalProgress {
 
     /// Show scan error (item that couldn't be scanned)
     static func showScanError(name: String) {
-        let line = "  \(colorYellow)\(iconWarning)\(colorReset) \(colorDim)skipped: \(name)\(colorReset)"
+        let line = "  \(colorYellow)\(iconWarning)\(colorReset) \(colorDim)skipped: \(name.sanitizedForDisplay())\(colorReset)"
         printLine(line)
     }
 }

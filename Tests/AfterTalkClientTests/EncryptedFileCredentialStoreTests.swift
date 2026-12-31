@@ -114,6 +114,54 @@ struct EncryptedFileCredentialStoreTests {
         let parsedB64 = try EncryptedFileCredentialStore.parseSymmetricKey(b64Key)
         #expect(parsedB64.bitCount == 256)
     }
+
+    @Test("PBKDF2-HMAC-SHA256 gives the published results")
+    func pbkdf2Vectors() {
+        // RFC 7914 section 11, first 32 bytes of each output.
+        let vectors: [(String, String, Int, String)] = [
+            ("passwd", "salt", 1, "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"),
+            ("Password", "NaCl", 80_000, "4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56"),
+        ]
+        for (password, salt, iterations, expected) in vectors {
+            let key = EncryptedFileCredentialStore.pbkdf2SHA256(
+                password: Data(password.utf8), salt: Data(salt.utf8), iterations: iterations
+            )
+            #expect(key.withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() } == expected)
+        }
+    }
+
+    @Test("A passphrase vault uses PBKDF2 and opens again only with the same passphrase")
+    func passphraseVaultMode() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("vault.enc")
+
+        try EncryptedFileCredentialStore(vaultURL: url, keySource: .passphrase("pass")).setSecret("s", forKey: "k")
+        // Byte 9 names the key derivation; 2 is PBKDF2.
+        #expect(try Data(contentsOf: url)[9] == 2)
+        let reopened = EncryptedFileCredentialStore(vaultURL: url, keySource: .passphrase("pass"))
+        #expect(try reopened.getSecret(forKey: "k") == "s")
+        let wrong = EncryptedFileCredentialStore(vaultURL: url, keySource: .passphrase("other"))
+        #expect(throws: (any Error).self) { _ = try wrong.getSecret(forKey: "k") }
+    }
+
+    @Test("Two stores that write at the same time lose no secret")
+    func concurrentWriters() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("vault.enc")
+        let key = SymmetricKey(size: .bits256)
+        await withTaskGroup(of: Void.self) { group in
+            for writer in 0..<4 {
+                group.addTask {
+                    let store = EncryptedFileCredentialStore(vaultURL: url, keySource: .symmetricKey(key))
+                    for n in 0..<10 { try? store.setSecret("v", forKey: "\(writer)-\(n)") }
+                }
+            }
+        }
+        let keys = try EncryptedFileCredentialStore(vaultURL: url, keySource: .symmetricKey(key)).listSecretKeys()
+        #expect(keys.count == 40)
+    }
 }
 
 #endif

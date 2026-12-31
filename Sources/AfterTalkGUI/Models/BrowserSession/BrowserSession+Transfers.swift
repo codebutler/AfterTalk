@@ -14,34 +14,46 @@ import Utilities
 extension BrowserSession {
     // MARK: - Safe Local Path Resolution
 
-    nonisolated private static func resolveSafeDownloadURL(
+    /// Destination for a server item inside `parentURL`. Characters a local name cannot hold are
+    /// replaced ("/" is legal in a Mac name), and an existing item is never reused: the new one is
+    /// numbered instead.
+    nonisolated static func newDownloadURL(
         canonicalRootPath: String,
         parentURL: URL,
         remoteName: String
     ) throws -> URL {
-        guard !remoteName.isEmpty,
-              remoteName != ".",
-              remoteName != "..",
-              !remoteName.contains("\0"),
-              !remoteName.contains("/"),
-              !remoteName.contains("\\") else {
-            throw BrowserTransferError.invalidRemoteName(remoteName)
-        }
+        try DiskImageSession.resolveSafeExtractionURL(
+            canonicalRootPath: canonicalRootPath,
+            parentURL: parentURL,
+            componentName: LocalNaming.uniqueName(
+                for: DiskImageSession.safeLocalName(remoteName), in: parentURL
+            )
+        )
+    }
 
-        let candidate = parentURL.appendingPathComponent(remoteName, isDirectory: false)
-        let resolvedPath = candidate.standardizedFileURL.resolvingSymlinksInPath().path
-        let requiredPrefix = canonicalRootPath.hasSuffix("/") ? canonicalRootPath : canonicalRootPath + "/"
-        guard resolvedPath.hasPrefix(requiredPrefix) else {
-            throw BrowserTransferError.pathEscape(remoteName)
+    /// Put a finished download in place. A file at `destination` is replaced in one step, so a
+    /// failure leaves it intact; a folder is never replaced.
+    nonisolated static func installDownload(from tempURL: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        var isDirectory: ObjCBool = false
+        if fm.fileExists(atPath: destination.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            throw BrowserTransferError.wouldReplaceFolder(destination.lastPathComponent)
         }
-        return candidate
+        #if os(WASI)
+        if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+        try fm.moveItem(at: tempURL, to: destination)
+        #else
+        guard rename(tempURL.path, destination.path) == 0 else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: destination.path])
+        }
+        #endif
     }
 
     // MARK: - Streaming Transfers (Multi-file, Folders, Telemetry, Cancellation)
 
     func downloadItem(_ item: AFPFileInfo, to localURL: URL) {
         guard !item.isDirectory, !isTransferring else { return }
-        let total = max(0, item.dataForkLength) + max(0, item.resourceForkLength)
+        let total = item.totalForkLength
         isTransferring = true
         operationError = ""
         transferStatusLabel = "Downloading..."
@@ -106,8 +118,8 @@ extension BrowserSession {
 
         let client = self.client
         let volumeID = self.volumeID
-        let pairs: [(item: AFPFileInfo, parentDirID: UInt32)] = targetItems.map {
-            ($0, directoryID(for: $0))
+        let pairs: [(item: AFPFileInfo, parentDirID: UInt32)] = operationItems(targetItems).map {
+            ($0, $0.parentDirectoryID)
         }
         let startTime = Date()
 
@@ -134,12 +146,13 @@ extension BrowserSession {
                 for pair in pairs {
                     if pair.item.isDirectory {
                         countVisited.insert(pair.item.nodeID)
-                        totalBytes += try await Self.measureDirectoryBytes(
+                        let folderBytes = try await Self.measureDirectoryBytes(
                             client: client, volumeID: volumeID,
                             directoryID: pair.item.nodeID, depth: 0, visited: &countVisited
                         )
+                        totalBytes = ForkLengths.sum(totalBytes, folderBytes)
                     } else {
-                        totalBytes += max(0, pair.item.dataForkLength) + max(0, pair.item.resourceForkLength)
+                        totalBytes = ForkLengths.sum(totalBytes, pair.item.totalForkLength)
                     }
                 }
 
@@ -148,7 +161,7 @@ extension BrowserSession {
                 var dlVisited: Set<UInt32> = []
                 for pair in pairs {
                     try Task.checkCancellation()
-                    let targetURL = try Self.resolveSafeDownloadURL(
+                    let targetURL = try Self.newDownloadURL(
                         canonicalRootPath: canonicalRoot,
                         parentURL: destinationDirectoryURL,
                         remoteName: pair.item.name
@@ -176,10 +189,10 @@ extension BrowserSession {
                             item: pair.item,
                             to: targetURL,
                             onBytes: { fileBytes in
-                                onStatus(itemName, baseDone + fileBytes, finalTotalBytes)
+                                onStatus(itemName, ForkLengths.sum(baseDone, fileBytes), finalTotalBytes)
                             }
                         )
-                        doneBytes += max(0, pair.item.dataForkLength) + max(0, pair.item.resourceForkLength)
+                        doneBytes = ForkLengths.sum(doneBytes, pair.item.totalForkLength)
                         onStatus(itemName, doneBytes, finalTotalBytes)
                     }
                 }
@@ -218,45 +231,24 @@ extension BrowserSession {
             throw BrowserTransferError.fileTooLarge(item.resourceForkLength)
         }
 
-        let totalSize = Int32(item.dataForkLength)
-        let resTotalSize = Int32(item.resourceForkLength)
-        let chunkSize: Int32 = 65536
-
-        let tempURL = localURL.deletingLastPathComponent()
-            .appendingPathComponent(".\(localURL.lastPathComponent).afttmp.\(UUID().uuidString)")
+        let folderURL = localURL.deletingLastPathComponent()
+        let tempURL = folderURL.appendingPathComponent(".afttmp.\(UUID().uuidString)")
+        let tempSidecarURL = DiskImageSession.appleDoubleURL(for: tempURL)
         _ = FileManager.default.createFile(atPath: tempURL.path, contents: nil)
         defer {
             try? FileManager.default.removeItem(at: tempURL)
+            try? FileManager.default.removeItem(at: tempSidecarURL)
         }
 
         let fileHandle = try FileHandle(forWritingTo: tempURL)
+        var dataBytes: Int64 = 0
         do {
-            let forkRef = try await client.openFork(
-                volumeID: volumeID,
-                directoryID: directoryID,
-                path: item.name,
-                resourceFork: false,
-                accessMode: .readOnly
-            )
-            do {
-                var offset: Int32 = 0
-                while offset < totalSize {
-                    try Task.checkCancellation()
-                    let toRead = min(chunkSize, totalSize - offset)
-                    let chunk = try await client.read(
-                        forkRefNum: forkRef,
-                        offset: offset,
-                        length: toRead
-                    )
-                    if chunk.isEmpty { break }
-                    try fileHandle.write(contentsOf: chunk)
-                    offset += Int32(chunk.count)
-                    onBytes?(Int64(offset))
-                }
-                try? await client.closeFork(forkRef)
-            } catch {
-                try? await client.closeFork(forkRef)
-                throw error
+            try await readFork(
+                client: client, volumeID: volumeID, directoryID: directoryID, item: item, resourceFork: false
+            ) { _, chunk in
+                try fileHandle.write(contentsOf: chunk)
+                dataBytes += Int64(chunk.count)
+                onBytes?(dataBytes)
             }
             try fileHandle.close()
         } catch {
@@ -264,60 +256,35 @@ extension BrowserSession {
             throw error
         }
 
-        // Download resource fork if present
-        if resTotalSize > 0 {
-            let resForkRef = try await client.openFork(
-                volumeID: volumeID,
-                directoryID: directoryID,
-                path: item.name,
-                resourceFork: true,
-                accessMode: .readOnly
+        let resourceFork = try await readCompleteFork(
+            client: client, volumeID: volumeID, directoryID: directoryID, item: item, resourceFork: true,
+            onBytes: { [dataBytes] done in onBytes?(dataBytes + done) }
+        )
+
+        do {
+            try DiskImageSession.writeLocalMetadata(
+                resourceFork: resourceFork, finderInfo: item.finderInfo?.data, to: tempURL
             )
-            var resData = Data()
-            resData.reserveCapacity(Int(resTotalSize))
-            do {
-                var resOffset: Int32 = 0
-                while resOffset < resTotalSize {
-                    try Task.checkCancellation()
-                    let toRead = min(chunkSize, resTotalSize - resOffset)
-                    let chunk = try await client.read(
-                        forkRefNum: resForkRef,
-                        offset: resOffset,
-                        length: toRead
-                    )
-                    if chunk.isEmpty { break }
-                    resData.append(chunk)
-                    resOffset += Int32(chunk.count)
-                    onBytes?(Int64(totalSize) + Int64(resOffset))
-                }
-                try? await client.closeFork(resForkRef)
-            } catch {
-                try? await client.closeFork(resForkRef)
-                throw error
-            }
-
-            if !resData.isEmpty {
-                PlatformBridge.writeXattr(tempURL.path, name: "com.apple.ResourceFork", data: resData)
-            }
+        } catch {
+            throw BrowserTransferError.metadataNotSaved(item.name)
         }
+        try installDownload(from: tempURL, to: localURL)
 
-        // Save FinderInfo as xattr
-        if let finderInfo = item.finderInfo {
-            let fiData = finderInfo.data
-            if fiData.count == 32 {
-                PlatformBridge.writeXattr(tempURL.path, name: "com.apple.FinderInfo", data: fiData)
-            }
+        // Off macOS the metadata lives in an AppleDouble companion that has to follow the file. A
+        // stale one left by a replaced file must not be attributed to the new file.
+        #if !os(macOS)
+        let sidecarURL = DiskImageSession.appleDoubleURL(for: localURL)
+        if FileManager.default.fileExists(atPath: tempSidecarURL.path) {
+            try installDownload(from: tempSidecarURL, to: sidecarURL)
+        } else {
+            try? FileManager.default.removeItem(at: sidecarURL)
         }
-
-        if FileManager.default.fileExists(atPath: localURL.path) {
-            try FileManager.default.removeItem(at: localURL)
-        }
-        try FileManager.default.moveItem(at: tempURL, to: localURL)
+        #endif
     }
 
     /// Upload one or more local files and/or directories recursively into `currentDirectoryID`
     func uploadURLs(_ urls: [URL], autoDecodeArchives: Bool = false) {
-        guard !urls.isEmpty, !isTransferring else { return }
+        guard !urls.isEmpty, !isTransferring, !refuseIfReadOnly() else { return }
         isTransferring = true
         operationError = ""
         transferStatusLabel = "Uploading..."
@@ -362,15 +329,16 @@ extension BrowserSession {
 
         transferTask = Task.detached(priority: .userInitiated) { [weak self] in
             do {
-                let totalBytes = Self.measureLocalURLs(urls, depth: 0)
+                let totalBytes = Self.measureLocalURLs(urls, enclosing: [])
+                let longNames = await client.afpVersion >= .afp30
                 var doneBytes: Int64 = 0
                 var usedNames = existingNames
                 for url in urls {
                     try Task.checkCancellation()
                     try await Self.uploadURLRecursive(
                         client: client, volumeID: volumeID,
-                        directoryID: rootDirID, localURL: url, depth: 0,
-                        autoDecodeArchives: autoDecodeArchives,
+                        directoryID: rootDirID, localURL: url, enclosing: [],
+                        autoDecodeArchives: autoDecodeArchives, longNames: longNames,
                         usedLowercasedNames: &usedNames,
                         totalBytes: totalBytes, doneBytes: &doneBytes,
                         onStatus: onStatus,
@@ -449,26 +417,10 @@ extension BrowserSession {
         return result
     }
 
-    nonisolated static func uniqueRemoteName(base: String, usedLowercased: inout Set<String>) -> String {
-        let sanitized = MacRomanCodec.sanitizeFilename(base, forHFSPlus: false)
-        if !usedLowercased.contains(sanitized.lowercased()) {
-            usedLowercased.insert(sanitized.lowercased())
-            return sanitized
-        }
-        var n = 2
-        while n < 10_000 {
-            let suffix = " \(n)"
-            let trimmed = String(sanitized.prefix(max(1, 31 - suffix.count)))
-            let candidate = trimmed + suffix
-            if !usedLowercased.contains(candidate.lowercased()) {
-                usedLowercased.insert(candidate.lowercased())
-                return candidate
-            }
-            n += 1
-        }
-        let fallback = "File \(UUID().uuidString.prefix(4))"
-        usedLowercased.insert(fallback.lowercased())
-        return fallback
+    nonisolated static func uniqueRemoteName(
+        base: String, usedLowercased: inout Set<String>, longNames: Bool = false
+    ) -> String {
+        RemoteNaming.unique(base: base, used: &usedLowercased, longNames: longNames)
     }
 
     /// Upload an in-memory `ClassicMacFile` (data fork, resource fork, FinderInfo, timestamps) directly to AFP.
@@ -489,31 +441,36 @@ extension BrowserSession {
         try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: remoteName)
         let chunkSize = max(1, await client.maximumWriteSize)
 
-        for (isRes, forkData) in [(false, file.dataFork), (true, file.resourceFork)] where !forkData.isEmpty {
-            let forkRef = try await client.openFork(
-                volumeID: volumeID,
-                directoryID: directoryID,
-                path: remoteName,
-                resourceFork: isRes,
-                accessMode: .write
-            )
-            do {
-                var offset = 0
-                while offset < forkData.count {
-                    try Task.checkCancellation()
-                    let end = min(offset + chunkSize, forkData.count)
-                    let chunk = forkData.subdata(in: offset..<end)
-                    _ = try await client.write(forkRefNum: forkRef, offset: Int32(offset), data: chunk)
-                    offset = end
-                    doneBytes += Int64(chunk.count)
-                    onStatus(remoteName, doneBytes, totalBytes)
+        do {
+            for (isRes, forkData) in [(false, file.dataFork), (true, file.resourceFork)] where !forkData.isEmpty {
+                let forkRef = try await client.openFork(
+                    volumeID: volumeID,
+                    directoryID: directoryID,
+                    path: remoteName,
+                    resourceFork: isRes,
+                    accessMode: .write
+                )
+                do {
+                    var offset = 0
+                    while offset < forkData.count {
+                        try Task.checkCancellation()
+                        let end = min(offset + chunkSize, forkData.count)
+                        let chunk = forkData.subdata(in: offset..<end)
+                        _ = try await client.write(forkRefNum: forkRef, offset: Int32(offset), data: chunk)
+                        offset = end
+                        doneBytes += Int64(chunk.count)
+                        onStatus(remoteName, doneBytes, totalBytes)
+                    }
+                    try await client.flushFork(forkRef)
+                    try? await client.closeFork(forkRef)
+                } catch {
+                    try? await client.closeFork(forkRef)
+                    throw error
                 }
-                try await client.flushFork(forkRef)
-                try? await client.closeFork(forkRef)
-            } catch {
-                try? await client.closeFork(forkRef)
-                throw error
             }
+        } catch {
+            await removePartialFile(client: client, volumeID: volumeID, directoryID: directoryID, name: remoteName)
+            throw error
         }
 
         try await client.setFileDirParams(
@@ -548,12 +505,33 @@ extension BrowserSession {
         onBytes: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> Data {
         let forkLen = resourceFork ? item.resourceForkLength : item.dataForkLength
-        guard forkLen > 0 else { return Data() }
-        guard forkLen <= Int64(Int32.max) else {
-            throw BrowserTransferError.fileTooLarge(forkLen)
+        var result = Data()
+        result.reserveCapacity(ForkLengths.initialCapacity(for: forkLen))
+        try await readFork(
+            client: client, volumeID: volumeID, directoryID: directoryID, item: item, resourceFork: resourceFork
+        ) { _, chunk in
+            result.append(chunk)
+            onBytes?(Int64(result.count))
         }
-        let totalSize = Int32(forkLen)
-        let chunkSize: Int32 = 65536
+        return result
+    }
+
+    /// Read one fork from start to end, passing each chunk to `consume` with its offset.
+    ///
+    /// The length is taken from the open fork (`FPGetForkParms`, *Inside AppleTalk, 2nd Ed.*, Ch. 13),
+    /// because the file may have changed since the folder was listed. Receiving fewer bytes than that
+    /// is an error, never a short success.
+    nonisolated static func readFork(
+        client: AFPClient,
+        volumeID: UInt16,
+        directoryID: UInt32,
+        item: AFPFileInfo,
+        resourceFork: Bool,
+        chunkSize: Int32 = 65536,
+        consume: (Int32, Data) async throws -> Void
+    ) async throws {
+        let listedLength = resourceFork ? item.resourceForkLength : item.dataForkLength
+        guard listedLength > 0 else { return }
         let forkRef = try await client.openFork(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -562,42 +540,62 @@ extension BrowserSession {
             accessMode: .readOnly
         )
         do {
-            var result = Data()
-            result.reserveCapacity(Int(totalSize))
+            // Fall back to the listed length for servers that do not answer FPGetForkParms.
+            let length = (try? await client.getForkLength(forkRef, resourceFork: resourceFork)) ?? listedLength
+            guard length >= 0, length <= Int64(Int32.max) else {
+                throw BrowserTransferError.fileTooLarge(length)
+            }
+            let totalSize = Int32(length)
             var offset: Int32 = 0
             while offset < totalSize {
                 try Task.checkCancellation()
-                let toRead = min(chunkSize, totalSize - offset)
-                let chunk = try await client.read(forkRefNum: forkRef, offset: offset, length: toRead)
-                if chunk.isEmpty { break }
-                result.append(chunk)
+                let chunk = try await client.read(
+                    forkRefNum: forkRef, offset: offset, length: min(chunkSize, totalSize - offset)
+                )
+                guard !chunk.isEmpty else {
+                    throw BrowserTransferError.incompleteTransfer(
+                        name: item.name, expected: length, received: Int64(offset)
+                    )
+                }
+                try await consume(offset, chunk)
                 offset += Int32(chunk.count)
-                onBytes?(Int64(offset))
             }
             try? await client.closeFork(forkRef)
-            return result
         } catch {
             try? await client.closeFork(forkRef)
             throw error
         }
     }
 
-    nonisolated private static func measureLocalURLs(_ urls: [URL], depth: Int) -> Int64 {
-        guard depth < maxRecursionDepth else { return 0 }
+    /// Delete a file this app created but could not finish. Runs in its own task because the
+    /// transfer's task is already cancelled when the user presses Stop.
+    nonisolated static func removePartialFile(
+        client: AFPClient, volumeID: UInt16, directoryID: UInt32, name: String
+    ) async {
+        await Task {
+            try? await client.delete(volumeID: volumeID, directoryID: directoryID, path: name)
+        }.value
+    }
+
+    /// Bytes an upload of `urls` will send. Links are followed exactly as the upload follows them.
+    /// - Parameter enclosing: resolved paths of the folders being measured, to stop at link loops.
+    nonisolated private static func measureLocalURLs(_ urls: [URL], enclosing: Set<String>) -> Int64 {
+        guard enclosing.count < maxRecursionDepth else { return 0 }
         var total: Int64 = 0
         let fm = FileManager.default
         for url in urls {
+            let resolved = url.resolvingSymlinksInPath()
             var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            guard fm.fileExists(atPath: resolved.path, isDirectory: &isDir) else { continue }
             if isDir.boolValue {
-                if let children = try? fm.contentsOfDirectory(
-                    at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+                if !enclosing.contains(resolved.path), let children = try? fm.contentsOfDirectory(
+                    at: resolved, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
                 ) {
-                    total += measureLocalURLs(children, depth: depth + 1)
+                    total += measureLocalURLs(children, enclosing: enclosing.union([resolved.path]))
                 }
             } else {
-                let size = (try? fm.attributesOfItem(atPath: url.path)).flatMap(Self.fileSizeAttribute) ?? 0
-                let resSize = PlatformBridge.readXattr(url.path, name: "com.apple.ResourceFork")?.count ?? 0
+                let size = (try? fm.attributesOfItem(atPath: resolved.path)).flatMap(Self.fileSizeAttribute) ?? 0
+                let resSize = PlatformBridge.readXattr(resolved.path, name: "com.apple.ResourceFork")?.count ?? 0
                 total += size + Int64(resSize)
             }
         }
@@ -608,9 +606,10 @@ extension BrowserSession {
         client: AFPClient,
         volumeID: UInt16,
         directoryID: UInt32,
-        localURL: URL,
-        depth: Int,
+        localURL linkURL: URL,
+        enclosing: Set<String>,
         autoDecodeArchives: Bool,
+        longNames: Bool,
         usedLowercasedNames: inout Set<String>,
         totalBytes: Int64,
         doneBytes: inout Int64,
@@ -618,19 +617,26 @@ extension BrowserSession {
         onLayerSummary: (@Sendable (String) -> Void)? = nil,
         onUnpackFinished: (@Sendable (UnpackSummaryNotice) -> Void)? = nil
     ) async throws {
-        guard depth < maxRecursionDepth else {
+        guard enclosing.count < maxRecursionDepth else {
             throw BrowserTransferError.maxDepthExceeded
         }
         try Task.checkCancellation()
 
+        // A link's own size and metadata are not the target's, so everything below uses the target
+        // and only the name comes from the link.
+        let name = linkURL.lastPathComponent
+        let localURL = linkURL.resolvingSymlinksInPath()
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: localURL.path, isDirectory: &isDir) else { return }
-        let name = localURL.lastPathComponent
 
         if isDir.boolValue {
-            let remoteDirName = usedLowercasedNames.contains(name.lowercased())
-                ? Self.uniqueRemoteName(base: name, usedLowercased: &usedLowercasedNames)
-                : { usedLowercasedNames.insert(name.lowercased()); return name }()
+            let resolvedURL = localURL
+            guard !enclosing.contains(resolvedURL.path) else {
+                throw BrowserTransferError.linkLoop(name)
+            }
+            let remoteDirName = Self.uniqueRemoteName(
+                base: name, usedLowercased: &usedLowercasedNames, longNames: longNames
+            )
             onStatus(remoteDirName, doneBytes, totalBytes)
             let remoteDirID = try await client.createDirectory(
                 volumeID: volumeID,
@@ -644,8 +650,8 @@ extension BrowserSession {
             for child in children {
                 try await uploadURLRecursive(
                     client: client, volumeID: volumeID,
-                    directoryID: remoteDirID, localURL: child, depth: depth + 1,
-                    autoDecodeArchives: autoDecodeArchives,
+                    directoryID: remoteDirID, localURL: child, enclosing: enclosing.union([resolvedURL.path]),
+                    autoDecodeArchives: autoDecodeArchives, longNames: longNames,
                     usedLowercasedNames: &childUsedNames,
                     totalBytes: totalBytes, doneBytes: &doneBytes,
                     onStatus: onStatus,
@@ -687,9 +693,9 @@ extension BrowserSession {
             return
         }
 
-        let remoteFileName = usedLowercasedNames.contains(name.lowercased())
-            ? Self.uniqueRemoteName(base: name, usedLowercased: &usedLowercasedNames)
-            : { usedLowercasedNames.insert(name.lowercased()); return name }()
+        let remoteFileName = Self.uniqueRemoteName(
+            base: name, usedLowercased: &usedLowercasedNames, longNames: longNames
+        )
 
         let attrs = try FileManager.default.attributesOfItem(atPath: localURL.path)
         let fileSize64 = Self.fileSizeAttribute(attrs) ?? 0
@@ -704,57 +710,68 @@ extension BrowserSession {
             return data
         }()
 
-        try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: remoteFileName)
-
         let totalSize = Int32(fileSize64)
         let chunkSize = max(1, await client.maximumWriteSize)
         let fileHandle = try FileHandle(forReadingFrom: localURL)
         defer { try? fileHandle.close() }
 
-        let forkRef = try await client.openFork(
-            volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
-            resourceFork: false, accessMode: .write
-        )
+        try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: remoteFileName)
         do {
-            var offset: Int32 = 0
-            while offset < totalSize {
-                try Task.checkCancellation()
-                guard let chunk = try fileHandle.read(upToCount: chunkSize), !chunk.isEmpty else { break }
-                _ = try await client.write(forkRefNum: forkRef, offset: offset, data: chunk)
-                offset += Int32(chunk.count)
-                doneBytes += Int64(chunk.count)
-                onStatus(remoteFileName, doneBytes, totalBytes)
-            }
-            try await client.flushFork(forkRef)
-            try? await client.closeFork(forkRef)
-        } catch {
-            try? await client.closeFork(forkRef)
-            throw error
-        }
-
-        if let resData = resData, !resData.isEmpty {
-            let resForkRef = try await client.openFork(
+            let forkRef = try await client.openFork(
                 volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
-                resourceFork: true, accessMode: .write
+                resourceFork: false, accessMode: .write
             )
             do {
-                var resOffset: Int32 = 0
-                let resTotalSize = Int32(resData.count)
-                while resOffset < resTotalSize {
+                var offset: Int32 = 0
+                while offset < totalSize {
                     try Task.checkCancellation()
-                    let end = min(Int(resOffset) + chunkSize, resData.count)
-                    let chunk = resData.subdata(in: Int(resOffset)..<end)
-                    _ = try await client.write(forkRefNum: resForkRef, offset: resOffset, data: chunk)
-                    resOffset += Int32(chunk.count)
+                    guard let chunk = try fileHandle.read(upToCount: min(chunkSize, Int(totalSize - offset))),
+                          !chunk.isEmpty else {
+                        throw BrowserTransferError.incompleteTransfer(
+                            name: name, expected: fileSize64, received: Int64(offset)
+                        )
+                    }
+                    _ = try await client.write(forkRefNum: forkRef, offset: offset, data: chunk)
+                    offset += Int32(chunk.count)
                     doneBytes += Int64(chunk.count)
                     onStatus(remoteFileName, doneBytes, totalBytes)
                 }
-                try await client.flushFork(resForkRef)
-                try? await client.closeFork(resForkRef)
+                try await client.flushFork(forkRef)
+                try? await client.closeFork(forkRef)
             } catch {
-                try? await client.closeFork(resForkRef)
+                try? await client.closeFork(forkRef)
                 throw error
             }
+
+            if let resData = resData, !resData.isEmpty {
+                let resForkRef = try await client.openFork(
+                    volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
+                    resourceFork: true, accessMode: .write
+                )
+                do {
+                    var resOffset: Int32 = 0
+                    let resTotalSize = Int32(resData.count)
+                    while resOffset < resTotalSize {
+                        try Task.checkCancellation()
+                        let end = min(Int(resOffset) + chunkSize, resData.count)
+                        let chunk = resData.subdata(in: Int(resOffset)..<end)
+                        _ = try await client.write(forkRefNum: resForkRef, offset: resOffset, data: chunk)
+                        resOffset += Int32(chunk.count)
+                        doneBytes += Int64(chunk.count)
+                        onStatus(remoteFileName, doneBytes, totalBytes)
+                    }
+                    try await client.flushFork(resForkRef)
+                    try? await client.closeFork(resForkRef)
+                } catch {
+                    try? await client.closeFork(resForkRef)
+                    throw error
+                }
+            }
+        } catch {
+            await Self.removePartialFile(
+                client: client, volumeID: volumeID, directoryID: directoryID, name: remoteFileName
+            )
+            throw error
         }
 
         if let fiBuffer = PlatformBridge.readXattr(localPath, name: "com.apple.FinderInfo"),
@@ -784,12 +801,13 @@ extension BrowserSession {
         for item in contents {
             if item.isDirectory {
                 guard visited.insert(item.nodeID).inserted else { continue }
-                total += try await measureDirectoryBytes(
+                let folderBytes = try await measureDirectoryBytes(
                     client: client, volumeID: volumeID,
                     directoryID: item.nodeID, depth: depth + 1, visited: &visited
                 )
+                total = ForkLengths.sum(total, folderBytes)
             } else {
-                total += max(0, item.dataForkLength) + max(0, item.resourceForkLength)
+                total = ForkLengths.sum(total, item.totalForkLength)
             }
         }
         return total
@@ -816,7 +834,7 @@ extension BrowserSession {
         let contents = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
         for item in contents {
             try Task.checkCancellation()
-            let itemURL = try resolveSafeDownloadURL(
+            let itemURL = try newDownloadURL(
                 canonicalRootPath: canonicalRoot,
                 parentURL: localURL,
                 remoteName: item.name
@@ -839,10 +857,10 @@ extension BrowserSession {
                     directoryID: directoryID, item: item,
                     to: itemURL,
                     onBytes: { fileBytes in
-                        onStatus(itemName, baseDone + fileBytes, totalBytes)
+                        onStatus(itemName, ForkLengths.sum(baseDone, fileBytes), totalBytes)
                     }
                 )
-                doneBytes += max(0, item.dataForkLength) + max(0, item.resourceForkLength)
+                doneBytes = ForkLengths.sum(doneBytes, item.totalForkLength)
                 onStatus(itemName, doneBytes, totalBytes)
             }
         }

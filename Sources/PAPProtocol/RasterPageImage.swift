@@ -501,6 +501,63 @@ public enum VintageBitmapFont {
     ]
 }
 
+// MARK: - Raster Job Limits
+
+/// Resource limits applied while a printer byte stream is rendered into ``RasterPage`` values.
+///
+/// A one-byte form feed (`0x0C`) ejects a full page, so an unauthenticated PAP client
+/// (*Inside AppleTalk* Ch. 10) could otherwise turn a few kilobytes into terabytes of pixels.
+/// Decoders stop at the first page that would exceed a limit and report `isTruncated`.
+public struct RasterJobLimits: Sendable, Equatable {
+    /// Maximum number of pages rendered from one job.
+    public var maxPages: Int
+    /// Maximum number of pixels rendered from one job, over all of its pages.
+    /// `Int64`, because `Int` is 32 bits wide in the browser build.
+    public var maxTotalPixels: Int64
+
+    /// Create raster job limits.
+    public init(maxPages: Int, maxTotalPixels: Int64) {
+        self.maxPages = max(1, maxPages)
+        self.maxTotalPixels = max(1, maxTotalPixels)
+    }
+
+    /// Limits for page-by-page decoding, where only one page is in memory at a time:
+    /// 1,000 pages and as many pixels as 1,000 US Letter pages at 300 dpi.
+    public static let streaming = RasterJobLimits(maxPages: 1_000, maxTotalPixels: 1_000 * 2_550 * 3_300)
+    /// Limits for decoders that return every page at once: at most 1.5 GiB of RGBA pixels.
+    public static let collected = RasterJobLimits(maxPages: 1_000, maxTotalPixels: 384 * 1_048_576)
+}
+
+/// Running count of the pages and pixels one job has used against its ``RasterJobLimits``.
+public struct RasterJobBudget: Sendable {
+    /// Limits being enforced.
+    public let limits: RasterJobLimits
+    /// Pages accepted so far.
+    public private(set) var pageCount = 0
+    /// Pixels accepted so far.
+    private var pixelCount: Int64 = 0
+    /// True once a page was refused.
+    public private(set) var isExhausted = false
+
+    /// Create an unused budget.
+    public init(limits: RasterJobLimits) {
+        self.limits = limits
+    }
+
+    /// Reserve one `width` × `height` page. Returns `false` when a limit is reached. The first
+    /// page is always accepted, so one oversized page still prints.
+    public mutating func reservePage(width: Int, height: Int) -> Bool {
+        let pixels = pixelCount + Int64(width) * Int64(height)
+        guard pageCount == 0 || (pageCount < limits.maxPages && pixels <= limits.maxTotalPixels) else {
+            isExhausted = true
+            return false
+        }
+        pageCount += 1
+        pixelCount = pixels
+        return true
+    }
+}
+
 // MARK: - Pure-Swift PNG & Multi-Page PDF Encoder
 
 /// Pure-Swift, cross-platform (macOS, Linux, WASI) encoder turning ``RasterPage`` values into
@@ -561,17 +618,33 @@ public enum RasterPageEncoder {
     }
 
     /// Encode one or more ``RasterPage`` pages into a self-contained multi-page PDF 1.4 document
-    /// (ISO 32000-1).
+    /// (ISO 32000-1) via ``RasterPDFWriter``.
+    public static func encodePDF(_ pages: [RasterPage], title: String? = nil) -> Data {
+        var writer = RasterPDFWriter()
+        for page in pages {
+            writer.append(page)
+        }
+        return writer.finish(title: title)
+    }
+
+    /// Incremental PDF 1.4 writer (ISO 32000-1) that needs only one uncompressed page in memory.
     ///
     /// Each page is embedded as a `/Subtype /Image` XObject (`/ColorSpace /DeviceRGB`,
     /// `/BitsPerComponent 8`, `/Filter /FlateDecode`) scaled to exact physical page dimensions
     /// (`width * 72 / dpiX` by `height * 72 / dpiY` points) inside its `/MediaBox`.
-    public static func encodePDF(_ pages: [RasterPage], title: String? = nil) -> Data {
-        let effectivePages = pages.isEmpty ? [RasterPage(width: 612, height: 792, dpiX: 72, dpiY: 72)] : pages
+    struct RasterPDFWriter {
+        /// Document bytes written so far.
+        private var pdf = Data()
+        /// Byte offset of each written object, for the cross-reference table (§7.5.4).
+        private var offsets: [Int: Int] = [:]
+        /// Number of pages appended.
+        private(set) var pageCount = 0
 
-        var pdf = Data()
-        // ISO 32000-1 §7.5.2: PDF header + binary comment (> 4 high-bit bytes)
-        pdf.append(contentsOf: Array("%PDF-1.4\n%\u{00E2}\u{00E3}\u{00CF}\u{00D3}\n".utf8))
+        /// Start a document with the ISO 32000-1 §7.5.2 header and binary comment
+        /// (> 4 high-bit bytes).
+        init() {
+            pdf.append(contentsOf: Array("%PDF-1.4\n%\u{00E2}\u{00E3}\u{00CF}\u{00D3}\n".utf8))
+        }
 
         // Object numbering:
         // 1 = Catalog
@@ -581,31 +654,19 @@ public enum RasterPageEncoder {
         //   4 + 3*i     = Page object
         //   4 + 3*i + 1 = Image XObject (FlateDecode RGB)
         //   4 + 3*i + 2 = Content stream (`q w 0 0 h 0 0 cm /Im0 Do Q`)
-        let totalObjects = 3 + effectivePages.count * 3
-        var offsets = [Int](repeating: 0, count: totalObjects + 1)
+        // Objects may appear in any order in the file (§7.5.4), so 1-3 are written last,
+        // when the page count is known.
 
-        func beginObj(_ id: Int) {
+        /// Record the offset of object `id` and open it (ISO 32000-1 §7.3.10).
+        private mutating func beginObj(_ id: Int) {
             offsets[id] = pdf.count
             pdf.append(contentsOf: Array("\(id) 0 obj\n".utf8))
         }
 
-        // Object 1: Document Catalog (ISO 32000-1 §7.7.2)
-        beginObj(1)
-        pdf.append(contentsOf: Array("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".utf8))
-
-        // Object 2: Pages Tree Root (ISO 32000-1 §7.7.3)
-        beginObj(2)
-        let kids = (0..<effectivePages.count).map { "\(4 + $0 * 3) 0 R" }.joined(separator: " ")
-        pdf.append(contentsOf: Array("<< /Type /Pages /Kids [\(kids)] /Count \(effectivePages.count) >>\nendobj\n".utf8))
-
-        // Object 3: Document Information Dictionary (ISO 32000-1 §14.3.3)
-        beginObj(3)
-        let escapedTitle = escapePDFString(title ?? "AfterTalk Print Job")
-        pdf.append(contentsOf: Array("<< /Title (\(escapedTitle)) /Producer (AfterTalk PAPProtocol) >>\nendobj\n".utf8))
-
-        // Page, Image XObject, and Content Stream objects
-        for (i, page) in effectivePages.enumerated() {
-            let pageObjID = 4 + i * 3
+        /// Append one page as its Page, Image XObject and Content Stream objects.
+        mutating func append(_ page: RasterPage) {
+            let pageObjID = 4 + pageCount * 3
+            pageCount += 1
             let imgObjID = pageObjID + 1
             let contentObjID = pageObjID + 2
 
@@ -670,26 +731,50 @@ public enum RasterPageEncoder {
             pdf.append(contentsOf: Array("endstream\nendobj\n".utf8))
         }
 
-        // Cross-reference table (ISO 32000-1 §7.5.4): 20-byte fixed-width entries
-        let xrefOffset = pdf.count
-        pdf.append(contentsOf: Array("xref\n0 \(totalObjects + 1)\n".utf8))
-        pdf.append(contentsOf: Array("0000000000 65535 f \n".utf8))
-        for id in 1...totalObjects {
-            let entry = "\(padTenDigits(offsets[id])) 00000 n \n"
-            pdf.append(contentsOf: Array(entry.utf8))
+        /// Write the catalog, page tree, info dictionary, cross-reference table and trailer,
+        /// and return the finished document. A job without pages gets one blank US Letter page.
+        mutating func finish(title: String?) -> Data {
+            if pageCount == 0 {
+                append(RasterPage(width: 612, height: 792, dpiX: 72, dpiY: 72))
+            }
+            let pages = pageCount
+            let totalObjects = 3 + pages * 3
+
+            // Object 1: Document Catalog (ISO 32000-1 §7.7.2)
+            beginObj(1)
+            pdf.append(contentsOf: Array("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".utf8))
+
+            // Object 2: Pages Tree Root (ISO 32000-1 §7.7.3)
+            beginObj(2)
+            let kids = (0..<pages).map { "\(4 + $0 * 3) 0 R" }.joined(separator: " ")
+            pdf.append(contentsOf: Array("<< /Type /Pages /Kids [\(kids)] /Count \(pages) >>\nendobj\n".utf8))
+
+            // Object 3: Document Information Dictionary (ISO 32000-1 §14.3.3)
+            beginObj(3)
+            let escapedTitle = escapePDFString(title ?? "AfterTalk Print Job")
+            pdf.append(contentsOf: Array("<< /Title (\(escapedTitle)) /Producer (AfterTalk PAPProtocol) >>\nendobj\n".utf8))
+
+            // Cross-reference table (ISO 32000-1 §7.5.4): 20-byte fixed-width entries
+            let xrefOffset = pdf.count
+            pdf.append(contentsOf: Array("xref\n0 \(totalObjects + 1)\n".utf8))
+            pdf.append(contentsOf: Array("0000000000 65535 f \n".utf8))
+            for id in 1...totalObjects {
+                let entry = "\(padTenDigits(offsets[id] ?? 0)) 00000 n \n"
+                pdf.append(contentsOf: Array(entry.utf8))
+            }
+
+            // Trailer & startxref (ISO 32000-1 §7.5.5)
+            let trailer = """
+            trailer
+            << /Size \(totalObjects + 1) /Root 1 0 R /Info 3 0 R >>
+            startxref
+            \(xrefOffset)
+            %%EOF
+
+            """
+            pdf.append(contentsOf: Array(trailer.utf8))
+            return pdf
         }
-
-        // Trailer & startxref (ISO 32000-1 §7.5.5)
-        let trailer = """
-        trailer
-        << /Size \(totalObjects + 1) /Root 1 0 R /Info 3 0 R >>
-        startxref
-        \(xrefOffset)
-        %%EOF
-
-        """
-        pdf.append(contentsOf: Array(trailer.utf8))
-        return pdf
     }
 
     // MARK: - Pure-Swift RFC 1950 Zlib + RFC 1951 Fixed-Huffman RLE DEFLATE

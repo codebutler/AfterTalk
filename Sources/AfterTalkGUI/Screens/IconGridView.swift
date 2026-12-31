@@ -92,7 +92,6 @@ struct IconGridView: Screen {
                 session.dragOffset = ImVec2(cellWidth / 2, cellHeight / 2)
                 appState?.activeDrag = ActiveDragPayload(
                     sourceSession: session,
-                    sourceDirectoryID: session.currentDirectoryID,
                     items: session.selectedItems
                 )
             }
@@ -599,7 +598,6 @@ struct IconGridView: Screen {
         if let appState {
             let payload = ActiveDragPayload(
                 sourceSession: session,
-                sourceDirectoryID: session.currentDirectoryID,
                 items: draggedItems
             )
             if appState.completeInAppDragDrop(payload: payload) {
@@ -612,8 +610,7 @@ struct IconGridView: Screen {
         if folderIdx >= 0 && folderIdx < session.items.count {
             let destFolder = session.items[folderIdx]
             session.moveItems(
-                draggedItems,
-                from: session.currentDirectoryID,
+                session.operationItems(draggedItems),
                 to: destFolder.nodeID,
                 sourceSession: session
             )
@@ -706,6 +703,8 @@ struct IconGridView: Screen {
     }
 
     private func saveIconPositions(indices: [Int]) {
+        // Icons may be arranged on screen in a read-only window, but nothing is written back.
+        guard !session.isReadOnly else { return }
         let targetDirID = session.currentDirectoryID
         let payload: [(name: String, fi: FinderInfo)] = indices.compactMap { idx in
             guard idx >= 0, idx < session.items.count, let fi = session.items[idx].finderInfo else { return nil }

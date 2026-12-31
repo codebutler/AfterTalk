@@ -129,13 +129,47 @@ public enum PPCRemoteAction: String, CaseIterable, Sendable {
 
 // MARK: - ADSP Message Framing Helpers
 
+/// Runs one protocol phase bounded by `timeout`.
+///
+/// `PPCStart` and `IPCListPorts` (*Inside Macintosh: IAC*, Ch. 11 pp. 11-26 to 11-35) define no
+/// wire-level timeout, so a peer that accepts the stream and then stays silent would otherwise
+/// suspend the caller forever. When the deadline passes, `onTimeout` closes the stream (which also
+/// releases a blocked read) and ``PPCError/timedOut`` is thrown.
+internal func withPPCDeadline<T: Sendable>(
+    _ timeout: Duration,
+    onTimeout: @escaping @Sendable () async -> Void,
+    operation: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    try await withThrowingTaskGroup(of: T?.self) { group in
+        group.addTask { try await operation() }
+        group.addTask {
+            try await Task.sleep(for: timeout)
+            return nil
+        }
+        defer { group.cancelAll() }
+        guard let first = try await group.next(), let value = first else {
+            // Report the timeout before the stream is closed, so the resulting `sessionClosed`
+            // of the blocked read cannot win the race and hide the real cause.
+            await onTimeout()
+            throw PPCError.timedOut
+        }
+        return value
+    }
+}
+
 /// Read one complete EOM-delimited message from an ``ADSPConnection`` (*Inside AppleTalk*,
 /// Ch. 12 p. 12-9 "ADSP messages"). Returns `nil` on clean EOF.
+///
+/// ADSP places no limit on the length of a message, so the size is bounded locally by
+/// ``PPCConstants/maxInboundMessageBytes``.
 internal func readADSPMessage(from connection: ADSPConnection) async throws -> Data? {
     var message = Data()
     while true {
         guard let chunk = try await connection.receive() else {
             return message.isEmpty ? nil : message
+        }
+        guard message.count + chunk.data.count <= PPCConstants.maxInboundMessageBytes else {
+            throw PPCError.protocolError("ADSP message exceeds \(PPCConstants.maxInboundMessageBytes) bytes")
         }
         message.append(chunk.data)
         if chunk.eom {
@@ -512,11 +546,33 @@ public enum PPCClient {
     /// 2. Server replies with Message 1: concatenated 74-byte `PortInfoRec[]` entries (`eom = true`,
     ///    0 bytes if no ports match).
     /// 3. Server replies with Message 2: 6-byte `'LRSP'` + `UInt16 BE actualCount` (`eom = true`).
+    ///
+    /// Both replies must arrive within `phaseTimeout`; otherwise the connection is aborted and
+    /// ``PPCError/timedOut`` is thrown.
     public static func listPorts(
         over connection: ADSPConnection,
         matchPort: PPCPortRec = .matchAll,
         startIndex: UInt16 = 0,
-        requestCount: UInt16 = 64
+        requestCount: UInt16 = 64,
+        phaseTimeout: Duration = PPCConstants.phaseTimeout
+    ) async throws -> [PortInfoRec] {
+        try await withPPCDeadline(phaseTimeout, onTimeout: { await connection.close(abort: true) }) {
+            try await exchangeListPorts(
+                over: connection,
+                matchPort: matchPort,
+                startIndex: startIndex,
+                requestCount: requestCount
+            )
+        }
+    }
+
+    /// `'LPRT'` -> `PortInfoRec[]` -> `'LRSP'` exchange without a deadline
+    /// (see ``listPorts(over:matchPort:startIndex:requestCount:phaseTimeout:)``).
+    private static func exchangeListPorts(
+        over connection: ADSPConnection,
+        matchPort: PPCPortRec,
+        startIndex: UInt16,
+        requestCount: UInt16
     ) async throws -> [PortInfoRec] {
         let req = PPCControlMessage.listPorts(
             startIndex: startIndex,
@@ -719,12 +775,36 @@ public enum PPCClient {
 
     /// Perform the `'SREQ'` / `'ACNT'` / `'ARSP'` / `'SAPT'` session start handshake over an
     /// already-open ``ADSPConnection``.
+    ///
+    /// The whole handshake must finish within `phaseTimeout`; otherwise the connection is aborted
+    /// and ``PPCError/timedOut`` is thrown.
     public static func startSession(
         over connection: ADSPConnection,
         targetPort: PPCPortRec,
         auth: PPCAuth = .guest,
         sourcePort: PPCPortRec = PPCPortRec(name: "AfterTalk", kind: .creatorAndType(creator: "AFTK", type: "ep01")),
-        sourceLocation: LocationNameRec = LocationNameRec(object: "AfterTalk")
+        sourceLocation: LocationNameRec = LocationNameRec(object: "AfterTalk"),
+        phaseTimeout: Duration = PPCConstants.phaseTimeout
+    ) async throws -> PPCSession {
+        try await withPPCDeadline(phaseTimeout, onTimeout: { await connection.close(abort: true) }) {
+            try await performSessionStart(
+                over: connection,
+                targetPort: targetPort,
+                auth: auth,
+                sourcePort: sourcePort,
+                sourceLocation: sourceLocation
+            )
+        }
+    }
+
+    /// `PPCStart` handshake without a deadline
+    /// (see ``startSession(over:targetPort:auth:sourcePort:sourceLocation:phaseTimeout:)``).
+    private static func performSessionStart(
+        over connection: ADSPConnection,
+        targetPort: PPCPortRec,
+        auth: PPCAuth,
+        sourcePort: PPCPortRec,
+        sourceLocation: LocationNameRec
     ) async throws -> PPCSession {
         let startReq = PPCControlMessage.sessionStart(
             userData: 0,
@@ -830,6 +910,8 @@ private enum EPPCQueuePopResult {
 internal final class EPPCInboundQueue: @unchecked Sendable {
     private let lock = NSLock()
     private var chunks: [Data] = []
+    /// Total bytes held in `chunks`, bounded by ``PPCConstants/maxInboundMessageBytes``.
+    private var bufferedBytes = 0
     private var isFinished = false
     private var terminalError: (any Error)?
     private var waiter: (id: UInt64, continuation: CheckedContinuation<Data?, any Error>)?
@@ -843,6 +925,9 @@ internal final class EPPCInboundQueue: @unchecked Sendable {
     }
 
     /// Enqueue inbound TCP bytes synchronously in exact NIO `channelRead` order.
+    ///
+    /// A peer that sends faster than the client reads cannot grow the queue without limit: past
+    /// ``PPCConstants/maxInboundMessageBytes`` the queue fails with ``PPCError/protocolError(_:)``.
     func push(_ data: Data) {
         let pending: CheckedContinuation<Data?, any Error>? = withLock {
             guard !isFinished else { return nil }
@@ -850,7 +935,15 @@ internal final class EPPCInboundQueue: @unchecked Sendable {
                 waiter = nil
                 return existing.continuation
             }
+            guard bufferedBytes + data.count <= PPCConstants.maxInboundMessageBytes else {
+                isFinished = true
+                terminalError = PPCError.protocolError(
+                    "EPPC inbound buffer exceeds \(PPCConstants.maxInboundMessageBytes) bytes"
+                )
+                return nil
+            }
             chunks.append(data)
+            bufferedBytes += data.count
             return nil
         }
         pending?.resume(returning: data)
@@ -876,12 +969,19 @@ internal final class EPPCInboundQueue: @unchecked Sendable {
         }
     }
 
+    /// Removes and returns the oldest chunk. Call only while holding `lock` and when non-empty.
+    private func popFirstChunkLocked() -> Data {
+        let chunk = chunks.removeFirst()
+        bufferedBytes -= chunk.count
+        return chunk
+    }
+
     /// Pop the next inbound chunk in FIFO order, returning `nil` only after all queued bytes
     /// have been consumed and the channel has closed cleanly.
     func next() async throws -> Data? {
         let fast: EPPCQueuePopResult = withLock {
             if !chunks.isEmpty {
-                return .chunk(chunks.removeFirst())
+                return .chunk(popFirstChunkLocked())
             }
             if isFinished {
                 return .finished(terminalError)
@@ -909,7 +1009,7 @@ internal final class EPPCInboundQueue: @unchecked Sendable {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data?, any Error>) in
                 let outcome: EPPCQueuePopResult = withLock {
                     if !chunks.isEmpty {
-                        return .chunk(chunks.removeFirst())
+                        return .chunk(popFirstChunkLocked())
                     }
                     if isFinished {
                         return .finished(terminalError)
@@ -1048,7 +1148,7 @@ internal final class NIOEPPCByteStream: EPPCByteStream, @unchecked Sendable {
 /// - 12-byte `PPCWrite`/`PPCRead` block headers + 36-byte `HighLevelEventMsg` + Classic wire `'aevt'`.
 public actor EPPCClient {
     private let stream: any EPPCByteStream
-    private var readBuffer = Data()
+    private var frameReader = EPPCFrameReader()
     private var sessionKey: Data?
     private var sendChainMAC = Data(repeating: 0, count: PPCConstants.eppcTrailerLength)
     private var recvChainMAC = Data(repeating: 0, count: PPCConstants.eppcTrailerLength)
@@ -1062,10 +1162,18 @@ public actor EPPCClient {
     /// Connect over a caller-supplied ``EPPCByteStream`` (native NIO TCP, browser WASI virtual TCP,
     /// or deterministic loopback test stream) and perform the symmetric 12-byte `'PPCT'` v0 handshake
     /// (`nlib -20987` `FUN_10006c20` / `FUN_10006b54`).
-    public static func connect(stream: any EPPCByteStream) async throws -> EPPCClient {
+    ///
+    /// The handshake must finish within `phaseTimeout`; otherwise the stream is closed and
+    /// ``PPCError/timedOut`` is thrown.
+    public static func connect(
+        stream: any EPPCByteStream,
+        phaseTimeout: Duration = PPCConstants.phaseTimeout
+    ) async throws -> EPPCClient {
         let client = EPPCClient(stream: stream)
         do {
-            try await client.performHandshake()
+            try await withPPCDeadline(phaseTimeout, onTimeout: { await client.close() }) {
+                try await client.performHandshake()
+            }
             return client
         } catch {
             await client.close()
@@ -1126,10 +1234,30 @@ public actor EPPCClient {
     /// 1. Client -> Server: `'LPRT'` (114 B + 20 B zeros)
     /// 2. Server -> Client: `PortInfoRec[]` (`74*N` B + 20 B zeros)
     /// 3. Server -> Client: `'LRSP'` + `BE16 actualCount` (6 B + 20 B zeros)
+    ///
+    /// Both replies must arrive within `phaseTimeout`; otherwise the stream is closed and
+    /// ``PPCError/timedOut`` is thrown.
     public func listPorts(
         matchPort: PPCPortRec = .matchAll,
         startIndex: UInt16 = 0,
-        requestCount: UInt16 = 64
+        requestCount: UInt16 = 64,
+        phaseTimeout: Duration = PPCConstants.phaseTimeout
+    ) async throws -> [PortInfoRec] {
+        try await withPPCDeadline(phaseTimeout, onTimeout: { await self.close() }) {
+            try await self.exchangeListPorts(
+                matchPort: matchPort,
+                startIndex: startIndex,
+                requestCount: requestCount
+            )
+        }
+    }
+
+    /// `'LPRT'` -> `PortInfoRec[]` -> `'LRSP'` exchange without a deadline
+    /// (see ``listPorts(matchPort:startIndex:requestCount:phaseTimeout:)``).
+    private func exchangeListPorts(
+        matchPort: PPCPortRec,
+        startIndex: UInt16,
+        requestCount: UInt16
     ) async throws -> [PortInfoRec] {
         let req = PPCControlMessage.listPorts(
             startIndex: startIndex,
@@ -1192,11 +1320,33 @@ public actor EPPCClient {
     ///
     /// Note: Mac OS 9.2.2 unconditionally rejects Guest sessions over TCP 3031 with `'SREJ'`
     /// code `6` (`guestNotAllowedErr = -932`, `nlib -20987` `FUN_100087ec @ 0x100088c8`).
+    ///
+    /// The whole handshake must finish within `phaseTimeout`; otherwise the stream is closed and
+    /// ``PPCError/timedOut`` is thrown.
     public func startSession(
         targetPort: PPCPortRec,
         auth: PPCAuth,
         sourcePort: PPCPortRec = PPCPortRec(name: "AfterTalk", kind: .creatorAndType(creator: "AFTK", type: "ep01")),
-        sourceLocation: LocationNameRec = .xtiIPv4(127, 0, 0, 1)
+        sourceLocation: LocationNameRec = .xtiIPv4(127, 0, 0, 1),
+        phaseTimeout: Duration = PPCConstants.phaseTimeout
+    ) async throws {
+        try await withPPCDeadline(phaseTimeout, onTimeout: { await self.close() }) {
+            try await self.performSessionStart(
+                targetPort: targetPort,
+                auth: auth,
+                sourcePort: sourcePort,
+                sourceLocation: sourceLocation
+            )
+        }
+    }
+
+    /// `PPCStart` handshake without a deadline
+    /// (see ``startSession(targetPort:auth:sourcePort:sourceLocation:phaseTimeout:)``).
+    private func performSessionStart(
+        targetPort: PPCPortRec,
+        auth: PPCAuth,
+        sourcePort: PPCPortRec,
+        sourceLocation: LocationNameRec
     ) async throws {
         let req = PPCControlMessage.sessionStart(
             userData: 0,
@@ -1446,28 +1596,65 @@ public actor EPPCClient {
     }
 
     private func readExact(_ count: Int) async throws -> Data {
-        while readBuffer.count < count {
+        while true {
+            if let bytes = frameReader.takeExact(count) { return bytes }
             guard let chunk = try await nextInboundChunk() else {
                 throw PPCError.sessionClosed
             }
-            readBuffer.append(chunk)
+            try frameReader.append(chunk)
         }
-        let result = Data(readBuffer.prefix(count))
-        readBuffer.removeFirst(count)
-        return result
     }
 
     private func readUntilZeroDelimiter() async throws -> Data {
         while true {
-            if let zeroIdx = readBuffer.firstIndex(of: 0x00) {
-                let frame = Data(readBuffer[..<zeroIdx])
-                readBuffer.removeSubrange(readBuffer.startIndex...zeroIdx)
-                return frame
-            }
+            if let frame = frameReader.takeFrame() { return frame }
             guard let chunk = try await nextInboundChunk() else {
                 throw PPCError.sessionClosed
             }
-            readBuffer.append(chunk)
+            try frameReader.append(chunk)
         }
+    }
+}
+
+/// Reassembly buffer for the `eppc://` byte stream, shared by ``EPPCClient`` and ``EPPCResponder``:
+/// the fixed-size `'PPCT'` handshake followed by `0x00`-delimited COBS-ZPE frames
+/// (`docs/reverse-engineering/04-ppc-eppc.md` §2; `nlib -20987` `FUN_1000bf9c`/`c10c`).
+///
+/// The wire format has no length field, so the buffer is bounded by
+/// ``PPCConstants/maxInboundMessageBytes``, and bytes already searched for the delimiter are not
+/// searched again (otherwise a slow trickle costs quadratic time).
+internal struct EPPCFrameReader {
+    private var buffer = Data()
+    /// Number of leading bytes in `buffer` known to contain no `0x00` delimiter.
+    private var scannedCount = 0
+
+    /// Appends received bytes, throwing ``PPCError/protocolError(_:)`` past the size limit.
+    mutating func append(_ chunk: Data) throws {
+        guard buffer.count + chunk.count <= PPCConstants.maxInboundMessageBytes else {
+            throw PPCError.protocolError("EPPC frame exceeds \(PPCConstants.maxInboundMessageBytes) bytes")
+        }
+        buffer.append(chunk)
+    }
+
+    /// Removes and returns exactly `count` bytes, or `nil` if fewer are buffered.
+    mutating func takeExact(_ count: Int) -> Data? {
+        guard buffer.count >= count else { return nil }
+        let result = Data(buffer.prefix(count))
+        buffer = Data(buffer.dropFirst(count))
+        scannedCount = 0
+        return result
+    }
+
+    /// Removes and returns the next frame without its `0x00` delimiter, or `nil` if incomplete.
+    mutating func takeFrame() -> Data? {
+        let searchStart = buffer.startIndex + scannedCount
+        guard let zeroIndex = buffer[searchStart...].firstIndex(of: 0x00) else {
+            scannedCount = buffer.count
+            return nil
+        }
+        let frame = Data(buffer[buffer.startIndex..<zeroIndex])
+        buffer = Data(buffer[(zeroIndex + 1)...])
+        scannedCount = 0
+        return frame
     }
 }

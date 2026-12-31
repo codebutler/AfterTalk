@@ -146,6 +146,17 @@ def macbinary_forks(blob: bytes) -> Tuple[bytes, bytes]:
     return blob[128:128 + data_length], blob[resource_start:resource_start + resource_length]
 
 
+def appledouble_resource(blob: bytes) -> bytes:
+    """Return the resource fork (entry 2) of an AppleDouble file (RFC 1740, Appendix B)."""
+    if blob[:4] != b"\x00\x05\x16\x07":
+        raise LiveMacError(f"Not an AppleDouble file: it starts with {blob[:4].hex()}")
+    for index in range(struct.unpack_from(">H", blob, 24)[0]):
+        entry, offset, length = struct.unpack_from(">III", blob, 26 + 12 * index)
+        if entry == 2:
+            return blob[offset:offset + length]
+    return b""
+
+
 class HFSDisk:
     """Reads and writes a powered-off guest's disk image with hfsutils."""
 

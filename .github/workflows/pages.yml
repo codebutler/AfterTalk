@@ -37,7 +37,7 @@ jobs:
       - name: Filter changed paths
         id: filter
         if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         with:
           # Use `every` so negated exclusions on `app` work as intended while
           # keeping Markdown docs under `website/**` matched by `website`.
@@ -79,7 +79,7 @@ jobs:
       cache-hit: ${{ steps.verify-cache.outputs.hit }}
       cache-key: ${{ steps.wasm-key.outputs.key }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Compute WASM binary cache key
         id: wasm-key
@@ -91,7 +91,7 @@ jobs:
 
       - name: Restore cached AfterTalkGUI.wasm binary
         id: wasm-bin-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .cache-wasm-gui-bin
           key: ${{ steps.wasm-key.outputs.key }}
@@ -126,7 +126,7 @@ jobs:
 
       - name: Upload browser demo artifact (from cache)
         if: steps.verify-cache.outputs.hit == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: wasm-demo
           path: .build-wasm-demo/dist
@@ -140,13 +140,13 @@ jobs:
     container: swift:6.4.4-noble
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Install build tools
         run: apt-get update -qq && apt-get install -y --no-install-recommends curl ca-certificates python3 zstd
 
       - name: Cache Swift WASI SDK
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /root/.swiftpm/swift-sdks
           key: ubuntu-24.04-swift-6.4.4-wasm-sdk-01e9c7af
@@ -160,7 +160,7 @@ jobs:
           fi
 
       - name: Cache wasm-opt (binaryen)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /tmp/binaryen-version_132
           key: ubuntu-24.04-binaryen-132-x86_64
@@ -177,7 +177,7 @@ jobs:
           echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
 
       - name: Cache SwiftPM WASI GUI build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-wasm-gui
           key: ${{ runner.os }}-swift-6.4.4-wasm-gui-v2-${{ hashFiles('Package.swift', 'Package.resolved') }}
@@ -200,14 +200,14 @@ jobs:
           cp .build-wasm-demo/dist/AfterTalkGUI.wasm .cache-wasm-gui-bin/AfterTalkGUI.wasm
 
       - name: Save compiled AfterTalkGUI.wasm binary to cache
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         continue-on-error: true
         with:
           path: .cache-wasm-gui-bin
           key: ${{ needs.check-wasm-cache.outputs.cache-key }}
 
       - name: Upload browser demo artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: wasm-demo
           path: .build-wasm-demo/dist
@@ -228,10 +228,10 @@ jobs:
       run:
         working-directory: website
     steps:
-      - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: Cache Bun dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ hashFiles('website/bun.lock') }}
@@ -242,7 +242,7 @@ jobs:
         env:
           SITE_BASE: /AfterTalk/
       - name: Stage browser demo into dist/demo
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: wasm-demo
           path: website/dist/demo
@@ -251,7 +251,7 @@ jobs:
           SITE_BASE: /AfterTalk/
           AFTERTALK_REQUIRE_DEMO: '1'
       - name: Upload built website artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: website-dist
           path: website/dist
@@ -269,14 +269,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
 
       - name: Download built website artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: website-dist
           path: website/dist
@@ -293,14 +293,14 @@ jobs:
           NODE_PATH: /tmp/playwright-smoke/node_modules
         run: |
           node --check scripts/wasm/demo/smoke-test.mjs
-          node --test scripts/wasm/demo/smoke-test.test.mjs
+          node --test scripts/wasm/demo/*.test.mjs
           node scripts/wasm/demo/smoke-test.mjs \
             --dist website/dist \
             --out-dir /tmp/web-demo-smoke
 
       - name: Upload failure screenshot & telemetry
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: web-demo-smoke-failure
           path: /tmp/web-demo-smoke
@@ -333,14 +333,14 @@ jobs:
     env:
       SITE_BASE: /AfterTalk/pr-preview/pr-${{ github.event.pull_request.number }}/
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: github.event.action != 'closed'
 
       - name: Cache Bun dependencies
         if: github.event.action != 'closed'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ hashFiles('website/bun.lock') }}
@@ -359,7 +359,7 @@ jobs:
 
       - name: Stage browser demo into dist/demo
         if: github.event.action != 'closed'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: wasm-demo
           path: website/dist/demo
@@ -373,7 +373,7 @@ jobs:
 
       - name: Deploy or remove PR preview
         id: pr-preview
-        uses: rossjrw/pr-preview-action@v1
+        uses: rossjrw/pr-preview-action@873417d2df72380da1f3978378fb58560bcde976 # v1.8.2
         with:
           source-dir: website/dist
           preview-branch: gh-pages
@@ -383,7 +383,7 @@ jobs:
 
       - name: Comment PR preview and Web Demo links
         if: steps.pr-preview.outputs.deployment-action == 'deploy' || steps.pr-preview.outputs.deployment-action == 'remove'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           DEPLOYMENT_ACTION: ${{ steps.pr-preview.outputs.deployment-action }}
           PREVIEW_URL: ${{ steps.pr-preview.outputs.preview-url }}
@@ -474,10 +474,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: Cache Bun dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ hashFiles('website/bun.lock') }}
@@ -490,7 +490,7 @@ jobs:
         env:
           SITE_BASE: /AfterTalk/
       - name: Stage browser demo into dist/demo
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: wasm-demo
           path: website/dist/demo
@@ -502,7 +502,7 @@ jobs:
       - name: Disable Jekyll processing on gh-pages
         run: touch website/dist/.nojekyll
       - name: Deploy website to gh-pages
-        uses: JamesIves/github-pages-deploy-action@v4
+        uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4.9.0
         with:
           branch: gh-pages
           folder: website/dist

@@ -155,25 +155,25 @@ public struct MacZipArchive: Equatable, Sendable {
     // MARK: - PKWARE APPNOTE 6.3.10 Signatures & Constants
 
     /// Local File Header signature (`"PK\x03\x04"`, APPNOTE §4.3.7).
-    private static let localHeaderSignature: UInt32 = 0x0403_4B50
+    static let localHeaderSignature: UInt32 = 0x0403_4B50
     /// Central Directory File Header signature (`"PK\x01\x02"`, APPNOTE §4.3.12).
-    private static let centralDirSignature: UInt32 = 0x0201_4B50
+    static let centralDirSignature: UInt32 = 0x0201_4B50
     /// End of Central Directory Record signature (`"PK\x05\x06"`, APPNOTE §4.3.16).
-    private static let eocdSignature: UInt32 = 0x0605_4B50
+    static let eocdSignature: UInt32 = 0x0605_4B50
     /// ZIP64 End of Central Directory Locator signature (`"PK\x06\x07"`, APPNOTE §4.3.15).
     private static let zip64LocatorSignature: UInt32 = 0x0706_4B50
     /// ZIP64 End of Central Directory Record signature (`"PK\x06\x06"`, APPNOTE §4.3.14).
     private static let zip64EOCDSignature: UInt32 = 0x0606_4B50
 
     /// Compression method 0: Store (no compression, APPNOTE §4.4.5).
-    private static let methodStore: UInt16 = 0
+    static let methodStore: UInt16 = 0
     /// Compression method 8: Deflate (RFC 1951, APPNOTE §4.4.5).
-    private static let methodDeflate: UInt16 = 8
+    static let methodDeflate: UInt16 = 8
 
     /// General purpose bit 0: entry is encrypted (APPNOTE §4.4.4).
     private static let flagEncrypted: UInt16 = 0x0001
     /// General purpose bit 11: filename and comment are UTF-8 encoded (APPNOTE Appendix D).
-    private static let flagUTF8: UInt16 = 0x0800
+    static let flagUTF8: UInt16 = 0x0800
 
     /// Extra field header ID `0x0001`: ZIP64 Extended Information (APPNOTE §4.5.3).
     private static let extraIDZip64: UInt16 = 0x0001
@@ -535,203 +535,18 @@ public struct MacZipArchive: Equatable, Sendable {
     /// - Returns: Complete `.zip` archive bytes.
     /// - Throws: ``ClassicMacArchiveError/invalidFormat(_:)`` if any entry has an unsafe/empty path.
     public static func encode(_ entries: [MacZipEntry], compress: Bool = true) throws -> Data {
-        struct PendingZipRecord {
-            let entryName: String
-            let isDirectory: Bool
-            let payload: Data
-            let creationDate: Date?
-            let modificationDate: Date?
-        }
-
-        var records: [PendingZipRecord] = []
-        var sidecarRecords: [PendingZipRecord] = []
-        var emittedMacOSXDirs: Set<String> = []
-        var emittedRegularPaths: Set<String> = []
-
-        for entry in entries {
-            let cleanComponents = try validateEncodeComponents(entry.pathComponents)
-            let basePath = cleanComponents.joined(separator: "/")
-            let zipName = entry.isDirectory ? "\(basePath)/" : basePath
-
-            if emittedRegularPaths.insert(zipName).inserted {
-                records.append(PendingZipRecord(
-                    entryName: zipName,
-                    isDirectory: entry.isDirectory,
-                    payload: entry.isDirectory ? Data() : entry.dataFork,
-                    creationDate: entry.creationDate,
-                    modificationDate: entry.modificationDate
-                ))
-            }
-
-            // Emit `__MACOSX/.../._<name>` AppleDouble v2 sidecar when resource fork, FinderInfo,
-            // or explicit Classic Mac dates beyond DOS/UT are present.
-            if entry.needsAppleDoubleSidecar {
-                // Emit `__MACOSX/` and intermediate `__MACOSX/<parent>/` directory entries once,
-                // mirroring macOS Finder / `ditto -ck --sequesterRsrc`.
-                if emittedMacOSXDirs.insert("__MACOSX/").inserted {
-                    sidecarRecords.append(PendingZipRecord(
-                        entryName: "__MACOSX/",
-                        isDirectory: true,
-                        payload: Data(),
-                        creationDate: nil,
-                        modificationDate: entry.modificationDate
-                    ))
-                }
-                var prefix = "__MACOSX"
-                for parentComp in cleanComponents.dropLast() {
-                    prefix += "/\(parentComp)"
-                    let dirName = "\(prefix)/"
-                    if emittedMacOSXDirs.insert(dirName).inserted {
-                        sidecarRecords.append(PendingZipRecord(
-                            entryName: dirName,
-                            isDirectory: true,
-                            payload: Data(),
-                            creationDate: nil,
-                            modificationDate: entry.modificationDate
-                        ))
-                    }
-                }
-
-                let fiData = entry.finderInfo?.data
-                let rsrcData = entry.isDirectory || entry.resourceFork.isEmpty ? nil : entry.resourceFork
-                // Emit exact 2-entry macOS `copyfile(3)` / `ditto` AppleDouble v2 layout (ID 9 then ID 2)
-                // so macOS Finder Archive Utility and `/usr/bin/ditto -xk` restore FinderInfo and
-                // ResourceFork natively. Creation & modification timestamps are carried in ZIP `0x5455` (`UT`).
-                let adPayload = AppleDouble.buildMacOSCopyfile(
-                    finderInfo: fiData,
-                    resourceFork: rsrcData
-                )
-                let sidecarName = "\(prefix)/._\(cleanComponents[cleanComponents.count - 1])"
-                sidecarRecords.append(PendingZipRecord(
-                    entryName: sidecarName,
-                    isDirectory: false,
-                    payload: adPayload,
-                    creationDate: entry.creationDate,
-                    modificationDate: entry.modificationDate
-                ))
-            }
-        }
-
-        let allRecords = records + sidecarRecords
-        guard allRecords.count <= Int(UInt16.max) else {
-            throw ClassicMacArchiveError.corruptedStructure("ZIP entry count exceeds 65,535 limit")
-        }
-
+        // Regular entries come first and `__MACOSX` sidecars last, so the output bytes of this
+        // whole-archive form stay the same as before the streaming writer existed.
         var archive = Data()
-        var centralDirectory = Data()
-
-        for rec in allRecords {
-            let nameBytes = Data(rec.entryName.utf8)
-            guard nameBytes.count <= Int(UInt16.max) else {
-                throw ClassicMacArchiveError.invalidFormat("ZIP entry path exceeds 65,535 UTF-8 bytes")
-            }
-
-            let uncompressed = rec.payload
-            let crc32 = ClassicMacCRC.crc32(uncompressed)
-
-            // Compress with RFC 1951 DEFLATE (method 8) if enabled and strictly smaller than Store.
-            let method: UInt16
-            let storedBytes: Data
-            if compress && !rec.isDirectory && !uncompressed.isEmpty {
-                let deflated = DeflateCodec.deflateRaw(uncompressed)
-                if deflated.count < uncompressed.count {
-                    method = methodDeflate
-                    storedBytes = deflated
-                } else {
-                    method = methodStore
-                    storedBytes = uncompressed
-                }
-            } else {
-                method = methodStore
-                storedBytes = uncompressed
-            }
-
-            guard storedBytes.count <= Int(UInt32.max),
-                  uncompressed.count <= Int(UInt32.max),
-                  archive.count <= Int(UInt32.max) else {
-                throw ClassicMacArchiveError.corruptedStructure("ZIP archive exceeds 4 GiB standard ZIP limit")
-            }
-
-            let localHeaderOffset = UInt32(archive.count)
-            let (dosTime, dosDate) = dosTimeDate(from: rec.modificationDate ?? rec.creationDate)
-            let localExtra = buildExtendedTimestampExtra(
-                modificationDate: rec.modificationDate,
-                creationDate: rec.creationDate,
-                isCentralDirectory: false
-            )
-            let cdExtra = buildExtendedTimestampExtra(
-                modificationDate: rec.modificationDate,
-                creationDate: rec.creationDate,
-                isCentralDirectory: true
-            )
-
-            // Version needed: 20 (2.0) for Deflate or directories, 10 (1.0) for plain stored files.
-            let versionNeeded: UInt16 = (method == methodDeflate || rec.isDirectory) ? 20 : 10
-            // Version made by: UNIX (3 << 8) | ZIP 2.0 (20) = 0x0314.
-            let versionMadeBy: UInt16 = (3 << 8) | 20
-            // External attributes: UNIX mode in high 16 bits + MS-DOS directory bit (0x10) in low byte.
-            let externalAttrs: UInt32 = rec.isDirectory
-                ? ((UInt32(0o040755) << 16) | 0x10)
-                : (UInt32(0o100644) << 16)
-
-            // Local File Header (30 bytes + filename + extra, APPNOTE §4.3.7).
-            appendUInt32LE(&archive, localHeaderSignature)
-            appendUInt16LE(&archive, versionNeeded)
-            appendUInt16LE(&archive, flagUTF8)
-            appendUInt16LE(&archive, method)
-            appendUInt16LE(&archive, dosTime)
-            appendUInt16LE(&archive, dosDate)
-            appendUInt32LE(&archive, crc32)
-            appendUInt32LE(&archive, UInt32(storedBytes.count))
-            appendUInt32LE(&archive, UInt32(uncompressed.count))
-            appendUInt16LE(&archive, UInt16(nameBytes.count))
-            appendUInt16LE(&archive, UInt16(localExtra.count))
-            archive.append(nameBytes)
-            archive.append(localExtra)
-            archive.append(storedBytes)
-
-            // Central Directory File Header (46 bytes + filename + extra, APPNOTE §4.3.12).
-            appendUInt32LE(&centralDirectory, centralDirSignature)
-            appendUInt16LE(&centralDirectory, versionMadeBy)
-            appendUInt16LE(&centralDirectory, versionNeeded)
-            appendUInt16LE(&centralDirectory, flagUTF8)
-            appendUInt16LE(&centralDirectory, method)
-            appendUInt16LE(&centralDirectory, dosTime)
-            appendUInt16LE(&centralDirectory, dosDate)
-            appendUInt32LE(&centralDirectory, crc32)
-            appendUInt32LE(&centralDirectory, UInt32(storedBytes.count))
-            appendUInt32LE(&centralDirectory, UInt32(uncompressed.count))
-            appendUInt16LE(&centralDirectory, UInt16(nameBytes.count))
-            appendUInt16LE(&centralDirectory, UInt16(cdExtra.count))
-            appendUInt16LE(&centralDirectory, 0) // comment length
-            appendUInt16LE(&centralDirectory, 0) // disk number start
-            appendUInt16LE(&centralDirectory, 0) // internal file attributes
-            appendUInt32LE(&centralDirectory, externalAttrs)
-            appendUInt32LE(&centralDirectory, localHeaderOffset)
-            centralDirectory.append(nameBytes)
-            centralDirectory.append(cdExtra)
+        var writer = MacZipWriter(compress: compress) { archive.append($0) }
+        var sidecars: [MacZipWriter.ZipRecord] = []
+        for entry in entries {
+            let expanded = try writer.expand(entry)
+            for record in expanded.regular { try writer.write(record) }
+            sidecars += expanded.sidecars
         }
-
-        guard archive.count <= Int(UInt32.max), centralDirectory.count <= Int(UInt32.max) else {
-            throw ClassicMacArchiveError.corruptedStructure("ZIP central directory exceeds 4 GiB standard ZIP limit")
-        }
-
-        let cdOffset = UInt32(archive.count)
-        let cdSize = UInt32(centralDirectory.count)
-        let totalEntries = UInt16(allRecords.count)
-
-        archive.append(centralDirectory)
-
-        // End of Central Directory Record (22 bytes, APPNOTE §4.3.16).
-        appendUInt32LE(&archive, eocdSignature)
-        appendUInt16LE(&archive, 0) // disk number
-        appendUInt16LE(&archive, 0) // disk with CD start
-        appendUInt16LE(&archive, totalEntries)
-        appendUInt16LE(&archive, totalEntries)
-        appendUInt32LE(&archive, cdSize)
-        appendUInt32LE(&archive, cdOffset)
-        appendUInt16LE(&archive, 0) // archive comment length
-
+        for record in sidecars { try writer.write(record) }
+        try writer.finish()
         return archive
     }
 
@@ -788,8 +603,8 @@ public struct MacZipArchive: Equatable, Sendable {
                         )
                     }
 
-                    let cdOffset = Int(cdOffset32)
-                    let cdSize = Int(cdSize32)
+                    let cdOffset = Int(clamping: cdOffset32)
+                    let cdSize = Int(clamping: cdSize32)
                     guard cdOffset <= pos, cdSize <= pos - cdOffset else {
                         throw ClassicMacArchiveError.corruptedStructure("ZIP central directory extends past EOCD")
                     }
@@ -846,7 +661,7 @@ public struct MacZipArchive: Equatable, Sendable {
     }
 
     /// Validate caller-supplied path components before writing a ZIP archive.
-    private static func validateEncodeComponents(_ components: [String]) throws -> [String] {
+    static func validateEncodeComponents(_ components: [String]) throws -> [String] {
         guard !components.isEmpty else {
             throw ClassicMacArchiveError.invalidFormat("ZIP entry must have at least one path component")
         }
@@ -956,7 +771,7 @@ public struct MacZipArchive: Equatable, Sendable {
     }
 
     /// Build an Info-ZIP Extended Timestamp (`0x5455`, `"UT"`) extra field carrying Unix timestamps.
-    private static func buildExtendedTimestampExtra(
+    static func buildExtendedTimestampExtra(
         modificationDate: Date?,
         creationDate: Date?,
         isCentralDirectory: Bool
@@ -988,7 +803,7 @@ public struct MacZipArchive: Equatable, Sendable {
     // MARK: - Pure-Arithmetic UTC MS-DOS Date/Time (WASI / ICU-Free)
 
     /// Convert a `Date` to an MS-DOS `(time, date)` pair (APPNOTE §4.4.6, 2-second resolution, years 1980–2107).
-    private static func dosTimeDate(from date: Date?) -> (time: UInt16, date: UInt16) {
+    static func dosTimeDate(from date: Date?) -> (time: UInt16, date: UInt16) {
         guard let date else {
             // 1980-01-01 00:00:00 (minimum valid MS-DOS date)
             return (0, (1 << 5) | 1)
@@ -1086,12 +901,12 @@ public struct MacZipArchive: Equatable, Sendable {
         return lo | (hi << 32)
     }
 
-    private static func appendUInt16LE(_ data: inout Data, _ value: UInt16) {
+    static func appendUInt16LE(_ data: inout Data, _ value: UInt16) {
         data.append(UInt8(value & 0xFF))
         data.append(UInt8((value >> 8) & 0xFF))
     }
 
-    private static func appendUInt32LE(_ data: inout Data, _ value: UInt32) {
+    static func appendUInt32LE(_ data: inout Data, _ value: UInt32) {
         data.append(UInt8(value & 0xFF))
         data.append(UInt8((value >> 8) & 0xFF))
         data.append(UInt8((value >> 16) & 0xFF))

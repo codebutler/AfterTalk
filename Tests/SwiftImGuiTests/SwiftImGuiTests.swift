@@ -999,12 +999,49 @@ private final class MockNativeWindowHost: NativeWindowHost {
 
     func bringAllToFront() {}
 
-    func captureSnapshot(handles: [NativeWindowHandle], focusedKey: String?, focusedOnly: Bool, to url: URL) {}
+    var snapshotURLs: [URL] = []
+
+    func captureSnapshot(handles: [NativeWindowHandle], focusedKey: String?, focusedOnly: Bool, to url: URL) {
+        snapshotURLs.append(url)
+    }
 }
 
 @Suite("NativeWindowManager Headless Multi-Window Lifecycle", .serialized)
 @MainActor
 struct NativeWindowManagerLifecycleTests {
+    @Test("Every snapshot request is completed, also when the manager stops")
+    func snapshotRequestsAreQueued() throws {
+        let sharedAtlas = try #require(CImGui_CreateSharedFontAtlas())
+        let rootCtx = try #require(ImGuiBootstrap.configureContext(
+            dpiScale: 1.0, showsMainWindow: false, sharedFontAtlas: sharedAtlas, nativeWindowMode: true
+        ))
+        ImGui.GetIO().pointee.BackendFlags |= Int32(ImGuiBackendFlags_RendererHasTextures.rawValue)
+        CImGui_LoadDefaultVectorFont(13.0)
+        let host = MockNativeWindowHost()
+        let mgr = NativeWindowManager.shared
+        mgr.start(host: host, rootContext: rootCtx, sharedFontAtlas: sharedAtlas)
+        defer {
+            mgr.stop()
+            ImGui.DestroyContext(rootCtx)
+            CImGui_DestroySharedFontAtlas(sharedAtlas)
+        }
+
+        var completed: [Int] = []
+        let urls = (0..<2).map { URL(fileURLWithPath: "/tmp/snapshot-\($0).png") }
+        for (index, url) in urls.enumerated() {
+            mgr.requestSnapshot(to: url) { completed.append(index) }
+        }
+        ImGuiBootstrap.prepareFrame()
+        mgr.beginFrame()
+        mgr.endFrame()
+        #expect(host.snapshotURLs == urls)
+        #expect(completed == [0, 1])
+
+        mgr.requestSnapshot(to: urls[0]) { completed.append(2) }
+        mgr.stop()
+        #expect(completed == [0, 1, 2])
+    }
+
     @Test("Manages per-window contexts with shared ImFontAtlas, dynamic open/close, WindowShade, and child popups")
     func multiWindowLifecycleAndPopups() {
         guard let sharedAtlas = CImGui_CreateSharedFontAtlas(),

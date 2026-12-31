@@ -20,7 +20,7 @@ private struct PersistedTimeServerConfig: Codable {
     var timeZoneModeRaw: String
     var enableSNTP: Bool
     var sntpPortText: String
-    var autoStart: Bool?
+    var autoStart: Bool
 }
 
 struct UnifiedTimeSyncRow: Sendable, Equatable, Identifiable {
@@ -120,7 +120,7 @@ final class TimeServerService {
         timeZoneModeIndex = (cfg.timeZoneModeRaw == TimeLordTimeZoneMode.local.rawValue) ? 1 : 0
         enableSNTP = cfg.enableSNTP
         sntpPortText = cfg.sntpPortText
-        autoStart = cfg.autoStart ?? false
+        autoStart = cfg.autoStart
     }
 
     // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.

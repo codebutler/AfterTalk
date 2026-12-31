@@ -271,74 +271,30 @@ struct TrustStoreTests {
         #expect(store.effectiveShareAccess(origin: .localLAN, shareName: "Private", defaultAudience: .localLANOnly, volumeReadOnly: false) == .readWrite)
     }
 
-    @Test("Legacy peers.json containing allowPeerToPeerTransit decodes cleanly without throwing")
-    func legacyPeersJSONDecodesCleanly() throws {
-        let tmpDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-p2p-legacy-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmpDir) }
-
-        let alice = try NodeIdentity()
-        let bob = try NodeIdentity()
-        let legacyJSON = """
-        {
-          "version": 1,
-          "trustedPeers": [
-            {
-              "peerID": "\(alice.peerID)",
-              "encryptionPublicKeyHex": "\(alice.encryptionPublicKey.p2pHexString)",
-              "displayName": "Alice",
-              "zoneName": "AliceLab",
-              "note": "",
-              "permissions": {
-                "allowAppleShare": true,
-                "allowPrinting": true,
-                "allowRouterBridge": true,
-                "allowPeerToPeerTransit": true
-              },
-              "shareOverrides": {},
-              "approvedAt": 750000000
-            },
-            {
-              "peerID": "\(bob.peerID)",
-              "encryptionPublicKeyHex": "\(bob.encryptionPublicKey.p2pHexString)",
-              "displayName": "Bob",
-              "zoneName": "BobDen",
-              "note": "",
-              "permissions": {
-                "allowAppleShare": true,
-                "allowPrinting": false,
-                "allowRouterBridge": false,
-                "allowPeerToPeerTransit": false
-              },
-              "shareOverrides": {},
-              "approvedAt": 750000000
-            }
-          ],
-          "pendingRequests": [],
-          "blockedPeers": [],
-          "inviteTokens": [],
-          "ignoredCooldownUntil": {}
-        }
+    @Test("A trust file without replay marks is refused and kept")
+    func incompleteTrustFileIsRefused() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-trust-\(UUID().uuidString).json")
+        let kept = url.appendingPathExtension("unreadable")
+        defer { for file in [url, kept] { try? FileManager.default.removeItem(at: file) } }
+        let json = """
+        {"version":1,"trustedPeers":[],"pendingRequests":[],"inviteTokens":[],"ignoredCooldownUntil":{},
+         "blockedPeers":[{"peerID":"\(String(repeating: "ab", count: 32))","displayName":"B","blockedAt":750000000}]
         """
-        let peersURL = tmpDir.appendingPathComponent("p2p_trust.json")
-        try Data(legacyJSON.utf8).write(to: peersURL, options: .atomic)
+        try Data((json + "}").utf8).write(to: url)
+        #expect(TrustStore(storageURL: url).blockedPeers.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: kept.path))
+        try Data((json + ",\"inboxMarks\":{}}").utf8).write(to: url)
+        #expect(TrustStore(storageURL: url).blockedPeers.count == 1)
+    }
 
-        // Also verify standalone PeerPermissions Codable backwards compatibility directly
-        let permsJSON = Data(#"{"allowAppleShare":true,"allowPrinting":false,"allowRouterBridge":true,"allowPeerToPeerTransit":true}"#.utf8)
-        let decodedPerms = try JSONDecoder().decode(PeerPermissions.self, from: permsJSON)
-        #expect(decodedPerms == PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true))
-
-        let store = TrustStore(storageURL: peersURL)
-        #expect(store.trustedPeers.count == 2)
-        let loadedAlice = try #require(store.trustedPeer(for: alice.peerID))
-        #expect(loadedAlice.permissions.allowAppleShare == true)
-        #expect(loadedAlice.permissions.allowPrinting == true)
-        #expect(loadedAlice.permissions.allowRouterBridge == true)
-        let loadedBob = try #require(store.trustedPeer(for: bob.peerID))
-        #expect(loadedBob.permissions.allowAppleShare == true)
-        #expect(loadedBob.permissions.allowPrinting == false)
-        #expect(loadedBob.permissions.allowRouterBridge == false)
+    @Test("An identity file of another version is refused and left untouched")
+    func identityFileVersion() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-identity-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = Data("{\"version\":0,\"seedHex\":\"\(String(repeating: "07", count: 32))\"}".utf8)
+        try data.write(to: url)
+        #expect(throws: P2PIdentityError.self) { try NodeIdentity.loadOrCreate(at: url) }
+        #expect(try Data(contentsOf: url) == data)
     }
 }
 
@@ -616,6 +572,7 @@ struct PeerTransportTests {
         let inboxMsg = try SignedInboxMessage(
             kind: .trustRequest,
             identity: alice,
+            recipientPeerID: bob.peerID,
             displayName: "Alice Golden",
             zoneName: "GoldenZone",
             note: "Hello Bob from Swift!",
@@ -623,7 +580,7 @@ struct PeerTransportTests {
             powDifficulty: 8,
             now: fixedDate
         )
-        #expect(inboxMsg.verify(minRequestPowDifficulty: 8))
+        #expect(inboxMsg.verify(recipientPeerID: bob.peerID, minRequestPowDifficulty: 8, now: fixedDate))
         let sealed = try NodeIdentity.seal(
             plaintext: try JSONEncoder().encode(inboxMsg),
             toRecipientEncryptionKey: bob.encryptionPublicKey
@@ -947,14 +904,16 @@ struct P2PEndToEndTests {
             trustStore: aliceStore,
             config: P2PNodeConfig(displayName: "Alice's Mac", zoneName: "Alice", visibility: .unlisted, powDifficulty: 4),
             signaling: await hub.makeClient(),
-            inMemoryPeerNetwork: peerNet
+            inMemoryPeerNetwork: peerNet,
+            enableSTUN: false
         )
         let bobMgr = P2PManager(
             identity: bobID,
             trustStore: bobStore,
             config: P2PNodeConfig(displayName: "Bob's PowerMac", zoneName: "Bob", visibility: .discoverable, powDifficulty: 4),
             signaling: await hub.makeClient(),
-            inMemoryPeerNetwork: peerNet
+            inMemoryPeerNetwork: peerNet,
+            enableSTUN: false
         )
 
         // 1. Alice starts while Bob is OFFLINE and sends Bob a Trust Request using Bob's Peer Code!
@@ -1111,7 +1070,8 @@ struct P2PEndToEndTests {
             trustStore: store,
             config: P2PNodeConfig(displayName: "RelayTest", zoneName: "Test", visibility: .unlisted, powDifficulty: 4),
             signaling: await hub.makeClient(),
-            inMemoryPeerNetwork: InMemoryPeerNetwork()
+            inMemoryPeerNetwork: InMemoryPeerNetwork(),
+            enableSTUN: false
         )
 
         let beforeSnap = await mgr.snapshot()
@@ -1238,7 +1198,8 @@ struct P2PEndToEndTests {
             trustStore: store,
             config: P2PNodeConfig(displayName: "GamerMac", zoneName: "Arcade", visibility: .unlisted, powDifficulty: 4),
             signaling: await hub.makeClient(),
-            inMemoryPeerNetwork: InMemoryPeerNetwork()
+            inMemoryPeerNetwork: InMemoryPeerNetwork(),
+            enableSTUN: false
         )
 
         // Initially zero sockets registered, and queue stats are exposed in snapshot

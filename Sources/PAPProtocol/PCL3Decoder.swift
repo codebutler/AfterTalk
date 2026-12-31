@@ -111,14 +111,18 @@ public struct PCL3DecodeResult: Equatable, Sendable {
     public let resolutionDPI: Int
     /// Last active color mode (`1 U`, `3 U`, `-3 U`, or `-4 U`).
     public let colorMode: PCL3ColorMode
+    /// True when decoding stopped early because the job reached its ``RasterJobLimits``.
+    public let isTruncated: Bool
 
     public init(
         pages: [RasterPage],
         extractedText: String,
         rasterRowsDecoded: Int,
         resolutionDPI: Int,
-        colorMode: PCL3ColorMode
+        colorMode: PCL3ColorMode,
+        isTruncated: Bool = false
     ) {
+        self.isTruncated = isTruncated
         self.pages = pages
         self.extractedText = extractedText
         self.rasterRowsDecoded = rasterRowsDecoded
@@ -154,35 +158,95 @@ public struct PCL3Decoder: Sendable {
         /// Consuming an HP DeskWriter AppleTalk job/document header comment (`ESC , c A ... \r`,
         /// verified in `DW 3.1 (AppleTalk)` `PDEF 100` `entry_0`) until `0x0D`.
         case commentUntilCR
-        /// Reading `remaining` binary raster bytes following `ESC * b <n> V` or `ESC * b <n> W`.
+        /// Reading `remaining` binary raster bytes following `ESC * b <n> V` or `ESC * b <n> W`
+        /// into the decoder's `rasterBuffer`.
         case rasterPayload(
             remaining: Int,
-            buffer: [UInt8],
             isFinalPlane: Bool,
             continueGroup: (paramChar: UInt8, groupChar: UInt8)?
         )
     }
 
     /// Decode a complete HP PCL3 / DeskWriter byte stream into rendered RGBA pages.
+    ///
+    /// Keeps every page in memory, within ``RasterJobLimits/collected``. Use
+    /// ``decode(_:limits:onPage:)`` for long jobs.
     public func decode(_ data: Data) -> PCL3DecodeResult {
+        var pages: [RasterPage] = []
+        let result = decode(data, limits: .collected) { pages.append($0) }
+        return PCL3DecodeResult(
+            pages: pages,
+            extractedText: result.extractedText,
+            rasterRowsDecoded: result.rasterRowsDecoded,
+            resolutionDPI: result.resolutionDPI,
+            colorMode: result.colorMode,
+            isTruncated: result.isTruncated
+        )
+    }
+
+    /// Decode a byte stream page by page: `onPage` receives each ejected page in document order
+    /// and the returned result has an empty `pages` array.
+    ///
+    /// Decoding stops when the job exceeds `limits` (`isTruncated`) or `onPage` throws.
+    public func decode(
+        _ data: Data,
+        limits: RasterJobLimits,
+        onPage: (RasterPage) throws -> Void
+    ) rethrows -> PCL3DecodeResult {
         var pageWidthInches = options.pageWidthInches
         var pageHeightInches = options.pageHeightInches
         var landscape = false
         var dpi = options.defaultDPI
 
-        func makePage() -> RasterPage {
+        /// Pixel size of a page with the current paper, orientation and resolution.
+        func pageGeometry() -> (width: Int, height: Int, dpi: Int) {
             let effW = landscape ? pageHeightInches : pageWidthInches
             let effH = landscape ? pageWidthInches : pageHeightInches
-            return RasterPage(
-                width: max(16, Int((effW * Double(dpi)).rounded())),
-                height: max(16, Int((effH * Double(dpi)).rounded())),
-                dpiX: dpi,
-                dpiY: dpi
+            return (
+                max(16, Int((effW * Double(dpi)).rounded())),
+                max(16, Int((effH * Double(dpi)).rounded())),
+                dpi
             )
         }
 
-        var pages: [RasterPage] = []
-        var currentPage = makePage()
+        var budget = RasterJobBudget(limits: limits)
+        // `committedPages` counts ejected pages; `budget` counts allocated ones. A page's pixels
+        // are allocated by its first mark, so neither form feeds nor repeated page-setup
+        // escapes (`ESC * t`, `ESC & l`) allocate anything.
+        var committedPages = 0
+        var geometry = pageGeometry()
+        var currentPage: RasterPage?
+        /// Last page ejected without ink, shared copy-on-write by further empty pages.
+        var blankSheet: RasterPage?
+        /// True when a page would exceed `limits`; the main loop then stops.
+        var truncated = false
+
+        /// White page for the current geometry.
+        func makeBlankSheet() -> RasterPage {
+            if let blankSheet, blankSheet.width == geometry.width, blankSheet.height == geometry.height,
+               blankSheet.dpiX == geometry.dpi {
+                return blankSheet
+            }
+            return RasterPage(
+                width: geometry.width, height: geometry.height, dpiX: geometry.dpi, dpiY: geometry.dpi
+            )
+        }
+
+        /// Allocate the current page before drawing. Returns `false` at the job limit.
+        func beginMarking() -> Bool {
+            if currentPage != nil { return true }
+            guard budget.reservePage(width: geometry.width, height: geometry.height) else {
+                truncated = true
+                return false
+            }
+            currentPage = makeBlankSheet()
+            return true
+        }
+
+        /// Whether the current page carries ink.
+        func pageHasInk() -> Bool {
+            currentPage?.hasInk ?? false
+        }
 
         // PCL3 Graphics & Cursor State
         var colorMode: PCL3ColorMode = .monochrome
@@ -202,6 +266,10 @@ public struct PCL3Decoder: Sendable {
         var planeBuffers: [[UInt8]] = Array(repeating: [], count: 4)
         var seedRows: [[UInt8]] = Array(repeating: [], count: 4)
 
+        /// Bytes of the raster plane being received (kept outside `state`, because appending to an
+        /// array still referenced by an enum payload copies it for every byte).
+        var rasterBuffer: [UInt8] = []
+
         var extractedChars: [UInt8] = []
         var rasterRowsDecoded = 0
         var state: ParserState = .normal
@@ -215,9 +283,14 @@ public struct PCL3Decoder: Sendable {
             planeBuffers = Array(repeating: [], count: 4)
         }
 
-        func commitPage() {
-            pages.append(currentPage)
-            currentPage = makePage()
+        func commitPage() throws {
+            if beginMarking(), let page = currentPage {
+                committedPages += 1
+                currentPage = nil
+                blankSheet = page.hasInk ? nil : page
+                try onPage(page)
+            }
+            geometry = pageGeometry()
             cursorX = Int((options.marginLeftInches * Double(dpi)).rounded())
             cursorY = Int((options.marginTopInches * Double(dpi)).rounded())
             rasterLeftX = cursorX
@@ -227,8 +300,9 @@ public struct PCL3Decoder: Sendable {
         }
 
         func reconfigureBlankPageIfEmpty() {
-            if !currentPage.hasInk {
-                currentPage = makePage()
+            if !pageHasInk() {
+                currentPage = nil
+                geometry = pageGeometry()
                 cursorX = Int((options.marginLeftInches * Double(dpi)).rounded())
                 cursorY = Int((options.marginTopInches * Double(dpi)).rounded())
                 rasterLeftX = cursorX
@@ -236,9 +310,9 @@ public struct PCL3Decoder: Sendable {
             }
         }
 
-        func resetPrinter() {
-            if currentPage.hasInk {
-                commitPage()
+        func resetPrinter() throws {
+            if pageHasInk() {
+                try commitPage()
             }
             colorMode = .monochrome
             compressionMode = .uncompressed
@@ -283,7 +357,7 @@ public struct PCL3Decoder: Sendable {
             let xOrigin = clampAddNonNegative(rasterLeftX, rasterXOffset)
             let y = cursorY
 
-            if y >= 0 && y < currentPage.height && pixelWidth > 0 {
+            if y >= 0 && y < geometry.height && pixelWidth > 0 && beginMarking() {
                 switch colorMode {
                 case .monochrome:
                     let kPlane = planeBuffers[0]
@@ -292,7 +366,7 @@ public struct PCL3Decoder: Sendable {
                         guard byteIdx < kPlane.count else { break }
                         // PCL raster bit order: MSB (bit 7) = leftmost pixel in each byte.
                         if (kPlane[byteIdx] & (0x80 >> (px & 7))) != 0 {
-                            currentPage.overprintDot(x: xOrigin + px, y: y, color: .black)
+                            currentPage!.overprintDot(x: xOrigin + px, y: y, color: .black)
                         }
                     }
 
@@ -307,9 +381,9 @@ public struct PCL3Decoder: Sendable {
                         let hasC = byteIdx < cPlane.count && (cPlane[byteIdx] & mask) != 0
                         let hasM = byteIdx < mPlane.count && (mPlane[byteIdx] & mask) != 0
                         let hasY = byteIdx < yPlane.count && (yPlane[byteIdx] & mask) != 0
-                        if hasC { currentPage.overprintDot(x: xOrigin + px, y: y, color: .cyan) }
-                        if hasM { currentPage.overprintDot(x: xOrigin + px, y: y, color: .magenta) }
-                        if hasY { currentPage.overprintDot(x: xOrigin + px, y: y, color: .yellow) }
+                        if hasC { currentPage!.overprintDot(x: xOrigin + px, y: y, color: .cyan) }
+                        if hasM { currentPage!.overprintDot(x: xOrigin + px, y: y, color: .magenta) }
+                        if hasY { currentPage!.overprintDot(x: xOrigin + px, y: y, color: .yellow) }
                     }
 
                 case .kcmy:
@@ -325,10 +399,10 @@ public struct PCL3Decoder: Sendable {
                         let hasC = byteIdx < cPlane.count && (cPlane[byteIdx] & mask) != 0
                         let hasM = byteIdx < mPlane.count && (mPlane[byteIdx] & mask) != 0
                         let hasY = byteIdx < yPlane.count && (yPlane[byteIdx] & mask) != 0
-                        if hasK { currentPage.overprintDot(x: xOrigin + px, y: y, color: .black) }
-                        if hasC { currentPage.overprintDot(x: xOrigin + px, y: y, color: .cyan) }
-                        if hasM { currentPage.overprintDot(x: xOrigin + px, y: y, color: .magenta) }
-                        if hasY { currentPage.overprintDot(x: xOrigin + px, y: y, color: .yellow) }
+                        if hasK { currentPage!.overprintDot(x: xOrigin + px, y: y, color: .black) }
+                        if hasC { currentPage!.overprintDot(x: xOrigin + px, y: y, color: .cyan) }
+                        if hasM { currentPage!.overprintDot(x: xOrigin + px, y: y, color: .magenta) }
+                        if hasY { currentPage!.overprintDot(x: xOrigin + px, y: y, color: .yellow) }
                     }
 
                 case .rgb:
@@ -344,7 +418,7 @@ public struct PCL3Decoder: Sendable {
                         let bOn = byteIdx < bPlane.count && (bPlane[byteIdx] & mask) != 0
                         let col = RasterColor(r: rOn ? 255 : 0, g: gOn ? 255 : 0, b: bOn ? 255 : 0)
                         // Only mark ink when pixel is non-white (or still write direct RGB color)
-                        currentPage.setPixel(x: xOrigin + px, y: y, color: col, markInk: col != .white)
+                        currentPage!.setPixel(x: xOrigin + px, y: y, color: col, markInk: col != .white)
                     }
                 }
             }
@@ -392,7 +466,7 @@ public struct PCL3Decoder: Sendable {
             groupChar: UInt8,
             rawValueBytes: [UInt8],
             terminator: UInt8
-        ) -> ParserState {
+        ) throws -> ParserState {
             let isCombined = (terminator >= 0x60 && terminator <= 0x7E)
             let cmd = isCombined ? (terminator - 0x20) : terminator // uppercase command byte
             let nextDefault: ParserState = isCombined
@@ -476,9 +550,9 @@ public struct PCL3Decoder: Sendable {
                     ingestRasterPlane([], isFinalPlane: isFinal)
                     return nextDefault
                 }
+                rasterBuffer.removeAll(keepingCapacity: true)
                 return .rasterPayload(
                     remaining: byteCount,
-                    buffer: [],
                     isFinalPlane: isFinal,
                     continueGroup: isCombined ? (paramChar, groupChar) : nil
                 )
@@ -530,8 +604,8 @@ public struct PCL3Decoder: Sendable {
                 return nextDefault
 
             case (0x26, 0x6C, 0x48): // & l 0 H (Eject page)
-                if intVal == 0 && currentPage.hasInk {
-                    commitPage()
+                if intVal == 0 && pageHasInk() {
+                    try commitPage()
                 }
                 return nextDefault
 
@@ -547,6 +621,8 @@ public struct PCL3Decoder: Sendable {
 
         // Main byte-by-byte PCL3 state machine
         for byte in data {
+            // Stop at the job's page or pixel limit instead of rendering without bound.
+            if truncated { break }
             switch state {
             case .normal:
                 switch byte {
@@ -557,13 +633,13 @@ public struct PCL3Decoder: Sendable {
                     extractedChars.append(0x0A)
                 case 0x0A: // LF
                     cursorY += max(1, Int((Double(dpi) / linesPerInch).rounded()))
-                    if cursorY >= currentPage.height - Int((options.marginTopInches * Double(dpi)).rounded())
-                        && currentPage.hasInk {
-                        commitPage()
+                    if cursorY >= geometry.height - Int((options.marginTopInches * Double(dpi)).rounded())
+                        && pageHasInk() {
+                        try commitPage()
                     }
                 case 0x0C: // FF (Form Feed / page eject)
-                    if currentPage.hasInk || !pages.isEmpty {
-                        commitPage()
+                    if pageHasInk() || committedPages > 0 {
+                        try commitPage()
                     }
                     extractedChars.append(0x0A)
                 case 0x09: // HT (8-column tab)
@@ -578,20 +654,23 @@ public struct PCL3Decoder: Sendable {
                     if byte >= 0x20 && !inRasterMode {
                         let charAdvance = max(8, dpi / 10) // 10 cpi Courier fallback
                         let leftX = Int((options.marginLeftInches * Double(dpi)).rounded())
-                        if clampAddNonNegative(cursorX, charAdvance) > currentPage.width - leftX {
+                        if clampAddNonNegative(cursorX, charAdvance) > geometry.width - leftX {
                             cursorX = leftX
                             cursorY = clampAddNonNegative(cursorY, max(1, Int((Double(dpi) / linesPerInch).rounded())))
                         }
                         let scaleX = max(1, charAdvance / 8)
                         let scaleY = max(1, dpi / 72)
-                        currentPage.drawGlyph(
-                            byte: byte,
-                            originX: cursorX,
-                            originY: cursorY,
-                            scaleX: scaleX,
-                            scaleY: scaleY,
-                            color: .black
-                        )
+                        // A space deposits no ink, so it must not allocate a page.
+                        if byte != 0x20 && beginMarking() {
+                            currentPage!.drawGlyph(
+                                byte: byte,
+                                originX: cursorX,
+                                originY: cursorY,
+                                scaleX: scaleX,
+                                scaleY: scaleY,
+                                color: .black
+                            )
+                        }
                         cursorX = clampAddNonNegative(cursorX, charAdvance)
                         if byte <= 0x7E {
                             extractedChars.append(byte)
@@ -608,7 +687,7 @@ public struct PCL3Decoder: Sendable {
                     state = .normal
                     switch byte {
                     case 0x45: // ESC E (Printer Reset)
-                        resetPrinter()
+                        try resetPrinter()
                     case 0x3D: // ESC = (Half-Line Feed)
                         cursorY += max(1, Int((Double(dpi) / (linesPerInch * 2.0)).rounded()))
                     default:
@@ -636,7 +715,7 @@ public struct PCL3Decoder: Sendable {
                     }
                     state = .paramValue(paramChar: paramChar, groupChar: groupChar, valueBytes: valueBytes)
                 } else if (byte >= 0x40 && byte <= 0x5E) || (byte >= 0x60 && byte <= 0x7E) {
-                    state = executeParameterized(
+                    state = try executeParameterized(
                         paramChar: paramChar,
                         groupChar: groupChar,
                         rawValueBytes: valueBytes,
@@ -652,17 +731,19 @@ public struct PCL3Decoder: Sendable {
                     state = .normal
                 }
 
-            case .rasterPayload(let remaining, var buffer, let isFinalPlane, let continueGroup):
-                buffer.append(byte)
+            case .rasterPayload(let remaining, let isFinalPlane, let continueGroup):
+                // A plane longer than the widest supported row carries no visible pixels.
+                if rasterBuffer.count < Self.maxDeltaRowBytes {
+                    rasterBuffer.append(byte)
+                }
                 if remaining > 1 {
                     state = .rasterPayload(
                         remaining: remaining - 1,
-                        buffer: buffer,
                         isFinalPlane: isFinalPlane,
                         continueGroup: continueGroup
                     )
                 } else {
-                    ingestRasterPlane(buffer, isFinalPlane: isFinalPlane)
+                    ingestRasterPlane(rasterBuffer, isFinalPlane: isFinalPlane)
                     if let cg = continueGroup {
                         state = .paramValue(paramChar: cg.paramChar, groupChar: cg.groupChar, valueBytes: [])
                     } else {
@@ -672,18 +753,19 @@ public struct PCL3Decoder: Sendable {
             }
         }
 
-        if currentPage.hasInk || (pages.isEmpty && !data.isEmpty) {
-            pages.append(currentPage)
+        if !truncated, pageHasInk() || (committedPages == 0 && !data.isEmpty) {
+            try commitPage()
         }
 
         let text = String(decoding: extractedChars, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return PCL3DecodeResult(
-            pages: pages,
+            pages: [],
             extractedText: text,
             rasterRowsDecoded: rasterRowsDecoded,
             resolutionDPI: dpi,
-            colorMode: colorMode
+            colorMode: colorMode,
+            isTruncated: truncated
         )
     }
 

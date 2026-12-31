@@ -262,8 +262,29 @@ public struct HFSVolume: Sendable {
     ///
     /// Supplying `resourceFork` enables detection of Disk Copy 6.x NDIF `.img` / `.smi` images whose
     /// `'bcem'` chunk map resides in the Classic Mac resource fork (`docs/reverse-engineering/08-archives-media.md` §3.2).
+    ///
+    /// NDIF images are recognised from a well-formed `'bcem'` chunk map alone, without expanding the
+    /// image (up to 256 MiB). Whether the expanded image holds a Classic HFS volume is therefore
+    /// only known once ``parse(dataFork:resourceFork:)`` runs.
     public static func isSupportedDiskImage(dataFork: Data, resourceFork: Data?) -> Bool {
+        if let resourceFork, !resourceFork.isEmpty {
+            do {
+                if try parseNDIFChunkMap(resourceFork: resourceFork) != nil { return true }
+            } catch {
+                return false
+            }
+        }
         return (try? unwrapVolumeData(dataFork, resourceFork: resourceFork)) != nil
+    }
+
+    /// Number of bytes ``parse(dataFork:resourceFork:)`` will allocate to expand a Disk Copy 6.x NDIF
+    /// image, read from its `'bcem'` header, or `nil` when `resourceFork` carries no NDIF chunk map.
+    ///
+    /// Lets ``ClassicMacUnpacker`` charge the expansion to its byte budget before it happens.
+    /// - Throws: ``ClassicMacArchiveError`` when the chunk map is malformed or unsupported.
+    static func ndifExpandedByteCount(resourceFork: Data?) throws -> Int? {
+        guard let resourceFork, !resourceFork.isEmpty else { return nil }
+        return try parseNDIFChunkMap(resourceFork: resourceFork).map { $0.totalBlocks * 512 }
     }
 
     // MARK: - Parsing
@@ -332,9 +353,9 @@ public struct HFSVolume: Sendable {
 
         // +130 drXTFlSize / +134 drXTExtRec (Extents Overflow B-Tree)
         // +146 drCTFlSize / +150 drCTExtRec (Catalog B-Tree)
-        let xtFileSize = Int(volumeSlice.readUInt32(at: mdbOffset + 130))
+        let xtFileSize = volumeSlice.readLength(at: mdbOffset + 130)
         let xtExtents = parseExtentRecord(volumeSlice, at: mdbOffset + 134)
-        let ctFileSize = Int(volumeSlice.readUInt32(at: mdbOffset + 146))
+        let ctFileSize = volumeSlice.readLength(at: mdbOffset + 146)
         let ctExtents = parseExtentRecord(volumeSlice, at: mdbOffset + 150)
 
         // 1. Parse Extents Overflow B-Tree (CNID 3) first so fragmented Catalog files (CNID 4) also chain cleanly.
@@ -448,7 +469,7 @@ public struct HFSVolume: Sendable {
             from: volumeData,
             firstAllocSector: firstAllocationBlockSector,
             allocBlockSize: allocationBlockSize,
-            logicalLength: Int(item.dataForkLength),
+            logicalLength: Int(clamping: item.dataForkLength),
             initialExtents: item.dataExtents,
             fileID: item.nodeID,
             forkType: 0x00,
@@ -468,7 +489,7 @@ public struct HFSVolume: Sendable {
             from: volumeData,
             firstAllocSector: firstAllocationBlockSector,
             allocBlockSize: allocationBlockSize,
-            logicalLength: Int(item.dataForkLength),
+            logicalLength: Int(clamping: item.dataForkLength),
             initialExtents: item.dataExtents,
             fileID: item.nodeID,
             forkType: 0x00,
@@ -485,7 +506,7 @@ public struct HFSVolume: Sendable {
             from: volumeData,
             firstAllocSector: firstAllocationBlockSector,
             allocBlockSize: allocationBlockSize,
-            logicalLength: Int(item.resourceForkLength),
+            logicalLength: Int(clamping: item.resourceForkLength),
             initialExtents: item.resourceExtents,
             fileID: item.nodeID,
             forkType: 0xFF,
@@ -501,7 +522,7 @@ public struct HFSVolume: Sendable {
             from: volumeData,
             firstAllocSector: firstAllocationBlockSector,
             allocBlockSize: allocationBlockSize,
-            logicalLength: Int(item.resourceForkLength),
+            logicalLength: Int(clamping: item.resourceForkLength),
             initialExtents: item.resourceExtents,
             fileID: item.nodeID,
             forkType: 0xFF,
@@ -537,11 +558,21 @@ public struct HFSVolume: Sendable {
 
     // MARK: - Container Unwrapping
 
+    /// Most MacBinary wrappers removed around one disk image.
+    ///
+    /// A MacBinary file holds one complete file, so a real `.img.bin` has one wrapper; two also covers
+    /// an image that was accidentally encoded twice in transfer. Without a cap, each 128-byte header in
+    /// a crafted file costs a stack frame plus a copy of all remaining bytes.
+    private static let maxMacBinaryWrappers = 2
+
     /// Unwrap Disk Copy 6 NDIF (`bcem`), Disk Copy 4.2, raw HFS, Apple Partition Map, or
     /// MacBinary containers to locate the HFS volume slice.
+    ///
+    /// - Parameter macBinaryDepth: MacBinary wrappers already removed (see ``maxMacBinaryWrappers``).
     private static func unwrapVolumeData(
         _ data: Data,
-        resourceFork: Data? = nil
+        resourceFork: Data? = nil,
+        macBinaryDepth: Int = 0
     ) throws -> (Data, HFSDiskImageContainer, Bool?) {
         // 0. Disk Copy 6.x NDIF ('bcem' chunk map in resource fork + data fork;
         //    verified against Disk Copy 6.3.2 DRVR 0 .HDI & Disk_Copy_6.3.2.pef, 08-archives-media.md §3.2).
@@ -571,9 +602,9 @@ public struct HFSVolume: Sendable {
         if data.count >= 84 + 1536,
            let nameLen = data.byte(at: 0), nameLen >= 1, nameLen <= 63,
            data.readUInt16(at: 82) == dc42PrivateMagic {
-            let dataSize = Int(data.readUInt32(at: 64))
-            let tagSize = Int(data.readUInt32(at: 68))
-            if dataSize >= 1536 && 84 + dataSize <= data.count,
+            let dataSize = data.readLength(at: 64)
+            let tagSize = data.readLength(at: 68)
+            if dataSize >= 1536,
                let payload = data.safeSubdata(offset: 84, length: dataSize) {
                 let storedChecksum = data.readUInt32(at: 72)
                 var checksumValid: Bool?
@@ -593,7 +624,7 @@ public struct HFSVolume: Sendable {
                 // tagChecksum (+76) is computed over (tagPtr + 12, tagSize - 12), skipping sector 0's 12-byte tag!
                 let storedTagChecksum = data.readUInt32(at: 76)
                 if tagSize > 12 && storedTagChecksum != 0 {
-                    guard 84 + dataSize + tagSize <= data.count,
+                    guard tagSize <= data.count - 84 - dataSize,
                           let tagPayload = data.safeSubdata(offset: 84 + dataSize + 12, length: tagSize - 12) else {
                         throw ClassicMacArchiveError.truncatedData(
                             "Disk Copy 4.2 tag payload truncated (expected \(tagSize) tag bytes)"
@@ -633,11 +664,16 @@ public struct HFSVolume: Sendable {
 
         // 4. Transparently unwrap MacBinary-encoded disk images (e.g., .img.bin / .smi.bin),
         //    preserving BOTH data fork and resource fork so MacBinary-wrapped NDIF ('bcem') images decode!
-        if MacBinary.detectVersion(data) != nil,
+        if macBinaryDepth < maxMacBinaryWrappers,
+           MacBinary.detectVersion(data) != nil,
            let decoded = try? MacBinary.decode(data),
            !decoded.dataFork.isEmpty {
             let macBinRsrc = decoded.resourceFork.isEmpty ? nil : decoded.resourceFork
-            return try unwrapVolumeData(decoded.dataFork, resourceFork: macBinRsrc)
+            return try unwrapVolumeData(
+                decoded.dataFork,
+                resourceFork: macBinRsrc,
+                macBinaryDepth: macBinaryDepth + 1
+            )
         }
 
         // 5. Explicit diagnostics for HFS+/HFSX/MFS volumes at offset 1024.
@@ -684,7 +720,7 @@ public struct HFSVolume: Sendable {
         }
 
         // Partition map entry 1 offset +4: pmMapBlkCnt (total number of partition map entries).
-        let mapCount = min(256, max(1, Int(data.readUInt32(at: blockSize + 4))))
+        let mapCount = min(256, max(1, data.readLength(at: blockSize + 4)))
         var sawHFSPlus = false
 
         for i in 0..<mapCount {
@@ -693,13 +729,16 @@ public struct HFSVolume: Sendable {
             guard data.readUInt16(at: entryOffset) == apmPartitionMagic else { break }
 
             // +8 pmPyPartStart, +12 pmPartBlkCnt, +48..+79 pmPartType (NUL-terminated ASCII)
-            let partStart = Int(data.readUInt32(at: entryOffset + 8))
-            let partCount = Int(data.readUInt32(at: entryOffset + 12))
+            let partStart = data.readLength(at: entryOffset + 8)
+            let partCount = data.readLength(at: entryOffset + 12)
             guard let typeData = data.safeSubdata(offset: entryOffset + 48, length: 32) else { continue }
             let nulIdx = typeData.firstIndex(of: 0) ?? typeData.endIndex
             let partType = String(decoding: typeData[typeData.startIndex..<nulIdx], as: UTF8.self)
 
-            if partType == "Apple_HFS" || partType == "Apple_HFSX" {
+            // Reject block numbers past the image before multiplying, which could overflow a 32-bit `Int`.
+            let imageBlocks = data.count / blockSize
+            if partType == "Apple_HFS" || partType == "Apple_HFSX",
+               partStart <= imageBlocks, partCount <= imageBlocks {
                 let byteStart = partStart * blockSize
                 let byteLen = partCount * blockSize
                 if let slice = data.safeSubdata(offset: byteStart, length: byteLen), slice.count >= 1536 {
@@ -723,7 +762,34 @@ public struct HFSVolume: Sendable {
 
     // MARK: - Disk Copy 6.x NDIF ('bcem') Decoding
 
-    /// Decode an Apple Disk Copy 6.x NDIF image when `resourceFork` contains a `'bcem'` chunk map.
+    /// One entry of an NDIF `'bcem'` chunk table (`docs/reverse-engineering/08-archives-media.md` §3.2).
+    private struct NDIFChunk {
+        /// First 512-byte output sector this chunk fills.
+        let startBlock: Int
+        /// Number of 512-byte output sectors this chunk fills.
+        let blockCount: Int
+        /// Encoding of the chunk (`0x00`, `0x02`, `0x81`, `0x83`, ...).
+        let type: UInt8
+        /// Offset of the stored bytes, relative to ``NDIFChunkMap/baseDataOffset``.
+        let dataOffset: Int
+        /// Number of stored bytes.
+        let dataLength: Int
+    }
+
+    /// Validated NDIF `'bcem'` header and chunk table (`docs/reverse-engineering/08-archives-media.md` §3.2).
+    private struct NDIFChunkMap {
+        /// `'bcem'` format version (`2`, `10`, `11`, or `12`).
+        let version: UInt16
+        /// Size of the expanded image in 512-byte sectors.
+        let totalBlocks: Int
+        /// Base byte offset in the data fork added to every chunk's `dataOffset`.
+        let baseDataOffset: Int
+        /// Chunks in ascending, non-overlapping output order.
+        let chunks: [NDIFChunk]
+    }
+
+    /// Read and validate the `'bcem'` chunk map of an Apple Disk Copy 6.x NDIF image without
+    /// expanding any chunk; returns `nil` when `resourceFork` has no `'bcem'` resource.
     ///
     /// Verified directly against `Disk Copy 6.3.2` (`DRVR 0 .HDI` `FUN_00000782`/`FUN_00004d74`,
     /// `Disk_Copy_6.3.2.pef` `FUN_1005700c`, `hdi2_129.pef`, and `hdi2_131.pef` `FUN_100000f4`;
@@ -734,7 +800,7 @@ public struct HFSVolume: Sendable {
     ///   `numChunks` at `+0x7C`, and 12-byte chunk entries at `+0x80`.
     /// - Supported chunk types: `0x00` (zero-fill), `0x02` (raw uncompressed), `0x81` (DART 16-bit
     ///   word RLE), `0x83` (Apple Data Compression / ADC, `version >= 11`), `0xFF` (end terminator).
-    private static func decodeNDIFIfPresent(dataFork: Data, resourceFork: Data) throws -> Data? {
+    private static func parseNDIFChunkMap(resourceFork: Data) throws -> NDIFChunkMap? {
         guard let resources = ResourceFork.parse(resourceFork) else { return nil }
         let bcemType = Utilities.FourCharCode("bcem")
         guard let bcemRes = resources.first(where: { $0.type == bcemType && $0.id == 128 })
@@ -747,14 +813,6 @@ public struct HFSVolume: Sendable {
         }
 
         let version = bcem.readUInt16(at: 0)
-        struct NDIFChunk {
-            let startBlock: Int
-            let blockCount: Int
-            let type: UInt8
-            let dataOffset: Int
-            let dataLength: Int
-        }
-
         let totalBlocks: Int
         let baseDataOffset: Int
         var chunks: [NDIFChunk] = []
@@ -762,10 +820,10 @@ public struct HFSVolume: Sendable {
         switch version {
         case 0x0002:
             // v2: 88-byte header (+0x44 totalBlocks, +0x54 numChunks), 8-byte entries at +0x58
-            totalBlocks = Int(bcem.readUInt32(at: 0x44))
+            totalBlocks = bcem.readLength(at: 0x44)
             baseDataOffset = 0
-            let numChunks = Int(bcem.readUInt32(at: 0x54))
-            guard numChunks >= 2, bcem.count >= 0x58 + numChunks * 8 else {
+            let numChunks = bcem.readLength(at: 0x54)
+            guard numChunks >= 2, numChunks <= (bcem.count - 0x58) / 8 else {
                 throw ClassicMacArchiveError.corruptedStructure("NDIF 'bcem' v2 chunk table truncated")
             }
             for i in 0..<(numChunks - 1) {
@@ -777,8 +835,8 @@ public struct HFSVolume: Sendable {
                 if chunkType == 0xFF { break }
                 let startBlk = Int(tag >> 8)
                 let endBlk = Int(nextTag >> 8)
-                let curDataOff = Int(bcem.readUInt32(at: off + 4))
-                let nextDataOff = Int(bcem.readUInt32(at: nextOff + 4))
+                let curDataOff = bcem.readLength(at: off + 4)
+                let nextDataOff = bcem.readLength(at: nextOff + 4)
                 chunks.append(NDIFChunk(
                     startBlock: startBlk,
                     blockCount: max(0, endBlk - startBlk),
@@ -794,14 +852,14 @@ public struct HFSVolume: Sendable {
             guard bcem.count >= 0x80 else {
                 throw ClassicMacArchiveError.corruptedStructure("NDIF 'bcem' v\(version) header truncated")
             }
-            totalBlocks = Int(bcem.readUInt32(at: 0x44))
-            baseDataOffset = Int(bcem.readUInt32(at: 0x4C))
+            totalBlocks = bcem.readLength(at: 0x44)
+            baseDataOffset = bcem.readLength(at: 0x4C)
             let segmentedFlag = bcem.readUInt32(at: 0x54)
             if segmentedFlag != 0 {
                 throw ClassicMacArchiveError.unsupportedDiskImageFormat("Segmented Disk Copy 6 NDIF images are not supported")
             }
-            let numChunks = Int(bcem.readUInt32(at: 0x7C))
-            guard numChunks >= 2, bcem.count >= 0x80 + numChunks * 12 else {
+            let numChunks = bcem.readLength(at: 0x7C)
+            guard numChunks >= 2, numChunks <= (bcem.count - 0x80) / 12 else {
                 throw ClassicMacArchiveError.corruptedStructure("NDIF 'bcem' v\(version) chunk table truncated")
             }
             for i in 0..<(numChunks - 1) {
@@ -813,8 +871,8 @@ public struct HFSVolume: Sendable {
                 if chunkType == 0xFF { break }
                 let startBlk = Int(tag >> 8)
                 let endBlk = Int(nextTag >> 8)
-                let curDataOff = Int(bcem.readUInt32(at: off + 4))
-                let curDataLen = Int(bcem.readUInt32(at: off + 8))
+                let curDataOff = bcem.readLength(at: off + 4)
+                let curDataLen = bcem.readLength(at: off + 8)
                 chunks.append(NDIFChunk(
                     startBlock: startBlk,
                     blockCount: max(0, endBlk - startBlk),
@@ -832,15 +890,53 @@ public struct HFSVolume: Sendable {
         guard totalBlocks > 0, totalBlocks <= 524_288 else {
             throw ClassicMacArchiveError.corruptedStructure("Invalid NDIF total block count \(totalBlocks)")
         }
-        var output = Data(count: totalBlocks * 512)
 
-        for chunk in chunks {
+        // Each chunk ends where the next one starts (§3.2), so start blocks never go backwards. Without
+        // this check a crafted table can fill the same sectors thousands of times.
+        var nextFreeBlock = 0
+        for chunk in chunks where chunk.blockCount > 0 {
+            guard chunk.startBlock >= nextFreeBlock else {
+                throw ClassicMacArchiveError.corruptedStructure("NDIF chunks overlap at block \(chunk.startBlock)")
+            }
+            nextFreeBlock = chunk.startBlock + chunk.blockCount
+            guard nextFreeBlock <= totalBlocks else {
+                throw ClassicMacArchiveError.corruptedStructure("NDIF chunk block range exceeds totalBlocks")
+            }
+        }
+
+        return NDIFChunkMap(
+            version: version,
+            totalBlocks: totalBlocks,
+            baseDataOffset: baseDataOffset,
+            chunks: chunks
+        )
+    }
+
+    /// Expand an Apple Disk Copy 6.x NDIF image when `resourceFork` contains a `'bcem'` chunk map
+    /// (see ``parseNDIFChunkMap(resourceFork:)`` for the layout and binary references).
+    private static func decodeNDIFIfPresent(dataFork: Data, resourceFork: Data) throws -> Data? {
+        guard let map = try parseNDIFChunkMap(resourceFork: resourceFork) else { return nil }
+        let version = map.version
+        let baseDataOffset = map.baseDataOffset
+
+        // Compressed chunks normally occupy separate parts of the data fork, so together they read it
+        // at most once. Four times leaves room for tools that let identical chunks share stored bytes,
+        // and still stops thousands of chunks that each claim the whole fork.
+        let compressedBytes = map.chunks.reduce(Int64(0)) { total, chunk in
+            chunk.blockCount > 0 && (chunk.type & 0x80) != 0 ? total + Int64(chunk.dataLength) : total
+        }
+        guard compressedBytes <= Int64(dataFork.count) * 4 else {
+            throw ClassicMacArchiveError.corruptedStructure(
+                "NDIF chunks claim \(compressedBytes) compressed bytes from a \(dataFork.count)-byte data fork"
+            )
+        }
+
+        var output = Data(count: map.totalBlocks * 512)
+
+        for chunk in map.chunks {
             guard chunk.blockCount > 0 else { continue }
             let destStart = chunk.startBlock * 512
             let expectedBytes = chunk.blockCount * 512
-            guard destStart >= 0, destStart + expectedBytes <= output.count else {
-                throw ClassicMacArchiveError.corruptedStructure("NDIF chunk block range exceeds totalBlocks")
-            }
 
             switch chunk.type {
             case 0x00:
@@ -849,7 +945,7 @@ public struct HFSVolume: Sendable {
 
             case 0x02:
                 // Uncompressed raw 512-byte sectors.
-                let srcOffset = baseDataOffset + chunk.dataOffset
+                let srcOffset = baseDataOffset.saturatingAdd(chunk.dataOffset)
                 guard chunk.dataLength >= expectedBytes,
                       let rawSlice = dataFork.safeSubdata(offset: srcOffset, length: expectedBytes) else {
                     throw ClassicMacArchiveError.truncatedData("NDIF raw chunk truncated at offset \(srcOffset)")
@@ -859,7 +955,7 @@ public struct HFSVolume: Sendable {
             case 0x81:
                 // DART 16-bit word RLE (hdi2_129.pef): signed 16-bit BE control word
                 // (< 0: repeat next 16-bit word -count times; > 0: copy count literal 16-bit words).
-                let srcOffset = baseDataOffset + chunk.dataOffset
+                let srcOffset = baseDataOffset.saturatingAdd(chunk.dataOffset)
                 guard let compressed = dataFork.safeSubdata(offset: srcOffset, length: chunk.dataLength) else {
                     throw ClassicMacArchiveError.truncatedData("NDIF DART RLE chunk truncated at offset \(srcOffset)")
                 }
@@ -871,7 +967,7 @@ public struct HFSVolume: Sendable {
                 guard version >= 0x000B else {
                     throw ClassicMacArchiveError.corruptedStructure("NDIF ADC chunk (0x83) requires bcem version >= 11")
                 }
-                let srcOffset = baseDataOffset + chunk.dataOffset
+                let srcOffset = baseDataOffset.saturatingAdd(chunk.dataOffset)
                 guard let compressed = dataFork.safeSubdata(offset: srcOffset, length: chunk.dataLength) else {
                     throw ClassicMacArchiveError.truncatedData("NDIF ADC chunk truncated at offset \(srcOffset)")
                 }
@@ -1005,16 +1101,17 @@ public struct HFSVolume: Sendable {
 
         let startByte = Int(offset)
         let targetCount = min(length, logicalLength - startByte)
-        let endByte = startByte + targetCount
-        let baseByteOffset = Int(firstAllocSector) * 512
-        let blkSize = Int(allocBlockSize)
+        let endByte = Int64(startByte + targetCount)
+        // A volume can claim 65,535 blocks of up to 4 GiB, so positions are kept in 64 bits.
+        let baseByteOffset = Int64(firstAllocSector) * 512
+        let blkSize = Int64(allocBlockSize)
 
         var result = Data()
-        result.reserveCapacity(targetCount)
+        result.reserveCapacity(min(targetCount, volumeData.count))
 
         var currentExtents = initialExtents
         var currentFABN: UInt32 = 0
-        var forkCursor = 0
+        var forkCursor: Int64 = 0
         var iterations = 0
 
         while forkCursor < endByte && !currentExtents.isEmpty {
@@ -1026,17 +1123,17 @@ public struct HFSVolume: Sendable {
             var blocksConsumedThisRecord: UInt32 = 0
             for ext in currentExtents {
                 guard ext.blockCount > 0 else { continue }
-                let extBytes = Int(ext.blockCount) * blkSize
+                let extBytes = Int64(ext.blockCount) * blkSize
                 let extStartInFork = forkCursor
                 let extEndInFork = forkCursor + extBytes
 
-                if extEndInFork > startByte && extStartInFork < endByte {
-                    let overlapStart = max(startByte, extStartInFork)
+                if extEndInFork > offset && extStartInFork < endByte {
+                    let overlapStart = max(offset, extStartInFork)
                     let overlapEnd = min(endByte, extEndInFork)
                     let sliceOffsetInExt = overlapStart - extStartInFork
-                    let sliceLen = overlapEnd - overlapStart
-                    let diskByteOffset = baseByteOffset + Int(ext.startBlock) * blkSize + sliceOffsetInExt
-                    guard let slice = volumeData.safeSubdata(offset: diskByteOffset, length: sliceLen) else {
+                    let sliceLen = Int(overlapEnd - overlapStart)
+                    let diskByteOffset = baseByteOffset + Int64(ext.startBlock) * blkSize + sliceOffsetInExt
+                    guard let slice = volumeData.safeSubdata(offset: Int(clamping: diskByteOffset), length: sliceLen) else {
                         throw ClassicMacArchiveError.truncatedData(
                             "HFS extent (startBlock=\(ext.startBlock), count=\(ext.blockCount)) exceeds disk image bounds"
                         )
@@ -1112,7 +1209,7 @@ public struct HFSVolume: Sendable {
             )
         }
 
-        let blkSize = Int(allocBlockSize)
+        let blkSize = Int64(allocBlockSize)
         var result = Data()
         result.reserveCapacity(logicalLength)
 
@@ -1129,11 +1226,11 @@ public struct HFSVolume: Sendable {
             var blocksConsumedThisRecord: UInt32 = 0
             for ext in currentExtents {
                 guard ext.blockCount > 0 else { continue }
-                let byteStart = baseByteOffset + Int(ext.startBlock) * blkSize
-                let extBytes = Int(ext.blockCount) * blkSize
+                let byteStart = Int64(baseByteOffset) + Int64(ext.startBlock) * blkSize
+                let extBytes = Int64(ext.blockCount) * blkSize
                 let needed = logicalLength - result.count
-                let toCopy = min(needed, extBytes)
-                guard let slice = volumeData.safeSubdata(offset: byteStart, length: toCopy) else {
+                let toCopy = Int(min(Int64(needed), extBytes))
+                guard let slice = volumeData.safeSubdata(offset: Int(clamping: byteStart), length: toCopy) else {
                     throw ClassicMacArchiveError.truncatedData(
                         "HFS extent (startBlock=\(ext.startBlock), count=\(ext.blockCount)) exceeds disk image bounds"
                     )
@@ -1185,7 +1282,7 @@ public struct HFSVolume: Sendable {
         guard btreeData.count >= 512 else { return }
 
         // Header Node (node 0): 14-byte NodeDescriptor followed by BTHdrRec at offset 14.
-        let firstLeafNode = Int(btreeData.readUInt32(at: 14 + 10))
+        let firstLeafNode = btreeData.readLength(at: 14 + 10)
         let declaredNodeSize = Int(btreeData.readUInt16(at: 14 + 18))
         let nodeSize = (declaredNodeSize >= 512 && declaredNodeSize <= 8192) ? declaredNodeSize : 512
 
@@ -1203,7 +1300,7 @@ public struct HFSVolume: Sendable {
             }
 
             let nodeOffset = nodeNum * nodeSize
-            let fLink = Int(btreeData.readUInt32(at: nodeOffset))
+            let fLink = btreeData.readLength(at: nodeOffset)
             let nodeType = btreeData.byte(at: nodeOffset + 8) ?? 0
             let numRecords = Int(btreeData.readUInt16(at: nodeOffset + 10))
 

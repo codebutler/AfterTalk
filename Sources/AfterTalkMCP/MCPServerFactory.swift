@@ -77,6 +77,17 @@ public enum MCPServerFactory {
                 if let approvedName = await approvalStore.displayName(for: clientName) {
                     await sessionIdentity.update(name: approvedName, version: clientVersion)
                 }
+                // Clients that speak MCP 2026-07-28 never send `initialize`, so the first request
+                // registers them. Over HTTP many of them share one server, which revoking a single
+                // client must not stop: there the check above refuses its next request.
+                if context.isStateless, context.httpRequest == nil {
+                    await sessionIdentity.registerConnection(
+                        clientName: clientName,
+                        version: clientVersion,
+                        transportDescription: transportDescription,
+                        in: approvalStore
+                    )
+                }
             }
         } else {
             admissionCheck = nil
@@ -98,7 +109,8 @@ public enum MCPServerFactory {
         // Register Initialize handler when approvalStore is present so we capture the real
         // `params.clientInfo.name` and `params.clientInfo.version` for the Platinum approval UI.
         if let approvalStore {
-            await server.setHandler(for: Initialize.self) { [weak server] params, _ in
+            await sessionIdentity.attach(server)
+            await server.setHandler(for: Initialize.self) { params, _ in
                 let trimmedName = params.clientInfo.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 let name = trimmedName.isEmpty ? (clientNameOverride ?? "MCP Client") : trimmedName
                 let version = params.clientInfo.version
@@ -115,7 +127,13 @@ public enum MCPServerFactory {
                 let negotiated = Server.Configuration.default.protocolVersions.contains(params.protocolVersion)
                     ? params.protocolVersion
                     : Version.latestHandshake
-                _ = server
+                // Revoking the client closes this session through the registered callback.
+                await sessionIdentity.registerConnection(
+                    clientName: displayName,
+                    version: version,
+                    transportDescription: transportDescription,
+                    in: approvalStore
+                )
                 return Initialize.Result(
                     protocolVersion: negotiated,
                     capabilities: capabilities,
@@ -192,9 +210,39 @@ private actor SessionClientIdentity {
     private let fallbackName: String
     private var storedName: String?
     private(set) var version: String = ""
+    private weak var server: Server?
+    private var isRegistered = false
 
     init(fallbackName: String) {
         self.fallbackName = fallbackName
+    }
+
+    func attach(_ server: Server) {
+        self.server = server
+    }
+
+    /// Lists this session in `store` until its server finishes. Revoking the client there stops the
+    /// server. Later calls for the same session do nothing.
+    func registerConnection(
+        clientName: String,
+        version: String,
+        transportDescription: String,
+        in store: MCPApprovalStore
+    ) async {
+        guard !isRegistered, let server else { return }
+        isRegistered = true
+        let id = await store.registerConnection(
+            clientName: clientName,
+            version: version,
+            transportDescription: transportDescription,
+            disconnect: { [weak server] in
+                Task { await server?.stop() }
+            }
+        )
+        Task { [weak server] in
+            try? await server?.waitUntilFinished()
+            await store.unregisterConnection(id: id)
+        }
     }
 
     func update(name: String, version: String) {
@@ -213,10 +261,12 @@ private actor SessionClientIdentity {
         approvalStore: MCPApprovalStore?
     ) async -> String {
         let candidate: String
-        if let stored = storedName, !stored.isEmpty {
-            candidate = stored
-        } else if let ctxName = context.clientInfo?.name.trimmingCharacters(in: .whitespacesAndNewlines), !ctxName.isEmpty {
+        // The request's own client comes first: stateless HTTP clients share one server, so the stored
+        // name may belong to another client.
+        if let ctxName = context.clientInfo?.name.trimmingCharacters(in: .whitespacesAndNewlines), !ctxName.isEmpty {
             candidate = ctxName
+        } else if let stored = storedName, !stored.isEmpty {
+            candidate = stored
         } else if let ov = override?.trimmingCharacters(in: .whitespacesAndNewlines), !ov.isEmpty {
             candidate = ov
         } else {

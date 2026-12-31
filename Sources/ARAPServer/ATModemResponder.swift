@@ -581,12 +581,20 @@ public struct ATModemResponder: Sendable {
         return speed
     }
 
+    /// Largest value `consumeDigits(_:from:)` returns. ITU-T V.250 §5.3.2 S-parameters are
+    /// one octet and no Hayes parameter in the stock Apple CCL scripts exceeds five digits.
+    private static let maxNumericParameter = 99_999
+
     /// Consume zero or more consecutive ASCII decimal digits starting at `idx`.
+    ///
+    /// The whole digit run is always consumed, and the value saturates at
+    /// `maxNumericParameter`, because the caller has not authenticated yet and a command
+    /// line may hold up to 256 digits (`Int` arithmetic would trap on overflow).
     private func consumeDigits(_ chars: [Character], from idx: inout Int) -> Int? {
         let start = idx
         var value = 0
         while idx < chars.count, let d = chars[idx].wholeNumberValue {
-            value = value * 10 + d
+            value = min(Self.maxNumericParameter, value * 10 + d)
             idx += 1
         }
         return idx > start ? value : nil
