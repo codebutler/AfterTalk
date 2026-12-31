@@ -179,3 +179,30 @@ struct LocalTalkStation: Sendable {
         )
     }
 }
+
+/// A service that is an end node on a LocalTalk link.
+protocol LocalTalkEndNode: Actor, AppleTalkDatagramIO {
+    var station: LocalTalkStation { get }
+}
+
+extension LocalTalkEndNode {
+    /// Ask for a router and wait up to 250 ms for the answer, unless one is known already.
+    ///
+    /// A node that has just started on a non-extended network broadcasts an RTMP Request, and routers
+    /// answer with their address and the network number (*Inside AppleTalk, 2nd Ed.*, Ch. 5
+    /// pp. 5-12–5-13). Otherwise it could reach no other network until the next RTMP Data, which comes
+    /// every 10 seconds. The answer reaches ``station`` through ``LocalTalkStation/receive(_:isClaimed:)``.
+    func askForRouter() async {
+        guard station.network == 0, station.activeRouter == nil else { return }
+        try? await sendDDP(
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
+            sourceSocket: 0xFE,
+            protocolType: RTMPConstants.requestProtocolType,
+            payload: Data([RTMPConstants.requestFunction])
+        )
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        while station.activeRouter == nil, station.address != nil, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+    }
+}

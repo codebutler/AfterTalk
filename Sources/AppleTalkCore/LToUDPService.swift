@@ -563,7 +563,7 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
 /// Conforms to `AppleTalkDatagramIO`, `AppleTalkSelfAddressingIO`, and
 /// `AppleTalkRouterConfigurable` so `AFPClient`, `AFPServerCore`, `NBPBrowseService`,
 /// and `AppleTalkZoneDiscovery` work out of the box with no root/BPF/Helper privileges.
-public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTalkRouterConfigurable {
+public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTalkRouterConfigurable, LocalTalkEndNode {
     /// LocalTalk over UDP emulates a non-extended Phase 1/2 LocalTalk link (*Inside AppleTalk*, Ch. 4 p. 4-7).
     public nonisolated var isNonExtendedLocalTalk: Bool { true }
     public private(set) var group: String
@@ -583,7 +583,7 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
     private var isOpen = false
 
     /// Our address and router, and what we do with packets, as on TashTalk.
-    private var station = LocalTalkStation()
+    private(set) var station = LocalTalkStation()
 
     // Newest dropped when full, like a full receive ring.
     private let received = DatagramQueue(capacity: DatagramQueue.serviceCapacity, whenFull: .dropNewest)
@@ -720,15 +720,7 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
             }
             guard isOpen, openGeneration == gen else { throw CancellationError() }
             station.claim(node: acquired)
-            // Per Inside AppleTalk, 2nd Ed., Ch. 5 (pp. 5-12–5-13, "RTMP Request Packet"),
-            // a newly started nonextended (LocalTalk/LToUDP) node with network == 0 should
-            // broadcast an RTMP Request (DDP type 5, function 0x01) to socket 1 so any
-            // router on the LocalTalk cable immediately returns its network number and node
-            // ID in an RTMP Response, rather than waiting up to 10s for the next periodic
-            // RTMP Data broadcast.
-            if station.network == 0 && station.activeRouter == nil {
-                try? await probeLocalTalkRouter(sourceNode: acquired)
-            }
+            await askForRouter()
             guard isOpen, openGeneration == gen else { throw CancellationError() }
             station.claim(node: acquired)
             ltoUDPLogger.info("LToUDP opened on \(group):\(port) — acquired node \(station.network).\(acquired) (senderID=0x\(String(senderID, radix: 16)))")
@@ -737,26 +729,6 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
                 await close()
             }
             throw error
-        }
-    }
-
-    /// Broadcast an RTMP Request (`DDP type 5, function 0x01`) on LocalTalk/LToUDP and wait
-    /// briefly (up to 250ms) for a router's RTMP Response (`DDP type 1`) to populate
-    /// ``activeRouter`` and the local cable network number (*Inside AppleTalk, 2nd Ed.*, Ch. 5,
-    /// pp. 5-12–5-13).
-    private func probeLocalTalkRouter(sourceNode: UInt8) async throws {
-        // Build a broadcast RTMP Request to (net 0, node 0xFF, socket 1) using long DDP so
-        // both Phase 1/2 LocalTalk routers and AfterTalk's AppleTalkRouter accept it.
-        let reqPayload = Data([RTMPConstants.requestFunction])
-        try await sendDDP(
-            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
-            sourceSocket: 0xFE,
-            protocolType: RTMPConstants.requestProtocolType,
-            payload: reqPayload
-        )
-        let deadline = ContinuousClock.now + .milliseconds(250)
-        while station.activeRouter == nil && ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(15))
         }
     }
 

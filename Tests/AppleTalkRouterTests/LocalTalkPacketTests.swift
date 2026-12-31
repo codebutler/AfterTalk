@@ -329,6 +329,34 @@ struct LocalTalkPacketTests {
         await link.close()
     }
 
+    @Test("A new station asks for a router, and can use it at once", arguments: Medium.allCases)
+    func asksForRouter(_ medium: Medium) async throws {
+        let link = try await Link(medium)
+        let router = Task {
+            #expect(await eventually {
+                link.heard.entries.contains { frame in
+                    guard frame.destinationNode == 0xFF, let ddp = frame.toDDPDatagram() else { return false }
+                    return ddp.protocolType == RTMPConstants.requestProtocolType
+                        && ddp.destination.socket == RTMPConstants.socket
+                        && ddp.payload == Data([RTMPConstants.requestFunction])
+                }
+            })
+            try await link.inject(Self.routerData)
+        }
+        let service = try await link.openService()
+        #expect(await service.acquiredLocalAddress()?.network == 100)
+
+        let payload = Data([0x40, 1, 0, 1])
+        try await service.sendDDP(
+            destination: AppleTalkAddress(network: 200, node: 55, socket: 9), sourceSocket: 130, protocolType: 3, payload: payload
+        )
+        #expect(await eventually { link.frames(carrying: [payload]).count == 1 })
+        #expect(link.frames(carrying: [payload]).first?.destinationNode == 254)
+        try await router.value
+        await service.close()
+        await link.close()
+    }
+
     // MARK: - Router ports
 
     @Test("What a router port sends", arguments: Medium.allCases)

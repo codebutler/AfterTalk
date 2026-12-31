@@ -15,9 +15,10 @@
 //      (plus any optional additional claimed node IDs for multi-node/bridging mode).
 //      Once configured, TashTalk firmware automatically replies to RTS and ENQ on the
 //      LocalTalk bus; the host does not emit duplicate lapACK frames.
-//   4. Frame outbound DDP datagrams as LLAP short (0x01) or long (0x02) frames with
+//   4. Ask for a router with an RTMP Request, to learn the network number at once.
+//   5. Frame outbound DDP datagrams as LLAP short (0x01) or long (0x02) frames with
 //      SDLC CRC-16 FCS and transmit via command 0x01.
-//   5. Decode inbound TashTalk escaped frames, verify FCS, track passive RTMP routers,
+//   6. Decode inbound TashTalk escaped frames, verify FCS, track passive RTMP routers,
 //      answer AEP echo requests (socket 4), and deliver DDP datagrams via `readDDP()`.
 
 #if os(WASI)
@@ -31,7 +32,7 @@ import Utilities
 private let tashTalkLogger = Logger(label: "com.codebutler.aftertalk.tashtalk")
 
 /// Native TashTalk USB LocalTalk serial transport.
-public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTalkRouterConfigurable {
+public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTalkRouterConfigurable, LocalTalkEndNode {
     /// TashTalk drives a physical non-extended LocalTalk link (*Inside AppleTalk*, Ch. 4 p. 4-7).
     public nonisolated var isNonExtendedLocalTalk: Bool { true }
     private let defaultDevicePath: String
@@ -46,7 +47,7 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
 
     private var isOpen = false
     /// Our address and router, and what we do with packets, as on LToUDP.
-    private var station = LocalTalkStation()
+    private(set) var station = LocalTalkStation()
     private var activeBitmap = TashTalkNodeBitmap()
 
     // Newest dropped when full, like a full receive ring.
@@ -183,8 +184,10 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
 
             // Program TashTalk's 256-bit node-ID bitmap so firmware handles RTS/CTS & ENQ defense
             try await syncNodeBitmapToHardware()
+            await askForRouter()
+            guard isOpen, openGeneration == gen else { throw CancellationError() }
 
-            tashTalkLogger.info("TashTalk opened on \(station.interface ?? "") with LLAP node \(nodeID)")
+            tashTalkLogger.info("TashTalk opened on \(station.interface ?? "") with address \(station.network).\(nodeID)")
         } catch {
             if openGeneration == gen {
                 await close()
