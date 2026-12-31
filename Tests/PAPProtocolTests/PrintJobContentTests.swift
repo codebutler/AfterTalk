@@ -4,6 +4,7 @@ import Foundation
 import NIOCore
 import NIOPosix
 import Testing
+import TestSupport
 @testable import PAPProtocol
 
 @Suite("Contents of print jobs", .timeLimit(.minutes(1)))
@@ -140,6 +141,19 @@ struct PrintJobContentTests {
         #expect(pages(page + "\n\u{0C}").map(\.count) == [66])
         // Without form feeds the pages hold 54 lines, as before.
         #expect(pages(page).map(\.count) == [54, 12])
+    }
+
+    @Test("Every separator in a job's title is replaced, also one with an accent", arguments: ["/", ":", "\\", "%"])
+    func titleSeparators(separator: String) throws {
+        let folder = try makeTempDir("titles")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let output = folder.appendingPathComponent("a/b", isDirectory: true)
+        let result = try PrintOutputBackend.process(
+            data: Data("%!PS\n".utf8), title: "..\(separator)\u{301}x", mode: .savePostScript(directory: output)
+        )
+        #expect(result.outputURL?.deletingLastPathComponent().standardizedFileURL.path == output.standardizedFileURL.path)
+        #expect(result.outputURL?.lastPathComponent.unicodeScalars.contains { separator.unicodeScalars.contains($0) } == false)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 1)
     }
 
     private enum TextPrinter: CaseIterable {
