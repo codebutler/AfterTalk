@@ -175,19 +175,27 @@ final class ChooserServers {
         return rows
     }
 
-    /// The saved server that has no row of its own because `server` is listed.
-    func savedServer(listedAs server: DiscoveredServer) -> SavedServer? {
-        saved.servers.first { discoveredServer(server, matchesSaved: $0) }
+    /// The saved entry of `server` itself. A server that only has the same name may be another one.
+    func savedServer(for server: DiscoveredServer) -> SavedServer? {
+        saved.servers.first { isAddress(of: server, savedIn: $0) && isInterface(of: server, savedIn: $0) }
     }
 
+    /// Whether `saved` needs no row of its own while `server` is listed. An equal name is enough, since a
+    /// Mac can have another node number after each start.
     private func discoveredServer(_ server: DiscoveredServer, matchesSaved saved: SavedServer) -> Bool {
-        guard saved.transportType == "ethertalk" else { return false }
-        let isSameInterface = saved.interface == server.interface
+        isInterface(of: server, savedIn: saved)
+            && (server.displayName.caseInsensitiveCompare(saved.name) == .orderedSame
+                || isAddress(of: server, savedIn: saved))
+    }
+
+    private func isAddress(of server: DiscoveredServer, savedIn saved: SavedServer) -> Bool {
+        saved.transportType == "ethertalk" && saved.host == "\(server.network).\(server.node).\(server.socket)"
+    }
+
+    private func isInterface(of server: DiscoveredServer, savedIn saved: SavedServer) -> Bool {
+        saved.interface == server.interface
             || !PeerAppleTalkNode.isPeerInterface(server.interface)
             && (saved.interface == nil || server.interface.isEmpty)
-        return isSameInterface
-            && (server.displayName.caseInsensitiveCompare(saved.name) == .orderedSame
-                || saved.host == "\(server.network).\(server.node).\(server.socket)")
     }
 
     private func slpServer(_ slp: SLPAFPServer, matchesSaved saved: SavedServer) -> Bool {

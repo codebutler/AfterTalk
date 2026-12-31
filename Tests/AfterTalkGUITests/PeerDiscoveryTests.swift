@@ -127,9 +127,13 @@ struct PeerDiscoveryTests {
                 interface: interface
             )
         }
-        app.savedServerStore.seedDemo([saved(on: bob)])
-        #expect(app.chooserServers.savedServer(listedAs: listed(on: bob))?.username == "bob")
-        #expect(app.chooserServers.savedServer(listedAs: listed(on: eve)) == nil)
+        let sameName = SavedServer(
+            name: "Bob's Mac", transportType: "ethertalk", host: "19606.236.250", port: 0,
+            interface: bob, isGuest: true, username: "", lastVolume: ""
+        )
+        app.savedServerStore.seedDemo([sameName, saved(on: bob)])
+        #expect(app.chooserServers.savedServer(for: listed(on: bob))?.username == "bob")
+        #expect(app.chooserServers.savedServer(for: listed(on: eve)) == nil)
 
         app.connectSavedServer(saved(on: bob))
         guard case .etherTalk(let interface, let found)? = app.login.server?.transport else {
