@@ -332,6 +332,12 @@ public actor AppleTalkPacketDispatcher {
         transactions[transactionID]?.assembler.missingBitmap
     }
 
+    /// Whether a response to `transactionID` can still arrive. False once the
+    /// transaction ended or the dispatcher stopped.
+    public func isTransactionPending(_ transactionID: UInt16) -> Bool {
+        transactions[transactionID] != nil
+    }
+
     /// Wait for the transaction's response, a request to resend (STS), or
     /// the timeout. The transaction stays registered after a timeout or a
     /// resend request (the requester retries it); a delivered response

@@ -60,6 +60,13 @@ void PlatinumSetColorScheme(
     uint8_t c3r, uint8_t c3g, uint8_t c3b,
     uint8_t c4r, uint8_t c4g, uint8_t c4b);
 
+// Whether the top-level window `name` is the one under the mouse pointer, in front of all others.
+// Stays true while an item of another window is active, as during a drag.
+#ifdef __cplusplus
+extern "C"
+#endif
+bool PlatinumIsWindowUnderPointer(const char* name);
+
 // Check if the current ImGui window is focused (per-viewport)
 // Used by CDEF renderers to draw inactive state for unfocused windows
 #ifdef __cplusplus

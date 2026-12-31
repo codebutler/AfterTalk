@@ -192,6 +192,18 @@ public struct DecodedAppleTalkPacket: Identifiable, Sendable {
         Self.formatHexDump(rawPayload, bytesPerLine: bytesPerLine, redactedRanges: redactedByteRanges)
     }
 
+    /// `rawPayload` with every byte in `redactedByteRanges` set to zero, for sending a packet to
+    /// someone who may see the traffic but not the passwords in it. Length and layout are kept, so
+    /// the receiver can still decode it.
+    public var redactedPayload: Data {
+        guard !redactedByteRanges.isEmpty else { return rawPayload }
+        var bytes = [UInt8](rawPayload)
+        for range in redactedByteRanges {
+            for index in range.clamped(to: 0..<bytes.count) { bytes[index] = 0 }
+        }
+        return Data(bytes)
+    }
+
     /// Format arbitrary bytes as an offset + hex + ASCII dump, masking specified ranges.
     public static func formatHexDump(
         _ data: Data,

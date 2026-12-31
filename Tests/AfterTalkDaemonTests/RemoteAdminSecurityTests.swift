@@ -7,6 +7,7 @@
 #if !os(WASI)
 
 import AFPProtocol
+import AppleTalkCore
 import AppleTalkP2P
 import Crypto
 import Foundation
@@ -18,6 +19,39 @@ import NIOPosix
 import Shared
 import Testing
 @testable import AfterTalkDaemon
+
+@Suite("Remote admin: hostile and sensitive values")
+struct RemoteAdminValueTests {
+    @Test("Dates decode over the whole range of CBOR integers", arguments: [
+        ([0x00], 0), ([0x20], -1), ([0x3B] + [UInt8](repeating: 0xFF, count: 8), -18_446_744_073_709_551_616),
+    ] as [([UInt8], Double)])
+    func dates(bytes: [UInt8], seconds: Double) throws {
+        #expect(try CBORCodableDecoder().decode(Date.self, from: Data(bytes)).timeIntervalSince1970 == seconds)
+    }
+
+    @Test("Remote Packet Monitor packets carry no password")
+    func packetMonitorMasksPasswords() throws {
+        func pascal(_ string: String) -> [UInt8] { [UInt8(string.utf8.count)] + Array(string.utf8) }
+        var login: [UInt8] = [18] + pascal("AFPVersion 2.1") + pascal("Cleartxt Passwrd") + pascal("alice")
+        if login.count % 2 != 0 { login.append(0) }
+        login += Array("sesame77".utf8)
+        // ATP TReq, XO, with ASP Command (function 2) in the user bytes.
+        let atp: [UInt8] = [0x60, 0x01, 0x12, 0x34, 2, 1, 0, 0] + login
+        func decode(_ payload: Data) -> DecodedAppleTalkPacket {
+            AppleTalkPacketDecoder.decodeDatagram(AppleTalkDatagram(
+                sourceNet: 100, sourceNode: 2, sourceSocket: 251,
+                destinationNet: 100, destinationNode: 1, destinationSocket: 250, protocolType: 3, payload: payload
+            ))
+        }
+        let packet = decode(Data(atp))
+        try #require(packet.rawPayload.range(of: Data("sesame77".utf8)) != nil)
+
+        let item = TunneledPacketBatchItem(from: packet)
+        #expect(item.rawPayload.range(of: Data("sesame77".utf8)) == nil)
+        #expect(item.rawPayload.count == packet.rawPayload.count)
+        #expect(item.summary.contains("alice"))
+    }
+}
 
 private func makeTempDir() throws -> URL {
     let dir = FileManager.default.temporaryDirectory

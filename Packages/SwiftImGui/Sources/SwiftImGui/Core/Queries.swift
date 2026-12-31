@@ -45,7 +45,8 @@ public enum UI {
     }
 
     /// Returns the current mouse pointer position in the currently rendering window's ImGui
-    /// coordinate space even while the mouse button is held down from dragging in another window.
+    /// coordinate space even while the mouse button is held down from dragging in another window,
+    /// or `nil` if the pointer is elsewhere or another window is in front of this one there.
     @MainActor
     public static func pointerPositionInCurrentWindow() -> ImVec2? {
         if NativeWindowManager.shared.isEnabled {
@@ -54,7 +55,19 @@ public enum UI {
             }
             return NativeWindowManager.shared.pointerLocation(inWindowKey: curKey)
         }
-        return ImGui.GetMousePos()
+        let flags = Int32(ImGuiHoveredFlags_RootAndChildWindows.rawValue)
+            | Int32(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem.rawValue)
+        return ImGui.IsWindowHovered(flags) ? ImGui.GetMousePos() : nil
+    }
+
+    /// Whether the pointer is over the top-level window `key` (`"###<id>"`) and no other window
+    /// covers it there, also while a drag that began in another window holds the mouse button.
+    @MainActor
+    public static func isPointerOverWindow(key: String) -> Bool {
+        if NativeWindowManager.shared.isEnabled {
+            return NativeWindowManager.shared.pointerLocation(inWindowKey: key) != nil
+        }
+        return PlatinumIsWindowUnderPointer(key)
     }
 
     /// Returns the currently rendering top-level window's screen bounding rect in global screen
