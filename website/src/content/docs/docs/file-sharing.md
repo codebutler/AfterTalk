@@ -91,7 +91,7 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 
 Aging vintage Mac SCSI drives fail regularly. AfterTalk can automatically pull incremental backups from your classic Macs over AFP (AppleTalk or TCP/IP) into timestamped local snapshot folders while preserving 100% of data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates.
 
-1. Open **Settings → Backups**, click **Add Target…** (to create a custom target or import a saved server with its Keychain credentials), and choose the volume, local snapshot folder, schedule (**Manual Only**, **Hourly**, **Daily**, or **Weekly**), and optional retention count.
+1. Open **Settings → Backups**, click **Add…** (to create a custom target or import a saved server with its Keychain credentials), and choose the volume, local snapshot folder, schedule (**Manual Only**, **Hourly**, **Daily**, or **Weekly**), and optional retention count.
 2. Click **Start** to enable the background backup scheduler.
 3. Click **Activity…** (or **Network → Backup Activity…**) to inspect overdue warnings, watch live incremental transfers, trigger **Back Up Now**, and click **Reveal Snapshot** on any historical snapshot.
 
@@ -190,8 +190,9 @@ Inspect classic Mac documents, graphics, MacPaint art, HyperCard stacks, sounds,
 
 Select any item in the **File Browser** or **Disk Image Browser** and press **Space** (or choose **File → Quick Look** or right-click **Quick Look**) to open Finder-style Quick Look:
 
-- **Minimal draggable Platinum header strip:** Features a close box, **`◀ | ▶`** file-cycling buttons (**← / ↑** and **→ / ↓** keys also cycle while keeping selection in sync), the filename and metadata (index, dimensions, format, duration, or card number), and contextual actions (**100% / Fit**, **Export PNG**, **Play / Stop**, **Export WAV**, **Open in Browser**, **Extract… / Unpack… / Decode…**, **Export .txt**, **Resources**, or **Get Info**).
-- **Supported previews:** QuickDraw `PICT` v1/v2, **MacPaint (`PNTG`)**, **HyperCard (`STAK`)**, standard raster images (PNG, JPEG, GIF, WebP, BMP, TIFF), SimpleText `'TEXT'` + `'styl'` rich text, plain text (up to 256 KB with **Load All**), Classic Mac `'sfil'`/`'snd '` audio with live waveform, top-level listings for StuffIt / MacBinary / BinHex / Mac `.zip` / Classic HFS disk images, and a metadata info card for folders and binaries (with one-click access to the [3-pane Resource Fork Viewer](#3-pane-resource-fork-viewer--68k-disassembler) for icons and hex dumps).
+- **Minimal draggable Platinum header strip:** Features a close box, **`◀ | ▶`** file-cycling buttons (**← / ↑** and **→ / ↓** keys also cycle while keeping selection in sync), the filename and metadata (index, dimensions, format, duration, or card number), and contextual actions (**100% / Fit**, **Export PNG**, **Play / Stop**, **Export WAV**, **Open in Browser**, **Extract… / Unpack… / Decode…**, **Export .txt**, or **Resources**).
+- **Supported previews:** QuickDraw `PICT` v1/v2, **MacPaint (`PNTG`)**, **HyperCard (`STAK`)**, standard raster images (PNG, JPEG, GIF, WebP, BMP, TIFF), SimpleText `'TEXT'` + `'styl'` rich text (right-click and turn off **Fonts and Colors** to see it as plain text), plain text (up to 256 KB with **Load All**), Classic Mac `'sfil'`/`'snd '` audio with live waveform, top-level listings for StuffIt / MacBinary / BinHex / Mac `.zip` / Classic HFS disk images, and a metadata info card for folders and binaries (with one-click access to the [3-pane Resource Fork Viewer](#3-pane-resource-fork-viewer--68k-disassembler) for icons and hex dumps).
+- **Copy text:** Drag over text to select it, then press **⌘C** or right-click and choose **Copy**.
 - Press **Space** again or **Escape** to close Quick Look and return focus to the browser.
 
 ### MacPaint (`'PNTG'`) previewer
@@ -208,7 +209,7 @@ MacPaint (`'PNTG'`, `.pntg`/`.mpnt`/`.mac`, raw or MacBinary-wrapped) 576×720 1
 HyperCard 1.x and 2.x stacks (`'STAK'`, `.stak`/`.hc`/`.stack`, raw or MacBinary-wrapped) open in Quick Look with three tabs:
 
 - **Card:** Displays each card’s composited 1-bit WOBA background and card artwork with **Prev / Next** card navigation, an **Overlays** toggle (rendering classic buttons, checkboxes, radio buttons, and fields with resolved text), and **1:1 / Fit** scaling.
-- **Scripts:** Searchable 2-pane HyperTalk script inspector listing every scripted stack, background, card, button, and field with one-click **Copy**.
+- **Scripts:** Searchable 2-pane HyperTalk script inspector listing every scripted stack, background, card, button, and field, with text you can select and copy.
 - **Stack Info:** Inspects format version, creator/modifier builds, card dimensions, block/object counts, user level, and protection flags.
 - **Export:** Click **Export PNG** in the header strip to save the current card (honoring the **Overlays** toggle) or **Export .txt** to dump all HyperTalk scripts in the stack.
 
@@ -219,7 +220,7 @@ HyperCard 1.x and 2.x stacks (`'STAK'`, `.stak`/`.hc`/`.stack`, raw or MacBinary
 
 ### SimpleText & TeachText rich-text viewer
 
-When a `TEXT` document includes a `'styl'` (`StScrpRec`) resource, AfterTalk renders its classic typography directly: classic Font Manager IDs (Chicago, Charcoal, Geneva, Monaco, New York, Times, Helvetica, Courier, Palatino, Symbol, and more), **bold**, *italic*, underline, outline, shadow, and 48-bit `RGBColor` text inks (contrast-lifted in Dark Platinum). Toggle **Styled View**, switch character encoding (**Auto**, **MacRoman**, **UTF-8**), load files up to 16 MB, or click **Copy All**.
+When a `TEXT` document includes a `'styl'` (`StScrpRec`) resource, AfterTalk renders its classic typography directly: classic Font Manager IDs (Chicago, Charcoal, Geneva, Monaco, New York, Times, Helvetica, Courier, Palatino, Symbol, and more), **bold**, *italic*, underline, outline, shadow, and 48-bit `RGBColor` text inks (contrast-lifted in Dark Platinum). Select text and copy it with **⌘C** or the right-click menu, where you can also turn off **Fonts and Colors**.
 
 ![AfterTalk Content Viewer rendering a SimpleText styled document with Chicago, Helvetica, Geneva, and Monaco fonts, colors, underline, outline, and shadow](/AfterTalk/gui/light/viewer-simpletext.png)
 ![AfterTalk Content Viewer rendering a SimpleText styled document with Chicago, Helvetica, Geneva, and Monaco fonts, colors, underline, outline, and shadow](/AfterTalk/gui/dark/viewer-simpletext.png)

@@ -25,6 +25,8 @@ public struct SelectableList: UIComponent {
     private var _typeAheadLabels: ((Int) -> String?)?
     private var _sectionHeaderFont: UnsafeMutablePointer<ImFont>?
     private var _rowHeight: Float?
+    private var _rowInset: Float = 0
+    private var _centersRows = false
 
     public init(
         count: Int,
@@ -91,6 +93,20 @@ public struct SelectableList: UIComponent {
     public func rowHeight(_ height: Float) -> SelectableList {
         var copy = self
         copy._rowHeight = height
+        return copy
+    }
+
+    /// Space between the left edge and the content of a row. The highlight still starts at the edge.
+    public func rowInset(_ inset: Float) -> SelectableList {
+        var copy = self
+        copy._rowInset = inset
+        return copy
+    }
+
+    /// Puts a line of text in the middle of the row's height instead of at its top.
+    public func centersRows() -> SelectableList {
+        var copy = self
+        copy._centersRows = true
         return copy
     }
 
@@ -163,7 +179,7 @@ public struct SelectableList: UIComponent {
                         let textCol: ImU32 = winActive
                             ? ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue), 1.0)
                             : ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue), 1.0)
-                        let tx = floor(cursor.x)
+                        let tx = floor(cursor.x + _rowInset)
                         let innerTop = drawTop ? (y1 + 2.0) : (y1 + 1.0)
                         let innerBot = y2 - 2.0
                         let ty = floor(innerTop + (innerBot - innerTop - textSz.y) * 0.5)
@@ -296,6 +312,13 @@ public struct SelectableList: UIComponent {
                 // Render custom content on the same line as the selectable
                 // Classic Mac OS 9 Platinum: lists have no hover state; inactive selection dims text.
                 ImGui.SameLine(0, 0)
+                if _rowInset > 0 {
+                    ImGui.SetCursorPosX(ImGui.GetCursorPosX() + _rowInset)
+                }
+                if _centersRows {
+                    let gap = floor((minRowH - ImGui.GetTextLineHeight()) * 0.5)
+                    ImGui.SetCursorPosY(ImGui.GetCursorPosY() + gap)
+                }
                 let pushedSelColor = !disabled && isSelected
                 if pushedSelColor {
                     let selTextColor = UI.platinumRowTextColor(selected: true)

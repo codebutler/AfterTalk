@@ -184,7 +184,7 @@ public struct ActivePopupState {
 @MainActor
 private struct QueuedOverlay {
     enum Kind {
-        case menuPopup(rawId: String, anchor: ImVec2)
+        case menuPopup(rawId: String, anchor: ImVec2, padding: ImVec2?)
         case comboPopup(rawId: String, anchor: ImVec2, minWidth: Float, maxHeight: Float)
         case tooltip(anchor: ImVec2)
         case modal(
@@ -214,6 +214,9 @@ private struct QueuedOverlay {
 @MainActor
 public final class NativeWindowManager {
     public static let shared = NativeWindowManager()
+
+    /// Linux: called when the user comes back to the app from another one.
+    public var onAppActivated: (() -> Void)?
 
     /// Whether native multi-window mode is currently active.
     public private(set) var isEnabled: Bool = false
@@ -955,7 +958,13 @@ public final class NativeWindowManager {
     }
 
     /// Enqueues a menu popup's `@UIBuilder` content to be rendered in its dedicated native child popup window.
-    public func enqueueMenuPopup(id rawId: String, anchor: ImVec2? = nil, content: @escaping () -> Void) {
+    /// `padding` replaces the menu's own padding, for popups that hold text and buttons.
+    public func enqueueMenuPopup(
+        id rawId: String,
+        anchor: ImVec2? = nil,
+        padding: ImVec2? = nil,
+        content: @escaping () -> Void
+    ) {
         guard isEnabled, let parentKey = currentRenderingWindowKey else { return }
         let popupKey = makePopupKey(parentKey: parentKey, rawId: rawId)
         guard var state = activePopups[popupKey] else { return }
@@ -967,7 +976,7 @@ public final class NativeWindowManager {
         queuedOverlays.append(QueuedOverlay(
             overlayKey: popupKey,
             parentKey: parentKey,
-            kind: .menuPopup(rawId: rawId, anchor: state.anchor),
+            kind: .menuPopup(rawId: rawId, anchor: state.anchor, padding: padding),
             content: content
         ))
     }
@@ -1119,11 +1128,12 @@ public final class NativeWindowManager {
         guard let sharedFontAtlas else { return }
 
         switch overlay.kind {
-        case .menuPopup(_, let anchor):
+        case .menuPopup(_, let anchor, let padding):
             renderPopupOverlay(
                 overlayKey: overlay.overlayKey,
                 parentKey: overlay.parentKey,
                 anchor: anchor,
+                padding: padding,
                 isCombo: false,
                 isTooltip: false,
                 minWidth: 0,
@@ -1184,6 +1194,7 @@ public final class NativeWindowManager {
         overlayKey: String,
         parentKey: String,
         anchor: ImVec2,
+        padding: ImVec2? = nil,
         isCombo: Bool,
         isTooltip: Bool,
         minWidth: Float,
@@ -1289,6 +1300,9 @@ public final class NativeWindowManager {
                     ImGuiWindowFlags_NoMove.rawValue |
                     ImGuiWindowFlags_NoSavedSettings.rawValue
                 )
+                if let padding {
+                    CImGui_SetNextPopupPadding(padding)
+                }
                 if ImGui.BeginPopup(popupWindowId, menuFlags) {
                     if CImGui_IsCancelKeyPressed() {
                         ImGui.CloseCurrentPopup()

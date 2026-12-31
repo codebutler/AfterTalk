@@ -196,21 +196,17 @@ struct RouterActivityScreen: Screen {
 
     @UIBuilder private func renderRoutingTableTab() -> Void {
         let stats = router.snapshot.stats
-        GenevaScope {
-            Text("Forwarded: \(stats.totalForwarded), Dropped: \(stats.totalDropped), Hop Limit: \(stats.hopLimitDrops), No Route: \(stats.noRouteDrops), Local: \(stats.totalLocalDelivered)")
-        }
-        Spacing()
-
+        let listSize = ImVec2(-1, -24)
         let routes = router.snapshot.routes
         if routes.isEmpty {
-            ListWell("##router_act_routes_empty", size: ImVec2(-1, -4)) {
+            ListWell("##router_act_routes_empty", size: listSize) {
                 TextDisabled(router.isRunning ? "No routes learned yet." : "Start the router to view live routing table entries.")
             }
         } else {
             ListTable(
                 "##router_act_routes_table",
                 columns: 7,
-                size: ImVec2(-1, -4)
+                size: listSize
             ) {
                 TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 88)
                 TableSetupColumn("Phase", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 64)
@@ -262,6 +258,8 @@ struct RouterActivityScreen: Screen {
                 }
             }
         }
+        Spacing()
+        Caption("Forwarded: \(stats.totalForwarded), Dropped: \(stats.totalDropped), Hop Limit: \(stats.hopLimitDrops), No Route: \(stats.noRouteDrops), Local: \(stats.totalLocalDelivered)")
     }
 
     // MARK: - Tab 2: Zones

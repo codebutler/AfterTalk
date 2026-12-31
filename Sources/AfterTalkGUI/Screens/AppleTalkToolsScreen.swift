@@ -237,18 +237,14 @@ struct AppleTalkToolsScreen: Screen {
                     get: { inspector.selectedZoneIndex },
                     set: { newIdx in inspector.selectZone(at: newIdx) }
                 )
-                ListWell(
+                PlainList(
                     "##inspector_zones_list",
+                    count: zones.count,
+                    selection: zoneSelection,
                     size: ImVec2(zonePaneW, max(90, splitH - 20))
-                ) {
-                    ListFontScope {
-                        SelectableList(count: zones.count, selection: zoneSelection) { i in
-                            let opt = zones[i]
-                            Image(textureID: SystemIconTextures.shared.appleTalk16, size: ImVec2(14, 14))
-                            SameLine(spacing: 5)
-                            Text(opt.rowLabel)
-                        }
-                    }
+                ) { i in
+                    PlainListIcon(SystemIconTextures.shared.appleTalk16)
+                    Text(zones[i].rowLabel)
                 }
             }
 

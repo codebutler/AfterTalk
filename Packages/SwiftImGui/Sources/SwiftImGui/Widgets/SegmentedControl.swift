@@ -1,11 +1,13 @@
 import CImGui
 
-/// Fused bevel buttons: the one way to choose between a few views or modes with icons, where the current one
+/// Fused bevel buttons: the one way to choose between a few views or modes, where the current one
 /// stays pressed, or to step back and forward, where none does.
 public struct SegmentedControl: UIComponent {
     public enum Symbol {
         /// For a segment that isn't enabled, the grayed version of the icon.
         case icon(ImTextureID)
+        /// In the font around the control. Use `textSegmentSize` for a size that fits all texts.
+        case text(String)
         case arrowLeft
         case arrowRight
     }
@@ -42,6 +44,12 @@ public struct SegmentedControl: UIComponent {
         self.segmentSize = segmentSize
         self.iconSize = iconSize
         self.segments = segments
+    }
+
+    /// Size of segments that hold these texts, in the current font.
+    public static func textSegmentSize(_ texts: [String]) -> ImVec2 {
+        let width = texts.map { ImGui.CalcTextSize($0).x }.max() ?? 0
+        return ImVec2((width + 24).rounded(.up), 20)
     }
 
     public func render() {
@@ -122,6 +130,16 @@ public struct SegmentedControl: UIComponent {
             let iy = (y0 + (y1 - y0 - iconSize) * 0.5).rounded() + shift
             let tint: ImU32 = isActive && isEnabled ? 0xFFFFFFFF : 0x99FFFFFF
             CImGui_DrawListAddImage(dl, icon, ix, iy, ix + iconSize, iy + iconSize, tint)
+        case .text(let text):
+            let color = UI.colorU32(ImGuiCol(
+                isActive && isEnabled ? ImGuiCol_Text.rawValue : ImGuiCol_TextDisabled.rawValue
+            ))
+            let textSize = ImGui.CalcTextSize(text)
+            let position = ImVec2(
+                ((x0 + x1 - textSize.x) * 0.5).rounded(.down) + shift,
+                ((y0 + y1 - textSize.y) * 0.5).rounded(.down) + shift
+            )
+            text.withCString { dl.pointee.AddText(position, color, $0, nil) }
         case .arrowLeft, .arrowRight:
             let color = UI.colorU32(ImGuiCol(
                 isActive && isEnabled ? ImGuiCol_Text.rawValue : ImGuiCol_TextDisabled.rawValue

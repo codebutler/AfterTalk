@@ -62,6 +62,14 @@
           "slug": "wizard-file-sharing",
           "theme": "light"
         },
+        "04b-wizard-help.png": {
+          "slug": "wizard-help",
+          "theme": "light"
+        },
+        "04b-wizard-help-dark.png": {
+          "slug": "wizard-help",
+          "theme": "dark"
+        },
         "05-wizard-printing.png": {
           "slug": "wizard-printing",
           "theme": "light"
@@ -900,6 +908,14 @@
       "slug": "wizard-file-sharing",
       "category": "Setup Assistant",
       "title": "Setup Assistant — File Sharing (AppleShare)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "wizard-help": {
+      "slug": "wizard-help",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — Help Pop-up",
       "sources": [
         "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
       ]

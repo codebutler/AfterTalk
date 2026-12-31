@@ -9,7 +9,7 @@
 // - Card-by-card navigation (`Prev` / `Next` + `Card X of Y` + card title)
 // - Composite 1-bit WOBA background + card bitmap with toggleable field/button overlays
 // - Read-only 2-pane HyperTalk script inspector (Stack, Backgrounds, Cards, Buttons, Fields)
-// - 1-click Copy Script, Export Card PNG, and Export All Scripts (.txt) via `PlatformBridge`
+// - Selectable script text, Copy Script in its right-click menu, Export Card PNG, and Export All Scripts (.txt) via `PlatformBridge`
 
 import Foundation
 import CImGui
@@ -207,6 +207,12 @@ struct HyperCardQuickLookView: UIComponent {
         }
     }
 
+    private static func listLabel(for entry: HyperCardScriptEntry) -> String {
+        if entry.ownerKind == "Stack" { return "Stack Script (\(entry.lineCount)L)" }
+        return entry.ownerName.isEmpty
+            ? "\(entry.ownerKind) #\(entry.ownerID)" : "\(entry.ownerKind): \(entry.ownerName)"
+    }
+
     // MARK: - Tab 1: Read-Only HyperTalk Script Inspector
 
     @UIBuilder private func renderScriptsTab() -> Void {
@@ -220,69 +226,26 @@ struct HyperCardQuickLookView: UIComponent {
                 let codeW = max(140, avail.x - listW - 8)
                 let paneH = max(100, avail.y)
 
-                // Left pane: standard Classic Mac Platinum single-column Table of scripted objects
                 let selIdx = max(0, min(scripts.count - 1, Int(controller.hyperCardSelectedScriptIndex)))
-                ListTable(
-                    "##hc_script_table",
-                    columns: 1,
+                PlainList(
+                    "##hc_script_list",
+                    count: scripts.count,
+                    selection: controller.$hyperCardSelectedScriptIndex,
                     size: ImVec2(listW, paneH)
-                ) { [self] in
-                    TableSetupColumn(
-                        "Script",
-                        flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                        initWidthOrWeight: 1.0
-                    )
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
-
-                    ForEachIndex(0..<scripts.count) { i in
-                        let entry = scripts[i]
-                        let isSelected = (i == selIdx)
-                        let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
-                        let label: String = if entry.ownerKind == "Stack" {
-                            "Stack Script (\(entry.lineCount)L)"
-                        } else if !entry.ownerName.isEmpty {
-                            "\(entry.ownerKind): \(entry.ownerName)"
-                        } else {
-                            "\(entry.ownerKind) #\(entry.ownerID)"
-                        }
-
-                        ListTableRow(selected: isSelected)
-
-                        TableNextColumn()
-                        Selectable(
-                            "##hc_script_row_\(i)",
-                            selected: .constant(isSelected),
-                            flags: ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue
-                            )
-                        ) { [self] in
-                            controller.hyperCardSelectedScriptIndex = Int32(i)
-                        }
-                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-                        SameLine(spacing: 0)
-                        Text(label)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                    }
+                ) { i in
+                    Text(Self.listLabel(for: scripts[i]))
                 }
+                .typeAheadLabels { i in Self.listLabel(for: scripts[i]) }
 
                 SameLine(spacing: 8)
 
                 let selected = scripts[selIdx]
 
-                // Right pane: header + Copy button + syntax-highlighted read-only HyperTalk source well
+                // Right pane: header + syntax-highlighted read-only HyperTalk source well
                 Group {
                     let cardSuffix = selected.cardIndex.map { ", Card \($0 + 1)" } ?? ""
                     Text("\(selected.displayTitle)\(cardSuffix)").alignTextToFramePadding()
-                    let copyBtnW: Float = 58
-                    SameLine(offsetFromStartX: max(120, codeW - copyBtnW))
                     let scriptCopy = selected.script
-                    Button("Copy##hc_copy_script", size: ImVec2(copyBtnW, 0)) {
-                        PlatformBridge.copyToClipboard(scriptCopy)
-                    }
 
                     let codeH = max(60, paneH - 28)
                     let isDark = UI.isDarkMode

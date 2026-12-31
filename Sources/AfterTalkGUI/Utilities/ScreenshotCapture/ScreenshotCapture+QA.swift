@@ -239,7 +239,7 @@ extension ScreenshotCapture {
             if let existing = try? Data(contentsOf: URL(fileURLWithPath: "\(demoRoot)/Read Me First")), !existing.isEmpty {
                 return existing
             }
-            return demoReadmeText.data(using: .macOSRoman) ?? Data(demoReadmeText.utf8)
+            return MacRomanCodec.encodeWithReplacement(demoReadmeText)
         }()
 
         let baseDate = Date(timeIntervalSince1970: 943_920_000) // Nov 30, 1999 (Mac OS 9 era!)

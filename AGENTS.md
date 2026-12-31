@@ -241,9 +241,14 @@ chore: prune stale screenshot fixtures
 | Window, dialog | `Window(style:)`; `PopupModal` for a dialog inside a window | Title bar, close box, 12pt dialog padding, fixed or resizable size |
 | Alert (question, warning, error) | `Alert`, shown by `AlertWindow` or `AlertModal` | Icon, button order, Cancel as the default next to a risky action |
 | Dialog buttons | `DialogButtonBar` with `DialogButton`s | Spacing, default ring, Return and Escape |
-| Toolbar button, segmented switch, stepper | `PlatinumBevelButton`, `SegmentedControl` | Bevels, pressed and disabled looks, icon, arrow and menu |
+| Small button (banner, Quick Look title bar) | `CompactButton` | Geneva label, height, smallest width, spacing |
+| Banner | `PlatinumBanner` | Etched strip, icon, text, buttons at the right |
+| Toolbar button, segmented switch, stepper | `PlatinumBevelButton`, `SegmentedControl` | Bevels, pressed and disabled looks, icon or short text, arrow and menu |
 | List with columns | `ListTable` with `ListTableRow` | Header, sorting, row height, selection and stripes |
+| List without columns | `PlainList`, with `PlainListIcon` before the text | Geneva rows, spacing, a highlight that reaches the border, the text for an empty list |
+| Buttons below a list | `ListButtonBar` | Add..., Edit..., Remove in this order at the left, others at the right |
 | Text field | `InputText`, `InputTextMultiline`, with `hint:` for the gray text | Well, focus ring, placeholder |
+| Text to read and copy | `SelectableText`; `HighlightedTextView` for code | Drag, double click and Shift-click to select, Cmd+C, Cmd+A, right-click menu with Copy, so no Copy button |
 | Label and value | `FieldLabel`, `LabelValueRow` | Small Charcoal label, right-aligned, Geneva value |
 | Error under a field | `ErrorText` | Small Stop icon with black Geneva text |
 | Status light | `StatusDot`, or `StatusDot.draw` on a `Canvas` | Pixel shape and colors |

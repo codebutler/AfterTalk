@@ -66,7 +66,6 @@ struct RemoteFolderBrowserDialog: Screen {
 
             // Top path bar with Up button and current remote path
             let upBtnW: Float = 54
-            let refreshBtnW: Float = 72
             BeginDisabled(browser.parentPath == nil || browser.isLoading) {
                 Button("Up", size: ImVec2(upBtnW, 0)) { [self] in
                     if let parent = browser.parentPath {
@@ -76,19 +75,13 @@ struct RemoteFolderBrowserDialog: Screen {
                 }
             }
             SameLine(spacing: 8)
-            SetNextItemWidth(max(180, innerW - upBtnW - refreshBtnW - 16))
+            SetNextItemWidth(max(180, innerW - upBtnW - 8))
             let pathBinding = Binding<String>(get: { browser.currentPath }, set: { _ in })
             InputText(
                 "##remote_browser_path",
                 text: pathBinding,
                 flags: ImGuiInputTextFlags(ImGuiInputTextFlags_ReadOnly.rawValue)
             )
-            SameLine(spacing: 8)
-            BeginDisabled(browser.isLoading) {
-                Button("Refresh", size: ImVec2(refreshBtnW, 0)) { [self] in
-                    appState.remoteHost.refreshFolderListing(path: browser.currentPath)
-                }
-            }
 
             Spacing()
 
@@ -169,34 +162,27 @@ struct RemoteFolderBrowserDialog: Screen {
                 ErrorText(browser.errorMessage)
             }
 
-            // Clean bottom-right Platinum dialog button bar:
-            // - Subfolder selected: `Cancel` + default `Open`
-            // - No subfolder selected: `Cancel` + default `Choose`
-            if let folder = selectedSubfolder {
-                DialogButtonBar(
-                    trailing: [
-                        DialogButton("Cancel", minWidth: 80) {
-                            browser.isOpen = false
-                        },
-                        DialogButton("Open", minWidth: 88, enabled: !browser.isLoading, isDefault: true) { [self] in
+            // The default button opens the selected folder, or chooses the one shown.
+            DialogButtonBar(
+                leading: [
+                    DialogButton("Refresh", minWidth: 80, enabled: !browser.isLoading) { [self] in
+                        appState.remoteHost.refreshFolderListing(path: browser.currentPath)
+                    },
+                ],
+                trailing: [
+                    DialogButton("Cancel", minWidth: 80) {
+                        browser.isOpen = false
+                    },
+                    selectedSubfolder.map { folder in
+                        DialogButton("Open", minWidth: 96, enabled: !browser.isLoading, isDefault: true) { [self] in
                             openSubfolder(folder)
-                        },
-                    ],
-                    width: innerW
-                )
-            } else {
-                DialogButtonBar(
-                    trailing: [
-                        DialogButton("Cancel", minWidth: 80) {
-                            browser.isOpen = false
-                        },
-                        DialogButton("Choose", minWidth: 96, enabled: !browser.isLoading, isDefault: true) { [self] in
-                            chooseCurrentFolder()
-                        },
-                    ],
-                    width: innerW
-                )
-            }
+                        }
+                    } ?? DialogButton("Choose", minWidth: 96, enabled: !browser.isLoading, isDefault: true) { [self] in
+                        chooseCurrentFolder()
+                    },
+                ],
+                width: innerW
+            )
         }
     }
 

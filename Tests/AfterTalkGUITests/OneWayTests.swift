@@ -50,6 +50,20 @@ struct OneWayTests {
             useInstead: "ListTable"
         ),
         Rule(
+            element: "List without columns",
+            banned: [" SelectableList("],
+            // The Chooser and the Settings sidebar have rows of their own: big icons, sections, badges.
+            allowedFiles: ["SelectableList.swift", "PlatinumLists.swift", "ChooserScreen.swift", "SettingsScreen.swift"],
+            useInstead: "PlainList"
+        ),
+        Rule(
+            element: "Buttons below a list",
+            banned: ["Button(\"Add...", "Button(\"Edit..."],
+            // One has its list's buttons in the dialog's own button row, the other edits a single line.
+            allowedFiles: ["HostSwitcherDialog.swift", "SettingsNetBootTab.swift"],
+            useInstead: "ListButtonBar"
+        ),
+        Rule(
             element: "Text field",
             banned: ["ImGui.InputText"],
             allowedFiles: ["InputText.swift", "CodeEditor.swift"],

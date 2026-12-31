@@ -132,18 +132,19 @@ struct NetworkMapDropDialogs: Screen {
 
                 Spacing()
 
-                ListWell(
+                PlainList(
                     "##nm_drop_vol_list",
+                    count: picker.candidateSessions.count,
+                    selection: picker.$selectedIndex,
                     size: ImVec2(contentW, 132)
-                ) {
-                    SelectableList(count: picker.candidateSessions.count, selection: picker.$selectedIndex) { i in
-                        let sess = picker.candidateSessions[i]
-                        let subtitle = sess.windowTitle == sess.volumeName
-                            ? sess.volumeName
-                            : "\(sess.volumeName) — \(sess.windowTitle)"
-                        Text(subtitle)
-                    }
+                ) { i in
+                    let sess = picker.candidateSessions[i]
+                    PlainListIcon(SystemIconTextures.shared.volume16)
+                    Text(sess.windowTitle == sess.volumeName
+                        ? sess.volumeName
+                        : "\(sess.volumeName) — \(sess.windowTitle)")
                 }
+                .typeAheadLabels { i in picker.candidateSessions[i].volumeName }
 
                 DialogButtonBar(
                     trailing: [

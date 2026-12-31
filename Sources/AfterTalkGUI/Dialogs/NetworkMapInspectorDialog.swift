@@ -112,7 +112,7 @@ struct NetworkMapInspectorDialog: Screen {
                     ? customTex
                     : NetworkMapView.iconTexture(for: node.icon, dark: isDark)
                 let hasIcon = iconTex != ImTextureID_Invalid
-                let subtitle = headerSubtitle(for: node, info: liveInfo)
+                let subtitle = headerSubtitle(for: node)
                 let showDeepProbeButton = shouldOfferDeepProbe(for: node, info: liveInfo)
                 let actions = parityActions(for: node, info: liveInfo, layout: layout)
                 let isProbing = liveInfo?.isProbing == true
@@ -174,7 +174,8 @@ struct NetworkMapInspectorDialog: Screen {
                             }
                         }
                         if showDeepProbeButton {
-                            MenuItem("Deep Probe...") {
+                            let isProbingDeep = liveInfo?.stage == .probingDeep
+                            MenuItem(isProbingDeep ? "Probing System..." : "Deep Probe...", enabled: !isProbingDeep) {
                                 state.promptOrRunDeepProbeForInspector(for: node)
                             }
                         }
@@ -210,10 +211,9 @@ struct NetworkMapInspectorDialog: Screen {
                 // 3. System & Software progressive group box (Mac/workstation devices)
                 if node.kind.isDevice && !node.isDedicatedPrinter && (!sysRows.isEmpty || showDeepProbeButton) {
                     Dummy(size: ImVec2(0, 4))
-                    PlatinumGroupBox("System & Software", width: contentWidth - 4) { [self] in
+                    PlatinumGroupBox("System & Software", width: contentWidth - 4) {
                         let innerLeftX = UI.cursorPos.x
                         let labelRightX = innerLeftX + widestLabel + 4
-                        let valueX = labelRightX + 8
                         if !sysRows.isEmpty {
                             ForEachIndex(sysRows.indices) { i in
                                 let row = sysRows[i]
@@ -221,27 +221,11 @@ struct NetworkMapInspectorDialog: Screen {
                             }
                         } else {
                             WithFont(valueFont) {
-                                TextDisabled("Authenticate with ANA or Program Linking to inspect OS, hardware, volumes, and running apps.")
+                                TextDisabled("Choose Deep Probe from the Actions menu to see the system, hardware, volumes and running apps.")
                             }
                         }
-                        if showDeepProbeButton {
-                            Dummy(size: ImVec2(0, 4))
-                            SetCursorPosX(valueX)
-                            let isDeepBusy = liveInfo?.stage == .probingDeep
-                            BeginDisabled(isDeepBusy) {
-                                Button(
-                                    isDeepBusy ? "Probing System...###nm_deep_probe" : "Deep Probe...###nm_deep_probe",
-                                    size: ImVec2(126, 0)
-                                ) { [self] in
-                                    state.promptOrRunDeepProbeForInspector(for: node)
-                                }
-                            }
-                            if !inspector.deepError.isEmpty {
-                                SameLine(spacing: 8)
-                                WithFont(valueFont) {
-                                    TextDisabled(inspector.deepError).alignTextToFramePadding()
-                                }
-                            }
+                        if !inspector.deepError.isEmpty {
+                            ErrorText(inspector.deepError)
                         }
                     }
                 }
@@ -456,7 +440,7 @@ struct NetworkMapInspectorDialog: Screen {
 
     // MARK: - Section Builders
 
-    private func headerSubtitle(for node: NetworkMapNode, info: RemoteHostInfo?) -> String? {
+    private func headerSubtitle(for node: NetworkMapNode) -> String? {
         switch node.kind {
         case .hub:
             return "Local AfterTalk Host, This Computer"
@@ -473,22 +457,8 @@ struct NetworkMapInspectorDialog: Screen {
         case .arapClient:
             return "\(node.connectionStateLabel ?? "ARAP") Dial-In Client"
         case .localDevice, .remoteDevice:
-            if let liveSub = info?.meaningfulHeaderSubtitle, !liveSub.isEmpty {
-                return liveSub
-            }
-            if node.isDedicatedPrinter {
-                return "AppleTalk Printer"
-            }
-            if let os = node.osVersion, !os.isEmpty {
-                if let model = node.machineType, !model.isEmpty {
-                    return "\(model), \(os)"
-                }
-                return os
-            }
-            if let model = node.machineType, !model.isEmpty {
-                return model
-            }
-            return nil
+            // The System & Software box lists the system and the model.
+            return node.isDedicatedPrinter ? "AppleTalk Printer" : nil
         }
     }
 
