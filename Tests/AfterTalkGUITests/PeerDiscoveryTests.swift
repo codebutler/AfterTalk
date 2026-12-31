@@ -3,11 +3,12 @@
 //
 // The file servers of connected peers in the Chooser (docs/P2P_PROTOCOL.md §7.2).
 
+import AFPSession
 import AppleTalkCore
 import Foundation
 import Testing
 @testable import AfterTalkGUI
-@testable import AppleTalkP2P
+import AppleTalkP2P
 
 @MainActor
 @Suite("Peers in the Chooser", .serialized, .timeLimit(.minutes(1)))
@@ -38,8 +39,12 @@ struct PeerDiscoveryTests {
         let bob = await manager(bobID, hub, net)
         await alice.start()
         await bob.start()
+        PeerAppleTalkNode.owner = { alice.peerID(at: $0) }
         PeerAppleTalkNode.host = try await alice.startAppleTalkNode()
-        defer { PeerAppleTalkNode.host = nil }
+        defer {
+            PeerAppleTalkNode.host = nil
+            PeerAppleTalkNode.owner = nil
+        }
         let server = try await bob.startAppleTalkNode().openSocket(P2PManager.afpSocket)
         try server.registerNBPName(object: "Bob's Mac", type: "AFPServer", zone: "*")
 
@@ -58,8 +63,26 @@ struct PeerDiscoveryTests {
         browser.lookUpPeersAgain()
         try await poll("the server is listed") { !browser.afpServers.isEmpty }
         #expect(browser.afpServers.map(\.object) == ["Bob's Mac"])
-        #expect(browser.afpServers.first?.interface == PeerAppleTalkNode.interface)
+        #expect(browser.afpServers.first?.interface == PeerAppleTalkNode.interface(ofPeer: bobID.peerID))
         #expect(browser.afpServers.first?.network == bobID.defaultVirtualNetwork)
+
+        // A connection opened for Bob sends to nobody else.
+        let bobsAddress = AppleTalkAddress(network: bobID.defaultVirtualNetwork, node: bobID.defaultVirtualNode, socket: 250)
+        for (peer, reaches) in [(bobID.peerID, true), ("e4e", false)] {
+            let opened = try AppleTalkDatagramOpener.make(
+                transport: AppleTalkDatagramOpener.resolveTransport(interface: PeerAppleTalkNode.interface(ofPeer: peer)),
+                replySocket: 0x90
+            ).io
+            do {
+                try await opened.sendDDP(
+                    destination: bobsAddress, sourceSocket: 0x90, protocolType: DDPConstants.protocolAEP, payload: Data([1])
+                )
+                #expect(reaches)
+            } catch PeerAppleTalkError.notConnected {
+                #expect(!reaches)
+            }
+            await opened.close()
+        }
 
         await bob.stop()
         browser.lookUpPeersAgain()
@@ -76,39 +99,33 @@ struct PeerDiscoveryTests {
         #expect(NetworkInterfaceDisplay.shortLabel(for: PeerAppleTalkNode.interface) == "Peers")
     }
 
-    @Test("A saved peer server connects only to the peer that it was saved for, and never over a network interface")
+    @Test("A saved peer server belongs to one peer, whoever has its address, and is not used over a network interface")
     func savedServer() throws {
         let app = AppState(isInteractiveMockMode: true)
-        let manager = try #require(app.p2pService.manager)
         let address = AppleTalkAddress(network: 19606, node: 235, socket: 250)
-        let selection = ServerSelection(
-            name: "Bob's Mac", transport: .etherTalk(interface: PeerAppleTalkNode.interface, address: address)
-        )
-        let saved = SavedServer(
-            name: "Bob's Mac", transportType: "ethertalk", host: "19606.235.250", port: 0,
-            interface: PeerAppleTalkNode.savedInterface(ofPeer: "b0b"), isGuest: false, username: "bob", lastVolume: ""
-        )
-        #expect(NetworkInterfaceDisplay.shortLabel(for: saved.interface ?? "") == "Peers")
-
-        // Bob is not connected, then Eve has the address that Bob had.
-        for owner in [nil, "e4e"] {
-            if let owner {
-                manager.peerOriginTable.setServiceRanges([AppleTalkNetworkRange(start: 19606, end: 19606)], for: owner)
-            }
-            app.connectSavedServer(saved)
-            #expect(app.login.server == nil)
-            #expect(!app.matchesSavedServer(saved, selection: selection))
+        func matches(_ interface: String, _ saved: SavedServer) -> Bool {
+            app.matchesSavedServer(saved, selection: ServerSelection(
+                name: "Bob's Mac", transport: .etherTalk(interface: interface, address: address)
+            ))
         }
+        func saved(on interface: String?) -> SavedServer {
+            SavedServer(
+                name: "Bob's Mac", transportType: "ethertalk", host: "19606.235.250", port: 0,
+                interface: interface, isGuest: false, username: "bob", lastVolume: ""
+            )
+        }
+        let (bob, eve) = (PeerAppleTalkNode.interface(ofPeer: "B0B"), PeerAppleTalkNode.interface(ofPeer: "e4e"))
+        #expect(NetworkInterfaceDisplay.shortLabel(for: bob) == "Peers")
+        #expect(matches(bob, saved(on: bob)))
+        #expect(!matches(eve, saved(on: bob)))
+        #expect(!matches(eve, saved(on: nil)))
 
-        manager.peerOriginTable.remove(peerID: "e4e")
-        manager.peerOriginTable.setServiceRanges([AppleTalkNetworkRange(start: 19606, end: 19606)], for: "B0B")
-        #expect(app.matchesSavedServer(saved, selection: selection))
-        app.connectSavedServer(saved)
+        app.connectSavedServer(saved(on: bob))
         guard case .etherTalk(let interface, let found)? = app.login.server?.transport else {
             Issue.record("No login window for the server")
             return
         }
-        #expect(interface == PeerAppleTalkNode.interface)
+        #expect(interface == bob)
         #expect(found == address)
     }
 

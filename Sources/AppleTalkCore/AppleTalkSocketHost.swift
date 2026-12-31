@@ -473,6 +473,7 @@ public final class AppleTalkHostSocket: AppleTalkServerSocket, AppleTalkSelfAddr
     private let lock = FrameDeviceLock()
     private var address: AppleTalkAddress
     private var pacer = BurstPacer()
+    private var destinationCheck: (@Sendable (AppleTalkAddress) throws -> Void)?
 
     fileprivate init(host: AppleTalkSocketHost, number: UInt8, address: AppleTalkAddress, capacity: Int) {
         self.host = host
@@ -494,6 +495,16 @@ public final class AppleTalkHostSocket: AppleTalkServerSocket, AppleTalkSelfAddr
         lock.withLock { address = AppleTalkAddress(network: node.network, node: node.node, socket: number) }
     }
 
+    /// Calls `check` before each datagram is sent, which is not sent if it throws.
+    func setDestinationCheck(_ check: @escaping @Sendable (AppleTalkAddress) throws -> Void) {
+        lock.withLock { destinationCheck = check }
+    }
+
+    private func checkSending(to destination: AppleTalkAddress) throws {
+        guard !isClosed else { throw AppleTalkIOError.deviceClosed }
+        try lock.withLock { destinationCheck }?(destination)
+    }
+
     // MARK: AppleTalkDatagramIO
 
     /// The host has opened the transport already.
@@ -511,7 +522,7 @@ public final class AppleTalkHostSocket: AppleTalkServerSocket, AppleTalkSelfAddr
     public func sendDDP(
         destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data
     ) async throws {
-        guard !isClosed else { throw AppleTalkIOError.deviceClosed }
+        try checkSending(to: destination)
         try await host.io.sendDDP(
             destination: destination, sourceSocket: number, protocolType: protocolType, payload: payload
         )
@@ -520,7 +531,7 @@ public final class AppleTalkHostSocket: AppleTalkServerSocket, AppleTalkSelfAddr
     public func sendDDPBatch(
         destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]
     ) async throws {
-        guard !isClosed else { throw AppleTalkIOError.deviceClosed }
+        try checkSending(to: destination)
         try await host.io.sendDDPBatch(
             destination: destination, sourceSocket: number, protocolType: protocolType, payloads: payloads
         )
@@ -529,7 +540,7 @@ public final class AppleTalkHostSocket: AppleTalkServerSocket, AppleTalkSelfAddr
     public func sendDDPReplies(
         destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
     ) async throws {
-        guard !isClosed else { throw AppleTalkIOError.deviceClosed }
+        try checkSending(to: destination)
         try await host.io.sendReply(
             payloads, to: destination, from: number, protocolType: protocolType, replyingTo: hardwareAddress
         )

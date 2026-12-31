@@ -159,7 +159,7 @@ public enum AppleTalkDatagramOpener {
             throw ServiceFactoryError.discoveryNotSupported
 
         case .etherTalk where PeerAppleTalkNode.isPeerInterface(interface):
-            io = try PeerAppleTalkNode.openSocket(preferring: replySocket)
+            io = try PeerAppleTalkNode.openSocket(preferring: replySocket, interface: interface)
 
         case .etherTalk:
             if mode == .xpc {
@@ -508,10 +508,10 @@ private struct NetworkServiceFactory: ServiceFactory {
                 "An AppleTalk server needs an address of the form net.node.socket."
             )
         }
-        if PeerAppleTalkNode.isPeerInterface(transport.appleTalkInterface ?? "") {
+        if let interface = transport.appleTalkInterface, PeerAppleTalkNode.isPeerInterface(interface) {
             return AppleTalkTransport(
                 interface: PeerAppleTalkNode.interface, serverSLS: serverAddress, sharesLink: true,
-                ioFactory: { try PeerAppleTalkNode.openSocket() }
+                ioFactory: { try PeerAppleTalkNode.openSocket(interface: interface) }
             )
         }
         // The macOS helper delivers only what arrives at this socket, so the session has to use it too.

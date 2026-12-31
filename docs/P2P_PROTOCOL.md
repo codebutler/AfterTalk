@@ -778,7 +778,7 @@ When a peer has any non-identity alias (`!alias.isIdentity`):
 A native node opens sockets on its P2P link through one `AppleTalkSocketHost` (`P2PManager.startAppleTalkNode()`), the only reader of `P2PAppleTalkService`. It needs no network interface, no raw packet access, and no LAN bridge. In a program that runs Peer Sharing, the interface name `p2p` stands for this node (`PeerAppleTalkNode`):
 
 - **File server:** `AFPServerCore` listens on DDP socket `250` of the node, in addition to its other transports (also when it otherwise serves TCP only), and the node answers NBP lookups for `<server>:AFPServer@<zone>`. The server information that it sends to peers does not contain its TCP address.
-- **Chooser:** sends NBP `LkUp` for `=:AFPServer@*` to all connected peers, whatever zone is selected, and again when a peer connects or leaves. AFP connections open a dynamic socket on the node.
+- **Chooser:** sends NBP `LkUp` for `=:AFPServer@*` to all connected peers, whatever zone is selected, and again when a peer connects or leaves. AFP connections open a dynamic socket on the node. The Chooser, saved servers and backups name the server's peer as well (`p2p:<peer ID>`). A socket opened with such a name sends only to that peer, so a login never goes to another peer that has the same address later.
 - **Permissions:** A peer's permissions cover what it may use here, not what this node uses at the peer. `P2PAppleTalkService` therefore always accepts NBP `LkUp-Reply`, and ATP to a socket from which this node sent the peer an ASP `GetStatus` or `OpenSess` or a PAP `OpenConn` or `SendStatus`.
 
 The browser build has its own node (`WASIVirtualEnvironment`), which passes datagrams between the peers and its virtual network.

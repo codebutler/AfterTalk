@@ -8,7 +8,6 @@ import SwiftImGui
 import AfterTalkClient
 import AFPProtocol
 import AppleTalkCore
-import AppleTalkP2P
 import ClassicMacArchives
 import PAPProtocol
 import Shared
@@ -54,9 +53,7 @@ extension AppState {
             transportType = "ethertalk"
             host = "\(addr.network).\(addr.node).\(addr.socket)"
             port = 0
-            // Without a known owner, the entry cannot be connected again.
-            iface = PeerAppleTalkNode.isPeerInterface(i)
-                ? p2pService.manager?.peerID(at: addr).map(PeerAppleTalkNode.savedInterface(ofPeer:)) ?? i : i
+            iface = i
         case .ltoUDP(let group, let p, let addr):
             transportType = "ltoudp"
             host = "\(addr.network).\(addr.node).\(addr.socket)"
@@ -115,10 +112,8 @@ extension AppState {
                 && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
             if !addrMatches { return false }
             if PeerAppleTalkNode.isPeerInterface(iface) {
-                // Another peer at the same address must not get this one's password.
-                guard let savedInterface = saved.interface,
-                      let peer = PeerAppleTalkNode.peerID(inSavedInterface: savedInterface) else { return false }
-                return p2pService.manager?.peerID(at: addr) == peer
+                // The name says which peer. Another one at the same address must not get its password.
+                return saved.interface == iface
             }
             return saved.interface == nil || saved.interface == iface
         case .ltoUDP(let group, let p, let addr):
@@ -157,17 +152,9 @@ extension AppState {
                 return
             }
             let iface: String
-            if let savedIface = saved.interface, let peer = PeerAppleTalkNode.peerID(inSavedInterface: savedIface) {
-                // Never another interface: the address means nothing outside the links to peers. And never
-                // another peer, who would get the saved password.
-                guard p2pService.manager?.peerID(at: addr) == peer else {
-                    showError(
-                        title: "Peer Not Connected",
-                        message: "\"\(saved.name)\" belongs to a peer that is not connected. Check Settings, Peers, and try again."
-                    )
-                    return
-                }
-                iface = PeerAppleTalkNode.interface
+            if let savedIface = saved.interface, PeerAppleTalkNode.isPeerInterface(savedIface) {
+                // Never another interface: the address means nothing outside the links to peers.
+                iface = savedIface
             } else if let savedIface = saved.interface, !savedIface.isEmpty, links.interfaces.contains(savedIface) {
                 iface = savedIface
             } else if !links.defaultInterface.isEmpty && links.defaultInterface != "(none)" {

@@ -57,14 +57,9 @@ enum NetworkInterfaceDisplay {
         }
     }
 
-    /// Whether `name` stands for the links to peers, or for one peer of a saved server.
-    private static func isPeers(_ name: String) -> Bool {
-        PeerAppleTalkNode.isPeerInterface(name) || PeerAppleTalkNode.peerID(inSavedInterface: name) != nil
-    }
-
     static func label(for bsdName: String) -> String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
-        if isPeers(bsdName) { return "Peers" }
+        if PeerAppleTalkNode.isPeerInterface(bsdName) { return "Peers" }
         if bsdName.lowercased().hasPrefix("udp://") {
             let endpoint = String(bsdName.dropFirst("udp://".count))
             return "UDP Ethernet (\(endpoint))"
@@ -92,7 +87,7 @@ enum NetworkInterfaceDisplay {
 
     static func shortLabel(for bsdName: String) -> String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
-        if isPeers(bsdName) { return "Peers" }
+        if PeerAppleTalkNode.isPeerInterface(bsdName) { return "Peers" }
         if bsdName.lowercased().hasPrefix("udp://") || bsdName.lowercased().hasPrefix("udp-eth://") {
             return "UDP Ethernet"
         }

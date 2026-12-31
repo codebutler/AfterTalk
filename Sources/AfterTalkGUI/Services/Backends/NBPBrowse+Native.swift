@@ -327,9 +327,12 @@ extension NBPBrowseService {
                 guard datagram.protocolType == DDPConstants.protocolNBP else { continue }
                 for tuple in NBPParser.parseLookupReply(datagram.payload) where tuple.type == "AFPServer" {
                     let zone = tuple.zone == "*" ? selectedZone : tuple.zone
+                    let address = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
+                    guard let peer = PeerAppleTalkNode.owner?(address) else { continue }
                     let entity = DiscoveredServer(
                         object: tuple.object, type: tuple.type, zone: zone, network: tuple.network,
-                        node: tuple.node, socket: tuple.socket, interface: interface, lastSeen: Date(),
+                        node: tuple.node, socket: tuple.socket, interface: PeerAppleTalkNode.interface(ofPeer: peer),
+                        lastSeen: Date(),
                         isUnavailable: false
                     )
                     let isNew = entriesByInterface[interface]?[entity.id] == nil

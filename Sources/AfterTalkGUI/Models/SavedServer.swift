@@ -87,7 +87,7 @@ struct SavedServer: Codable, Identifiable, Equatable {
             return port == 548 ? host : "\(host):\(port)"
         case "ethertalk":
             if let iface = interface, !iface.isEmpty {
-                if PeerAppleTalkNode.peerID(inSavedInterface: iface) != nil { return "AppleTalk \(host), Peer Sharing" }
+                if PeerAppleTalkNode.isPeerInterface(iface) { return "AppleTalk \(host), Peer Sharing" }
                 return "AppleTalk \(host) on \(iface)"
             }
             return "AppleTalk \(host)"

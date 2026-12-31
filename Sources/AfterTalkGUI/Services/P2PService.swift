@@ -326,6 +326,7 @@ final class P2PService {
     private func startAppleTalkNode(of mgr: P2PManager) async {
         #if !os(WASI)
         do {
+            PeerAppleTalkNode.owner = { mgr.peerID(at: $0) }
             PeerAppleTalkNode.host = try await mgr.startAppleTalkNode()
         } catch {
             appendLog(category: "Service", target: displayName, message: "Shares of peers cannot be reached: \(error)")
