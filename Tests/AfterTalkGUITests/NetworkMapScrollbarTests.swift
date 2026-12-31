@@ -55,6 +55,16 @@ struct NetworkMapScrollbarTests {
     @Test("A tiny visible part still gets a thumb that can be grabbed")
     func smallestThumb() {
         let bar = bar(.vertical, view: 0...0.1)
-        #expect(bar.thumb == bar.minY...(bar.minY + 16))
+        #expect(bar.thumb == bar.minY..<(bar.minY + 16))
+    }
+
+    @Test("The first and last drawn points of the thumb grab it")
+    func thumbEdges() {
+        // Track of 394pt from 79: the thumb is drawn from 79 + 98 (98.5 cut off) to 79 + 295 (295.5).
+        let bar = bar(.vertical)
+        #expect(bar.press(at: 176) == .page(-1))
+        #expect(bar.press(at: 177) == .thumb)
+        #expect(bar.press(at: 373) == .thumb)
+        #expect(bar.press(at: 374) == .page(1))
     }
 }
