@@ -73,6 +73,67 @@ struct ArchiveTests {
         #expect(result.resourceFork == game.resourceFork)
     }
 
+    @Test("Unpacking never writes through a link that is already in the output folder", arguments: [
+        ("maczip", "Maze Game"), ("maczip", "._Maze Game"), ("binhex", "Maze Game"), ("binhex", "._Maze Game"),
+    ])
+    func linkInOutputFolder(format: String, link: String) async throws {
+        defer { computer.remove() }
+        let home = computer.home
+        try BinHex4.encode(game).write(to: home.appendingPathComponent("game.hqx"))
+        for step in [
+            ["mac", "decode", "game.hqx", "--output-dir", "One"],
+            ["mac", "encode", "One/Maze Game", "--format", format, "--output", "archive"],
+        ] {
+            let result = try await computer.aft(step)
+            #expect(result.exitCode == 0, "\(result)")
+        }
+        let precious = home.appendingPathComponent("precious.txt")
+        try Data("keep me".utf8).write(to: precious)
+        let output = home.appendingPathComponent("Two")
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: output.appendingPathComponent(link), withDestinationURL: precious)
+
+        let result = try await computer.aft(["mac", "decode", "archive", "--output-dir", "Two"])
+        #expect(result.exitCode != 0, "\(result)")
+        #expect(try Data(contentsOf: precious) == Data("keep me".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: output.path) == [link])
+    }
+
+    @Test("Unpacking never follows a linked folder out of the output folder")
+    func linkedFolderInOutputFolder() async throws {
+        defer { computer.remove() }
+        let home = computer.home
+        try MacZipArchive.encode([MacZipEntry(pathComponents: ["Games", "Maze Game"], file: game)])
+            .write(to: home.appendingPathComponent("games.zip"))
+        for folder in ["Elsewhere", "Out"] {
+            try FileManager.default.createDirectory(at: home.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        try FileManager.default.createSymbolicLink(
+            at: home.appendingPathComponent("Out/Games"), withDestinationURL: home.appendingPathComponent("Elsewhere")
+        )
+        let result = try await computer.aft(["mac", "decode", "games.zip", "--output-dir", "Out"])
+        #expect(result.exitCode != 0, "\(result)")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("Elsewhere").path).isEmpty)
+
+        // The same archive unpacks normally into a folder without links.
+        let normal = try await computer.aft(["mac", "decode", "games.zip", "--output-dir", "Normal"])
+        #expect(normal.exitCode == 0, "\(normal)")
+        #expect(try Data(contentsOf: home.appendingPathComponent("Normal/Games/Maze Game")) == game.dataFork)
+    }
+
+    @Test("Unpacking works when the output folder itself is a link")
+    func outputFolderIsLink() async throws {
+        defer { computer.remove() }
+        let home = computer.home
+        try BinHex4.encode(game).write(to: home.appendingPathComponent("game.hqx"))
+        let real = home.appendingPathComponent("Real")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: home.appendingPathComponent("Out"), withDestinationURL: real)
+        let result = try await computer.aft(["mac", "decode", "game.hqx", "--output-dir", "Out"])
+        #expect(result.exitCode == 0, "\(result)")
+        #expect(try Data(contentsOf: real.appendingPathComponent("Maze Game")) == game.dataFork)
+    }
+
     @Test("A file that is not an archive is refused, and nothing is written")
     func notAnArchive() async throws {
         defer { computer.remove() }
