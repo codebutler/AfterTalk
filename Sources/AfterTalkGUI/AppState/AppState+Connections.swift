@@ -148,7 +148,7 @@ extension AppState {
     }
 
     /// Construct the appropriate `AFPTransport` for `selection` honoring XPC helper settings.
-    private func makeAFPTransport(for selection: ServerSelection) -> any AFPTransport {
+    private func makeAFPTransport(for selection: ServerSelection) throws -> any AFPTransport {
         let useXPC: Bool = {
             switch selection.transport {
             case .etherTalk(let iface, _): return shouldUseHelper(forInterface: iface)
@@ -156,7 +156,7 @@ extension AppState {
             case .tcp: return shouldUseHelper(forInterface: nil)
             }
         }()
-        return PlatformBridge.makeAFPTransport(
+        return try PlatformBridge.makeAFPTransport(
             for: selection,
             localNode: parsedGlobalLocalNode,
             useXPC: useXPC
@@ -168,7 +168,7 @@ extension AppState {
     /// `SupportsChgPwd` (`0x0002`, *Inside AppleTalk* p. 13-95 / `ASIP 6.2.0 @ 1006ff9c`).
     private func probeLoginServerCapabilities(for selection: ServerSelection) {
         loginProbeTask?.cancel()
-        let transport = makeAFPTransport(for: selection)
+        guard let transport = try? makeAFPTransport(for: selection) else { return }
         let targetName = selection.name
         let targetSubtitle = selection.subtitle
         loginProbeTask = Task { @MainActor [weak self] in
@@ -258,7 +258,7 @@ extension AppState {
                 if let existing = existingClient {
                     client = existing
                 } else {
-                    let transport = self.makeAFPTransport(for: selection)
+                    let transport = try self.makeAFPTransport(for: selection)
                     let created = AFPClient(transport: transport)
                     temporaryClient = created
                     try await created.connect()
@@ -403,7 +403,7 @@ extension AppState {
             guard let self else { return }
             var createdClient: AFPClient?
             do {
-                let transport = self.makeAFPTransport(for: selection)
+                let transport = try self.makeAFPTransport(for: selection)
                 let client = AFPClient(transport: transport)
                 createdClient = client
                 try await client.connect()

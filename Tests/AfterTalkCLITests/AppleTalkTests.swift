@@ -6,6 +6,7 @@
 
 #if !os(WASI)
 
+import ClassicMacArchives
 import Foundation
 import TestSupport
 import Testing
@@ -45,7 +46,7 @@ struct AppleTalkTests {
         let share = try computer.folder("Shared")
         try Data("Hello from 1994\n".utf8).write(to: share.appendingPathComponent("Read Me"))
         try await computer.whileRunning(
-            ["afp", "serve", "--interface", network, "--name", "Attic Mac", "--volume", "\(share.path):Projects"],
+            ["afp", "serve", "--interface", network, "--name", "Attic Mac", "--volume", "\(share.path):Projects", "--guest-write"],
             isReady: { try await discover().contains("Attic Mac") }
         ) {
             let found = try await discover()
@@ -62,6 +63,21 @@ struct AppleTalkTests {
             ])
             #expect(text.exitCode == 0, "\(text)")
             #expect(text.output.contains("Hello from 1994"))
+
+            // The other commands that connect to a file server take the same options.
+            let backup = try await computer.aft([
+                "afp", "backup", "--interface", network, "--host", serverAddress, "--guest", "--dest", "Backups",
+            ])
+            #expect(backup.exitCode == 0, "\(backup)")
+            let saved = FileManager.default.enumerator(atPath: computer.home.appendingPathComponent("Backups").path)?
+                .compactMap { $0 as? String } ?? []
+            #expect(saved.contains { $0.hasSuffix("/Read Me") }, "\(saved)")
+
+            try BinHex4.encode(game).write(to: computer.home.appendingPathComponent("game.hqx"))
+            let unpack = try await computer.aft([
+                "afp", "unpack", "game.hqx", "/", "--interface", network, "--host", serverAddress, "--guest",
+            ])
+            #expect(unpack.exitCode == 0, "\(unpack)")
         }
         #expect(try await !discover().contains("Attic Mac"), "A stopped server should be gone")
     }

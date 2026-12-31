@@ -581,7 +581,6 @@ final class BackupService {
         let tx = job.transport
         let lowerTx = tx.transportType.lowercased()
         let selectionTransport: ServerSelection.Transport
-        let netTransport: NetworkTransport
 
         switch lowerTx {
         case "ethertalk":
@@ -590,7 +589,6 @@ final class BackupService {
             }
             let iface = tx.interface ?? appStateRef?.selectedInterfaceName ?? "en0"
             selectionTransport = .etherTalk(interface: iface, address: addr)
-            netTransport = .etherTalk(interface: iface)
         case "ltoudp":
             guard let addr = try? AddressParser.parseAddress(tx.host) else {
                 throw AFPBackupError.invalidConfiguration("Invalid AppleTalk address '\(tx.host)'.")
@@ -599,14 +597,12 @@ final class BackupService {
             let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
             let port = parsed?.port ?? LToUDPConstants.defaultPort
             selectionTransport = .ltoUDP(group: group, port: port, address: addr)
-            netTransport = .ltoUDP(group: group, port: port)
         case "tashtalk":
             guard let addr = try? AddressParser.parseAddress(tx.host) else {
                 throw AFPBackupError.invalidConfiguration("Invalid AppleTalk address '\(tx.host)'.")
             }
             let dev = tx.interface ?? ""
             selectionTransport = .tashTalk(device: dev, address: addr)
-            netTransport = .tashTalk(device: dev)
         case "aurp":
             guard let addr = try? AddressParser.parseAddress(tx.host) else {
                 throw AFPBackupError.invalidConfiguration("Invalid AppleTalk address '\(tx.host)'.")
@@ -620,14 +616,8 @@ final class BackupService {
                 localPort: parsed.localPort,
                 address: addr
             )
-            netTransport = .aurp(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort
-            )
         default:
             selectionTransport = .tcp(host: tx.host, port: tx.port)
-            netTransport = .tcp(host: tx.host, port: tx.port)
         }
 
         let selection = ServerSelection(name: job.name, transport: selectionTransport)
@@ -640,7 +630,7 @@ final class BackupService {
             return false
         }()
 
-        let afpTransport = PlatformBridge.makeAFPTransport(
+        let afpTransport = try PlatformBridge.makeAFPTransport(
             for: selection,
             localNode: localNode,
             useXPC: useXPC
@@ -651,7 +641,7 @@ final class BackupService {
             ?? PasswordSlots.login.password(forLinked: job)
         let session = AFPSession(
             config: AFPSessionConfig(
-                transport: netTransport,
+                transport: selectionTransport.network,
                 username: job.isGuest ? nil : job.username,
                 password: job.isGuest ? nil : password,
                 initialVolume: nil,
@@ -660,10 +650,15 @@ final class BackupService {
             transport: afpTransport
         )
         try await session.connect()
-        if job.isGuest || Self.trimASCII(job.username).isEmpty {
-            try await session.loginGuest()
-        } else {
-            try await session.login(username: job.username, password: password ?? "")
+        do {
+            if job.isGuest || Self.trimASCII(job.username).isEmpty {
+                try await session.loginGuest()
+            } else {
+                try await session.login(username: job.username, password: password ?? "")
+            }
+        } catch {
+            await session.disconnect()
+            throw error
         }
         return session
     }

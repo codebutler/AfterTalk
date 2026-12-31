@@ -263,6 +263,25 @@ struct FileSharingTests {
         #expect(result.exitCode == 64, "\(result)")
         #expect(!result.errorOutput.contains("secret"), "An error must not repeat a password")
     }
+
+    @Test("Every command that connects to a server refuses the same mistakes", arguments: [
+        ["connect", "--guest", "--list-volumes"],
+        ["passwd", "--user", "pat"],
+        ["backup", "--guest", "--dest", "Backups"],
+        ["unpack", "game.hqx", "/", "--guest"],
+        ["mount", "Volume", "--guest"],
+    ])
+    func connectionMistakes(command: [String]) async throws {
+        defer { computer.remove() }
+        for mistake in [
+            ["--transport", "carrier-pigeon"],
+            ["--transport", "aurp"],
+            ["--local-node", "300"],
+        ] {
+            let result = try await computer.aft(["afp"] + command + ["--host", "65280.1.250"] + mistake)
+            #expect(result.exitCode == 64, "\(result)")
+        }
+    }
 }
 
 #endif

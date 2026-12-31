@@ -10,6 +10,7 @@
 import Foundation
 import AppleTalkCore
 import AFPProtocol
+import AFPSession
 import NetBootServer
 import SwiftImGui
 
@@ -572,20 +573,13 @@ final class NetBootSharingService {
 
         let shouldUseXPC = useXPC
         let a2BindSocket = config.apple2.socket ?? A2BootConstants.defaultSocket
-        let ioFactory: (@Sendable (String) throws -> (io: any AppleTalkDatagramIO, interfaceSpec: String)) = { iface in
-            let lower = iface.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let isNonEtherTalk = TashTalkConstants.isTashTalkInterface(iface)
-                || lower == "ltoudp" || lower.hasPrefix(LToUDPConstants.interfacePrefix)
-                || lower.hasPrefix(AURPConstants.interfacePrefix)
-            #if os(macOS)
-            if shouldUseXPC && !isNonEtherTalk {
-                let effective = iface.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "en0" : iface
-                return (XPCDDPDatagramIO(socket: a2BindSocket), effective)
-            }
-            #else
-            _ = (shouldUseXPC, isNonEtherTalk, a2BindSocket)
-            #endif
-            return A2BootTransportFactory.makeDatagramIO(for: iface)
+        let ioFactory: NetBootServerCoordinator.AppleTalkIOFactory = { interface in
+            let built = try PlatformBridge.makeAppleTalkIO(
+                interface: interface,
+                useXPC: shouldUseXPC,
+                replySocket: a2BindSocket
+            )
+            return (built.io, built.openSpec)
         }
 
         runToken &+= 1

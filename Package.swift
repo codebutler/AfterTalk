@@ -223,6 +223,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "AppleTalkCore",
             "AFPServer",
+            "AFPSession",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),

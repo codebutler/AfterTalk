@@ -37,6 +37,20 @@ public enum AFPLoginMethod: UInt8, Sendable, CaseIterable {
         case .dhx2: "DHX2"
         }
     }
+
+    /// The method a person means by `name`: a short name such as `2way`, or AFP's UAM string.
+    /// Case, spaces, hyphens and underscores don't matter.
+    public init?(name: String) {
+        switch name.lowercased().filter({ !$0.isWhitespace && $0 != "-" && $0 != "_" }) {
+        case "guest", "nouserauthent": self = .guest
+        case "cleartext", "cleartxt", "cleartxtpasswrd", "cleartextpassword": self = .cleartext
+        case "randnum", "randnumexchange": self = .randnum
+        case "2way", "twoway", "2wayrandnum", "twowayrandnum", "2wayrandnumexchange": self = .twoWayRandnum
+        case "dhcast128", "dhx": self = .dhcast128
+        case "dhx2": self = .dhx2
+        default: return nil
+        }
+    }
 }
 
 /// One file or directory's parameters as FPEnumerate and FPGetFileDirParms

@@ -94,6 +94,28 @@ struct ServerSelection {
         case tashTalk(device: String, address: AppleTalkAddress)
         case aurp(peerHost: String, peerPort: UInt16, localPort: UInt16, address: AppleTalkAddress)
         case tcp(host: String, port: UInt16)
+
+        /// The network that leads to the server.
+        var network: NetworkTransport {
+            switch self {
+            case .etherTalk(let interface, _): .etherTalk(interface: interface)
+            case .ltoUDP(let group, let port, _): .ltoUDP(group: group, port: port)
+            case .tashTalk(let device, _): .tashTalk(device: device)
+            case .aurp(let peerHost, let peerPort, let localPort, _):
+                .aurp(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            case .tcp(let host, let port): .tcp(host: host, port: port)
+            }
+        }
+
+        /// The server's AppleTalk address. `nil` for TCP.
+        var address: AppleTalkAddress? {
+            switch self {
+            case .etherTalk(_, let address), .ltoUDP(_, _, let address), .tashTalk(_, let address),
+                 .aurp(_, _, _, let address):
+                address
+            case .tcp: nil
+            }
+        }
     }
 
     let name: String

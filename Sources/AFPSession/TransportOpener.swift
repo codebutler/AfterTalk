@@ -8,11 +8,8 @@
 #if !os(WASI)
 import Foundation
 public import AppleTalkCore
-public import AFPProtocol
+import AFPProtocol
 public import Shared
-import Logging
-
-private let transportOpenerLogger = Logger(label: "com.codebutler.aftertalk.transport")
 
 /// Result of opening an ``AppleTalkDatagramIO`` transport for discovery,
 /// printing, diagnostics, or service hosting.
@@ -54,10 +51,21 @@ public enum AppleTalkDatagramOpener {
         serialDevice: String? = nil,
         transport: String? = nil
     ) throws -> NetworkTransport {
-        let lowerTx = transport?.lowercased()
+        func given(_ option: String?) -> String? {
+            let value = option?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return value?.isEmpty == false ? value : nil
+        }
+        let interface = given(interface), serialDevice = given(serialDevice), ltoudpGroup = given(ltoudpGroup)
+        let lowerTx = given(transport)?.lowercased()
 
-        if let aurpSpec = aurp, let parsed = AURPConstants.parseSpec(aurpSpec) {
-            return .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: aurpLocalPort)
+        if let aurpSpec = given(aurp) {
+            guard let parsed = AURPConstants.parseSpec(aurpSpec) else {
+                throw ServiceFactoryError.transportCreationFailed(
+                    "Invalid AURP peer specification '\(aurpSpec)'. Expected host[:port]."
+                )
+            }
+            let localPort = aurpLocalPort == AURPConstants.defaultPort ? parsed.localPort : aurpLocalPort
+            return .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: localPort)
         }
         if let iface = interface, iface.lowercased().hasPrefix(AURPConstants.interfacePrefix) {
             guard let parsed = AURPConstants.parseSpec(iface) else {
@@ -80,10 +88,9 @@ public enum AppleTalkDatagramOpener {
             || lowerTx == "tashtalk"
             || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
             let rawDev = serialDevice ?? interface ?? TashTalkConstants.autoDeviceToken
-            let trimmed = rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
-            let devPath = TashTalkConstants.isAutoSpec(trimmed)
+            let devPath = TashTalkConstants.isAutoSpec(rawDev)
                 ? TashTalkConstants.autoDeviceToken
-                : (TashTalkConstants.parseSpec(trimmed) ?? trimmed)
+                : (TashTalkConstants.parseSpec(rawDev) ?? rawDev)
             return .tashTalk(device: devPath)
         }
         if ltoudp
@@ -93,27 +100,18 @@ public enum AppleTalkDatagramOpener {
                 let lower = $0.lowercased()
                 return lower == "ltoudp" || lower.hasPrefix(LToUDPConstants.interfacePrefix)
             } ?? false) {
-            let rawSpec: String?
-            if let explicit = ltoudpGroup {
-                rawSpec = explicit
-            } else if let iface = interface, iface.lowercased() != "ltoudp" {
-                rawSpec = iface
-            } else {
-                rawSpec = nil
+            // An Ethernet interface such as "en0" together with LToUDP names no group.
+            let named = interface.flatMap { $0.lowercased().hasPrefix(LToUDPConstants.interfacePrefix) ? $0 : nil }
+            guard let rawSpec = ltoudpGroup ?? named else { return .ltoUDP() }
+            guard let parsed = LToUDPConstants.parseSpec(rawSpec) else {
+                throw ServiceFactoryError.transportCreationFailed(
+                    "Invalid LToUDP group '\(rawSpec)'. Expected group[:port], for example \(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)."
+                )
             }
-            let parsed = rawSpec.flatMap { LToUDPConstants.parseSpec($0) }
-            let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
-            let port = parsed?.port ?? LToUDPConstants.defaultPort
-            return .ltoUDP(group: group, port: port)
+            return .ltoUDP(group: parsed.group, port: parsed.port)
         }
 
-        let resolvedIface: String
-        if let explicit = interface, !explicit.isEmpty {
-            resolvedIface = explicit
-        } else {
-            resolvedIface = NetworkInterfaces.defaultEthernetInterface()
-        }
-        return .etherTalk(interface: resolvedIface)
+        return .etherTalk(interface: interface ?? NetworkInterfaces.defaultEthernetInterface())
     }
 
     /// Constructs (without opening) an ``AppleTalkDatagramIO`` for `transport`.
@@ -128,60 +126,44 @@ public enum AppleTalkDatagramOpener {
         isServerNode: Bool = false,
         preferredNode: UInt8? = nil
     ) throws -> ConstructedAppleTalkIO {
-        let interface: String
+        guard let interface = transport.appleTalkInterface else {
+            throw ServiceFactoryError.discoveryNotSupported
+        }
         let io: any AppleTalkDatagramIO
-        var localEther: LocalAppleTalkService? = nil
-        var isEtherTalk = false
-
         switch transport {
         case .tcp:
             throw ServiceFactoryError.discoveryNotSupported
 
-        case .etherTalk(let iface):
-            isEtherTalk = true
-            interface = iface
-            #if os(macOS)
+        case .etherTalk:
             if mode == .xpc {
+                #if os(macOS)
                 io = XPCDDPDatagramIO(socket: replySocket)
-            } else {
-                let svc = LocalAppleTalkService()
-                io = svc
-                localEther = svc
-            }
-            #else
-            if mode == .xpc {
+                #else
                 throw ServiceFactoryError.transportCreationFailed("--mode xpc is only supported on macOS")
+                #endif
+            } else {
+                io = LocalAppleTalkService()
             }
-            let svc = LocalAppleTalkService()
-            io = svc
-            localEther = svc
-            #endif
 
         case .ltoUDP(let group, let port):
-            interface = LToUDPConstants.interfaceString(group: group, port: port)
             io = LToUDPService(group: group, port: port, isServerNode: isServerNode, preferredNode: preferredNode)
 
         case .aurp(let peerHost, let peerPort, let localPort):
-            interface = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
             io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
 
         case .tashTalk(let device):
-            interface = TashTalkConstants.interfaceString(device: device)
             io = TashTalkService(devicePath: device, isServerNode: isServerNode, preferredNode: preferredNode)
         }
 
-        let openSpec: String
-        if isEtherTalk, let rx = receiveInterface, !rx.isEmpty {
-            openSpec = "\(interface),\(rx)"
-        } else {
-            openSpec = interface
+        var openSpec = interface
+        if case .etherTalk = transport, let receiveInterface, !receiveInterface.isEmpty {
+            openSpec += ",\(receiveInterface)"
         }
-
         return ConstructedAppleTalkIO(
             io: io,
             interface: interface,
             openSpec: openSpec,
-            localEtherTalk: localEther
+            localEtherTalk: io as? LocalAppleTalkService
         )
     }
 
@@ -220,33 +202,75 @@ public enum AppleTalkDatagramOpener {
             localEtherTalk: built.localEtherTalk
         )
     }
+
+    /// Opens `transport` and makes sure that this computer has an address on it.
+    ///
+    /// LToUDP, TashTalk and AURP find an address while opening. On EtherTalk this takes a random
+    /// node in the startup network range (*Inside AppleTalk, 2nd Ed.* Ch. 4, "AppleTalk Node ID
+    /// Assignment").
+    /// - Returns: The open transport, which the caller closes, and the address with the socket for replies.
+    public static func openNode(
+        transport: NetworkTransport,
+        mode: RuntimeMode = .standalone,
+        replySocket: UInt8,
+        receiveInterface: String? = nil
+    ) async throws -> (opened: OpenedAppleTalkIO, address: AppleTalkAddress) {
+        let opened = try await open(
+            transport: transport,
+            mode: mode,
+            replySocket: replySocket,
+            receiveInterface: receiveInterface
+        )
+        if let addressing = opened.io as? any AppleTalkSelfAddressingIO,
+           let own = await addressing.acquiredLocalAddress() {
+            // The macOS helper can bind another socket than the one asked for. The others report 0.
+            let socket = own.socket == 0 ? replySocket : own.socket
+            return (opened, AppleTalkAddress(network: own.network, node: own.node, socket: socket))
+        }
+        let address = AppleTalkAddress(network: 65280, node: UInt8.random(in: 1...253), socket: replySocket)
+        do {
+            try await opened.io.setLocalAddress(network: address.network, node: address.node)
+        } catch {
+            await opened.io.close()
+            throw error
+        }
+        return (opened, address)
+    }
 }
 
-/// Factory function to create the shared ``ServiceFactory`` implementation for `mode`.
+extension NetworkTransport {
+    /// The interface name that services, settings and logs use for this transport, such as `"en0"`
+    /// or `"ltoudp://239.192.76.84:1954"`. `nil` for TCP.
+    public var appleTalkInterface: String? {
+        switch self {
+        case .tcp: nil
+        case .etherTalk(let interface): interface
+        case .ltoUDP(let group, let port): LToUDPConstants.interfaceString(group: group, port: port)
+        case .aurp(let host, let port, let localPort):
+            AURPConstants.interfaceString(peerHost: host, peerPort: port, localPort: localPort)
+        case .tashTalk(let device): TashTalkConstants.interfaceString(device: device)
+        }
+    }
+}
+
+/// Creates the ``ServiceFactory`` for `mode`.
 public func makeServiceFactory(mode: RuntimeMode, receiveInterface: String? = nil) throws -> any ServiceFactory {
-    switch mode {
-    case .standalone:
-        return StandaloneServiceFactory(receiveInterface: receiveInterface)
-    case .xpc:
-        #if os(macOS)
-        return XPCServiceFactory()
-        #else
+    #if !os(macOS)
+    if mode == .xpc {
         throw ServiceFactoryError.transportCreationFailed("--mode xpc is only supported on macOS")
-        #endif
     }
+    #endif
+    // The macOS helper chooses its own receive interface.
+    return NetworkServiceFactory(mode: mode, receiveInterface: mode == .xpc ? nil : receiveInterface)
 }
 
-// MARK: - StandaloneServiceFactory
+/// ``ServiceFactory`` for direct network access (BPF / `AF_PACKET` / UDP / serial / TCP), or for
+/// EtherTalk and TCP through the macOS `AfterTalkHelper` daemon.
+private struct NetworkServiceFactory: ServiceFactory {
+    let mode: RuntimeMode
+    let receiveInterface: String?
 
-/// ``ServiceFactory`` implementation for direct network access (BPF / `AF_PACKET` / UDP / serial / TCP).
-public struct StandaloneServiceFactory: ServiceFactory, Sendable {
-    private let receiveInterface: String?
-
-    public init(receiveInterface: String? = nil) {
-        self.receiveInterface = receiveInterface
-    }
-
-    public func discoverServers(
+    func discoverServers(
         transport: NetworkTransport,
         objectName: String?,
         zone: String?,
@@ -258,7 +282,7 @@ public struct StandaloneServiceFactory: ServiceFactory, Sendable {
 
         let opened = try await AppleTalkDatagramOpener.open(
             transport: transport,
-            mode: .standalone,
+            mode: mode,
             replySocket: 0x20,
             receiveInterface: receiveInterface,
             promiscuous: true
@@ -303,9 +327,14 @@ public struct StandaloneServiceFactory: ServiceFactory, Sendable {
         }
     }
 
-    public func watchServers(transport: NetworkTransport) -> AsyncThrowingStream<[AppleTalkServer], any Error> {
+    func watchServers(transport: NetworkTransport) -> AsyncThrowingStream<[AppleTalkServer], any Error> {
         AsyncThrowingStream { continuation in
+            guard mode == .standalone else {
+                continuation.finish(throwing: ServiceFactoryError.watchNotSupported)
+                return
+            }
             let task = Task {
+                var openIO: (any AppleTalkDatagramIO)?
                 do {
                     guard transport.supportsDiscovery else {
                         continuation.finish(throwing: ServiceFactoryError.discoveryNotSupported)
@@ -314,11 +343,12 @@ public struct StandaloneServiceFactory: ServiceFactory, Sendable {
 
                     let opened = try await AppleTalkDatagramOpener.open(
                         transport: transport,
-                        mode: .standalone,
+                        mode: mode,
                         replySocket: 0x20,
                         receiveInterface: receiveInterface,
                         promiscuous: true
                     )
+                    openIO = opened.io
 
                     let (localAddress, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                         interface: opened.interface,
@@ -422,6 +452,7 @@ public struct StandaloneServiceFactory: ServiceFactory, Sendable {
                     await opened.io.close()
                     continuation.finish()
                 } catch {
+                    await openIO?.close()
                     continuation.finish(throwing: error)
                 }
             }
@@ -432,198 +463,42 @@ public struct StandaloneServiceFactory: ServiceFactory, Sendable {
         }
     }
 
-    public func createTransport(
+    func createTransport(
         transport: NetworkTransport,
         serverAddress: AppleTalkAddress?,
         localNode: UInt8?
-    ) -> any AFPTransport {
-        switch transport {
-        case .tcp(let host, let port):
-            let frameTransport = NIODSIFrameTransport(host: host, port: port)
-            return DSITransport(frameTransport: frameTransport)
-
-        case .etherTalk(let interface):
-            guard let serverAddress else {
-                fatalError("AppleTalk transport requires serverAddress")
+    ) throws -> any AFPTransport {
+        if case .tcp(let host, let port) = transport {
+            #if os(macOS)
+            if mode == .xpc {
+                return DSITransport(frameTransport: XPCDSIFrameTransport(host: host, port: port))
             }
-            let interfaceSpec = receiveInterface.map { "\(interface),\($0)" } ?? interface
-            return AppleTalkTransport(
-                interface: interfaceSpec,
-                serverSLS: serverAddress,
-                localNode: localNode ?? 1,
-                ioFactory: { LocalAppleTalkService() }
-            )
-
-        case .ltoUDP(let group, let port):
-            guard let serverAddress else {
-                fatalError("LToUDP transport requires serverAddress")
-            }
-            let spec = LToUDPConstants.interfaceString(group: group, port: port)
-            let preferredNode = localNode
-            return AppleTalkTransport(
-                interface: spec,
-                serverSLS: serverAddress,
-                localNode: localNode ?? 1,
-                ioFactory: { LToUDPService(group: group, port: port, preferredNode: preferredNode) }
-            )
-
-        case .aurp(let peerHost, let peerPort, let localPort):
-            guard let serverAddress else {
-                fatalError("AURP transport requires serverAddress")
-            }
-            let spec = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-            return AppleTalkTransport(
-                interface: spec,
-                serverSLS: serverAddress,
-                localNode: localNode ?? 1,
-                ioFactory: { AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort) }
-            )
-
-        case .tashTalk(let device):
-            guard let serverAddress else {
-                fatalError("TashTalk transport requires serverAddress")
-            }
-            let spec = TashTalkConstants.interfaceString(device: device)
-            let preferredNode = localNode
-            return AppleTalkTransport(
-                interface: spec,
-                serverSLS: serverAddress,
-                localNode: localNode ?? 1,
-                ioFactory: { TashTalkService(devicePath: device, preferredNode: preferredNode) }
+            #endif
+            return DSITransport(frameTransport: NIODSIFrameTransport(host: host, port: port))
+        }
+        guard let serverAddress else {
+            throw ServiceFactoryError.transportCreationFailed(
+                "An AppleTalk server needs an address of the form net.node.socket."
             )
         }
-    }
-}
-
-// MARK: - XPCServiceFactory (macOS)
-
-#if os(macOS)
-/// ``ServiceFactory`` implementation communicating via the macOS `AfterTalkHelper` XPC LaunchDaemon.
-public struct XPCServiceFactory: ServiceFactory, Sendable {
-    public init() {}
-
-    public func discoverServers(
-        transport: NetworkTransport,
-        objectName: String?,
-        zone: String?,
-        timeout: Double
-    ) async throws -> [AppleTalkServer] {
-        guard transport.supportsDiscovery else {
-            throw ServiceFactoryError.discoveryNotSupported
+        // The macOS helper delivers only what arrives at this socket, so the session has to use it too.
+        let sourceSocket: UInt8 = 244
+        let makeIO: @Sendable () throws -> ConstructedAppleTalkIO = { [mode, receiveInterface] in
+            try AppleTalkDatagramOpener.make(
+                transport: transport,
+                mode: mode,
+                replySocket: sourceSocket,
+                receiveInterface: receiveInterface,
+                preferredNode: localNode
+            )
         }
-
-        let opened = try await AppleTalkDatagramOpener.open(
-            transport: transport,
-            mode: .xpc,
-            replySocket: 0x20,
-            promiscuous: true
+        return AppleTalkTransport(
+            interface: try makeIO().openSpec,
+            serverSLS: serverAddress,
+            sourceSocket: sourceSocket,
+            localNode: localNode ?? 1,
+            ioFactory: { try makeIO().io }
         )
-        transportOpenerLogger.debug("Discovering servers via XPC on \(opened.interface)")
-
-        do {
-            let (localAddress, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: opened.interface,
-                io: opened.io,
-                replySocket: 0x20,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(350)
-            )
-
-            let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
-                io: opened.io,
-                localAddress: localAddress,
-                replySocket: 0x20,
-                router: discovery.router,
-                object: objectName ?? "=",
-                type: "AFPServer",
-                zone: zone ?? "*",
-                timeout: .milliseconds(max(200, Int((timeout * 1000.0).rounded()))),
-                retryInterval: .seconds(1)
-            )
-            await opened.io.close()
-
-            return tuples.map { tuple in
-                AppleTalkServer(
-                    object: tuple.object,
-                    type: tuple.type,
-                    zone: tuple.zone,
-                    address: "\(tuple.network).\(tuple.node).\(tuple.socket)",
-                    tcpAddresses: [],
-                    interface: opened.interface
-                )
-            }
-        } catch {
-            await opened.io.close()
-            throw error
-        }
-    }
-
-    public func watchServers(transport: NetworkTransport) -> AsyncThrowingStream<[AppleTalkServer], any Error> {
-        AsyncThrowingStream { continuation in
-            continuation.finish(throwing: ServiceFactoryError.watchNotSupported)
-        }
-    }
-
-    public func createTransport(
-        transport: NetworkTransport,
-        serverAddress: AppleTalkAddress?,
-        localNode: UInt8?
-    ) -> any AFPTransport {
-        switch transport {
-        case .tcp(let host, let port):
-            let frameTransport = XPCDSIFrameTransport(host: host, port: port)
-            return DSITransport(frameTransport: frameTransport)
-
-        case .etherTalk(let interface):
-            guard let serverAddress else {
-                fatalError("AppleTalk transport requires serverAddress")
-            }
-            return AppleTalkTransport(
-                interface: interface,
-                serverSLS: serverAddress,
-                localNode: localNode ?? 1,
-                ioFactory: { XPCDDPDatagramIO(socket: 0x20) }
-            )
-
-        case .ltoUDP(let group, let port):
-            guard let serverAddress else {
-                fatalError("LToUDP transport requires serverAddress")
-            }
-            let spec = LToUDPConstants.interfaceString(group: group, port: port)
-            let preferredNode = localNode
-            return AppleTalkTransport(
-                interface: spec,
-                serverSLS: serverAddress,
-                localNode: localNode ?? 1,
-                ioFactory: { LToUDPService(group: group, port: port, preferredNode: preferredNode) }
-            )
-
-        case .aurp(let peerHost, let peerPort, let localPort):
-            guard let serverAddress else {
-                fatalError("AURP transport requires serverAddress")
-            }
-            let spec = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-            return AppleTalkTransport(
-                interface: spec,
-                serverSLS: serverAddress,
-                localNode: localNode ?? 1,
-                ioFactory: { AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort) }
-            )
-
-        case .tashTalk(let device):
-            guard let serverAddress else {
-                fatalError("TashTalk transport requires serverAddress")
-            }
-            let spec = TashTalkConstants.interfaceString(device: device)
-            let preferredNode = localNode
-            return AppleTalkTransport(
-                interface: spec,
-                serverSLS: serverAddress,
-                localNode: localNode ?? 1,
-                ioFactory: { TashTalkService(devicePath: device, preferredNode: preferredNode) }
-            )
-        }
     }
 }
-#endif
 #endif

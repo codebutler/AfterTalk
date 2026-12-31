@@ -1,0 +1,48 @@
+// DaemonTransportSpecTests.swift
+// AfterTalkDaemonTests
+
+import AppleTalkCore
+import Shared
+import Testing
+@testable import AfterTalkDaemon
+
+@Suite("Transport settings of the daemon and MCP")
+struct DaemonTransportSpecTests {
+    @Test("Settings name the network they are meant for", arguments: [
+        (DaemonTransportSpec(), NetworkTransport.etherTalk(interface: "eth9")),
+        (DaemonTransportSpec(interface: "eth1"), .etherTalk(interface: "eth1")),
+        (DaemonTransportSpec(type: " EtherTalk ", ltoudpGroup: "239.1.2.3"), .etherTalk(interface: "eth9")),
+        (DaemonTransportSpec(host: "files.example"), .tcp(host: "files.example", port: 548)),
+        (DaemonTransportSpec(ltoudpGroup: "239.1.2.3:2000"), .ltoUDP(group: "239.1.2.3", port: 2000)),
+        (DaemonTransportSpec(type: "ltoudp", interface: "eth1"), .ltoUDP()),
+        (DaemonTransportSpec(aurpPeer: "10.0.0.1:400", aurpLocalPort: 401),
+         .aurp(peerHost: "10.0.0.1", peerPort: 400, localPort: 401)),
+        (DaemonTransportSpec(type: "aurp", interface: "aurp://10.0.0.1"),
+         .aurp(peerHost: "10.0.0.1", peerPort: 387, localPort: 387)),
+        (DaemonTransportSpec(type: "tashtalk", interface: "eth1"), .tashTalk(device: "auto")),
+        (DaemonTransportSpec(serialDevice: "/dev/ttyUSB0"), .tashTalk(device: "/dev/ttyUSB0")),
+    ])
+    func network(settings: DaemonTransportSpec, expected: NetworkTransport) throws {
+        #expect(try settings.resolveNetworkTransport(defaultInterface: "eth9").transport == expected)
+    }
+
+    @Test("The default type applies only when no setting names a network")
+    func defaultType() throws {
+        #expect(try DaemonTransportSpec().resolveNetworkTransport(defaultTransportType: "ltoudp").transport == .ltoUDP())
+        let settings = DaemonTransportSpec(host: "65280.12.250")
+        let (transport, address) = try settings.resolveNetworkTransport(defaultInterface: "eth9", defaultTransportType: "ltoudp")
+        #expect(transport == .etherTalk(interface: "eth9"))
+        #expect(address == AppleTalkAddress(network: 65280, node: 12, socket: 250))
+    }
+
+    @Test("A setting that can't be read is an error, never the default network", arguments: [
+        DaemonTransportSpec(ltoudpGroup: "239.1.2.3:port"),
+        DaemonTransportSpec(type: "aurp"),
+        DaemonTransportSpec(type: "aurp", interface: "eth1"),
+        DaemonTransportSpec(type: "tcp"),
+        DaemonTransportSpec(type: "carrier pigeon"),
+    ])
+    func mistakes(settings: DaemonTransportSpec) {
+        #expect(throws: DaemonError.self) { try settings.resolveNetworkTransport() }
+    }
+}

@@ -70,7 +70,7 @@ extension TalkCommand {
             }
 
             let clientSocket = AEPConstants.defaultClientSocket
-            let transport = parent.resolveTransport()
+            let transport = try parent.resolveTransport()
             let opened = try await AppleTalkDatagramOpener.open(
                 transport: transport,
                 mode: parent.root.globalOptions.mode,
