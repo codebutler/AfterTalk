@@ -387,7 +387,7 @@ struct AirPrintLimitsTests {
         }
         try PrinterDrivers.$registered.withValue([PAPPrinterDriver()]) {
             #expect(throws: PrintBackendError.printerNotSupported(.styleWriter)) { try build(enabled: true) }
-            #expect(try build(enabled: false).activePrinters.isEmpty)
+            try #expect(build(enabled: false).activePrinters.isEmpty)
         }
         #expect(try build(enabled: true).activePrinters.count == 1)
     }
