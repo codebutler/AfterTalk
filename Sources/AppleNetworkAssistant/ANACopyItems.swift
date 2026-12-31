@@ -23,7 +23,9 @@
 public import Foundation
 import Utilities
 import AppleTalkCore
+#if !os(WASI)
 import Dispatch
+#endif
 import Logging
 
 // MARK: - Copy Items Constants & Fork Selectors
