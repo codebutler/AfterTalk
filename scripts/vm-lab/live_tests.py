@@ -832,7 +832,7 @@ def install_assistant_4(lab: Lab) -> None:
     shutil.copyfile(fetch_asset(base, ASSISTANT_IMAGE, lab.cache, ASSISTANT_SHA256), image)
     client = lab.dir / "client.bin"
     with HFSDisk(image) as disk:
-        disk.copy_out(ASSISTANT_PARTS + ASSISTANT_CLIENT, client)
+        disk.save_macbinary(ASSISTANT_PARTS + ASSISTANT_CLIENT, client)
     with HFSDisk(lab.mac.disk) as disk:
         disk.replace_file(":System Folder:Extensions:", ASSISTANT_CLIENT, client)
 
@@ -1017,6 +1017,7 @@ def install_remote_access(lab: Lab, target: Path) -> None:
         mac.screenshot(step)
         mac.key("Return")
     time.sleep(24)
+    mac.wait_stable(5, timeout=180)  # The installer animates the cursor for as long as it works
     mac.screenshot("installed")
     mac.stop()
     with HFSDisk(mac.disk) as source:
