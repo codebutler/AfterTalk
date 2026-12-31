@@ -89,6 +89,21 @@ struct WriteCoalescingForkHandleTests {
         try await second.close()
     }
 
+    @Test("A write that was refused is not saved later", arguments: [1, WriteCoalescingForkHandle.capacity])
+    func refusedWrite(size: Int) async throws {
+        let memory = MemoryFork(), fork = WriteCoalescingForkHandle(memory, idleTime: .seconds(3600))
+        let accepted = Data(repeating: 1, count: WriteCoalescingForkHandle.capacity - 1)
+        _ = try await fork.write(offset: 0, data: accepted)
+        _ = try await fork.write(offset: Int64(accepted.count), data: Data([1]))
+        await memory.failWrites(true)
+        await #expect(throws: AFPVolumeError.self) {
+            try await fork.write(offset: Int64(WriteCoalescingForkHandle.capacity), data: Data(repeating: 2, count: size))
+        }
+        await memory.failWrites(false)
+        try await fork.close()
+        #expect(await memory.content == accepted + [1])
+    }
+
     @Test("A delayed write that fails is reported")
     func reportsFailure() async throws {
         let memory = MemoryFork(), fork = WriteCoalescingForkHandle(memory, idleTime: .seconds(3600))

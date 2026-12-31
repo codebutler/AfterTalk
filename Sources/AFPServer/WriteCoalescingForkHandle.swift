@@ -19,9 +19,10 @@ import AFPProtocol
 ///
 /// *Inside AppleTalk, 2nd Ed.* Ch. 13 lets a server buffer writes: `FPFlushFork` (p. 13-78) and
 /// `FPCloseFork` (p. 13-62) write out what is left. Here that also happens before any other use of the
-/// fork, when ``capacity`` is reached, and after ``idleTime`` without a write, so that other readers
-/// of the file soon see it. Data stays here until it was written: after a failure, the next
-/// call on the fork tries again first, and reports the error if there still is one.
+/// fork, when the next write would exceed ``capacity``, and after ``idleTime`` without a write, so that other readers
+/// of the file soon see it. Only data whose request succeeded is collected, and it stays here until it
+/// was written: after a failure, the next call on the fork tries again first, and reports the error if
+/// there still is one. A request that was answered with an error is never written later.
 public actor WriteCoalescingForkHandle: ForkHandle {
     /// Bytes collected before they are written.
     static let capacity = 1024 * 1024
@@ -52,22 +53,23 @@ public actor WriteCoalescingForkHandle: ForkHandle {
         }
         // What is left after a failure goes first, and no more is taken until then.
         if !batches.isEmpty, writing == nil { try await writeOut() }
-        if !pending.isEmpty, offset != pendingOffset + Int64(pending.count) {
+        if !pending.isEmpty, !continuesPending(offset: offset, count: data.count) {
             try await writeOut()
         }
         // The state may have changed while waiting above, so check again without a suspension.
-        guard pending.isEmpty || offset == pendingOffset + Int64(pending.count) else {
+        guard data.count < Self.capacity, pending.isEmpty || continuesPending(offset: offset, count: data.count) else {
             try await writeOut()
             return try await base.write(offset: offset, data: data)
         }
         if pending.isEmpty { pendingOffset = offset }
         pending.append(data)
-        if pending.count >= Self.capacity {
-            try await writeOut()
-        } else {
-            scheduleIdleWrite()
-        }
+        scheduleIdleWrite()
         return end
+    }
+
+    /// Whether a write follows the collected ones without a gap, and fits.
+    private func continuesPending(offset: Int64, count: Int) -> Bool {
+        offset == pendingOffset + Int64(pending.count) && pending.count + count <= Self.capacity
     }
 
     public func read(offset: Int64, length: Int32) async throws -> Data {
