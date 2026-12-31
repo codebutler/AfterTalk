@@ -274,16 +274,12 @@ public struct MacIPGatewaySnapshot: Sendable, Equatable {
 
 // MARK: - MacIP Gateway Actor
 
-/// MacIP / KIP Gateway actor supporting both `AppleTalkNode` (EtherTalk) and
-/// standalone `AppleTalkDatagramIO` (`LocalAppleTalkService`, `LToUDPService`, `AURPTunnelService`, `XPCDDPDatagramIO`).
+/// MacIP / KIP gateway. It listens on one socket, of a node that it shares or of a transport of its own
+/// (`AppleTalkServerLink`), which also asks it for the names that answer a lookup.
 public actor MacIPGateway {
-    private enum Mode {
-        case node(AppleTalkNode)
-        case standalone(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
-    }
-
     public let configuration: MacIPGatewayConfiguration
-    private let mode: Mode
+    private let link: AppleTalkServerLink
+    private let interfaceName: String
     private let hostnameResolver: @Sendable (String) async -> IPv4Address?
     private let onEvent: (@Sendable (MacIPGatewayEvent) async -> Void)?
 
@@ -291,11 +287,7 @@ public actor MacIPGateway {
     private var reassembler = IPv4Reassembler()
     private var natEngine: UserspaceNATEngine?
 
-    private var gatewayIO: (any AppleTalkDatagramIO)?
-    private var gatewayAddress: AppleTalkAddress?
-    private var interfaceName: String = ""
-    private var learnedLocalZone: String?
-    private var isStandaloneMode = false
+    private var socket: (any AppleTalkServerSocket)?
     private var isRunning = false
     private var startedAt: Date?
 
@@ -317,14 +309,15 @@ public actor MacIPGateway {
     private var totalBytesRx: UInt64 = 0
     private var totalBytesTx: UInt64 = 0
 
-    /// Create a MacIP gateway running on an existing `AppleTalkNode` (e.g. EtherTalk or virtual wire).
+    /// Create a MacIP gateway on a node that is running already.
     public init(
-        node: AppleTalkNode,
+        node: any AppleTalkSocketSource,
         configuration: MacIPGatewayConfiguration = MacIPGatewayConfiguration(),
         hostnameResolver: (@Sendable (String) async -> IPv4Address?)? = nil,
         onEvent: (@Sendable (MacIPGatewayEvent) async -> Void)? = nil
     ) {
-        self.mode = .node(node)
+        self.link = .shared(node)
+        self.interfaceName = "node"
         self.configuration = configuration
         self.hostnameResolver = hostnameResolver ?? HostnameResolver.resolveIPv4
         self.onEvent = onEvent
@@ -336,8 +329,7 @@ public actor MacIPGateway {
         )
     }
 
-    /// Create a standalone MacIP gateway running directly over any `AppleTalkDatagramIO`
-    /// (`LocalAppleTalkService`, `LToUDPService`, `AURPTunnelService`, `XPCDDPDatagramIO`).
+    /// Create a MacIP gateway on a transport that nothing else reads from.
     public init(
         io: any AppleTalkDatagramIO,
         interface: String,
@@ -347,9 +339,9 @@ public actor MacIPGateway {
         hostnameResolver: (@Sendable (String) async -> IPv4Address?)? = nil,
         onEvent: (@Sendable (MacIPGatewayEvent) async -> Void)? = nil
     ) {
-        self.mode = .standalone(io: io, interface: interface, preferredAddress: localAddress, ownsIO: ownsIO)
-        self.configuration = configuration
+        self.link = AppleTalkServerLink(io: io, interface: interface, address: localAddress, ownsIO: ownsIO)
         self.interfaceName = interface
+        self.configuration = configuration
         self.hostnameResolver = hostnameResolver ?? HostnameResolver.resolveIPv4
         self.onEvent = onEvent
         self.leases = MacIPLeaseManager(
@@ -360,7 +352,9 @@ public actor MacIPGateway {
         )
     }
 
-    public var listeningAddress: AppleTalkAddress? { gatewayAddress }
+    /// The gateway's address while it runs. It changes when the transport learns its network number
+    /// from a router.
+    public var listeningAddress: AppleTalkAddress? { socket?.boundAddress }
 
     private var isStarting = false
     private var lifecycleGeneration: UInt64 = 0
@@ -369,9 +363,7 @@ public actor MacIPGateway {
     /// start the userspace NAT engine, and begin processing KIP ATP & DDP type 22 packets.
     @discardableResult
     public func start() async throws -> AppleTalkAddress {
-        guard !isRunning else {
-            return gatewayAddress ?? AppleTalkAddress(network: 0, node: 0, socket: configuration.socket)
-        }
+        if isRunning, let socket { return socket.boundAddress }
         guard !isStarting else { throw CancellationError() }
         isStarting = true
         lifecycleGeneration &+= 1
@@ -382,90 +374,21 @@ public actor MacIPGateway {
             }
         }
 
-        switch mode {
-        case .node(let node):
-            isStandaloneMode = false
-            let socket = try await node.openSocket(configuration.socket)
-            guard lifecycleGeneration == gen else {
-                await socket.close()
-                throw CancellationError()
-            }
-            // Register `<gatewayIP>:IPGATEWAY@<zone>` exclusively for `IPGATEWAY` (matching
-            // Apple IP Gateway 1.0 `DRVR 69` `FUN_00001eb8`). MacTCP 2.0.6 (`iplp 128`
-            // `findKIP @ 0x09c8` -> `FUN_00000bc4`) issues `=:IPGATEWAY@<zone>` (`maxToGet = 1`)
-            // and unconditionally parses the returned NBP object string as dotted-decimal IPv4
-            // without bounds checks; registering non-IPv4 aliases like `"AfterTalk MacIP"` on
-            // the same NBP type would corrupt MacTCP's gateway IP parsing.
-            let gwIPStr = configuration.gatewayIP.description
-            do {
-                try socket.registerNBPName(
-                    object: gwIPStr,
-                    type: MacIPConstants.nbpGatewayType,
-                    zone: configuration.zone
-                )
-            } catch {
-                await socket.close()
-                throw error
-            }
-            // Register `<gatewayIP>:IPADDRESS@<zone>` so peers resolve the gateway's own IPv4
-            // address to socket 72 (IETF MacIP-1 §3.2.4.3).
-            try? socket.registerNBPName(
-                object: gwIPStr,
-                type: MacIPConstants.nbpAddressType,
-                zone: configuration.zone
-            )
-            self.gatewayIO = socket
-            self.gatewayAddress = socket.address
-            self.interfaceName = "node"
-
-        case .standalone(let io, let interface, let preferredAddress, let ownsIO):
-            isStandaloneMode = true
-            self.interfaceName = interface
-            if ownsIO {
-                try await io.open(interface: interface, promiscuous: true)
-            }
-            guard lifecycleGeneration == gen else {
-                if ownsIO { await io.close() }
-                throw CancellationError()
-            }
-            let acquired: AppleTalkAddress
-            do {
-                if let preferred = preferredAddress {
-                    try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-                    acquired = preferred
-                } else if let selfAddressing = io as? any AppleTalkSelfAddressingIO,
-                          let assigned = await selfAddressing.acquiredLocalAddress(), assigned.network != 0 {
-                    // The transport already owns an address (LToUDP, TashTalk): probing for a
-                    // second one would answer from an address that the link does not receive on.
-                    // Without a network number it is not complete: the discovery below keeps it
-                    // and asks a router.
-                    acquired = assigned
-                } else {
-                    let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: interface,
-                        io: io,
-                        replySocket: configuration.socket,
-                        fetchZoneList: false,
-                        probeTimeout: .milliseconds(350)
-                    )
-                    acquired = addr
-                    self.learnedLocalZone = discovery.myZone
-                }
-            } catch {
-                if ownsIO { await io.close() }
-                throw error
-            }
-            guard lifecycleGeneration == gen else {
-                if ownsIO { await io.close() }
-                throw CancellationError()
-            }
-            self.gatewayIO = io
-            self.gatewayAddress = AppleTalkAddress(
-                network: acquired.network,
-                node: acquired.node,
-                socket: configuration.socket
-            )
+        let socket = try await link.open(socket: configuration.socket)
+        guard lifecycleGeneration == gen else {
+            // `stop()` came meanwhile and has closed what this gateway owns.
+            await socket.close()
+            throw CancellationError()
         }
+        do {
+            try socket.answerNBPLookups { [configuration, number = socket.boundAddress.socket] request in
+                Self.names(answering: request, configuration: configuration, socket: number)
+            }
+        } catch {
+            await link.close(socket)
+            throw error
+        }
+        self.socket = socket
 
         let nat = UserspaceNATEngine(
             gatewayIP: configuration.gatewayIP,
@@ -480,7 +403,6 @@ public actor MacIPGateway {
         await nat.start()
         guard lifecycleGeneration == gen else {
             await nat.stop()
-            await stop()
             throw CancellationError()
         }
         self.natEngine = nat
@@ -489,11 +411,13 @@ public actor MacIPGateway {
         startedAt = Date()
 
         readerTask = Task { [weak self] in
-            guard let self else { return }
-            await self.runReadLoop()
+            // Ends when the socket closes.
+            while !Task.isCancelled, let datagram = try? await socket.readDDP() {
+                await self?.handleIncomingDatagram(datagram)
+            }
         }
 
-        let bound = gatewayAddress!
+        let bound = socket.boundAddress
         macipLogger.info(
             "MacIPGateway '\(configuration.gatewayIP):\(MacIPConstants.nbpGatewayType)@\(configuration.zone)' (\(configuration.gatewayName)) listening on \(bound.network).\(bound.node).\(bound.socket) (subnet \(configuration.subnet), gw \(configuration.gatewayIP), dns \(configuration.dnsServer))"
         )
@@ -505,33 +429,19 @@ public actor MacIPGateway {
     public func stop() async {
         lifecycleGeneration &+= 1
         isStarting = false
-        guard isRunning || gatewayIO != nil else { return }
         isRunning = false
-
+        startedAt = nil
+        let (open, nat) = (socket, natEngine)
+        (socket, natEngine) = (nil, nil)
         readerTask?.cancel()
         readerTask = nil
-
-        if let nat = natEngine {
-            natEngine = nil
-            await nat.stop()
-        }
-
         responder.removeAll()
         pendingNBPPackets.removeAll()
         lastNBPLookupSent.removeAll()
 
-        switch mode {
-        case .node:
-            await gatewayIO?.close()
-        case .standalone(_, _, _, let ownsIO):
-            if ownsIO {
-                await gatewayIO?.close()
-            }
-        }
-        gatewayIO = nil
-        gatewayAddress = nil
-        startedAt = nil
-
+        await nat?.stop()
+        await link.close(open)
+        guard open != nil else { return }
         await onEvent?(.stopped)
     }
 
@@ -543,7 +453,7 @@ public actor MacIPGateway {
             isRunning: isRunning,
             gatewayName: configuration.gatewayName,
             interface: interfaceName,
-            boundAddress: gatewayAddress,
+            boundAddress: socket?.boundAddress,
             subnet: configuration.subnet,
             gatewayIP: configuration.gatewayIP,
             dnsServer: configuration.dnsServer,
@@ -560,79 +470,13 @@ public actor MacIPGateway {
 
     // MARK: - Main Receive Loop
 
-    private func runReadLoop() async {
-        guard let io = gatewayIO else { return }
-        while !Task.isCancelled && isRunning {
-            do {
-                if let datagram = try await io.readDDP() {
-                    await handleIncomingDatagram(datagram)
-                } else {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
-            } catch is CancellationError {
-                break
-            } catch AppleTalkIOError.deviceClosed {
-                break
-            } catch {
-                if isRunning {
-                    macipLogger.debug("MacIPGateway read error: \(error)")
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
-            }
-        }
-    }
-
-    /// Takes over the address that a self-addressing transport has now. TashTalk picks its node after
-    /// the port opens, and a LocalTalk node learns its network number only from a router's RTMP
-    /// broadcast (*Inside AppleTalk, 2nd Ed.*, Ch. 4 and 5), which may be long after the start.
-    private func refreshStandaloneAddress() async {
-        guard isStandaloneMode,
-              let selfAddressing = gatewayIO as? any AppleTalkSelfAddressingIO,
-              let live = await selfAddressing.acquiredLocalAddress(), live.network != 0,
-              let known = gatewayAddress, known.network != live.network || known.node != live.node else { return }
-        gatewayAddress = AppleTalkAddress(network: live.network, node: live.node, socket: known.socket)
-    }
-
     private func handleIncomingDatagram(_ datagram: AppleTalkDatagram) async {
-        await refreshStandaloneAddress()
-        guard let gwAddr = gatewayAddress else { return }
-
-        if isStandaloneMode {
-            let isNBPLookupForLocalNet = datagram.destinationNode == 0x00
-                && (datagram.destinationNet == gwAddr.network || datagram.destinationNet == 0)
-                && datagram.protocolType == DDPConstants.protocolNBP
-                && datagram.destinationSocket == NBPConstants.nisSocket
-            let isForUs = datagram.destinationNode == gwAddr.node
-                || datagram.destinationNode == 0xFF
-                || isNBPLookupForLocalNet
-            guard isForUs else { return }
-
-            let isOwnEcho = datagram.sourceNode == gwAddr.node
-                && (datagram.sourceNet == gwAddr.network || datagram.sourceNet == 0)
-            if isOwnEcho { return }
-
-            if datagram.protocolType == DDPConstants.protocolNBP {
-                if datagram.destinationSocket == NBPConstants.nisSocket {
-                    await handleStandaloneNBPRequest(datagram, gatewayAddress: gwAddr)
-                    return
-                } else if datagram.destinationSocket == gwAddr.socket {
-                    await handleNBPLookupReply(datagram)
-                    return
-                }
-            }
-
-            guard datagram.destinationSocket == gwAddr.socket else { return }
-        } else {
-            // On AppleTalkNode, NIS handles socket 2; our gateway socket still receives NBP LkUp-Replies.
-            if datagram.protocolType == DDPConstants.protocolNBP {
-                await handleNBPLookupReply(datagram)
-                return
-            }
-        }
-
+        guard socket != nil else { return }
         switch datagram.protocolType {
         case DDPConstants.protocolATP:
             await handleKIPATPDatagram(datagram)
+        case DDPConstants.protocolNBP:
+            await handleNBPLookupReply(datagram)
         case MacIPConstants.ddpProtocolIP:
             await handleIPv4Datagram(datagram)
         default:
@@ -641,17 +485,6 @@ public actor MacIPGateway {
     }
 
     // MARK: - NBP Advertisement, Proxy ARP & Lookup Replies
-
-    private func handleStandaloneNBPRequest(_ datagram: AppleTalkDatagram, gatewayAddress: AppleTalkAddress) async {
-        // A LkUp-Reply can arrive on socket 2 as well.
-        if let first = datagram.payload.first, first >> 4 == NBPConstants.lookupReply {
-            await handleNBPLookupReply(datagram)
-            return
-        }
-        await gatewayIO?.answerNBPLookup(datagram, at: gatewayAddress, localZone: learnedLocalZone) { [configuration] request in
-            Self.names(answering: request, configuration: configuration, socket: gatewayAddress.socket)
-        }
-    }
 
     /// The names that answer a lookup. They are not a fixed table, because one entity goes by several
     /// names here and which one is returned matters to the client.
@@ -727,7 +560,7 @@ public actor MacIPGateway {
     }
 
     private func sendNBPLookupForIP(_ ip: IPv4Address) async {
-        guard gatewayAddress != nil else { return }
+        guard socket != nil else { return }
         let now = Date()
         if let last = lastNBPLookupSent[ip], now.timeIntervalSince(last) < 1.0 {
             return
@@ -738,7 +571,7 @@ public actor MacIPGateway {
 
     /// Asks the station at `target`, or all on this cable, whether it has the address `ip`.
     private func sendNBPLookup(for ip: IPv4Address, to target: AppleTalkAddress, zone: String) async {
-        guard let gwAddr = gatewayAddress, let io = gatewayIO else { return }
+        guard let socket else { return }
         let nbpID = nextNBPID
         nextNBPID &+= 1
         if nextNBPID == 0 { nextNBPID = 1 }
@@ -748,11 +581,11 @@ public actor MacIPGateway {
             type: MacIPConstants.nbpAddressType,
             zone: zone,
             id: nbpID,
-            address: gwAddr
+            address: socket.boundAddress
         )
-        try? await io.sendDDP(
+        try? await socket.sendDDP(
             destination: AppleTalkAddress(network: target.network, node: target.node, socket: NBPConstants.nisSocket),
-            sourceSocket: gwAddr.socket,
+            sourceSocket: socket.boundAddress.socket,
             protocolType: DDPConstants.protocolNBP,
             payload: packet
         )
@@ -1072,9 +905,10 @@ public actor MacIPGateway {
         to destination: AppleTalkAddress,
         replyingTo linkSource: [UInt8]?
     ) async {
-        guard let io = gatewayIO, let gwAddr = gatewayAddress else { return }
-        try? await io.sendReply(
-            payloads, to: destination, from: gwAddr.socket, protocolType: protocolType, replyingTo: linkSource
+        guard let socket else { return }
+        try? await socket.sendReply(
+            payloads, to: destination, from: socket.boundAddress.socket, protocolType: protocolType,
+            replyingTo: linkSource
         )
     }
 }
