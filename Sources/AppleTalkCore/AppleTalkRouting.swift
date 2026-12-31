@@ -1416,28 +1416,9 @@ public enum AppleTalkZoneDiscovery {
         inbox: AppleTalkDatagramInbox? = nil,
         until deadline: ContinuousClock.Instant
     ) async throws -> AppleTalkDatagram? {
-        if let local = io as? LocalAppleTalkService {
-            return try await local.readDDP(until: deadline)
-        }
-        if let inbox {
+        if let inbox, !(io is LocalAppleTalkService) {
             return await inbox.next(until: deadline)
         }
-        // Respect `deadline` on any parking `AppleTalkDatagramIO` (including `AppleTalkSocket`
-        // and multiplexed wrappers conforming to `AppleTalkSelfAddressingIO` such as WASI's
-        // `WASINodeSocketIO`) so zoneless router probes and NBP lookups exit promptly instead
-        // of parking indefinitely on an empty socket queue (*Inside AppleTalk* Ch. 7–8).
-        if io is AppleTalkSocket || io is any AppleTalkSelfAddressingIO {
-            return await withTaskGroup(of: AppleTalkDatagram?.self) { group in
-                group.addTask { try? await io.readDDP() }
-                group.addTask {
-                    try? await Task.sleep(until: deadline, clock: .continuous)
-                    return nil
-                }
-                let first = await group.next() ?? nil
-                group.cancelAll()
-                return first
-            }
-        }
-        return try await io.readDDP()
+        return try await io.nextDatagram(before: deadline)
     }
 }

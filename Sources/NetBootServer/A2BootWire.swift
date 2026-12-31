@@ -354,9 +354,13 @@ public enum A2BootResponse: Sendable, Equatable {
         guard let header = ATPHeader(data: atpPacket), header.isResponse else {
             return nil
         }
-        // Apple //e Workstation Card (`NetBoot_LC.s`: `lda Status`) tests byte 0 of returned user bytes.
-        let isEOF = header.userByte(0) != A2BootConstants.statusOK
-        return (header, isEOF, header.payload)
+        return (header, isEOF(header), header.payload)
+    }
+
+    /// Whether a response says that the file has ended. The Apple //e Workstation Card
+    /// (`NetBoot_LC.s`: `lda Status`) tests byte 0 of the returned user bytes.
+    static func isEOF(_ response: ATPHeader) -> Bool {
+        response.userByte(0) != A2BootConstants.statusOK
     }
 }
 

@@ -1077,38 +1077,13 @@ public enum A2BootClient {
     ) async throws -> (isEOF: Bool, data: Data, header: ATPHeader) {
         let req = A2BootRequest(kind: kind, blockNumber: blockNumber)
         let pkt = req.encodeATPPacket(transactionID: transactionID, exactlyOnce: exactlyOnce, bitmap: 0x01)
-        try await io.sendDDP(
-            destination: server,
-            sourceSocket: localSocket,
-            protocolType: DDPConstants.protocolATP,
-            payload: pkt
-        )
-
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if let dgm = try await io.readDDP(),
-               dgm.protocolType == DDPConstants.protocolATP,
-               (dgm.destinationSocket == 0 || dgm.destinationSocket == localSocket),
-               (server.network == 0 || dgm.sourceNet == 0 || dgm.sourceNet == server.network),
-               dgm.sourceNode == server.node,
-               dgm.sourceSocket == server.socket,
-               let parsed = A2BootResponse.parse(atpPacket: dgm.payload),
-               parsed.header.transactionID == transactionID {
-                if exactlyOnce {
-                    // Send ATP TRel (0xC0) to immediately release server RspCB (Inside AppleTalk Ch. 9 p. 9-6).
-                    let trel = ATPPacketBuilder.releasePacket(transactionID: transactionID)
-                    try? await io.sendDDP(
-                        destination: server,
-                        sourceSocket: localSocket,
-                        protocolType: DDPConstants.protocolATP,
-                        payload: trel
-                    )
-                }
-                return (parsed.isEOF, parsed.payload, parsed.header)
-            }
-            try await Task.sleep(for: .milliseconds(2))
+        let answer: ATPHeader
+        do {
+            answer = try await io.atpRequest(pkt, to: server, from: localSocket, timeout: timeout)
+        } catch ATPRequesterError.timeout {
+            throw A2BootClientError.timeout
         }
-        throw A2BootClientError.timeout
+        return (A2BootResponse.isEOF(answer), answer.payload, answer)
     }
 
     /// Download an entire Apple II boot stage file (`ProDOS16 Boot Blocks`, `Apple //e Boot Blocks`,

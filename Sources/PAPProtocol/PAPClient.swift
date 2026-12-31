@@ -843,7 +843,7 @@ public actor PAPClient {
             }
 
             let stepDeadline = min(deadline, nextRetry)
-            if let datagram = try await readDDP(from: io, until: stepDeadline) {
+            if let datagram = try await io.nextDatagram(before: stepDeadline) {
                 let matchesSocket = (datagram.destinationSocket == 0 || datagram.destinationSocket == localSocket)
                 let matchesPeer = (datagram.sourceNode == sls.node || datagram.sourceNode == 0 || sls.node == 0)
                     && (datagram.sourceNet == sls.network || datagram.sourceNet == 0 || sls.network == 0)
@@ -919,7 +919,7 @@ public actor PAPClient {
 
                     let retryDeadline = ContinuousClock.now + timing.openConnRetryInterval
                     while !Task.isCancelled && ContinuousClock.now < retryDeadline {
-                        if let datagram = try await readDDP(from: io, until: retryDeadline) {
+                        if let datagram = try await io.nextDatagram(before: retryDeadline) {
                             let matchesSocket = (datagram.destinationSocket == 0 || datagram.destinationSocket == localSocket)
                             let matchesPeer = (datagram.sourceNode == sls.node || datagram.sourceNode == 0 || sls.node == 0)
                                 && (datagram.sourceNet == sls.network || datagram.sourceNet == 0 || sls.network == 0)
@@ -1156,28 +1156,4 @@ public actor PAPClient {
         nextTID = nextTID == UInt16.max ? 1 : nextTID &+ 1
         return nextTID
     }
-}
-
-// MARK: - Bounded Datagram Read Helper
-
-internal func readDDP(
-    from io: any AppleTalkDatagramIO,
-    until deadline: ContinuousClock.Instant
-) async throws -> AppleTalkDatagram? {
-    if let local = io as? LocalAppleTalkService {
-        return try await local.readDDP(until: deadline)
-    }
-    if io is AppleTalkSocket {
-        return await withTaskGroup(of: AppleTalkDatagram?.self) { group in
-            group.addTask { try? await io.readDDP() }
-            group.addTask {
-                try? await Task.sleep(until: deadline, clock: .continuous)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
-    }
-    return try await io.readDDP()
 }

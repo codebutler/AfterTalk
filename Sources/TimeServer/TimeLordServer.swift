@@ -612,76 +612,25 @@ public enum TimeLordClient {
         )
 
         let startTime = Date()
-        let deadline = ContinuousClock.now + timeout
-
-        try await io.sendDDP(
-            destination: serverAddress,
-            sourceSocket: localSocket,
-            protocolType: DDPConstants.protocolATP,
-            payload: reqPayload
-        )
-
-        var lastSend = ContinuousClock.now
-        while ContinuousClock.now < deadline {
-            if let datagram = try await io.readDDP() {
-                // Match DDP type 3 (ATP), our local reply socket, TResp, and exact TID (Ch. 9 p. 9-23).
-                guard datagram.protocolType == DDPConstants.protocolATP,
-                      datagram.destinationSocket == localSocket,
-                      isFromServer(datagram, serverAddress),
-                      let atp = ATPHeader(data: datagram.payload),
-                      atp.isResponse,
-                      atp.transactionID == transactionID else {
-                    continue
-                }
-                if xo {
-                    // Ch. 9 pp. 9-6, 9-23: release responder's XO RspCB once all response packets arrive.
-                    let trel = ATPPacketBuilder.releasePacket(transactionID: transactionID)
-                    try? await io.sendDDP(
-                        destination: serverAddress,
-                        sourceSocket: localSocket,
-                        protocolType: DDPConstants.protocolATP,
-                        payload: trel
-                    )
-                }
-                guard let parsed = TimeLordResponse.parse(atpHeader: atp) else {
-                    throw TimeLordClientError.malformedResponse
-                }
-                switch parsed {
-                case .ok(let macTS):
-                    return TimeLordQueryResult(
-                        serverAddress: serverAddress,
-                        macTimestamp: macTS,
-                        roundTripSeconds: Date().timeIntervalSince(startTime)
-                    )
-                case .bad(let message):
-                    throw TimeLordClientError.badRequest(message)
-                }
-            } else {
-                // Ch. 9 p. 9-5 & Fig. 9-2: retransmit TReq on client retry interval (1 s) until response/timeout.
-                if ContinuousClock.now - lastSend >= .seconds(1) {
-                    try? await io.sendDDP(
-                        destination: serverAddress,
-                        sourceSocket: localSocket,
-                        protocolType: DDPConstants.protocolATP,
-                        payload: reqPayload
-                    )
-                    lastSend = ContinuousClock.now
-                }
-                try await Task.sleep(for: .milliseconds(5))
-            }
+        let answer: ATPHeader
+        do {
+            answer = try await io.atpRequest(reqPayload, to: serverAddress, from: localSocket, timeout: timeout)
+        } catch ATPRequesterError.timeout {
+            throw TimeLordClientError.timeout
         }
-
-        throw TimeLordClientError.timeout
-    }
-
-    /// Whether a response came from the server that was asked. A transaction ID is only unique
-    /// between two sockets (*Inside AppleTalk*, 2nd Ed., Ch. 9 p. 9-8), so without this check any
-    /// node could set the clock by guessing 16 bits. Network `0` means "this network" on either
-    /// side (Ch. 4 p. 4-7).
-    private static func isFromServer(_ datagram: AppleTalkDatagram, _ server: AppleTalkAddress) -> Bool {
-        datagram.sourceNode == server.node
-            && datagram.sourceSocket == server.socket
-            && (datagram.sourceNet == server.network || datagram.sourceNet == 0 || server.network == 0)
+        guard let parsed = TimeLordResponse.parse(atpHeader: answer) else {
+            throw TimeLordClientError.malformedResponse
+        }
+        switch parsed {
+        case .ok(let macTS):
+            return TimeLordQueryResult(
+                serverAddress: serverAddress,
+                macTimestamp: macTS,
+                roundTripSeconds: Date().timeIntervalSince(startTime)
+            )
+        case .bad(let message):
+            throw TimeLordClientError.badRequest(message)
+        }
     }
 }
 

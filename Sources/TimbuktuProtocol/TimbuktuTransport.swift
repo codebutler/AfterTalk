@@ -110,6 +110,26 @@ internal enum TimbuktuATP {
         )
     }
 
+    /// Sends a Timbuktu request, up to four times, and returns the reply.
+    ///
+    /// The host answers from the socket that it was asked on: `OTSndUReply` replies on the endpoint
+    /// that received the request.
+    static func transaction(
+        _ payload: Data, transactionID: UInt16, over io: any AppleTalkDatagramIO,
+        to host: AppleTalkAddress, from localSocket: UInt8, timeout: Duration
+    ) async throws -> Data {
+        do {
+            let response = try await io.atpRequest(
+                encodeTReq(tid: transactionID, payload: payload), to: host, from: localSocket,
+                retryInterval: max(.milliseconds(250), timeout / 4), timeout: timeout
+            )
+            transportLogger.debug("ATP TResp tid=\(transactionID) userBytes=0x\(String(response.userBytes, radix: 16)) dataLen=\(response.payload.count)")
+            return normalizeATPReplyPayload(response.payload)
+        } catch ATPRequesterError.timeout {
+            throw TimbuktuError.timeout("ATP transaction to \(host.network).\(host.node).\(host.socket)")
+        }
+    }
+
     /// Normalizes a raw ATP `TResp` payload to handle the Open Transport ATP 4-byte reply quirk
     /// verified in `AppleTalk_Transport_DropIn.pef` (`OT_TTransactionResponder::SendReply @ 0x1000ac24`,
     /// `OT_TTransactionRequester::HandleReply @ 0x1000b15c`).
@@ -175,61 +195,9 @@ public final class TimbuktuAppleTalkTransportProvider: TimbuktuTransportProvider
         defer { Task { await socket.close() } }
 
         let tid = allocateTID()
-        let treq = TimbuktuATP.encodeTReq(tid: tid, payload: payload)
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        let attempts = 4
-        let perAttempt = max(Duration.milliseconds(250), timeout / attempts)
-
-        for attempt in 0..<attempts {
-            try await socket.sendDDP(
-                destination: hostAddress,
-                sourceSocket: socket.number,
-                protocolType: DDPConstants.protocolATP,
-                payload: treq
-            )
-            let attemptDeadline = min(deadline, ContinuousClock.now.advanced(by: perAttempt))
-            while ContinuousClock.now < attemptDeadline && !Task.isCancelled {
-                let remaining = attemptDeadline - ContinuousClock.now
-                guard remaining > .zero else { break }
-                let incoming: AppleTalkDatagram?
-                do {
-                    incoming = try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
-                        group.addTask { try await socket.readDDP() }
-                        group.addTask {
-                            try await Task.sleep(for: remaining)
-                            throw TimbuktuError.timeout("ATP transaction")
-                        }
-                        defer { group.cancelAll() }
-                        return try await group.next() ?? nil
-                    }
-                } catch TimbuktuError.timeout {
-                    break
-                }
-                guard let dgram = incoming else {
-                    try await Task.sleep(for: .milliseconds(2))
-                    continue
-                }
-                guard dgram.protocolType == DDPConstants.protocolATP,
-                      dgram.destinationSocket == socket.number,
-                      dgram.sourceNode == hostAddress.node else {
-                    continue
-                }
-                if hostAddress.network != 0 && dgram.sourceNet != 0 && dgram.sourceNet != hostAddress.network {
-                    continue
-                }
-                guard let response = ATPHeader(data: dgram.payload), response.isResponse,
-                      response.transactionID == tid,
-                      response.bitmapOrSeq == 0 else {
-                    continue
-                }
-                transportLogger.debug("ATP TResp tid=\(tid) userBytes=0x\(String(response.userBytes, radix: 16)) dataLen=\(response.payload.count)")
-                return TimbuktuATP.normalizeATPReplyPayload(response.payload)
-            }
-            if attempt == attempts - 1 {
-                throw TimbuktuError.timeout("ATP transaction to \(endpointDescription)")
-            }
-        }
-        throw TimbuktuError.timeout("ATP transaction to \(endpointDescription)")
+        return try await TimbuktuATP.transaction(
+            payload, transactionID: tid, over: socket, to: hostAddress, from: socket.number, timeout: timeout
+        )
     }
 
     public func openStream(port: UInt16, timeout: Duration) async throws -> any TimbuktuStreamTransport {
@@ -298,60 +266,9 @@ public final class TimbuktuAppleTalkIOTransportProvider: TimbuktuTransportProvid
             throw TimbuktuError.malformedPacket("ATP transaction payload \(payload.count) B exceeds 508 B limit")
         }
         let tid = allocateTID()
-        let treq = TimbuktuATP.encodeTReq(tid: tid, payload: payload)
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        let attempts = 4
-        let perAttempt = max(Duration.milliseconds(250), timeout / attempts)
-
-        for attempt in 0..<attempts {
-            try await io.sendDDP(
-                destination: hostAddress,
-                sourceSocket: localSocket,
-                protocolType: DDPConstants.protocolATP,
-                payload: treq
-            )
-            let attemptDeadline = min(deadline, ContinuousClock.now.advanced(by: perAttempt))
-            while ContinuousClock.now < attemptDeadline && !Task.isCancelled {
-                let remaining = attemptDeadline - ContinuousClock.now
-                guard remaining > .zero else { break }
-                let incoming: AppleTalkDatagram?
-                do {
-                    incoming = try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
-                        group.addTask { try await self.io.readDDP() }
-                        group.addTask {
-                            try await Task.sleep(for: remaining)
-                            throw TimbuktuError.timeout("ATP transaction")
-                        }
-                        defer { group.cancelAll() }
-                        return try await group.next() ?? nil
-                    }
-                } catch TimbuktuError.timeout {
-                    break
-                }
-                guard let dgram = incoming else {
-                    try await Task.sleep(for: .milliseconds(2))
-                    continue
-                }
-                guard dgram.protocolType == DDPConstants.protocolATP,
-                      dgram.destinationSocket == localSocket,
-                      dgram.sourceNode == hostAddress.node else {
-                    continue
-                }
-                if hostAddress.network != 0 && dgram.sourceNet != 0 && dgram.sourceNet != hostAddress.network {
-                    continue
-                }
-                guard let response = ATPHeader(data: dgram.payload), response.isResponse,
-                      response.transactionID == tid,
-                      response.bitmapOrSeq == 0 else {
-                    continue
-                }
-                return TimbuktuATP.normalizeATPReplyPayload(response.payload)
-            }
-            if attempt == attempts - 1 {
-                throw TimbuktuError.timeout("ATP transaction to \(endpointDescription)")
-            }
-        }
-        throw TimbuktuError.timeout("ATP transaction to \(endpointDescription)")
+        return try await TimbuktuATP.transaction(
+            payload, transactionID: tid, over: io, to: hostAddress, from: localSocket, timeout: timeout
+        )
     }
 
     public func openStream(port: UInt16, timeout: Duration) async throws -> any TimbuktuStreamTransport {
