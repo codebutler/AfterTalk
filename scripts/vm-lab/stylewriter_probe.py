@@ -550,6 +550,10 @@ def watch():
                     d,r=disk.read_file(":System Folder:PrintMonitor Documents:Spool File 1")
                     (lab.dir/f"{tag}.data").write_bytes(d);(lab.dir/f"{tag}.rsrc").write_bytes(r)
                 except Exception as e: print("spool",str(e)[:90])
+        with HFSDisk(lab.mac.disk) as disk:
+            local = lab.dir / "PrintMonitor.bin"
+            disk.save_macbinary(disk.find(":System Folder:", "PrintMonitor"), local)
+            disk.add_macbinary(":Desktop Folder:", local)
         lab.boot(); share_printer(lab)
         host=lab.mac
         tap=(host.dir/"tap").read_text().strip(); pcap=lab.dir/"wire.pcap"
@@ -573,11 +577,19 @@ def watch():
                 mac.click(400,400); mac.type("aSha"); time.sleep(1); mac.key("alt+o"); time.sleep(6); mac.key("alt+p"); time.sleep(4); mac.key("Return")
             else:
                 port=lab.network.add_host_port("li")
-                aft(lab,"print","--interface",port,"send",samples(lab.dir/"samples")[0],"-p",SHARED)
+                aft(lab,"print","--interface",port,"send",samples(lab.dir/"samples")[int(sys.argv[3])],"-p",SHARED)
             log("job sent")
-            for n in range(16):
-                time.sleep(8); host.screenshot(f"w{n:02}")
-                if n in(1,4,9,15): spool(f"t{n}")
+            time.sleep(20)
+            spool("t0")
+            host.click(400, 400)
+            host.type("PrintM")
+            time.sleep(1)
+            host.screenshot("selected")
+            host.key("alt+o")
+            for n in range(12):
+                time.sleep(6)
+                host.screenshot(f"w{n:02}")
+            spool("t1")
         finally:
             td.terminate(); td.wait()
             if client: client.mac.stop()
