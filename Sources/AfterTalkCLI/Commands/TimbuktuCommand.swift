@@ -282,16 +282,18 @@ struct TimbuktuCommand: AsyncParsableCommand {
                     replySocket: replySocket
                 )
                 let io = opened.io
-                endpoints = try await TimbuktuClient.discoverHosts(
-                    io: io,
-                    localAddress: localAddr,
-                    replySocket: replySocket,
-                    router: nil,
-                    zones: [transport.zone],
-                    targetZone: transport.zone,
-                    interface: opened.interface,
-                    timeout: .seconds(max(0.5, transport.timeout))
-                )
+                endpoints = try await withCleanup({ await io.close() }) {
+                    try await TimbuktuClient.discoverHosts(
+                        io: io,
+                        localAddress: localAddr,
+                        replySocket: replySocket,
+                        router: nil,
+                        zones: [transport.zone],
+                        targetZone: transport.zone,
+                        interface: opened.interface,
+                        timeout: .seconds(max(0.5, transport.timeout))
+                    )
+                }
             }
 
             if endpoints.isEmpty {

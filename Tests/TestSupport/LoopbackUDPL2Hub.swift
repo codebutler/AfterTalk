@@ -33,6 +33,7 @@ public final class LoopbackUDPL2Hub: @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
     private var peers: [UInt16: sockaddr_in] = [:]
+    private var registrations = 0
     private var nextWaiterID: UInt64 = 0
     private var peerWaiters: [UInt64: PeerWaiter] = [:]
     private var cancelledWaiters: Set<UInt64> = []
@@ -138,6 +139,20 @@ public final class LoopbackUDPL2Hub: @unchecked Sendable {
         }
     }
 
+    /// How many devices have joined so far.
+    public var registrationCount: Int { withStateLock { registrations } }
+
+    /// Waits until every device has said that it leaves. A program that ends without closing its device
+    /// never does.
+    public func waitUntilEmpty(timeout: Duration = .seconds(3)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while !withStateLock({ peers.isEmpty }) {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return true
+    }
+
     public func stop() {
         let (shouldCancel, woken): (Bool, [CheckedContinuation<Bool, Never>]) = withStateLock {
             guard !stopped else { return (false, []) }
@@ -221,7 +236,7 @@ public final class LoopbackUDPL2Hub: @unchecked Sendable {
 
             let (targets, woken): ([sockaddr_in], [CheckedContinuation<Bool, Never>]) = withStateLock {
                 guard !stopped else { return ([], []) }
-                peers[senderPort] = sender
+                if peers.updateValue(sender, forKey: senderPort) == nil { registrations += 1 }
                 var toWake: [CheckedContinuation<Bool, Never>] = []
                 for (id, waiter) in peerWaiters where peers.count >= waiter.target {
                     peerWaiters.removeValue(forKey: id)

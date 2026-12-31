@@ -173,6 +173,34 @@ struct AppleTalkTests {
         }
     }
 
+    /// One command of each family, on a network where nobody answers.
+    static let clientCommands = [
+        ["talk", "zones"],
+        ["talk", "discover", "--timeout", "1"],
+        ["talk", "ping", "Nobody:AFPServer", "--count", "1"],
+        ["talk", "resolve", "Nobody:AFPServer"],
+        ["print", "list", "--timeout", "1"],
+        ["print", "status", "Nobody"],
+        ["print", "utility", "info", "--printer", "Nobody"],
+        ["time", "query", "--timeout", "1"],
+        ["ana", "list", "--timeout", "1"],
+        ["ana", "status", "65280.99"],
+        ["ppc", "hosts", "--timeout", "1"],
+        ["ppc", "list", "Nobody"],
+        ["timbuktu", "list", "--timeout", "1"],
+    ]
+
+    @Test("A command closes its connection before it ends, and can run again at once", arguments: clientCommands)
+    func closes(command: [String]) async throws {
+        defer { finish() }
+        for _ in 0..<2 {
+            let before = hub.registrationCount
+            let result = try await computer.aft(command + ["--interface", network])
+            #expect(hub.registrationCount > before, "The command never used the network. \(result)")
+            #expect(await hub.waitUntilEmpty(timeout: .seconds(1)), "\(result)")
+        }
+    }
+
     /// The ISO 8601 time in the output of `aft time query`.
     func utcTime(in output: String) -> Date? {
         let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)

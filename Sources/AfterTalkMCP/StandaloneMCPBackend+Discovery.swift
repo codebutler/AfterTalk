@@ -12,6 +12,7 @@ public import MCP
 import AppleTalkCore
 import AFPProtocol
 import AFPSession
+import Utilities
 import AfterTalkClient
 public import AfterTalkDaemon
 import TimeServer
@@ -22,45 +23,37 @@ extension StandaloneMCPBackend {
     // MARK: - AppleTalk Zones & Discovery
 
     public func listZones(transport: TransportSpec?, localOnly: Bool, timeoutSeconds: Double) async throws -> Value {
-        let tx = try resolveAppleTalkTransport(transport)
-        let opened = try await openDatagramIO(transport: tx, replySocket: 0x20)
-        do {
-            let probeMs = max(250, MCPArgument.milliseconds(seconds: timeoutSeconds * 0.35))
-            let queryMs = max(600, MCPArgument.milliseconds(seconds: timeoutSeconds * 0.65))
-            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: opened.interface,
-                io: opened.io,
-                replySocket: 0x20,
-                fetchZoneList: true,
-                localOnlyZones: localOnly,
+        let probeMs = max(250, MCPArgument.milliseconds(seconds: timeoutSeconds * 0.35))
+        let queryMs = max(600, MCPArgument.milliseconds(seconds: timeoutSeconds * 0.65))
+        let (interface, localAddr, discovery) = try await withClient(
+            transport: transport,
+            replySocket: 0x20,
+            setup: AppleTalkClientSetup(
+                zones: localOnly ? .local : .all,
                 probeTimeout: .milliseconds(probeMs),
                 queryTimeout: .milliseconds(queryMs)
             )
-            await opened.io.close()
+        ) { ($0.interface, $0.address, $0.discovery) }
 
-            let routerVal: Value
-            if let r = discovery.router {
-                routerVal = .object([
-                    "address": .string("\(r.address.network).\(r.address.node)"),
-                    "is_extended": .bool(r.isExtended),
-                    "network_start": .int(Int(r.networkRange.start)),
-                    "network_end": .int(Int(r.networkRange.end)),
-                ])
-            } else {
-                routerVal = .null
-            }
-
-            return .object([
-                "interface": .string(opened.interface),
-                "local_address": .string("\(localAddr.network).\(localAddr.node)"),
-                "router": routerVal,
-                "my_zone": discovery.myZone.map { .string($0) } ?? .null,
-                "zones": .array(discovery.zones.map { .string($0) }),
+        let routerVal: Value
+        if let r = discovery.router {
+            routerVal = .object([
+                "address": .string("\(r.address.network).\(r.address.node)"),
+                "is_extended": .bool(r.isExtended),
+                "network_start": .int(Int(r.networkRange.start)),
+                "network_end": .int(Int(r.networkRange.end)),
             ])
-        } catch {
-            await opened.io.close()
-            throw error
+        } else {
+            routerVal = .null
         }
+
+        return .object([
+            "interface": .string(interface),
+            "local_address": .string("\(localAddr.network).\(localAddr.node)"),
+            "router": routerVal,
+            "my_zone": discovery.myZone.map { .string($0) } ?? .null,
+            "zones": .array(discovery.zones.map { .string($0) }),
+        ])
     }
 
     public func discoverNetwork(
@@ -147,19 +140,20 @@ extension StandaloneMCPBackend {
                     let effectiveType = gamesOnly ? "=" : (nbpType ?? "AFPServer")
                     let effectiveObject = nbpObject ?? "="
                     let effectiveAllZones = (zone == "*") || (gamesOnly && zone == nil)
-                    let (_, inspection) = try await AppleTalkZoneDiscovery.inspectNetwork(
-                        interface: opened.interface,
-                        io: opened.io,
-                        replySocket: 0x20,
-                        object: effectiveObject,
-                        type: effectiveType,
-                        targetZone: zone == "*" ? nil : zone,
-                        queryAllZones: effectiveAllZones,
-                        probeTimeout: .milliseconds(350),
-                        queryTimeout: timeoutDur,
-                        lookupTimeout: timeoutDur
-                    )
-                    await opened.io.close()
+                    let (_, inspection) = try await withCleanup({ await opened.io.close() }) {
+                        try await AppleTalkZoneDiscovery.inspectNetwork(
+                            interface: opened.interface,
+                            io: opened.io,
+                            replySocket: 0x20,
+                            object: effectiveObject,
+                            type: effectiveType,
+                            targetZone: zone == "*" ? nil : zone,
+                            queryAllZones: effectiveAllZones,
+                            probeTimeout: .milliseconds(350),
+                            queryTimeout: timeoutDur,
+                            lookupTimeout: timeoutDur
+                        )
+                    }
                     zones = inspection.zones
                     var entityValues: [Value] = []
                     let filteredEntities = gamesOnly
@@ -192,7 +186,6 @@ extension StandaloneMCPBackend {
                     }
                     nbpEntities = entityValues
                 } catch {
-                    await opened.io.close()
                     if lowerType != nil { throw error }
                 }
             }
@@ -475,17 +468,7 @@ extension StandaloneMCPBackend {
         }
 
         // AppleTalk ATP TimeLord query
-        let tx = try resolveAppleTalkTransport(transport)
-        let replySocket: UInt8 = 0x26
-        let opened = try await openDatagramIO(transport: tx, replySocket: replySocket)
-        do {
-            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: opened.interface,
-                io: opened.io,
-                replySocket: replySocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(350)
-            )
+        let (serverName, res) = try await withClient(transport: transport, replySocket: 0x26) { client in
             let serverSpec = target ?? "="
             let targetAddr: AppleTalkAddress
             var serverName = serverSpec
@@ -493,19 +476,13 @@ extension StandaloneMCPBackend {
                 targetAddr = direct
             } else {
                 let parsed = NBPNameParser.parse(serverSpec, defaultType: TimeLordConstants.nbpType)
-                let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
-                    io: opened.io,
-                    localAddress: localAddr,
-                    replySocket: replySocket,
-                    router: discovery.router,
+                let tuples = try await client.lookUp(
                     object: parsed.object,
                     type: TimeLordConstants.nbpType,
                     zone: zone ?? parsed.zone,
-                    timeout: timeoutDur,
-                    retryInterval: .seconds(1)
+                    timeout: timeoutDur
                 )
                 guard let first = tuples.first else {
-                    await opened.io.close()
                     throw AfterTalkMCPError.operationFailed("No TimeLord server matching '\(serverSpec)' found.")
                 }
                 targetAddr = AppleTalkAddress(network: first.network, node: first.node, socket: first.socket)
@@ -513,28 +490,25 @@ extension StandaloneMCPBackend {
             }
 
             let res = try await TimeLordClient.query(
-                io: opened.io,
-                localSocket: replySocket,
+                io: client.io,
+                localSocket: client.socket,
                 serverAddress: targetAddr,
                 timeout: timeoutDur
             )
-            await opened.io.close()
-
-            let tzMode: TimeLordTimeZoneMode = localTime ? .local : .gmt
-            let iso = ISO8601DateFormatter()
-            return .object([
-                "protocol": .string("timelord"),
-                "server": .string(serverName),
-                "address": .string("\(res.serverAddress.network).\(res.serverAddress.node).\(res.serverAddress.socket)"),
-                "mac_timestamp": .int(Int(res.macTimestamp)),
-                "time_zone_mode": .string(localTime ? "local" : "gmt"),
-                "server_time_iso": .string(iso.string(from: res.date(mode: tzMode))),
-                "round_trip_ms": .double((res.roundTripSeconds * 1000.0 * 100.0).rounded() / 100.0),
-            ])
-        } catch {
-            await opened.io.close()
-            throw error
+            return (serverName, res)
         }
+
+        let tzMode: TimeLordTimeZoneMode = localTime ? .local : .gmt
+        let iso = ISO8601DateFormatter()
+        return .object([
+            "protocol": .string("timelord"),
+            "server": .string(serverName),
+            "address": .string("\(res.serverAddress.network).\(res.serverAddress.node).\(res.serverAddress.socket)"),
+            "mac_timestamp": .int(Int(res.macTimestamp)),
+            "time_zone_mode": .string(localTime ? "local" : "gmt"),
+            "server_time_iso": .string(iso.string(from: res.date(mode: tzMode))),
+            "round_trip_ms": .double((res.roundTripSeconds * 1000.0 * 100.0).rounded() / 100.0),
+        ])
     }
 
     public func networkTopologySnapshot() async -> Value {

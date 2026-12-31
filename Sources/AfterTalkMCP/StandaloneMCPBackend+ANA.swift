@@ -65,46 +65,32 @@ extension StandaloneMCPBackend {
             ])
         }
 
-        let tx = try resolveAppleTalkTransport(transport)
-        let opened = try await openDatagramIO(transport: tx, replySocket: ANAConstants.ddpSocket)
-        do {
-            let effectiveZone = zone ?? "*"
-            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: opened.interface,
-                io: opened.io,
-                replySocket: ANAConstants.ddpSocket,
-                fetchZoneList: effectiveZone == "*",
-                probeTimeout: .milliseconds(350)
-            )
-            let boundLocal = AppleTalkAddress(
-                network: localAddr.network,
-                node: localAddr.node,
-                socket: ANAConstants.ddpSocket
-            )
+        let effectiveZone = zone ?? "*"
+        return try await withClient(
+            transport: transport,
+            replySocket: ANAConstants.ddpSocket,
+            setup: AppleTalkClientSetup(zones: effectiveZone == "*" ? .all : .own)
+        ) { client in
             let endpoints = try await ANAClient.discoverClients(
-                io: opened.io,
-                localAddress: boundLocal,
-                replySocket: ANAConstants.ddpSocket,
-                router: discovery.router,
-                zones: discovery.zones,
+                io: client.io,
+                localAddress: client.address,
+                replySocket: client.socket,
+                router: client.router,
+                zones: client.discovery.zones,
                 targetZone: effectiveZone == "*" ? nil : effectiveZone,
-                interface: opened.interface,
+                interface: client.interface,
                 timeout: timeoutDur
             )
-            await opened.io.close()
             let rows: [Value] = endpoints.map { ep in
                 encodeANAEndpoint(ep, discovery: nil)
             }
             return .object([
                 "transport": .string("ethertalk"),
-                "interface": .string(opened.interface),
+                "interface": .string(client.interface),
                 "zone": .string(effectiveZone),
                 "count": .int(rows.count),
                 "workstations": .array(rows),
             ])
-        } catch {
-            await opened.io.close()
-            throw error
         }
     }
 
@@ -399,21 +385,8 @@ extension StandaloneMCPBackend {
             transportLabel = "udp"
             targetLabel = "\(h):\(port)"
         } else {
-            let tx = try resolveAppleTalkTransport(transport)
-            let opened = try await openDatagramIO(transport: tx, replySocket: ANAConstants.ddpSocket)
+            let client = try await openClient(transport: transport, replySocket: ANAConstants.ddpSocket)
             do {
-                let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: opened.interface,
-                    io: opened.io,
-                    replySocket: ANAConstants.ddpSocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-                let boundLocal = AppleTalkAddress(
-                    network: localAddr.network,
-                    node: localAddr.node,
-                    socket: ANAConstants.ddpSocket
-                )
                 let endpoint: ANAClientEndpoint
                 if let parsed = try? AddressParser.parseAddress(host) {
                     let sock = parsed.socket != 0 ? parsed.socket : ANAConstants.ddpSocket
@@ -422,17 +395,17 @@ extension StandaloneMCPBackend {
                         nbpType: ANAConstants.primaryNBPType,
                         zone: "*",
                         address: AppleTalkAddress(network: parsed.network, node: parsed.node, socket: sock),
-                        interface: opened.interface
+                        interface: client.interface
                     )
                 } else {
                     let found = try await ANAClient.discoverClients(
-                        io: opened.io,
-                        localAddress: boundLocal,
-                        replySocket: ANAConstants.ddpSocket,
-                        router: discovery.router,
-                        zones: discovery.zones,
+                        io: client.io,
+                        localAddress: client.address,
+                        replySocket: client.socket,
+                        router: client.router,
+                        zones: client.discovery.zones,
                         targetZone: nil,
-                        interface: opened.interface,
+                        interface: client.interface,
                         timeout: timeoutDur
                     )
                     guard let match = found.first(where: { $0.name.caseInsensitiveCompare(host) == .orderedSame }) else {
@@ -442,8 +415,8 @@ extension StandaloneMCPBackend {
                 }
                 session = try await ANAClient.connect(
                     to: endpoint,
-                    over: opened.io,
-                    localAddress: boundLocal,
+                    over: client.io,
+                    localAddress: client.address,
                     username: effectiveUser,
                     password: effectivePassword,
                     requestTimeout: timeoutDur,
@@ -452,7 +425,7 @@ extension StandaloneMCPBackend {
                 transportLabel = "ethertalk"
                 targetLabel = endpoint.name
             } catch {
-                await opened.io.close()
+                await client.io.close()
                 throw error
             }
         }

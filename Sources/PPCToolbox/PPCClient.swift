@@ -516,15 +516,14 @@ public enum PPCClient {
             using: node,
             configuration: configuration
         )
-        defer {
-            Task { await conn.close() }
+        return try await withCleanup({ await conn.close() }) {
+            try await listPorts(
+                over: conn,
+                matchPort: matchPort,
+                startIndex: startIndex,
+                requestCount: requestCount
+            )
         }
-        return try await listPorts(
-            over: conn,
-            matchPort: matchPort,
-            startIndex: startIndex,
-            requestCount: requestCount
-        )
     }
 
     /// List running linkable applications on a remote `PPCToolBox` host over an arbitrary
@@ -546,15 +545,14 @@ public enum PPCClient {
             configuration: configuration,
             closeIOOnTeardown: false
         )
-        defer {
-            Task { await conn.close() }
+        return try await withCleanup({ await conn.close() }) {
+            try await listPorts(
+                over: conn,
+                matchPort: matchPort,
+                startIndex: startIndex,
+                requestCount: requestCount
+            )
         }
-        return try await listPorts(
-            over: conn,
-            matchPort: matchPort,
-            startIndex: startIndex,
-            requestCount: requestCount
-        )
     }
 
     /// List linkable ports over an already-open ``ADSPConnection``.

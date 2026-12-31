@@ -10,6 +10,7 @@ import AppleTalkCore
 import AFPProtocol
 import AFPSession
 import Shared
+import Utilities
 
 extension TalkCommand {
     // MARK: - Resolve Subcommand
@@ -35,154 +36,94 @@ extension TalkCommand {
             }
 
             let transport = try parent.resolveTransport()
-            guard case .etherTalk(let iface) = transport else {
-                let opened = try await AppleTalkDatagramOpener.open(
-                    transport: transport,
-                    mode: parent.root.globalOptions.mode,
-                    replySocket: 0x20,
-                    preferredNode: localNode,
-                    promiscuous: true
-                )
-                let label: String
-                switch transport {
-                case .ltoUDP: label = "LToUDP"
-                case .aurp(let h, let p, _): label = "AURP \(h):\(p)"
-                case .tashTalk(let dev): label = "TashTalk \(dev)"
-                default: label = opened.interface
-                }
-                do {
-                    try await runResolveNBPOnly(io: opened.io, spec: opened.interface, label: label)
-                    await opened.io.close()
-                } catch {
-                    await opened.io.close()
-                    throw error
-                }
-                return
-            }
-
-            let io = LocalAppleTalkService()
-            try await io.open(interface: iface, promiscuous: true)
-            do {
-                try await runResolve(io: io, iface: iface)
-                await io.close()
-            } catch {
-                await io.close()
-                throw error
+            if case .etherTalk(let interface) = transport {
+                // Only the raw Ethernet connection can ask for a MAC address, so this never uses the helper.
+                try await runResolve(interface: interface)
+            } else {
+                try await runResolveNBPOnly(transport: transport)
             }
         }
 
-        private func runResolveNBPOnly(io: any AppleTalkDatagramIO, spec: String, label: String) async throws {
+        private func runResolveNBPOnly(transport: NetworkTransport) async throws {
             if let address = AddressParser.parseNodeOrSocketAddress(target) {
+                let label = switch transport {
+                case .ltoUDP: "LToUDP"
+                case .aurp(let host, let port, _): "AURP \(host):\(port)"
+                case .tashTalk(let device): "TashTalk \(device)"
+                default: transport.appleTalkInterface ?? ""
+                }
                 print("\(address.network).\(address.node).\(address.socket) (\(label); no AARP MAC)")
                 return
             }
-            let parsed = NBPNameParser.parse(target)
-            let (object, type, zone) = (parsed.object, parsed.type, parsed.zone)
-            let nbpName = "\(object):\(type)@\(zone)"
-            if target != nbpName {
-                print("\(target) -> \(nbpName)")
+            let query = parsedTarget()
+            let tuples = try await withAppleTalkClient(
+                transport: transport,
+                mode: parent.root.globalOptions.mode,
+                replySocket: 0x20,
+                preferredNode: localNode
+            ) { client in
+                try await client.lookUp(object: query.object, type: query.type, zone: query.zone)
             }
-            let (localAddress, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: spec,
-                io: io,
-                replySocket: 0x20,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(350)
-            )
-            let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
-                io: io,
-                localAddress: localAddress,
-                replySocket: 0x20,
-                router: discovery.router,
-                object: object,
-                type: type,
-                zone: zone,
-                timeout: .seconds(3),
-                retryInterval: .seconds(1)
-            )
             guard let tuple = tuples.first else {
-                print("\(nbpName) -> (not found)")
+                print("\(query.name) -> (not found)")
                 return
             }
-            print("\(nbpName) -> \(tuple.network).\(tuple.node).\(tuple.socket)")
+            print("\(query.name) -> \(tuple.network).\(tuple.node).\(tuple.socket)")
         }
 
-        private func runResolve(io: LocalAppleTalkService, iface: String) async throws {
+        /// The NBP name to look for. Prints it when it differs from what was typed.
+        private func parsedTarget() -> (name: String, object: String, type: String, zone: String) {
+            let parsed = NBPNameParser.parse(target)
+            let name = "\(parsed.object):\(parsed.type)@\(parsed.zone)"
+            if target != name {
+                print("\(target) -> \(name)")
+            }
+            return (name, parsed.object, parsed.type, parsed.zone)
+        }
 
-            // Determine if this is an NBP name or AppleTalk address
-            let parsedAddress: AppleTalkAddress
-            let displayAddress: String
+        private func runResolve(interface: String) async throws {
+            let io = LocalAppleTalkService()
+            let address = AddressParser.parseNodeOrSocketAddress(target)
 
-            // Try to parse as AppleTalk address first (net.node or net.node.socket)
-            if let address = AddressParser.parseNodeOrSocketAddress(target) {
-                parsedAddress = address
-                displayAddress = target
-                if let explicitNode = localNode {
-                    try await io.setLocalAddress(network: parsedAddress.network, node: explicitNode)
-                } else {
-                    // Acquire a collision-free local address via ZIP GetNetInfo + AARP probing
-                    // (Inside AppleTalk, 2nd Ed., Ch. 2 pp. 2-12–2-16) so we never collide with
-                    // a peer holding 65280.1 (a common startup-range address on Classic Mac OS).
-                    _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: iface,
-                        io: io,
-                        replySocket: 0x20,
-                        fetchZoneList: false,
-                        probeTimeout: .milliseconds(300)
-                    )
+            if let address, let localNode {
+                try await withCleanup({ await io.close() }) {
+                    try await io.open(interface: interface, promiscuous: true)
+                    try await io.setLocalAddress(network: address.network, node: localNode)
+                    try await printMACAddress(of: address, shownAs: target, io: io)
                 }
-            } else {
-                // Treat as NBP name (object, object:type, object:type:zone, or object:type@zone)
-                let parsed = NBPNameParser.parse(target)
-                let (object, type, zone) = (parsed.object, parsed.type, parsed.zone)
-                let nbpName = "\(object):\(type)@\(zone)"
-
-                // Show the full NBP name if it differs from input
-                if target != nbpName {
-                    print("\(target) -> \(nbpName)")
-                }
-
-                // Acquire local address and discover any local AppleTalk router for BrRq
-                let (acquired, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: iface,
-                    io: io,
-                    replySocket: 0x20,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-                var localAddress = acquired
-                if let explicitNode = localNode {
-                    localAddress = AppleTalkAddress(network: localAddress.network, node: explicitNode, socket: 0)
-                    try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
-                }
-
-                let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
-                    io: io,
-                    localAddress: localAddress,
-                    replySocket: 0x20,
-                    router: discovery.router,
-                    object: object,
-                    type: type,
-                    zone: zone,
-                    timeout: .seconds(3),
-                    retryInterval: .seconds(1)
-                )
-
-                guard let tuple = tuples.first else {
-                    print("\(nbpName) -> (not found)")
-                    return
-                }
-
-                parsedAddress = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
-                displayAddress = "\(tuple.network).\(tuple.node).\(tuple.socket)"
-                print("\(nbpName) -> \(displayAddress)")
+                return
             }
 
-            // Try to resolve with 2 second timeout
-            if let mac = try await io.resolveMACAddress(for: parsedAddress, timeoutSeconds: 2.0) {
-                print("\(displayAddress) -> \(mac)")
+            let query = address == nil ? parsedTarget() : nil
+            // Finds a free address with AARP, so that we never collide with a peer holding 65280.1, a common
+            // startup-range address on Classic Mac OS (Inside AppleTalk, 2nd Ed., Ch. 2 pp. 2-12 to 2-16).
+            try await withAppleTalkClient(
+                io,
+                interface: interface,
+                replySocket: 0x20,
+                setup: AppleTalkClientSetup(node: localNode)
+            ) { client in
+                if let address {
+                    try await printMACAddress(of: address, shownAs: target, io: io)
+                } else if let query {
+                    let tuples = try await client.lookUp(object: query.object, type: query.type, zone: query.zone)
+                    guard let tuple = tuples.first else {
+                        print("\(query.name) -> (not found)")
+                        return
+                    }
+                    let found = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
+                    let shown = "\(found.network).\(found.node).\(found.socket)"
+                    print("\(query.name) -> \(shown)")
+                    try await printMACAddress(of: found, shownAs: shown, io: io)
+                }
+            }
+        }
+
+        private func printMACAddress(of address: AppleTalkAddress, shownAs shown: String, io: LocalAppleTalkService) async throws {
+            if let mac = try await io.resolveMACAddress(for: address, timeoutSeconds: 2.0) {
+                print("\(shown) -> \(mac)")
             } else {
-                print("\(displayAddress) -> (timeout)")
+                print("\(shown) -> (timeout)")
             }
         }
     }

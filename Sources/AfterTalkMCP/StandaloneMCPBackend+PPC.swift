@@ -21,33 +21,69 @@ extension StandaloneMCPBackend {
 
     // MARK: - Program Linking / PPC Toolbox (`ppc_*`)
 
-    private func resolvePPCDestination(
-        target: String,
-        zone: String,
-        opened: OpenedAppleTalkIO,
-        replySocket: UInt8
-    ) async throws -> AppleTalkAddress {
-        if let addr = try? AddressParser.parseAddress(target) {
-            return addr
+    /// The address of `target`, an AppleTalk address or the name of a host with Program Linking.
+    private static func resolvePPCDestination(_ target: String, client: AppleTalkClient) async throws -> AppleTalkAddress {
+        let parsed = NBPNameParser.parse(target, defaultType: "PPCToolBox")
+        if let address = try? AddressParser.parseAddress(parsed.object) {
+            return address
         }
-        let (localAddr, _) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-            interface: opened.interface,
-            io: opened.io,
-            replySocket: replySocket,
-            fetchZoneList: false,
-            probeTimeout: .milliseconds(350)
-        )
         let hosts = try await PPCClient.discoverHosts(
-            io: opened.io,
-            localAddress: localAddr,
-            replySocket: replySocket,
-            zone: zone,
+            io: client.io,
+            localAddress: client.address,
+            replySocket: client.socket,
+            zone: parsed.zone,
             timeout: .seconds(3)
         )
-        if let match = hosts.first(where: { $0.name.caseInsensitiveCompare(target) == .orderedSame }) {
+        if let match = hosts.first(where: { $0.name.caseInsensitiveCompare(parsed.object) == .orderedSame }) {
             return match.address
         }
-        throw AfterTalkMCPError.invalidArgument("Could not find PPCToolBox host '\(target)' in zone '\(zone)'.")
+        throw AfterTalkMCPError.invalidArgument("Could not find PPCToolBox host '\(parsed.object)' in zone '\(parsed.zone)'.")
+    }
+
+    /// Links to the program `portName` on `target` over AppleTalk for as long as `body` runs.
+    private func withPPCSession<T: Sendable>(
+        target: String,
+        portName: String,
+        transport: TransportSpec?,
+        auth: PPCAuth,
+        _ body: (PPCSession) async throws -> T
+    ) async throws -> T {
+        try await withClient(transport: transport, replySocket: 0x24) { client in
+            let destination = try await Self.resolvePPCDestination(target, client: client)
+            let ports = (try? await PPCClient.listPorts(on: destination, over: client.io, localSocket: client.socket)) ?? []
+            let connection = try await ADSPConnection.connect(
+                to: destination,
+                over: client.io,
+                localSocket: 0x25,
+                closeIOOnTeardown: false
+            )
+            return try await withCleanup({ await connection.close() }) {
+                let session = try await PPCClient.startSession(
+                    over: connection,
+                    targetPort: Self.matchPortRec(named: portName, from: ports),
+                    auth: auth
+                )
+                return try await withCleanup({ await session.end() }) {
+                    try await body(session)
+                }
+            }
+        }
+    }
+
+    /// Links to the program `portName` on a Mac OS 9 host over TCP for as long as `body` runs.
+    private func withEPPCSession<T: Sendable>(
+        host: String,
+        port: UInt16,
+        portName: String,
+        auth: PPCAuth,
+        _ body: (EPPCClient) async throws -> T
+    ) async throws -> T {
+        let targetPort = try await EPPCClient.resolvePort(named: portName, host: host, port: port)
+        let client = try await EPPCClient.connect(host: host, port: port)
+        return try await withCleanup({ await client.close() }) {
+            try await client.startSession(targetPort: targetPort, auth: auth)
+            return try await body(client)
+        }
     }
 
     private static func matchPortRec(named portName: String, from ports: [PortInfoRec]) -> PPCPortRec {
@@ -65,33 +101,15 @@ extension StandaloneMCPBackend {
         _ = credentials
         if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(target, transport: transport) {
             let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
-            do {
-                let ports = try await client.listPorts()
-                await client.close()
-                return Self.encodePPCPorts(target: target, ports: ports)
-            } catch {
-                await client.close()
-                throw error
-            }
+            let ports = try await withCleanup({ await client.close() }) { try await client.listPorts() }
+            return Self.encodePPCPorts(target: target, ports: ports)
         }
 
-        let tx = try resolveAppleTalkTransport(transport)
-        let opened = try await openDatagramIO(transport: tx, replySocket: 0x24)
-        do {
-            let parsedTarget = NBPNameParser.parse(target, defaultType: "PPCToolBox")
-            let dest = try await resolvePPCDestination(
-                target: parsedTarget.object,
-                zone: parsedTarget.zone,
-                opened: opened,
-                replySocket: 0x24
-            )
-            let ports = try await PPCClient.listPorts(on: dest, over: opened.io, localSocket: 0x24)
-            await opened.io.close()
-            return Self.encodePPCPorts(target: target, ports: ports)
-        } catch {
-            await opened.io.close()
-            throw error
+        let ports = try await withClient(transport: transport, replySocket: 0x24) { client in
+            let destination = try await Self.resolvePPCDestination(target, client: client)
+            return try await PPCClient.listPorts(on: destination, over: client.io, localSocket: client.socket)
         }
+        return Self.encodePPCPorts(target: target, ports: ports)
     }
 
     public func ppcGetDictionary(
@@ -103,59 +121,28 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         let auth = Self.resolvePPCAuth(credentials)
         if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(target, transport: transport) {
-            let portRec = try await EPPCClient.resolvePort(named: portName, host: eppcHost, port: eppcPort)
-            let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
-            do {
-                try await client.startSession(targetPort: portRec, auth: auth)
-                let getAETE = AppleEvent(
-                    eventClass: AEConstants.classAppleScript,
-                    eventID: AEConstants.eventGetAETE,
-                    parameters: [AERecordField(keyword: AEConstants.keyDirectObject, value: .int32(Int32(language)))]
-                )
-                let reply = try await client.sendAppleEvent(getAETE, expectReply: true)
-                await client.close()
-                guard let reply else {
-                    throw AfterTalkMCPError.operationFailed("'\(portName)' did not reply to the Get AETE Apple Event.")
-                }
-                if let error = reply.errorNumber, error != 0 {
-                    throw PPCError.appleEventError(code: error, message: reply.errorString)
-                }
-                let dicts = try AETEDecoder.decodeFromReply(reply)
-                return Self.encodeAETEDictionaries(target: target, portName: portName, dicts: dicts)
-            } catch {
-                await client.close()
-                throw error
+            let getAETE = AppleEvent(
+                eventClass: AEConstants.classAppleScript,
+                eventID: AEConstants.eventGetAETE,
+                parameters: [AERecordField(keyword: AEConstants.keyDirectObject, value: .int32(Int32(language)))]
+            )
+            let reply = try await withEPPCSession(host: eppcHost, port: eppcPort, portName: portName, auth: auth) {
+                try await $0.sendAppleEvent(getAETE, expectReply: true)
             }
+            guard let reply else {
+                throw AfterTalkMCPError.operationFailed("'\(portName)' did not reply to the Get AETE Apple Event.")
+            }
+            if let error = reply.errorNumber, error != 0 {
+                throw PPCError.appleEventError(code: error, message: reply.errorString)
+            }
+            let dicts = try AETEDecoder.decodeFromReply(reply)
+            return Self.encodeAETEDictionaries(target: target, portName: portName, dicts: dicts)
         }
 
-        let tx = try resolveAppleTalkTransport(transport)
-        let opened = try await openDatagramIO(transport: tx, replySocket: 0x24)
-        do {
-            let parsedTarget = NBPNameParser.parse(target, defaultType: "PPCToolBox")
-            let dest = try await resolvePPCDestination(
-                target: parsedTarget.object,
-                zone: parsedTarget.zone,
-                opened: opened,
-                replySocket: 0x24
-            )
-            let ports = (try? await PPCClient.listPorts(on: dest, over: opened.io, localSocket: 0x24)) ?? []
-            let portRec = Self.matchPortRec(named: portName, from: ports)
-            let conn = try await ADSPConnection.connect(
-                to: dest,
-                over: opened.io,
-                localSocket: 0x25,
-                closeIOOnTeardown: false
-            )
-            let session = try await PPCClient.startSession(over: conn, targetPort: portRec, auth: auth)
-            let dicts = try await session.fetchDictionary(languageCode: language)
-            await session.end()
-            await conn.close()
-            await opened.io.close()
-            return Self.encodeAETEDictionaries(target: target, portName: portName, dicts: dicts)
-        } catch {
-            await opened.io.close()
-            throw error
+        let dicts = try await withPPCSession(target: target, portName: portName, transport: transport, auth: auth) {
+            try await $0.fetchDictionary(languageCode: language)
         }
+        return Self.encodeAETEDictionaries(target: target, portName: portName, dicts: dicts)
     }
 
     public func ppcSendEvent(
@@ -187,47 +174,16 @@ extension StandaloneMCPBackend {
 
         return try await coordinator.withExclusiveAccess(for: "ppc:\(target)") {
             if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(target, transport: transport) {
-                let portRec = try await EPPCClient.resolvePort(named: portName, host: eppcHost, port: eppcPort)
-                let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
-                do {
-                    try await client.startSession(targetPort: portRec, auth: auth)
-                    let reply = try await client.sendAppleEvent(event, expectReply: waitReply)
-                    await client.close()
-                    return Self.encodeAppleEventReply(eventClass: eventClass, eventID: eventID, reply: reply)
-                } catch {
-                    await client.close()
-                    throw error
+                let reply = try await self.withEPPCSession(host: eppcHost, port: eppcPort, portName: portName, auth: auth) {
+                    try await $0.sendAppleEvent(event, expectReply: waitReply)
                 }
+                return Self.encodeAppleEventReply(eventClass: eventClass, eventID: eventID, reply: reply)
             }
 
-            let tx = try await self.resolveAppleTalkTransport(transport)
-            let opened = try await self.openDatagramIO(transport: tx, replySocket: 0x24)
-            do {
-                let parsedTarget = NBPNameParser.parse(target, defaultType: "PPCToolBox")
-                let dest = try await self.resolvePPCDestination(
-                    target: parsedTarget.object,
-                    zone: parsedTarget.zone,
-                    opened: opened,
-                    replySocket: 0x24
-                )
-                let ports = (try? await PPCClient.listPorts(on: dest, over: opened.io, localSocket: 0x24)) ?? []
-                let portRec = Self.matchPortRec(named: portName, from: ports)
-                let conn = try await ADSPConnection.connect(
-                    to: dest,
-                    over: opened.io,
-                    localSocket: 0x25,
-                    closeIOOnTeardown: false
-                )
-                let session = try await PPCClient.startSession(over: conn, targetPort: portRec, auth: auth)
-                let reply = try await session.sendAppleEvent(event, expectReply: waitReply)
-                await session.end()
-                await conn.close()
-                await opened.io.close()
-                return Self.encodeAppleEventReply(eventClass: eventClass, eventID: eventID, reply: reply)
-            } catch {
-                await opened.io.close()
-                throw error
+            let reply = try await self.withPPCSession(target: target, portName: portName, transport: transport, auth: auth) {
+                try await $0.sendAppleEvent(event, expectReply: waitReply)
             }
+            return Self.encodeAppleEventReply(eventClass: eventClass, eventID: eventID, reply: reply)
         }
     }
 
@@ -417,16 +373,8 @@ extension StandaloneMCPBackend {
                 replyTimeout: replyTimeout
             ),
             openAppleTalkIO: { replySocket in
-                let tx = try await self.resolveAppleTalkTransport(transportSpec)
-                let opened = try await self.openDatagramIO(transport: tx, replySocket: replySocket)
-                let (localAddr, _) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: opened.interface,
-                    io: opened.io,
-                    replySocket: replySocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-                return (io: opened.io, localAddress: localAddr)
+                let client = try await self.openClient(transport: transportSpec, replySocket: replySocket)
+                return (io: client.io, localAddress: client.address)
             }
         )
 
@@ -532,38 +480,13 @@ extension StandaloneMCPBackend {
 
         let content: MacClipboardContent
         if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(target, transport: transport) {
-            let portRec = try await EPPCClient.resolvePort(named: effectivePort, host: eppcHost, port: eppcPort)
-            let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
-            defer { Task { await client.close() } }
-            try await client.startSession(targetPort: portRec, auth: auth)
-            content = try await client.getClipboard(requestedType: reqType, timeout: timeoutDur)
-        } else {
-            let tx = try resolveAppleTalkTransport(transport)
-            let opened = try await openDatagramIO(transport: tx, replySocket: 0x24)
-            defer { Task { await opened.io.close() } }
-            let parsedTarget = NBPNameParser.parse(target, defaultType: "PPCToolBox")
-            let dest = try await resolvePPCDestination(
-                target: parsedTarget.object,
-                zone: parsedTarget.zone,
-                opened: opened,
-                replySocket: 0x24
-            )
-            let ports = (try? await PPCClient.listPorts(on: dest, over: opened.io, localSocket: 0x24)) ?? []
-            let portRec = Self.matchPortRec(named: effectivePort, from: ports)
-            let conn = try await ADSPConnection.connect(
-                to: dest,
-                over: opened.io,
-                localSocket: 0x25,
-                closeIOOnTeardown: false
-            )
-            let session = try await PPCClient.startSession(over: conn, targetPort: portRec, auth: auth)
-            defer {
-                Task {
-                    await session.end()
-                    await conn.close()
-                }
+            content = try await withEPPCSession(host: eppcHost, port: eppcPort, portName: effectivePort, auth: auth) {
+                try await $0.getClipboard(requestedType: reqType, timeout: timeoutDur)
             }
-            content = try await session.getClipboard(requestedType: reqType, timeout: timeoutDur)
+        } else {
+            content = try await withPPCSession(target: target, portName: effectivePort, transport: transport, auth: auth) {
+                try await $0.getClipboard(requestedType: reqType, timeout: timeoutDur)
+            }
         }
         return Self.encodeClipboardPayload(content, target: target, protocolName: "ppc", portName: effectivePort)
     }
@@ -582,40 +505,16 @@ extension StandaloneMCPBackend {
         let effectivePort = (portName?.isEmpty == false) ? portName! : "Finder"
         let auth = Self.resolvePPCAuth(credentials)
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
+        let preferImage = content.hasImage && !content.hasText
 
         if let (eppcHost, eppcPort) = try Self.parseEPPCTarget(target, transport: transport) {
-            let portRec = try await EPPCClient.resolvePort(named: effectivePort, host: eppcHost, port: eppcPort)
-            let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
-            defer { Task { await client.close() } }
-            try await client.startSession(targetPort: portRec, auth: auth)
-            try await client.setClipboard(content, preferImage: content.hasImage && !content.hasText, timeout: timeoutDur)
-        } else {
-            let tx = try resolveAppleTalkTransport(transport)
-            let opened = try await openDatagramIO(transport: tx, replySocket: 0x24)
-            defer { Task { await opened.io.close() } }
-            let parsedTarget = NBPNameParser.parse(target, defaultType: "PPCToolBox")
-            let dest = try await resolvePPCDestination(
-                target: parsedTarget.object,
-                zone: parsedTarget.zone,
-                opened: opened,
-                replySocket: 0x24
-            )
-            let ports = (try? await PPCClient.listPorts(on: dest, over: opened.io, localSocket: 0x24)) ?? []
-            let portRec = Self.matchPortRec(named: effectivePort, from: ports)
-            let conn = try await ADSPConnection.connect(
-                to: dest,
-                over: opened.io,
-                localSocket: 0x25,
-                closeIOOnTeardown: false
-            )
-            let session = try await PPCClient.startSession(over: conn, targetPort: portRec, auth: auth)
-            defer {
-                Task {
-                    await session.end()
-                    await conn.close()
-                }
+            try await withEPPCSession(host: eppcHost, port: eppcPort, portName: effectivePort, auth: auth) {
+                try await $0.setClipboard(content, preferImage: preferImage, timeout: timeoutDur)
             }
-            try await session.setClipboard(content, preferImage: content.hasImage && !content.hasText, timeout: timeoutDur)
+        } else {
+            try await withPPCSession(target: target, portName: effectivePort, transport: transport, auth: auth) {
+                try await $0.setClipboard(content, preferImage: preferImage, timeout: timeoutDur)
+            }
         }
         return .object([
             "ok": .bool(true),
