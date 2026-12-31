@@ -86,8 +86,13 @@ public enum A2BootConstants {
     /// (matches Netatalk `contrib/a2boot/a2boot.c` line 59).
     public static let badRequestMessage = "Bad request!"
 
-    /// Default AppleTalk AFP volume name for paired ProDOS / GS/OS startup files (<= 27 MacRoman bytes).
-    public static let defaultAFPVolumeName = "Apple II Boot"
+    /// Default AppleTalk AFP volume name for paired ProDOS / GS/OS startup files.
+    ///
+    /// ProDOS 8 only accepts names of up to 15 letters, digits and periods that begin with a letter
+    /// (*ProDOS 8 Technical Reference Manual*, "Pathnames"). Apple's File Server Log On V1.5, part of
+    /// `ProDOS16 Image`, refuses any other volume: "This volume does not have a proper ProDOS pathname
+    /// and cannot be used". `A2BOOT` is also the volume that A2SERVER's `ATINIT` files name.
+    public static let defaultAFPVolumeName = "A2BOOT"
 }
 
 // MARK: - Boot File Kinds (Stage 0–2)

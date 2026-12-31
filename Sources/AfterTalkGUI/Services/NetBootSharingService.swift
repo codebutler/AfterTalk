@@ -797,7 +797,7 @@ final class NetBootSharingService {
         apple2SocketText = "3"
         apple2EnableAFP = true
         apple2AFPVolumeDirectory = "/Users/classic/NetBoot/a2boot/A2FILES"
-        apple2AFPVolumeName = "Apple II Boot"
+        apple2AFPVolumeName = A2BootConstants.defaultAFPVolumeName
         apple2AFPAllowGuest = true
 
         isStarting = false
