@@ -183,31 +183,41 @@ public enum AFPIconFetcher {
 
     // MARK: - Desktop Database Lookup
 
+    /// The FPGetIcon type codes (*Inside AppleTalk, 2nd Ed.*, Ch. 13) of the 32×32 and 16×16 icons, best
+    /// quality first, each with the code of the 1-bit icon that holds its mask.
+    private static let largeDesktopIcons: [(code: UInt8, type: String, mask: UInt8?)] = [
+        (3, "icl8", 1), (2, "icl4", 1), (1, "ICN#", nil),
+    ]
+    private static let smallDesktopIcons: [(code: UInt8, type: String, mask: UInt8?)] = [
+        (6, "ics8", 4), (5, "ics4", 4), (4, "ics#", nil),
+    ]
+
     /// Fetch icon from Desktop Database by type/creator
+    ///
+    /// - Parameter includeSmallIcons: Also ask for a 16×16 icon if there is no 32×32 one. That costs three more
+    ///   requests for every type and creator without an icon.
     public static func fetchFromDesktopDB(
         client: AFPClient,
         dtRefNum: UInt16,
         creator: Utilities.FourCharCode,
-        fileType: Utilities.FourCharCode
+        fileType: Utilities.FourCharCode,
+        includeSmallIcons: Bool = false
     ) async -> AFPIconData? {
-        // Try icon types in preference order: icl8, icl4, ICN#
-        let dtTypes: [(UInt8, String)] = [(3, "icl8"), (2, "icl4"), (1, "ICN#")]
-
-        for (typeCode, typeStr) in dtTypes {
+        for icon in largeDesktopIcons + (includeSmallIcons ? smallDesktopIcons : []) {
             guard let data = try? await client.getIcon(
-                dtRefNum: dtRefNum, creator: creator, fileType: fileType, iconType: typeCode
+                dtRefNum: dtRefNum, creator: creator, fileType: fileType, iconType: icon.code
             ) else { continue }
 
             var maskData: Data? = nil
-            if colorIconTypes.contains(typeStr) {
+            if let mask = icon.mask {
                 maskData = try? await client.getIcon(
-                    dtRefNum: dtRefNum, creator: creator, fileType: fileType, iconType: 1
+                    dtRefNum: dtRefNum, creator: creator, fileType: fileType, iconType: mask
                 )
             }
 
             // Verify it parses
-            if MacIconParser.parseIcon(data: data, type: typeStr, maskData: maskData) != nil {
-                return AFPIconData(data: data, type: typeStr, maskData: maskData)
+            if MacIconParser.parseIcon(data: data, type: icon.type, maskData: maskData) != nil {
+                return AFPIconData(data: data, type: icon.type, maskData: maskData)
             }
         }
         return nil

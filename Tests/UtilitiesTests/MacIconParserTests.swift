@@ -1248,4 +1248,62 @@ import Testing
         unsupported.append(Data(repeating: 0xAA, count: 64))
         #expect(MacIconParser.parseIcon(data: unsupported, type: "ics#") == nil)
     }
+
+    // MARK: - Every type, byte for byte
+
+    /// SHA-1 of the RGBA pixels of one pseudo-random icon per type: without a mask, with a mask, and with a mask
+    /// that is one byte too short. The 1-bit types carry their own mask and ignore a companion.
+    /// The values were made with the six separate parsers that this one replaced.
+    @Test("Every icon type gives the same pixels as before", arguments: [
+        ("ics#", 64, 64, [
+            "6269c61738c54eac4c910ac43ca67be8cf82d698",
+            "6269c61738c54eac4c910ac43ca67be8cf82d698",
+            "6269c61738c54eac4c910ac43ca67be8cf82d698",
+        ]),
+        ("ics4", 128, 64, [
+            "3ec698f577b2e77e1c760ac20082d805e358420d",
+            "4c6be1d9f01f3c97628bff937a7d81ec75f6c844",
+            "3ec698f577b2e77e1c760ac20082d805e358420d",
+        ]),
+        ("ics8", 256, 64, [
+            "423d6ae2a5f2a7576228802f385ac2c538bbe13b",
+            "2fcc93baab2a1df2f5d77af11b2a8e3abae1dbc4",
+            "423d6ae2a5f2a7576228802f385ac2c538bbe13b",
+        ]),
+        ("ICN#", 256, 256, [
+            "c2c2da95822cf73c4cb88518154f141e30561291",
+            "c2c2da95822cf73c4cb88518154f141e30561291",
+            "c2c2da95822cf73c4cb88518154f141e30561291",
+        ]),
+        ("icl4", 512, 256, [
+            "d9bf56116c3b45ce3eb1e2c6be0df5f91feaa65e",
+            "101838e46caae94da008f6a1ea9aff5e446b8919",
+            "d9bf56116c3b45ce3eb1e2c6be0df5f91feaa65e",
+        ]),
+        ("icl8", 1024, 256, [
+            "524abc49666f209d0a8986501aaa9ecec18a1150",
+            "cab42fe667e4dda744bb768b5ada96430710d23f",
+            "524abc49666f209d0a8986501aaa9ecec18a1150",
+        ]),
+    ])
+    func pixels(type: String, size: Int, maskSize: Int, expected: [String]) throws {
+        func noise(_ count: Int, seed: UInt32) -> Data {
+            var state = seed
+            return Data((0..<count).map { _ in
+                state = state &* 1_664_525 &+ 1_013_904_223
+                return UInt8(state >> 24)
+            })
+        }
+        let data = noise(size, seed: 1), mask = noise(maskSize, seed: 2)
+        for (index, companion) in [nil, mask, mask.dropLast()].enumerated() {
+            let icon = try #require(MacIconParser.parseIcon(data: data, type: type, maskData: companion))
+            #expect(icon.rgba.count == icon.width * icon.height * 4)
+            #expect(SHA1Hash.hash(icon.rgba).map { String(format: "%02x", $0) }.joined() == expected[index], "\(type) \(index)")
+            // Data that is part of a larger buffer does not start at index 0.
+            let slice = (Data(count: 5) + data).dropFirst(5)
+            let maskSlice = companion.map { (Data(count: 7) + $0).dropFirst(7) }
+            #expect(MacIconParser.parseIcon(data: slice, type: type, maskData: maskSlice)?.rgba == icon.rgba)
+        }
+        #expect(MacIconParser.parseIcon(data: data.dropLast(), type: type, maskData: mask) == nil)
+    }
 }
