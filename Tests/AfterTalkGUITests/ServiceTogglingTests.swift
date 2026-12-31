@@ -20,8 +20,6 @@ private struct ToggledService {
     let isRunning: () -> Bool
     let status: () -> String
     let error: () -> String
-    /// Keys of the settings that starting saves.
-    let settingsKeys: [String]
     var server: () -> AnyObject? = { nil }
 }
 
@@ -107,8 +105,8 @@ struct ServiceTogglingTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("toggle-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let service = try make(kind, folder: folder)
-        try await keepingSettings(service.settingsKeys) {
+        try await keepingSettings {
+            let service = try make(kind, folder: folder)
             do {
                 try await body(service)
             } catch {
@@ -116,14 +114,6 @@ struct ServiceTogglingTests {
                 throw error
             }
         }
-    }
-
-    private func keepingSettings(_ keys: [String], _ body: () async throws -> Void) async throws {
-        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
-        defer {
-            for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) }
-        }
-        try await body()
     }
 
     private func make(_ kind: Kind, folder: URL) throws -> ToggledService {
@@ -137,8 +127,7 @@ struct ServiceTogglingTests {
             return ToggledService(
                 start: { time.start(availableInterfaces: []) }, stop: { time.stop() },
                 isStarting: { time.isStarting }, isRunning: { time.isRunning },
-                status: { time.statusMessage }, error: { time.errorMessage + time.sntpWarning },
-                settingsKeys: [TimeServerService.settings.key]
+                status: { time.statusMessage }, error: { time.errorMessage + time.sntpWarning }
             )
         case .printers:
             let printing = PrintSharingService()
@@ -154,8 +143,7 @@ struct ServiceTogglingTests {
             return ToggledService(
                 start: { printing.start(availableInterfaces: []) }, stop: { printing.stop() },
                 isStarting: { printing.isStarting }, isRunning: { printing.isRunning },
-                status: { printing.statusMessage }, error: { printing.errorMessage },
-                settingsKeys: [PrintSharingService.settings.key]
+                status: { printing.statusMessage }, error: { printing.errorMessage }
             )
         case .httpProxy:
             let proxy = RetroProxyService()
@@ -164,8 +152,7 @@ struct ServiceTogglingTests {
             return ToggledService(
                 start: { proxy.startHTTPProxy() }, stop: { proxy.stopHTTPProxy() },
                 isStarting: { proxy.isHTTPStarting }, isRunning: { proxy.isHTTPRunning },
-                status: { proxy.httpStatusMessage }, error: { proxy.httpErrorMessage },
-                settingsKeys: [RetroProxyService.settings.key]
+                status: { proxy.httpStatusMessage }, error: { proxy.httpErrorMessage }
             )
         case .tlsBridge:
             let proxy = RetroProxyService()
@@ -175,8 +162,7 @@ struct ServiceTogglingTests {
             return ToggledService(
                 start: { proxy.startTLSBridge() }, stop: { proxy.stopTLSBridge() },
                 isStarting: { proxy.isTLSStarting }, isRunning: { proxy.isTLSRunning },
-                status: { proxy.tlsStatusMessage }, error: { proxy.tlsErrorMessage },
-                settingsKeys: [RetroProxyService.settings.key]
+                status: { proxy.tlsStatusMessage }, error: { proxy.tlsErrorMessage }
             )
         case .appleShare:
             let sharing = FileSharingService()
@@ -192,7 +178,6 @@ struct ServiceTogglingTests {
                 stop: { sharing.stop() },
                 isStarting: { sharing.isStarting }, isRunning: { sharing.isRunning },
                 status: { sharing.statusMessage }, error: { sharing.errorMessage },
-                settingsKeys: [FileSharingService.settings.key],
                 server: { sharing.serverCore }
             )
         case .dialIn:
@@ -207,7 +192,6 @@ struct ServiceTogglingTests {
                 start: { dialIn.start() }, stop: { dialIn.stop() },
                 isStarting: { dialIn.isStarting }, isRunning: { dialIn.isRunning },
                 status: { dialIn.statusMessage }, error: { dialIn.errorMessage },
-                settingsKeys: [ARAPSharingService.settings.key],
                 server: { dialIn.platformRuntime }
             )
         case .netBoot:
@@ -224,8 +208,7 @@ struct ServiceTogglingTests {
             return ToggledService(
                 start: { netBoot.start() }, stop: { netBoot.stop() },
                 isStarting: { netBoot.isStarting }, isRunning: { netBoot.isRunning },
-                status: { netBoot.statusMessage }, error: { netBoot.errorMessage },
-                settingsKeys: [NetBootSharingService.settings.key]
+                status: { netBoot.statusMessage }, error: { netBoot.errorMessage }
             )
         case .router:
             let router = AppleTalkRouterService()
@@ -237,8 +220,7 @@ struct ServiceTogglingTests {
                 start: { router.start() }, stop: { router.stop() },
                 isStarting: { router.isStarting }, isRunning: { router.isRunning },
                 // The router has no status line of its own.
-                status: { router.isRunning ? "on" : "off" }, error: { router.errorMessage },
-                settingsKeys: ["AfterTalkGUI.RouterPorts.v1", "AfterTalkGUI.RouterAutoStart.v1"]
+                status: { router.isRunning ? "on" : "off" }, error: { router.errorMessage }
             )
         #if os(Linux)
         case .macIP:
@@ -247,8 +229,7 @@ struct ServiceTogglingTests {
             return ToggledService(
                 start: { macIP.start(availableInterfaces: [interface]) }, stop: { macIP.stop() },
                 isStarting: { macIP.isStarting }, isRunning: { macIP.isRunning },
-                status: { macIP.statusMessage }, error: { macIP.errorMessage },
-                settingsKeys: [MacIPGatewayService.settings.key]
+                status: { macIP.statusMessage }, error: { macIP.errorMessage }
             )
         case .airPrint:
             let printing = PrintSharingService()
@@ -264,8 +245,7 @@ struct ServiceTogglingTests {
                 start: { printing.startAirPrintBridge(availableInterfaces: [interface]) },
                 stop: { printing.stopAirPrintBridge() },
                 isStarting: { printing.isAirPrintStarting }, isRunning: { printing.isAirPrintRunning },
-                status: { printing.airPrintStatusMessage }, error: { printing.airPrintErrorMessage },
-                settingsKeys: [PrintSharingService.settings.key]
+                status: { printing.airPrintStatusMessage }, error: { printing.airPrintErrorMessage }
             )
         #endif
         }
