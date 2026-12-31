@@ -64,7 +64,7 @@ struct NetworkMapInspectorDialog: Screen {
         if let node {
             let layout = state.networkMapState.builds.layout(state.networkMapState.orientation)
             let isDark = UI.isDarkMode
-            let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+            let labelFont = FieldLabel.font
             let valueFont = AppFonts.genevaList ?? AppFonts.geneva
             let openBinding = Binding<Bool>(
                 get: { state.networkMapState.isInspectorOpen },
@@ -146,17 +146,16 @@ struct NetworkMapInspectorDialog: Screen {
                 // Right-aligned clean Platinum `Actions ▾` menu button (vertically centered in header)
                 let actionBtnFont = AppFonts.charcoalToolbar ?? AppFonts.charcoal
                 let actionBtnH = max(24, UI.frameHeight)
-                let actionsW = InspectorActionsMenuButton.width(label: "Actions", font: actionBtnFont)
+                let actionsW = PlatinumBevelButton.compactWidth(label: "Actions", iconSize: 0, font: actionBtnFont)
                 let actionsX = max(textX + 120, headerRightX - actionsW)
                 let actionsY = headerTopY + floor((iconDim - actionBtnH) * 0.5)
                 SetCursorPos(ImVec2(actionsX, actionsY))
-                InspectorActionsMenuButton(
-                    id: "##nm_insp_actions_btn",
-                    popupID: "##nm_insp_actions_menu",
+                PlatinumBevelButton(
+                    "##nm_insp_actions_btn",
                     label: "Actions",
-                    font: actionBtnFont,
-                    width: actionsW,
-                    height: actionBtnH
+                    labelFont: actionBtnFont,
+                    size: ImVec2(actionsW, actionBtnH),
+                    menuAlignment: .trailing
                 ) { [self] in
                     ForEachIndex(actions.indices) { i in
                         let item = actions[i]
@@ -199,21 +198,12 @@ struct NetworkMapInspectorDialog: Screen {
                 let allLabels = netRows.map(\.0) + sysRows.map(\.0)
                 let widestLabel = allLabels.map { UI.calcTextSize($0, font: labelFont).x }.max() ?? 96
 
-                PlatinumGroupBox("Identity & Network", width: groupBoxW) { [self] in
+                PlatinumGroupBox("Identity & Network", width: groupBoxW) {
                     let innerLeftX = UI.cursorPos.x
                     let labelRightX = innerLeftX + widestLabel + 4
-                    let valueX = labelRightX + 8
                     ForEachIndex(netRows.indices) { i in
                         let row = netRows[i]
-                        infoRow(
-                            row.0,
-                            row.1,
-                            minLeftX: innerLeftX,
-                            labelRightX: labelRightX,
-                            valueX: valueX,
-                            labelFont: labelFont,
-                            valueFont: valueFont
-                        )
+                        LabelValueRow(row.0, row.1, labelRightX: labelRightX)
                     }
                 }
 
@@ -227,15 +217,7 @@ struct NetworkMapInspectorDialog: Screen {
                         if !sysRows.isEmpty {
                             ForEachIndex(sysRows.indices) { i in
                                 let row = sysRows[i]
-                                infoRow(
-                                    row.0,
-                                    row.1,
-                                    minLeftX: innerLeftX,
-                                    labelRightX: labelRightX,
-                                    valueX: valueX,
-                                    labelFont: labelFont,
-                                    valueFont: valueFont
-                                )
+                                LabelValueRow(row.0, row.1, labelRightX: labelRightX)
                             }
                         } else {
                             WithFont(valueFont) {
@@ -1281,122 +1263,5 @@ struct NetworkMapInspectorDialog: Screen {
         }
         .onTap { onTap() }
         .tooltip("\(hwIcon.displayName)\n\(hwIcon.exampleModels)")
-    }
-
-    @UIBuilder private func infoRow(
-        _ label: String,
-        _ value: String,
-        minLeftX: Float,
-        labelRightX: Float,
-        valueX: Float,
-        labelFont: UnsafeMutablePointer<ImFont>?,
-        valueFont: UnsafeMutablePointer<ImFont>?
-    ) -> Void {
-        let labelW = UI.calcTextSize(label, font: labelFont).x
-        SetCursorPosX(max(minLeftX, labelRightX - labelW))
-        WithFont(labelFont) {
-            Text(label)
-        }
-        SameLine(offsetFromStartX: valueX)
-        WithFont(valueFont) {
-            TextWrapped(value)
-        }
-    }
-}
-
-/// Clean text-only Classic Mac OS 9 Platinum bevel popup button (`Actions ▾`, no icon)
-/// anchored to a dropdown menu directly beneath the button.
-@MainActor
-private struct InspectorActionsMenuButton: Screen {
-    let id: String
-    let popupID: String
-    let label: String
-    let font: UnsafeMutablePointer<ImFont>?
-    let width: Float
-    let height: Float
-    let menuContent: () -> Void
-
-    private static let sidePad: Float = 8
-    private static let arrowGap: Float = 5
-    private static let arrowWidth: Float = 7
-
-    init(
-        id: String,
-        popupID: String,
-        label: String,
-        font: UnsafeMutablePointer<ImFont>?,
-        width: Float,
-        height: Float,
-        @UIBuilder menu: @escaping () -> Void
-    ) {
-        self.id = id
-        self.popupID = popupID
-        self.label = label
-        self.font = font
-        self.width = width
-        self.height = height
-        self.menuContent = menu
-    }
-
-    static func width(label: String, font: UnsafeMutablePointer<ImFont>?) -> Float {
-        let textW = UI.calcTextSize(label, font: font).x.rounded(.up)
-        return (sidePad * 2 + textW + arrowGap + arrowWidth).rounded(.up)
-    }
-
-    @UIBuilder var body: Void {
-        let btnOrigin = UI.cursorScreenPos
-        let winActive = PlatinumIsWindowActive()
-        let popupAnchor = ImVec2(btnOrigin.x + width, btnOrigin.y + height + 2)
-
-        WithFont(font) { [self] in
-            let textSz = UI.calcTextSize(label)
-            let fontSize = UI.fontSize
-
-            TapArea(id, size: ImVec2(width, height), navFocusable: true) { [self] in
-                Canvas(width: width, height: height) { dl, rect in
-                    let l = Int32(rect.minX.rounded())
-                    let t = Int32(rect.minY.rounded())
-                    let r = Int32(rect.maxX.rounded())
-                    let b = Int32(rect.maxY.rounded())
-                    platinum_draw_bevel_button(dl, l, t, r, b, winActive, false, false, 0)
-
-                    let contentW = textSz.x + Self.arrowGap + Self.arrowWidth
-                    let startX = (rect.minX + (width - contentW) * 0.5).rounded()
-                    let textY = (rect.minY + (height - textSz.y) * 0.5 - 0.5).rounded()
-                    let textCol: ImU32 = winActive
-                        ? UI.colorU32(ImGuiCol(ImGuiCol_Text.rawValue))
-                        : UI.colorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue))
-
-                    label.withCString { cstr in
-                        if let font {
-                            CImGui_DrawListAddText(dl, font, fontSize, startX, textY, textCol, cstr)
-                        } else {
-                            dl.pointee.AddText(ImVec2(startX, textY), textCol, cstr, nil)
-                        }
-                    }
-
-                    let arrowLeft = Int32((startX + textSz.x + Self.arrowGap).rounded())
-                    let arrowTop = Int32((rect.minY + (height - 4.0) * 0.5).rounded())
-                    platinum_draw_popup_arrow(
-                        dl,
-                        arrowLeft,
-                        arrowTop,
-                        arrowLeft + 6,
-                        arrowTop + 4,
-                        3,
-                        true,
-                        winActive,
-                        false
-                    )
-                }
-            }
-            .onTap { [self] in
-                OpenPopup.now(popupID, anchor: popupAnchor)
-            }
-        }
-
-        Popup(popupID, anchor: popupAnchor, pivot: ImVec2(1, 0)) { [self] in
-            menuContent()
-        }
     }
 }

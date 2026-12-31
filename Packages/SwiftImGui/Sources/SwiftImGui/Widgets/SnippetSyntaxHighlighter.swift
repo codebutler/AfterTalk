@@ -114,33 +114,33 @@ public enum SnippetSyntaxHighlighter {
     public static func color(for kind: SnippetTokenKind, darkMode: Bool) -> ImU32 {
         if darkMode {
             switch kind {
-            case .key:         return CodeEditorSpan.packColor(r: 0x56, g: 0xD4, b: 0xE8) // Bright sky cyan
-            case .section:     return CodeEditorSpan.packColor(r: 0x7A, g: 0xA8, b: 0xFF) // Crisp periwinkle blue
-            case .command:     return CodeEditorSpan.packColor(r: 0x7A, g: 0xA8, b: 0xFF) // Crisp periwinkle blue
-            case .subcommand:  return CodeEditorSpan.packColor(r: 0x56, g: 0xD4, b: 0xE8) // Bright sky cyan
-            case .flag:        return CodeEditorSpan.packColor(r: 0xD2, g: 0x9B, b: 0xFF) // Soft lavender
-            case .string:      return CodeEditorSpan.packColor(r: 0xFF, g: 0x85, b: 0x7A) // Warm coral red
-            case .path:        return CodeEditorSpan.packColor(r: 0xFF, g: 0x85, b: 0x7A) // Warm coral red
-            case .number:      return CodeEditorSpan.packColor(r: 0x7D, g: 0xE2, b: 0xB8) // Mint emerald
-            case .boolean:     return CodeEditorSpan.packColor(r: 0x7A, g: 0xA8, b: 0xFF) // Crisp periwinkle blue
-            case .comment:     return CodeEditorSpan.packColor(r: 0x8E, g: 0x96, b: 0xA4) // Soft cool gray
-            case .punctuation: return CodeEditorSpan.packColor(r: 0xA6, g: 0xAA, b: 0xBB) // Cool silver
-            case .plain:       return CodeEditorSpan.packColor(r: 0xEC, g: 0xEC, b: 0xF2) // Crisp off-white
+            case .key:         return IM_COL32(0x56, 0xD4, 0xE8) // Bright sky cyan
+            case .section:     return IM_COL32(0x7A, 0xA8, 0xFF) // Crisp periwinkle blue
+            case .command:     return IM_COL32(0x7A, 0xA8, 0xFF) // Crisp periwinkle blue
+            case .subcommand:  return IM_COL32(0x56, 0xD4, 0xE8) // Bright sky cyan
+            case .flag:        return IM_COL32(0xD2, 0x9B, 0xFF) // Soft lavender
+            case .string:      return IM_COL32(0xFF, 0x85, 0x7A) // Warm coral red
+            case .path:        return IM_COL32(0xFF, 0x85, 0x7A) // Warm coral red
+            case .number:      return IM_COL32(0x7D, 0xE2, 0xB8) // Mint emerald
+            case .boolean:     return IM_COL32(0x7A, 0xA8, 0xFF) // Crisp periwinkle blue
+            case .comment:     return IM_COL32(0x8E, 0x96, 0xA4) // Soft cool gray
+            case .punctuation: return IM_COL32(0xA6, 0xAA, 0xBB) // Cool silver
+            case .plain:       return IM_COL32(0xEC, 0xEC, 0xF2) // Crisp off-white
             }
         } else {
             switch kind {
-            case .key:         return CodeEditorSpan.packColor(r: 0x00, g: 0x5A, b: 0x8D) // Royal blue-teal
-            case .section:     return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0xA8) // Classic Script Editor navy
-            case .command:     return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0xA8) // Classic Script Editor navy
-            case .subcommand:  return CodeEditorSpan.packColor(r: 0x00, g: 0x5A, b: 0x8D) // Royal blue-teal
-            case .flag:        return CodeEditorSpan.packColor(r: 0x6B, g: 0x3F, b: 0xA0) // Deep plum
-            case .string:      return CodeEditorSpan.packColor(r: 0xA3, g: 0x15, b: 0x15) // Deep crimson
-            case .path:        return CodeEditorSpan.packColor(r: 0xA3, g: 0x15, b: 0x15) // Deep crimson
-            case .number:      return CodeEditorSpan.packColor(r: 0x09, g: 0x69, b: 0x5B) // Deep emerald teal
-            case .boolean:     return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0xA8) // Classic Script Editor navy
-            case .comment:     return CodeEditorSpan.packColor(r: 0x5C, g: 0x66, b: 0x70) // Muted slate gray
-            case .punctuation: return CodeEditorSpan.packColor(r: 0x4A, g: 0x4A, b: 0x52) // Crisp slate
-            case .plain:       return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0x00) // Black
+            case .key:         return IM_COL32(0x00, 0x5A, 0x8D) // Royal blue-teal
+            case .section:     return IM_COL32(0x00, 0x00, 0xA8) // Classic Script Editor navy
+            case .command:     return IM_COL32(0x00, 0x00, 0xA8) // Classic Script Editor navy
+            case .subcommand:  return IM_COL32(0x00, 0x5A, 0x8D) // Royal blue-teal
+            case .flag:        return IM_COL32(0x6B, 0x3F, 0xA0) // Deep plum
+            case .string:      return IM_COL32(0xA3, 0x15, 0x15) // Deep crimson
+            case .path:        return IM_COL32(0xA3, 0x15, 0x15) // Deep crimson
+            case .number:      return IM_COL32(0x09, 0x69, 0x5B) // Deep emerald teal
+            case .boolean:     return IM_COL32(0x00, 0x00, 0xA8) // Classic Script Editor navy
+            case .comment:     return IM_COL32(0x5C, 0x66, 0x70) // Muted slate gray
+            case .punctuation: return IM_COL32(0x4A, 0x4A, 0x52) // Crisp slate
+            case .plain:       return IM_COL32(0x00, 0x00, 0x00) // Black
             }
         }
     }

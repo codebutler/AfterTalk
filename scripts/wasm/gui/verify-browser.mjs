@@ -335,10 +335,10 @@ async function main() {
     // Select "Scrapbook File" (3rd icon inside Classic Media at ~956, 140) & open Resource Fork Viewer via File -> View Resources
     await cdp.click(956, 140);
     await waitFrames(cdp, 8);
-    // Open File menu (x=96, y=10) and click "View Resources" (x=115, y=190)
+    // Open File menu (x=96, y=10) and click "View Resources" (x=115, y=497)
     await cdp.click(96, 10);
     await waitFrames(cdp, 8);
-    await cdp.click(115, 190);
+    await cdp.click(115, 497);
     await waitFrames(cdp, 25);
     await cdp.screenshot(path.join(shotsDir, '06-resource-fork-viewer.png'));
     console.log('==> Captured 06-resource-fork-viewer.png');
