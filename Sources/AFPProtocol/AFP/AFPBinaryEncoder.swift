@@ -9,7 +9,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+import Utilities
 
 /// Pure encoding functions for AFP binary data
 public enum AFPBinaryEncoder {
@@ -126,13 +126,6 @@ public enum AFPBinaryEncoder {
     /// Encode Int64 as big-endian bytes
     public static func encodeInt64(_ value: Int64) -> Data {
         return Data(UInt64(bitPattern: value).bigEndianBytes)
-    }
-
-    // MARK: - FourCharCode
-
-    /// Encode a FourCharCode (4-byte type/creator code)
-    public static func encodeFourCharCode(_ code: Utilities.FourCharCode) -> Data {
-        return code.data
     }
 
     // MARK: - AFP Timestamp

@@ -19,18 +19,29 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
     private let socket: UInt8
     private var xpcConnection: XPCConnection<any AfterTalkDDPProtocol>?
     private var localAddress: AppleTalkAddress?
+    private var localZone: String?
     private var trackedInterface: String?
     private var isBound = false
+    private var pump: DatagramPump?
 
     public init(socket: UInt8 = 244) {
         self.socket = socket
+    }
+
+    deinit {
+        // Also ends the read that the pump leaves waiting at the helper.
+        xpcConnection?.invalidate()
     }
 
     public func acquiredLocalAddress() async -> AppleTalkAddress? {
         localAddress
     }
 
+    /// The zone that the helper learned from a router while it bound the socket.
+    public func localZoneName() async -> String? { localZone }
+
     public func open(interface: String, promiscuous: Bool) async throws {
+        pump = nil
         if let existing = xpcConnection {
             xpcConnection = nil
             existing.invalidate()
@@ -68,8 +79,10 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
             node: result.node,
             socket: result.socket
         )
+        localZone = result.zoneName
         trackedInterface = interface
         isBound = true
+        pump = DatagramPump { try await Self.receive(from: conn, interface: interface) }
 
         logger.info("XPC DDP bound: \(result.network).\(result.node).\(result.socket) on \(interface)")
     }
@@ -78,7 +91,9 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
         let wasBound = isBound
         isBound = false
         localAddress = nil
+        localZone = nil
         trackedInterface = nil
+        pump = nil
         guard let conn = xpcConnection else { return }
         xpcConnection = nil
         if wasBound {
@@ -153,27 +168,42 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
     }
 
     public func readDDP() async throws -> AppleTalkDatagram? {
-        guard let xpcConnection else {
+        guard let pump else {
             throw XPCError.connectionInvalidated
         }
-        let packet: XPCDDPPacket = try await xpcConnection.call { proxy, reply in
+        guard let datagram = try await pump.next() else { return nil }
+        return AppleTalkDatagram(
+            sourceNet: datagram.sourceNet,
+            sourceNode: datagram.sourceNode,
+            sourceSocket: datagram.sourceSocket,
+            destinationNet: localAddress?.network ?? 0,
+            destinationNode: localAddress?.node ?? 0,
+            destinationSocket: localAddress?.socket ?? 0,
+            protocolType: datagram.protocolType,
+            payload: datagram.payload
+        )
+    }
+
+    /// Asks the helper for one datagram. It answers when there is one, however long that takes.
+    private static func receive(
+        from connection: XPCConnection<any AfterTalkDDPProtocol>, interface: String
+    ) async throws -> AppleTalkDatagram {
+        let packet: XPCDDPPacket = try await connection.call { proxy, reply in
             proxy.recvPacket(reply: reply)
         }
-
-        if let trackedInterface {
-            AppleTalkInterfaceTrafficRegistry.shared.recordRx(
-                interface: trackedInterface,
-                sourceNetwork: packet.sourceNetwork,
-                sourceNode: packet.sourceNode
-            )
-        }
+        AppleTalkInterfaceTrafficRegistry.shared.recordRx(
+            interface: interface,
+            sourceNetwork: packet.sourceNetwork,
+            sourceNode: packet.sourceNode
+        )
         return AppleTalkDatagram(
             sourceNet: packet.sourceNetwork,
             sourceNode: packet.sourceNode,
             sourceSocket: packet.sourceSocket,
-            destinationNet: localAddress?.network ?? 0,
-            destinationNode: localAddress?.node ?? 0,
-            destinationSocket: localAddress?.socket ?? 0,
+            // The helper only passes on what was sent to the bound socket. `readDDP()` fills this in.
+            destinationNet: 0,
+            destinationNode: 0,
+            destinationSocket: 0,
             protocolType: packet.ddpType,
             payload: packet.data
         )

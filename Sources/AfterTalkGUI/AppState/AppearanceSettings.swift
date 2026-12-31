@@ -148,10 +148,7 @@ final class AppearanceSettings {
         guard observerToken == nil else { return }
         observerToken = PlatformBridge.observeSystemAppearanceChanges { [weak self] in
             guard let self else { return }
-            self.systemAccentScheme = self.resolveSystemAccentScheme()
-            if self.usesSystemAccent {
-                self.systemAccentScheme.apply()
-            }
+            self.refreshOmarchyThemeAccent()
             if self.effectiveMode == .system {
                 self.applyMode()
             }

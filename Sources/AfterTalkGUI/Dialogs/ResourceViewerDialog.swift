@@ -90,48 +90,48 @@ struct ResourceViewerBody: UIComponent {
             let paneHeight = max(160, avail.y)
 
             // Column 1: Resource Types ('CODE', 'DLOG', 'DITL', 'PICT', 'snd ', 'vers', ...)
-            ListWell("##rsrc_types", size: ImVec2(typesWidth, paneHeight)) { [self] in
-                let prevType = state.selectedTypeIndex
-                ListFontScope { [self] in
-                    SelectableList(count: state.resourceTypes.count,
-                                   selection: state.$selectedTypeIndex) { [self] i in
-                        let entry = state.resourceTypes[i]
-                        Text("\(entry.type)  (\(entry.count))")
-                    }
-                    .typeAheadLabels { i in state.resourceTypes[i].type }
-                }
-                let _ = {
-                    if state.selectedTypeIndex != prevType {
-                        state.selectedResIndex = 0
-                        state.updateSelectedResourcePreview()
-                    }
-                }()
+            let prevType = state.selectedTypeIndex
+            PlainList(
+                "##rsrc_types",
+                count: state.resourceTypes.count,
+                selection: state.$selectedTypeIndex,
+                size: ImVec2(typesWidth, paneHeight)
+            ) { [self] i in
+                let entry = state.resourceTypes[i]
+                Text("\(entry.type)  (\(entry.count))")
             }
+            .typeAheadLabels { i in state.resourceTypes[i].type }
+            let _ = {
+                if state.selectedTypeIndex != prevType {
+                    state.selectedResIndex = 0
+                    state.updateSelectedResourcePreview()
+                }
+            }()
 
             SameLine(spacing: 8)
 
             // Column 2: Resource IDs & Names for Selected Type
             let resources = state.resourcesForSelectedType()
-            ListWell("##rsrc_ids", size: ImVec2(listWidth, paneHeight)) { [self] in
-                let prevRes = state.selectedResIndex
-                ListFontScope { [self] in
-                    SelectableList(count: resources.count,
-                                   selection: state.$selectedResIndex) { i in
-                        let r = resources[i]
-                        let namePart = (r.name?.isEmpty == false) ? " \"\(r.name!)\"" : ""
-                        Text("\(r.id)\(namePart)")
-                    }
-                    .typeAheadLabels { i in
-                        let r = resources[i]
-                        return (r.name?.isEmpty == false) ? r.name : "\(r.id)"
-                    }
-                }
-                let _ = {
-                    if state.selectedResIndex != prevRes {
-                        state.updateSelectedResourcePreview()
-                    }
-                }()
+            let prevRes = state.selectedResIndex
+            PlainList(
+                "##rsrc_ids",
+                count: resources.count,
+                selection: state.$selectedResIndex,
+                size: ImVec2(listWidth, paneHeight)
+            ) { i in
+                let r = resources[i]
+                let namePart = (r.name?.isEmpty == false) ? " \"\(r.name!)\"" : ""
+                Text("\(r.id)\(namePart)")
             }
+            .typeAheadLabels { i in
+                let r = resources[i]
+                return (r.name?.isEmpty == false) ? r.name : "\(r.id)"
+            }
+            let _ = {
+                if state.selectedResIndex != prevRes {
+                    state.updateSelectedResourcePreview()
+                }
+            }()
 
             SameLine(spacing: 8)
 
@@ -453,7 +453,7 @@ struct ResourceViewerBody: UIComponent {
 
         if let doc = document, !state.stylShowTable {
             ContentRegion { avail in
-                StyledTextView(document: doc, availableWidth: avail.x)
+                SelectableText("##rsrc_styled_text", .styled(doc), width: avail.x - 12, state: state.styledTextState)
             }
         } else {
             ContentRegion { avail in

@@ -127,16 +127,8 @@ public struct AFPCommandBuilder {
         data.append(value)
     }
 
-    mutating func writeInt8(_ value: Int8) {
-        data.append(UInt8(bitPattern: value))
-    }
-
     mutating func writeUInt16(_ value: UInt16) {
         data.append(contentsOf: value.bigEndianBytes)
-    }
-
-    mutating func writeInt16(_ value: Int16) {
-        writeUInt16(UInt16(bitPattern: value))
     }
 
     mutating func writeUInt32(_ value: UInt32) {

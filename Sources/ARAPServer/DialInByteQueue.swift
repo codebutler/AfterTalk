@@ -8,10 +8,11 @@
 
 import Foundation
 import AppleTalkCore
+import Utilities
 
 /// Ordered queue of received byte chunks with a high-water mark, for one reader.
 final class DialInByteQueue: @unchecked Sendable {
-    private let lock = VirtualSerialLock()
+    private let lock = PlatformLock()
     private let highWaterBytes: Int
     /// Called after a refused ``offer(_:)`` once the reader has drained half of the queue.
     private let onDrained: @Sendable () -> Void

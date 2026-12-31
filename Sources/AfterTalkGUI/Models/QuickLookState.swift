@@ -188,6 +188,7 @@ final class QuickLookController {
     @State var encoding: Int32 = 0 // 0 = Auto, 1 = MacRoman, 2 = UTF-8
     @State var imageFitToWindow: Bool = true
     @State var showStyledText: Bool = true
+    let textState = SelectableTextState()
     @State var selectedSoundIndex: Int32 = 0
     @State var hyperCardTabIndex: Int32 = 0
     @State var hyperCardShowPartOverlays: Bool = true
@@ -634,73 +635,6 @@ final class QuickLookController {
 
     // MARK: - Synthetic / QA Direct Loaders
 
-    /// Directly populate Quick Look with a MacPaint (`'PNTG'`) document (used by previews & QA hooks).
-    func setMacPaint(_ data: Data, fileName: String) {
-        loadTask?.cancel()
-        loadTask = nil
-        loadGeneration &+= 1
-        soundPlayer.stop()
-        releaseActiveResources()
-
-        currentItem = nil
-        self.fileName = fileName
-        followsSelection = false
-        lastFollowedNodeID = nil
-        imageFitToWindow = true
-
-        if let mp = MacPaintDecoder.decode(data),
-           let texID = Self.uploadRGBATexture(mp.rgba, width: mp.width, height: mp.height) {
-            content = .image(QuickLookImagePreview(
-                textureID: texID,
-                width: mp.width,
-                height: mp.height,
-                rgba: mp.rgba,
-                formatLabel: mp.hasCustomPatterns ? "MacPaint (v\(mp.version))" : "MacPaint",
-                totalBytes: Int64(data.count)
-            ))
-        } else {
-            content = .plainText(QuickLookTextPreview(
-                rawData: data,
-                text: "Could not decode MacPaint document.",
-                styledDocument: nil,
-                totalBytes: Int64(data.count),
-                isTruncated: false
-            ))
-        }
-        isOpen = true
-    }
-
-    /// Directly populate Quick Look with a HyperCard (`'STAK'`) stack (used by previews & QA hooks).
-    func setHyperCard(_ data: Data, fileName: String) {
-        loadTask?.cancel()
-        loadTask = nil
-        loadGeneration &+= 1
-        soundPlayer.stop()
-        releaseActiveResources()
-
-        currentItem = nil
-        self.fileName = fileName
-        followsSelection = false
-        lastFollowedNodeID = nil
-        imageFitToWindow = true
-        hyperCardTabIndex = 0
-        hyperCardShowPartOverlays = true
-        hyperCardSelectedScriptIndex = 0
-
-        if let hcPreview = Self.decodeAndUploadHyperCard(data, totalBytes: Int64(data.count)) {
-            content = .hyperCard(hcPreview)
-        } else {
-            content = .plainText(QuickLookTextPreview(
-                rawData: data,
-                text: "Could not decode HyperCard stack.",
-                styledDocument: nil,
-                totalBytes: Int64(data.count),
-                isTruncated: false
-            ))
-        }
-        isOpen = true
-    }
-
     /// Navigate to a specific 0-based card index inside the active HyperCard preview.
     func selectHyperCardCard(index: Int) {
         guard case .hyperCard(var hc) = content, !hc.stack.cards.isEmpty else { return }
@@ -865,20 +799,6 @@ final class QuickLookController {
 
     // MARK: - Actions & Cleanup
 
-    /// Re-decode text content after the user changes the encoding Combo (`Auto` / `MacRoman` / `UTF-8`).
-    func redecodeText() {
-        switch content {
-        case .plainText(var doc):
-            doc.text = Self.decodeText(doc.rawData, encoding: encoding, isCut: doc.isTruncated)
-            content = .plainText(doc)
-        case .styledText(var doc):
-            doc.text = Self.decodeText(doc.rawData, encoding: encoding, isCut: doc.isTruncated)
-            content = .styledText(doc)
-        default:
-            break
-        }
-    }
-
     /// Export the currently previewed image (PICT or standard raster) as a PNG file.
     @discardableResult
     func exportImagePNG(to url: URL) -> Bool {
@@ -901,6 +821,7 @@ final class QuickLookController {
         lastFollowedNodeID = nil
         lastAppliedFitKey = ""
         content = .loading(fileName: "")
+        textState.clear()
     }
 
     private func releaseActiveResources() {

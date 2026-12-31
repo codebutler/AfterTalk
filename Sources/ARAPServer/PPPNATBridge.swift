@@ -86,12 +86,6 @@ public actor PPPNATBridge: PPPNetworkBridge {
         }
     }
 
-    /// Live NAT flow counts (TCP connections, UDP flows, ICMP replies) from `UserspaceNATEngine`.
-    public func natSnapshot() async -> NATStatsSnapshot {
-        guard let engine = natEngine else { return NATStatsSnapshot() }
-        return await engine.snapshot()
-    }
-
     // MARK: - PPPNetworkBridge
 
     public func allocateIPv4(

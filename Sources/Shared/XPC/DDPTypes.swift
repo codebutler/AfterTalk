@@ -61,10 +61,16 @@ public import Foundation
     /// Bound DDP socket number
     @objc public let socket: UInt8
 
-    public init(network: UInt16, node: UInt8, socket: UInt8) {
+    /// The zone that a router named for this node, if there is one. Lookups that a router sends out
+    /// carry it, so without it the names here would not match (*Inside AppleTalk, 2nd Ed.*, Ch. 8
+    /// pp. 8-18 to 8-20).
+    @objc public let zoneName: String?
+
+    public init(network: UInt16, node: UInt8, socket: UInt8, zoneName: String? = nil) {
         self.network = network
         self.node = node
         self.socket = socket
+        self.zoneName = zoneName
         super.init()
     }
 
@@ -76,6 +82,7 @@ public import Foundation
         self.network = network
         self.node = node
         self.socket = socket
+        self.zoneName = coder.decodeObject(of: NSString.self, forKey: "zoneName") as String?
         super.init()
     }
 
@@ -83,6 +90,7 @@ public import Foundation
         coder.encode(Int32(network), forKey: "network")
         coder.encode(Int32(node), forKey: "node")
         coder.encode(Int32(socket), forKey: "socket")
+        coder.encode(zoneName as NSString?, forKey: "zoneName")
     }
 
     public override var description: String {

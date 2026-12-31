@@ -263,6 +263,33 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         )
     }
 
+    /// Opens the network that `spec` names for as long as `body` runs.
+    func withClient<T: Sendable>(
+        transport spec: TransportSpec?,
+        replySocket: UInt8,
+        setup: AppleTalkClientSetup = AppleTalkClientSetup(),
+        _ body: (AppleTalkClient) async throws -> T
+    ) async throws -> T {
+        try await withAppleTalkClient(
+            transport: resolveAppleTalkTransport(spec),
+            mode: configuration.useXPC ? .xpc : .standalone,
+            replySocket: replySocket,
+            receiveInterface: configuration.defaultReceiveInterface,
+            setup: setup,
+            body
+        )
+    }
+
+    /// Opens the network that `spec` names. The caller closes the connection.
+    func openClient(transport spec: TransportSpec?, replySocket: UInt8) async throws -> AppleTalkClient {
+        try await AppleTalkDatagramOpener.openClient(
+            transport: resolveAppleTalkTransport(spec),
+            mode: configuration.useXPC ? .xpc : .standalone,
+            replySocket: replySocket,
+            receiveInterface: configuration.defaultReceiveInterface
+        )
+    }
+
     // MARK: - GUI Stubs (overridden by GUIMCPBackend)
 
     public func guiGetState(path: String?) async throws -> Value {

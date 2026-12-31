@@ -229,7 +229,7 @@ private final class NATTCPInboundHandler: ChannelInboundHandler, @unchecked Send
 // MARK: - Userspace NAT Engine
 
 /// Pure-userspace NAT actor translating IPv4 ICMP/UDP/TCP packets to host sockets.
-public actor UserspaceNATEngine {
+public actor UserspaceNATEngine: MacIPUplink {
     private struct UDPFlow {
         let key: NATFlowKey
         let id: UInt64

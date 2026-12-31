@@ -22,6 +22,7 @@ import AFPSession
 public import AppleTalkCore
 import Logging
 import Shared
+import Utilities
 
 /// What the station needs from its embedder. None of these may call back
 /// into the station synchronously: an embedder queues frames and replies and
@@ -82,7 +83,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
     private let device: QueuedFrameDevice
     public let node: AppleTalkNode
     private let host: EmbedHost
-    private let lock = EmbedLock()
+    private let lock = PlatformLock()
 
     private enum ServerState {
         case stopped
@@ -107,7 +108,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
     /// Volume call IDs come from one counter for every station in the
     /// process, so a reply for a closing station can never be taken for a
     /// call of the station that replaced it.
-    private static let callIDLock = EmbedLock()
+    private static let callIDLock = PlatformLock()
     nonisolated(unsafe) private static var lastCallID: UInt32 = 0
     private static func nextCallID() -> UInt32 {
         callIDLock.withLock {
@@ -799,7 +800,7 @@ final class ClientSession: @unchecked Sendable {
 
     let handle: UInt32
     let server: AppleTalkAddress
-    private let lock = EmbedLock()
+    private let lock = PlatformLock()
     private var state = EmbedSessionState.connecting
     private var name = ""
     private var afp: AFPSession?
@@ -923,7 +924,7 @@ final class ClientSession: @unchecked Sendable {
 
 /// A request's continuation, resumed exactly once.
 final class PendingRequest: @unchecked Sendable {
-    private let lock = EmbedLock()
+    private let lock = PlatformLock()
     private var continuation: CheckedContinuation<(Int32, [UInt8]), Never>?
 
     init(_ continuation: CheckedContinuation<(Int32, [UInt8]), Never>) {
@@ -939,18 +940,4 @@ final class PendingRequest: @unchecked Sendable {
         }
         waiting?.resume(returning: result)
     }
-}
-
-/// The station's lock. WASI has no threads, so there it is a no-op.
-final class EmbedLock: @unchecked Sendable {
-    #if os(WASI)
-    func withLock<T>(_ body: () throws -> T) rethrows -> T { try body() }
-    #else
-    private let lock = NSLock()
-    func withLock<T>(_ body: () throws -> T) rethrows -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return try body()
-    }
-    #endif
 }

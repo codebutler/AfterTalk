@@ -44,11 +44,28 @@ public struct PAPBoundPrinter: Sendable, Equatable {
         self.nbpType = nbpType
         self.address = address
     }
+
+    init(_ configuration: PAPServerConfiguration, address: AppleTalkAddress) {
+        self.init(
+            printerType: configuration.printerType, printerName: configuration.printerName,
+            nbpType: configuration.nbpType, address: address
+        )
+    }
 }
 
-/// Hosts one or more virtual classic AppleTalk printers simultaneously over a single
-/// ``AppleTalkNode``, a single shared standalone ``AppleTalkDatagramIO``, or a
-/// per-socket ``AppleTalkDatagramIO`` factory (for macOS `XPCDDPDatagramIO`).
+/// One kind of printer that ``PAPMultiPrinterServer`` runs: ``PAPServer`` or ``GrayShareServer``.
+private protocol HostedPrinterServer: Actor {
+    var listeningAddress: AppleTalkAddress? { get }
+    func start() async throws -> AppleTalkAddress
+    func stop() async
+}
+
+extension PAPServer: HostedPrinterServer {}
+extension GrayShareServer: HostedPrinterServer {}
+
+/// Hosts one or more virtual classic AppleTalk printers at the same time: on an ``AppleTalkNode``, on one
+/// transport that they share through an ``AppleTalkSocketHost``, or on a transport for each (macOS
+/// `XPCDDPDatagramIO`, which has a single socket).
 ///
 /// Each configured virtual printer receives a distinct listening socket and independent
 /// NBP registration(s):
@@ -61,46 +78,39 @@ public struct PAPBoundPrinter: Sendable, Equatable {
 /// All received print jobs are routed through the unified `onJobReceived` callback tagged
 /// with the receiving printer's ``ClassicPrinterType``.
 public actor PAPMultiPrinterServer {
-    private enum Mode {
+    /// Where the printers get their sockets.
+    private enum Link {
+        /// From this node, on free sockets.
         case node(AppleTalkNode)
-        case sharedIO(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
-        case perSocketFactory(interface: String, makeIO: @Sendable (UInt8) -> any AppleTalkDatagramIO)
+        /// From this host, on the configured sockets.
+        case host(AppleTalkSocketHost)
+        /// From a transport of their own.
+        case perPrinter(interface: String, makeIO: @Sendable (UInt8) -> any AppleTalkDatagramIO)
     }
 
     /// Virtual printer configurations hosted by this server.
     public let configurations: [PAPServerConfiguration]
-    private let mode: Mode
+    private let link: Link
     private let onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)?
+    private var printers: [(configuration: PAPServerConfiguration, server: any HostedPrinterServer)] = []
 
-    private var servers: [PAPServer] = []
-    private var grayShareServers: [GrayShareServer] = []
-    private var boundPrinters: [PAPBoundPrinter] = []
-
-    // Shared-IO multiplexing state
-    private var sharedMux: PAPSocketMux?
-    private var sharedNodeAddress: AppleTalkAddress?
-    private var learnedLocalZone: String?
-    private var readerTask: Task<Void, Never>?
-    private var isRunning = false
-
-    /// Host multiple virtual printers on a shared ``AppleTalkNode`` (each printer opens its
-    /// own SLS socket and registers its NBP name(s) on the node's NIS).
+    /// Host the printers on a shared ``AppleTalkNode``: each opens its own listening socket and registers
+    /// its names on the node's NIS.
     public init(
         node: AppleTalkNode,
         configurations: [PAPServerConfiguration],
         onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)? = nil
     ) {
-        self.mode = .node(node)
+        self.link = .node(node)
         self.configurations = Self.deduplicateSockets(configurations)
         self.onJobReceived = onJobReceived
     }
 
-    /// Host multiple virtual printers over a single standalone ``AppleTalkDatagramIO``
-    /// (`LocalAppleTalkService`, `LToUDPService`, `TashTalkService`, `AURPTunnelService`).
-    ///
-    /// Acquires one AppleTalk `(network, node)` address once, handles NBP lookups across all
-    /// configured printers, and demultiplexes DDP packets by destination socket to each printer's
-    /// SLS and per-connection `Rs` sockets.
+    /// Host the printers on one transport (`LocalAppleTalkService`, `LToUDPService`, `TashTalkService`,
+    /// `AURPTunnelService`), as one AppleTalk node.
+    /// - Parameters:
+    ///   - localAddress: Use this address instead of acquiring one.
+    ///   - ownsIO: Open and close `io` with the server. Otherwise it is open already.
     public init(
         io: any AppleTalkDatagramIO,
         interface: String,
@@ -109,8 +119,11 @@ public actor PAPMultiPrinterServer {
         configurations: [PAPServerConfiguration],
         onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)? = nil
     ) {
-        self.mode = .sharedIO(io: io, interface: interface, preferredAddress: localAddress, ownsIO: ownsIO)
-        self.configurations = Self.deduplicateSockets(configurations)
+        let configurations = Self.deduplicateSockets(configurations)
+        var options = AppleTalkSocketHost.Options(ownsTransport: ownsIO, address: localAddress)
+        options.probeSocket = configurations.first?.slsSocket ?? PAPConstants.defaultSLSSocket
+        self.link = .host(AppleTalkSocketHost(io: io, interface: interface, options: options))
+        self.configurations = configurations
         self.onJobReceived = onJobReceived
     }
 
@@ -122,21 +135,33 @@ public actor PAPMultiPrinterServer {
         makeIO: @escaping @Sendable (UInt8) -> any AppleTalkDatagramIO,
         onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)? = nil
     ) {
-        self.mode = .perSocketFactory(interface: interface, makeIO: makeIO)
+        self.link = .perPrinter(interface: interface, makeIO: makeIO)
         self.configurations = Self.deduplicateSockets(configurations)
         self.onJobReceived = onJobReceived
     }
 
-    /// Bound printer endpoints once started.
-    public var listeningPrinters: [PAPBoundPrinter] { boundPrinters }
+    /// The printers that are running, with their addresses now. These change when the transport learns
+    /// its network number.
+    public var listeningPrinters: [PAPBoundPrinter] {
+        get async {
+            var bound: [PAPBoundPrinter] = []
+            for (configuration, server) in printers {
+                guard let address = await server.listeningAddress else { continue }
+                bound.append(PAPBoundPrinter(configuration, address: address))
+            }
+            return bound
+        }
+    }
 
+    private var isRunning = false
     private var isStarting = false
     private var lifecycleGeneration: UInt64 = 0
 
     /// Start all configured virtual AppleTalk printers (PAP + ADSP GrayShare) and return their bound addresses.
+    /// If one of them cannot start, none does.
     @discardableResult
     public func start() async throws -> [PAPBoundPrinter] {
-        guard !isRunning else { return boundPrinters }
+        guard !isRunning else { return await listeningPrinters }
         guard !isStarting else { throw PAPError.alreadyConnected }
         guard !configurations.isEmpty else { return [] }
         isStarting = true
@@ -148,287 +173,77 @@ public actor PAPMultiPrinterServer {
             }
         }
 
-        var startedServers: [PAPServer] = []
-        var startedGrayShare: [GrayShareServer] = []
-        var startedBounds: [PAPBoundPrinter] = []
-        let grayShareCallback: (@Sendable (GrayShareSpoolJob) async -> Void)?
-        if let cb = self.onJobReceived {
-            grayShareCallback = { spoolJob in
-                await cb(spoolJob.asReceivedPrintJob())
-            }
-        } else {
-            grayShareCallback = nil
-        }
+        if case .host(let host) = link { try await host.start() }
+        // After a `stop()` meanwhile, the host is stopped already and may be in use by a later start.
+        guard lifecycleGeneration == gen else { throw CancellationError() }
 
+        var started: [(configuration: PAPServerConfiguration, server: any HostedPrinterServer)] = []
+        var bound: [PAPBoundPrinter] = []
         do {
-            switch mode {
-            case .node(let node):
-                for config in configurations {
-                    if config.printerType.transport == .adspGrayShare {
-                        let gsConfig = GrayShareServerConfiguration(from: config)
-                        let gs = GrayShareServer(
-                            node: node,
-                            configuration: gsConfig,
-                            onJobReceived: grayShareCallback
-                        )
-                        let addr = try await gs.start()
-                        startedGrayShare.append(gs)
-                        startedBounds.append(PAPBoundPrinter(
-                            printerType: config.printerType,
-                            printerName: config.printerName,
-                            nbpType: config.nbpType,
-                            address: addr
-                        ))
-                    } else {
-                        let srv = PAPServer(node: node, configuration: config, onJobReceived: onJobReceived)
-                        let addr = try await srv.start()
-                        startedServers.append(srv)
-                        startedBounds.append(PAPBoundPrinter(
-                            printerType: config.printerType,
-                            printerName: config.printerName,
-                            nbpType: config.nbpType,
-                            address: addr
-                        ))
-                    }
-                }
-
-            case .perSocketFactory(let interface, let makeIO):
-                for config in configurations {
-                    let io = makeIO(config.slsSocket)
-                    if config.printerType.transport == .adspGrayShare {
-                        let gsConfig = GrayShareServerConfiguration(from: config)
-                        let gs = GrayShareServer(
-                            io: io,
-                            interface: interface,
-                            ownsIO: true,
-                            configuration: gsConfig,
-                            onJobReceived: grayShareCallback
-                        )
-                        let addr = try await gs.start()
-                        startedGrayShare.append(gs)
-                        startedBounds.append(PAPBoundPrinter(
-                            printerType: config.printerType,
-                            printerName: config.printerName,
-                            nbpType: config.nbpType,
-                            address: addr
-                        ))
-                    } else {
-                        let srv = PAPServer(
-                            io: io,
-                            interface: interface,
-                            ownsIO: true,
-                            configuration: config,
-                            onJobReceived: onJobReceived
-                        )
-                        let addr = try await srv.start()
-                        startedServers.append(srv)
-                        startedBounds.append(PAPBoundPrinter(
-                            printerType: config.printerType,
-                            printerName: config.printerName,
-                            nbpType: config.nbpType,
-                            address: addr
-                        ))
-                    }
-                }
-
-            case .sharedIO(let io, let interface, let preferredAddress, let ownsIO):
-                if ownsIO {
-                    try await io.open(interface: interface, promiscuous: true)
-                }
-                let acquired: AppleTalkAddress
-                if let preferred = preferredAddress {
-                    try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-                    acquired = preferred
-                } else {
-                    let probeSocket = configurations.first?.slsSocket ?? PAPConstants.defaultSLSSocket
-                    let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: interface,
-                        io: io,
-                        replySocket: probeSocket,
-                        fetchZoneList: false,
-                        probeTimeout: .milliseconds(350)
-                    )
-                    acquired = addr
-                    self.learnedLocalZone = discovery.myZone
-                }
-
-                let mux = PAPSocketMux(io: io)
-                self.sharedMux = mux
-                self.sharedNodeAddress = acquired
-
-                // Bind every printer's listening socket in the shared multiplexer before starting the reader loop.
-                for config in configurations {
-                    let listenAddr = AppleTalkAddress(
-                        network: acquired.network,
-                        node: acquired.node,
-                        socket: config.slsSocket
-                    )
-                    let socketIO = mux.bindFixedSocket(config.slsSocket)
-                    if config.printerType.transport == .adspGrayShare {
-                        let gsConfig = GrayShareServerConfiguration(from: config)
-                        let gs = GrayShareServer(
-                            multiplexedListenerIO: socketIO,
-                            listenerAddress: listenAddr,
-                            configuration: gsConfig,
-                            onJobReceived: grayShareCallback
-                        )
-                        let boundAddr = try await gs.start()
-                        startedGrayShare.append(gs)
-                        startedBounds.append(PAPBoundPrinter(
-                            printerType: config.printerType,
-                            printerName: config.printerName,
-                            nbpType: config.nbpType,
-                            address: boundAddr
-                        ))
-                    } else {
-                        let srv = PAPServer(
-                            multiplexedSLSIO: socketIO,
-                            slsAddress: listenAddr,
-                            sharedMux: mux,
-                            configuration: config,
-                            onJobReceived: onJobReceived
-                        )
-                        let boundAddr = try await srv.start()
-                        startedServers.append(srv)
-                        startedBounds.append(PAPBoundPrinter(
-                            printerType: config.printerType,
-                            printerName: config.printerName,
-                            nbpType: config.nbpType,
-                            address: boundAddr
-                        ))
-                    }
-                }
-
-                guard lifecycleGeneration == gen else {
-                    throw CancellationError()
-                }
-                isRunning = true
-                self.servers = startedServers
-                self.grayShareServers = startedGrayShare
-                self.boundPrinters = startedBounds
-
-                readerTask = Task { [weak self] in
-                    guard let self else { return }
-                    await self.runSharedReaderLoop(io: io, nodeAddr: acquired, mux: mux)
-                }
-                multiPAPLogger.info("PAPMultiPrinterServer started \(startedBounds.count) virtual printer(s) on \(acquired.network).\(acquired.node)")
-                return startedBounds
+            for configuration in configurations {
+                let server = makeServer(configuration)
+                bound.append(PAPBoundPrinter(configuration, address: try await server.start()))
+                started.append((configuration, server))
+                guard lifecycleGeneration == gen else { throw CancellationError() }
             }
         } catch {
-            for srv in startedServers {
-                await srv.stop()
-            }
-            for gs in startedGrayShare {
-                await gs.stop()
-            }
-            sharedMux?.closeAll()
-            sharedMux = nil
-            if case .sharedIO(let io, _, _, let ownsIO) = mode, ownsIO {
-                await io.close()
-            }
+            for (_, server) in started { await server.stop() }
+            if lifecycleGeneration == gen, case .host(let host) = link { await host.stop() }
             throw error
         }
 
-        guard lifecycleGeneration == gen else {
-            for srv in startedServers { await srv.stop() }
-            for gs in startedGrayShare { await gs.stop() }
-            throw CancellationError()
-        }
-        self.servers = startedServers
-        self.grayShareServers = startedGrayShare
-        self.boundPrinters = startedBounds
+        printers = started
         isRunning = true
-        multiPAPLogger.info("PAPMultiPrinterServer started \(startedBounds.count) virtual printer(s)")
-        return startedBounds
+        multiPAPLogger.info("PAPMultiPrinterServer started \(bound.count) virtual printer(s)")
+        return bound
     }
 
-    /// Stop all hosted virtual printers and release shared I/O resources.
+    private func makeServer(_ configuration: PAPServerConfiguration) -> any HostedPrinterServer {
+        if configuration.printerType.transport == .adspGrayShare {
+            let grayShare = GrayShareServerConfiguration(from: configuration)
+            let onJob = onJobReceived.map { deliver in
+                { @Sendable (job: GrayShareSpoolJob) async in await deliver(job.asReceivedPrintJob()) }
+            }
+            return switch link {
+            case .node(let node):
+                GrayShareServer(node: node, configuration: grayShare, onJobReceived: onJob)
+            case .host(let host):
+                GrayShareServer(
+                    source: host, listeningSocket: configuration.slsSocket, configuration: grayShare, onJobReceived: onJob
+                )
+            case .perPrinter(let interface, let makeIO):
+                GrayShareServer(
+                    io: makeIO(configuration.slsSocket), interface: interface, configuration: grayShare, onJobReceived: onJob
+                )
+            }
+        }
+        return switch link {
+        case .node(let node):
+            PAPServer(node: node, configuration: configuration, onJobReceived: onJobReceived)
+        case .host(let host):
+            PAPServer(
+                source: host, listeningSocket: configuration.slsSocket,
+                configuration: configuration, onJobReceived: onJobReceived
+            )
+        case .perPrinter(let interface, let makeIO):
+            PAPServer(
+                io: makeIO(configuration.slsSocket), interface: interface,
+                configuration: configuration, onJobReceived: onJobReceived
+            )
+        }
+    }
+
+    /// Stop all hosted virtual printers and release what they used.
     public func stop() async {
         lifecycleGeneration &+= 1
         isStarting = false
-        guard isRunning || !servers.isEmpty || !grayShareServers.isEmpty || sharedMux != nil else { return }
         isRunning = false
 
-        readerTask?.cancel()
-        readerTask = nil
-
-        let currentServers = servers
-        let currentGrayShare = grayShareServers
-        servers.removeAll()
-        grayShareServers.removeAll()
-        boundPrinters.removeAll()
-        for srv in currentServers {
-            await srv.stop()
-        }
-        for gs in currentGrayShare {
-            await gs.stop()
-        }
-
-        sharedMux?.closeAll()
-        sharedMux = nil
-        sharedNodeAddress = nil
-
-        if case .sharedIO(let io, _, _, let ownsIO) = mode, ownsIO {
-            await io.close()
-        }
-    }
-
-    // MARK: - Shared-IO Reader & Multi-Printer NBP Responder
-
-    private func runSharedReaderLoop(
-        io: any AppleTalkDatagramIO,
-        nodeAddr: AppleTalkAddress,
-        mux: PAPSocketMux
-    ) async {
-        while !Task.isCancelled && isRunning {
-            do {
-                if let datagram = try await io.readDDP() {
-                    await handleSharedDatagram(datagram, io: io, nodeAddr: nodeAddr, mux: mux)
-                } else {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
-            } catch is CancellationError {
-                break
-            } catch AppleTalkIOError.deviceClosed {
-                break
-            } catch {
-                if isRunning {
-                    multiPAPLogger.debug("PAPMultiPrinterServer read error: \(error)")
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
-            }
-        }
-    }
-
-    private func handleSharedDatagram(
-        _ datagram: AppleTalkDatagram,
-        io: any AppleTalkDatagramIO,
-        nodeAddr: AppleTalkAddress,
-        mux: PAPSocketMux
-    ) async {
-        let isNBPLookupForLocalNet = datagram.destinationNode == 0x00
-            && (datagram.destinationNet == nodeAddr.network || datagram.destinationNet == 0)
-            && datagram.protocolType == DDPConstants.protocolNBP
-            && datagram.destinationSocket == NBPConstants.nisSocket
-        let isForUs = datagram.destinationNode == nodeAddr.node
-            || datagram.destinationNode == 0xFF
-            || isNBPLookupForLocalNet
-        guard isForUs else { return }
-
-        let isOwnEcho = datagram.sourceNode == nodeAddr.node
-            && (datagram.sourceNet == nodeAddr.network || datagram.sourceNet == 0)
-        if isOwnEcho { return }
-
-        if datagram.protocolType == DDPConstants.protocolNBP,
-           datagram.destinationSocket == NBPConstants.nisSocket {
-            await io.answerNBPLookup(
-                datagram, at: nodeAddr, localZone: learnedLocalZone,
-                names: configurations.flatMap { $0.nbpNames(socket: $0.slsSocket) }
-            )
-            return
-        }
-
-        _ = mux.route(datagram)
+        let current = printers
+        printers.removeAll()
+        // The host goes on until the servers have closed their connections over it.
+        for (_, server) in current { await server.stop() }
+        if case .host(let host) = link { await host.stop() }
     }
 
     /// Ensure every configuration in `configs` has a unique SLS socket number in `128...254`.

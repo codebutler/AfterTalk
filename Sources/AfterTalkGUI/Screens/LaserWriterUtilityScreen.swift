@@ -256,8 +256,8 @@ struct LaserWriterUtilityScreen: Screen {
         ContentRegion { [self] avail in
             let downloadBtnW: Float = 122
             let destComboW: Float = 112
-            let filterLabelW: Float = 44
-            let searchW = max(120, avail.x - filterLabelW - destComboW - downloadBtnW - 30)
+            let filterLabelW = UI.calcTextSize("Filter:").x
+            let searchW = max(120, avail.x - filterLabelW - destComboW - downloadBtnW - 22)
 
             Text("Filter:").alignTextToFramePadding()
             SameLine(spacing: 6)
@@ -296,26 +296,20 @@ struct LaserWriterUtilityScreen: Screen {
                     }
                 }
             } else {
-                ListWell(
+                PlainList(
                     "##lw_fonts_list",
+                    count: filtered.count,
+                    selection: utility.$selectedFontIndex,
                     size: ImVec2(avail.x, wellH)
-                ) { [self] in
-                    ListFontScope { [self] in
-                        SelectableList(count: filtered.count, selection: utility.$selectedFontIndex) { i in
-                            let fontName = filtered[i]
-                            if icons.document16 != ImTextureID_Invalid {
-                                Image(textureID: icons.document16, size: ImVec2(14, 14))
-                                SameLine(spacing: 6)
-                            }
-                            Text(fontName)
-                        }
-                        .typeAheadLabels { i in filtered[i] }
-                        .rowContextMenu { i in
-                            if i >= 0 && i < filtered.count {
-                                MenuItem("Copy Font Name") {
-                                    PlatformBridge.copyToClipboard(filtered[i])
-                                }
-                            }
+                ) { i in
+                    PlainListIcon(icons.document16)
+                    Text(filtered[i])
+                }
+                .typeAheadLabels { i in filtered[i] }
+                .rowContextMenu { i in
+                    if i >= 0 && i < filtered.count {
+                        MenuItem("Copy Font Name") {
+                            PlatformBridge.copyToClipboard(filtered[i])
                         }
                     }
                 }

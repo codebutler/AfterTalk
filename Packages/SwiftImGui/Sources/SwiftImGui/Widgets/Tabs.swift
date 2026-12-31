@@ -247,13 +247,23 @@ public struct PlatinumTabView: UIComponent {
             let totalH = height > 0 ? height : max(80, avail.y + height)
             resolvedBottom = startScreen.y + totalH
             let innerHeight = max(24, totalH - tabHeaderHeight - panePadTop - panePadBottom)
-            ImGui.SetCursorScreenPos(ImVec2(contentStartX, contentStartY))
+            // Room around the content, or the pane cuts off the ring of a default or focused button.
+            let ring: Float = 3
+            ImGui.SetCursorScreenPos(ImVec2(contentStartX - ring, contentStartY - ring))
             let childWinFlags = ImGuiWindowFlags(
                 ImGuiWindowFlags_NoScrollbar.rawValue |
                 ImGuiWindowFlags_NoScrollWithMouse.rawValue
             )
             ImGui.PushStyleColor(Int32(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
-            if ImGui.BeginChild("##ptab_body", ImVec2(innerWidth, innerHeight), ImGuiChildFlags(ImGuiChildFlags_NavFlattened.rawValue), childWinFlags) {
+            ImGui.PushStyleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(ring, ring))
+            let isVisible = ImGui.BeginChild(
+                "##ptab_body",
+                ImVec2(innerWidth + ring * 2, innerHeight + ring * 2),
+                ImGuiChildFlags(ImGuiChildFlags_NavFlattened.rawValue | ImGuiChildFlags_AlwaysUseWindowPadding.rawValue),
+                childWinFlags
+            )
+            ImGui.PopStyleVar(1)
+            if isVisible {
                 content()
             }
             ImGui.EndChild()

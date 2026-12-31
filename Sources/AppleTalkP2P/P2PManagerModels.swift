@@ -102,9 +102,6 @@ public struct P2PSnapshot: Equatable, Sendable {
 
     public var pendingRequestCount: Int { incomingRequests.count }
     public var directoryCount: Int { directoryPeers.count }
-    public var onlineTrustedCount: Int {
-        trustedPeers.filter { connectionStates[$0.peerID]?.isConnected == true }.count
-    }
     /// Total currently connected peers, counting both trusted peers and active public/browser guest peers.
     public var onlinePeerCount: Int {
         var connectedIDs = Set(trustedPeers.compactMap { peer in
@@ -230,6 +227,15 @@ final class PeerOriginTable: @unchecked Sendable {
             entry.departedAt.map { now - $0 < Self.departedRetention } ?? true
         }
         entries[peerID.lowercased()]?.departedAt = now
+    }
+
+    /// The peer to which a datagram for `address` goes now. Unlike in ``resolve(_:)``, a peer that left has
+    /// no address, so a connection to it fails at once.
+    func connectedPeer(at address: AppleTalkAddress) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        let owners = entries.filter { $0.value.departedAt == nil && $0.value.owns(address.network) }
+        return owners.count == 1 ? owners.first?.key : nil
     }
 
     func resolve(_ address: AppleTalkAddress?) -> AFPSessionOrigin {

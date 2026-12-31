@@ -111,7 +111,8 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                 let result = XPCDDPBindResult(
                     network: localAddress.network,
                     node: localAddress.node,
-                    socket: socket
+                    socket: socket,
+                    zoneName: routed.discovery.myZone
                 )
                 self.onBound?("ethertalk", "\(interface) (\(localAddress.network).\(localAddress.node))")
                 self.logger.info("DDP bound (EtherTalk): \(localAddress.network).\(localAddress.node).\(socket)")

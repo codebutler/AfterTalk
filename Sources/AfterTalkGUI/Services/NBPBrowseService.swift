@@ -34,6 +34,7 @@ final class NBPBrowseService {
     var workerTasks: [Task<Void, Never>] = []
     var generation: UInt64 = 0
     var zoneSelectionVersion: UInt64 = 0
+    var peerLookupVersion: UInt64 = 0
 
     /// Per-interface live entity table keyed by `entity.id`.
     var entriesByInterface: [String: [String: DiscoveredServer]] = [:]
@@ -104,6 +105,17 @@ final class NBPBrowseService {
         }
         workerTasks.removeAll()
         isBrowsing = false
+    }
+
+    func isBrowsing(_ interface: String) -> Bool {
+        isBrowsing && statusByInterface[interface] != nil
+    }
+
+    /// Look for the servers of peers now, because a peer connected or left.
+    func lookUpPeersAgain() {
+        entriesByInterface[PeerAppleTalkNode.interface] = [:]
+        peerLookupVersion &+= 1
+        recomputePublished()
     }
 
     func clearResults() {
@@ -253,7 +265,10 @@ final class NBPBrowseService {
         for srv in rawAFP {
             let bridgeKey = "\(srv.object.lowercased())@\(srv.network).\(srv.node).\(srv.socket)"
             if let existing = bridgedMap[bridgeKey] {
-                if srv.interface.hasPrefix("vmenet") && !existing.interface.hasPrefix("vmenet") {
+                // A peer's server that the LAN bridge also shows is reached without the bridge.
+                let isPeerLink = PeerAppleTalkNode.isPeerInterface(srv.interface)
+                if isPeerLink || srv.interface.hasPrefix("vmenet") && !existing.interface.hasPrefix("vmenet")
+                    && !PeerAppleTalkNode.isPeerInterface(existing.interface) {
                     bridgedMap[bridgeKey] = srv
                 }
             } else {

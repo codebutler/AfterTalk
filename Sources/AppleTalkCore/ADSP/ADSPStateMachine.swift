@@ -496,26 +496,6 @@ public struct ADSPStateMachine: Sendable {
         return [.send(packet: reply, to: source)]
     }
 
-    /// Open a connection end directly using parameters exchanged outside ADSP
-    /// ("Connection opening outside of ADSP", pp. 12-34–12-35; note p. 12-23).
-    public mutating func openOutOfBand(
-        remoteAddress: AppleTalkAddress,
-        remoteConnID: UInt16,
-        remoteRecvSeq: UInt32,
-        remoteRecvWindow: UInt16,
-        remoteAttnRecvSeq: UInt32
-    ) {
-        self.remoteAddress = remoteAddress
-        self.remoteConnID = remoteConnID
-        self.sendSeq = remoteRecvSeq
-        self.firstRtmtSeq = remoteRecvSeq
-        self.nextEnqueueSeq = remoteRecvSeq
-        self.sendWindowEnd = remoteRecvSeq &+ UInt32(remoteRecvWindow)
-        self.attnSendSeq = remoteAttnRecvSeq
-        self.state = .open
-        self.probeMissedCount = 0
-    }
-
     // MARK: - Data Stream API
 
     /// Enqueue client bytes (and optional EOM) for reliable ordered transmission, emitting

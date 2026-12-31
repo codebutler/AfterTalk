@@ -244,6 +244,10 @@ extern "C" void CImGui_ApplyCurrentPlatinumColorScheme(void)
     float s4r = platinum_scheme_c4[0] / 255.0f, s4g = platinum_scheme_c4[1] / 255.0f, s4b = platinum_scheme_c4[2] / 255.0f;
     float s3r = platinum_scheme_c3[0] / 255.0f, s3g = platinum_scheme_c3[1] / 255.0f, s3b = platinum_scheme_c3[2] / 255.0f;
     float s1r = platinum_scheme_c1[0] / 255.0f, s1g = platinum_scheme_c1[1] / 255.0f, s1b = platinum_scheme_c1[2] / 255.0f;
+    if (0.299f * s1r + 0.587f * s1g + 0.114f * s1b > 0.9f) {
+        // Silver's light tone can't be seen behind text on white.
+        s1r = platinum_scheme_c2[0] / 255.0f; s1g = platinum_scheme_c2[1] / 255.0f; s1b = platinum_scheme_c2[2] / 255.0f;
+    }
     style.Colors[ImGuiCol_Header]         = ImVec4(s4r, s4g, s4b, 1.0f);
     style.Colors[ImGuiCol_HeaderHovered]  = ImVec4(s3r, s3g, s3b, 1.0f);
     style.Colors[ImGuiCol_HeaderActive]   = ImVec4(s4r, s4g, s4b, 1.0f);

@@ -25,11 +25,6 @@ public actor MachineCoordinator {
         self.defaultPacingMilliseconds = max(0, pacingMilliseconds)
     }
 
-    /// Updates default inter-operation pacing in milliseconds.
-    public func setPacingMilliseconds(_ ms: Int) {
-        defaultPacingMilliseconds = max(0, ms)
-    }
-
     /// Executes `operation` exclusively for `machineKey`, awaiting any in-flight
     /// operation targeting the same Classic Mac and applying optional pacing.
     public func withExclusiveAccess<T: Sendable>(

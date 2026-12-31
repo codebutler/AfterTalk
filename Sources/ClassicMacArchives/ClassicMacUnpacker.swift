@@ -495,12 +495,6 @@ public enum ClassicMacUnpacker {
             Int(min(singleFileLimit, Int64(Int.max)))
         }
 
-        /// Remaining total byte budget clamped safely to `Int` (32-bit safe on `wasm32`).
-        func clampedRemainingTotalInt() -> Int {
-            let remaining = max(Int64(1), options.maxTotalBytes - emittedFileBytes)
-            return Int(min(remaining, Int64(Int.max)))
-        }
-
         /// What is left of ``intermediateWorkLimit``.
         func remainingIntermediateBytes() -> Int64 {
             max(1, intermediateWorkLimit - intermediateBytes)
@@ -543,23 +537,6 @@ public enum ClassicMacUnpacker {
             return .diskImage
         }
         return nil
-    }
-
-    /// Returns `true` when `(dataFork, resourceFork)` starts with a supported unpackable container.
-    public static func isUnpackable(
-        dataFork: Data,
-        resourceFork: Data? = nil,
-        options: ClassicMacUnpackOptions = .defaultOptions
-    ) -> Bool {
-        detectArchiveFormat(dataFork: dataFork, resourceFork: resourceFork, options: options) != nil
-    }
-
-    /// Lightweight filename check indicating whether `filename` ends with a Classic Mac archive
-    /// or disk image extension (`.hqx`, `.bin`, `.macbin`, `.sit`, `.sea`, `.zip`, `.dsk`,
-    /// `.img`, `.smi`, `.hfv`, `.iso`, `.toast`, `.hda`).
-    public static func isArchiveFilename(_ filename: String) -> Bool {
-        guard let ext = lowercaseExtension(of: filename) else { return false }
-        return archiveExtensions.contains(ext)
     }
 
     /// Strip one or more trailing known Classic Mac archive/disk-image extensions in pure Swift

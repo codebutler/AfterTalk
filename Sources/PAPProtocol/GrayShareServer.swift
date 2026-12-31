@@ -549,12 +549,10 @@ public struct GrayShareServerConfiguration: Sendable, Equatable {
         return result
     }
 
-    /// The names table entries for this printer: one per advertised type.
-    func nbpNames(socket: UInt8) -> [NBPRegisteredName] {
+    /// The names of this printer's listening socket: one per advertised type.
+    var nbpNames: [NBPName] {
         let object = NBPNameMatcher.fitted(printerName)
-        return allAdvertisedNBPTypes.map {
-            NBPRegisteredName(object: object, type: $0, zone: zone, socket: socket)
-        }
+        return allAdvertisedNBPTypes.map { NBPName(object: object, type: $0, zone: zone) }
     }
 }
 
@@ -1133,40 +1131,34 @@ public struct GrayShareSessionHandler: Sendable {
 /// StyleWriter client ADSP sessions, executes the 12-opcode RPC (`0x00..0x17`), and delivers
 /// committed dual-fork QuickDraw `strm` spool jobs to `onJobReceived`.
 public actor GrayShareServer {
-    private enum Mode {
-        case node(AppleTalkNode)
-        case standalone(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
-        case multiplexed(listenerIO: any AppleTalkDatagramIO, listenerAddress: AppleTalkAddress)
-    }
-
     public let configuration: GrayShareServerConfiguration
-    private let mode: Mode
+    private let source: any AppleTalkSocketSource
+    /// The host that this server made for its own transport, and starts and stops.
+    private let ownHost: AppleTalkSocketHost?
+    /// The listening socket to ask for, or `nil` for a free one.
+    private let listeningSocket: UInt8?
     private let onJobReceived: (@Sendable (GrayShareSpoolJob) async -> Void)?
 
     private var listener: ADSPListener?
-    private var boundAddress: AppleTalkAddress?
-    private var learnedLocalZone: String?
-    private var standaloneMux: PAPSocketMux?
-    private var standaloneReaderTask: Task<Void, Never>?
     private var acceptTask: Task<Void, Never>?
     private var sessionTasks: [UUID: Task<Void, Never>] = [:]
     private let deliveries = PrintJobDeliveries()
     private var isRunning = false
     private var nextTokenSeed: UInt32 = 0x4753_0001
 
-    /// Create a GrayShare server running on an ``AppleTalkNode`` (allocates a socket, registers
-    /// spaceless NBP types on the node's NIS, and opens an ``ADSPListener``).
+    /// A server on a free socket of `node`.
     public init(
         node: AppleTalkNode,
         configuration: GrayShareServerConfiguration = GrayShareServerConfiguration(),
         onJobReceived: (@Sendable (GrayShareSpoolJob) async -> Void)? = nil
     ) {
-        self.mode = .node(node)
-        self.configuration = configuration
-        self.onJobReceived = onJobReceived
+        self.init(source: node, listeningSocket: nil, configuration: configuration, onJobReceived: onJobReceived)
     }
 
-    /// Create a standalone GrayShare server over an ``AppleTalkDatagramIO``.
+    /// A server that has a transport for itself.
+    /// - Parameters:
+    ///   - localAddress: Use this address instead of acquiring one.
+    ///   - ownsIO: Open and close `io` with the server. Otherwise it is open already.
     public init(
         io: any AppleTalkDatagramIO,
         interface: String,
@@ -1175,26 +1167,33 @@ public actor GrayShareServer {
         configuration: GrayShareServerConfiguration = GrayShareServerConfiguration(),
         onJobReceived: (@Sendable (GrayShareSpoolJob) async -> Void)? = nil
     ) {
-        self.mode = .standalone(io: io, interface: interface, preferredAddress: localAddress, ownsIO: ownsIO)
-        self.configuration = configuration
-        self.onJobReceived = onJobReceived
+        var options = AppleTalkSocketHost.Options(ownsTransport: ownsIO, address: localAddress)
+        options.probeSocket = configuration.listenerSocket
+        let host = AppleTalkSocketHost(io: io, interface: interface, options: options)
+        self.init(
+            source: host, ownHost: host, listeningSocket: configuration.listenerSocket,
+            configuration: configuration, onJobReceived: onJobReceived
+        )
     }
 
-    /// Internal initializer used by ``PAPMultiPrinterServer`` when multiplexing a GrayShare
-    /// ADSP listener alongside PAP printers over a single shared ``AppleTalkDatagramIO``.
-    internal init(
-        multiplexedListenerIO: any AppleTalkDatagramIO,
-        listenerAddress: AppleTalkAddress,
+    /// A server that shares `source` with others, for ``PAPMultiPrinterServer``.
+    init(
+        source: any AppleTalkSocketSource,
+        ownHost: AppleTalkSocketHost? = nil,
+        listeningSocket: UInt8?,
         configuration: GrayShareServerConfiguration,
         onJobReceived: (@Sendable (GrayShareSpoolJob) async -> Void)?
     ) {
-        self.mode = .multiplexed(listenerIO: multiplexedListenerIO, listenerAddress: listenerAddress)
+        self.source = source
+        self.ownHost = ownHost
+        self.listeningSocket = listeningSocket
         self.configuration = configuration
         self.onJobReceived = onJobReceived
     }
 
-    /// Bound AppleTalk listening socket address (`net.node.socket`), once started.
-    public var listeningAddress: AppleTalkAddress? { boundAddress }
+    /// The address of the listening socket now, once started. It changes when the transport learns its
+    /// network number.
+    public var listeningAddress: AppleTalkAddress? { listener?.localAddress }
 
     private var isStarting = false
     private var lifecycleGeneration: UInt64 = 0
@@ -1203,9 +1202,7 @@ public actor GrayShareServer {
     /// begin accepting Color StyleWriter / StyleWriter 1200 client sessions.
     @discardableResult
     public func start() async throws -> AppleTalkAddress {
-        guard !isRunning else {
-            return boundAddress ?? AppleTalkAddress(network: 0, node: 0, socket: configuration.listenerSocket)
-        }
+        if isRunning, let address = listeningAddress { return address }
         guard !isStarting else {
             throw PAPError.alreadyConnected
         }
@@ -1218,111 +1215,35 @@ public actor GrayShareServer {
             }
         }
 
-        let adspListener: ADSPListener
-        switch mode {
-        case .node(let node):
-            let socket = try await node.openSocket()
-            guard lifecycleGeneration == gen else {
-                await socket.close()
-                throw CancellationError()
-            }
-            let fittedName = NBPNameMatcher.fitted(configuration.printerName)
-            do {
-                for nbpType in configuration.allAdvertisedNBPTypes {
-                    try socket.registerNBPName(
-                        object: fittedName,
-                        type: nbpType,
-                        zone: configuration.zone
-                    )
-                }
-            } catch {
-                await socket.close()
-                throw error
-            }
-            adspListener = await ADSPListener.listen(
-                on: socket,
-                configuration: configuration.adspConfiguration,
-                ownsIO: true
-            )
-            guard lifecycleGeneration == gen else {
-                await adspListener.close()
-                throw CancellationError()
-            }
-            self.boundAddress = socket.address
-
-        case .standalone(let io, let interface, let preferredAddress, let ownsIO):
-            if ownsIO {
-                try await io.open(interface: interface, promiscuous: true)
-            }
-            guard lifecycleGeneration == gen else {
-                if ownsIO { await io.close() }
-                throw CancellationError()
-            }
-            let acquired: AppleTalkAddress
-            do {
-                if let preferred = preferredAddress {
-                    try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-                    acquired = preferred
-                } else {
-                    let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: interface,
-                        io: io,
-                        replySocket: configuration.listenerSocket,
-                        fetchZoneList: false,
-                        probeTimeout: .milliseconds(350)
-                    )
-                    acquired = addr
-                    self.learnedLocalZone = discovery.myZone
-                }
-            } catch {
-                if ownsIO { await io.close() }
-                throw error
-            }
-            guard lifecycleGeneration == gen else {
-                if ownsIO { await io.close() }
-                throw CancellationError()
-            }
-            let listenAddr = AppleTalkAddress(
-                network: acquired.network,
-                node: acquired.node,
-                socket: configuration.listenerSocket
-            )
-            let mux = PAPSocketMux(io: io)
-            let muxedIO = mux.bindFixedSocket(configuration.listenerSocket)
-            self.standaloneMux = mux
-            self.boundAddress = listenAddr
-
-            adspListener = await ADSPListener.listen(
-                on: muxedIO,
-                localSocket: configuration.listenerSocket,
-                configuration: configuration.adspConfiguration,
-                ownsIO: true
-            )
-            guard lifecycleGeneration == gen else {
-                await adspListener.close()
-                mux.closeAll()
-                self.standaloneMux = nil
-                if ownsIO { await io.close() }
-                throw CancellationError()
-            }
-
-            standaloneReaderTask = Task { [weak self] in
-                guard let self else { return }
-                await self.runStandaloneReaderLoop(io: io, listenAddr: listenAddr, mux: mux)
-            }
-
-        case .multiplexed(let listenerIO, let listenerAddress):
-            adspListener = await ADSPListener.listen(
-                on: listenerIO,
-                localSocket: listenerAddress.socket,
-                configuration: configuration.adspConfiguration,
-                ownsIO: true
-            )
-            guard lifecycleGeneration == gen else {
-                await adspListener.close()
-                throw CancellationError()
-            }
-            self.boundAddress = listenerAddress
+        try await ownHost?.start()
+        // After a `stop()` meanwhile, the host is stopped already and may be in use by a later start.
+        guard lifecycleGeneration == gen else { throw CancellationError() }
+        let socket: any AppleTalkServerSocket
+        do {
+            socket = try await source.bindSocket(listeningSocket)
+        } catch {
+            if lifecycleGeneration == gen { await ownHost?.stop() }
+            throw error
+        }
+        guard lifecycleGeneration == gen else {
+            await socket.close()
+            throw CancellationError()
+        }
+        do {
+            try socket.replaceNBPNames(configuration.nbpNames)
+        } catch {
+            await socket.close()
+            await ownHost?.stop()
+            throw error
+        }
+        let adspListener = await ADSPListener.listen(
+            on: socket,
+            configuration: configuration.adspConfiguration,
+            ownsIO: true
+        )
+        guard lifecycleGeneration == gen else {
+            await adspListener.close()
+            throw CancellationError()
         }
 
         self.listener = adspListener
@@ -1333,7 +1254,7 @@ public actor GrayShareServer {
             await self.runAcceptLoop(listener: adspListener)
         }
 
-        let bound = boundAddress!
+        let bound = socket.boundAddress
         grayShareLogger.info(
             "GrayShareServer '\(configuration.printerName):\(configuration.nbpType)@\(configuration.zone)' listening (ADSP) on \(bound.network).\(bound.node).\(bound.socket)"
         )
@@ -1346,14 +1267,14 @@ public actor GrayShareServer {
     public func stop() async {
         lifecycleGeneration &+= 1
         isStarting = false
-        guard isRunning || listener != nil else { return }
+        guard isRunning else {
+            await ownHost?.stop() // Ends a start that is still going on.
+            return
+        }
         isRunning = false
 
         acceptTask?.cancel()
         acceptTask = nil
-
-        standaloneReaderTask?.cancel()
-        standaloneReaderTask = nil
 
         let tasks = Array(sessionTasks.values)
         sessionTasks.removeAll()
@@ -1365,13 +1286,7 @@ public actor GrayShareServer {
         listener = nil
         await deliveries.finishAll()
 
-        standaloneMux?.closeAll()
-        standaloneMux = nil
-
-        if case .standalone(let io, _, _, let ownsIO) = mode, ownsIO {
-            await io.close()
-        }
-        boundAddress = nil
+        await ownHost?.stop()
     }
 
     // MARK: - Accept & Session Loops
@@ -1461,52 +1376,6 @@ public actor GrayShareServer {
             }
             if chunk.eom {
                 return buffer
-            }
-        }
-    }
-
-    // MARK: - Standalone NBP & DDP Routing
-
-    private func runStandaloneReaderLoop(
-        io: any AppleTalkDatagramIO,
-        listenAddr: AppleTalkAddress,
-        mux: PAPSocketMux
-    ) async {
-        while !Task.isCancelled && isRunning {
-            do {
-                if let datagram = try await io.readDDP() {
-                    let isNBPLookupForLocalNet = datagram.destinationNode == 0x00
-                        && (datagram.destinationNet == listenAddr.network || datagram.destinationNet == 0)
-                        && datagram.protocolType == DDPConstants.protocolNBP
-                        && datagram.destinationSocket == NBPConstants.nisSocket
-                    let isForUs = datagram.destinationNode == listenAddr.node
-                        || datagram.destinationNode == 0xFF
-                        || isNBPLookupForLocalNet
-                    guard isForUs else { continue }
-                    let isOwnEcho = datagram.sourceNode == listenAddr.node
-                        && (datagram.sourceNet == listenAddr.network || datagram.sourceNet == 0)
-                    if isOwnEcho { continue }
-
-                    if datagram.protocolType == DDPConstants.protocolNBP,
-                       datagram.destinationSocket == NBPConstants.nisSocket {
-                        await io.answerNBPLookup(
-                            datagram, at: listenAddr, localZone: learnedLocalZone,
-                            names: configuration.nbpNames(socket: listenAddr.socket)
-                        )
-                    } else {
-                        _ = mux.route(datagram)
-                    }
-                } else {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
-            } catch is CancellationError {
-                break
-            } catch AppleTalkIOError.deviceClosed {
-                break
-            } catch {
-                if isRunning {
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
             }
         }
     }

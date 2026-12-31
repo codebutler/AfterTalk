@@ -111,6 +111,10 @@ extension AppState {
             let addrMatches = saved.transportType == "ethertalk"
                 && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
             if !addrMatches { return false }
+            if PeerAppleTalkNode.isPeerInterface(iface) {
+                // The name says which peer. Another one at the same address must not get its password.
+                return saved.interface == iface
+            }
             return saved.interface == nil || saved.interface == iface
         case .ltoUDP(let group, let p, let addr):
             let baseMatches = saved.transportType == "ltoudp"
@@ -148,7 +152,10 @@ extension AppState {
                 return
             }
             let iface: String
-            if let savedIface = saved.interface, !savedIface.isEmpty, links.interfaces.contains(savedIface) {
+            if let savedIface = saved.interface, PeerAppleTalkNode.isPeerInterface(savedIface) {
+                // Never another interface: the address means nothing outside the links to peers.
+                iface = savedIface
+            } else if let savedIface = saved.interface, !savedIface.isEmpty, links.interfaces.contains(savedIface) {
                 iface = savedIface
             } else if !links.defaultInterface.isEmpty && links.defaultInterface != "(none)" {
                 iface = links.defaultInterface

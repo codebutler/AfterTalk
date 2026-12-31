@@ -459,15 +459,16 @@ final class TimbuktuService {
         Task { [weak self] in
             do {
                 let (provider, cleanup) = try await Self.makeProvider(for: endpoint)
-                defer { Task { await cleanup() } }
-                guard let self else { return }
-                try await self.login(to: entry, credentials: creds) {
-                    try await TimbuktuClient.sendFlashNote(
-                        provider: provider,
-                        note: TimbuktuFlashNote(message: trimmed),
-                        credentials: $0,
-                        timeout: .seconds(10)
-                    )
+                try await withCleanup({ await cleanup() }) {
+                    guard let self else { throw CancellationError() }
+                    return try await self.login(to: entry, credentials: creds) {
+                        try await TimbuktuClient.sendFlashNote(
+                            provider: provider,
+                            note: TimbuktuFlashNote(message: trimmed),
+                            credentials: $0,
+                            timeout: .seconds(10)
+                        )
+                    }
                 }
                 entry.statusText = "FlashNote Sent"
             } catch is CancellationError {
@@ -528,14 +529,15 @@ final class TimbuktuService {
         Task { [weak self] in
             do {
                 let (provider, cleanup) = try await Self.makeProvider(for: endpoint)
-                defer { Task { await cleanup() } }
-                guard let self else { return }
-                let content = try await self.login(to: entry, credentials: creds) {
-                    try await TimbuktuClient.pullClipboard(
-                        provider: provider,
-                        credentials: $0,
-                        timeout: .seconds(15)
-                    )
+                let content = try await withCleanup({ await cleanup() }) {
+                    guard let self else { throw CancellationError() }
+                    return try await self.login(to: entry, credentials: creds) {
+                        try await TimbuktuClient.pullClipboard(
+                            provider: provider,
+                            credentials: $0,
+                            timeout: .seconds(15)
+                        )
+                    }
                 }
                 await MainActor.run {
                     window?.isClipboardBusy = false
@@ -584,15 +586,16 @@ final class TimbuktuService {
         Task { [weak self] in
             do {
                 let (provider, cleanup) = try await Self.makeProvider(for: endpoint)
-                defer { Task { await cleanup() } }
-                guard let self else { return }
-                try await self.login(to: entry, credentials: creds) {
-                    try await TimbuktuClient.pushClipboard(
-                        content,
-                        provider: provider,
-                        credentials: $0,
-                        timeout: .seconds(15)
-                    )
+                try await withCleanup({ await cleanup() }) {
+                    guard let self else { throw CancellationError() }
+                    return try await self.login(to: entry, credentials: creds) {
+                        try await TimbuktuClient.pushClipboard(
+                            content,
+                            provider: provider,
+                            credentials: $0,
+                            timeout: .seconds(15)
+                        )
+                    }
                 }
                 await MainActor.run {
                     window?.isClipboardBusy = false

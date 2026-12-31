@@ -60,35 +60,16 @@ extension PrintCommand {
                 throw ValidationError("Specify a target printer with --printer <name-or-address>.")
             }
 
-            let replySocket: UInt8 = 0x22
-            let (io, iface) = try await parent.openDatagramIO(replySocket: replySocket)
-            do {
-                let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: iface,
-                    io: io,
-                    replySocket: replySocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-
+            return try await parent.withClient { client in
                 let (name, sls, _) = try await PrintCommand.resolvePrinter(
                     target: target,
                     explicitType: .laserWriter,
                     zone: zone,
-                    io: io,
-                    localAddress: localAddr,
-                    replySocket: replySocket,
-                    router: discovery.router
+                    client: client
                 )
 
-                let client = PAPClient(io: io, localSocket: replySocket)
-                let utility = LaserWriterUtility(client: client, sls: sls)
-                let result = try await body(utility, name, sls)
-                await io.close()
-                return result
-            } catch {
-                await io.close()
-                throw error
+                let pap = PAPClient(io: client.io, localSocket: client.socket)
+                return try await body(LaserWriterUtility(client: pap, sls: sls), name, sls)
             }
         }
 

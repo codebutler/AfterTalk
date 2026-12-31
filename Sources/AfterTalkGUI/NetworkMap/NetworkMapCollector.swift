@@ -203,7 +203,7 @@ struct NetworkMapCollector {
         let trimmed = iface.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != "(none)" else { return nil }
         let lower = trimmed.lowercased()
-        guard !lower.hasPrefix("aurp:"), !lower.hasPrefix("p2p:"), !lower.hasPrefix("arap:") else { return nil }
+        guard !lower.hasPrefix("aurp:"), !PeerAppleTalkNode.isPeerInterface(lower), !lower.hasPrefix("arap:") else { return nil }
         guard seen.insert(lower).inserted else { return nil }
 
         let routerPort = router.ports.first { $0.interface.lowercased() == lower }

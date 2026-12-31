@@ -564,11 +564,6 @@ public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
         onPacket(incoming)
     }
 
-    /// Number of dial-in clients currently bound to virtual AppleTalk nodes on this port.
-    public var activeClientCount: Int {
-        clientsBySessionID.count
-    }
-
     // MARK: - Private Helpers
 
     private func deliverFilteredOutbound(

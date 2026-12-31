@@ -17,7 +17,7 @@ Connections are end-to-end encrypted, also against future quantum computers, and
 
 ### Visit a public peer
 
-**Settings → Peers → Directory** lists people who are online now. Double-click one whose **Access** is **Public** and click **Connect** to visit as a guest, with no approval needed. The **Status** column changes to **Connecting…** and then **Connected**; double-click the peer again and click **Open in Chooser** to browse the folders it shares with everyone.
+**Settings → Peers → Directory** lists people who are online now. Select one whose **Access** is **Public**, click **Connect…** (or double-click it), then click **Connect** to visit as a guest, with no approval needed. The **Status** column changes to **Connecting…** and then **Connected**; double-click the peer again and click **Open in Chooser** to browse the folders it shares with everyone.
 
 Both sides need matching versions of AfterTalk. A peer whose **Status** is **Incompatible** cannot be reached until one side updates; double-click it to see which one. If yours is the outdated side, update AfterTalk, or reload the page if you use it in a browser.
 
@@ -50,7 +50,7 @@ The interactive browser [Web Demo](/AfterTalk/demo/) runs the exact same AppleTa
 
 ## Share folders and play LAN games
 
-1. To share a folder, set up [file sharing](/AfterTalk/docs/file-sharing/). In **Settings → AppleShare**, select the folder, click **Edit…** and choose a **Peer Access** level (read-only or read & write).
+1. To share a folder, set up [file sharing](/AfterTalk/docs/file-sharing/). In **Settings → AppleShare**, select the folder, click **Edit…** and choose a **Peer Access** level (read-only or read & write). New shared folders are for your local network only until you do. Friends can reach your folders with any **Share on** setting, including **TCP/IP Only**.
 2. Ask your friend to open **Settings → Peers → Trusted**, double-click your name and click **Open in Chooser** once connected — or open the Chooser on their vintage Mac to see your zone, servers, printers, and games directly.
 3. To change permissions later, double-click your friend in **Trusted**. Adjust what’s shared, or click **Remove** to revoke trust.
 

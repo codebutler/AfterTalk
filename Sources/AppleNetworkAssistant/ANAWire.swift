@@ -367,17 +367,6 @@ public struct ANAClientEndpoint: Identifiable, Equatable, Hashable, Sendable {
             return "\(name)@\(host):\(port)"
         }
     }
-
-    /// Returns `true` if `rawType` matches the authentic ANA/ARD NBP entity type `"MLS 2.0"`
-    /// using MacRoman Appendix D Table D-2 case-insensitive matching.
-    public static func isANAType(_ rawType: String) -> Bool {
-        for known in ANAConstants.knownNBPTypes {
-            if AppleTalkNameCodec.equalsCaseInsensitive(rawType, known) {
-                return true
-            }
-        }
-        return false
-    }
 }
 
 // MARK: - Authentic NetCommander Opcodes (Handler IDs)

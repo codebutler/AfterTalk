@@ -11,6 +11,7 @@ on:
       - 'Package.*'
       - 'Packages/**'
       - 'scripts/vm-lab/live_*'
+      - 'scripts/vm-lab/tashtalk_*'
       - 'scripts/wasm/demo/machines.json'
       - 'scripts/wasm/demo/test-nostr-relay.mjs'
       - '.github/workflows/classic-mac.yml'
@@ -135,7 +136,8 @@ jobs:
             fuse3 qemu-system-ppc openbios-ppc seabios genisoimage \
             nftables ethtool \
             libsdl2-2.0-0 \
-            g++ make tcpdump libpcap-dev libxext-dev libx11-dev xfonts-base
+            g++ make tcpdump libpcap-dev libxext-dev libx11-dev xfonts-base \
+            gpsim-dev gputils pkg-config libglib2.0-dev
 
       - name: Install SheepShaver
         run: |

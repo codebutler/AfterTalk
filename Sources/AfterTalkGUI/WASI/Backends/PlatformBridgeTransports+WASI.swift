@@ -303,8 +303,9 @@ extension PlatformBridge {
         guard let transport = try? WASIANAUDPTransport(remoteHost: host, remotePort: port) else {
             return nil
         }
-        defer { Task { await transport.close() } }
-        return try? await ANAClient.pollStatus(over: transport, timeout: timeout)
+        return await withCleanup({ await transport.close() }) {
+            return try? await ANAClient.pollStatus(over: transport, timeout: timeout)
+        }
     }
 
     /// Connects and authenticates to an ANA 4.0 / ARD 1.0–1.2 workstation over virtual UDP
@@ -377,8 +378,9 @@ extension PlatformBridge {
         }
         let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
         let client = try await EPPCClient.connect(stream: stream)
-        defer { Task { await client.close() } }
-        return try await client.listPorts()
+        return try await withCleanup({ await client.close() }) {
+            return try await client.listPorts()
+        }
     }
 
     /// Fetches live `'aete'` scripting dictionaries from a remote `eppc://` application over
@@ -394,15 +396,16 @@ extension PlatformBridge {
         }
         let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
         let client = try await EPPCClient.connect(stream: stream)
-        defer { Task { await client.close() } }
-        try await client.startSession(targetPort: targetPort, auth: auth)
-        guard let reply = try await client.sendAppleEvent(.getAETE(), expectReply: true) else {
-            return []
+        return try await withCleanup({ await client.close() }) {
+            try await client.startSession(targetPort: targetPort, auth: auth)
+            guard let reply = try await client.sendAppleEvent(.getAETE(), expectReply: true) else {
+                return []
+            }
+            if let errn = reply.errorNumber, errn != 0 {
+                throw PPCError.appleEventError(code: errn, message: reply.errorString)
+            }
+            return try AETEDecoder.decodeFromReply(reply)
         }
-        if let errn = reply.errorNumber, errn != 0 {
-            throw PPCError.appleEventError(code: errn, message: reply.errorString)
-        }
-        return try AETEDecoder.decodeFromReply(reply)
     }
 
     /// Executes an authenticated Mac OS 9 `eppc://` AppleEvent over virtual TCP (`TCP 3031`)
@@ -420,9 +423,10 @@ extension PlatformBridge {
         }
         let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
         let client = try await EPPCClient.connect(stream: stream)
-        defer { Task { await client.close() } }
-        try await client.startSession(targetPort: targetPort, auth: auth)
-        return try await client.sendAppleEvent(event, expectReply: true)
+        return try await withCleanup({ await client.close() }) {
+            try await client.startSession(targetPort: targetPort, auth: auth)
+            return try await client.sendAppleEvent(event, expectReply: true)
+        }
     }
 
     nonisolated static func pullEPPCClipboard(
@@ -437,9 +441,10 @@ extension PlatformBridge {
         }
         let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
         let client = try await EPPCClient.connect(stream: stream)
-        defer { Task { await client.close() } }
-        try await client.startSession(targetPort: targetPort, auth: auth)
-        return try await client.getClipboard(requestedType: requestedType)
+        return try await withCleanup({ await client.close() }) {
+            try await client.startSession(targetPort: targetPort, auth: auth)
+            return try await client.getClipboard(requestedType: requestedType)
+        }
     }
 
     nonisolated static func pushEPPCClipboard(
@@ -455,9 +460,10 @@ extension PlatformBridge {
         }
         let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
         let client = try await EPPCClient.connect(stream: stream)
-        defer { Task { await client.close() } }
-        try await client.startSession(targetPort: targetPort, auth: auth)
-        try await client.setClipboard(content, preferImage: preferImage)
+        try await withCleanup({ await client.close() }) {
+            try await client.startSession(targetPort: targetPort, auth: auth)
+            try await client.setClipboard(content, preferImage: preferImage)
+        }
     }
 
     nonisolated static func openPPCDatagramIO(

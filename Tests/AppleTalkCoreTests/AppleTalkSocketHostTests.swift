@@ -10,89 +10,6 @@ import Testing
 import TestSupport
 @testable import AppleTalkCore
 
-/// A transport that delivers what the test gives it and records what is sent.
-private actor FakeLink: AppleTalkSelfAddressingIO, AppleTalkSocketDirectReplying {
-    struct Sent: Sendable {
-        let destination: AppleTalkAddress
-        let socket: UInt8
-        let type: UInt8
-        let payload: Data
-        var hardwareAddress: [UInt8]?
-    }
-
-    nonisolated let isNonExtendedLocalTalk: Bool
-    nonisolated let isSingleSocketBound: Bool
-    private let queue = DatagramQueue(capacity: 1024)
-    private var address: AppleTalkAddress?
-    private var zone: String?
-    private var readErrors: [any Error] = []
-    private var openGate: CheckedContinuation<Void, Never>?
-    private var holdsOpen = false
-    private(set) var sent: [Sent] = []
-    private(set) var opens = 0
-    private(set) var closes = 0
-    private(set) var reads = 0
-
-    init(address: AppleTalkAddress?, localTalk: Bool = true, singleSocket: Bool = false) {
-        self.address = address
-        self.isNonExtendedLocalTalk = localTalk
-        self.isSingleSocketBound = singleSocket
-    }
-
-    // The test's side
-    func become(network: UInt16, node: UInt8) { address = AppleTalkAddress(network: network, node: node, socket: 0) }
-    func setZone(_ zone: String) { self.zone = zone }
-    func holdOpen() { holdsOpen = true }
-    var isOpening: Bool { openGate != nil }
-    func finishOpen() {
-        holdsOpen = false
-        openGate?.resume()
-        openGate = nil
-    }
-    func failReads(with errors: [any Error]) {
-        readErrors = errors
-        queue.reset() // Ends the read that waits now.
-    }
-    nonisolated func deliver(_ datagram: AppleTalkDatagram) { queue.push(datagram) }
-    func sent(type: UInt8) -> [Sent] { sent.filter { $0.type == type } }
-
-    // The host's side
-    func acquiredLocalAddress() -> AppleTalkAddress? { address }
-    func localZoneName() -> String? { zone }
-    func open(interface: String, promiscuous: Bool) async throws {
-        opens += 1
-        if holdsOpen { await withCheckedContinuation { openGate = $0 } }
-    }
-    func close() { closes += 1 }
-    func setLocalAddress(network: UInt16, node: UInt8) { become(network: network, node: node) }
-    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) {
-        sent.append(Sent(destination: destination, socket: sourceSocket, type: protocolType, payload: payload))
-    }
-    func sendDDP(
-        destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data,
-        replyingTo hardwareAddress: [UInt8]
-    ) {
-        sent.append(Sent(
-            destination: destination, socket: sourceSocket, type: protocolType, payload: payload,
-            hardwareAddress: hardwareAddress
-        ))
-    }
-    func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) {
-        for payload in payloads {
-            sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload)
-        }
-    }
-    func readDDP() async throws -> AppleTalkDatagram? {
-        reads += 1
-        if !readErrors.isEmpty { throw readErrors.removeFirst() }
-        do {
-            return try await queue.pop()
-        } catch AppleTalkIOError.deviceClosed where !readErrors.isEmpty {
-            throw readErrors.removeFirst()
-        }
-    }
-}
-
 private struct LinkIsDown: Error {}
 
 @Suite("Sockets for servers on any transport", .timeLimit(.minutes(1)))
@@ -281,7 +198,7 @@ struct AppleTalkSocketHostTests {
 
     @Test("A transport with one socket gives out that one")
     func singleSocket() async throws {
-        let link = FakeLink(address: AppleTalkAddress(network: 42, node: 9, socket: 130), singleSocket: true)
+        let link = FakeLink(address: AppleTalkAddress(network: 42, node: 9, socket: 130), localTalk: false, singleSocket: true)
         let host = makeHost(link)
         try await host.start()
         #expect(host.hasSingleSocket)
@@ -290,6 +207,25 @@ struct AppleTalkSocketHostTests {
         #expect(throws: AppleTalkNodeError.noFreeSocket) { try host.openSocket() }
         link.deliver(datagram(to: AppleTalkAddress(network: 42, node: 9, socket: 130), [1]))
         #expect(try await socket.readDDP()?.payload == Data([1]))
+
+        // The macOS helper reports a broadcast lookup as one for its own socket. Replies to the
+        // server's own lookups come the same way and are for the server.
+        try socket.registerNBPName(object: "Files", type: "AFPServer", zone: "*")
+        let request = lookup("AFPServer", to: 42).payload
+        link.deliver(datagram(to: socket.boundAddress, type: DDPConstants.protocolNBP, Array(request)))
+        let answer = try await reply(on: link)
+        #expect(answer.tuples.map(\.socket) == [130])
+        link.deliver(datagram(to: socket.boundAddress, type: DDPConstants.protocolNBP, Array(answer.sent.payload)))
+        #expect(try await socket.readDDP()?.payload == answer.sent.payload)
+
+        // A router's lookup names the zone, which the helper has learned.
+        await link.setZone("Lab")
+        link.deliver(datagram(to: socket.boundAddress, type: DDPConstants.protocolNBP, Array(lookup("AFPServer", zone: "Attic", to: 42).payload)))
+        link.deliver(datagram(to: socket.boundAddress, type: DDPConstants.protocolNBP, Array(lookup("AFPServer", zone: "Lab", to: 42).payload)))
+        #expect(try await reply(on: link, after: 1).tuples.map(\.socket) == [130])
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await link.sent(type: DDPConstants.protocolNBP).count == 2) // None for the other zone.
+
         await socket.close()
         #expect(try host.openSocket().number == 130)
         await host.stop()

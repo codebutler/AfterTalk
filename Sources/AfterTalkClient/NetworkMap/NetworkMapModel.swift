@@ -24,14 +24,6 @@ public enum MainWindowViewMode: String, CaseIterable, Codable, Sendable, Hashabl
     /// `UserDefaults` key storing the persisted main window view mode.
     public static let userDefaultsKey = "AfterTalkGUI.MainWindowViewMode.v1"
 
-    /// Concise segment label for the `Map | Chooser` main window view mode.
-    public var segmentLabel: String {
-        switch self {
-        case .map: return "Map"
-        case .chooser: return "Chooser"
-        }
-    }
-
     /// Loads the persisted view mode from `UserDefaults`, defaulting to `.map`.
     public static func load(from defaults: UserDefaults = .standard) -> MainWindowViewMode {
         guard let raw = defaults.string(forKey: userDefaultsKey),
@@ -103,18 +95,6 @@ public enum NetworkMapFabric: String, CaseIterable, Codable, Sendable, Hashable 
         case .tcpIP: return "TCP/IP"
         case .p2p: return "P2P WebRTC"
         case .router: return "Router / AURP"
-        case .arap: return "ARAP Dial-In"
-        }
-    }
-
-    /// Compact label used in the floating bottom-left canvas legend chip.
-    public var legendLabel: String {
-        switch self {
-        case .etherTalk: return "EtherTalk"
-        case .localTalk: return "LocalTalk"
-        case .tcpIP: return "TCP/IP"
-        case .p2p: return "P2P"
-        case .router: return "Router"
         case .arap: return "ARAP Dial-In"
         }
     }
@@ -574,10 +554,6 @@ public struct NetworkMapEdge: Identifiable, Equatable, Sendable, Codable {
     /// Convenience compatibility flag (`true` for `.dashed` or `.dotted` edges).
     public var isDashed: Bool {
         style == .dashed
-    }
-
-    public var isDotted: Bool {
-        style == .dotted
     }
 
     public init(

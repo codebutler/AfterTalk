@@ -123,10 +123,6 @@ public actor AppleTalkPacketDispatcher {
         localNode = node
     }
 
-    public func setServerNode(_ node: UInt8) {
-        serverNode = node
-    }
-
     /// The server's network, when known (0 matches any).
     public private(set) var serverNetwork: UInt16 = 0
     /// The server session socket (SSS) learned at OpenSess. Session-scoped

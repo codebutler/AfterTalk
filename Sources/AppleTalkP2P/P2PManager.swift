@@ -56,6 +56,13 @@ public actor P2PManager {
     var versionTracker = P2PVersionTracker()
     var versionNoticeLimiter = P2PVersionNoticeLimiter()
     weak var attachedAFPServer: AFPServerCore?
+    /// This computer's AppleTalk node on the links to peers (``startAppleTalkNode()``).
+    var appleTalkNode: AppleTalkSocketHost?
+    /// Whether the attached file server is to listen on ``appleTalkNode``.
+    var offersAFPServer = false
+    var isOfferingAFPServer = false
+    /// The file server that listens there, with the ID of its listener.
+    var peerAFPListener: (server: AFPServerCore, id: UUID)?
 
     // MARK: LAN bridge
 

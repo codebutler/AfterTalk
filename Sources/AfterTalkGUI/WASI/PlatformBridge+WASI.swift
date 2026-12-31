@@ -360,17 +360,6 @@ extension PlatformBridge {
         }
     }
 
-    static func chooseOpenURLs(
-        title: String,
-        prompt: String? = nil,
-        canChooseFiles: Bool = true,
-        canChooseDirectories: Bool = false,
-        allowsMultipleSelection: Bool = false
-    ) -> [URL] {
-        _ = (title, prompt, canChooseFiles, canChooseDirectories, allowsMultipleSelection)
-        return []
-    }
-
     static func chooseOpenURLsAsync(
         title: String,
         prompt: String? = nil,

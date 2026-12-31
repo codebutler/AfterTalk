@@ -69,39 +69,20 @@ extension TalkCommand {
                 throw ValidationError("Invalid target '\(target)'.")
             }
 
-            let clientSocket = AEPConstants.defaultClientSocket
-            let transport = try parent.resolveTransport()
-            let opened = try await AppleTalkDatagramOpener.open(
-                transport: transport,
+            let stats = try await withAppleTalkClient(
+                transport: parent.resolveTransport(),
                 mode: parent.root.globalOptions.mode,
-                replySocket: clientSocket,
+                replySocket: AEPConstants.defaultClientSocket,
                 receiveInterface: parent.root.globalOptions.receiveInterface,
                 preferredNode: localNode,
-                promiscuous: true
-            )
-            let interfaceLabel = opened.interface
-            let io = opened.io
-            do {
-                let (acquiredAddress, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: interfaceLabel,
-                    io: io,
-                    replySocket: clientSocket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-
-                var localAddress = acquiredAddress
-                if let explicitNode = localNode, !(io is any AppleTalkSelfAddressingIO) {
-                    localAddress = AppleTalkAddress(network: localAddress.network, node: explicitNode, socket: 0)
-                    try await io.setLocalAddress(network: localAddress.network, node: explicitNode)
-                }
-
+                setup: AppleTalkClientSetup(node: localNode)
+            ) { client in
                 let (resolvedAddress, resolvedNBPName) = try await AEPPingClient.resolveTarget(
                     parsedTarget,
-                    io: io,
-                    localAddress: localAddress,
-                    replySocket: clientSocket,
-                    router: discovery.router,
+                    io: client.io,
+                    localAddress: client.address,
+                    replySocket: client.socket,
+                    router: client.router,
                     timeout: .seconds(3)
                 )
 
@@ -119,28 +100,23 @@ extension TalkCommand {
                     interval: Self.duration(fromSeconds: interval),
                     timeout: Self.duration(fromSeconds: timeout),
                     payloadSize: size,
-                    sourceSocket: clientSocket
+                    sourceSocket: client.socket
                 )
 
-                let client = AEPPingClient(io: io)
                 let replies = try await runPingWithSignalHandling(
-                    client: client,
+                    client: AEPPingClient(io: client.io),
                     target: resolvedAddress,
                     configuration: config
                 )
 
-                await io.close()
+                return AEPPingStatistics(target: resolvedAddress, replies: replies)
+            }
 
-                let stats = AEPPingStatistics(target: resolvedAddress, replies: replies)
-                printSummary(stats)
-                fflush(nil)
+            printSummary(stats)
+            fflush(nil)
 
-                if stats.received == 0 {
-                    throw ExitCode(1)
-                }
-            } catch {
-                await io.close()
-                throw error
+            if stats.received == 0 {
+                throw ExitCode(1)
             }
         }
 

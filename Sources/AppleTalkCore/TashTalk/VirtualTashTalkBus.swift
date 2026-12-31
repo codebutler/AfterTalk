@@ -171,12 +171,6 @@ public actor VirtualTashTalkBus {
         }
     }
 
-    /// Inject raw UART bytes directly to a specific port's host RX stream (e.g. framing errors/aborts).
-    public func injectRawRX(_ bytes: Data, to targetID: UUID) {
-        guard let ep = endpoints[targetID] else { return }
-        deliver(bytes, to: ep.continuation)
-    }
-
     /// Inject a raw LLAP frame onto the virtual bus as if sent by an external LocalTalk Mac.
     public func injectExternalFrame(_ frame: LLAPFrame) throws {
         let withFCS = try frame.encodeWithFCS()

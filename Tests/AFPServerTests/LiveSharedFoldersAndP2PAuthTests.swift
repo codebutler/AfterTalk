@@ -397,6 +397,10 @@ struct LiveSharedFoldersAndP2PAuthTests {
         let p2pInfo = try AFPServerInfo(data: p2pInfoData)
         #expect(!lanInfo.uamList.contains("No User Authent"))
         #expect(p2pInfo.uamList.contains("No User Authent"))
+        // The TCP address is for the local network only.
+        #expect(lanInfo.serverFlags.contains(.supportsTCP) && !lanInfo.networkAddresses.isEmpty)
+        #expect(!p2pInfo.serverFlags.contains(.supportsTCP) && p2pInfo.networkAddresses.isEmpty)
+        #expect(!p2pInfo.afpVersions.contains("AFP2.2"))
 
         // B. Direct AFPSessionHandler: local LAN Guest login is rejected with kFPBadUAM (-5002)
         let guestLoginCmd = AFPIncomingCommand(

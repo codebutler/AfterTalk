@@ -34,7 +34,7 @@ struct VolumeSelectScreen: Screen {
                isModal: true) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .volumeSelect }
 
-            let canMountFinder = state.fskitService.extensionStatus.isWorking
+            let canMountFinder = state.fskitService.canMount(volumeState.selection.transport)
             let effectiveDestination: Int32 = canMountFinder ? volumeState.openDestination : 0
             let startX = UI.cursorPos.x
             let availW = UI.contentRegionAvail.x
@@ -67,28 +67,21 @@ struct VolumeSelectScreen: Screen {
             Spacing()
 
             // White Platinum volume list box aligned to availW
-            ListWell("##volumes", size: ImVec2(availW, 140)) { [self] in
-                if volumeState.volumes.isEmpty {
-                    TextDisabled("No volumes available on this server.")
-                } else {
-                    ListFontScope { [self] in
-                        SelectableList(count: volumeState.volumes.count, selection: volumeState.$selectedVolumeIndex) { [self] i in
-                            let vol = volumeState.volumes[i]
-                            Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(16, 16))
-                            SameLine(spacing: 6)
-                            if vol.hasPassword {
-                                Text("\(vol.name)  (Password Required)")
-                            } else {
-                                Text(vol.name)
-                            }
-                        }
-                        .typeAheadLabels { i in volumeState.volumes[i].name }
-                        .onDoubleClick { [self] _ in
-                            if canPerformPrimaryAction {
-                                performPrimaryAction(destination: effectiveDestination)
-                            }
-                        }
-                    }
+            PlainList(
+                "##volumes",
+                count: volumeState.volumes.count,
+                selection: volumeState.$selectedVolumeIndex,
+                size: ImVec2(availW, 140),
+                emptyText: "No volumes available on this server."
+            ) { [self] i in
+                let vol = volumeState.volumes[i]
+                PlainListIcon(SystemIconTextures.shared.volume16)
+                Text(vol.hasPassword ? "\(vol.name)  (Password Required)" : vol.name)
+            }
+            .typeAheadLabels { i in volumeState.volumes[i].name }
+            .onDoubleClick { [self] _ in
+                if canPerformPrimaryAction {
+                    performPrimaryAction(destination: effectiveDestination)
                 }
             }
 
@@ -127,13 +120,22 @@ struct VolumeSelectScreen: Screen {
                     RadioButtonInt(labels.mountDestinationName, value: destBinding, buttonValue: 1)
                 }
 
-                if !canMountFinder {
+                if !canMountFinder, state.fskitService.extensionStatus.isWorking {
                     Spacing()
-                    Caption(labels.volumeSelectDisabledCaption).alignTextToFramePadding()
-                    SameLine(spacing: 10)
-                    Button(labels.volumeSelectSettingsButton, size: ImVec2(126, 0)) { [self] in
-                        state.openFinderIntegrationWindow()
-                    }
+                    Caption("\(labels.mountDestinationName) cannot reach this server. Open it in AfterTalk.")
+                } else if !canMountFinder {
+                    Spacing()
+                    PlatinumBanner(
+                        id: "volume_select_mount",
+                        icon: .caution,
+                        headline: labels.volumeSelectDisabledCaption,
+                        actions: [
+                            PlatinumBannerAction(labels.volumeSelectSettingsButton) { [self] in
+                                state.openFinderIntegrationWindow()
+                            }
+                        ],
+                        explicitWidth: availW
+                    )
                 }
 
                 Spacing()

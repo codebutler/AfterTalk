@@ -129,37 +129,6 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         return buffered.isEmpty ? parsed : buffered + parsed
     }
 
-    /// Read packets with timestamps (for backward compatibility)
-    public func readPackets() throws -> [BPFPacket] {
-        let currentFD = lock.withLock { fd }
-        guard currentFD >= 0 else { throw BPFError.notOpen }
-
-        var buffer = [UInt8](repeating: 0, count: bufferLength)
-        let bufferCount = buffer.count
-        var bytesRead = -1
-        while true {
-            bytesRead = unsafe withMutableByteBuffer(&buffer) { rawBuffer -> Int in
-                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-                return unsafe Darwin.read(currentFD, baseAddress, bufferCount)
-            }
-            if bytesRead < 0 && errno == EINTR { continue }
-            break
-        }
-
-        if bytesRead < 0 {
-            let err = errno
-            if err == EAGAIN || err == EWOULDBLOCK {
-                return []
-            }
-            throw BPFError.readFailed(err)
-        }
-        if bytesRead == 0 {
-            return []
-        }
-
-        return parsePackets(from: buffer, bytesRead: bytesRead)
-    }
-
     public func writeFrame(_ frame: Data) throws {
         guard !frame.isEmpty else { return }
         let currentFD = lock.withLock { fd }
@@ -323,33 +292,6 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         return frames
     }
 
-    private func parsePackets(from buffer: [UInt8], bytesRead: Int) -> [BPFPacket] {
-        var packets: [BPFPacket] = []
-        let bpfStructSize = MemoryLayout<bpf_hdr>.size
-        let safeLimit = min(bytesRead, buffer.count)
-        var offset = 0
-        while offset + bpfStructSize <= safeLimit {
-            let bpfHeader = unsafe withByteBufferCompat(buffer) { rawBuffer in
-                unsafe rawBuffer.loadUnaligned(fromByteOffset: offset, as: bpf_hdr.self)
-            }
-            let headerLength = Int(bpfHeader.bh_hdrlen)
-            let capturedLength = Int(bpfHeader.bh_caplen)
-            guard headerLength >= Self.minimumBPFHeaderSize, capturedLength >= 0 else { break }
-            let (packetStart, startOverflow) = offset.addingReportingOverflow(headerLength)
-            guard !startOverflow else { break }
-            let (packetEnd, endOverflow) = packetStart.addingReportingOverflow(capturedLength)
-            guard !endOverflow, packetEnd <= safeLimit else { break }
-            let packetData = Data(buffer[packetStart..<packetEnd])
-            let seconds = Double(bpfHeader.bh_tstamp.tv_sec)
-            let usec = Double(bpfHeader.bh_tstamp.tv_usec)
-            packets.append(BPFPacket(data: packetData, timestamp: seconds + usec / 1_000_000))
-            let step = bpfWordAlign(headerLength + capturedLength)
-            guard step > 0 else { break }
-            offset += step
-        }
-        return packets
-    }
-
     private static func openBPFDevice() throws -> Int32 {
         for index in 0...255 {
             let path = "/dev/bpf\(index)"
@@ -373,17 +315,6 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
 }
 
 // MARK: - Supporting Types
-
-/// One frame read from a packet capture device, with the time it arrived.
-public struct BPFPacket: Sendable {
-    public let data: Data
-    public let timestamp: Double
-
-    public init(data: Data, timestamp: Double) {
-        self.data = data
-        self.timestamp = timestamp
-    }
-}
 
 private let bpfAlignment = MemoryLayout<UInt32>.alignment
 

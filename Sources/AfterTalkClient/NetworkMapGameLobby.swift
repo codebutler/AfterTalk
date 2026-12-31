@@ -363,11 +363,6 @@ public actor NetworkMapGameLatencyMonitor {
         pollTask != nil
     }
 
-    /// Installs or replaces the metrics update callback.
-    public func setUpdateHandler(_ handler: UpdateHandler?) {
-        self.onUpdate = handler
-    }
-
     /// Replaces the set of active game-lobby host targets.
     ///
     /// - When `targets` is empty, immediately cancels the polling loop (guaranteeing 0% idle CPU)
@@ -443,24 +438,6 @@ public actor NetworkMapGameLatencyMonitor {
         if changed {
             onUpdate?(cachedMetrics)
         }
-    }
-
-    /// Manually records a single AEP Echo outcome (`rttMs` or `nil` for timeout) for `nodeKey`.
-    public func recordSample(nodeKey: String, rttMs: Double?) {
-        if recordSampleInternal(nodeKey: nodeKey, rttMs: rttMs) {
-            onUpdate?(cachedMetrics)
-        }
-    }
-
-    /// Seeds deterministic latency metrics (e.g., for offline demo/screenshot capture)
-    /// without starting any background polling task.
-    public func seedMetrics(_ metrics: [String: NetworkMapGameLatencyMetrics]) {
-        pollTask?.cancel()
-        pollTask = nil
-        activeTargets.removeAll()
-        sampleWindows.removeAll()
-        cachedMetrics = metrics
-        onUpdate?(cachedMetrics)
     }
 
     /// Returns the latest computed latency metrics for a `(network, node)` pair, if available.

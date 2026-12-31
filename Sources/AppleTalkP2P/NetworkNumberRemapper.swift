@@ -100,12 +100,6 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
         lock.withLock { aliases.contains { $0.remoteRange.contains(network) } }
     }
 
-    public func localRange(forRemote remote: AppleTalkNetworkRange) -> AppleTalkNetworkRange {
-        lock.withLock {
-            aliases.first(where: { $0.remoteRange == remote })?.localAliasRange ?? remote
-        }
-    }
-
     /// Rewrite an inbound DDP datagram from the remote peer (`remoteRange -> localAliasRange`).
     ///
     /// On ingress (Remote -> Local), `source` and inbound NBP tuples belong to the remote peer's

@@ -13,7 +13,7 @@ import MacIPGateway
 // MARK: - MacIPGatewayService WASI Backend (AppleTalk DDP Type 22 <-> VirtualTCPIPRouter)
 
 private final class WASIMacIPRuntime {
-    var gateway: WASIMacIPGateway?
+    var gateway: MacIPGateway?
 }
 
 extension MacIPGatewayService {
@@ -62,14 +62,17 @@ extension MacIPGatewayService {
         gatewayTask?.cancel()
         gatewayTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let gw = WASIMacIPGateway(
+            let hosts = WASIMacIPHosts()
+            let gw = MacIPGateway(
                 node: WASIVirtualEnvironment.node,
+                interfaceName: "wasm0",
                 configuration: config,
-                onSnapshot: { [weak self] snap in
-                    Task { @MainActor [weak self] in
-                        self?.applySnapshot(snap)
-                    }
-                }
+                hostnameResolver: { name in
+                    ["aftertalk.internal", "gateway.internal", "aftertalk"].contains(name.lowercased())
+                        ? config.gatewayIP : nil
+                },
+                onEvent: { hosts.update(for: $0) },
+                uplink: { WASIMacIPUplink(hosts: hosts, send: $0) }
             )
             runtime.gateway = gw
             do {
@@ -86,6 +89,10 @@ extension MacIPGatewayService {
                 self.errorMessage = ""
                 self.statusMessage = "Active on wasm0, \(bound.network).\(bound.node).\(bound.socket), \(config.gatewayIP)"
                 self.persistConfig()
+                while !Task.isCancelled {
+                    self.applySnapshot(await gw.snapshot())
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
             } catch {
                 self.isStarting = false
                 self.isRunning = false

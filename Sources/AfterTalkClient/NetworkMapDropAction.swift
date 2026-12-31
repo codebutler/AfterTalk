@@ -147,8 +147,6 @@ public struct NetworkMapDropPayloadSummary: Equatable, Sendable, Hashable, Codab
     public var isOpaqueHover: Bool { items.isEmpty }
     public var containsDiskImage: Bool { items.contains { $0.kind == .diskImage } }
     public var containsClassicArchive: Bool { items.contains { $0.kind == .classicArchive } }
-    public var containsMacZip: Bool { items.contains { $0.kind == .macZip } }
-    public var containsFolder: Bool { items.contains { $0.isDirectory } }
 
     /// True when the payload can be sent to a printer node:
     /// - Opaque OS hover (`items.isEmpty`) returns `true` so printers highlight during Wayland/HTML5 hover.

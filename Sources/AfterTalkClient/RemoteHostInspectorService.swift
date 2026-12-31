@@ -29,6 +29,7 @@ import AppleNetworkAssistant
 import TimbuktuProtocol
 import PAPProtocol
 public import PPCToolbox
+import Utilities
 
 // MARK: - Probe Target & Credentials
 
@@ -712,57 +713,58 @@ public enum RemoteHostInspectorService {
 
     // MARK: - Individual Protocol Probes
 
+    /// Opens a connection for one probe and closes it. Each probe has its own socket, because several run at
+    /// the same time.
+    private static func withClient<T>(
+        interface: String,
+        replySocket: UInt8,
+        probeTimeout: Duration = .milliseconds(250),
+        ioFactory: RemoteHostDatagramIOFactory,
+        _ body: (AppleTalkClient) async throws -> T
+    ) async throws -> T {
+        guard let io = try ioFactory(replySocket) else { throw AppleTalkIOError.deviceNotOpen }
+        return try await withAppleTalkClient(
+            io,
+            interface: interface,
+            replySocket: replySocket,
+            setup: AppleTalkClientSetup(probeTimeout: probeTimeout),
+            body
+        )
+    }
+
     private static func probeNBPEntities(
         target: RemoteHostProbeTarget,
         interface: String,
         timeout: Duration,
         ioFactory: RemoteHostDatagramIOFactory
     ) async -> [RemoteHostNBPEntity]? {
-        let replySocket: UInt8 = 0xE1
-        guard let io = try? ioFactory(replySocket) else { return nil }
-        do {
-            try await io.open(interface: interface, promiscuous: true)
-            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: io,
-                replySocket: replySocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(280)
-            )
-            let queryZone = target.zone.isEmpty ? "*" : target.zone
-            let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
-                io: io,
-                localAddress: localAddr,
-                replySocket: replySocket,
-                router: discovery.router,
-                object: "=",
-                type: "=",
-                zone: queryZone,
-                timeout: timeout,
-                retryInterval: .milliseconds(550)
-            )
-            await io.close()
+        let queryZone = target.zone.isEmpty ? "*" : target.zone
+        let tuples = try? await withClient(
+            interface: interface,
+            replySocket: 0xE1,
+            probeTimeout: .milliseconds(280),
+            ioFactory: ioFactory
+        ) { client in
+            try await client.lookUp(type: "=", zone: queryZone, timeout: timeout, retryInterval: .milliseconds(550))
+        }
+        guard let tuples else { return nil }
 
-            let targetTitleLower = target.title.lowercased()
-            let filtered = tuples.filter { tuple in
-                if let net = target.appleTalkNetwork, let nd = target.appleTalkNode {
-                    return tuple.network == net && tuple.node == nd
-                }
-                return tuple.object.lowercased() == targetTitleLower
+        let targetTitleLower = target.title.lowercased()
+        let filtered = tuples.filter { tuple in
+            if let net = target.appleTalkNetwork, let nd = target.appleTalkNode {
+                return tuple.network == net && tuple.node == nd
             }
-            return filtered.map { tuple in
-                RemoteHostNBPEntity(
-                    object: tuple.object,
-                    type: tuple.type,
-                    zone: tuple.zone == "*" ? queryZone : tuple.zone,
-                    network: tuple.network,
-                    node: tuple.node,
-                    socket: tuple.socket
-                )
-            }
-        } catch {
-            await io.close()
-            return nil
+            return tuple.object.lowercased() == targetTitleLower
+        }
+        return filtered.map { tuple in
+            RemoteHostNBPEntity(
+                object: tuple.object,
+                type: tuple.type,
+                zone: tuple.zone == "*" ? queryZone : tuple.zone,
+                network: tuple.network,
+                node: tuple.node,
+                socket: tuple.socket
+            )
         }
     }
 
@@ -779,25 +781,17 @@ public enum RemoteHostInspectorService {
               let localEther = io as? LocalAppleTalkService else {
             return nil
         }
-        do {
-            try await localEther.open(interface: interface, promiscuous: true)
-            _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: localEther,
-                replySocket: replySocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(250)
-            )
-            let seconds = max(0.5, Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18)
-            let mac = try await localEther.resolveMACAddress(
+        let seconds = max(0.5, Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18)
+        return try? await withAppleTalkClient(
+            localEther,
+            interface: interface,
+            replySocket: replySocket,
+            setup: AppleTalkClientSetup(probeTimeout: .milliseconds(250))
+        ) { _ in
+            try await localEther.resolveMACAddress(
                 for: AppleTalkAddress(network: network, node: node, socket: 0),
                 timeoutSeconds: seconds
             )
-            await localEther.close()
-            return mac
-        } catch {
-            await localEther.close()
-            return nil
         }
         #else
         _ = (network, node, interface, timeout, ioFactory)
@@ -814,34 +808,20 @@ public enum RemoteHostInspectorService {
         timeout: Duration,
         ioFactory: RemoteHostDatagramIOFactory
     ) async -> RemoteHostPingInfo? {
-        let replySocket: UInt8 = 0xE3
-        guard let io = try? ioFactory(replySocket) else { return nil }
-        do {
-            try await io.open(interface: interface, promiscuous: true)
-            _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: io,
-                replySocket: replySocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(250)
-            )
-            let pingClient = AEPPingClient(io: io)
+        return try? await withClient(interface: interface, replySocket: 0xE3, ioFactory: ioFactory) { client in
+            let pingClient = AEPPingClient(io: client.io)
             let cfg = AEPPingConfiguration(
                 count: max(1, min(10, count)),
                 interval: .milliseconds(150),
                 timeout: min(timeout, .milliseconds(1200)),
                 payloadSize: max(0, min(512, payloadSize)),
-                sourceSocket: replySocket
+                sourceSocket: client.socket
             )
             let result = try await pingClient.ping(
                 target: AppleTalkAddress(network: network, node: node, socket: AEPConstants.echoerSocket),
                 configuration: cfg
             )
-            await io.close()
             return RemoteHostPingInfo(statistics: result.statistics, replies: result.replies)
-        } catch {
-            await io.close()
-            return nil
         }
     }
 
@@ -870,44 +850,24 @@ public enum RemoteHostInspectorService {
 
         guard let ioFactory, let net = network, let nd = node else { return nil }
         let sock = anaSocket ?? ANAConstants.ddpSocket
-        let localSocket: UInt8 = 0xE4
-        guard let io = try? ioFactory(localSocket) else { return nil }
-        do {
-            try await io.open(interface: interface, promiscuous: true)
-            let (localAddr, _) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: io,
-                replySocket: localSocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(250)
+        let remote = AppleTalkAddress(network: net, node: nd, socket: sock)
+        return try? await withClient(interface: interface, replySocket: 0xE4, ioFactory: ioFactory) { client in
+            let status = try await ANAClient.pollStatus(
+                to: remote,
+                over: client.io,
+                localAddress: client.address,
+                priority: 3,
+                timeout: timeout,
+                closeIOOnTeardown: false
             )
-            let localFull = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: localSocket)
-            let remoteFull = AppleTalkAddress(network: net, node: nd, socket: sock)
-            do {
-                let status = try await ANAClient.pollStatus(
-                    to: remoteFull,
-                    over: io,
-                    localAddress: localFull,
-                    priority: 3,
-                    timeout: timeout,
-                    closeIOOnTeardown: false
-                )
-                let screen = try? await ANAClient.queryDisplayInfo(
-                    to: remoteFull,
-                    over: io,
-                    localAddress: localFull,
-                    timeout: min(timeout, .milliseconds(1200)),
-                    closeIOOnTeardown: false
-                )
-                await io.close()
-                return RemoteHostANAStatusInfo(status: status, screenInfo: screen)
-            } catch {
-                await io.close()
-                return nil
-            }
-        } catch {
-            await io.close()
-            return nil
+            let screen = try? await ANAClient.queryDisplayInfo(
+                to: remote,
+                over: client.io,
+                localAddress: client.address,
+                timeout: min(timeout, .milliseconds(1200)),
+                closeIOOnTeardown: false
+            )
+            return RemoteHostANAStatusInfo(status: status, screenInfo: screen)
         }
     }
 
@@ -935,28 +895,14 @@ public enum RemoteHostInspectorService {
         #endif
 
         guard let ioFactory, let net = network, let nd = node, let sock = socket else { return nil }
-        let localSocket: UInt8 = 0xE5
-        guard let io = try? ioFactory(localSocket) else { return nil }
-        do {
-            try await io.open(interface: interface, promiscuous: true)
-            _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: io,
-                replySocket: localSocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(250)
-            )
+        return try? await withClient(interface: interface, replySocket: 0xE5, ioFactory: ioFactory) { client in
             let provider = TimbuktuAppleTalkIOTransportProvider(
-                io: io,
-                localSocket: localSocket,
+                io: client.io,
+                localSocket: client.socket,
                 hostAddress: AppleTalkAddress(network: net, node: nd, socket: sock)
             )
             let info = try await TimbuktuClient.queryHostInfo(provider: provider, service: .observe, timeout: timeout)
-            await io.close()
             return RemoteHostTimbuktuInfo(hostInfo: info)
-        } catch {
-            await io.close()
-            return nil
         }
     }
 
@@ -983,27 +929,13 @@ public enum RemoteHostInspectorService {
         #endif
 
         guard let ioFactory, let net = network, let nd = node, let sock = socket else { return nil }
-        let localSocket: UInt8 = 0xE7
-        guard let io = try? ioFactory(localSocket) else { return nil }
-        do {
-            try await io.open(interface: interface, promiscuous: true)
-            _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: io,
-                replySocket: localSocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(250)
-            )
+        return try? await withClient(interface: interface, replySocket: 0xE7, ioFactory: ioFactory) { client in
             let ports = try await PPCClient.listPorts(
                 on: AppleTalkAddress(network: net, node: nd, socket: sock),
-                over: io,
-                localSocket: localSocket
+                over: client.io,
+                localSocket: client.socket
             )
-            await io.close()
             return ports.map { RemoteHostPPCPort(portInfo: $0) }
-        } catch {
-            await io.close()
-            return nil
         }
     }
 
@@ -1014,28 +946,14 @@ public enum RemoteHostInspectorService {
         timeout: Duration,
         ioFactory: RemoteHostDatagramIOFactory
     ) async -> RemoteHostPAPInfo? {
-        let localSocket: UInt8 = 0xE8
-        guard let io = try? ioFactory(localSocket) else { return nil }
-        do {
-            try await io.open(interface: interface, promiscuous: true)
-            _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: io,
-                replySocket: localSocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(250)
-            )
+        return try? await withClient(interface: interface, replySocket: 0xE8, ioFactory: ioFactory) { client in
             let timing = PAPTiming(
                 statusTimeout: timeout,
                 statusRetryInterval: .milliseconds(450)
             )
-            let client = PAPClient(io: io, localSocket: localSocket, timing: timing)
-            let reply = try await client.getStatusReply(at: address)
-            await io.close()
+            let pap = PAPClient(io: client.io, localSocket: client.socket, timing: timing)
+            let reply = try await pap.getStatusReply(at: address)
             return RemoteHostPAPInfo.decode(reply: reply, nbpType: nbpType)
-        } catch {
-            await io.close()
-            return nil
         }
     }
 
@@ -1063,33 +981,19 @@ public enum RemoteHostInspectorService {
                 password: credentials.effectiveANAPassword,
                 requestTimeout: timeout
             )
-            do {
-                let report = try await session.fetchInventory()
-                await session.disconnect()
-                return report
-            } catch {
-                await session.disconnect()
-                throw error
-            }
+            return try await withCleanup({ await session.disconnect() }) { try await session.fetchInventory() }
         }
         #endif
 
         guard let ioFactory, let net = network, let nd = node else {
             throw ANAClientError.transportError("No AppleTalk or UDP endpoint available for ANA")
         }
-        let localSocket: UInt8 = 0xE9
-        guard let io = try ioFactory(localSocket) else {
-            throw ANAClientError.transportError("AppleTalk datagram I/O unavailable")
-        }
-        try await io.open(interface: interface, promiscuous: true)
-        do {
-            let (localAddr, _) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: io,
-                replySocket: localSocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(300)
-            )
+        return try await withClient(
+            interface: interface,
+            replySocket: 0xE9,
+            probeTimeout: .milliseconds(300),
+            ioFactory: ioFactory
+        ) { client in
             let endpoint = ANAClientEndpoint(
                 name: target.title,
                 nbpType: ANAConstants.primaryNBPType,
@@ -1099,24 +1003,14 @@ public enum RemoteHostInspectorService {
             )
             let session = try await ANAClient.connect(
                 to: endpoint,
-                over: io,
-                localAddress: AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: localSocket),
+                over: client.io,
+                localAddress: client.address,
                 username: credentials.username,
                 password: credentials.effectiveANAPassword,
                 requestTimeout: timeout,
-                closeIOOnTeardown: true
+                closeIOOnTeardown: false
             )
-            do {
-                let report = try await session.fetchInventory()
-                await session.disconnect()
-                return report
-            } catch {
-                await session.disconnect()
-                throw error
-            }
-        } catch {
-            await io.close()
-            throw error
+            return try await withCleanup({ await session.disconnect() }) { try await session.fetchInventory() }
         }
     }
 
@@ -1188,82 +1082,47 @@ public enum RemoteHostInspectorService {
             throw PPCError.protocolError("No Program Linking endpoint available")
         }
         let targetAddr = AppleTalkAddress(network: net, node: nd, socket: sock)
-        let listSocket: UInt8 = 0xEA
-        guard let listIO = try ioFactory(listSocket) else {
-            throw PPCError.protocolError("AppleTalk datagram I/O unavailable")
+        let ports = try await withClient(interface: interface, replySocket: 0xEA, ioFactory: ioFactory) { client in
+            try await PPCClient.listPorts(on: targetAddr, over: client.io, localSocket: client.socket)
         }
-        try await listIO.open(interface: interface, promiscuous: true)
-        let finderPort: PPCPortRec
-        let finderAuthRequired: Bool
-        do {
-            _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: listIO,
-                replySocket: listSocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(250)
-            )
-            let ports = try await PPCClient.listPorts(on: targetAddr, over: listIO, localSocket: listSocket)
-            await listIO.close()
-            guard let matched = ports.first(where: { $0.port.name.lowercased() == "finder" }) else {
-                throw PPCError.sessionRejected(code: PPCSessionRejectCode.destPortNotFound.rawValue)
-            }
-            finderPort = matched.port
-            finderAuthRequired = matched.authRequired
-        } catch {
-            await listIO.close()
-            throw error
+        guard let finder = ports.first(where: { $0.port.name.lowercased() == "finder" }) else {
+            throw PPCError.sessionRejected(code: PPCSessionRejectCode.destPortNotFound.rawValue)
         }
 
         // Open a fresh ADSP connection for PPCStart (`'SREQ'`), preferring Guest if allowed and no username supplied.
         let effectiveAuth: PPCAuth
-        if !finderAuthRequired && credentials.tryGuestPPC && RemoteHostFormatting.trimASCII(credentials.username).isEmpty {
+        if !finder.authRequired && credentials.tryGuestPPC && RemoteHostFormatting.trimASCII(credentials.username).isEmpty {
             effectiveAuth = .guest
         } else {
             effectiveAuth = credentials.ppcAuth
         }
 
-        let sessSocket: UInt8 = 0xEB
-        guard let sessIO = try ioFactory(sessSocket) else {
-            throw PPCError.protocolError("AppleTalk datagram I/O unavailable")
-        }
-        try await sessIO.open(interface: interface, promiscuous: true)
-        do {
-            _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: sessIO,
-                replySocket: sessSocket,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(250)
-            )
+        return try await withClient(interface: interface, replySocket: 0xEB, ioFactory: ioFactory) { client in
             let session = try await PPCClient.connect(
                 to: targetAddr,
-                port: finderPort,
+                port: finder.port,
                 auth: effectiveAuth,
-                over: sessIO,
-                localSocket: sessSocket
+                over: client.io,
+                localSocket: client.socket
             )
-            let verDesc = (try? await session.sendAppleEvent(makeGetDataEvent(versionSpec), replyTimeout: timeout))?.directObject
-            let sdskDesc = (try? await session.sendAppleEvent(makeGetDataEvent(startupSpec), replyTimeout: timeout))?.directObject
-            let dNames = (try? await session.sendAppleEvent(makeGetDataEvent(diskNamesSpec), replyTimeout: timeout))?.directObject
-            let dCaps = (try? await session.sendAppleEvent(makeGetDataEvent(diskCapsSpec), replyTimeout: timeout))?.directObject
-            let dFree = (try? await session.sendAppleEvent(makeGetDataEvent(diskFreeSpec), replyTimeout: timeout))?.directObject
-            let dLocal = (try? await session.sendAppleEvent(makeGetDataEvent(diskLocalSpec), replyTimeout: timeout))?.directObject
-            let pNames = (try? await session.sendAppleEvent(makeGetDataEvent(procNamesSpec), replyTimeout: timeout))?.directObject
-            await session.end()
-            await sessIO.close()
-            return FinderSystemInfoParser.build(
-                versionDesc: verDesc,
-                startupDiskDesc: sdskDesc,
-                diskNamesDesc: dNames,
-                diskCapacitiesDesc: dCaps,
-                diskFreeSpacesDesc: dFree,
-                diskLocalFlagsDesc: dLocal,
-                processNamesDesc: pNames
-            )
-        } catch {
-            await sessIO.close()
-            throw error
+            return await withCleanup({ await session.end() }) {
+                let verDesc = (try? await session.sendAppleEvent(makeGetDataEvent(versionSpec), replyTimeout: timeout))?.directObject
+                let sdskDesc = (try? await session.sendAppleEvent(makeGetDataEvent(startupSpec), replyTimeout: timeout))?.directObject
+                let dNames = (try? await session.sendAppleEvent(makeGetDataEvent(diskNamesSpec), replyTimeout: timeout))?.directObject
+                let dCaps = (try? await session.sendAppleEvent(makeGetDataEvent(diskCapsSpec), replyTimeout: timeout))?.directObject
+                let dFree = (try? await session.sendAppleEvent(makeGetDataEvent(diskFreeSpec), replyTimeout: timeout))?.directObject
+                let dLocal = (try? await session.sendAppleEvent(makeGetDataEvent(diskLocalSpec), replyTimeout: timeout))?.directObject
+                let pNames = (try? await session.sendAppleEvent(makeGetDataEvent(procNamesSpec), replyTimeout: timeout))?.directObject
+                return FinderSystemInfoParser.build(
+                    versionDesc: verDesc,
+                    startupDiskDesc: sdskDesc,
+                    diskNamesDesc: dNames,
+                    diskCapacitiesDesc: dCaps,
+                    diskFreeSpacesDesc: dFree,
+                    diskLocalFlagsDesc: dLocal,
+                    processNamesDesc: pNames
+                )
+            }
         }
     }
 }

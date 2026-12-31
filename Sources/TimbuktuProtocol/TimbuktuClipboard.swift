@@ -377,40 +377,6 @@ extension TimbuktuClient {
     }
 
     #if !os(WASI)
-    /// Pulls the remote Classic Mac's clipboard over TCP/IP (UDP 407 + dynamic TCP stream).
-    public static func pullClipboardTCP(
-        host: String,
-        udpPort: UInt16 = TimbuktuConstants.defaultUDPPort,
-        credentials: TimbuktuCredentials = .guest,
-        clientDisplayName: String = TimbuktuConstants.defaultClientDisplayName,
-        timeout: Duration = .seconds(15)
-    ) async throws -> MacClipboardContent {
-        let provider = TimbuktuTCPIPTransportProvider(host: host, udpPort: udpPort)
-        return try await pullClipboard(
-            provider: provider,
-            credentials: credentials,
-            clientDisplayName: clientDisplayName,
-            timeout: timeout
-        )
-    }
 
-    /// Pushes host clipboard content to a remote Classic Mac over TCP/IP (UDP 407 + dynamic TCP stream).
-    public static func pushClipboardTCP(
-        _ content: MacClipboardContent,
-        host: String,
-        udpPort: UInt16 = TimbuktuConstants.defaultUDPPort,
-        credentials: TimbuktuCredentials = .guest,
-        clientDisplayName: String = TimbuktuConstants.defaultClientDisplayName,
-        timeout: Duration = .seconds(15)
-    ) async throws {
-        let provider = TimbuktuTCPIPTransportProvider(host: host, udpPort: udpPort)
-        try await pushClipboard(
-            content,
-            provider: provider,
-            credentials: credentials,
-            clientDisplayName: clientDisplayName,
-            timeout: timeout
-        )
-    }
     #endif
 }

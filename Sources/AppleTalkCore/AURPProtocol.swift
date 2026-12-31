@@ -445,11 +445,6 @@ public struct AURPRouteTuple: Equatable, Hashable, Sendable {
         }
         return tuples
     }
-
-    /// Decode all route tuples in an `RI-Rsp` or `GZN-Rsp` body (returns `[]` on invalid `len % 3 != 0`).
-    public static func decodeResponseTuples(_ data: Data) -> [AURPRouteTuple] {
-        decodeResponseTuplesStrict(data) ?? []
-    }
 }
 
 /// Kind of change reported by one event tuple of a Routing Information Update (RFC 1504).

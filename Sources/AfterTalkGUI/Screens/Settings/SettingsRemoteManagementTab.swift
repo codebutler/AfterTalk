@@ -198,20 +198,18 @@ extension SettingsScreen {
         }
 
         Spacing()
-        Button("Add...", size: ImVec2(82, 0)) {
-            rm.generatedAdminKey = ""
-            rm.adminKeyCopied = false
-            rm.errorMessage = ""
-            rm.showAddAdminKeyModal = true
-            SetWindowFocus.now(AfterTalkWindowID.addAdminKey)
-        }
-        SameLine(spacing: 8)
         let canRevoke = rm.selectedAdminIndex >= 0 && Int(rm.selectedAdminIndex) < rm.authorizedAdmins.count
-        BeginDisabled(!canRevoke) {
-            Button("Revoke", size: ImVec2(82, 0)) {
-                rm.revokeSelectedAdmin()
-            }
-        }
+        ListButtonBar(
+            id: "rm_admins",
+            add: .init {
+                rm.generatedAdminKey = ""
+                rm.adminKeyCopied = false
+                rm.errorMessage = ""
+                rm.showAddAdminKeyModal = true
+                SetWindowFocus.now(AfterTalkWindowID.addAdminKey)
+            },
+            remove: .init("Revoke", enabled: canRevoke) { rm.revokeSelectedAdmin() }
+        )
 
         renderPaneError(rm.errorMessage)
     }
@@ -252,26 +250,24 @@ extension SettingsScreen {
         }
 
         Spacing()
-        Button("Add...", size: ImVec2(82, 0)) {
-            PlatformBridge.chooseOpenURLsAsync(
-                title: "Add Allowed Browse Folder",
-                prompt: "Allow Folder",
-                canChooseFiles: false,
-                canChooseDirectories: true,
-                allowsMultipleSelection: false
-            ) { urls in
-                if let url = urls.first {
-                    rm.addAllowedBrowseRoot(url.path)
-                }
-            }
-        }
-        SameLine(spacing: 8)
         let canRemoveRoot = rm.selectedRootIndex >= 0 && Int(rm.selectedRootIndex) < rm.allowedBrowseRoots.count
-        BeginDisabled(!canRemoveRoot) {
-            Button("Remove", size: ImVec2(82, 0)) {
-                rm.removeSelectedBrowseRoot()
-            }
-        }
+        ListButtonBar(
+            id: "rm_roots",
+            add: .init {
+                PlatformBridge.chooseOpenURLsAsync(
+                    title: "Add Allowed Browse Folder",
+                    prompt: "Allow Folder",
+                    canChooseFiles: false,
+                    canChooseDirectories: true,
+                    allowsMultipleSelection: false
+                ) { urls in
+                    if let url = urls.first {
+                        rm.addAllowedBrowseRoot(url.path)
+                    }
+                }
+            },
+            remove: .init(enabled: canRemoveRoot) { rm.removeSelectedBrowseRoot() }
+        )
 
         renderPaneError(rm.errorMessage)
     }
