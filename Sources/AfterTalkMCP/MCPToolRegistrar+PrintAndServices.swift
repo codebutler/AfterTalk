@@ -114,7 +114,7 @@ extension MCPToolRegistrar {
             inputSchema: objSchema(
                 properties: [
                     "kind": ["type": "string", "enum": ["packet_monitor", "afp_server", "file_sharing", "backup", "print_server", "print", "lpr", "airprint_bridge", "airprint", "router", "macip", "time_server", "netboot", "retro_proxy", "arap"]],
-                    "config": ["type": "object", "description": "Kind-specific settings, the same as in daemon.json. Omitted ones get the same defaults as on the command line. afp_server: guests can only read unless guest_write is true (also per volume); uam_policy is uniform (no unencrypted passwords on TCP), all, strict-tcp or modern-tcp; proxy_volumes entries accept allow_cleartext_password; users need a non-empty password."],
+                    "config": ["type": "object", "description": "Kind-specific settings, the same as in daemon.json. In the AfterTalk desktop app, leave this out to start the service with the settings the user saved; with it, a separate service runs and the user's settings stay as they are. Omitted ones get the same defaults as on the command line. afp_server: guests can only read unless guest_write is true (also per volume); uam_policy is uniform (no unencrypted passwords on TCP), all, strict-tcp or modern-tcp; proxy_volumes entries accept allow_cleartext_password; users need a non-empty password."],
                     "service_id": ["type": "string"],
                 ],
                 required: ["kind"]

@@ -47,7 +47,7 @@ enum Formatters {
     /// Format byte count as disk allocation (Mac OS 9 "on disk" style: "8 K on disk")
     static func formatSizeDisk(_ bytes: Int64) -> String {
         let clamped = max(0, bytes)
-        let kb = max(1, (clamped + 1023) / 1024)
+        let kb = max(1, clamped / 1024 + (clamped % 1024 == 0 ? 0 : 1))
         if kb < 1024 {
             return "\(kb) K on disk"
         } else if kb < 1024 * 1024 {

@@ -362,7 +362,7 @@ extension PlatformBridge {
         #else
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["notify-send", "--app-name=AfterTalk", title, body]
+        process.arguments = ["notify-send", "--app-name=AfterTalk", "--", title, body]
         try? process.run()
         #endif
     }
@@ -731,7 +731,7 @@ extension PlatformBridge {
         #else
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["notify-send", "--app-name=AfterTalk", title, body]
+        process.arguments = ["notify-send", "--app-name=AfterTalk", "--", title, body]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try? process.run()

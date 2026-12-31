@@ -583,7 +583,7 @@ final class QuickLookController {
             || (!data.isEmpty && QuickLookClassifier.looksLikePlainText(data))
 
         if shouldShowText {
-            let decodedText = Self.decodeText(data, encoding: encoding)
+            let decodedText = Self.decodeText(data, encoding: encoding, isCut: isTruncated)
             var styledDoc: DecodedMacStyledText?
             if item.resourceForkLength > 0,
                let rsrcData = await reader.readResourceFork(item, 1024 * 1024),
@@ -872,10 +872,10 @@ final class QuickLookController {
     func redecodeText() {
         switch content {
         case .plainText(var doc):
-            doc.text = Self.decodeText(doc.rawData, encoding: encoding)
+            doc.text = Self.decodeText(doc.rawData, encoding: encoding, isCut: doc.isTruncated)
             content = .plainText(doc)
         case .styledText(var doc):
-            doc.text = Self.decodeText(doc.rawData, encoding: encoding)
+            doc.text = Self.decodeText(doc.rawData, encoding: encoding, isCut: doc.isTruncated)
             content = .styledText(doc)
         default:
             break
@@ -936,23 +936,39 @@ final class QuickLookController {
 
     // MARK: - Decoding Helpers
 
-    static func decodeText(_ data: Data, encoding: Int32) -> String {
+    /// - Parameter isCut: The data is only the start of a file, so its last character may be incomplete.
+    static func decodeText(_ data: Data, encoding: Int32, isCut: Bool = false) -> String {
+        let utf8Data = isCut ? data.prefix(completeUTF8Length(data)) : data
         let decoded: String
         switch encoding {
         case 1:
             decoded = MacRomanCodec.decode(data)
                 ?? "(binary data, \(data.count) bytes)"
         case 2:
-            decoded = String(data: data, encoding: .utf8)
+            decoded = String(data: utf8Data, encoding: .utf8)
                 ?? "(not valid UTF-8, \(data.count) bytes)"
         default:
-            decoded = String(data: data, encoding: .utf8)
+            decoded = String(data: utf8Data, encoding: .utf8)
                 ?? MacRomanCodec.decode(data)
                 ?? "(binary data, \(data.count) bytes)"
         }
         return decoded
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    /// The length of `data` without a UTF-8 sequence that is cut off at its end (RFC 3629, section 3).
+    private static func completeUTF8Length(_ data: Data) -> Int {
+        for (back, byte) in data.suffix(3).reversed().enumerated() {
+            switch byte {
+            case 0x80...0xBF: continue  // Continuation byte: its lead byte is further back.
+            case 0xC2...0xDF: return back + 1 < 2 ? data.count - back - 1 : data.count
+            case 0xE0...0xEF: return back + 1 < 3 ? data.count - back - 1 : data.count
+            case 0xF0...0xF4: return data.count - back - 1
+            default: return data.count
+            }
+        }
+        return data.count
     }
 
     static func uploadRGBATexture(_ rgba: [UInt8], width: Int, height: Int) -> ImTextureID? {

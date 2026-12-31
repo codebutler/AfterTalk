@@ -47,15 +47,19 @@ extension AppState {
                         ? links.defaultInterface : fileSharingService.selectedInterface)
                 )
             }
+            fileSharingService.onPeerOverridesMoved = { [weak self] in self?.p2pService.refreshSnapshot() }
             fileSharingService.p2pManagerProvider = { [weak self] in
                 self?.p2pService.manager
             }
             if !showWidgetGallery && !isWaylandDemo && !ScreenshotCapture.isInteractiveMockMode {
                 sendLaunchTelemetryIfNeeded()
                 checkForUpdatesOnLaunchIfNeeded()
+                backupService.attach(appState: self)
                 if let resumeStep = consumePendingApplicationsResume() {
+                    servicesHeldForSetup = true
                     openSetupWizard(hideMainWindows: true, initialStep: resumeStep)
                 } else if !hasCompletedSetupWizard || showSetupWizard {
+                    servicesHeldForSetup = true
                     openSetupWizard(hideMainWindows: true)
                 } else {
                     if isChooserBodyVisible {

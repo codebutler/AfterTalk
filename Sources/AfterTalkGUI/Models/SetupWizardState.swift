@@ -156,8 +156,12 @@ final class SetupWizardState {
     @State var proxyCopyFeedback: String = ""
     @State var statusError: String = ""
     @State var sharedFolderOriginNote: String = ""
+    /// Setup was finished before, so the draft holds today's settings and finishing keeps every setting
+    /// that the assistant does not ask about.
+    private(set) var isRerun = false
 
-    /// Populate wizard draft with recommended defaults (preserving user-specific paths if already configured).
+    /// Fills the draft: with recommended defaults the first time (preserving user-specific paths if already
+    /// configured), with the current settings once setup was completed.
     func prepare(from appState: AppState) {
         currentStep = .welcome
         setupMode = .local
@@ -217,6 +221,11 @@ final class SetupWizardState {
             nextDraft.routerTashTalkDevice = firstSerial.path
         }
 
+        isRerun = appState.hasCompletedSetupWizard
+        if isRerun {
+            Self.fillWithCurrentSettings(&nextDraft, from: appState)
+        }
+
         draft = nextDraft
         browseScope = appState.links.browseScope
         if case .interfaces(let set) = browseScope, let first = set.sorted().first {
@@ -229,6 +238,62 @@ final class SetupWizardState {
         enableLToUDP = appState.links.enableLToUDP
         linuxMountBaseDirectory = appState.fskitService.linuxMountBaseDirectory
         detectedLANIP = PlatformBridge.primaryLocalIPv4Address()
+    }
+
+    /// Replaces the recommendations in `draft` by what is set up now.
+    private static func fillWithCurrentSettings(_ draft: inout SetupWizardDraft, from appState: AppState) {
+        let router = appState.routerService
+        draft.enableRouter = router.isRunning || router.isStarting || router.autoStart
+        if let port = router.ports.first(where: { $0.kind == .etherTalk }) ?? router.ports.first {
+            draft.routerZoneName = port.zones
+            draft.routerSeedModeIndex = switch port.seedMode {
+            case .softSeed: 0
+            case .seed: 1
+            case .nonSeed: 2
+            }
+        }
+
+        let sharing = appState.fileSharingService
+        draft.enableFileSharing = sharing.isRunning || sharing.isStarting || sharing.autoStart
+        draft.fileSharingAllowGuest = sharing.allowGuest
+        draft.fileSharingReadOnly = sharing.readOnly
+        draft.fileSharingEnableTCP = sharing.enableTCP
+
+        let printing = appState.printSharingService
+        draft.enablePrinting = printing.isRunning || printing.isStarting || printing.autoStart
+        draft.enableLaserWriter = printing.enableLaserWriter
+        draft.enableImageWriterII = printing.enableImageWriterII
+        draft.enableImageWriterLQ = printing.enableImageWriterLQ
+        draft.enableDeskWriter = printing.enableDeskWriter
+        draft.enableStyleWriter = printing.enableStyleWriter
+        draft.enableLPR = printing.enableLPR
+        draft.lprPort = printing.lprPort
+
+        let proxy = appState.retroProxyService
+        draft.enableHTTPProxy = proxy.isHTTPRunning || proxy.isHTTPStarting || proxy.autoStartHTTP
+        draft.enableTLSBridge = proxy.isTLSRunning || proxy.isTLSStarting || proxy.autoStartTLS
+        draft.proxyPort = proxy.httpPort
+        draft.proxyTransformModeIndex = proxy.transformModeIndex
+        draft.proxyUpgradeHTTPS = proxy.upgradeHTTPToHTTPS
+        draft.proxyTranscodeImages = proxy.transcodeModernImages
+
+        draft.enableP2P = appState.p2pService.isEnabled
+        draft.p2pVisibilityIndex = appState.p2pService.visibilityIndex
+
+        let mcp = appState.mcpService
+        draft.enableMCP = mcp.isEnabled
+        draft.mcpReadOnly = mcp.readOnly
+        draft.mcpEnableLocalHTTP = mcp.enableLocalHTTP
+        draft.mcpHTTPPort = mcp.httpPort
+
+        let time = appState.timeServerService
+        draft.enableTimeServer = time.isRunning || time.isStarting || time.autoStart
+        let macIP = appState.macIPGatewayService
+        draft.enableMacIPGateway = macIP.isRunning || macIP.isStarting || macIP.autoStart
+        let arap = appState.arapService
+        draft.enableARAPServer = arap.isRunning || arap.isStarting || arap.autoStart
+        let netBoot = appState.netBootService
+        draft.enableNetBootServer = netBoot.isRunning || netBoot.isStarting || netBoot.autoStart
     }
 
     /// Seed deterministic values for automated visual QA screenshots without modifying host services.
@@ -355,7 +420,10 @@ final class SetupWizardState {
 
         // 1b. AppleTalk Router (Real Vintage Mac Hardware)
         let router = appState.routerService
-        if draft.enableRouter {
+        if draft.enableRouter && isRerun && !router.ports.isEmpty {
+            // The assistant only asks for on or off, so the ports and AURP tunnels set up later stay.
+            router.start()
+        } else if draft.enableRouter {
             let etherIface: String = {
                 let candidate = selectedInterface
                 let lower = candidate.lowercased()
@@ -426,19 +494,24 @@ final class SetupWizardState {
 
         // 2. File Sharing (AppleShare)
         let sharing = appState.fileSharingService
+        let earlierVolumes = sharing.volumes
         let cleanServerName = draft.fileSharingServerName.trimmingCharacters(in: .whitespacesAndNewlines)
         sharing.serverName = cleanServerName.isEmpty ? "AfterTalk" : cleanServerName
-        if !selectedInterface.isEmpty {
+        if !selectedInterface.isEmpty && (!isRerun || sharing.selectedInterface.isEmpty) {
             sharing.selectedInterface = selectedInterface
         }
         sharing.allowGuest = draft.fileSharingAllowGuest
         sharing.readOnly = draft.fileSharingReadOnly
         sharing.enableTCP = draft.fileSharingEnableTCP
-        sharing.enableBonjour = true
-        sharing.enableSLP = true
+        if !isRerun {
+            sharing.enableBonjour = true
+            sharing.enableSLP = true
+        }
 
         let trimmedSharePath = draft.sharedFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedSharePath.isEmpty {
+        let isNewShare = !sharing.volumes.contains { $0.path == trimmedSharePath }
+        // With file sharing off, going through the assistant again adds no folder to share.
+        if !trimmedSharePath.isEmpty && isNewShare && (!isRerun || draft.enableFileSharing) {
             if draft.enableFileSharing {
                 try? FileManager.default.createDirectory(
                     at: URL(fileURLWithPath: trimmedSharePath, isDirectory: true),
@@ -449,28 +522,31 @@ final class SetupWizardState {
             let resolvedVolName = volName.isEmpty
                 ? (URL(fileURLWithPath: trimmedSharePath).lastPathComponent.isEmpty ? "Public" : URL(fileURLWithPath: trimmedSharePath).lastPathComponent)
                 : volName
-            if !sharing.volumes.contains(where: { $0.path == trimmedSharePath }) {
-                sharing.volumes.insert(SharedVolumeConfig(name: resolvedVolName, path: trimmedSharePath), at: 0)
-                sharing.selectedVolumeIndex = 0
-            }
+            sharing.volumes.insert(SharedVolumeConfig(name: resolvedVolName, path: trimmedSharePath), at: 0)
+            sharing.selectedVolumeIndex = 0
         }
         sharing.autoStart = draft.enableFileSharing
         sharing.persistConfig()
         if draft.enableFileSharing {
             let iface = sharing.selectedInterface.isEmpty ? appState.links.defaultInterface : sharing.selectedInterface
-            sharing.start(
-                availableInterfaces: appState.links.interfaces,
-                useXPC: appState.shouldUseHelper(forInterface: iface)
-            )
+            let useXPC = appState.shouldUseHelper(forInterface: iface)
+            if sharing.isRunning || sharing.isStarting {
+                if sharing.volumes != earlierVolumes {
+                    sharing.restart(availableInterfaces: appState.links.interfaces, useXPC: useXPC)
+                }
+            } else {
+                sharing.start(availableInterfaces: appState.links.interfaces, useXPC: useXPC)
+            }
         } else if sharing.isRunning || sharing.isStarting {
             sharing.stop(persistStop: true)
         }
 
         // 3. Virtual Classic AppleTalk Printers
         let printing = appState.printSharingService
+        let earlierPrintDirectory = printing.outputDirectory
         let cleanPrinterName = draft.printerBaseName.trimmingCharacters(in: .whitespacesAndNewlines)
         printing.printerName = cleanPrinterName.isEmpty ? "AfterTalk" : cleanPrinterName
-        if !selectedInterface.isEmpty {
+        if !selectedInterface.isEmpty && (!isRerun || printing.selectedInterface.isEmpty) {
             printing.selectedInterface = selectedInterface
         }
         printing.enableLaserWriter = draft.enableLaserWriter
@@ -499,6 +575,9 @@ final class SetupWizardState {
             let iface = (!printing.selectedInterface.isEmpty && printIfaces.contains(printing.selectedInterface))
                 ? printing.selectedInterface
                 : (appState.links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : appState.links.defaultInterface)
+            if printing.outputDirectory != earlierPrintDirectory && (printing.isRunning || printing.isStarting) {
+                printing.stop(persistStop: false)
+            }
             printing.start(
                 availableInterfaces: printIfaces,
                 useXPC: appState.shouldUseHelper(forInterface: iface)
@@ -552,7 +631,10 @@ final class SetupWizardState {
         mcp.isEnabled = draft.enableMCP
         mcp.persistConfig()
         if draft.enableMCP {
-            mcp.start(appState: appState, persistStart: true)
+            // A restart would cut off the assistants that are connected.
+            if !isRerun || !mcp.isListening {
+                mcp.start(appState: appState, persistStart: true)
+            }
         } else {
             mcp.stop(persistStop: true)
         }
@@ -629,7 +711,7 @@ final class SetupWizardState {
                 urlString: appState.remoteHost.lanURLDraft,
                 adminKey: appState.remoteHost.keyDraft,
                 onConnected: { [weak appState] in
-                    appState?.completeSetupWizard()
+                    appState?.completeSetupWizard(startsLocalServices: false)
                 }
             )
             return
@@ -640,7 +722,7 @@ final class SetupWizardState {
             connected = false
         }
         if connected {
-            appState.completeSetupWizard()
+            appState.completeSetupWizard(startsLocalServices: false)
         }
     }
 }

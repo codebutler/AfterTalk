@@ -122,6 +122,7 @@ extension AppState: LoginHost {
 
         // If another VolumeSelect window was open and unused, clean it up first
         if let oldVolSelect = volumeSelectState {
+            volumeSelectState = nil
             releaseClientIfUnused(oldVolSelect.client)
         }
 
@@ -280,10 +281,6 @@ extension AppState: LoginHost {
             closeDuringTransferPrompt = nil
         }
         for session in closed {
-            let clientID = ObjectIdentifier(session.client)
-            let stillOpenSameVolume = browserSessions.contains {
-                $0.isOpen && ObjectIdentifier($0.client) == clientID && $0.volumeID == session.volumeID
-            }
             for entry in getInfoWindows where entry.session === session {
                 entry.isOpen = false
             }
@@ -304,9 +301,16 @@ extension AppState: LoginHost {
                 $0 !== session && $0.isOpen && $0.transferSource?.client === session.client
                     && $0.transferSource?.volumeID == session.volumeID
             }.compactMap(\.transferTask)
+            closingSessions.append(session)
             Task { @MainActor in
                 for copy in copies { await copy.value }
-                await session.close(closeVolume: !stillOpenSameVolume)
+                await session.close(closeVolume: false)
+                self.closingSessions.removeAll { $0 === session }
+                // The last window of a volume closes it, once nothing needs it any more.
+                let volumeInUse = (self.browserSessions.filter(\.isOpen) + self.closingSessions).contains {
+                    $0.client === session.client && $0.volumeID == session.volumeID
+                }
+                if !volumeInUse { try? await session.client.closeVolume(session.volumeID) }
                 self.syncReadOnlyFlag(of: session.client)
                 self.releaseClientIfUnused(session.client)
             }
@@ -333,7 +337,9 @@ extension AppState: LoginHost {
         let usedByVolumeSelect = volumeSelectState.map {
             ObjectIdentifier($0.client) == clientID
         } ?? false
-        if !usedByBrowser && !usedByVolumeSelect {
+        // A closed window may still be removing a file it did not finish.
+        let usedByClosingWindow = closingSessions.contains { $0.client === client }
+        if !usedByBrowser && !usedByVolumeSelect && !usedByClosingWindow {
             clientEventTasks.removeValue(forKey: clientID)?.cancel()
             clientNoticeStates.removeValue(forKey: clientID)
             managedClients.removeValue(forKey: clientID)

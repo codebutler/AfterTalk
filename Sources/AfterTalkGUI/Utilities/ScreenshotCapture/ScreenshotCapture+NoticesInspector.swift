@@ -209,7 +209,7 @@ extension ScreenshotCapture {
         await snap("02a-peers-identity.png", in: outputDir, focusedOnly: true)
 
         appState.p2pService.selectedPeersTab = 1
-        appState.p2pService.selectedTrustedIndex = 0
+        appState.p2pService.selectedPeerID = appState.p2pService.snapshot.trustedPeers.first?.peerID
         await waitFrames(350)
         await snap("02-peers-trusted.png", in: outputDir, focusedOnly: true)
 
@@ -225,7 +225,7 @@ extension ScreenshotCapture {
 
         // 3. Peers — Requests (2) tab (clean list only) + Trust Request detail modal (full fingerprint!)
         appState.p2pService.selectedPeersTab = 2
-        appState.p2pService.selectedRequestIndex = 0
+        appState.p2pService.selectedRequestID = appState.p2pService.snapshot.incomingRequests.first?.id
         await waitFrames(350)
         await snap("03-peers-requests.png", in: outputDir, focusedOnly: true)
 

@@ -53,6 +53,7 @@ extension BrowserSession {
                         depth: 0
                     )
                     selectedNodeIDs.remove(pair.item.nodeID)
+                    dialogItems.removeAll { $0.nodeID == pair.item.nodeID }
                 }
                 shouldCloseActiveModal = true
                 try await loadDirectory()
@@ -289,13 +290,13 @@ extension BrowserSession {
             throw BrowserTransferError.fileTooLarge(max(item.dataForkLength, item.resourceForkLength))
         }
 
-        try await dstClient.createFile(volumeID: dstVolID, directoryID: dstDirID, name: destName)
+        try await createFile(client: dstClient, volumeID: dstVolID, directoryID: dstDirID, name: destName)
 
         do {
             let writeChunkSize = Int32(clamping: max(1, await dstClient.maximumWriteSize))
             for (isRes, listedLength) in [(false, item.dataForkLength), (true, item.resourceForkLength)] where listedLength > 0 {
-                let dstFork = try await dstClient.openFork(
-                    volumeID: dstVolID, directoryID: dstDirID, path: destName,
+                let dstFork = try await openFork(
+                    client: dstClient, volumeID: dstVolID, directoryID: dstDirID, path: destName,
                     resourceFork: isRes, accessMode: .write
                 )
                 do {
