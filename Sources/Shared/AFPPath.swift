@@ -63,26 +63,30 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     ///
     /// A path is an HFS path when it starts with the volume's name and ":", or has a ":" but no "/".
     public static func names(inSlashOrColonPath rawPath: String, volumeName: String? = nil) -> [String] {
-        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = String(rawPath.drop(while: \.isWhitespace).reversed().drop(while: \.isWhitespace).reversed())
         if trimmed.isEmpty || trimmed == "/" || trimmed == ":" || trimmed == "." {
             return []
         }
 
         let colonParts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
         let startsWithVolume = colonParts.count > 1
-            && volumeName.map { colonParts[0].caseInsensitiveCompare($0) == .orderedSame } ?? false
+            && volumeName.map { isSameName(colonParts[0], $0) } ?? false
         var names: [String]
         if startsWithVolume || (!trimmed.contains("/") && colonParts.count > 1) {
             names = colonParts.dropFirst(startsWithVolume ? 1 : 0).filter { !$0.isEmpty }
         } else {
             names = Self.names(inTyped: trimmed)
             if trimmed.hasPrefix("/"), let volumeName, let first = names.first,
-               first.caseInsensitiveCompare(volumeName) == .orderedSame {
+               isSameName(first, volumeName) {
                 names.removeFirst()
             }
         }
         return names.filter { $0 != "." }
     }
+
+    /// Mac file and volume names ignore case (*Inside Macintosh: Files*, Ch. 1). Written without
+    /// `caseInsensitiveCompare`, which the browser build does not have.
+    private static func isSameName(_ a: String, _ b: String) -> Bool { a.lowercased() == b.lowercased() }
 
     /// `name` as written in a typed path: the inverse of ``names(inTyped:)`` for one name.
     public static func typed(_ name: String) -> String { swapSeparators(name) }
