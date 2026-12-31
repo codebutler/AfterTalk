@@ -64,15 +64,10 @@ final class MCPBridgeService {
     private(set) var startInvocationCount: Int = 0
 
     private let approvalStore: MCPApprovalStore
-    private var unixListener: UnixSocketListener?
-    private var httpServer: LocalMCPHTTPServer?
-    private var guiBackend: GUIMCPBackend?
-    private var lifecycleGeneration: UInt64 = 0
-    private var lifecycleTask: Task<Void, Never>?
+    private let runner = ServiceRunner()
     private var socketPathCopiedTask: Task<Void, Never>?
     private var httpTokenCopiedTask: Task<Void, Never>?
     private var httpToken = ""
-    private var isStartRequested: Bool = false
     private var notifiedPendingIDs: Set<UUID> = []
     var isDemoSeeded = false
     private weak var boundAppState: AppState?
@@ -139,7 +134,7 @@ final class MCPBridgeService {
             statusMessage = "MCP Server is off."
             return
         }
-        guard !isListening, !isStartRequested else { return }
+        guard !isListening, !runner.isActive else { return }
         start(appState: appState)
     }
 
@@ -157,23 +152,13 @@ final class MCPBridgeService {
         let desiredPort = Int(httpPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? LocalMCPHTTPServer.defaultPort
         let ro = readOnly
 
-        isStartRequested = true
-        lifecycleGeneration &+= 1
-        let gen = lifecycleGeneration
-        let previousTask = lifecycleTask
-
-        lifecycleTask = Task { @MainActor [weak self] in
-            await previousTask?.value
-            guard let self, self.lifecycleGeneration == gen else { return }
-            await self.stopInternal()
-            guard self.lifecycleGeneration == gen else { return }
-
-            await self.approvalStore.setOnChange { [weak self] snapshot in
+        showStopped()
+        runner.start { [self] run in
+            await approvalStore.setOnChange { [weak self] snapshot in
                 Task { @MainActor [weak self] in
                     self?.applyApprovalSnapshot(snapshot)
                 }
             }
-            guard self.lifecycleGeneration == gen else { return }
 
             var config = MCPConfiguration(
                 serverName: "AfterTalk",
@@ -187,48 +172,35 @@ final class MCPBridgeService {
             )
             config.volumeStateDirectory = AFPVolumeStateStore.defaultDirectory
             let backend = GUIMCPBackend(appState: appState, configuration: config)
-            let store = self.approvalStore
+            run.onStop { await backend.shutdown() }
+            let store = approvalStore
 
             let listener = UnixSocketListener(socketPath: path)
-            do {
-                try await listener.start { [weak self] transport, transportDesc in
-                    let (server, eventTask) = await MCPServerFactory.makeServer(
-                        backend: backend,
-                        approvalStore: store,
-                        transportDescription: transportDesc
-                    )
-                    do {
-                        try await server.start(transport: transport)
-                        try? await server.waitUntilFinished()
-                    } catch {
-                        // Client disconnected or was rejected
-                    }
-                    eventTask.cancel()
-                    await server.stop()
-                    _ = self
+            run.onStop { await listener.stop() }
+            try run.checkWanted()
+            try await listener.start { transport, transportDesc in
+                let (server, eventTask) = await MCPServerFactory.makeServer(
+                    backend: backend,
+                    approvalStore: store,
+                    transportDescription: transportDesc
+                )
+                do {
+                    try await server.start(transport: transport)
+                    try? await server.waitUntilFinished()
+                } catch {
+                    // Client disconnected or was rejected
                 }
-                guard self.lifecycleGeneration == gen else {
-                    await listener.stop()
-                    await backend.shutdown()
-                    return
-                }
-                self.guiBackend = backend
-                self.unixListener = listener
-                self.isListening = true
-            } catch {
-                await backend.shutdown()
-                guard self.lifecycleGeneration == gen else { return }
-                self.isStartRequested = false
-                self.errorMessage = "Could not start MCP Unix socket: \(error.localizedDescription)"
-                self.statusMessage = "MCP Server failed to start."
-                return
+                eventTask.cancel()
+                await server.stop()
             }
+            try run.checkWanted()
+            isListening = true
 
             if desiredHTTP {
                 let http = LocalMCPHTTPServer(
                     bindHost: "127.0.0.1",
                     port: max(1, min(65535, desiredPort)),
-                    bearerToken: self.currentHTTPToken(),
+                    bearerToken: currentHTTPToken(),
                     makeServer: { transportDesc in
                         let (srv, _) = await MCPServerFactory.makeServer(
                             backend: backend,
@@ -238,31 +210,27 @@ final class MCPBridgeService {
                         return srv
                     }
                 )
+                run.onStop { await http.stop() }
                 do {
                     try await http.start()
-                    guard self.lifecycleGeneration == gen else {
-                        await http.stop()
-                        await self.stopInternal()
-                        return
-                    }
-                    self.httpServer = http
-                    self.boundHTTPPort = await http.boundPort
-                    self.isHTTPListening = true
+                    let port = await http.boundPort
+                    try run.checkWanted()
+                    boundHTTPPort = port
+                    isHTTPListening = true
                 } catch {
-                    guard self.lifecycleGeneration == gen else {
-                        await self.stopInternal()
-                        return
-                    }
-                    self.errorMessage = "Unix socket active, but HTTP failed on port \(desiredPort): \(error.localizedDescription)"
+                    try run.checkWanted()
+                    errorMessage = "Unix socket active, but HTTP failed on port \(desiredPort): \(error.localizedDescription)"
                 }
             }
 
-            guard self.lifecycleGeneration == gen else {
-                await self.stopInternal()
-                return
-            }
-            self.updateStatusLine()
-            await self.refreshApprovalSnapshot()
+            updateStatusLine()
+            await refreshApprovalSnapshot()
+            await run.untilStopped()
+        } ended: { [self] error in
+            showStopped()
+            guard let error else { return }
+            errorMessage = "Could not start MCP Unix socket: \(error.localizedDescription)"
+            statusMessage = "MCP Server failed to start."
         }
     }
 
@@ -271,31 +239,11 @@ final class MCPBridgeService {
             isEnabled = false
             persistConfig()
         }
-        isStartRequested = false
-        lifecycleGeneration &+= 1
-        let gen = lifecycleGeneration
-        let previousTask = lifecycleTask
-
-        lifecycleTask = Task { @MainActor [weak self] in
-            await previousTask?.value
-            guard let self, self.lifecycleGeneration == gen else { return }
-            await self.stopInternal()
-        }
+        showStopped()
+        runner.stop()
     }
 
-    private func stopInternal() async {
-        if let listener = unixListener {
-            await listener.stop()
-            unixListener = nil
-        }
-        if let http = httpServer {
-            await http.stop()
-            httpServer = nil
-        }
-        if let backend = guiBackend {
-            await backend.shutdown()
-            guiBackend = nil
-        }
+    private func showStopped() {
         isListening = false
         isHTTPListening = false
         boundHTTPPort = 0
@@ -303,7 +251,7 @@ final class MCPBridgeService {
     }
 
     func restartIfRunning() {
-        guard (isListening || isStartRequested), let appState = boundAppState else { return }
+        guard (isListening || runner.isActive), let appState = boundAppState else { return }
         start(appState: appState)
     }
 

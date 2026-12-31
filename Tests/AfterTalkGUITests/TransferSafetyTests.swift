@@ -244,7 +244,7 @@ struct TransferSafetyTests {
             sharing.stop(persistStop: false)
             #expect(!sharing.isRunning && sharing.serverCore == nil && sharing.statusMessage == "AppleShare is off.")
         }
-        await sharing.pendingStop?.value
+        await sharing.runner.waitUntilStopped()
     }
 
     @Test("AppleShare and dial-in refuse to start with an account that has no password")

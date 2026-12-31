@@ -113,10 +113,8 @@ final class PrintSharingService {
         ]
     )
 
-    var printRunToken: UInt64 = 0
-    var airPrintRunToken: UInt64 = 0
-    var pendingStopTask: Task<Void, Never>?
-    var pendingAirPrintStopTask: Task<Void, Never>?
+    private let runner = ServiceRunner()
+    let airPrintRunner = ServiceRunner()
 
     /// Active sub-tab in Settings -> Printing (`0` = Virtual Printers, `1` = AirPrint Bridge).
     @State var selectedSettingsTab: Int32 = 0
@@ -186,9 +184,12 @@ final class PrintSharingService {
     @State var receivedJobs: [ReceivedPrintJobRecord] = []
     @State var selectedJobIndex: Int32 = -1
 
+    /// The LPR server of this platform, while it runs.
     var platformRuntime: AnyObject?
+    /// The AirPrint bridge, while it runs.
+    var airPrintRuntime: AnyObject?
+    /// The virtual AppleTalk printers, while they run.
     var multiServer: PAPMultiPrinterServer?
-    var serverTask: Task<Void, Never>?
     var peerNameResolver: (@Sendable (AppleTalkAddress) async -> String?)?
 
     init() {
@@ -390,7 +391,170 @@ final class PrintSharingService {
         return value
     }
 
-    // Platform lifecycle lives in `Backends/PrintSharing+Native.swift` and `WASI/Backends/PrintSharing+WASI.swift`.
+    // MARK: - Starting and Stopping the Virtual Printers
+
+    /// Starts the virtual printers. The servers themselves are started by `serve`, which each
+    /// platform has its own version of in `Backends/PrintSharing+Native.swift` and
+    /// `WASI/Backends/PrintSharing+WASI.swift`.
+    func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
+        guard !isRunning, !isStarting else { return }
+        errorMessage = ""
+        let interface: String, port: UInt16
+        do {
+            try prepareOutput()
+            guard !enabledPrinterTypes.isEmpty || enableLPR else {
+                throw StartProblem("Enable at least one virtual AppleTalk printer type or LPR.")
+            }
+            port = try lprPortForStart(allowEphemeralPort: allowEphemeralPort)
+            interface = try interfaceForStart(availableInterfaces)
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        if Self.startsAgainAtLaunch {
+            if !allowEphemeralPort {
+                autoStart = true
+            }
+            persistConfig()
+        }
+        let configuration = serverConfiguration(lprPort: port, appleTalk: !interface.isEmpty)
+        isStarting = true
+        statusMessage = "Starting virtual printer(s) on \(Self.label(forInterface: interface))..."
+        runner.start { [self] run in
+            try await serve(run, configuration: configuration, interface: interface, useXPC: useXPC)
+        } ended: { [self] error in
+            showStopped()
+            if let error {
+                errorMessage = (error as? LPRServerError)?.localizedDescription ?? PlatinumForm.friendlyError(error)
+            }
+            statusMessage = errorMessage.isEmpty ? "Virtual printers are off." : "Virtual printers stopped."
+        }
+    }
+
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
+        statusMessage = runner.isActive ? "Stopping virtual printers..." : "Virtual printers are off."
+        showStopped()
+        runner.stop { [self] in statusMessage = "Virtual printers are off." }
+    }
+
+    /// The settings of the virtual printers as the servers take them.
+    func serverConfiguration(lprPort: UInt16, appleTalk: Bool) -> PrintServerServiceConfiguration {
+        let name = printerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return PrintServerServiceConfiguration(
+            printerName: name.isEmpty ? PrintServerServiceConfiguration.Defaults.printerName : name,
+            printerTypes: enabledPrinterTypes,
+            zone: zone,
+            maxConcurrentJobs: maxConcurrentJobs,
+            greenBarPaper: imageWriterGreenBar,
+            enableLPR: enableLPR,
+            lprOnly: !appleTalk && enableLPR,
+            lprBindHost: lprBindHost,
+            lprPort: lprPort,
+            idleStatus: idleStatus,
+            busyStatus: busyStatus
+        )
+    }
+
+    private func lprPortForStart(allowEphemeralPort: Bool) throws -> UInt16 {
+        guard enableLPR else { return LPRConstants.defaultPort }
+        if let port = parsedLPRPort { return port }
+        guard allowEphemeralPort && lprPort.trimmingCharacters(in: .whitespacesAndNewlines) == "0" else {
+            throw StartProblem("Enter a valid LPR TCP port (1–65535).")
+        }
+        return Self.ephemeralLPRPort
+    }
+
+    /// The interface for the AppleTalk printers, or "" when only LPR can run.
+    private func interfaceForStart(_ availableInterfaces: [String]) throws -> String {
+        guard !enabledPrinterTypes.isEmpty else { return "" }
+        let valid = Self.usableInterfaces(availableInterfaces)
+        if valid.contains(selectedInterface) { return selectedInterface }
+        if let first = valid.first {
+            selectedInterface = first
+            return first
+        }
+        guard enableLPR else { throw StartProblem("No active network interface is available.") }
+        return ""
+    }
+
+    private static func label(forInterface interface: String) -> String {
+        interface.isEmpty ? "LPR (TCP/IP)" : NetworkInterfaceDisplay.shortLabel(for: interface)
+    }
+
+    /// Called by `serve` when the LPR server is up.
+    func showLPR(_ server: AnyObject, host: String, port: UInt16) {
+        platformRuntime = server
+        boundLPRPort = port
+        boundLPRAddress = "\(host):\(port)"
+    }
+
+    /// Called by `serve` when the AppleTalk printers are up.
+    func showPrinters(_ server: PAPMultiPrinterServer, bound: [PAPBoundPrinter], interface: String) {
+        multiServer = server
+        boundInterface = interface
+        if let first = bound.first {
+            boundAddress = "\(first.address.network).\(first.address.node)"
+        }
+        activePrinterSummary = bound.map(\.printerType.displayName).joined(separator: ", ")
+    }
+
+    /// Called by `serve` when everything that is enabled is up.
+    func showStarted() {
+        isStarting = false
+        isRunning = true
+        let label = Self.label(forInterface: boundInterface)
+        if activePrinterSummary.isEmpty {
+            statusMessage = "Sharing LPR on \(boundLPRAddress)"
+        } else if boundLPRAddress.isEmpty {
+            statusMessage = "Sharing \(activePrinterSummary) on \(label) (\(boundAddress))"
+        } else {
+            statusMessage = "Sharing \(activePrinterSummary) on \(label) & LPR (\(boundLPRAddress))"
+        }
+    }
+
+    private func showStopped() {
+        platformRuntime = nil
+        multiServer = nil
+        isStarting = false
+        isRunning = false
+        boundInterface = ""
+        boundAddress = ""
+        boundLPRAddress = ""
+        boundLPRPort = 0
+        activePrinterSummary = ""
+    }
+
+    // MARK: - Stopping the AirPrint Bridge
+
+    // Only the desktop app can start it: `Backends/PrintSharing+Native.swift`.
+
+    func stopAirPrintBridge(persistStop: Bool = true) {
+        if persistStop {
+            autoStartAirPrint = false
+            persistConfig()
+        }
+        airPrintStatusMessage = airPrintRunner.isActive ? "Stopping AirPrint Bridge..." : "AirPrint Bridge is off."
+        showAirPrintStopped()
+        airPrintRunner.stop { [self] in airPrintStatusMessage = "AirPrint Bridge is off." }
+    }
+
+    func showAirPrintStopped() {
+        airPrintRuntime = nil
+        isAirPrintStarting = false
+        isAirPrintRunning = false
+        airPrintBoundAddress = ""
+        airPrintBoundPort = 0
+    }
+
+    func stopAllPrintServices(persistStop: Bool = true) {
+        stop(persistStop: persistStop)
+        stopAirPrintBridge(persistStop: persistStop)
+    }
 
     func recordReceivedJob(_ record: ReceivedPrintJobRecord) {
         receivedJobs.insert(record, at: 0)

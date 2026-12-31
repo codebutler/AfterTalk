@@ -55,7 +55,7 @@ extension FileSharingService {
         return vid
     }
 
-    func startNativeFileSharing(
+    func startServer(
         interfaceName: String,
         useAppleTalk: Bool,
         useXPC: Bool,
@@ -139,89 +139,50 @@ extension FileSharingService {
         let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = nil
         #endif
 
-        runToken &+= 1
-        let myToken = runToken
         let tcpEnabled = enableTCP
-        let earlierStop = pendingStop
-        serverTask = Task { @MainActor [weak self] in
-            await earlierStop?.value
-            guard let self, self.runToken == myToken, !Task.isCancelled else { return }
-            var createdCore: AFPServerCore?
-            do {
-                let core = try await AFPServerCore(config: config, volumes: serverVolumes, ioFactory: ioFactory)
-                createdCore = core
-                guard self.runToken == myToken, !Task.isCancelled else {
-                    await core.stop()
-                    return
-                }
-                await core.setSessionObserver { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.runToken == myToken, self.serverCore === core else { return }
-                        let sessions = await core.sessions()
-                        guard self.runToken == myToken, self.serverCore === core else { return }
-                        self.connectedSessions = sessions
-                        self.connectedClients = sessions.count
-                    }
-                }
-                guard self.runToken == myToken, !Task.isCancelled else {
-                    await core.stop()
-                    return
-                }
-                self.serverCore = core
-                self.onServerStateChanged?(core)
-                self.startedAt = Date()
-                self.boundInterface = interfaceName
-                self.boundAddress = useAppleTalk ? "\(net).\(node).250" : "—"
-                self.connectedSessions = []
-                self.connectedClients = 0
-
-                let statusWatcher = Task { @MainActor [weak self] in
-                    guard await core.waitUntilListening(), let self, !Task.isCancelled, self.runToken == myToken, self.serverCore === core else { return }
-                    let slp = await core.isSLPActive
-                    let actualPort = tcpEnabled ? (await core.boundTCPPort ?? parsedTCPPort) : 0
-                    guard !Task.isCancelled, self.runToken == myToken, self.serverCore === core else { return }
-                    self.isStarting = false
-                    self.isRunning = true
-                    self.slpActive = slp
-                    if tcpEnabled {
-                        self.boundTCPPort = actualPort
-                        let hostIP = DSINetworkAddressHelper.localIPv4Addresses().first ?? "127.0.0.1"
-                        self.boundTCPAddress = actualPort == 548 ? hostIP : "\(hostIP):\(actualPort)"
-                    } else {
-                        self.boundTCPPort = 0
-                        self.boundTCPAddress = ""
-                    }
-                    if tcpEnabled && useAppleTalk {
-                        self.statusMessage = "Sharing \"\(name)\" on \(ifaceLabel) & TCP/IP (\(self.boundTCPAddress))"
-                    } else if tcpEnabled {
-                        self.statusMessage = "Sharing \"\(name)\" on TCP/IP (\(self.boundTCPAddress))"
-                    } else {
-                        self.statusMessage = "Sharing \"\(name)\" on \(ifaceLabel)"
-                    }
-                }
-
-                try await core.start()
-                statusWatcher.cancel()
-            } catch is CancellationError {
-                if let core = createdCore {
-                    await core.stop()
-                }
-            } catch {
-                if let core = createdCore {
-                    await core.stop()
-                }
-                if self.runToken == myToken {
-                    self.errorMessage = Self.startupError(error)
+        runner.start { [self] run in
+            let core = try await AFPServerCore(config: config, volumes: serverVolumes, ioFactory: ioFactory)
+            run.onStop { await core.stop() }
+            await core.setSessionObserver { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    let sessions = await core.sessions()
+                    guard let self, run.isWanted else { return }
+                    self.connectedSessions = sessions
+                    self.connectedClients = sessions.count
                 }
             }
+            try run.checkWanted()
+            serverCore = core
+            onServerStateChanged?(core)
+            startedAt = Date()
+            boundInterface = interfaceName
+            boundAddress = useAppleTalk ? "\(net).\(node).250" : "—"
 
-            guard self.runToken == myToken else { return }
-            self.resetRunState()
-            if self.errorMessage.isEmpty {
-                self.statusMessage = "AppleShare is off."
+            // `start` returns when the server has ended.
+            let serving = Task { try await core.start() }
+            run.onStop { serving.cancel() }
+            guard await core.waitUntilListening() else { return try await serving.value }
+            let slp = await core.isSLPActive
+            let actualPort = tcpEnabled ? (await core.boundTCPPort ?? parsedTCPPort) : 0
+            try run.checkWanted()
+            isStarting = false
+            isRunning = true
+            slpActive = slp
+            boundTCPPort = actualPort
+            if tcpEnabled {
+                let host = DSINetworkAddressHelper.localIPv4Addresses().first ?? "127.0.0.1"
+                boundTCPAddress = actualPort == 548 ? host : "\(host):\(actualPort)"
+            }
+            if tcpEnabled && useAppleTalk {
+                statusMessage = "Sharing \"\(name)\" on \(ifaceLabel) & TCP/IP (\(boundTCPAddress))"
+            } else if tcpEnabled {
+                statusMessage = "Sharing \"\(name)\" on TCP/IP (\(boundTCPAddress))"
             } else {
-                self.statusMessage = "AppleShare stopped."
+                statusMessage = "Sharing \"\(name)\" on \(ifaceLabel)"
             }
+            try await serving.value
+        } ended: { [self] error in
+            showEnded(error.map { StartProblem(Self.startupError($0)) })
         }
     }
 

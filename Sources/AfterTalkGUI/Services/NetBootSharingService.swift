@@ -140,6 +140,8 @@ final class NetBootSharingService {
     /// Activity up to this time is hidden, because the user cleared the list.
     private(set) var clearedActivityBefore: Date?
 
+    let runner = ServiceRunner()
+    /// What runs on this platform, while it runs.
     var platformRuntime: AnyObject?
 
     var resolvedImagesDirectoryURL: URL {
@@ -505,7 +507,7 @@ final class NetBootSharingService {
     func clearDemo() {
         isRunning = false
         isStarting = false
-        clearConnectionStatus()
+        showStopped()
         bsdpListCount = 0
         bsdpSelectCount = 0
         netBoot1Count = 0
@@ -519,8 +521,21 @@ final class NetBootSharingService {
         statusMessage = "NetBoot Server is off."
     }
 
-    /// Forget the ports, addresses and clients of a server that no longer runs.
-    func clearConnectionStatus() {
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
+        statusMessage = runner.isActive ? "Stopping NetBoot Server..." : "NetBoot Server is off."
+        showStopped()
+        runner.stop { [self] in statusMessage = "NetBoot Server is off." }
+    }
+
+    /// Forgets the ports, addresses and clients of a server that no longer runs.
+    func showStopped() {
+        platformRuntime = nil
+        isStarting = false
+        isRunning = false
         boundTFTPPort = nil
         boundBSDPPort = nil
         boundAFPPort = nil

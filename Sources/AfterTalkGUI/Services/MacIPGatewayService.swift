@@ -25,8 +25,7 @@ final class MacIPGatewayService {
         ]
     )
 
-    var runToken: UInt64 = 0
-    var pendingStopTask: Task<Void, Never>?
+    private let runner = ServiceRunner()
 
     @State var gatewayName: String = MacIPGatewayConfiguration.Defaults.gatewayName
     @State var selectedInterface: String = ""
@@ -64,8 +63,6 @@ final class MacIPGatewayService {
     @State var totalBytesRx: UInt64 = 0
     @State var totalBytesTx: UInt64 = 0
 
-    var platformRuntime: AnyObject?
-    var gatewayTask: Task<Void, Never>?
 
     init() {
         self.dnsServer = SystemDNSResolver.defaultDNSServer().description
@@ -127,7 +124,61 @@ final class MacIPGatewayService {
         Self.settings.load(into: self)
     }
 
-    // Platform lifecycle lives in `Backends/MacIP+Native.swift` and `WASI/Backends/MacIP+WASI.swift`.
+    // `start` lives in `Backends/MacIP+Native.swift` and `WASI/Backends/MacIP+WASI.swift`.
+
+    /// Runs a gateway until the service is stopped.
+    ///
+    /// - Parameter serve: Starts the gateway, calls `showStarted`
+    ///   and returns when the run is over.
+    func run(
+        gatewayIP: IPv4Address,
+        startingStatus: String,
+        serve: @escaping @MainActor (ServiceRunner.Run) async throws -> Void
+    ) {
+        isStarting = true
+        gatewayIPDisplay = gatewayIP.description
+        statusMessage = startingStatus
+        runner.start(serve) { [self] error in
+            showStopped()
+            if let error {
+                errorMessage = PlatinumForm.friendlyError(error)
+            }
+            statusMessage = errorMessage.isEmpty ? "MacIP Gateway is off." : "MacIP Gateway stopped."
+        }
+    }
+
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
+        statusMessage = runner.isActive ? "Stopping MacIP Gateway..." : "MacIP Gateway is off."
+        showStopped()
+        runner.stop { [self] in statusMessage = "MacIP Gateway is off." }
+    }
+
+    func showStarted(address: AppleTalkAddress, gatewayIP: IPv4Address, interface: String, status: String) {
+        isStarting = false
+        isRunning = true
+        boundInterface = interface
+        boundAddress = "\(address.network).\(address.node).\(address.socket)"
+        gatewayIPDisplay = gatewayIP.description
+        statusMessage = status
+    }
+
+    private func showStopped() {
+        isStarting = false
+        isRunning = false
+        boundInterface = ""
+        boundAddress = ""
+        leases = []
+        activeTCPConnections = 0
+        activeUDPFlows = 0
+        totalPacketsRx = 0
+        totalPacketsTx = 0
+        totalBytesRx = 0
+        totalBytesTx = 0
+    }
 
     func applySnapshot(_ snap: MacIPGatewaySnapshot) {
         leases = snap.leases
