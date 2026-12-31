@@ -559,6 +559,17 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         self.remoteAFPConfig = (kind == .remoteAFP) ? remoteAFPConfig : nil
     }
 
+    /// Who may open the volume, and whether guests may change files on it.
+    ///
+    /// - Parameter serverReadOnly: Whether the server allows no changes on any volume.
+    public func access(allowGuest: Bool, serverReadOnly: Bool = false) -> AFPVolumeAccess {
+        AFPVolumeAccess(
+            guestAllowed: allowGuest,
+            guestReadOnly: serverReadOnly || isReadOnly || isDiskImage || guestReadOnly,
+            p2pAudience: p2pAudience
+        )
+    }
+
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)

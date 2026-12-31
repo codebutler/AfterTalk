@@ -105,49 +105,6 @@ public enum DaemonServiceConfigParser {
 
     // MARK: 1. AFP Server
 
-    public struct ParsedAFPVolumeSpec: Sendable, Equatable {
-        public let localPath: String
-        public let name: String
-        public let kind: AFPSharedVolumeKind
-        public let readOnly: Bool
-        public let isTimeMachineTarget: Bool
-        public let quotaMegabytes: UInt64?
-        public let legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
-        public let autoRestoreTypeCreator: Bool
-        public let remoteAFPConfig: RemoteAFPProxyConfig?
-        /// Whether guests may change files. `false` unless the owner asks for it with `guest_write`.
-        public let guestWrite: Bool
-
-        /// Whether guests get read-only access, given the volume's own access mode.
-        public var guestReadOnly: Bool { readOnly || !guestWrite }
-        public var isDiskImage: Bool { kind == .diskImage }
-        public var isRemoteAFP: Bool { kind == .remoteAFP }
-
-        public init(
-            localPath: String,
-            name: String,
-            kind: AFPSharedVolumeKind = .folder,
-            readOnly: Bool = false,
-            isTimeMachineTarget: Bool = false,
-            quotaMegabytes: UInt64? = nil,
-            legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
-            autoRestoreTypeCreator: Bool = false,
-            remoteAFPConfig: RemoteAFPProxyConfig? = nil,
-            guestWrite: Bool = false
-        ) {
-            self.guestWrite = guestWrite
-            self.localPath = localPath
-            self.name = name
-            self.kind = kind
-            self.readOnly = (kind == .diskImage) ? true : readOnly
-            self.isTimeMachineTarget = (kind != .folder) ? false : (isTimeMachineTarget && !readOnly)
-            self.quotaMegabytes = (kind != .folder) ? nil : quotaMegabytes
-            self.legacyVolumeSizeCap = legacyVolumeSizeCap
-            self.autoRestoreTypeCreator = (kind != .folder) ? false : autoRestoreTypeCreator
-            self.remoteAFPConfig = (kind == .remoteAFP) ? remoteAFPConfig : nil
-        }
-    }
-
     /// Settings of an AFP server that apply to each volume that does not set its own.
     public struct AFPVolumeDefaults: Sendable {
         var readOnly = false
@@ -181,12 +138,13 @@ public enum DaemonServiceConfigParser {
 
     /// Reads one volume: a folder, a disk image, or a volume of another AFP server.
     ///
-    /// The name of a folder or disk image is empty when the configuration has none.
+    /// The name of a folder or disk image is empty when the configuration has none. The result can
+    /// hold the passwords for another server; saving it leaves them out.
     public static func parseVolume(
         _ obj: [String: DaemonValue],
         defaults: AFPVolumeDefaults = AFPVolumeDefaults(),
         secrets: ServiceSecretSource
-    ) throws -> ParsedAFPVolumeSpec {
+    ) throws -> AFPSharedVolumeConfig {
         let explicitKind = obj["kind"]?.stringValue?.lowercased()
         if explicitKind == "remote_afp" || explicitKind == "proxy" || obj["host"] != nil || obj["url"] != nil {
             return try parseProxyVolumeValue(.object(obj), defaults: defaults, secrets: secrets)
@@ -211,16 +169,17 @@ public enum DaemonServiceConfigParser {
         } else {
             defaults.quotaMegabytes
         }
-        return ParsedAFPVolumeSpec(
-            localPath: path,
+        let isReadOnly = obj["read_only"]?.boolValue ?? defaults.readOnly
+        return AFPSharedVolumeConfig(
             name: nonBlank(obj["name"]) ?? "",
+            path: path,
             kind: isDiskImage ? .diskImage : .folder,
-            readOnly: obj["read_only"]?.boolValue ?? defaults.readOnly,
-            isTimeMachineTarget: obj["time_machine"]?.boolValue ?? defaults.timeMachine,
+            isReadOnly: isReadOnly,
+            isTimeMachineTarget: !isReadOnly && (obj["time_machine"]?.boolValue ?? defaults.timeMachine),
             quotaMegabytes: quota,
             legacyVolumeSizeCap: try legacyVolumeCap(obj["legacy_volume_cap"]) ?? defaults.legacyVolumeSizeCap,
             autoRestoreTypeCreator: obj["fix_a_fork"]?.boolValue ?? defaults.autoRestoreTypeCreator,
-            guestWrite: obj["guest_write"]?.boolValue ?? defaults.guestWrite
+            guestReadOnly: !(obj["guest_write"]?.boolValue ?? defaults.guestWrite)
         )
     }
 
@@ -236,19 +195,19 @@ public enum DaemonServiceConfigParser {
         _ value: DaemonValue,
         defaults: AFPVolumeDefaults = AFPVolumeDefaults(),
         secrets: ServiceSecretSource
-    ) throws -> ParsedAFPVolumeSpec {
+    ) throws -> AFPSharedVolumeConfig {
         if let rawURL = value.stringValue, !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             do {
                 var parsed = try RemoteAFPProxyConfig.parse(rawURL)
                 if defaults.readOnly { parsed.isReadOnly = true }
-                return ParsedAFPVolumeSpec(
-                    localPath: parsed.formattedURL(includeCredentials: false),
+                return AFPSharedVolumeConfig(
                     name: parsed.effectiveDisplayName,
+                    path: parsed.formattedURL(includeCredentials: false),
                     kind: .remoteAFP,
-                    readOnly: parsed.isReadOnly,
+                    isReadOnly: parsed.isReadOnly,
                     legacyVolumeSizeCap: defaults.legacyVolumeSizeCap,
                     remoteAFPConfig: parsed,
-                    guestWrite: defaults.guestWrite
+                    guestReadOnly: !defaults.guestWrite
                 )
             } catch {
                 throw DaemonError.invalidArgument("Invalid proxy_volumes URL '\(rawURL)': \(error.localizedDescription)")
@@ -287,14 +246,14 @@ public enum DaemonServiceConfigParser {
             if let allowCleartext = obj["allow_cleartext_password"]?.boolValue {
                 parsed.allowCleartextPassword = allowCleartext
             }
-            return ParsedAFPVolumeSpec(
-                localPath: parsed.formattedURL(includeCredentials: false),
+            return AFPSharedVolumeConfig(
                 name: parsed.effectiveDisplayName,
+                path: parsed.formattedURL(includeCredentials: false),
                 kind: .remoteAFP,
-                readOnly: parsed.isReadOnly,
+                isReadOnly: parsed.isReadOnly,
                 legacyVolumeSizeCap: legacyCap,
                 remoteAFPConfig: parsed,
-                guestWrite: guestWrite
+                guestReadOnly: !guestWrite
             )
         }
 
@@ -329,20 +288,20 @@ public enum DaemonServiceConfigParser {
             isReadOnly: isReadOnly,
             allowCleartextPassword: obj["allow_cleartext_password"]?.boolValue
         )
-        return ParsedAFPVolumeSpec(
-            localPath: proxyCfg.formattedURL(includeCredentials: false),
+        return AFPSharedVolumeConfig(
             name: proxyCfg.effectiveDisplayName,
+            path: proxyCfg.formattedURL(includeCredentials: false),
             kind: .remoteAFP,
-            readOnly: proxyCfg.isReadOnly,
+            isReadOnly: proxyCfg.isReadOnly,
             legacyVolumeSizeCap: legacyCap,
             remoteAFPConfig: proxyCfg,
-            guestWrite: guestWrite
+            guestReadOnly: !guestWrite
         )
     }
 
     public struct ParsedAFPServerConfig: Sendable {
         public let config: AFPServerConfig
-        public let volumes: [ParsedAFPVolumeSpec]
+        public let volumes: [AFPSharedVolumeConfig]
         public let primaryAuthUser: String?
         public let primaryAuthPassword: String
         public let allowChangePassword: Bool
@@ -409,7 +368,7 @@ public enum DaemonServiceConfigParser {
             throw DaemonError.invalidArgument("Invalid tcp_uams list.")
         }
 
-        var parsedVolumes: [ParsedAFPVolumeSpec] = []
+        var parsedVolumes: [AFPSharedVolumeConfig] = []
         if let volArray = cfg["volumes"]?.arrayValue {
             for v in volArray {
                 guard let obj = v.objectValue else {
@@ -427,21 +386,21 @@ public enum DaemonServiceConfigParser {
             for entry in imageArray {
                 if let str = entry.stringValue, !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let (imgPath, explicitName) = AFPVolumeFactory.parseImageSpec(str)
-                    parsedVolumes.append(ParsedAFPVolumeSpec(
-                        localPath: DaemonConfigStore.expandPath(imgPath),
+                    parsedVolumes.append(AFPSharedVolumeConfig(
                         name: explicitName ?? "",
+                        path: DaemonConfigStore.expandPath(imgPath),
                         kind: .diskImage,
-                        readOnly: true
+                        isReadOnly: true
                     ))
                 } else if let obj = entry.objectValue,
                           let rawPath = obj["image_path"]?.stringValue ?? obj["local_path"]?.stringValue ?? obj["path"]?.stringValue,
                           !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let volName = obj["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    parsedVolumes.append(ParsedAFPVolumeSpec(
-                        localPath: DaemonConfigStore.expandPath(rawPath),
+                    parsedVolumes.append(AFPSharedVolumeConfig(
                         name: volName,
+                        path: DaemonConfigStore.expandPath(rawPath),
                         kind: .diskImage,
-                        readOnly: true
+                        isReadOnly: true
                     ))
                 } else {
                     throw DaemonError.invalidArgument("Each entry in config.images must be a file path string or {image_path|path, name?}.")
