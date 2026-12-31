@@ -2251,7 +2251,7 @@ public struct NetBootProtocolResponder: Sendable {
             giaddr: request.giaddr,
             chaddr: request.chaddr,
             sname: serverName,
-            file: image.booterTFTPPath,
+            file: image.booterPath(for: "ppc"),
             hasDHCPMagicCookie: true,
             options: options
         )

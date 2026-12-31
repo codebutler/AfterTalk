@@ -141,9 +141,15 @@ struct MulticastMembership {
         #endif
         address.sin_family = sa_family_t(AF_INET)
         address.sin_addr = group
+        #if canImport(Darwin)
+        unsafe withUnsafeMutableBytes(of: &request.gr_group) { target in
+            unsafe withUnsafeBytes(of: address) { unsafe target.copyMemory(from: $0) }
+        }
+        #else
         withUnsafeMutableBytes(of: &request.gr_group) { target in
             withUnsafeBytes(of: address) { unsafe target.copyMemory(from: $0) }
         }
+        #endif
         return unsafe setsockopt(fd, Int32(IPPROTO_IP), option, &request, socklen_t(MemoryLayout<group_req>.size)) == 0
     }
 }

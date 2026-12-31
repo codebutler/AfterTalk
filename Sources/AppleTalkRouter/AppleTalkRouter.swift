@@ -664,8 +664,15 @@ public actor AppleTalkRouter {
                 deletedEntries.append(entry)
             }
         }
+        if restoreExteriorRoutes() {
+            // An outside peer's route took the place of one that was still in the table, but bad.
+            for entry in routingTable.entries where exteriorPorts.contains(entry.portID) {
+                guard let old = preEntriesByRange[entry.networkRange], !exteriorPorts.contains(old.portID),
+                      !deletedRanges.contains(entry.networkRange) else { continue }
+                deletedEntries.append(old)
+            }
+        }
         if !deletedEntries.isEmpty {
-            restoreExteriorRoutes()
             // Validity aging only ever deletes indirect RTMP routes (distance > 0; Inside AppleTalk
             // 2nd Ed., Ch. 5 p. 5-23), so pushExteriorDeletion forwards ND updates to AURP peers
             // while never pushing indirect route events to directly-connected-only P2P ports.
@@ -1384,7 +1391,7 @@ public actor AppleTalkRouter {
             for added in delta.added {
                 zit.ensureNetwork(added)
             }
-            if !delta.removed.isEmpty { restoreExteriorRoutes() }
+            restoreExteriorRoutes()
             if !delta.added.isEmpty {
                 let targetAddr = AppleTalkAddress(network: rtmp.header.routerNet, node: rtmp.header.routerNode, socket: ZIPConstants.socket)
                 await sendZIPQuery(for: delta.added.map(\.start), outPort: packet.portID, target: .unicast(targetAddr))
@@ -2250,7 +2257,7 @@ public actor AppleTalkRouter {
         }
     }
 
-    /// Installs the routes that exterior peers offer to networks which no longer have one.
+    /// Installs the routes that exterior peers offer to networks which no longer have a usable one.
     ///
     /// The table holds one route per network, so an offer that is not the shortest is refused or
     /// replaced (*Inside AppleTalk, 2nd Ed.*, Ch. 5, p. 5-25). An RTMP router offers its table
@@ -2259,16 +2266,20 @@ public actor AppleTalkRouter {
     /// - Returns: Whether a route was installed.
     @discardableResult
     private func restoreExteriorRoutes() -> Bool {
+        guard exteriorReports.contains(where: { !$0.value.isEmpty }) else { return false }
+        let usable = Set(routingTable.entries.lazy.filter { !$0.state.isBad }.map(\.networkRange))
         let offers = portOrder
             .filter { activePorts[$0] != nil }
             .flatMap { portID in (exteriorReports[portID] ?? [:]).values.map { (portID: portID, report: $0) } }
+            .filter { !usable.contains(AppleTalkNetworkRange(start: $0.report.route.rangeStart, end: $0.report.route.rangeEnd)) }
             .sorted { ($0.report.route.distance, $0.report.route.rangeStart) < ($1.report.route.distance, $1.report.route.rangeStart) }
         var restored = false
         for (portID, report) in offers {
             let range = AppleTalkNetworkRange(start: report.route.rangeStart, end: report.route.rangeEnd)
-            guard routingTable.entry(forExactRange: range) == nil else { continue }
+            // The nearest offer comes first.
+            if let entry = routingTable.entry(forExactRange: range), !entry.state.isBad { continue }
             installExteriorRoute(report.route, portID: portID, zones: report.zones)
-            if routingTable.entry(forExactRange: range) != nil { restored = true }
+            if routingTable.entry(forExactRange: range)?.portID == portID { restored = true }
         }
         return restored
     }

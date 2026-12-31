@@ -98,6 +98,8 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     private var stats = AppleTalkNode.Statistics()
     /// Asks a router that came up later for the zone, and moves into its network range.
     private var routerFollower: Task<Void, Never>?
+    /// The socket that asks the router. Its answer does not mean that somebody uses this node.
+    private var routerProbeSocket: UInt8?
     /// When a socket last got a datagram sent to this node alone.
     private var lastUnicast: ContinuousClock.Instant?
 
@@ -458,10 +460,12 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     /// Asks for the zone, then moves. What does not work out is tried again at the next RTMP Data.
     private func follow(_ range: AppleTalkNetworkRange) async {
         if lock.withLock({ learnedZone == nil }), let socket = try? openSocket() {
+            lock.withLock { routerProbeSocket = socket.number }
             let router = await AppleTalkZoneDiscovery.probeRouter(
                 io: socket, replySocket: socket.number, timeout: options.routerProbeTimeout
             )
             socket.closeNow()
+            lock.withLock { routerProbeSocket = nil }
             guard !Task.isCancelled, let router, let zone = router.defaultZone, router.networkRange == range else { return }
             if let ethernet = io as? LocalAppleTalkService {
                 await ethernet.setRouter(router, expiresAfter: AppleTalkNode.routerLifetime)
@@ -502,7 +506,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
                     return nil
                 }
                 stats.routed += 1
-                if datagram.destinationNode != 0xFF { lastUnicast = .now }
+                if datagram.destinationNode != 0xFF, number != routerProbeSocket { lastUnicast = .now }
                 return socket.queue
             case .drop:
                 stats.filtered += 1

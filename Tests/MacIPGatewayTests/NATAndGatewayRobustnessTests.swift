@@ -482,6 +482,33 @@ struct NATAndGatewayRobustnessTests {
         try await stranger.close()
     }
 
+    @Test("A large UDP reply arrives whole", arguments: [2_049, 8_192, 60_000])
+    func largeUDPReply(size: Int) async throws {
+        final class Server: ChannelInboundHandler, @unchecked Sendable {
+            typealias InboundIn = AddressedEnvelope<ByteBuffer>
+            typealias OutboundOut = AddressedEnvelope<ByteBuffer>
+            let size: Int
+            init(size: Int) { self.size = size }
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                let reply = ByteBuffer(repeating: 7, count: size)
+                context.writeAndFlush(
+                    wrapOutboundOut(AddressedEnvelope(remoteAddress: unwrapInboundIn(data).remoteAddress, data: reply)), promise: nil
+                )
+            }
+        }
+        let server = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelInitializer { $0.pipeline.addHandler(Server(size: size)) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let port = UInt16(server.localAddress!.port!)
+        let harness = await Harness(ports: [port])
+        await harness.sendUDP(to: port, "question")
+        let reply = try #require(try await harness.outbox.next())
+        let udp = try #require(UDPPacket.parse(reply.payload, sourceIP: reply.source, destinationIP: reply.destination, validateChecksum: true))
+        #expect(udp.payload == Data(repeating: 7, count: size))
+        await harness.nat.stop()
+        try await server.close()
+    }
+
     // MARK: - Host access
 
     @Test("Only AfterTalk's own ports are reachable on the host, and no host-only address is")
