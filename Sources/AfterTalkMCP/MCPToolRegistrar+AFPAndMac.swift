@@ -13,6 +13,7 @@ import MCP
 extension MCPToolRegistrar {
     static func registerAFPAndMac(_ ctx: Context) async {
         let backend = ctx.backend
+        let standalone = ctx.standalone
 
         await ctx.add(Tool(
             name: "afp_connect",
@@ -56,7 +57,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            let val = try await backend.changeAFPPassword(
+            let val = try await standalone.changeAFPPassword(
                 savedServer: args["saved_server"]?.stringValue,
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 username: try reqString(args, "username"),
@@ -76,7 +77,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.nonDestructive, .idempotent, .closedWorld]
         )) { args, _ in
-            MCPValueCodec.result(try await backend.disconnectAFP(sessionID: try reqString(args, "session_id")))
+            MCPValueCodec.result(try await standalone.disconnectAFP(sessionID: try reqString(args, "session_id")))
         }
 
         await ctx.add(Tool(
@@ -93,7 +94,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
-            let val = try await backend.manageVolumes(
+            let val = try await standalone.manageVolumes(
                 sessionID: try reqString(args, "session_id"),
                 action: try reqString(args, "action"),
                 volume: args["volume"]?.stringValue,
@@ -115,7 +116,7 @@ extension MCPToolRegistrar {
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
             let target = try resolveFileTargetArg(args)
-            return MCPValueCodec.result(try await backend.listFiles(
+            return MCPValueCodec.result(try await standalone.listFiles(
                 target: target,
                 includeHidden: args["include_hidden"]?.boolValue ?? false
             ))
@@ -134,7 +135,7 @@ extension MCPToolRegistrar {
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
             let target = try resolveFileTargetArg(args)
-            return MCPValueCodec.result(try await backend.statFile(
+            return MCPValueCodec.result(try await standalone.statFile(
                 target: target,
                 includeRecursiveSize: args["include_recursive_size"]?.boolValue ?? false
             ))
@@ -156,7 +157,7 @@ extension MCPToolRegistrar {
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
             let target = try resolveFileTargetArg(args)
-            return MCPValueCodec.result(try await backend.readFile(
+            return MCPValueCodec.result(try await standalone.readFile(
                 target: target,
                 fork: args["fork"]?.stringValue ?? "data",
                 encoding: args["encoding"]?.stringValue ?? "auto",
@@ -184,7 +185,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.writeFile(
+            MCPValueCodec.result(try await standalone.writeFile(
                 sessionID: try reqString(args, "session_id"),
                 volume: args["volume"]?.stringValue,
                 path: try reqString(args, "path"),
@@ -221,7 +222,7 @@ extension MCPToolRegistrar {
             let reporter: MCPProgressReporter = { progress, total, message in
                 try? await handlerCtx.reportProgress(progress, total: total, message: message)
             }
-            return MCPValueCodec.result(try await backend.transferFile(
+            return MCPValueCodec.result(try await standalone.transferFile(
                 source: src,
                 destination: dst,
                 preserveMetadata: args["preserve_metadata"]?.boolValue ?? true,
@@ -248,7 +249,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.destructive, .openWorld]
         ), mutating: true) { args, _ in
-            MCPValueCodec.result(try await backend.manageEntry(
+            MCPValueCodec.result(try await standalone.manageEntry(
                 sessionID: try reqString(args, "session_id"),
                 action: try reqString(args, "action"),
                 path: try reqString(args, "path"),
@@ -279,7 +280,7 @@ extension MCPToolRegistrar {
         }) { args, _ in
             let action = try reqString(args, "action")
             let target = try resolveFileTargetArg(args, allowRootDefault: action == "query_dtdb")
-            return MCPValueCodec.result(try await backend.macMetadata(
+            return MCPValueCodec.result(try await standalone.macMetadata(
                 action: action,
                 target: target,
                 fileType: args["file_type"]?.stringValue,
@@ -300,7 +301,7 @@ extension MCPToolRegistrar {
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
             let target = try resolveFileTargetArg(args)
-            return MCPValueCodec.result(try await backend.listResources(
+            return MCPValueCodec.result(try await standalone.listResources(
                 target: target,
                 resourceType: args["resource_type"]?.stringValue
             ))
@@ -329,7 +330,7 @@ extension MCPToolRegistrar {
                   idInt >= Int(Int16.min), idInt <= Int(Int16.max) else {
                 throw AfterTalkMCPError.invalidArgument("'resource_id' must be a valid Int16.")
             }
-            let (payload, media) = try await backend.readResource(
+            let (payload, media) = try await standalone.readResource(
                 target: target,
                 resourceType: rType,
                 resourceID: Int16(idInt),
@@ -353,14 +354,14 @@ extension MCPToolRegistrar {
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
             let target = try? resolveFileTargetArg(args)
-            let (payload, pngData) = try await backend.getIcon(
+            let (payload, pngData) = try await standalone.getIcon(
                 target: target,
                 sessionID: args["session_id"]?.stringValue,
                 creator: args["creator"]?.stringValue,
                 fileType: args["file_type"]?.stringValue,
                 size: args["size"]?.intValue ?? 32
             )
-            return MCPValueCodec.result(payload, extraContent: [.image(pngData, mimeType: "image/png")])
+            return MCPValueCodec.result(payload, png: pngData)
         }
 
         await ctx.add(Tool(
@@ -381,7 +382,7 @@ extension MCPToolRegistrar {
             guard let src = try decodeOpt(FileTarget.self, args["source"]) else {
                 throw AfterTalkMCPError.invalidArgument("'source' must be a valid FileTarget.")
             }
-            return MCPValueCodec.result(try await backend.encodeArchive(
+            return MCPValueCodec.result(try await standalone.encodeArchive(
                 source: src,
                 outputLocalPath: try reqString(args, "output_local_path"),
                 format: try reqString(args, "format"),
@@ -423,7 +424,7 @@ extension MCPToolRegistrar {
             let maxBytes = args["max_total_bytes"]?.intValue.map(Int64.init)
                 ?? ClassicMacUnpackOptions.defaultOptions.maxTotalBytes
             let maxFiles = args["max_file_count"]?.intValue ?? ClassicMacUnpackOptions.defaultOptions.maxFileCount
-            return MCPValueCodec.result(try await backend.unpackArchive(
+            return MCPValueCodec.result(try await standalone.unpackArchive(
                 source: src,
                 destination: dst,
                 maxDepth: maxDepth,
@@ -456,7 +457,7 @@ extension MCPToolRegistrar {
             annotations: [.readOnly, .openWorld]
         )) { args, _ in
             let target = try resolveFileTargetArg(args)
-            let (payload, media) = try await backend.decodeMedia(
+            let (payload, media) = try await standalone.decodeMedia(
                 target: target,
                 format: args["format"]?.stringValue ?? "auto",
                 cardIndex: args["card_index"]?.intValue ?? 1,

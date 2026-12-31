@@ -9,9 +9,7 @@ public import MCP
 
 /// Registers guided Classic Mac MCP prompts on `MCP.Server`.
 public enum MCPPromptRegistrar {
-    public static func registerAll(on server: Server, backend: any AfterTalkMCPBackend) async {
-        _ = backend
-
+    public static func registerAll(on server: Server) async {
         await server.addPrompt(Prompt(
             name: "explore_appletalk_network",
             title: "Explore AppleTalk Network",
