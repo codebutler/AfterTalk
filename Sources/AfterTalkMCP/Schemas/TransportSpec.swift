@@ -121,6 +121,8 @@ public struct CredentialRef: Codable, Equatable, Sendable {
             // Tool calls reject such a name earlier (`validatePasswordSources()`).
             return (user, Self.environmentPassword(named: envName) ?? "", false)
         }
+        // `env` names the source; a saved password may be out of date.
+        if lowerMode == "env" { return (user, defaultEnvironmentPassword ?? "", false) }
         guard MCPStoredSecrets.areAllowed else { return (user, "", false) }
         if let key = serverKey {
             #if os(macOS)
@@ -132,7 +134,7 @@ public struct CredentialRef: Codable, Equatable, Sendable {
                 return (user, saved, false)
             }
         }
-        return (user, defaultEnvironmentPassword ?? "", false)
+        return (user, "", false)
     }
 
     /// `AFTERTALK_PASSWORD`, only when the caller asked for it with mode `env`.

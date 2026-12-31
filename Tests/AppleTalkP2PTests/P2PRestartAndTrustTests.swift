@@ -167,6 +167,27 @@ struct P2PRestartAndTrustTests {
         await bensNode.stop()
     }
 
+    @Test("A request that another program could not send is sent by the running node")
+    func requestFromOutside() async throws {
+        let folder = try makeTempDir("outside-request")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("p2p_trust.json")
+        let neighbourhood = Neighbourhood()
+        let anna = try NodeIdentity(), ben = try NodeIdentity()
+        let bensStore = TrustStore(storageURL: nil)
+        let annasNode = neighbourhood.node(anna, TrustStore(storageURL: file), "Anna")
+        let bensNode = neighbourhood.node(ben, bensStore, "Ben")
+        await annasNode.start()
+
+        // What `aft p2p trust` leaves behind when the peer is offline: its keys are not known yet.
+        _ = TrustStore(storageURL: file).recordOutgoingRequest(peerID: ben.peerID, displayName: "Ben")
+        try await Task.sleep(for: .seconds(2))
+        await bensNode.start()
+        #expect(await eventually { !bensStore.incomingRequests.isEmpty })
+        await annasNode.stop()
+        await bensNode.stop()
+    }
+
     @Test("A command that only sends a message does not take over the running node's links")
     func nodeWithoutLinks() async throws {
         let neighbourhood = Neighbourhood()

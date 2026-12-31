@@ -111,11 +111,15 @@ extension StandaloneMCPBackend {
         do {
             var outcome = mounted.makeAsyncIterator()
             guard try await outcome.next() != nil else {
+                try Task.checkCancellation()
                 throw AfterTalkMCPError.operationFailed("The volume was unmounted before the mount had finished.")
             }
         } catch {
             managed.noticeTask?.cancel()
-            await fuseMountEnded(at: resolvedMP, session: fuseSession)
+            // When the caller gave up, `fusermount3` may still be running. The task then unmounts what it
+            // mounted, and ends with `fuseMountEnded`, so nothing stays behind.
+            task.cancel()
+            await task.value
             throw error
         }
         return .object([

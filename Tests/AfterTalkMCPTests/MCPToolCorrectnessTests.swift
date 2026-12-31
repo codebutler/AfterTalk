@@ -184,12 +184,33 @@ struct MCPToolCorrectnessTests {
         (Array("x😀".utf8.dropLast()), "x"), (Array("😀y".utf8.dropFirst()), "y"), ([], ""),
     ])
     func cutText(bytes: [UInt8], text: String) {
-        #expect(MCPArgument.utf8Text(inWindow: Data(bytes)) == text)
+        #expect(MCPArgument.utf8Text(inWindow: Data(bytes))?.text == text)
+    }
+
+    @Test("Text read piece by piece is complete", arguments: [1, 4, 5, 7])
+    func pagedText(length: Int) async throws {
+        let text = "aéz x😀y ünï"
+        let folder = try makeTempDir("paged-text")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("text.txt")
+        try Data(text.utf8).write(to: file)
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone, allowedLocalRoots: [folder.path]))
+        var read = "", offset = 0
+        while offset < text.utf8.count {
+            let piece = try await backend.readFile(
+                target: .local(path: file.path), fork: "data", encoding: "utf8", offset: offset, length: length
+            )
+            read += piece.objectValue?["text"]?.stringValue ?? ""
+            let count = try #require(piece.objectValue?["bytes_read"]?.intValue)
+            try #require(count > 0)
+            offset += count
+        }
+        #expect(read == text)
     }
 
     @Test("MacRoman bytes are not taken for cut UTF-8", arguments: [[0x8E], [0x61, 0x8E, 0x62], [0x61, 0xFF], [0x61, 0xC9, 0x20]])
     func notUTF8(bytes: [UInt8]) {
-        #expect(MCPArgument.utf8Text(inWindow: Data(bytes))?.contains { !$0.isASCII } != true)
+        #expect(MCPArgument.utf8Text(inWindow: Data(bytes))?.text.contains { !$0.isASCII } != true)
     }
 
     @Test("Settings apply before the node starts")

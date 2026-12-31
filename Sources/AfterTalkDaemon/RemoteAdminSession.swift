@@ -898,7 +898,7 @@ public actor LocalAdminControlServer {
         // tunnels, so each has its own task.
         await withTaskGroup(of: Void.self) { requests in
             var unfinished = 0
-            while let record = await iterator.next() {
+            receiving: while let record = await iterator.next() {
                 transport.frameConsumed(byteCount: record.count)
                 // An altered, missing or repeated record ends the session.
                 guard let frame = try? client.opener.open(record) else { break }
@@ -911,6 +911,8 @@ public actor LocalAdminControlServer {
                     if unfinished >= maximumConcurrentRequests {
                         await requests.next()
                         unfinished -= 1
+                        // The key may have been revoked while the request waited.
+                        guard await dispatcher.isSessionAuthorized(sessionID) else { break receiving }
                     }
                     unfinished += 1
                     requests.addTask {

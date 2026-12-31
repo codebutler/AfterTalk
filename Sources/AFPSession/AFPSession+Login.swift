@@ -2,7 +2,11 @@
 // AFPSession
 
 public import AFPProtocol
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Utilities
 
 extension AFPSession {

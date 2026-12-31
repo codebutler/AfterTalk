@@ -281,7 +281,14 @@ extension P2PManager {
                     notifCont.yield(.incomingTrustRequest(request))
                 }
             case .outgoing:
-                await subscribePairwise(with: request.peerID)
+                // Unsent, it waits for a relay or for the peer's keys, which the program that added it no
+                // longer listens for.
+                guard request.sentAt == nil,
+                      trustStore.outgoingRequests.contains(where: { $0.id == request.id && $0.sentAt == nil }) else {
+                    await subscribePairwise(with: request.peerID)
+                    continue
+                }
+                try? await signalTrustRequest(request)
             }
         }
         notifCont.yield(.snapshotChanged)

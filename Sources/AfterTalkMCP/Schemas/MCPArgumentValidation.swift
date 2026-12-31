@@ -33,10 +33,11 @@ enum MCPArgument {
     ///
     /// A character has up to three continuation bytes (`10xxxxxx`) after its first byte (RFC 3629, §3), so
     /// at most three bytes are dropped at each end. Returns `nil` when the rest is not UTF-8.
-    static func utf8Text(inWindow bytes: Data) -> String? {
+    /// `unfinishedBytes` is how many were dropped at the end; the next piece should start with them.
+    static func utf8Text(inWindow bytes: Data) -> (text: String, unfinishedBytes: Int)? {
         let start = bytes.prefix(3).prefix { $0 & 0xC0 == 0x80 }.count
         var window = bytes.dropFirst(start)
-        if let text = String(data: window, encoding: .utf8) { return text }
+        if let text = String(data: window, encoding: .utf8) { return (text, 0) }
         guard let last = window.lastIndex(where: { $0 & 0xC0 != 0x80 }), window.endIndex - last <= 3 else { return nil }
         // Only a character that is really unfinished may be dropped.
         let length = switch window[last] {
@@ -46,8 +47,9 @@ enum MCPArgument {
         default: 1
         }
         guard window.endIndex - last < length else { return nil }
+        let unfinished = window.endIndex - last
         window = window[..<last]
-        return String(data: window, encoding: .utf8)
+        return String(data: window, encoding: .utf8).map { ($0, unfinished) }
     }
 
     /// Returns `raw` (or `fallback` when omitted) as a UDP/TCP port. `0` asks for an ephemeral port.

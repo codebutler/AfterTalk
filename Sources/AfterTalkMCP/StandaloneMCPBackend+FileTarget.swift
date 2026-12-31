@@ -203,10 +203,13 @@ extension StandaloneMCPBackend {
         length: Int?
     ) async throws -> Value {
         let isResource = fork.lowercased() == "resource"
-        let maxInline = min(2 * 1024 * 1024, max(1, length ?? (256 * 1024)))
+        let asksForUTF8 = encoding.lowercased() == "utf8"
+        let requested = min(2 * 1024 * 1024, max(1, length ?? (256 * 1024)))
+        // At least one whole UTF-8 character, which has up to four bytes (RFC 3629, §3).
+        let maxInline = asksForUTF8 ? max(4, requested) : requested
         let startOffset = max(0, offset ?? 0)
 
-        let rawData: Data
+        var rawData: Data
         let fileType: String?
 
         switch target {
@@ -246,6 +249,11 @@ extension StandaloneMCPBackend {
             fileType = file.finderInfo.fileType.stringValue
         }
 
+        // More than was asked for is needed only when that holds no whole character.
+        if rawData.count > requested, MCPArgument.utf8Text(inWindow: rawData.prefix(requested))?.text.isEmpty != true {
+            rawData = rawData.prefix(requested)
+        }
+
         let lowerEnc = encoding.lowercased()
         let shouldDecodeText: Bool
         if lowerEnc == "base64" {
@@ -266,8 +274,10 @@ extension StandaloneMCPBackend {
             let decoded: String
             var isUTF8 = false
             if lowerEnc == "utf8", let u = MCPArgument.utf8Text(inWindow: rawData) {
-                decoded = u
+                decoded = u.text
                 isUTF8 = true
+                // A character cut off at the end is left for the next read.
+                out["bytes_read"] = .int(rawData.count - u.unfinishedBytes)
             } else {
                 decoded = MacRomanCodec.decode(rawData) ?? String(decoding: rawData, as: UTF8.self)
             }

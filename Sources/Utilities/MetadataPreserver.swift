@@ -126,7 +126,7 @@ public enum MetadataPreserver {
     /// resource fork and Finder information. A `._` file that is not AppleDouble is not ours and stays.
     public static func removeSidecar(at path: String) throws {
         let sidecar = appleDoubleURL(for: path)
-        guard let data = try? Data(contentsOf: sidecar), data.isEmpty || AppleDouble.parse(data) != nil else { return }
+        guard let data = try? Data(contentsOf: sidecar), AppleDouble.parse(data) != nil else { return }
         try FileManager.default.removeItem(at: sidecar)
     }
 
