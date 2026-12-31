@@ -28,55 +28,6 @@ import Logging
 
 private let a2BootLogger = Logger(label: "com.codebutler.aftertalk.a2boot")
 
-// MARK: - Transport Factory (Shared Across CLI, MCP, and Coordinator)
-
-/// Opens the appropriate `AppleTalkDatagramIO` transport for an AppleTalk interface specification
-/// (`"en0"`, `"vmenet0"`, `"ltoudp[:group[:port]]"`, `"tashtalk:/dev/..."`, `"aurp:..."`).
-public enum A2BootTransportFactory {
-    /// Normalize an interface spec and construct the matching `AppleTalkDatagramIO` instance.
-    public static func makeDatagramIO(for interface: String) -> (io: any AppleTalkDatagramIO, interfaceSpec: String) {
-        let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-
-        if TashTalkConstants.isTashTalkInterface(trimmed),
-           let devPath = TashTalkConstants.parseSpec(trimmed) {
-            let spec = TashTalkConstants.interfaceString(device: devPath)
-            return (TashTalkService(devicePath: devPath), spec)
-        }
-        if lower == "ltoudp" || lower.hasPrefix(LToUDPConstants.interfacePrefix) {
-            let parsed = lower == "ltoudp" ? nil : LToUDPConstants.parseSpec(trimmed)
-            let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
-            let port = parsed?.port ?? LToUDPConstants.defaultPort
-            let spec = LToUDPConstants.interfaceString(group: group, port: port)
-            return (LToUDPService(group: group, port: port), spec)
-        }
-        if lower.hasPrefix(AURPConstants.interfacePrefix),
-           let parsed = AURPConstants.parseSpec(trimmed) {
-            let spec = AURPConstants.interfaceString(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort
-            )
-            return (
-                AURPTunnelService(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
-                ),
-                spec
-            )
-        }
-
-        #if os(macOS)
-        let defaultIface = "en0"
-        #else
-        let defaultIface = "eth0"
-        #endif
-        let effective = trimmed.isEmpty ? defaultIface : trimmed
-        return (LocalAppleTalkService(), effective)
-    }
-}
-
 // MARK: - Shared AppleTalk Datagram Multiplexer (Single Node for a2boot + AFPServer)
 
 /// Multiplexes multiple AppleTalk DDP sockets and a unified NBP Names Information Socket

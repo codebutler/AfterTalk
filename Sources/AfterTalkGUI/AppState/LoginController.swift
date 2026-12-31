@@ -31,7 +31,7 @@ struct AuthenticatedLogin {
 /// What a login needs from the rest of the app.
 @MainActor
 protocol LoginHost: AnyObject {
-    func makeAFPTransport(for selection: ServerSelection) -> any AFPTransport
+    func makeAFPTransport(for selection: ServerSelection) throws -> any AFPTransport
     func savedLogin(for selection: ServerSelection) -> SavedLogin?
     /// The login window is about to open for `selection`.
     func loginWillBegin(for selection: ServerSelection)
@@ -196,7 +196,7 @@ final class LoginController {
     /// `FPGetSrvrInfo` when the login window opens, so that "Change Password..." appears for servers
     /// that advertise `SupportsChgPwd` (`0x0002`, *Inside AppleTalk* p. 13-95 / `ASIP 6.2.0 @ 1006ff9c`).
     private func probeCapabilities(of selection: ServerSelection) {
-        guard let transport = host?.makeAFPTransport(for: selection) else { return }
+        guard let transport = try? host?.makeAFPTransport(for: selection) else { return }
         probeTask = Task { @MainActor [weak self] in
             do {
                 try await transport.connect()
@@ -235,8 +235,10 @@ final class LoginController {
         let generation = connectGeneration
         connectTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let client = AFPClient(transport: host.makeAFPTransport(for: selection))
+            var createdClient: AFPClient?
             do {
+                let client = try AFPClient(transport: host.makeAFPTransport(for: selection))
+                createdClient = client
                 try await client.connect()
                 try self.checkCurrent(generation)
                 if isGuest {
@@ -262,7 +264,7 @@ final class LoginController {
                     volumePassword: self.volumePassword, isGuest: isGuest, savePassword: savePassword
                 ))
             } catch {
-                await client.disconnect()
+                await createdClient?.disconnect()
                 if !(error is CancellationError), self.connectGeneration == generation {
                     self.host?.showError(
                         title: "The connection could not be made.", message: error.localizedDescription
@@ -389,7 +391,7 @@ final class LoginController {
                 if let requiredChangeClient {
                     client = requiredChangeClient
                 } else {
-                    client = AFPClient(transport: host.makeAFPTransport(for: selection))
+                    client = try AFPClient(transport: host.makeAFPTransport(for: selection))
                     ownedClient = client
                     try await client.connect()
                     try Task.checkCancellation()

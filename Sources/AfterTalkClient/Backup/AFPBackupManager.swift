@@ -18,7 +18,7 @@ import Utilities
 /// Closure that opens a connected, logged-in `AFPSession` for a backup job.
 ///
 /// Injectable so tests can supply loopback transports, GUI can use
-/// `PlatformBridge.makeAFPTransport`, and CLI/MCP use `StandaloneServiceFactory`.
+/// `PlatformBridge.makeAFPTransport`, and CLI/MCP use ``AFPBackupManager/sessionOpener(factory:)``.
 public typealias AFPBackupSessionOpener = @Sendable (
     _ job: AFPBackupJobConfig,
     _ credentials: AFPBackupCredentials
@@ -501,81 +501,60 @@ public actor AFPBackupManager {
         #if os(WASI)
         throw AFPBackupError.connectionFailed("Provide a custom sessionOpener on WASI.")
         #else
-        let tx = job.transport
-        let lowerTx = tx.transportType.lowercased()
-        let factory = try makeServiceFactory(mode: .standalone)
-
-        let networkTransport: NetworkTransport
-        let serverAddress: AppleTalkAddress?
-
-        if lowerTx == "tcp" || lowerTx.isEmpty {
-            networkTransport = .tcp(host: tx.host, port: tx.port)
-            serverAddress = nil
-        } else {
-            guard let addr = try? AddressParser.parseAddress(tx.host) else {
-                throw AFPBackupError.invalidConfiguration(
-                    "Invalid AppleTalk address '\(tx.host)'. Expected net.node.socket (e.g. 65280.226.250)."
-                )
-            }
-            serverAddress = addr
-            networkTransport = try AppleTalkDatagramOpener.resolveTransport(
-                interface: tx.interface,
-                transport: lowerTx
-            )
-        }
-
-        let afpTransport = factory.createTransport(
-            transport: networkTransport,
-            serverAddress: serverAddress,
-            localNode: tx.localNode
-        )
-
-        let sessionConfig = AFPSessionConfig(
-            transport: networkTransport,
-            username: job.isGuest ? nil : job.username,
-            password: job.isGuest ? nil : credentials.password,
-            initialVolume: nil,
-            readOnly: true
-        )
-        let session = AFPSession(config: sessionConfig, transport: afpTransport)
-        try await session.connect()
-
-        if let rawUAM = tx.uam?.afpTrimmedASCII(), !rawUAM.isEmpty,
-           let parsedMethod = AFPBackupManager.parseLoginMethod(rawUAM) {
-            if parsedMethod == .guest {
-                try await session.loginGuest()
-            } else {
-                let userBytes = Array(MacRomanCodec.encode(job.username) ?? Data(job.username.utf8))
-                let passStr = credentials.password ?? ""
-                let passBytes = Array(MacRomanCodec.encode(passStr) ?? Data(passStr.utf8))
-                try await session.login(method: parsedMethod, user: userBytes, password: passBytes)
-            }
-        } else if job.isGuest || job.username.afpTrimmedASCII().isEmpty {
-            try await session.loginGuest()
-        } else {
-            try await session.login(username: job.username, password: credentials.password ?? "")
-        }
-
-        return session
+        try await sessionOpener(factory: makeServiceFactory(mode: .standalone))(job, credentials)
         #endif
     }
 
-    private static func parseLoginMethod(_ raw: String) -> AFPLoginMethod? {
-        switch raw.lowercased() {
-        case "guest", "no user authent", "nouserauthent":
-            return .guest
-        case "cleartext", "cleartxt", "cleartxt passwrd", "cleartext password":
-            return .cleartext
-        case "randnum", "randnum exchange":
-            return .randnum
-        case "2way", "2-way", "twoway", "2-way randnum", "2-way randnum exchange":
-            return .twoWayRandnum
-        case "dhcast128", "dhx":
-            return .dhcast128
-        case "dhx2":
-            return .dhx2
-        default:
-            return nil
+    #if !os(WASI)
+    /// An opener that connects through `factory` and logs in as the job says.
+    public static func sessionOpener(factory: any ServiceFactory) -> AFPBackupSessionOpener {
+        { job, credentials in
+            let settings = job.transport
+            let endpoint: AFPServerEndpoint
+            do {
+                endpoint = try AFPServerEndpoint.resolve(
+                    host: settings.host,
+                    port: settings.port,
+                    interface: settings.interface,
+                    transport: settings.transportType.isEmpty ? "tcp" : settings.transportType
+                )
+            } catch {
+                throw AFPBackupError.invalidConfiguration(error.localizedDescription)
+            }
+            let transport = try factory.createTransport(
+                transport: endpoint.transport,
+                serverAddress: endpoint.address,
+                localNode: settings.localNode
+            )
+            let password = credentials.password ?? ""
+            let session = AFPSession(
+                config: AFPSessionConfig(
+                    transport: endpoint.transport,
+                    username: job.isGuest ? nil : job.username,
+                    password: job.isGuest ? nil : credentials.password,
+                    initialVolume: nil,
+                    readOnly: true
+                ),
+                transport: transport
+            )
+            try await session.connect()
+            do {
+                let method = settings.uam.flatMap(AFPLoginMethod.init(name:))
+                if job.isGuest || job.username.afpTrimmedASCII().isEmpty || method == .guest {
+                    try await session.loginGuest()
+                } else if let method {
+                    let userBytes = Array(MacRomanCodec.encode(job.username) ?? Data(job.username.utf8))
+                    let passwordBytes = Array(MacRomanCodec.encode(password) ?? Data(password.utf8))
+                    try await session.login(method: method, user: userBytes, password: passwordBytes)
+                } else {
+                    try await session.login(username: job.username, password: password)
+                }
+            } catch {
+                await session.disconnect()
+                throw error
+            }
+            return session
         }
     }
+    #endif
 }

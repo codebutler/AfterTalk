@@ -78,17 +78,9 @@ extension MacIPGatewayService {
 
         let io: any AppleTalkDatagramIO
         do {
-            let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interfaceName)
-            let mode: RuntimeMode
-            #if os(macOS)
-            mode = useXPC ? .xpc : .standalone
-            #else
-            _ = useXPC
-            mode = .standalone
-            #endif
-            io = try AppleTalkDatagramOpener.make(
-                transport: transport,
-                mode: mode,
+            io = try PlatformBridge.makeAppleTalkIO(
+                interface: interfaceName,
+                useXPC: useXPC,
                 replySocket: config.socket,
                 isServerNode: true
             ).io

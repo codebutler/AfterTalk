@@ -43,6 +43,17 @@ public enum NetworkTransport: Sendable, Equatable, Hashable, Codable, CustomStri
         }
     }
 
+    /// The name of this kind of transport in options and settings, such as `"ltoudp"`.
+    public var typeName: String {
+        switch self {
+        case .tcp: "tcp"
+        case .etherTalk: "ethertalk"
+        case .ltoUDP: "ltoudp"
+        case .aurp: "aurp"
+        case .tashTalk: "tashtalk"
+        }
+    }
+
     /// Whether this transport supports NBP discovery
     public var supportsDiscovery: Bool {
         switch self {

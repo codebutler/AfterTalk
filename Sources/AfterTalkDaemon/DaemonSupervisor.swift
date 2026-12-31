@@ -1937,14 +1937,10 @@ public actor DaemonSupervisor {
     }
 
     private func resolveAppleTalkTransport(_ spec: DaemonTransportSpec?) throws -> Shared.NetworkTransport {
-        let defaultIface = options.defaultInterface ?? config.defaultInterface ?? NetworkInterfaces.defaultEthernetInterface()
-        let defaultTx = options.defaultTransportType ?? config.defaultTransport ?? "ethertalk"
-        let effective = spec ?? DaemonTransportSpec(type: defaultTx, interface: defaultIface)
-        let (tx, _) = try effective.resolveNetworkTransport(
-            defaultInterface: defaultIface,
-            defaultTransportType: defaultTx
-        )
-        return tx
+        try (spec ?? DaemonTransportSpec()).resolveNetworkTransport(
+            defaultInterface: options.defaultInterface ?? config.defaultInterface,
+            defaultTransportType: options.defaultTransportType ?? config.defaultTransport
+        ).transport
     }
 
     private func openDatagramIO(

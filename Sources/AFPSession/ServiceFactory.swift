@@ -43,11 +43,12 @@ public protocol ServiceFactory: Sendable {
     ///   - serverAddress: AppleTalk server address (required for EtherTalk/UDP, nil for TCP)
     ///   - localNode: Local AppleTalk node ID (required for EtherTalk/UDP, nil for TCP)
     /// - Returns: AFPTransport instance
+    /// - Throws: `ServiceFactoryError.transportCreationFailed` for AppleTalk without a server address
     func createTransport(
         transport: NetworkTransport,
         serverAddress: AppleTalkAddress?,
         localNode: UInt8?
-    ) -> any AFPTransport
+    ) throws -> any AFPTransport
 }
 
 /// Runtime mode for determining which ServiceFactory implementation to use
