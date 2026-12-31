@@ -111,6 +111,70 @@ struct AFPHostIdentity: Equatable, Sendable {
     #endif
 }
 
+/// Keeps clients away from the store directory when it lies inside the folder they share, for
+/// example when that is a whole home folder. They could otherwise read what is saved about other
+/// shared folders, or put a store of their own in its place.
+///
+/// Objects are recognized by device and inode, so another spelling or a link does not get past.
+struct AFPStoreGuard: Sendable {
+    private struct Object: Hashable {
+        var device: UInt64
+        var inode: UInt64
+
+        /// `following` is about the last path element only.
+        init?(_ path: String, following: Bool) {
+            var info = stat()
+            guard unsafe (following ? stat(path, &info) : lstat(path, &info)) == 0 else { return nil }
+            device = UInt64(truncatingIfNeeded: info.st_dev)
+            inode = UInt64(info.st_ino)
+        }
+    }
+
+    private let store: Object
+    /// The store directory, the folders it is in, and the links on the way there.
+    private let fixed: Set<Object>
+    /// The store directory's own name.
+    let name: String
+
+    /// Nil when `directory` does not exist or is not below the shared folder `root`.
+    init?(root: URL, directory: URL) {
+        var lexical = directory.standardizedFileURL
+        var resolved = lexical.resolvingSymlinksInPath()
+        guard let root = Object(root.path, following: true), let store = Object(resolved.path, following: true),
+              store != root else { return nil }
+        name = resolved.lastPathComponent
+        self.store = store
+        var fixed: Set<Object> = []
+        while let object = Object(resolved.path, following: true), object != root {
+            if resolved.path == "/" { return nil }
+            fixed.insert(object)
+            resolved.deleteLastPathComponent()
+        }
+        while lexical.path != "/" {
+            if let object = Object(lexical.path, following: false) { fixed.insert(object) }
+            lexical.deleteLastPathComponent()
+        }
+        self.fixed = fixed
+    }
+
+    /// Whether `url`, which has no links in it, is the store directory or something in it. `root`
+    /// is the shared folder, itself without links.
+    func hides(_ url: URL, below root: URL) -> Bool {
+        var path = root.path
+        for part in url.standardizedFileURL.pathComponents.dropFirst(root.pathComponents.count) {
+            path += "/" + part
+            guard let object = Object(path, following: true) else { return false }
+            if object == store { return true }
+        }
+        return false
+    }
+
+    /// Whether moving or deleting `url` itself would take the store away from where it is looked for.
+    func needs(_ url: URL) -> Bool {
+        Object(url.path, following: false).map(fixed.contains) ?? false
+    }
+}
+
 /// Everything saved for one shared folder, as the volume holds it in memory.
 ///
 /// Handed over whole: dictionaries are copy-on-write, so the volume keeps serving while the store
@@ -158,14 +222,14 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
     /// Why a folder's state cannot be kept.
     enum Failure: Error, CustomStringConvertible {
         case inUse
-        case insideShare
+        case isShared
         case notPrivate(String)
         case system(String, Int32)
 
         var description: String {
             switch self {
             case .inUse: "another server is sharing the same folder"
-            case .insideShare: "the store would lie inside the shared folder"
+            case .isShared: "the shared folder is the one that holds this data"
             case .notPrivate(let path): "\(path) belongs to another user or is not a folder"
             case .system(let call, let code): "\(call) failed: errno \(code)"
             }
@@ -211,6 +275,8 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.codebutler.aftertalk.volume.state", qos: .utility)
     /// The first ID not covered by the record on disk. Only the volume's queue touches it.
     private(set) var reservedEnd: UInt32 = 0
+    /// ``finish(_:next:)`` ran, so the files may belong to another server now. Only ``queue`` touches it.
+    private var finished = false
 
     /// The per-user place for volume state, shared by the command line, the daemon and the
     /// desktop app so a folder keeps its IDs whichever of them shares it.
@@ -251,8 +317,8 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
     /// Opens, or creates, the store of the folder `root` in `directory`.
     static func open(root: URL, directory: URL, limits: Limits = Limits()) throws -> (store: AFPVolumeStateStore, contents: Contents) {
         let rootPath = root.standardizedFileURL.resolvingSymlinksInPath().path
-        try refuseInside(rootPath: rootPath, directory: directory)
         try makePrivate(directory)
+        try refuseSharing(rootPath: rootPath, directory: directory)
 
         // The name says nothing about the folder; the hash is for a fixed-length, valid file name.
         let baseName = MD5Hash.hash(Array(rootPath.utf8)).hex(uppercase: false)
@@ -287,24 +353,13 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
 
     // MARK: - Directory
 
-    /// Clients could read or replace a store that lies inside the share. Compares device and
-    /// inode of every existing ancestor, so a different spelling or a link does not get past.
-    private static func refuseInside(rootPath: String, directory: URL) throws {
-        var root = stat()
+    /// A store inside the shared folder is hidden from clients (``AFPStoreGuard``), but nothing is
+    /// left to share when it is that folder.
+    private static func refuseSharing(rootPath: String, directory: URL) throws {
+        var root = stat(), store = stat()
         guard unsafe stat(rootPath, &root) == 0 else { throw Failure.system("stat \(rootPath)", errno) }
-        var existing = directory.standardizedFileURL
-        while !FileManager.default.fileExists(atPath: existing.path), existing.path != "/" {
-            existing.deleteLastPathComponent()
-        }
-        var ancestor = existing.resolvingSymlinksInPath()
-        while true {
-            var info = stat()
-            if unsafe stat(ancestor.path, &info) == 0, info.st_ino == root.st_ino, info.st_dev == root.st_dev {
-                throw Failure.insideShare
-            }
-            if ancestor.path == "/" { return }
-            ancestor.deleteLastPathComponent()
-        }
+        guard unsafe stat(directory.path, &store) == 0 else { throw Failure.system("stat \(directory.path)", errno) }
+        if root.st_ino == store.st_ino, root.st_dev == store.st_dev { throw Failure.isShared }
     }
 
     /// Creates the directory with mode 0700, or checks that it is this user's and closes it to others.
@@ -423,22 +478,30 @@ public final class AFPVolumeStateStore: @unchecked Sendable {
     // MARK: - Saving
 
     /// Replaces the saved state; returns how long it took. Runs on the store's queue, so writes
-    /// happen in the order they were asked for.
+    /// happen in the order they were asked for. A save that comes after ``finish(_:next:)`` is
+    /// older than what that saved, and does nothing.
     func write(_ state: AFPVolumeState) async throws -> Duration {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Duration, any Error>) in
-            queue.async { done.resume(with: Result { try self.writeContents(state) }) }
+            queue.async { done.resume(with: Result { self.finished ? .zero : try self.writeContents(state) }) }
         }
     }
 
     /// The last save of a normal stop: the state, then the exact next ID, so the unused rest of
     /// the block is not lost. If the state cannot be saved the record stays as after a crash.
+    ///
+    /// Either way another server can open the store as soon as this returns. The lock is given up
+    /// here and not left to `deinit`: the block below still holds the store when the caller goes
+    /// on, and on a busy machine the next server came first and found the store in use.
     func finish(_ state: AFPVolumeState, next: UInt32) async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
             queue.async {
-                done.resume(with: Result {
+                let result = Result {
                     _ = try self.writeContents(state)
                     try self.writeRecord(next: next, clean: true)
-                })
+                }
+                self.finished = true
+                _ = flock(self.recordFD, LOCK_UN)
+                done.resume(with: result)
             }
         }
     }

@@ -195,6 +195,24 @@ struct AFPVolumeStateStoreTests {
         #expect(try await fixture.volume().createDirectory(directoryID: 2, name: "two") == one + 1)
     }
 
+    @Test("A finished store is free for the next server at once, and a late save leaves it alone")
+    func finishReleases() async throws {
+        let fixture = try Fixture()
+        let (first, contents) = try AFPVolumeStateStore.open(root: fixture.share, directory: fixture.stores)
+        try await first.finish(AFPVolumeState(), next: contents.nextID)
+
+        // `first` is still referenced below, as it is by its own queue just after it finished.
+        let (second, reopened) = try AFPVolumeStateStore.open(root: fixture.share, directory: fixture.stores)
+        #expect(reopened.stoppedCleanly && reopened.nextID == contents.nextID)
+        let file = try fixture.storeFile(".db"), bytes = try Data(contentsOf: file)
+        var late = AFPVolumeState()
+        late.desktop.comments = [2: Data("late".utf8)]
+        _ = try await first.write(late)
+        #expect(try Data(contentsOf: file) == bytes)
+        _ = try await second.write(late)
+        #expect(try Data(contentsOf: file) != bytes)
+    }
+
     // MARK: - Damage
 
     @Test("A damaged store is kept aside and the folder is served with new IDs", arguments: [
@@ -314,19 +332,72 @@ struct AFPVolumeStateStoreTests {
         #expect(try await id(fixture.volume(), "a") == kept)
     }
 
-    @Test("A store directory inside the shared folder is refused, also through a link")
-    func storeInsideShare() async throws {
+    @Test("A store inside the shared folder works, and clients cannot see, open, replace or move it", arguments: [false, true])
+    func storeInsideShare(throughLink: Bool) async throws {
         let fixture = try Fixture()
         try fixture.write("a")
         let link = fixture.base.appendingPathComponent("link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: fixture.share)
-        for stores in [fixture.share.appendingPathComponent("x/y"), link.appendingPathComponent("z")] {
-            let volume = await fixture.volume(stores: stores)
-            #expect(try await id(volume, "a") > 2)
-            await volume.closeStateStore()
+        let stores = (throughLink ? link : fixture.share).appendingPathComponent("Library/Stores")
+
+        let first = await fixture.volume(stores: stores)
+        let kept = try await id(first, "a"), library = try await id(first, "Library")
+        await first.closeStateStore()
+
+        let volume = await fixture.volume(stores: stores)
+        #expect(try await id(volume, "a") == kept)
+        #expect(try await id(volume, "Library") == library)
+        let folder = try await volume.getFileDirParams(directoryID: 2, path: "Library")
+        #expect(folder.offspringCount == 0)
+        #expect(try await volume.enumerate(directoryID: library, path: "").isEmpty)
+
+        let denied = AFPVolumeError.accessDenied.resultCode
+        func expectDenied(_ operation: () async throws -> Void) async {
+            let error = await #expect(throws: AFPVolumeError.self) { try await operation() }
+            #expect(error?.resultCode == denied)
         }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.share.path) == ["a"])
+        await expectDenied { _ = try await volume.getFileDirParams(directoryID: library, path: "Stores") }
+        await expectDenied { _ = try await volume.enumerate(directoryID: library, path: "Stores") }
+        await expectDenied { _ = try await volume.createDirectory(directoryID: library, name: "Stores") }
+        await expectDenied { try await volume.createFile(directoryID: library, name: "Stores") }
+        await expectDenied { try await volume.rename(directoryID: library, oldPath: "Stores", newName: "Other") }
+        await expectDenied { try await volume.delete(directoryID: library, path: "Stores") }
+        // Moving a folder around it would do the same.
+        await expectDenied { try await volume.rename(directoryID: 2, oldPath: "Library", newName: "Other") }
+        let elsewhere = try await volume.createDirectory(directoryID: 2, name: "Elsewhere")
+        await expectDenied { try await volume.move(directoryID: 2, path: "Library", to: elsewhere, newName: "Library") }
+        // Everything else beside it works.
+        try await volume.createFile(directoryID: library, name: "Notes")
+        try await volume.rename(directoryID: library, oldPath: "Notes", newName: "Letters")
+        #expect(try await volume.enumerate(directoryID: library, path: "").map(\.name) == ["Letters"])
+        await volume.closeStateStore()
     }
+
+    @Test("A folder that holds the stores of other folders hides them without a store of its own")
+    func hiddenWithoutOwnStore() async throws {
+        let fixture = try Fixture()
+        let stores = fixture.share.appendingPathComponent("Stores")
+        let first = await fixture.volume(stores: stores)
+        let second = await fixture.volume(stores: stores) // the store is in use
+        #expect(try await second.enumerate(directoryID: 2, path: "").isEmpty)
+        await #expect(throws: AFPVolumeError.self) { _ = try await second.enumerate(directoryID: 2, path: "Stores") }
+        await first.closeStateStore()
+    }
+
+    #if os(Linux)
+    @Test("The creation date stays when the file is written")
+    func creationDateIsStable() async throws {
+        let fixture = try Fixture()
+        try fixture.write("a")
+        let volume = await fixture.volume()
+        let before = try await volume.getFileDirParams(directoryID: 2, path: "a").creationDate
+        try await Task.sleep(for: .milliseconds(1100))
+        let handle = try FileHandle(forWritingTo: fixture.share.appendingPathComponent("a"))
+        try handle.write(contentsOf: Data("changed".utf8))
+        try handle.close()
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "a").creationDate == before)
+    }
+    #endif
 
     // MARK: - Changes to the Tree
 

@@ -29,7 +29,7 @@ struct Size: AsyncParsableCommand {
         let afpPath = AFPPath(path)
 
         // Handle "." as current directory
-        if afpPath.isEmpty || afpPath.string == "." {
+        if afpPath.isEmpty && !afpPath.isAbsolute {
             // Calculate size of current directory
             let cp = await state.currentPath
             let displayPath = cp.isEmpty ? "/" : cp
@@ -41,7 +41,7 @@ struct Size: AsyncParsableCommand {
             for item in result.items {
                 if item.isDirectory {
                     do {
-                        try await calculateDirectorySize(state: state, path: AFPPath(item.name), stats: &stats)
+                        try await calculateDirectorySize(state: state, path: AFPPath(components: [item.name]), stats: &stats)
                     } catch {
                         print("  (skipped: \(item.name))")
                     }
@@ -63,7 +63,9 @@ struct Size: AsyncParsableCommand {
             print("Calculating size of \(afpPath.string)/...")
 
             var stats = SizeStats()
-            try await calculateDirectorySize(state: state, path: afpPath, stats: &stats)
+            try await state.inParent(of: afpPath) { folder in
+                try await calculateDirectorySize(state: state, path: folder, stats: &stats)
+            }
 
             printStats(stats)
         } else {
@@ -107,7 +109,7 @@ struct Size: AsyncParsableCommand {
                     do {
                         try await calculateDirectorySize(
                             state: state,
-                            path: AFPPath(item.name),
+                            path: AFPPath(components: [item.name]),
                             stats: &stats
                         )
                     } catch {

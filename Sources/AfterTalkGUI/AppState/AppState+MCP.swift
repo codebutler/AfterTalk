@@ -8,6 +8,7 @@ import Foundation
 import MCP
 import AfterTalkClient
 import AfterTalkMCP
+import Shared
 import SwiftImGui
 import AFPProtocol
 import AppleTalkP2P
@@ -115,7 +116,7 @@ extension AppState {
                 "id": .string(s.id.uuidString),
                 "server_name": .string(s.serverName),
                 "volume": .string(s.volumeName),
-                "path": .string("/" + s.pathComponents.joined(separator: "/")),
+                "path": .string(AFPPath(components: s.pathComponents, isAbsolute: true).string),
                 "view_mode": .string("\(s.viewMode)"),
                 "read_only": .bool(s.isReadOnly),
                 "is_loading": .bool(s.isLoading),
@@ -132,7 +133,7 @@ extension AppState {
                 "id": .string(d.id.uuidString),
                 "source_name": .string(d.sourceName),
                 "volume_name": .string(d.volume.volumeName),
-                "path": .string("/" + d.pathComponents.joined(separator: "/")),
+                "path": .string(AFPPath(components: d.pathComponents, isAbsolute: true).string),
                 "item_count": .int(d.items.count),
                 "selected_count": .int(d.selectedNodeIDs.count),
                 "quick_look_open": .bool(d.quickLook.isOpen),
@@ -435,9 +436,26 @@ extension AppState {
             guard let folderName = (params["folder"] ?? params["path"] ?? params["name"])?.stringValue, !folderName.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'params.folder' (or 'params.back: true') is required for navigate.")
             }
-            let leaf = folderName.split(separator: "/").last.map(String.init) ?? folderName
-            guard let item = session.items.first(where: { $0.isDirectory && $0.name.caseInsensitiveCompare(leaf) == .orderedSame }) else {
-                throw AfterTalkMCPError.invalidArgument("Folder '\(leaf)' not found in current Finder window.")
+            var name = folderName
+            if params["folder"] == nil, params["path"] != nil {
+                // A typed path. The window shows one folder, so the path has to end in an item of it.
+                let names = folderName.hasPrefix("/")
+                    ? MCPPathNormalizer.normalizeComponents(folderName, volumeName: session.volumeName)
+                    : session.pathComponents + AFPPath.names(inTyped: folderName)
+                let isHere = names.count == session.pathComponents.count + 1
+                    && zip(names, session.pathComponents).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
+                guard isHere, let last = names.last else {
+                    throw AfterTalkMCPError.invalidArgument(
+                        "'\(folderName)' is not directly in the current Finder window. Navigate one folder at a time."
+                    )
+                }
+                name = last
+            }
+            func folder(named name: String) -> AFPFileInfo? {
+                session.items.first { $0.isDirectory && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            }
+            guard let item = folder(named: name) else {
+                throw AfterTalkMCPError.invalidArgument("Folder '\(name)' not found in current Finder window.")
             }
             session.navigateInto(item)
             return .object(["action": .string("navigate"), "folder": .string(item.name), "ok": .bool(true)])
