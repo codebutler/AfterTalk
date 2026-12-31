@@ -63,6 +63,34 @@ struct NostrRelayPoolTests {
         await pool.stop()
         try await relay.close().get()
     }
+
+    @Test("New relay settings take effect, before the start and while running")
+    func changingRelays() async throws {
+        let first = try await QuietRelay.start(answersPings: true)
+        let second = try await QuietRelay.start(answersPings: true)
+        let firstURL = "ws://127.0.0.1:\(try #require(first.localAddress?.port))/"
+        let secondURL = "ws://127.0.0.1:\(try #require(second.localAddress?.port))/"
+        // Nothing listens on port 1.
+        let manager = P2PManager(
+            identity: try NodeIdentity(),
+            trustStore: TrustStore(storageURL: nil),
+            config: P2PNodeConfig(relays: ["ws://127.0.0.1:1/"]),
+            enableSTUN: false
+        )
+
+        await manager.updateConfig { $0.relays = [firstURL] }
+        await manager.start()
+        #expect(await manager.snapshot().relayStatuses.map(\.url) == [firstURL])
+        #expect(await manager.snapshot().connectedRelayCount == 1)
+
+        await manager.updateConfig { $0.relays = [secondURL] }
+        #expect(await manager.snapshot().relayStatuses.map(\.url) == [secondURL])
+        #expect(await manager.snapshot().connectedRelayCount == 1)
+
+        await manager.stop()
+        try await first.close().get()
+        try await second.close().get()
+    }
 }
 
 #endif // !os(WASI)
