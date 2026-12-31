@@ -431,7 +431,8 @@ actor WASIFSAccessForkHandle: ForkHandle {
     private let handleID: String
     /// Knows where the file is now. It can be renamed or moved, also by another Mac, while the fork is open.
     private let volume: WASIFSAccessVolume
-    private let nodeID: UInt32
+    /// The volume's number for this open fork (``WASIFSAccessVolume/path(ofOpenFork:)``).
+    private let openID: UInt32
     private let readOnly: Bool
     private let isResourceFork: Bool
 
@@ -439,14 +440,14 @@ actor WASIFSAccessForkHandle: ForkHandle {
         bridge: WASIFSAccessBridge,
         handleID: String,
         volume: WASIFSAccessVolume,
-        nodeID: UInt32,
+        openID: UInt32,
         readOnly: Bool,
         isResourceFork: Bool
     ) {
         self.bridge = bridge
         self.handleID = handleID
         self.volume = volume
-        self.nodeID = nodeID
+        self.openID = openID
         self.readOnly = readOnly
         self.isResourceFork = isResourceFork
     }
@@ -454,7 +455,7 @@ actor WASIFSAccessForkHandle: ForkHandle {
     /// Reads up to `length` bytes starting at `offset` (`FPRead` / `FPReadExt`,
     /// *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-123–13-124). Returns empty `Data` at/past EOF.
     func read(offset: Int64, length: Int32) async throws -> Data {
-        let relPath = try await volume.path(ofOpenFile: nodeID)
+        let relPath = try await volume.path(ofOpenFork: openID)
         if isResourceFork {
             return try await bridge.readResourceFork(handleID: handleID, relPath: relPath, offset: offset, length: length)
         }
@@ -466,7 +467,7 @@ actor WASIFSAccessForkHandle: ForkHandle {
     func write(offset: Int64, data: Data) async throws -> Int64 {
         guard !readOnly else { throw AFPVolumeError.accessDenied }
         let end = try await newLength(offset: offset, adding: data.count)
-        let relPath = try await volume.path(ofOpenFile: nodeID)
+        let relPath = try await volume.path(ofOpenFork: openID)
         if isResourceFork {
             _ = try await bridge.writeResourceFork(
                 handleID: handleID,
@@ -504,7 +505,7 @@ actor WASIFSAccessForkHandle: ForkHandle {
 
     /// Queries the current fork length in bytes (`FPGetForkParms`, *Inside AppleTalk* p. 13-96).
     func getLength() async throws -> Int64 {
-        let st = try await bridge.stat(handleID: handleID, relPath: await volume.path(ofOpenFile: nodeID))
+        let st = try await bridge.stat(handleID: handleID, relPath: await volume.path(ofOpenFork: openID))
         return isResourceFork ? (st.resourceForkSize ?? 0) : st.size
     }
 
@@ -513,7 +514,7 @@ actor WASIFSAccessForkHandle: ForkHandle {
     func setLength(_ length: Int64) async throws {
         guard !readOnly else { throw AFPVolumeError.accessDenied }
         let clamped = try await newLength(offset: length, adding: 0)
-        let relPath = try await volume.path(ofOpenFile: nodeID)
+        let relPath = try await volume.path(ofOpenFork: openID)
         if isResourceFork {
             _ = try await bridge.writeResourceFork(
                 handleID: handleID,
@@ -533,7 +534,9 @@ actor WASIFSAccessForkHandle: ForkHandle {
         }
     }
 
-    func close() async throws {}
+    func close() async throws {
+        await volume.didCloseFork(openID)
+    }
 }
 
 // MARK: - WASI File System Access AFP Volume
@@ -566,6 +569,10 @@ actor WASIFSAccessVolume: AFPServerVolume {
     private var proDOSInfoCache: [[UInt8]: AFPProDOSInfo] = [:]
     private var attributesCache: [[UInt8]: UInt16] = [:]
     private var openForks = WriteCoalescingForks()
+    /// The path of each open fork. Not looked up by CNID: names that differ only in case, which some of
+    /// the shared folders allow, have one CNID here.
+    private var openForkPaths: [UInt32: String] = [:]
+    private var nextOpenID: UInt32 = 1
     private var nextNodeID: UInt32 = 3 // 2 is always the AFP volume root.
     private let createdAtAFP: UInt32
 
@@ -705,6 +712,7 @@ actor WASIFSAccessVolume: AFPServerVolume {
         if let removedID = pathToNodeID.removeValue(forKey: foldedKey) {
             nodeIDToPath.removeValue(forKey: removedID)
         }
+        openForkPaths = openForkPaths.filter { $0.value != relativePath }
         finderInfoCache.removeValue(forKey: foldedKey)
         proDOSInfoCache.removeValue(forKey: foldedKey)
         attributesCache.removeValue(forKey: foldedKey)
@@ -860,11 +868,14 @@ actor WASIFSAccessVolume: AFPServerVolume {
             throw AFPVolumeError(.objectLocked, "WriteInhibit set")
         }
 
+        let openID = nextOpenID
+        nextOpenID += 1
+        openForkPaths[openID] = relativePath
         let fork = WASIFSAccessForkHandle(
             bridge: bridge,
             handleID: handleID,
             volume: self,
-            nodeID: getOrCreateNodeID(for: relativePath),
+            openID: openID,
             readOnly: forkReadOnly,
             isResourceFork: resourceFork
         )
@@ -873,9 +884,13 @@ actor WASIFSAccessVolume: AFPServerVolume {
     }
 
     /// Where an open file is now.
-    fileprivate func path(ofOpenFile nodeID: UInt32) throws -> String {
-        guard let path = nodeIDToPath[nodeID] else { throw AFPVolumeError.objectNotFound }
+    fileprivate func path(ofOpenFork openID: UInt32) throws -> String {
+        guard let path = openForkPaths[openID] else { throw AFPVolumeError.objectNotFound }
         return path
+    }
+
+    fileprivate func didCloseFork(_ openID: UInt32) {
+        openForkPaths[openID] = nil
     }
 
     /// Writes out what open forks have collected (`FPFlush`, *Inside AppleTalk* p. 13-77).
@@ -975,6 +990,9 @@ actor WASIFSAccessVolume: AFPServerVolume {
     }
 
     private func relocateCachedSubtree(from oldPrefix: String, to newPrefix: String) {
+        for (openID, path) in openForkPaths where path == oldPrefix || path.hasPrefix(oldPrefix + "/") {
+            openForkPaths[openID] = newPrefix + path.dropFirst(oldPrefix.count)
+        }
         let snapshot = nodeIDToPath
         for (nodeID, oldPath) in snapshot where oldPath == oldPrefix || oldPath.hasPrefix(oldPrefix + "/") {
             let moved = newPrefix + oldPath.dropFirst(oldPrefix.count)

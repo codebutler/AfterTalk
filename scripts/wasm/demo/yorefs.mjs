@@ -1224,3 +1224,60 @@ export async function mountAFPVolume(
     throw err;
   }
 }
+
+/** The functions that AfterTalk's WebAssembly module calls to mount, eject and show volumes. */
+export function createYoreFSImports({ onYoreFSMount, onYoreFSUnmount, onYoreFSReveal, getExports, readUTF8, withWasmBytes }) {
+  return {
+    aftertalk_yorefs_mount(reqId, jsonPtr, jsonLen) {
+      const id = reqId >>> 0;
+      const jsonStr = readUTF8(jsonPtr, jsonLen);
+      let req = {};
+      try {
+        req = jsonStr ? JSON.parse(jsonStr) : {};
+      } catch {
+        req = {};
+      }
+      if (!onYoreFSMount) {
+        queueMicrotask(() => {
+          const msgBytes = new TextEncoder().encode('Volumes cannot be mounted here.');
+          withWasmBytes(msgBytes, (mPtr, mLen) => {
+            getExports()?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
+          });
+        });
+        return;
+      }
+      queueMicrotask(() => {
+        Promise.resolve()
+          .then(() => onYoreFSMount(id, req))
+          .catch((err) => {
+            const msgBytes = new TextEncoder().encode(String(err?.message || err));
+            withWasmBytes(msgBytes, (mPtr, mLen) => {
+              getExports()?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
+            });
+          });
+      });
+    },
+    aftertalk_yorefs_unmount(pathPtr, pathLen) {
+      const mountPath = readUTF8(pathPtr, pathLen);
+      if (!mountPath || !onYoreFSUnmount) return;
+      queueMicrotask(() => {
+        Promise.resolve(onYoreFSUnmount(mountPath)).catch((err) => {
+          console.warn('[AfterTalk YoreFS] Unmount error:', err);
+          // 0 is no mount request: the message is about this eject.
+          withWasmBytes(new TextEncoder().encode(String(err?.message || err)), (mPtr, mLen) => {
+            getExports()?.aftertalk_yorefs_mount_complete?.(0, 0, mPtr, mLen);
+          });
+        });
+      });
+    },
+    aftertalk_yorefs_reveal(pathPtr, pathLen) {
+      const mountPath = readUTF8(pathPtr, pathLen);
+      if (!mountPath || !onYoreFSReveal) return;
+      queueMicrotask(() => {
+        Promise.resolve(onYoreFSReveal(mountPath)).catch((err) => {
+          console.warn('[AfterTalk YoreFS] Reveal error:', err);
+        });
+      });
+    },
+  };
+}

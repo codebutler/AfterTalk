@@ -2,6 +2,7 @@
 // Window-hosted WebGL2 + WebAssembly driver for `AfterTalkGUI.wasm` connected to
 // the shared in-browser L2EthernetSwitch via `aftertalk_eth_tx` / `aftertalk_eth_rx`.
 
+import { createYoreFSImports } from './yorefs.mjs';
 import { createWasiShim } from './wasi-shim.js';
 import { createKeyboardForwarder } from './keyboard.js';
 import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
@@ -675,58 +676,6 @@ function createPrintImports({ onPrintJobReceived, onPrintJobOpen, getMemory, rea
       const jobID = readUTF8(jobIDPtr, jobIDLen);
       if (!jobID) return;
       queueMicrotask(() => onPrintJobOpen(jobID, { download: download !== 0 }));
-    },
-  };
-}
-
-function createYoreFSImports({ onYoreFSMount, onYoreFSUnmount, onYoreFSReveal, getExports, readUTF8, withWasmBytes }) {
-  return {
-    aftertalk_yorefs_mount(reqId, jsonPtr, jsonLen) {
-      const id = reqId >>> 0;
-      const jsonStr = readUTF8(jsonPtr, jsonLen);
-      let req = {};
-      try {
-        req = jsonStr ? JSON.parse(jsonStr) : {};
-      } catch {
-        req = {};
-      }
-      if (!onYoreFSMount) {
-        queueMicrotask(() => {
-          const msgBytes = encoder.encode('Volumes cannot be mounted here.');
-          withWasmBytes(msgBytes, (mPtr, mLen) => {
-            getExports()?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
-          });
-        });
-        return;
-      }
-      queueMicrotask(() => {
-        Promise.resolve()
-          .then(() => onYoreFSMount(id, req))
-          .catch((err) => {
-            const msgBytes = encoder.encode(String(err?.message || err));
-            withWasmBytes(msgBytes, (mPtr, mLen) => {
-              getExports()?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
-            });
-          });
-      });
-    },
-    aftertalk_yorefs_unmount(pathPtr, pathLen) {
-      const mountPath = readUTF8(pathPtr, pathLen);
-      if (!mountPath || !onYoreFSUnmount) return;
-      queueMicrotask(() => {
-        Promise.resolve(onYoreFSUnmount(mountPath)).catch((err) => {
-          console.warn('[AfterTalk YoreFS] Unmount error:', err);
-        });
-      });
-    },
-    aftertalk_yorefs_reveal(pathPtr, pathLen) {
-      const mountPath = readUTF8(pathPtr, pathLen);
-      if (!mountPath || !onYoreFSReveal) return;
-      queueMicrotask(() => {
-        Promise.resolve(onYoreFSReveal(mountPath)).catch((err) => {
-          console.warn('[AfterTalk YoreFS] Reveal error:', err);
-        });
-      });
     },
   };
 }

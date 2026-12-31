@@ -31,6 +31,8 @@ import { createSerialPopoverController } from './ui/serial-popover.mjs';
 import { resolveAssetBase, createMachineLauncher } from './machines/launcher.mjs';
 
 const MAX_RECENT_FRAMES = 200;
+const EJECT_FAILED =
+  'A program in the Terminal has changes for it that could not be saved. Stop the program, or make room on the volume, and try again.';
 
 export async function bootDesktop(bootOptions = {}) {
   const stageEl = document.getElementById('desktop-stage');
@@ -495,7 +497,12 @@ export async function bootDesktop(bootOptions = {}) {
     },
     onYoreFSUnmount: async (mountPath) => {
       if (!yorefs) return;
-      await yorefs.unmount(mountPath);
+      try {
+        await yorefs.unmount(mountPath);
+      } catch (err) {
+        console.warn('[AfterTalk YoreFS] Unmount error:', err);
+        throw new Error(EJECT_FAILED);
+      }
     },
     onYoreFSReveal: (mountPath) => {
       openMountedVolumeInFinder(mountPath);
@@ -659,7 +666,7 @@ export async function bootDesktop(bootOptions = {}) {
       } catch {
         const notice = showProfileNotice(
           `“${mountRecord.volume}” could not be ejected`,
-          'A program in the Terminal has changes for it that could not be saved. Stop the program, or make room on the volume, and try again.',
+          EJECT_FAILED,
         );
         notice.buttonLabel?.('OK');
         notice.onRequest(() => notice.close());

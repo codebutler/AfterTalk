@@ -106,6 +106,8 @@ public actor DaemonSupervisor {
     /// Service IDs whose start is still in progress. A start suspends many times before the
     /// service appears in ``services``, so the ID is reserved here before the first suspension.
     private var startingServiceIDs: Set<String> = []
+    /// Enabled services that someone stopped. A reload leaves them stopped unless their entry changed.
+    private var stoppedServiceIDs: Set<String> = []
 
     private let peers: DaemonPeers
 
@@ -200,18 +202,24 @@ public actor DaemonSupervisor {
     }
 
     /// Hot-reloads `daemon.json`: stops removed or disabled services, starts newly
-    /// enabled services, and restarts services whose configuration changed.
+    /// enabled services, and restarts services whose configuration changed. A service whose entry did not
+    /// change stays as someone set it, running or stopped.
     public func reloadConfig(_ newConfig: DaemonConfig) async -> DaemonReloadResult {
         let oldConfigByID = Dictionary(uniqueKeysWithValues: config.services.map { ($0.id, $0) })
         let newEnabledByID = Dictionary(uniqueKeysWithValues: newConfig.services.filter(\.enabled).map { ($0.id, $0) })
         self.config = newConfig
+        let unchangedIDs = Set(newConfig.services.filter { service in
+            guard let old = oldConfigByID[service.id] else { return false }
+            return old.kind == service.kind && old.config == service.config && old.enabled == service.enabled
+        }.map(\.id))
+        stoppedServiceIDs.formIntersection(unchangedIDs)
 
         var stoppedIDs: [String] = []
         var startedIDs: [String] = []
         var failed: [String: String] = [:]
 
         // 1. Stop services that were removed, disabled, or whose config changed.
-        for id in Array(services.keys) {
+        for id in Array(services.keys) where !unchangedIDs.contains(id) {
             if let next = newEnabledByID[id] {
                 if let prev = oldConfigByID[id], prev.kind == next.kind, prev.config == next.config {
                     continue
@@ -232,7 +240,7 @@ public actor DaemonSupervisor {
 
         // 2. Start newly added, newly enabled, or changed services.
         for svc in newConfig.services where svc.enabled && svc.kind != .mcp {
-            guard services[svc.id] == nil else { continue }
+            guard services[svc.id] == nil, !stoppedServiceIDs.contains(svc.id) else { continue }
             do {
                 _ = try await startService(kind: svc.kind.rawValue, config: svc.config, serviceID: svc.id)
                 failedServices.removeValue(forKey: svc.id)
@@ -412,6 +420,7 @@ public actor DaemonSupervisor {
                 peers: peers,
                 changed: { [weak self] in await self?.onServiceChanged?($0) }
             ), parts: &parts)
+            stoppedServiceIDs.remove(sid)
             services[sid] = RunningService(
                 service: service, parts: parts, config: cfg.merging(service.restartSettings) { $1 }
             )
@@ -454,6 +463,7 @@ public actor DaemonSupervisor {
             // Someone else may have stopped it at once meanwhile, and started another one.
             if isStopped, let entry = services[serviceID], entry.service === service {
                 services.removeValue(forKey: serviceID)
+                stoppedServiceIDs.insert(serviceID)
                 // `stop(grace:)` ended the service itself. This ends what depends on it.
                 await entry.parts.stop()
             }
@@ -466,6 +476,7 @@ public actor DaemonSupervisor {
         guard let entry = services.removeValue(forKey: serviceID) else {
             throw DaemonError.serviceNotFound(serviceID)
         }
+        stoppedServiceIDs.insert(serviceID)
         await entry.parts.stop()
         await onServiceChanged?(serviceID)
         return .object(["service_id": .string(serviceID), "kind": .string(entry.kind.rawValue), "stopped": .bool(true)])
@@ -486,6 +497,7 @@ public actor DaemonSupervisor {
         } catch {
             // It is stopped now. Without this entry it would be gone from the list.
             failedServices[serviceID] = (kind: entry.kind, error: error.localizedDescription)
+            stoppedServiceIDs.remove(serviceID)
             throw error
         }
         if var restarted = services[serviceID] {
