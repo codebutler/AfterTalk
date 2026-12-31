@@ -145,6 +145,19 @@ Before committing and pushing:
 2. Clean up `.build`, `website/dist`, temporary `/tmp` files (both host and VM), and unused Docker artifacts.
 3. Attach and embed the updated screenshots directly in the PR description or review comment via `gh pr edit` / `gh pr comment --attach '<path>#<alt text>'`.
 
+### Pictures in pull requests from a cloud session
+
+Claude's cloud sessions cannot use `gh pr --attach`, and their GitHub connection turns long picture links into plain text. In 50 links from 11 pull requests, all of up to 148 characters rendered and all of 150 or more did not. Stay within that limit; do not try to get around it with redirects, link shorteners or other encodings.
+
+1. Look at every picture first. The repository is public, and a pushed picture stays reachable by its commit SHA after it is removed.
+2. Put the pictures in `pr-media/` with short names (such as `pr-media/login-before.png`), and commit them on their own.
+3. Remove `pr-media/` in the next commit, so that it never reaches `main`. Push both commits.
+4. Embed each picture with the full SHA of the first commit. Keep the address under 140 characters, which leaves about 35 for the file name:
+   ```
+   ![Login before](https://raw.githubusercontent.com/codebutler/AfterTalk/<full commit SHA>/pr-media/login-before.png)
+   ```
+5. Read the description back with `gh api repos/codebutler/AfterTalk/pulls/<number> --jq .body`. If a link came back as code text, shorten the file name.
+
 ---
 
 ## 6. Full-App Interactive Screenshot Review Tool
