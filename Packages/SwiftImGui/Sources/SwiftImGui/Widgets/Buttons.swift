@@ -356,22 +356,11 @@ public struct CheckboxFlags: UIComponent {
 
 // MARK: - PlatinumBevelButton (CDEF 2 Toolbar Bevel Button with Optional Popup Menu)
 
-/// Classic Mac OS 9 Platinum CDEF 2 bevel button — ideal for floating
-/// Crisp 7x7 pixelated-circle Classic Mac LED status jewel for toolbar bevel buttons.
-public enum PlatinumStatusDot: Equatable, Sendable {
-    /// Service running normally (bright green LED jewel).
-    case active
-    /// Service starting or transitioning (amber LED jewel).
-    case starting
-    /// Service encountered an error (red LED jewel).
-    case error
-    /// Service stopped / idle (muted gray off LED jewel).
-    case inactive
-}
-
 /// Classic Mac OS 9 Platinum Bevel Button (CDEF 2 / Appearance Manager) for
-/// AppleShare IP–style icon toolbars with an optional bottom-right popup arrow
-/// and anchored dropdown menu.
+/// toolbars: an icon, a label or both, with an optional popup arrow and menu.
+///
+/// Every toolbar button is one of these. A large icon has its arrow in the corner,
+/// a `16x16` icon or a label has it alongside.
 public struct PlatinumBevelButton: UIComponent {
     /// Per-popup state used in standard single-context ImGui mode so clicking a bevel
     /// button while its popup is open cleanly toggles the popup closed instead of closing
@@ -427,7 +416,7 @@ public struct PlatinumBevelButton: UIComponent {
         }
 
         let iconOffsetX: Float = 0.0
-        let labelOffsetX: Float = iconW + gap
+        let labelOffsetX: Float = iconW > 0 && textW > 0 ? iconW + gap : iconW
         var cursor = labelOffsetX + textW
 
         let badgeOffsetX: Float?
@@ -467,15 +456,28 @@ public struct PlatinumBevelButton: UIComponent {
     private let labelFont: UnsafeMutablePointer<ImFont>?
     private let dimmedLabel: Bool
     private let icon: ImTextureID
+    private let disabledIcon: ImTextureID?
     private let iconSize: Float
+    private let isEnabled: Bool
     private let buttonSize: ImVec2
     private let toggled: Bool
     private let badgeCount: Int
-    private let statusDot: PlatinumStatusDot?
+    private let statusDot: StatusDot.State?
     private let hasPopupArrow: Bool
     private let tooltip: String?
     private let action: (() -> Void)?
     private let menuContent: (() -> Void)?
+    private let menuAlignment: MenuAlignment
+    private let openTrigger: Binding<Bool>?
+
+    /// Which edge of the button its menu lines up with.
+    public enum MenuAlignment {
+        case leading
+        case trailing
+    }
+
+    /// A small icon or a label has the arrow next to it instead of in the corner.
+    private var isCompact: Bool { label != nil || (hasPopupArrow && iconSize <= 16) }
 
     /// Computes the exact logical width of a compact horizontal bevel button containing
     /// a `16x16` icon, short label, optional classic pixel badge, and optional popup arrow.
@@ -512,12 +514,14 @@ public struct PlatinumBevelButton: UIComponent {
         label: String? = nil,
         labelFont: UnsafeMutablePointer<ImFont>? = nil,
         dimmedLabel: Bool = false,
-        icon: ImTextureID,
+        icon: ImTextureID = ImTextureID_Invalid,
+        disabledIcon: ImTextureID? = nil,
         iconSize: Float = 32,
+        enabled: Bool = true,
         size: ImVec2 = ImVec2(46, 42),
         toggled: Bool = false,
         badgeCount: Int = 0,
-        statusDot: PlatinumStatusDot? = nil,
+        statusDot: StatusDot.State? = nil,
         hasPopupArrow: Bool = false,
         tooltip: String? = nil,
         action: (() -> Void)? = nil
@@ -527,7 +531,9 @@ public struct PlatinumBevelButton: UIComponent {
         self.labelFont = labelFont
         self.dimmedLabel = dimmedLabel
         self.icon = icon
-        self.iconSize = iconSize
+        self.disabledIcon = disabledIcon
+        self.iconSize = icon == ImTextureID_Invalid ? 0 : iconSize
+        self.isEnabled = enabled
         self.buttonSize = size
         self.toggled = toggled
         self.badgeCount = badgeCount
@@ -536,6 +542,8 @@ public struct PlatinumBevelButton: UIComponent {
         self.tooltip = tooltip
         self.action = action
         self.menuContent = nil
+        self.menuAlignment = .leading
+        self.openTrigger = nil
     }
 
     public init(
@@ -543,13 +551,17 @@ public struct PlatinumBevelButton: UIComponent {
         label: String? = nil,
         labelFont: UnsafeMutablePointer<ImFont>? = nil,
         dimmedLabel: Bool = false,
-        icon: ImTextureID,
+        icon: ImTextureID = ImTextureID_Invalid,
+        disabledIcon: ImTextureID? = nil,
         iconSize: Float = 32,
+        enabled: Bool = true,
         size: ImVec2 = ImVec2(46, 42),
         toggled: Bool = false,
         badgeCount: Int = 0,
-        statusDot: PlatinumStatusDot? = nil,
+        statusDot: StatusDot.State? = nil,
         tooltip: String? = nil,
+        menuAlignment: MenuAlignment = .leading,
+        openTrigger: Binding<Bool>? = nil,
         @UIBuilder menu: @escaping () -> Void
     ) {
         self.id = id
@@ -557,7 +569,9 @@ public struct PlatinumBevelButton: UIComponent {
         self.labelFont = labelFont
         self.dimmedLabel = dimmedLabel
         self.icon = icon
-        self.iconSize = iconSize
+        self.disabledIcon = disabledIcon
+        self.iconSize = icon == ImTextureID_Invalid ? 0 : iconSize
+        self.isEnabled = enabled
         self.buttonSize = size
         self.toggled = toggled
         self.badgeCount = badgeCount
@@ -566,6 +580,8 @@ public struct PlatinumBevelButton: UIComponent {
         self.tooltip = tooltip
         self.action = nil
         self.menuContent = menu
+        self.menuAlignment = menuAlignment
+        self.openTrigger = openTrigger
     }
 
     public func render() {
@@ -574,7 +590,8 @@ public struct PlatinumBevelButton: UIComponent {
 
         let isNativeMultiWindow = NativeWindowManager.shared.isEnabled
             && NativeWindowManager.shared.currentRenderingWindowKey != nil
-        let anchor = ImVec2(pos.x, pos.y + buttonSize.y)
+        let menuPivot: Float = menuAlignment == .trailing ? 1 : 0
+        let anchor = ImVec2(pos.x + buttonSize.x * menuPivot, pos.y + buttonSize.y)
 
         let wasOpenBeforeClick: Bool = {
             guard menuContent != nil else { return false }
@@ -585,15 +602,19 @@ public struct PlatinumBevelButton: UIComponent {
         }()
 
         let btnSize = ImVec2(buttonSize.x, buttonSize.y)
-        let clicked = ImGui.InvisibleButton(id, btnSize, ImGuiButtonFlags(ImGuiButtonFlags_EnableNav.rawValue))
+        let buttonFlags = isEnabled ? ImGuiButtonFlags(ImGuiButtonFlags_EnableNav.rawValue) : 0
+        let clicked = ImGui.InvisibleButton(id, btnSize, buttonFlags) && isEnabled
         let itemID = ImGui.GetItemID()
-        let held = ImGui.IsItemActive()
+        let held = ImGui.IsItemActive() && isEnabled
         let hovered = ImGui.IsItemHovered(0)
         let activated = ImGui.IsItemActivated()
-        let keyboardOpenMenu = menuContent != nil
+        let isTriggered = openTrigger?.value == true
+        if isTriggered { openTrigger?.value = false }
+        let openMenuDirectly = isTriggered || (menuContent != nil
+            && isEnabled
             && CImGui_IsNavFocusOnItem(itemID)
             && !wasOpenBeforeClick
-            && (ImGui.IsKeyPressed(ImGuiKey_DownArrow, false) || ImGui.IsKeyPressed(ImGuiKey_UpArrow, false))
+            && (ImGui.IsKeyPressed(ImGuiKey_DownArrow, false) || ImGui.IsKeyPressed(ImGuiKey_UpArrow, false)))
 
         if menuContent != nil && !isNativeMultiWindow {
             // In standard ImGui mode, clicking outside a popup dismisses it on mouse-down
@@ -604,11 +625,11 @@ public struct PlatinumBevelButton: UIComponent {
             }
         }
 
-        if clicked || keyboardOpenMenu {
+        if clicked || openMenuDirectly {
             if menuContent != nil {
                 if isNativeMultiWindow {
                     let dismissedOnMouseDown = NativeWindowManager.shared.consumePopupDismissedOnMouseDown(id: popupId)
-                    if dismissedOnMouseDown && !keyboardOpenMenu {
+                    if dismissedOnMouseDown && !openMenuDirectly {
                         // Already dismissed by the mouse-down that began this click; keep closed.
                     } else if NativeWindowManager.shared.isPopupOpen(id: popupId) {
                         NativeWindowManager.shared.dismissAllPopups()
@@ -617,7 +638,7 @@ public struct PlatinumBevelButton: UIComponent {
                     }
                 } else {
                     let suppressed = Self.standardSuppressReopen.remove(popupId) != nil
-                    if (suppressed || wasOpenBeforeClick) && !keyboardOpenMenu {
+                    if (suppressed || wasOpenBeforeClick) && !openMenuDirectly {
                         // Keep closed when clicking the already-open bevel button again.
                     } else {
                         ImGui.OpenPopup(popupId, 0)
@@ -656,17 +677,17 @@ public struct PlatinumBevelButton: UIComponent {
             let r = Int32((pos.x + buttonSize.x).rounded())
             let b = Int32((pos.y + buttonSize.y).rounded())
 
-            let winActive = PlatinumIsWindowActive()
-            let pressedVisual = isPressed && winActive
+            let winActive = PlatinumIsWindowActive() && isEnabled
+            let pressedVisual = (isPressed || toggled) && winActive
             let pressShift: Float = pressedVisual ? 1.0 : 0.0
             platinum_draw_bevel_button(dl, l, t, r, b, winActive, pressedVisual, toggled, 0)
 
             let tint: ImU32 = !winActive ? 0x99FFFFFF : (isPressed ? 0xFFBBBBBB : 0xFFFFFFFF)
 
-            if let label {
-                renderCompactLabeled(
+            if isCompact {
+                renderCompact(
                     dl: dl,
-                    label: label,
+                    label: label ?? "",
                     posX: pos.x,
                     posY: pos.y,
                     winActive: winActive,
@@ -714,7 +735,7 @@ public struct PlatinumBevelButton: UIComponent {
                     NativeWindowManager.shared.enqueueMenuPopup(id: popupId, anchor: anchor, content: menuContent)
                 }
             } else {
-                ImGui.SetNextWindowPos(ImVec2(anchor.x, anchor.y), 0, ImVec2(0, 0))
+                ImGui.SetNextWindowPos(anchor, 0, ImVec2(menuPivot, 0))
                 if ImGui.BeginPopup(popupId, 0) {
                     menuContent()
                     ImGui.EndPopup()
@@ -723,9 +744,11 @@ public struct PlatinumBevelButton: UIComponent {
         }
     }
 
-    /// Renders a compact Control-Strip labeled bevel button (`[icon] [label] [badge] [▾]`)
+    private var shownIcon: ImTextureID { isEnabled ? icon : disabledIcon ?? icon }
+
+    /// Renders a compact Control-Strip bevel button (`[icon] [label] [badge] [▾]`)
     /// with pixel-symmetric horizontal padding (`leftPad == rightPad == compactSidePadding`).
-    private func renderCompactLabeled(
+    private func renderCompact(
         dl: UnsafeMutablePointer<ImDrawList>,
         label: String,
         posX: Float,
@@ -750,7 +773,9 @@ public struct PlatinumBevelButton: UIComponent {
         // 1. Crisp 16x16 icon vertically centered inside the bevel
         let ix = (contentOriginX + layout.iconOffsetX).rounded()
         let iy = (posY + (buttonSize.y - iconSize) * 0.5).rounded() + pressShift
-        CImGui_DrawListAddImage(dl, icon, ix, iy, ix + iconSize, iy + iconSize, tint)
+        if iconSize > 0 {
+            CImGui_DrawListAddImage(dl, shownIcon, ix, iy, ix + iconSize, iy + iconSize, tint)
+        }
 
         // 2. Crisp label optically centered vertically (aligns Charcoal cap-height midline
         //    to the exact vertical center of the 16x16 icon and 7x4 disclosure arrow).
@@ -813,7 +838,9 @@ public struct PlatinumBevelButton: UIComponent {
     ) {
         let ix = (posX + (buttonSize.x - iconSize) * 0.5).rounded() + pressShift
         let iy = (posY + (buttonSize.y - iconSize) * 0.5).rounded() + pressShift
-        CImGui_DrawListAddImage(dl, icon, ix, iy, ix + iconSize, iy + iconSize, tint)
+        if iconSize > 0 {
+            CImGui_DrawListAddImage(dl, shownIcon, ix, iy, ix + iconSize, iy + iconSize, tint)
+        }
 
         // Classic AppleShare IP bottom-right downward disclosure arrow (7x4 CDEF 12 triangle)
         if hasPopupArrow {
@@ -824,80 +851,17 @@ public struct PlatinumBevelButton: UIComponent {
 
         // Top-right indicator slot: mutually exclusive — show non-green status LED dot OR red pixel badge count
         if let statusDot {
-            Self.drawPixelCircleStatusDot(
+            StatusDot.draw(
                 dl: dl,
                 x: Float(right) - 4 - 7 + pressShift,
                 y: Float(top) + 4 + pressShift,
-                status: statusDot,
-                active: winActive,
-                isDark: UI.isDarkMode
+                state: statusDot,
+                active: winActive
             )
         } else if badgeCount > 0 {
             let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
             Self.drawClassicPixelBadge(dl: dl, label: badgeLabel, rightEdge: Float(right) - 3, topEdge: Float(top) + 3, active: winActive)
         }
-    }
-
-    private static func col32(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8) -> ImU32 {
-        (ImU32(a) << 24) | (ImU32(b) << 16) | (ImU32(g) << 8) | ImU32(r)
-    }
-
-    /// Draws a crisp 7x7 pixelated-circle Classic Mac LED status jewel (`led-pixelcircle`, zero anti-aliasing).
-    private static func drawPixelCircleStatusDot(
-        dl: UnsafeMutablePointer<ImDrawList>,
-        x: Float,
-        y: Float,
-        status: PlatinumStatusDot,
-        active: Bool,
-        isDark: Bool
-    ) {
-        let alpha: UInt8 = active ? 0xFF : 0xA8
-        let outline: ImU32
-        let fill: ImU32
-        let glint: ImU32
-        switch status {
-        case .active:
-            outline = col32(0x0B, 0x59, 0x22, alpha)
-            fill = col32(0x22, 0xD6, 0x5A, alpha)
-            glint = col32(0xD4, 0xFF, 0xE0, alpha)
-        case .starting:
-            outline = col32(0x78, 0x48, 0x00, alpha)
-            fill = col32(0xF5, 0xA6, 0x18, alpha)
-            glint = col32(0xFF, 0xF2, 0xB8, alpha)
-        case .error:
-            outline = col32(0x6E, 0x11, 0x11, alpha)
-            fill = col32(0xE6, 0x39, 0x39, alpha)
-            glint = col32(0xFF, 0xD4, 0xD4, alpha)
-        case .inactive:
-            let dimAlpha: UInt8 = active ? 0xC8 : 0x88
-            if isDark {
-                outline = col32(0x10, 0x12, 0x18, dimAlpha)
-                fill = col32(0x56, 0x5C, 0x70, dimAlpha)
-                glint = col32(0x8C, 0x93, 0xAB, dimAlpha)
-            } else {
-                outline = col32(0x4A, 0x4E, 0x5C, dimAlpha)
-                fill = col32(0xB2, 0xB6, 0xC2, dimAlpha)
-                glint = col32(0xFF, 0xFF, 0xFF, dimAlpha)
-            }
-        }
-
-        // Outer 7x7 stepped 1px ring
-        CImGui_DrawListAddRectFilled(dl, x + 2, y + 0, x + 5, y + 1, outline)
-        CImGui_DrawListAddRectFilled(dl, x + 2, y + 6, x + 5, y + 7, outline)
-        CImGui_DrawListAddRectFilled(dl, x + 1, y + 1, x + 2, y + 2, outline)
-        CImGui_DrawListAddRectFilled(dl, x + 5, y + 1, x + 6, y + 2, outline)
-        CImGui_DrawListAddRectFilled(dl, x + 1, y + 5, x + 2, y + 6, outline)
-        CImGui_DrawListAddRectFilled(dl, x + 5, y + 5, x + 6, y + 6, outline)
-        CImGui_DrawListAddRectFilled(dl, x + 0, y + 2, x + 1, y + 5, outline)
-        CImGui_DrawListAddRectFilled(dl, x + 6, y + 2, x + 7, y + 5, outline)
-
-        // Inner stepped fill
-        CImGui_DrawListAddRectFilled(dl, x + 2, y + 1, x + 5, y + 2, fill)
-        CImGui_DrawListAddRectFilled(dl, x + 1, y + 2, x + 6, y + 5, fill)
-        CImGui_DrawListAddRectFilled(dl, x + 2, y + 5, x + 5, y + 6, fill)
-
-        // Crisp 1x1 specular highlight glint at (x+2, y+2)
-        CImGui_DrawListAddRectFilled(dl, x + 2, y + 2, x + 3, y + 3, glint)
     }
 
     /// Tiny, sharp-cornered Classic Mac OS 9 pixel-art badge with crisp 3x5 bitmap digits,

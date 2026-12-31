@@ -157,8 +157,17 @@ struct TransferSafetyTests {
         #expect(prompt?.detail == "System.img")
         #expect(prompt?.isQuitting == false)
         #expect(idle.isOpen && busy.isOpen)
-        #expect(CloseDuringTransferPrompt(closing: [idle, busy], isQuitting: true)?.message.contains("quit AfterTalk") == true)
-        #expect(CloseDuringTransferPrompt(closing: [], isQuitting: true) == nil)
+        let quit = CloseDuringTransferPrompt(quittingWith: [idle, busy], services: ["AppleShare"])
+        #expect(quit?.message.contains("quit AfterTalk") == true)
+        #expect(quit?.detail == "System.img")
+        #expect(CloseDuringTransferPrompt(quittingWith: [], services: []) == nil)
+    }
+
+    @Test("Quitting asks while a service is running")
+    func quitWithServices() {
+        let quit = CloseDuringTransferPrompt(quittingWith: [], services: ["AppleShare", "Retro Proxy"])
+        #expect(quit?.detail == "AppleShare, Retro Proxy")
+        #expect(quit?.isQuitting == true)
     }
 
     @Test("A password is sent unencrypted only after the server requires it and the user agrees")

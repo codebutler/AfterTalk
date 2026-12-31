@@ -423,6 +423,14 @@ extension ScreenshotCapture {
             appState.answerCloseDuringTransferPrompt(false)
             session.isTransferring = false
 
+            // 10e. The alert when quitting would stop services
+            appState.closeDuringTransferPrompt = CloseDuringTransferPrompt(
+                quittingWith: [], services: ["AppleShare", "Virtual Printers", "Retro Proxy"]
+            )
+            await waitFrames(300)
+            await snap("10e-quit-with-services-alert.png", in: outputDir, focusedOnly: true)
+            appState.answerCloseDuringTransferPrompt(false)
+
             // 11. Server Address standalone dialog (TCP/IP, LToUDP, and AURP modes)
             appState.browserSessions = []
             appState.showMainWindow = false

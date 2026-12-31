@@ -71,73 +71,13 @@ struct TextViewerDialog: Screen {
                     appState?.openDiskImage(volume: volume, sourceName: sourceName, sourceLocation: srcLocation)
                 },
                 onArchivePrimaryAction: { [self] item, format in
-                    switch format {
-                    case .diskImage:
-                        if let appState {
-                            session.openDiskImageItem(item, appState: appState)
-                        }
-                    case .stuffIt:
-                        if session.isReadOnly {
-                            PlatformBridge.chooseExportDirectoryAsync(
-                                title: "Extract StuffIt Archive",
-                                prompt: "Extract Here"
-                            ) { dirURL in
-                                if let dirURL {
-                                    session.extractStuffItItem(item, toLocalDirectory: dirURL)
-                                }
-                            }
-                        } else {
-                            session.extractStuffItItem(item)
-                        }
-                    case .macZip:
-                        if session.isReadOnly {
-                            PlatformBridge.chooseExportDirectoryAsync(
-                                title: "Unpack Mac .zip Into Folder",
-                                prompt: "Unpack Here"
-                            ) { dirURL in
-                                if let dirURL {
-                                    session.unpackMacZipItem(item, toLocalDirectory: dirURL)
-                                }
-                            }
-                        } else {
-                            session.unpackMacZipItem(item)
-                        }
-                    case .macBinary, .binHex:
-                        if session.isReadOnly {
-                            PlatformBridge.chooseExportDirectoryAsync(
-                                title: "Decode Archive Into Folder",
-                                prompt: "Decode Here"
-                            ) { dirURL in
-                                if let dirURL {
-                                    session.decodeArchiveItem(item, toLocalDirectory: dirURL)
-                                }
-                            }
-                        } else {
-                            session.decodeArchiveItem(item)
-                        }
-                    }
+                    session.openArchive(item, format: format, appState: appState)
                 },
                 onViewResources: { [self] item in
                     session.openResourceViewer(for: item)
                 },
                 onDownloadOrExtract: { [self] item in
-                    let session = self.session
-                    if item.isDirectory {
-                        PlatformBridge.chooseExportDirectoryAsync(
-                            title: "Download Folder",
-                            prompt: "Download Here"
-                        ) { dirURL in
-                            if let dirURL {
-                                session.downloadItems([item], to: dirURL)
-                            }
-                        }
-                    } else {
-                        PlatformBridge.chooseSaveURLAsync(title: "Download File", defaultName: item.name) { url in
-                            if let url {
-                                session.downloadItem(item, to: url)
-                            }
-                        }
-                    }
+                    session.askWhereToDownload([item])
                 },
                 downloadButtonTitle: "Download...",
                 onGetInfo: { [self] item in

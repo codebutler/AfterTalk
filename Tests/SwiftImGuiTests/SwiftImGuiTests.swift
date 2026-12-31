@@ -2271,7 +2271,7 @@ struct KeyboardNavigationTests {
         // Multi-line span splits cleanly across line boundaries
         let multiLineSpan = CodeEditorSpan(
             utf8Range: 0..<bytes.count,
-            color: CodeEditorSpan.packColor(r: 0x00, g: 0x5A, b: 0x8D)
+            color: IM_COL32(0x00, 0x5A, 0x8D)
         )
         var cursor = 0
         for lineRange in lines {
@@ -2293,7 +2293,7 @@ struct KeyboardNavigationTests {
                     Window("CodeEditorTest", size: ImVec2(520, 300)) {
                         let binding = Binding<String>(get: { buffer }, set: { buffer = $0 })
                         SyntaxHighlightedCodeEditor("##test_code", text: binding, size: ImVec2(480, 220)) { src in
-                            [CodeEditorSpan(utf8Range: 0..<src.utf8.count, color: CodeEditorSpan.packColor(r: 0, g: 0, b: 168), isBold: true)]
+                            [CodeEditorSpan(utf8Range: 0..<src.utf8.count, color: IM_COL32(0, 0, 168), isBold: true)]
                         }
                         .errorLine(2)
                     }
@@ -2330,7 +2330,7 @@ struct KeyboardNavigationTests {
                         HighlightedTextView("##test_result_view", text: prettyResult, size: ImVec2(520, 180)) { src in
                             [CodeEditorSpan(
                                 utf8Range: 0..<src.utf8.count,
-                                color: CodeEditorSpan.packColor(r: 0x00, g: 0x5A, b: 0x8D)
+                                color: IM_COL32(0x00, 0x5A, 0x8D)
                             )]
                         }
                         .contextMenu {
@@ -2340,7 +2340,7 @@ struct KeyboardNavigationTests {
                         HighlightedTextView("##test_long_log_view", text: longLog, size: ImVec2(520, 180)) { src in
                             [CodeEditorSpan(
                                 utf8Range: 0..<src.utf8.count,
-                                color: CodeEditorSpan.packColor(r: 0x09, g: 0x69, b: 0x5B)
+                                color: IM_COL32(0x09, 0x69, 0x5B)
                             )]
                         }
                     }

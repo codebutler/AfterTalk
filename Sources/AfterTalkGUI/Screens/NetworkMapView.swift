@@ -1874,18 +1874,6 @@ struct NetworkMapView: Screen {
 
     // MARK: - Accent-Derived Platinum Selection & Ultra-Clean Node Card Drawing
 
-    private func blendU32(
-        base: (Float, Float, Float),
-        tint: (Float, Float, Float),
-        factor: Float
-    ) -> ImU32 {
-        let t = min(max(factor, 0.0), 1.0)
-        let r = UInt8(min(255, max(0, Int(((base.0 * (1.0 - t) + tint.0 * t) * 255.0).rounded()))))
-        let g = UInt8(min(255, max(0, Int(((base.1 * (1.0 - t) + tint.1 * t) * 255.0).rounded()))))
-        let b = UInt8(min(255, max(0, Int(((base.2 * (1.0 - t) + tint.2 * t) * 255.0).rounded()))))
-        return IM_COL32(r, g, b, 0xFF)
-    }
-
     /// The colors of one node card: surface fill, 1px border, 1px inner Platinum bevel and title.
     private struct NodeCardColors {
         let fill: ImU32
@@ -1921,9 +1909,9 @@ struct NetworkMapView: Screen {
             let white: (Float, Float, Float) = (1, 1, 1)
             return NodeCardColors(
                 fill: fill,
-                border: blendU32(base: base, tint: isDark ? white : black, factor: 0.55),
-                topLeftBevel: blendU32(base: base, tint: white, factor: 0.30),
-                bottomRightBevel: blendU32(base: base, tint: black, factor: 0.28),
+                border: UI.blendedU32(base: base, tint: isDark ? white : black, factor: 0.55),
+                topLeftBevel: UI.blendedU32(base: base, tint: white, factor: 0.30),
+                bottomRightBevel: UI.blendedU32(base: base, tint: black, factor: 0.28),
                 title: UI.colorU32(UI.platinumRowTextColor(selected: true, active: isActiveWindow))
             )
         }
@@ -1936,7 +1924,7 @@ struct NetworkMapView: Screen {
         } else if node.kind.isGateway {
             // Subtle fabric-matched Platinum surface tint (11% Light / 15% Dark) with a neutral border
             let base = rgb(isDark ? IM_COL32(0x25, 0x27, 0x30, 0xFF) : IM_COL32(0xEC, 0xEC, 0xEF, 0xFF))
-            fill = blendU32(base: base, tint: rgb(fabricColor(node.fabric, dark: isDark)), factor: isDark ? 0.15 : 0.11)
+            fill = UI.blendedU32(base: base, tint: rgb(fabricColor(node.fabric, dark: isDark)), factor: isDark ? 0.15 : 0.11)
             border = isDark ? IM_COL32(0x4E, 0x52, 0x66, 0xFF) : IM_COL32(0x55, 0x55, 0x55, 0xFF)
         } else {
             fill = isDark ? IM_COL32(0x2A, 0x2D, 0x38, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
@@ -2070,7 +2058,7 @@ struct NetworkMapView: Screen {
 
         let worldTextAvailW = max(18.0, Float(layoutNode.rect.width) - 8.0 - baseIconDim - 7.0 - 15.0)
         let baseScaleRatio = baseTitleSize / 13.0
-        let clippedTitle = truncateText(node.title, maxWidth: worldTextAvailW / baseScaleRatio, font: titleFont)
+        let clippedTitle = TextFit.line(node.title, font: titleFont, maxWidth: worldTextAvailW / baseScaleRatio)
         clippedTitle.withCString { cstr in
             CImGui_DrawListAddTextUnclipped(dl, titleFont, baseTitleSize, textX, titleY, titleCol, cstr)
         }
@@ -2161,77 +2149,6 @@ struct NetworkMapView: Screen {
 
     // MARK: - Compact Orientation Toggle & Classic Mac Platinum Icon Zoom Controls
 
-    private func drawBevelIconSegment(
-        dl: UnsafeMutablePointer<ImDrawList>,
-        rect r: ScreenRect,
-        icon: ImTextureID,
-        isSelected: Bool,
-        isLeftCap: Bool,
-        isDark: Bool,
-        isActiveWindow: Bool
-    ) {
-        let l = Int32(r.minX.rounded())
-        let t = Int32(r.minY.rounded())
-        let rr = Int32(r.maxX.rounded())
-        let b = Int32(r.maxY.rounded())
-
-        platinum_draw_bevel_button(dl, l, t, rr, b, isActiveWindow, isSelected && isActiveWindow, isSelected, 0)
-
-        if isSelected && isActiveWindow {
-            let accent = UI.platinumHighlightColor
-            let acc = (accent.x, accent.y, accent.z)
-            let fillCol: ImU32
-            let tlShadow: ImU32
-            let brHighlight: ImU32
-
-            if isDark {
-                let darkBase: (Float, Float, Float) = (0.145, 0.155, 0.200)
-                let darkShade: (Float, Float, Float) = (0.075, 0.082, 0.110)
-                let brightAcc: (Float, Float, Float) = (
-                    min(1.0, acc.0 * 1.15 + 0.18),
-                    min(1.0, acc.1 * 1.15 + 0.18),
-                    min(1.0, acc.2 * 1.15 + 0.18)
-                )
-                fillCol = blendU32(base: darkBase, tint: acc, factor: 0.36)
-                tlShadow = blendU32(base: darkShade, tint: acc, factor: 0.20)
-                brHighlight = blendU32(base: darkBase, tint: brightAcc, factor: 0.44)
-            } else {
-                let lightPressed: (Float, Float, Float) = (0.76, 0.77, 0.80)
-                let darkEdge: (Float, Float, Float) = (0.34, 0.35, 0.40)
-                let lightEdge: (Float, Float, Float) = (0.94, 0.95, 0.98)
-                fillCol = blendU32(base: lightPressed, tint: acc, factor: 0.36)
-                tlShadow = blendU32(base: darkEdge, tint: acc, factor: 0.42)
-                brHighlight = blendU32(base: lightEdge, tint: acc, factor: 0.20)
-            }
-
-            let ix0 = r.minX + 1
-            let iy0 = r.minY + 1
-            let ix1 = r.maxX - 1
-            let iy1 = r.maxY - 1
-            CImGui_DrawListAddRectFilled(dl, ix0, iy0, ix1, iy1, fillCol)
-            CImGui_DrawListAddRectFilled(dl, ix0, iy0, ix1, iy0 + 1, tlShadow)
-            CImGui_DrawListAddRectFilled(dl, ix0, iy0, ix0 + 1, iy1, tlShadow)
-            CImGui_DrawListAddRectFilled(dl, ix0 + 1, iy1 - 1, ix1, iy1, brHighlight)
-            CImGui_DrawListAddRectFilled(dl, ix1 - 1, iy0 + 1, ix1, iy1, brHighlight)
-        }
-
-        if !isLeftCap {
-            let seamCol: ImU32 = !isActiveWindow
-                ? (isDark ? IM_COL32(0x46, 0x48, 0x52, 0xFF) : IM_COL32(0x99, 0x99, 0x99, 0xFF))
-                : (isDark ? IM_COL32(0x12, 0x13, 0x18, 0xFF) : IM_COL32(0x44, 0x44, 0x44, 0xFF))
-            CImGui_DrawListAddRectFilled(dl, r.minX, r.minY + 1, r.minX + 1, r.maxY - 1, seamCol)
-        }
-
-        if icon != ImTextureID_Invalid {
-            let iconSize: Float = 16
-            let pressShift: Float = (isSelected && isActiveWindow) ? 1.0 : 0.0
-            let ix = (r.minX + (r.width - iconSize) * 0.5).rounded() + pressShift
-            let iy = (r.minY + (r.height - iconSize) * 0.5).rounded() + pressShift
-            let iconTint: ImU32 = !isActiveWindow ? 0x99FFFFFF : 0xFFFFFFFF
-            CImGui_DrawListAddImage(dl, icon, ix, iy, ix + iconSize, iy + iconSize, iconTint)
-        }
-    }
-
     private func drawOrientationControls(
         dl: UnsafeMutablePointer<ImDrawList>,
         buttons: OrientationButtonRects,
@@ -2239,23 +2156,23 @@ struct NetworkMapView: Screen {
         isActiveWindow: Bool
     ) {
         let icons = SystemIconTextures.shared
-        drawBevelIconSegment(
+        SegmentedControl.drawSegment(
             dl: dl,
-            rect: buttons.topDown,
-            icon: icons.mapTopDown16(dark: isDark),
+            origin: ImVec2(buttons.topDown.minX, buttons.topDown.minY),
+            size: ImVec2(buttons.topDown.width, buttons.topDown.height),
+            symbol: .icon(icons.mapTopDown16(dark: isDark)),
+            iconSize: 16,
             isSelected: mapState.orientation == .topDown,
-            isLeftCap: true,
-            isDark: isDark,
-            isActiveWindow: isActiveWindow
+            isFirst: true
         )
-        drawBevelIconSegment(
+        SegmentedControl.drawSegment(
             dl: dl,
-            rect: buttons.leftToRight,
-            icon: icons.mapLeftRight16(dark: isDark),
+            origin: ImVec2(buttons.leftToRight.minX, buttons.leftToRight.minY),
+            size: ImVec2(buttons.leftToRight.width, buttons.leftToRight.height),
+            symbol: .icon(icons.mapLeftRight16(dark: isDark)),
+            iconSize: 16,
             isSelected: mapState.orientation == .leftToRight,
-            isLeftCap: false,
-            isDark: isDark,
-            isActiveWindow: isActiveWindow
+            isFirst: false
         )
     }
 
@@ -2268,32 +2185,32 @@ struct NetworkMapView: Screen {
         let icons = SystemIconTextures.shared
         let mouse = UI.mousePos
         let leftDown = UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
-        drawBevelIconSegment(
+        SegmentedControl.drawSegment(
             dl: dl,
-            rect: buttons.zoomOut,
-            icon: icons.mapZoomOut16(dark: isDark),
+            origin: ImVec2(buttons.zoomOut.minX, buttons.zoomOut.minY),
+            size: ImVec2(buttons.zoomOut.width, buttons.zoomOut.height),
+            symbol: .icon(icons.mapZoomOut16(dark: isDark)),
+            iconSize: 16,
             isSelected: leftDown && buttons.zoomOut.contains(mouse),
-            isLeftCap: true,
-            isDark: isDark,
-            isActiveWindow: isActiveWindow
+            isFirst: true
         )
-        drawBevelIconSegment(
+        SegmentedControl.drawSegment(
             dl: dl,
-            rect: buttons.fit,
-            icon: icons.mapZoomFit16(dark: isDark),
+            origin: ImVec2(buttons.fit.minX, buttons.fit.minY),
+            size: ImVec2(buttons.fit.width, buttons.fit.height),
+            symbol: .icon(icons.mapZoomFit16(dark: isDark)),
+            iconSize: 16,
             isSelected: leftDown && buttons.fit.contains(mouse),
-            isLeftCap: false,
-            isDark: isDark,
-            isActiveWindow: isActiveWindow
+            isFirst: false
         )
-        drawBevelIconSegment(
+        SegmentedControl.drawSegment(
             dl: dl,
-            rect: buttons.zoomIn,
-            icon: icons.mapZoomIn16(dark: isDark),
+            origin: ImVec2(buttons.zoomIn.minX, buttons.zoomIn.minY),
+            size: ImVec2(buttons.zoomIn.width, buttons.zoomIn.height),
+            symbol: .icon(icons.mapZoomIn16(dark: isDark)),
+            iconSize: 16,
             isSelected: leftDown && buttons.zoomIn.contains(mouse),
-            isLeftCap: false,
-            isDark: isDark,
-            isActiveWindow: isActiveWindow
+            isFirst: false
         )
     }
 
@@ -2553,7 +2470,7 @@ struct NetworkMapView: Screen {
         }
         if !subtitle.isEmpty {
             let sy = ty + titleSize + 3.0
-            let clippedSub = truncateText(subtitle, maxWidth: (w - padX * 2) / (subSize / 12.0), font: subFont)
+            let clippedSub = TextFit.line(subtitle, font: subFont, maxWidth: (w - padX * 2) / (subSize / 12.0))
             clippedSub.withCString { cstr in
                 CImGui_DrawListAddText(dl, subFont, subSize, left + padX, sy, subCol, cstr)
             }
@@ -2565,24 +2482,5 @@ struct NetworkMapView: Screen {
         CImGui_DrawListAddRectFilled(dl, rect.minX, rect.maxY - 1, rect.maxX, rect.maxY, color)
         CImGui_DrawListAddRectFilled(dl, rect.minX, rect.minY, rect.minX + 1, rect.maxY, color)
         CImGui_DrawListAddRectFilled(dl, rect.maxX - 1, rect.minY, rect.maxX, rect.maxY, color)
-    }
-
-    private func truncateText(_ text: String, maxWidth: Float, font: UnsafeMutablePointer<ImFont>?) -> String {
-        guard !text.isEmpty, maxWidth > 12 else { return "" }
-        if UI.calcTextSize(text, font: font).x <= maxWidth {
-            return text
-        }
-        let ellipsis = "..."
-        let ellipsisW = UI.calcTextSize(ellipsis, font: font).x
-        guard maxWidth > ellipsisW else { return ellipsis }
-        var chars = Array(text)
-        while chars.count > 1 {
-            chars.removeLast()
-            let candidate = String(chars)
-            if UI.calcTextSize(candidate, font: font).x + ellipsisW <= maxWidth {
-                return candidate + ellipsis
-            }
-        }
-        return String(chars) + ellipsis
     }
 }

@@ -206,24 +206,7 @@ struct P2PActivityScreen: Screen {
                         ListTableRow(selected: isSel)
 
                         TableNextColumn()
-                        let dotColor = peerDotColor(for: row.state)
-                        let peerIcon = SystemIconTextures.shared.peer16
-                        Canvas(width: 26, height: 14) { dl, rect in
-                            dl.pointee.AddCircleFilled(
-                                ImVec2(rect.minX + 4, rect.minY + 7),
-                                3.5,
-                                dotColor,
-                                12
-                            )
-                            dl.pointee.AddImage(
-                                ImTextureRef(peerIcon),
-                                ImVec2(rect.minX + 12, rect.minY),
-                                ImVec2(rect.minX + 26, rect.minY + 14),
-                                ImVec2(0, 0),
-                                ImVec2(1, 1),
-                                0xFFFFFFFF
-                            )
-                        }
+                        PeerIcon(state: row.state)
                         SameLine(spacing: 5)
                         Selectable(
                             "\(row.displayName)##p2p_act_peer_\(row.peerID)",
@@ -295,7 +278,7 @@ struct P2PActivityScreen: Screen {
                 "##p2p_activity_relays_table",
                 columns: 4,
                 size: ImVec2(tableW, tableH)
-            ) { [self] in
+            ) {
                 TableSetupColumn("Relay URL", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
                 TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 108)
                 TableSetupColumn("Events", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
@@ -316,15 +299,7 @@ struct P2PActivityScreen: Screen {
                         TableNextRow()
 
                         TableNextColumn()
-                        let dotCol = relayDotColor(for: relay.state)
-                        Canvas(width: 12, height: 14) { dl, rect in
-                            dl.pointee.AddCircleFilled(
-                                ImVec2(rect.minX + 5, rect.minY + 7),
-                                3.5,
-                                dotCol,
-                                12
-                            )
-                        }
+                        StatusDot(relay.state.dot)
                         SameLine(spacing: 5)
                         Text(relay.url)
 
@@ -423,25 +398,6 @@ struct P2PActivityScreen: Screen {
                     p2p.clearActivityLog()
                 }
             }
-        }
-    }
-
-    private func peerDotColor(for state: PeerConnectionState) -> ImU32 {
-        switch state {
-        case .connectedDirect: return 0xFF3CB844
-        case .connectedRelayed: return 0xFF289EE0
-        case .connecting: return 0xFF33B8E8
-        case .natBlockedTurnNeeded, .incompatible: return 0xFF2A2ACC
-        case .offline: return 0xFF999999
-        }
-    }
-
-    private func relayDotColor(for state: SignalingRelayStatus.State) -> ImU32 {
-        switch state {
-        case .connected: return 0xFF3CB844
-        case .connecting: return 0xFF24A8E8
-        case .failed: return 0xFF2A2ACC
-        case .disconnected: return 0xFF999999
         }
     }
 }

@@ -140,37 +140,14 @@ struct TrustCertificateDialog: Screen {
 
         PlatinumGroupBox("Certificate Details", width: width) {
             let startX = UI.cursorPos.x
-            let valueX = PlatinumForm.labelColumnX(labels: labels, startX: startX, gap: 10)
-            renderDetailRow(label: "Subject:", value: subjectText, startX: startX, valueX: valueX)
-            renderDetailRow(label: "Issuer:", value: issuerText, startX: startX, valueX: valueX)
-            renderDetailRow(label: "Endpoint:", value: endpointText, startX: startX, valueX: valueX)
-            renderDetailRow(label: "Algorithm:", value: algorithmText, startX: startX, valueX: valueX)
-            renderDetailRow(label: "Validity:", value: validityText, startX: startX, valueX: valueX)
+            let valueX = PlatinumForm.labelColumnX(labels: labels, startX: startX)
+            LabelValueRow("Subject:", subjectText, labelRightX: valueX - 10)
+            LabelValueRow("Issuer:", issuerText, labelRightX: valueX - 10)
+            LabelValueRow("Endpoint:", endpointText, labelRightX: valueX - 10)
+            LabelValueRow("Algorithm:", algorithmText, labelRightX: valueX - 10)
+            LabelValueRow("Validity:", validityText, labelRightX: valueX - 10)
             if let serial = prompt.serialNumber, !serial.isEmpty {
-                renderDetailRow(label: "Serial:", value: serial, startX: startX, valueX: valueX, monospace: true)
-            }
-        }
-    }
-
-    @UIBuilder private func renderDetailRow(
-        label: String,
-        value: String,
-        startX: Float,
-        valueX: Float,
-        monospace: Bool = false
-    ) -> Void {
-        let labelW = UI.calcTextSize(label).x
-        SetCursorPosX(max(startX, valueX - 10 - labelW))
-        Text(label)
-        SameLine()
-        SetCursorPosX(valueX)
-        if monospace {
-            WithFont(AppFonts.monospace ?? AppFonts.geneva) {
-                Text(value).wrapped()
-            }
-        } else {
-            GenevaScope {
-                Text(value).wrapped()
+                LabelValueRow("Serial:", serial, labelRightX: valueX - 8, isMonospaced: true)
             }
         }
     }

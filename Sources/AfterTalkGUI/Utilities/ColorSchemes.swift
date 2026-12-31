@@ -5,6 +5,7 @@
 
 import AfterTalkClient
 import CImGui
+import SwiftImGui
 
 /// User-selectable light/dark appearance mode for AfterTalkGUI.
 enum AppearanceMode: Int32, CaseIterable {
@@ -195,7 +196,7 @@ struct FinderLabelInfo {
     }
 
     var colorU32: ImU32 {
-        ImU32(rgb.0) | (ImU32(rgb.1) << 8) | (ImU32(rgb.2) << 16) | (ImU32(255) << 24)
+        IM_COL32(rgb.0, rgb.1, rgb.2)
     }
 
     /// Subtle tint for unselected icon/list label pill in Finder
@@ -205,13 +206,13 @@ struct FinderLabelInfo {
             let r = UInt8((Int(rgb.0) * 36 + 0x1B * 64) / 100)
             let g = UInt8((Int(rgb.1) * 36 + 0x1B * 64) / 100)
             let b = UInt8((Int(rgb.2) * 36 + 0x1F * 64) / 100)
-            return ImU32(r) | (ImU32(g) << 8) | (ImU32(b) << 16) | (ImU32(255) << 24)
+            return IM_COL32(r, g, b)
         }
         // Blend 28% label color with 72% white for crisp readability on black text
         let r = UInt8((Int(rgb.0) * 28 + 255 * 72) / 100)
         let g = UInt8((Int(rgb.1) * 28 + 255 * 72) / 100)
         let b = UInt8((Int(rgb.2) * 28 + 255 * 72) / 100)
-        return ImU32(r) | (ImU32(g) << 8) | (ImU32(b) << 16) | (ImU32(255) << 24)
+        return IM_COL32(r, g, b)
     }
 }
 

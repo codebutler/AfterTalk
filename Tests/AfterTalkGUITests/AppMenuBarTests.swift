@@ -1,0 +1,61 @@
+import AfterTalkClient
+import AFPProtocol
+import SwiftImGui
+import Testing
+@testable import AfterTalkGUI
+
+@MainActor
+@Suite("The app's menus")
+struct AppMenuBarTests {
+    private let app = AppState(isInteractiveMockMode: true)
+
+    private func items(in elements: [any MenuBarElement], path: String = "") -> [(path: String, item: MenuBarItem)] {
+        elements.flatMap { element -> [(path: String, item: MenuBarItem)] in
+            switch element {
+            case let menu as MenuBarMenu: items(in: menu.children, path: path + menu.title + " > ")
+            case let item as MenuBarItem: [(path + item.title, item)]
+            case let dynamic as MenuBarDynamic: items(in: dynamic.content(), path: path)
+            default: []
+            }
+        }
+    }
+
+    private func item(_ path: String) throws -> MenuBarItem {
+        try #require(items(in: AppMenuBar.menus(for: app)).first { $0.path == path }?.item)
+    }
+
+    @Test("No command or shortcut is there twice")
+    func unique() {
+        let all = items(in: [AppMenuBar.applicationMenu(for: app)] + AppMenuBar.menus(for: app))
+        #expect(Set(all.map(\.path)).count == all.count)
+        let shortcuts = all.compactMap(\.item.shortcut?.label)
+        #expect(Set(shortcuts).count == shortcuts.count)
+    }
+
+    @Test("Commands that change files are off for a read-only volume", arguments: [false, true])
+    func readOnly(isReadOnly: Bool) throws {
+        let session = BrowserSession(
+            client: AFPClient(host: "127.0.0.1", port: 1), volumeID: 1, volumeName: "V", serverName: "S",
+            ownsVolume: false, isReadOnly: isReadOnly
+        )
+        app.browserSessions = [session]
+        #expect(try !item("File > New Folder...").isEnabled())
+        app._focusedWindow = .browser(session)
+        for path in ["File > New Folder...", "File > Upload...", "File > Unpack Local Archive Here..."] {
+            #expect(try item(path).isEnabled() == !isReadOnly, "\(path)")
+        }
+        #expect(try item("View > Refresh").isEnabled())
+        #expect(try !item("File > Duplicate").isEnabled())
+    }
+
+    @Test("The Window menu lists the open windows and checks the focused one")
+    func windowMenu() throws {
+        app.openTimeActivityWindow()
+        app.showLaserWriterUtility = true
+        app._focusedWindow = .timeActivity
+        #expect(try item("Window > Time Activity").isChecked())
+        #expect(try !item("Window > LaserWriter Utility").isChecked())
+        app.closeCurrentWindow()
+        #expect(!app.openWindows.contains { $0.title == "Time Activity" })
+    }
+}
