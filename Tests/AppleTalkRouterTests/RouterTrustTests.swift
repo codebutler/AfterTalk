@@ -174,6 +174,17 @@ struct RouterTrustTests {
         #expect(table.removeExteriorRoute(range: remote, portID: "peer").removed.isEmpty)
     }
 
+    @Test("Two cables cannot have the same network numbers")
+    func overlappingCables() {
+        var table = RoutingTable()
+        table.addDirectlyConnected(range: AppleTalkNetworkRange(start: 100, end: 110), portID: "en0", isExtended: true)
+        table.addDirectlyConnected(range: AppleTalkNetworkRange(start: 105, end: 105), portID: "ltoudp", isExtended: false)
+        #expect(table.entries.map(\.portID) == ["en0"])
+        // The same port may change its own range.
+        table.addDirectlyConnected(range: AppleTalkNetworkRange(start: 100, end: 105), portID: "en0", isExtended: true)
+        #expect(table.entries.map(\.networkRange) == [AppleTalkNetworkRange(start: 100, end: 105)])
+    }
+
     @Test("ZIP Replies nobody asked for do not change zones")
     func unsolicitedZIPReply() async throws {
         let (router, device, frames) = try await makeRouter()

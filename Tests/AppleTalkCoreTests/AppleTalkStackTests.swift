@@ -1593,3 +1593,66 @@ import Testing
         #expect(parsed == nil)
     }
 }
+
+@Suite("NBP lookups passed on by a router")
+struct ForwardedLookupTests {
+    /// A `FwdReq` as a router sends it to the only node behind it.
+    private func forwarded(_ lookup: Data) -> Data {
+        var packet = Data(lookup)
+        packet[0] = NBPConstants.fwdReq << 4 | packet[0] & 0x0F
+        return packet
+    }
+
+    @Test("A FwdReq is answered like a LkUp, a BrRq is not")
+    func answerableFunctions() throws {
+        let lookup = NBPBuilder.lookupPacket(
+            object: "=", type: "AFPServer", zone: "Lab", id: 9, address: .init(network: 5, node: 6, socket: 200)
+        )
+        #expect(try #require(NBPParser.parseAnswerableLookup(lookup)).isForwarded == false)
+        let request = try #require(NBPParser.parseAnswerableLookup(forwarded(lookup)))
+        #expect(request.isForwarded && request.id == 9 && request.tuple.type == "AFPServer")
+        var broadcast = Data(lookup)
+        broadcast[0] = NBPConstants.brRq << 4 | 1
+        #expect(NBPParser.parseAnswerableLookup(broadcast) == nil)
+    }
+
+    @Test("The reply goes to the originator, or to the sender if the tuple has no usable address")
+    func replyAddress() {
+        func reply(node: UInt8, socket: UInt8, sender: UInt8 = 9) -> AppleTalkAddress? {
+            NBPParser.replyAddress(
+                for: NBPTuple(network: 5, node: node, socket: socket, object: "=", type: "=", zone: "*"),
+                in: AppleTalkDatagram(
+                    sourceNet: 7, sourceNode: sender, sourceSocket: 2, destinationNet: 0, destinationNode: 1,
+                    destinationSocket: 2, protocolType: 2, payload: Data()
+                )
+            )
+        }
+        #expect(reply(node: 6, socket: 200) == AppleTalkAddress(network: 5, node: 6, socket: 200))
+        #expect(reply(node: 0, socket: 200) == AppleTalkAddress(network: 7, node: 9, socket: 2))
+        #expect(reply(node: 6, socket: 0xFF) == AppleTalkAddress(network: 7, node: 9, socket: 2))
+        #expect(reply(node: 0, socket: 0, sender: 0xFF) == nil)
+    }
+
+    @Test("A node answers a forwarded lookup for a name in its own zone, whatever the zone is called")
+    func nodeAnswers() async throws {
+        let wire = NodeTestSwitch()
+        let server = wire.node(1), client = wire.node(2)
+        defer { server.close(); client.close() }
+        let address = try await server.start()
+        _ = try await client.start()
+        let socket = try await server.openSocket()
+        try server.register(object: "Files", type: "AFPServer", zone: "*", socket: socket)
+        #expect(server.localMatches(object: "Files", type: "AFPServer", zone: "Lab").isEmpty)
+        #expect(server.localMatches(object: "Files", type: "AFPServer", zone: "Lab", isForwarded: true).first?.node == address.node)
+    }
+}
+
+@Suite("LToUDP groups")
+struct LToUDPGroupTests {
+    @Test("Only multicast addresses are groups", arguments: [
+        ("239.192.76.84", true), ("224.0.0.1", true), ("10.0.0.1", false), ("240.0.0.1", false), ("nonsense", false), ("", false),
+    ])
+    func multicastGroup(group: String, valid: Bool) {
+        #expect(LToUDPConstants.isMulticastGroup(group) == valid)
+    }
+}

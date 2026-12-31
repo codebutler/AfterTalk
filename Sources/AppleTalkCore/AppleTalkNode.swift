@@ -663,22 +663,13 @@ public final class AppleTalkNode: @unchecked Sendable {
         let payload = Data(datagram.payload)
         guard payload.count >= 2 else { return }
         switch payload[0] >> 4 {
-        case NBPConstants.lookup:
-            guard let (id, request) = NBPParser.parseLookupRequest(payload) else { return }
-            let matches = localMatches(object: request.object, type: request.type, zone: request.zone)
+        case NBPConstants.lookup, NBPConstants.fwdReq:
+            guard let (id, request, isForwarded) = NBPParser.parseAnswerableLookup(payload) else { return }
+            let matches = localMatches(
+                object: request.object, type: request.type, zone: request.zone, isForwarded: isForwarded
+            )
             guard !matches.isEmpty else { return }
-            // Inside AppleTalk, 2nd Ed., Ch. 4 pp. 4-5–4-7 & Ch. 7 p. 7-15: reply to the NBP
-            // tuple's originator address when BOTH node and socket are valid unicast values
-            // (`1...254`); otherwise fall back to `datagram.source` if valid, and never emit a
-            // lookup reply to reserved node `0`/`0xFF` or invalid socket `0`/`0xFF`.
-            let requester: AppleTalkAddress
-            if (1...254).contains(request.node) && (1...254).contains(request.socket) {
-                requester = AppleTalkAddress(network: request.network, node: request.node, socket: request.socket)
-            } else if (1...254).contains(datagram.sourceNode) && (1...254).contains(datagram.sourceSocket) {
-                requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
-            } else {
-                return
-            }
+            guard let requester = NBPParser.replyAddress(for: request, in: datagram) else { return }
             // Only bypass routing with `replyingTo` when the requester is directly on our link.
             let isDirectLocalRequester = (requester.network == datagram.sourceNet || requester.network == 0)
                 && requester.node == datagram.sourceNode
@@ -724,7 +715,9 @@ public final class AppleTalkNode: @unchecked Sendable {
 
     /// Registered names matching an NBP lookup (`=` any object or type, `≈` partial,
     /// `*` or empty for this zone; Table D-2 case-insensitive), as tuples at the registering socket.
-    func localMatches(object: String, type: String, zone: String) -> [NBPTuple] {
+    /// A router has already picked the zone of a forwarded lookup, so names registered in
+    /// "this zone" match it whatever the zone is called.
+    func localMatches(object: String, type: String, zone: String, isForwarded: Bool = false) -> [NBPTuple] {
         lock.withLock {
             guard let local = currentAddress else { return [] }
             if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
@@ -735,7 +728,8 @@ public final class AppleTalkNode: @unchecked Sendable {
             return names.filter {
                 AppleTalkNameCodec.matchesNBPField(pattern: object, value: $0.object)
                     && AppleTalkNameCodec.matchesNBPField(pattern: type, value: $0.type)
-                    && AppleTalkNameCodec.matchesNBPZone(pattern: zone, entityZone: $0.zone, localZone: localZone)
+                    && ((isForwarded && ($0.zone.isEmpty || $0.zone == "*"))
+                        || AppleTalkNameCodec.matchesNBPZone(pattern: zone, entityZone: $0.zone, localZone: localZone))
             }.map {
                 // Inside AppleTalk Ch. 7 p. 7-17: LkUp-Reply carries "*" in the zone field
                 // and preserves each alias's per-socket enumerator (Fig. 7-2 p. 7-15).

@@ -854,7 +854,7 @@ public final class TimbuktuQDPDecoder {
             let m1 = (UInt16(buffer[readOffset + 5]) << 8) | UInt16(buffer[readOffset + 6])
             let m2 = (UInt16(buffer[readOffset + 7]) << 8) | UInt16(buffer[readOffset + 8])
             let nameBytes = Data(buffer[(readOffset + 10)..<(readOffset + 10 + nameLen)])
-            let name = String(bytes: nameBytes, encoding: .macOSRoman) ?? ""
+            let name = MacRomanCodec.decode(nameBytes) ?? ""
             readOffset += 10 + nameLen
             let isSentinel = (m0 == 0 && m1 == 0 && m2 == 0)
             return .hostFont(fontID: fontID, sizeMask0: m0, sizeMask1: m1, sizeMask2: m2, name: name, isSentinel: isSentinel)

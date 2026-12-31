@@ -595,3 +595,46 @@ struct SNTPServerLoopbackTests {
         #expect(snap.recentSyncs.count == 3)
     }
 }
+
+/// Answers every request itself, as a script says.
+private actor ScriptedTimeIO: AppleTalkDatagramIO {
+    private var replies: [AppleTalkDatagram]
+    init(replies: [AppleTalkDatagram]) { self.replies = replies }
+    func open(interface: String, promiscuous: Bool) async throws {}
+    func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+    func close() async {}
+    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {}
+    func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
+    func readDDP() async throws -> AppleTalkDatagram? { replies.isEmpty ? nil : replies.removeFirst() }
+}
+
+@Suite("TimeLord client")
+struct TimeLordClientSenderTests {
+    @Test("Only the server that was asked can set the time")
+    func senderIsChecked() async throws {
+        let server = AppleTalkAddress(network: 10, node: 5, socket: 200)
+        func reply(network: UInt16, node: UInt8, socket: UInt8, time: UInt32) -> AppleTalkDatagram {
+            AppleTalkDatagram(
+                sourceNet: network, sourceNode: node, sourceSocket: socket, destinationNet: 10, destinationNode: 9,
+                destinationSocket: 130, protocolType: DDPConstants.protocolATP,
+                payload: TimeLordResponse.ok(macTimestamp: time).encodeATPResponse(transactionID: 77)
+            )
+        }
+        func query(_ replies: [AppleTalkDatagram]) async throws -> UInt32 {
+            try await TimeLordClient.query(
+                io: ScriptedTimeIO(replies: replies), localSocket: 130, serverAddress: server, transactionID: 77,
+                timeout: .milliseconds(100)
+            ).macTimestamp
+        }
+        let genuine = reply(network: 10, node: 5, socket: 200, time: 1)
+        for forged in [
+            reply(network: 10, node: 6, socket: 200, time: 2),
+            reply(network: 10, node: 5, socket: 201, time: 2),
+            reply(network: 11, node: 5, socket: 200, time: 2),
+        ] {
+            #expect(try await query([forged, genuine]) == 1)
+        }
+        // Network 0 means "this network".
+        #expect(try await query([reply(network: 0, node: 5, socket: 200, time: 3)]) == 3)
+    }
+}

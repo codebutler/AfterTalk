@@ -80,7 +80,16 @@ public struct RoutingTable: Sendable {
         entries.first { $0.networkRange == range }
     }
 
+    /// The directly connected route of a port other than `portID` that overlaps `range`, if any.
+    public func directRoute(overlapping range: AppleTalkNetworkRange, exceptPort portID: String) -> RouteEntry? {
+        entries.first { $0.distance == 0 && $0.portID != portID && Self.rangesOverlap($0.networkRange, range) }
+    }
+
     /// Install or replace a directly connected (`distance == 0`) route for a local port.
+    ///
+    /// Learned routes that overlap `range` make way for it and are reported as removed. Another
+    /// port's own cable does not: network ranges of two cables must not overlap (Inside AppleTalk
+    /// Ch. 5 p. 5-25), so nothing changes then and the result is empty.
     @discardableResult
     public mutating func addDirectlyConnected(
         range: AppleTalkNetworkRange,
@@ -88,6 +97,7 @@ public struct RoutingTable: Sendable {
         isExtended: Bool
     ) -> RoutingTableDelta {
         var delta = RoutingTableDelta()
+        guard directRoute(overlapping: range, exceptPort: portID) == nil else { return delta }
         let overlapping = entries.filter { Self.rangesOverlap($0.networkRange, range) }
         for old in overlapping {
             delta.removed.append(old.networkRange)

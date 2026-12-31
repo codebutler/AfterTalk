@@ -11,7 +11,7 @@
 import Foundation
 import Testing
 import AppleTalkCore
-import MacIPGateway
+@testable import MacIPGateway
 import NIOCore
 import NIOPosix
 
@@ -1223,5 +1223,67 @@ struct MacIPEndToEndTests {
         #expect(udpResp.sourcePort == udpPort)
         #expect(udpResp.destinationPort == 51_234)
         #expect(udpResp.payload == Data("ECHO:NTP-or-host-UDP".utf8))
+    }
+}
+
+@Suite("MacIP gateway: names and kept replies", .timeLimit(.minutes(1)))
+struct MacIPGatewayLinkTests {
+    @Test("The release timer of a request is 30 seconds to 8 minutes")
+    func releaseTimer() throws {
+        let seconds = try (0...7).map { bits -> TimeInterval in
+            var packet = KIPATPHeader.buildRequest(transactionID: 1, xo: true, bitmap: 1, data: Data())
+            packet[0] |= UInt8(bits)
+            return try #require(KIPATPHeader.parse(packet)).releaseTimeoutSeconds
+        }
+        #expect(seconds == [30, 60, 120, 240, 480, 30, 30, 30])
+    }
+
+    @Test("On LocalTalk a lookup in any zone finds the gateway, and unreleased replies are limited")
+    func localTalk() async throws {
+        let bus = LToUDPPacketBus()
+        let gatewayIO = LToUDPService(isServerNode: true, preferredNode: 203, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+        let mac = LToUDPService(isServerNode: false, preferredNode: 43, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+        let gateway = MacIPGateway(
+            io: gatewayIO, interface: "ltoudp://test", ownsIO: true,
+            configuration: MacIPGatewayConfiguration(
+                gatewayName: "GW", subnet: try #require(IPv4Subnet(cidr: "192.168.199.0/24")), enableICMPProxy: false
+            )
+        )
+        let address = try await gateway.start()
+        try await mac.open(interface: "ltoudp://test", promiscuous: true)
+        let own = try #require(await mac.acquiredLocalAddress())
+        #expect(address.node == 203)
+
+        func next(_ protocolType: UInt8) async throws -> AppleTalkDatagram? {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while ContinuousClock.now < deadline {
+                if let datagram = try await mac.readDDP(), datagram.protocolType == protocolType, datagram.destinationSocket == 72 {
+                    return datagram
+                }
+            }
+            return nil
+        }
+        // What the Chooser of System 6 sends on a cable without a router.
+        try await mac.sendDDP(
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket), sourceSocket: 72,
+            protocolType: DDPConstants.protocolNBP,
+            payload: NBPBuilder.lookupPacket(
+                object: "=", type: MacIPConstants.nbpGatewayType, zone: "Reserved for use by the Chooser.", id: 3,
+                address: AppleTalkAddress(network: own.network, node: own.node, socket: 72)
+            )
+        )
+        #expect(NBPParser.parseLookupReply(try #require(await next(DDPConstants.protocolNBP)).payload).first?.type == "IPGATEWAY")
+
+        let body = KIPControlMessage.encodeRequest(opcode: .ipServer, ipAddress: .zero, hostname: "")
+        for id in 1...300 as ClosedRange<UInt16> {
+            try await mac.sendDDP(
+                destination: address, sourceSocket: 72, protocolType: DDPConstants.protocolATP,
+                payload: KIPATPHeader.buildRequest(transactionID: id, xo: true, bitmap: 1, data: body)
+            )
+            #expect(try await next(DDPConstants.protocolATP) != nil)
+        }
+        #expect(await gateway.keptReplyCount == 256)
+        await gateway.stop()
+        await mac.close()
     }
 }

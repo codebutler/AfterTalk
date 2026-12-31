@@ -93,6 +93,12 @@ public enum LToUDPConstants {
         return (host, defaultPort)
     }
 
+    /// Whether `group` is an IPv4 multicast address, 224.0.0.0 to 239.255.255.255 (RFC 5771 §3).
+    public static func isMulticastGroup(_ group: String) -> Bool {
+        guard isIPv4Literal(group), let first = group.split(separator: ".").first.flatMap({ UInt8($0) }) else { return false }
+        return (224...239).contains(first)
+    }
+
     private static func isIPv4Literal(_ s: String) -> Bool {
         let octets = s.split(separator: ".", omittingEmptySubsequences: false)
         guard octets.count == 4 else { return false }
