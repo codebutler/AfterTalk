@@ -24,6 +24,10 @@ public import Sentry
 /// Privacy invariants enforced on every outgoing crash report (macOS & Linux):
 /// - `sendDefaultPii = false` (no IP, no user object, no device hostname/serverName).
 /// - Home directory prefixes (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`) → `~/`.
+/// - Volume names, and the user name before them (`/Volumes/<volume>/`, `/media/<name>/<volume>/`) → `[REDACTED]`.
+/// - Values labelled as a host, server, user, password and so on, as `key=value` or `key: value` → `[REDACTED]`.
+///   Internet host names without such a label stay: nothing tells them from type and module names like
+///   `Foundation.URLError`. Names under `.local` and `.ts.net` are recognized.
 /// - IPv4 and IPv6 addresses → `[REDACTED_IP]`.
 /// - AppleTalk `net.node.socket` addresses → `[REDACTED_APPLETALK]`.
 /// - AppleTalk NBP names (`Object:Type@Zone`) → `[REDACTED_NBP]`.
@@ -283,6 +287,14 @@ public enum CrashReportSanitizer {
                 }
             }
 
+            // Mounted volumes: `/Volumes/<volume>`, `/media/<username>/<volume>`, `/run/media/<username>/<volume>`
+            if chars[i] == "/", i == 0 || !(chars[i - 1].isLetter || chars[i - 1].isNumber),
+               let volume = matchMountedVolume(chars, at: i) {
+                out.append(volume.replacement)
+                i = volume.nextIndex
+                continue
+            }
+
             // Windows `<Drive>:\Users\<username>` or `<Drive>:/Users/<username>`
             if i + 9 < n && chars[i].isLetter && chars[i + 1] == ":"
                 && (chars[i + 2] == "\\" || chars[i + 2] == "/") {
@@ -301,6 +313,34 @@ public enum CrashReportSanitizer {
             i += 1
         }
         return out
+    }
+
+    /// Matches the start of a path on a mounted volume, whose name (and on Linux the user's) says who owns it.
+    private static func matchMountedVolume(_ chars: [Character], at start: Int) -> (nextIndex: Int, replacement: String)? {
+        for (prefix, names) in [("/Volumes/", 1), ("/run/media/", 2), ("/media/", 2)] {
+            guard chars[start...].starts(with: prefix) else { continue }
+            var index = start + prefix.count
+            var replacement = String(prefix.dropLast())
+            for _ in 0..<names {
+                // Volume names often contain spaces. Take one in only when a slash shows where the name ends.
+                let limit = min(chars.count, index + 64)
+                var end = index
+                while end < limit, !"/\"'\n".contains(chars[end]) { end += 1 }
+                if end >= limit || chars[end] != "/" {
+                    end = index
+                    while end < chars.count, !isPathComponentTerminator(chars[end]) { end += 1 }
+                }
+                guard end > index else { break }
+                replacement += "/[REDACTED]"
+                index = end
+                guard index < chars.count, chars[index] == "/" else { break }
+                index += 1
+            }
+            guard index > start + prefix.count else { return nil }
+            if chars[index - 1] == "/" { replacement += "/" }
+            return (index, replacement)
+        }
+        return nil
     }
 
     private struct HomePrefixMatch {
@@ -514,9 +554,30 @@ public enum CrashReportSanitizer {
         out.reserveCapacity(input.count)
 
         var redactNextValueToken = false
+        // The value of a `key: value` pair follows, or continues because its closing quote is missing so far.
+        var redactLabelledValue = false
+        var isInsideQuotedValue = false
         for token in tokens {
+            if isInsideQuotedValue {
+                if token.text.contains("\"") {
+                    out.append(textAfterValue(token.text))
+                    isInsideQuotedValue = false
+                }
+                continue
+            }
             if token.isWhitespace {
                 out.append(token.text)
+                continue
+            }
+            if redactLabelledValue {
+                redactLabelledValue = false
+                if token.text.contains("[REDACTED") {
+                    out.append(token.text)
+                } else {
+                    out.append("[REDACTED]")
+                    isInsideQuotedValue = hasOpenQuote(token.text)
+                    if !isInsideQuotedValue { out.append(textAfterValue(token.text)) }
+                }
                 continue
             }
 
@@ -549,29 +610,46 @@ public enum CrashReportSanitizer {
                 continue
             }
 
-            // Check `key=value` (e.g., `peer_id=abc123`, `password=secret`, `server=MyMac`)
-            if let eqIdx = token.text.firstIndex(of: "="), eqIdx > token.text.startIndex {
-                let rawKey = String(token.text[..<eqIdx])
-                let trimmedKey = rawKey.trimmingCharacters(in: CharacterSet(charactersIn: "([{\"'"))
-                let keyLower = trimmedKey.lowercased()
-                let valueStart = token.text.index(after: eqIdx)
-                if sensitiveKeyNames.contains(keyLower), valueStart < token.text.endIndex {
+            // Check `key=value` (e.g., `peer_id=abc123`, `password=secret`, `server=MyMac`) and the form Swift
+            // prints, `connect(host: "jane-mac.lan")`. A value in quotes may contain spaces.
+            if let sepIdx = token.text.firstIndex(where: { $0 == "=" || $0 == ":" }), sepIdx > token.text.startIndex {
+                let rawKey = token.text[..<sepIdx]
+                let keyStart = rawKey.lastIndex(where: { "([{\"',".contains($0) }).map { rawKey.index(after: $0) }
+                let keyLower = rawKey[(keyStart ?? rawKey.startIndex)...].lowercased()
+                let valueStart = token.text.index(after: sepIdx)
+                if sensitiveKeyNames.contains(keyLower) {
                     let valuePart = String(token.text[valueStart...])
-                    // Preserve any trailing delimiter like `,`, `)`, `]`, `"`
-                    let trailing = trailingDelimiters(of: valuePart)
-                    let redactionTag: String = (keyLower == "peer_id" || keyLower == "peerid" || keyLower == "invite")
-                        ? "[REDACTED_PEER]"
-                        : "[REDACTED]"
-                    out.append(String(token.text[...eqIdx]))
-                    out.append(redactionTag)
-                    out.append(trailing)
-                    continue
+                    if valuePart.isEmpty {
+                        redactLabelledValue = token.text[sepIdx] == ":"
+                    } else if !valuePart.contains("[REDACTED") {
+                        let redactionTag: String = (keyLower == "peer_id" || keyLower == "peerid" || keyLower == "invite")
+                            ? "[REDACTED_PEER]"
+                            : "[REDACTED]"
+                        out.append(String(token.text[...sepIdx]))
+                        out.append(redactionTag)
+                        isInsideQuotedValue = hasOpenQuote(valuePart)
+                        // Preserve any trailing delimiter like `,`, `)`, `]`, `"`
+                        if !isInsideQuotedValue { out.append(textAfterValue(valuePart)) }
+                        continue
+                    }
                 }
             }
 
             out.append(token.text)
         }
         return out
+    }
+
+    /// The delimiters after a value, without the quote that closes it.
+    private static func textAfterValue(_ text: String) -> String {
+        var rest = trailingDelimiters(of: text)
+        if text.contains("\""), let quote = rest.firstIndex(of: "\"") { rest.remove(at: quote) }
+        return rest
+    }
+
+    /// Whether a quoted value starts in `text` and ends in a later token.
+    private static func hasOpenQuote(_ text: String) -> Bool {
+        text.count(where: { $0 == "\"" }) % 2 == 1
     }
 
     // MARK: - Pass 5: IPv4, IPv6, AppleTalk `net.node.socket`, Tailscale/mDNS Hosts, Peer IDs

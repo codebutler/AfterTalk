@@ -119,6 +119,8 @@ aft afp connect --transport ethertalk --interface en0 --host 100.42.250 \
 aft afp connect --host 192.168.1.25 --guest --list-volumes
 ```
 
+Commands can also come from a file or pipe, one per line. The first one that fails ends the script with exit code 1, so `printf 'get Notes\nrm Notes\n' | aft afp connect …` never deletes a file that it could not download.
+
 #### Interactive REPL commands
 
 Inside `aft afp connect` (or passed to `--command`), the following commands are available:
@@ -207,6 +209,7 @@ Run one-shot or continuously scheduled incremental AFP pull-backups from a vinta
 - **Required:** `-d, --dest <dir>` (plus `-H, --host <host|net.node.socket>` unless `--list-snapshots` is set)
 - **Connection & auth:** same transport/auth flags as `aft afp connect` (`-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--ltoudp-group`, `--ltoudp-port`, `--serial-device`, `--aurp`, `--aurp-local-port`, `--local-node`, `-u/--user`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`, `--path <subpath>`)
 - **Backup & scheduling:** `--dry-run`, `--list-snapshots`, `--schedule <hourly|daily|weekly>`, `--keep <n>`, `--overdue-hours <hours>`, `--include-system-folders`, `--name <label>`, `--json`
+- **Exit code:** 0 for a complete backup, 2 if some files could not be copied, and 1 if the backup failed or was stopped
 
 ```bash
 # One-shot incremental backup over TCP/IP (for cron)
@@ -298,7 +301,7 @@ aft ana copy --interface en0 "Power Mac G4" ./ReadMe.txt --dest desktop --open
 ### `aft timbuktu` — Farallon / Netopia Timbuktu Pro 3–5
 
 Shared transport flags: `--transport <ethertalk|tcp>`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `--zone`, `--port <407>`, `--timeout <5.0>`.
-Shared auth flags: `-u/--user`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `--old-guest`, `--client-name`.
+Shared auth flags: `-u/--user`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `--old-guest`, `--client-name`, `--allow-cleartext-password` (needed for Timbuktu Pro 1.x–2.x hosts, which accept passwords only in a form others on the network can read).
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |

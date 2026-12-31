@@ -87,6 +87,10 @@ private let slpUALogger = Logger(label: "com.codebutler.aftertalk.slp.ua")
 /// collects unicast `SrvRply` datagrams matching the transmitted XIDs, and optionally sends a unicast
 /// `AttrRqst` to enrich servers whose service URL omitted `?NAME=`.
 public struct SLPUserAgent: Sendable {
+    /// Servers listed at most, and names asked for at once.
+    private static let maxServers = 1_024
+    private static let maxConcurrentNameQueries = 16
+
     /// Destination UDP port for SLP requests (defaults to `427`, RFC 2165 §23, RFC 2608 §6.1).
     public let targetPort: UInt16
     /// SLPv1 multicast group address (defaults to `224.0.1.22`, RFC 2165 §23).
@@ -176,11 +180,12 @@ public struct SLPUserAgent: Sendable {
         var byKey: [String: SLPDiscoveredServer] = [:]
         var hasExplicitName = Set<String>()
 
-        for (reply, responderHost, _) in collectedReplies {
+        replies: for (reply, responderHost, _) in collectedReplies {
             guard case .srvRply(let srvRply) = reply.body, srvRply.errorCode == SLPErrorCode.ok.rawValue else {
                 continue
             }
             for entry in srvRply.entries {
+                guard byKey.count < Self.maxServers else { break replies }
                 guard let parsed = SLPServiceURL.parse(entry.url) else { continue }
                 if afpOnly && !parsed.isAFPOverTCP { continue }
                 guard let host = parsed.host, !host.isEmpty else { continue }
@@ -233,23 +238,34 @@ public struct SLPUserAgent: Sendable {
         // Follow-up unicast `AttrRqst` (RFC 2608 §10.3 / RFC 2165 §12) for any server whose URL
         // omitted `?NAME=`, checking `NAME` and `server-name` attributes.
         if fetchMissingNames {
-            for (key, var server) in byKey where !hasExplicitName.contains(key) && !server.responderAddress.isEmpty {
-                if let attrs = try? await queryAttributes(
-                    urlOrServiceType: server.url,
-                    from: server.responderAddress,
-                    port: targetPort,
-                    scopes: scopes,
-                    version: server.slpVersion,
-                    timeout: .seconds(1)
-                ) {
-                    server.attributes = attrs
-                    if let attrName = attrs.first(where: {
-                        let t = $0.tag.lowercased()
-                        return t == "name" || t == "server-name"
-                    })?.firstValue, !attrName.isEmpty {
-                        server.name = attrName
+            // Ask several at once and for at most `timeout` in all; the others keep the name made from their address.
+            var unnamed = byKey.filter { !hasExplicitName.contains($0.key) && !$0.value.responderAddress.isEmpty }
+                .sorted { $0.key < $1.key }[...]
+            let deadline = ContinuousClock.now + timeout
+            await withTaskGroup(of: (String, [SLPAttribute]?).self) { group in
+                func askNext() {
+                    let remaining = deadline - .now
+                    guard remaining > .zero, let (key, server) = unnamed.popFirst() else { return }
+                    group.addTask {
+                        (key, try? await self.queryAttributes(
+                            urlOrServiceType: server.url,
+                            from: server.responderAddress,
+                            port: self.targetPort,
+                            scopes: scopes,
+                            version: server.slpVersion,
+                            timeout: min(.seconds(1), remaining)
+                        ))
                     }
-                    byKey[key] = server
+                }
+                for _ in 0..<Self.maxConcurrentNameQueries { askNext() }
+                for await (key, attributes) in group {
+                    askNext()
+                    guard let attributes else { continue }
+                    byKey[key]?.attributes = attributes
+                    if let name = attributes.first(where: { ["name", "server-name"].contains($0.tag.lowercased()) })?.firstValue,
+                       !name.isEmpty {
+                        byKey[key]?.name = name
+                    }
                 }
             }
         }
@@ -808,6 +824,8 @@ private final class ReplyCollector: @unchecked Sendable {
     private var expectedXIDs = Set<UInt16>()
     private var replies: [(packet: SLPPacket, responderHost: String, responderPort: UInt16)] = []
     private var respondersByXID: [UInt16: Set<String>] = [:]
+    /// Far more than a local network has servers, while anyone on it can send replies without end.
+    private static let maxReplies = 4_096
 
     func expect(xid: UInt16) {
         lock.withLock { _ = expectedXIDs.insert(xid) }
@@ -816,7 +834,7 @@ private final class ReplyCollector: @unchecked Sendable {
     func record(packet: SLPPacket, host: String, port: UInt16) {
         lock.withLock {
             // RFC 2165 §4.1 & RFC 2608 §8: correlate replies strictly by matching request XID.
-            guard expectedXIDs.contains(packet.xid) else { return }
+            guard expectedXIDs.contains(packet.xid), replies.count < Self.maxReplies else { return }
             replies.append((packet, host, port))
             if !host.isEmpty {
                 respondersByXID[packet.xid, default: []].insert(host)

@@ -70,6 +70,8 @@ static bool g_alt_stack_installed = false;
 
 static atomic_bool g_is_installed = false;
 static atomic_flag g_in_signal_handler = ATOMIC_FLAG_INIT;
+/* The thread that writes the report; 0 before it has said so. */
+static atomic_uintptr_t g_handling_thread = 0;
 static atomic_uint_fast32_t g_crash_seq = 0;
 
 /* Pre-formatted buffers populated at install time (read-only inside signal handler). */
@@ -229,11 +231,20 @@ static void restore_default_and_reraise(int sig) {
 static void aftertalk_fatal_signal_handler(int sig, siginfo_t *info, void *ucontext) {
     (void)ucontext;
 
-    /* Guard against recursive crashes inside the handler. */
     if (atomic_flag_test_and_set(&g_in_signal_handler)) {
+        /* Either the handler itself crashed, or a second thread did. Re-raising ends the process, so
+         * a second thread first gives the one that is writing the report up to five seconds; that
+         * one ends the process when it is done. nanosleep() is async-signal-safe. */
+        if (atomic_load(&g_handling_thread) != (uintptr_t)pthread_self()) {
+            const struct timespec pause = { .tv_sec = 0, .tv_nsec = 50 * 1000 * 1000 };
+            for (int i = 0; i < 100; i++) {
+                (void)nanosleep(&pause, NULL);
+            }
+        }
         restore_default_and_reraise(sig);
         return;
     }
+    atomic_store(&g_handling_thread, (uintptr_t)pthread_self());
 
     /* Build unique pending crash file path on stack without stdio/malloc:
      * <crash_dir>/crash-<pid>-<timestamp>-<seq>.crash */
@@ -362,12 +373,15 @@ bool aftertalk_crash_install_handler(
     }
 
     atomic_flag_clear(&g_in_signal_handler);
+    atomic_store(&g_handling_thread, 0);
 
     struct sigaction act;
     memset(&act, 0, sizeof(act));
     act.sa_sigaction = aftertalk_fatal_signal_handler;
     sigemptyset(&act.sa_mask);
-    act.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    /* No SA_RESETHAND: with it, the same signal in a second thread would end the process while the first
+     * still writes. A repeat in the same thread can't recurse, because the signal is blocked meanwhile. */
+    act.sa_flags = SA_SIGINFO;
     if (g_alt_stack_installed) {
         act.sa_flags |= SA_ONSTACK;
     }
@@ -389,6 +403,7 @@ void aftertalk_crash_uninstall_handler(void) {
         (void)sigaction(kFatalSignals[i], &g_prev_actions[i], NULL);
     }
     atomic_flag_clear(&g_in_signal_handler);
+    atomic_store(&g_handling_thread, 0);
 }
 
 bool aftertalk_crash_is_installed(void) {

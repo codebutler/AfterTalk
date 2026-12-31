@@ -512,6 +512,10 @@ aft timbuktu observe --interface vmenet0 "Quadra 800" --out /tmp/mac-screen.png
 AFTERTALK_PASSWORD="<password>" aft timbuktu observe \
   --interface vmenet0 --user testuser "Quadra 800" --out /tmp/mac-screen.png
 
+# Timbuktu Pro 1.x-2.x hosts accept passwords only in a form others on the network can read, so allow it first
+AFTERTALK_PASSWORD="<password>" aft timbuktu observe --allow-cleartext-password \
+  --interface vmenet0 --user testuser "Old Mac" --out /tmp/mac-screen.png
+
 # Inject remote mouse and keyboard input in Control mode (with optional before/after PNGs)
 aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
   --double-click 755,55 --before-out before.png --after-out after.png "Quadra 800"

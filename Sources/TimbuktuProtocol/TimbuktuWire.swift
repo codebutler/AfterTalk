@@ -246,7 +246,7 @@ public enum TimbuktuWire {
             buf[0x16] = TimbuktuAuthKind.askPermission.rawValue
             buf[0x17] = 0x01 // bit 0: client understands Ask-pending flag
             effectiveDisplayName = visitor.isEmpty ? clientDisplayName : visitor
-        case .registeredUser(let username, let password):
+        case .registeredUser(let username, let password, _):
             buf[0x16] = TimbuktuAuthKind.registeredUser.rawValue
             writePascalString(username, into: &buf, at: 0x18, slotLength: 32)
             if authMethod == .desChallengeResponse {
@@ -261,7 +261,7 @@ public enum TimbuktuWire {
                 }
             }
             effectiveDisplayName = clientDisplayName
-        case .oldGuestPassword(let password):
+        case .oldGuestPassword(let password, _):
             buf[0x16] = TimbuktuAuthKind.oldGuestPassword.rawValue
             if authMethod == .desChallengeResponse {
                 let resp = TimbuktuCrypto.oldGuestResponse(challenge: challenge, password: password)
@@ -392,7 +392,7 @@ public enum TimbuktuWire {
             buf[0x12] = TimbuktuAuthKind.askPermission.rawValue
             buf[0x13] = 0x01
             effectiveDisplayName = visitor.isEmpty ? clientDisplayName : visitor
-        case .registeredUser(let username, let password):
+        case .registeredUser(let username, let password, _):
             buf[0x12] = TimbuktuAuthKind.registeredUser.rawValue
             writePascalString(username, into: &buf, at: 0x14, slotLength: 32)
             if authMethod == .desChallengeResponse {
@@ -407,7 +407,7 @@ public enum TimbuktuWire {
                 }
             }
             effectiveDisplayName = clientDisplayName
-        case .oldGuestPassword(let password):
+        case .oldGuestPassword(let password, _):
             buf[0x12] = TimbuktuAuthKind.oldGuestPassword.rawValue
             if authMethod == .desChallengeResponse {
                 let resp = TimbuktuCrypto.oldGuestResponse(challenge: challenge, password: password)

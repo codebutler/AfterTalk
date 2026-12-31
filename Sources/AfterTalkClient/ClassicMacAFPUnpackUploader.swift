@@ -520,16 +520,17 @@ public enum ClassicMacLocalUnpackWriter {
         #if os(macOS)
         if !file.resourceFork.isEmpty {
             let rsrcURL = URL(fileURLWithPath: url.path + "/..namedfork/rsrc")
-            try? file.resourceFork.write(to: rsrcURL)
+            // Without its resource fork a classic application has no code, so a failure must show.
+            try file.resourceFork.write(to: rsrcURL)
         }
-        if fi.data.contains(where: { $0 != 0 }) {
-            MetadataPreserver.setFinderInfo(fi, at: url.path)
+        if fi.data.contains(where: { $0 != 0 }), !MetadataPreserver.setFinderInfo(fi, at: url.path) {
+            throw TransferError.metadataFailed("could not save the file type of \(url.lastPathComponent)")
         }
         #else
         if !file.resourceFork.isEmpty {
             try MetadataPreserver.writeResourceFork(file.resourceFork, at: url.path, finderInfo: fi)
-        } else if fi.data.contains(where: { $0 != 0 }) {
-            MetadataPreserver.setFinderInfo(fi, at: url.path)
+        } else if fi.data.contains(where: { $0 != 0 }), !MetadataPreserver.setFinderInfo(fi, at: url.path) {
+            throw TransferError.metadataFailed("could not save the file type of \(url.lastPathComponent)")
         }
         #endif
 

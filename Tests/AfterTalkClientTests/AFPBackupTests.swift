@@ -739,6 +739,70 @@ struct AFPBackupTests {
         }
     }
 
+    @Test("A backup the user cancels waits for its next turn", .timeLimit(.minutes(1)))
+    func cancelledBackup() async throws {
+        let dest = try makeTempDir("cancel")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let attempts = AttemptCounter()
+        let manager = AFPBackupManager(sessionOpener: { _, _ in
+            await attempts.increment()
+            try await Task.sleep(for: .seconds(50))
+            throw AFPBackupError.connectionFailed("unreachable")
+        })
+        _ = try await manager.upsertJob(AFPBackupJobConfig(
+            id: "slow", name: "Slow", transport: AFPBackupTransportConfig(transportType: "tcp", host: "127.0.0.1", port: 9),
+            isGuest: true, volumeName: "HD", destinationPath: dest.path, interval: .hourly, enabled: true
+        ))
+        let start = Date(timeIntervalSince1970: 1_760_000_000)
+        let run = Task { await manager.runDueJobsIfNeeded(now: start) }
+        while await attempts.count == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        await manager.cancelBackup(jobID: "slow")
+        await run.value
+        await manager.runDueJobsIfNeeded(now: start + 600)
+        #expect(await attempts.count == 1)
+        let next = Task { await manager.runDueJobsIfNeeded(now: start + 3_601) }
+        while await attempts.count == 1 { try await Task.sleep(for: .milliseconds(5)) }
+        await manager.cancelBackup(jobID: "slow")
+        await next.value
+    }
+
+    @Test("Quick edits are saved in order, and a list that cannot be saved is an error")
+    func savingJobs() async throws {
+        let folder = try makeTempDir("save")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("backups.json")
+        func job(_ name: String) -> AFPBackupJobConfig {
+            AFPBackupJobConfig(
+                id: "job", name: name, transport: AFPBackupTransportConfig(transportType: "tcp", host: "h", port: 548),
+                isGuest: true, volumeName: "HD", destinationPath: folder.path
+            )
+        }
+        let manager = AFPBackupManager(configURL: url)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for number in 0..<50 { group.addTask { _ = try await manager.upsertJob(job("\(number)")) } }
+            try await group.waitForAll()
+        }
+        let saved = await AFPBackupManager(configURL: url).listJobs()
+        #expect(await manager.listJobs().map(\.name) == saved.map(\.name))
+
+        // A file where the folder should be.
+        let blocked = AFPBackupManager(configURL: url.appendingPathComponent("backups.json"))
+        await #expect(throws: AFPBackupError.self) { _ = try await blocked.upsertJob(job("x")) }
+    }
+
+    @Test("Two backups in the same second get different folders")
+    func snapshotReservation() throws {
+        let dest = try makeTempDir("reserve")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let ids = try (0..<3).map { _ in try AFPBackupEngine.reserveSnapshotID(from: now, destination: dest.path) }
+        #expect(Set(ids).count == 3)
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: dest.path)) == Set(ids.map { ".in-progress-" + $0 }))
+        #expect(throws: (any Error).self) {
+            _ = try AFPBackupEngine.reserveSnapshotID(from: now, destination: dest.path + "/missing")
+        }
+    }
+
     @Test("One unreadable job does not lose the others, and the original file is kept")
     func unreadableJob() async throws {
         let dir = try makeTempDir("jobs")

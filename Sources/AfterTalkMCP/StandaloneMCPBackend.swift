@@ -289,8 +289,15 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
 
     public func shutdown() async {
         isShuttingDown = true
-        p2pDesiredEnabled = false
         await daemonSupervisor.shutdown()
+        await closeClientState()
+    }
+
+    /// Ends everything that this backend opened for its own clients: connections to Macs, mounts and
+    /// its P2P node. Services keep running, because the supervisor may be shared with the daemon.
+    func closeClientState() async {
+        isShuttingDown = true
+        p2pDesiredEnabled = false
 
         if let p2p = p2pManager {
             p2pStarted = false

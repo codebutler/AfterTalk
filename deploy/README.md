@@ -46,8 +46,11 @@ sudo systemctl reload aftertalk-daemon
 ## macOS (`launchd`)
 
 ```bash
-sudo install -m 0755 aft /usr/local/bin/aft
-sudo install -m 0644 deploy/launchd/com.codebutler.aftertalk.daemon.plist /Library/LaunchDaemons/
+# launchd starts the daemon as root, so the program goes where only root can replace it.
+sudo install -d -o root -g wheel -m 0755 /Library/PrivilegedHelperTools/AfterTalk
+sudo install -d -o root -g wheel -m 0700 "/Library/Application Support/AfterTalk"
+sudo install -o root -g wheel -m 0755 aft /Library/PrivilegedHelperTools/AfterTalk/aft
+sudo install -o root -g wheel -m 0644 deploy/launchd/com.codebutler.aftertalk.daemon.plist /Library/LaunchDaemons/
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.codebutler.aftertalk.daemon.plist
 ```
 

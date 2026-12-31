@@ -377,9 +377,12 @@ public enum StuffItDecompressor {
         /// `(codeLength, symbol)` order and inserts each code bit-reversed into the LSB-first trie.
         init(codeLengths: [Int]) throws {
             let maxLen = codeLengths.max() ?? 0
-            guard maxLen > 0, maxLen <= 31 else {
+            guard maxLen <= 31 else {
                 throw ClassicMacArchiveError.corruptedStructure("Invalid Method 13 Huffman code length table")
             }
+            // Every symbol may be unused, for example the offsets of data without a single match. Such a table
+            // is an error only once something is decoded with it.
+            guard maxLen > 0 else { return }
 
             var blCount = [Int](repeating: 0, count: maxLen + 1)
             for len in codeLengths where len > 0 {

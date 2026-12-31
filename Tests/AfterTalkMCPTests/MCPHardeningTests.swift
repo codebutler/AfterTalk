@@ -710,6 +710,43 @@ struct MCPHardeningTests {
         await backend.shutdown()
     }
 
+    @Test("Devices and pipes are not read as files")
+    func onlyRegularFiles() throws {
+        let folder = try makeTempDir("regular")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pipe = folder.appendingPathComponent("pipe").path
+        #expect(mkfifo(pipe, 0o600) == 0)
+        for path in ["/dev/zero", pipe, folder.path] {
+            #expect(throws: AfterTalkMCPError.self, "\(path)") { _ = try StandaloneMCPBackend.readLocalFile(path) }
+        }
+        let file = folder.appendingPathComponent("file")
+        try Data("text".utf8).write(to: file)
+        #expect(try StandaloneMCPBackend.readLocalFile(file.path) == Data("text".utf8))
+    }
+
+    @Test("A reply to a client that has left goes nowhere, even when its descriptor is in use again")
+    func descriptorReuse() async throws {
+        for _ in 0..<20 {
+            var ends: [Int32] = [0, 0]
+            #if canImport(Glibc)
+            #expect(socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0, &ends) == 0)
+            #else
+            #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+            #endif
+            let transport = UnixSocketTransport(fd: ends[0])
+            try await transport.connect()
+            // More than the socket holds, so the write waits for the client.
+            let reply = Task { try await transport.send(Data(count: 4 * 1024 * 1024)) }
+            try await Task.sleep(for: .milliseconds(2))
+            let started = ContinuousClock.now
+            await transport.disconnect()
+            await #expect(throws: (any Error).self) { try await reply.value }
+            #expect(ContinuousClock.now - started < .seconds(4))
+            await #expect(throws: (any Error).self) { try await transport.send(Data("late".utf8)) }
+            close(ends[1])
+        }
+    }
+
     @Test("The stdio proxy delivers replies that arrive after the client closes its input")
     func proxyDrainsReplies() async throws {
         let path = "/tmp/aft-mcp-\(UUID().uuidString.prefix(8)).sock"

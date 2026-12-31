@@ -54,6 +54,22 @@ struct HyperCardStackDecoderTests {
         #expect(Array(decoded.bits[36..<40]) == [0x00, 0x00, 0x00, 0x00])
     }
 
+    @Test("A card with thousands of parts that cover it is still drawn quickly", .timeLimit(.minutes(1)))
+    func manyLargeParts() throws {
+        let part = HyperCardPart(
+            id: 1, kind: .field, isBackgroundPart: false, name: "", rect: HyperCardRect(top: 0, left: 0, bottom: 342, right: 512),
+            style: .shadow
+        )
+        let data = HyperCardStackDecoder.buildStack(
+            backgrounds: [.init(id: 1000, name: "", bitmapID: 0, parts: [])],
+            cards: [.init(id: 2001, backgroundID: 1000, name: "", bitmapID: 0, parts: Array(repeating: part, count: 30_000))]
+        )
+        let stack = try #require(HyperCardStackDecoder.decode(data))
+        let started = ContinuousClock.now
+        #expect(stack.renderCardPNG(cardIndex: 0) != nil)
+        #expect(ContinuousClock.now - started < .seconds(30))
+    }
+
     @Test("Parses multi-card HyperCard 2.x stack with LIST/PAGE order, WOBA bitmaps, fields, buttons, and HyperTalk scripts")
     func testHyperCard2StackParsingAndCompositing() throws {
         // Background BMAP: 64x32 black rectangle on top-left

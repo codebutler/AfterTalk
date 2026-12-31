@@ -275,8 +275,20 @@ struct DialInLimitsTests {
 
     // MARK: - PPP keepalive
 
+    @Test("A PPP caller is disconnected when the time limit is reached", .timeLimit(.minutes(1)))
+    func pppTimeLimit() async throws {
+        let echoes = try await runPPPCaller(echoInterval: 30_000, timeLimit: 1)
+        #expect(echoes == 0)
+    }
+
     @Test("A silent PPP caller is probed with Echo-Request and disconnected", .timeLimit(.minutes(1)))
     func pppKeepalive() async throws {
+        #expect(try await runPPPCaller(echoInterval: 100) == 4)
+    }
+
+    /// Connects a caller that stops answering once it is active, and returns how many Echo-Requests it got before
+    /// it was disconnected.
+    private func runPPPCaller(echoInterval: Int, timeLimit: UInt32 = 0) async throws -> Int {
         let (serverEnd, clientEnd) = VirtualSerialEndpoint.makePair(label: "ppp-echo")
         let bridge = MockPPPNetworkBridge()
         let session = PPPSession(
@@ -286,7 +298,8 @@ struct DialInLimitsTests {
                 authMode: .auto,
                 modemMode: .directRawMNP4,
                 restartTimerMilliseconds: 30_000,
-                echoIntervalMilliseconds: 100
+                echoIntervalMilliseconds: echoInterval,
+                maxConnectTimeSeconds: timeLimit
             ),
             networkBridge: bridge
         )
@@ -320,8 +333,8 @@ struct DialInLimitsTests {
             }
         }
         await session.waitForCompletion()
-        #expect(echoes == 4)
         #expect(await bridge.activeLeaseCount() == 0)
+        return echoes
     }
 
     // MARK: - Address checks

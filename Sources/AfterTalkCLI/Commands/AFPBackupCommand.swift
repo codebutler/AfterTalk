@@ -62,7 +62,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
     var aurp: String?
 
     @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
-    var aurpLocalPort: UInt16 = AURPConstants.defaultPort
+    var aurpLocalPort: UInt16?
 
     @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
     var interface: String?
@@ -242,8 +242,11 @@ struct AFPBackupCommand: AsyncParsableCommand {
 
         printManifestSummary(manifest)
 
-        if manifest.status == .failed {
-            throw ExitCode(1)
+        // Cron and systemd only see the exit code.
+        switch manifest.status {
+        case .completed, .dryRun: break
+        case .failed, .cancelled: throw ExitCode(1)
+        case .completedWithErrors: throw ExitCode(2)
         }
     }
 
@@ -358,9 +361,12 @@ struct AFPBackupCommand: AsyncParsableCommand {
 
         if let aurpSpec = aurp {
             transportMode = "aurp"
-            resolvedInterface = aurpSpec.lowercased().hasPrefix(AURPConstants.interfacePrefix)
-                ? aurpSpec
-                : "aurp://\(aurpSpec)"
+            guard let parsed = AURPConstants.parseSpec(aurpSpec) else {
+                throw ValidationError("Invalid --aurp peer '\(aurpSpec)'. Expected host[:port].")
+            }
+            resolvedInterface = AURPConstants.interfaceString(
+                peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: aurpLocalPort ?? parsed.localPort
+            )
         } else if let ser = serialDevice {
             transportMode = "tashtalk"
             resolvedInterface = ser

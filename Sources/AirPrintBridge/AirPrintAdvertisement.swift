@@ -47,14 +47,12 @@ public enum AirPrintAdvertisement {
     /// Supported MIME Page Description Languages advertised in Bonjour `pdl=` and IPP
     /// `document-format-supported` (PWG 5100.14 §5.2 requires `image/pwg-raster`, `image/jpeg`,
     /// and `application/pdf`; Apple AirPrint additionally requires `image/urf`).
-    public static let supportedPDLs: [String] = [
-        "application/pdf",
-        "image/urf",
-        "image/pwg-raster",
-        "image/jpeg",
-        "application/postscript",
-        "text/plain",
-    ]
+    ///
+    /// JPEG is listed only where it can be decoded; elsewhere clients convert their photos to URF.
+    public static let supportedPDLs: [String] =
+        ["application/pdf", "image/urf", "image/pwg-raster"]
+        + (AirPrintJobRenderer.canDecodeJPEG ? ["image/jpeg"] : [])
+        + ["application/postscript", "text/plain"]
 
     /// Build the Apple URF capability keyword list (`URF=` TXT value and IPP `urf-supported`)
     /// for a bridged printer.

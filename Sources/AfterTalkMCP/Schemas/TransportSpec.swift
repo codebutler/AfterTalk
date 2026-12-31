@@ -145,7 +145,7 @@ public struct CredentialRef: Codable, Equatable, Sendable {
     public var passwordEnv: String?
     public var volumePassword: String?
     public var volumePasswordEnv: String?
-    /// Send the login password unencrypted if the AFP server accepts nothing else.
+    /// Send the login password unencrypted (AFP) or reversibly scrambled (Timbuktu) if the server accepts nothing else.
     public var allowCleartextPassword: Bool?
 
     enum CodingKeys: String, CodingKey {

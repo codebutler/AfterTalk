@@ -47,14 +47,40 @@ public struct AppleScriptInterpreter: Sendable {
         transport: (any AppleScriptSessionTransport)? = nil,
         defaultTarget: AppleScriptTargetSpec? = nil
     ) async throws -> AppleScriptExecutionResult {
+        try await report(program, transport: transport, defaultTarget: defaultTarget).outcome.get()
+    }
+
+    /// Executes `program` like ``evaluate(_:transport:defaultTarget:)``, and also reports what a
+    /// script did before it failed: the remote commands that ran are not undone by the error.
+    public static func report(
+        _ program: AppleScriptProgram,
+        transport: (any AppleScriptSessionTransport)? = nil,
+        defaultTarget: AppleScriptTargetSpec? = nil
+    ) async -> AppleScriptRunReport {
         let runner = ExecutionContext(transport: transport, defaultTarget: defaultTarget)
         defer {
             if let transport {
                 Task { await transport.closeAll() }
             }
         }
-        return try await runner.execute(program)
+        let outcome: Result<AppleScriptExecutionResult, any Error>
+        do {
+            outcome = .success(try await runner.execute(program))
+        } catch {
+            outcome = .failure(error)
+        }
+        return AppleScriptRunReport(outcome: outcome, logs: runner.logs, eventLog: runner.eventLog)
     }
+}
+
+/// The result of a script, with the logs that exist whether or not it succeeded.
+public struct AppleScriptRunReport: Sendable {
+    /// The result, or the error that ended the script.
+    public let outcome: Result<AppleScriptExecutionResult, any Error>
+    /// Messages of the `log` statements that ran.
+    public let logs: [String]
+    /// The Apple Events that were sent, ending with the error if there was one.
+    public let eventLog: [AppleScriptEventLogEntry]
 }
 
 // MARK: - Execution Runtime
@@ -97,8 +123,8 @@ private final class ExecutionContext {
     private var scriptGlobals: Set<String> = []
     private var targetStack: [ActiveTarget] = []
     private var lastResult: AppleScriptValue = .null
-    private var logs: [String] = []
-    private var eventLog: [AppleScriptEventLogEntry] = []
+    private(set) var logs: [String] = []
+    private(set) var eventLog: [AppleScriptEventLogEntry] = []
     private var loadedDictionaries: [AETEDictionary] = []
     private var callDepth: Int = 0
     private var eventCounter: Int = 0
@@ -318,7 +344,8 @@ private final class ExecutionContext {
             recordEvent(
                 kind: .tell,
                 target: spec.displayLabel,
-                summary: "tell application \"\(appName)\"" + (machineName.map { " of machine \"\($0)\"" } ?? ""),
+                summary: "tell application \"\(EPPCURL.redactingPassword(in: appName))\""
+                    + (machineName.map { " of machine \"\(EPPCURL.redactingPassword(in: $0))\"" } ?? ""),
                 detail: ""
             )
 
@@ -963,6 +990,9 @@ private final class ExecutionContext {
         } catch ControlFlow.returnValue(let val) {
             lastResult = savedResult
             return val
+        } catch ControlFlow.exitRepeat {
+            // The parser refuses this. A program built by hand must not end the caller's loop either.
+            throw AppleScriptError.runtimeError(message: "'exit repeat' used outside of a repeat loop.", location: loc)
         }
     }
 
@@ -1141,7 +1171,7 @@ private final class ExecutionContext {
         case .first: return items[0]
         case .last: return items[items.count - 1]
         case .middle: return items[items.count / 2]
-        case .some: return items[0]
+        case .some: return items[Int.random(in: 0..<items.count)]
         case .every: return .list(items)
         case .second: return items[try resolveAppleScriptIndex(2, count: items.count, at: loc)]
         case .third: return items[try resolveAppleScriptIndex(3, count: items.count, at: loc)]

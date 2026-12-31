@@ -213,16 +213,16 @@ struct PPCCommand: AsyncParsableCommand {
             )
 
             if hosts.isEmpty {
-                print("No PPCToolBox hosts found on \(iface) (zone '\(tx.zone)').")
+                printLine("No PPCToolBox hosts found on \(iface) (zone '\(tx.zone)').")
                 return
             }
 
             let nameW = max(4, hosts.map(\.name.count).max() ?? 4)
             let zoneW = max(4, hosts.map(\.zone.count).max() ?? 4)
-            print("\(pad("HOST", to: nameW))  \(pad("ZONE", to: zoneW))  ADDRESS")
-            print("\(String(repeating: "-", count: nameW))  \(String(repeating: "-", count: zoneW))  -------------")
+            printLine("\(pad("HOST", to: nameW))  \(pad("ZONE", to: zoneW))  ADDRESS")
+            printLine("\(String(repeating: "-", count: nameW))  \(String(repeating: "-", count: zoneW))  -------------")
             for host in hosts {
-                print("\(pad(host.name, to: nameW))  \(pad(host.zone, to: zoneW))  \(host.addressString)")
+                printLine("\(pad(host.name, to: nameW))  \(pad(host.zone, to: zoneW))  \(host.addressString)")
             }
         }
     }
@@ -262,17 +262,17 @@ struct PPCCommand: AsyncParsableCommand {
             }
 
             if ports.isEmpty {
-                print("No linkable applications advertised on \(host).")
+                printLine("No linkable applications advertised on \(host).")
                 return
             }
 
             let appW = max(11, ports.map(\.port.name.count).max() ?? 11)
             let kindW = max(12, ports.map(\.port.kind.summary.count).max() ?? 12)
-            print("\(pad("APPLICATION", to: appW))  \(pad("CREATOR/TYPE", to: kindW))  AUTH")
-            print("\(String(repeating: "-", count: appW))  \(String(repeating: "-", count: kindW))  --------")
+            printLine("\(pad("APPLICATION", to: appW))  \(pad("CREATOR/TYPE", to: kindW))  AUTH")
+            printLine("\(String(repeating: "-", count: appW))  \(String(repeating: "-", count: kindW))  --------")
             for info in ports {
                 let authLabel = info.authRequired ? "Required" : "Guest OK"
-                print("\(pad(info.port.name, to: appW))  \(pad(info.port.kind.summary, to: kindW))  \(authLabel)")
+                printLine("\(pad(info.port.name, to: appW))  \(pad(info.port.kind.summary, to: kindW))  \(authLabel)")
             }
         }
     }
@@ -350,7 +350,7 @@ struct PPCCommand: AsyncParsableCommand {
                 // `errn` is the application's result code; scripts need a failure status for it.
                 if let error = reply.errorNumber, error != 0 { throw ExitCode(1) }
             } else {
-                print("Sent \(cls.quotedDescription)/\(eid.quotedDescription) to \(app) on \(host).")
+                printLine("Sent \(cls.quotedDescription)/\(eid.quotedDescription) to \(app) on \(host).")
             }
         }
     }
@@ -398,12 +398,12 @@ struct PPCCommand: AsyncParsableCommand {
 
             let dictionaries = try AETEDecoder.decodeFromReply(reply)
             if dictionaries.isEmpty {
-                print("Application '\(app)' returned no 'aete' scripting terminology.")
+                printLine("Application '\(app)' returned no 'aete' scripting terminology.")
                 return
             }
             for (idx, dict) in dictionaries.enumerated() {
                 if idx > 0 { print("\n---") }
-                print(dict.formattedSummary())
+                printText(dict.formattedSummary())
             }
         }
     }
@@ -451,7 +451,7 @@ struct PPCCommand: AsyncParsableCommand {
                 authOptions: authOptions
             )
 
-            print("Executed '\(remoteAction.rawValue)' (\(event.eventClass.quotedDescription)/\(event.eventID.quotedDescription)) on \(targetApp) @ \(host).")
+            printLine("Executed '\(remoteAction.rawValue)' (\(event.eventClass.quotedDescription)/\(event.eventID.quotedDescription)) on \(targetApp) @ \(host).")
             if let reply {
                 printReply(reply)
                 // `errn` is the application's result code; scripts need a failure status for it.
@@ -569,7 +569,7 @@ private func executeAppleScriptCLI(
     if checkOnly {
         switch AppleScriptParser.checkSyntax(source) {
         case .success(let program):
-            print("Syntax OK (\(program.statements.count) statement(s)).")
+            printLine("Syntax OK (\(program.statements.count) statement(s)).")
             return
         case .failure(let err):
             throw err
@@ -598,30 +598,32 @@ private func executeAppleScriptCLI(
         }
     )
 
-    let execResult = try await AppleScriptInterpreter.run(source, transport: transport)
+    let report = await AppleScriptInterpreter.report(try AppleScriptParser.parse(source), transport: transport)
+    // Printed after an error too: it shows which commands the remote Mac already got.
     if showEventLog {
-        for entry in execResult.eventLog {
+        for entry in report.eventLog {
             let targetPart = entry.target.map { " [\($0)]" } ?? ""
             if entry.detail.isEmpty {
-                print("[\(entry.timestamp)]\(targetPart) \(entry.summary)")
+                printLine("[\(entry.timestamp)]\(targetPart) \(entry.summary)")
             } else if entry.detail.contains("\n") {
-                print("[\(entry.timestamp)]\(targetPart) \(entry.summary)")
+                printLine("[\(entry.timestamp)]\(targetPart) \(entry.summary)")
                 for line in entry.detail.split(separator: "\n", omittingEmptySubsequences: false) {
-                    print("    \(line)")
+                    printLine("    \(line)")
                 }
             } else {
-                print("[\(entry.timestamp)]\(targetPart) \(entry.summary) — \(entry.detail)")
+                printLine("[\(entry.timestamp)]\(targetPart) \(entry.summary) — \(entry.detail)")
             }
         }
     } else {
-        for logLine in execResult.logs {
-            print("(* \(logLine) *)")
+        for logLine in report.logs {
+            printLine("(* \(logLine) *)")
         }
     }
+    let execResult = try report.outcome.get()
     let usePretty = pretty ?? (isatty(STDOUT_FILENO) != 0)
     let renderedResult = usePretty ? execResult.prettyFormattedResult() : execResult.formattedResult
     if !renderedResult.isEmpty {
-        print(renderedResult)
+        printText(renderedResult)
     }
 }
 
@@ -676,18 +678,18 @@ private func sendEvent(
 }
 
 private func printReply(_ reply: PPCToolbox.AppleEvent) {
-    print("Reply: \(reply.eventClass.quotedDescription)/\(reply.eventID.quotedDescription) (returnID=\(reply.returnID))")
+    printLine("Reply: \(reply.eventClass.quotedDescription)/\(reply.eventID.quotedDescription) (returnID=\(reply.returnID))")
     if let errn = reply.errorNumber {
         let errDesc = reply.errorString.map { " (\($0))" } ?? ""
-        print("  errn: \(errn)\(errDesc)")
+        printLine("  errn: \(errn)\(errDesc)")
     }
     if let direct = reply.directObject {
-        print("  direct ('----'): \(direct.displayString)")
+        printText("  direct ('----'): \(direct.displayString)")
     }
     for param in reply.parameters where param.keyword != AEConstants.keyDirectObject
         && param.keyword != AEConstants.keyErrorNumber
         && param.keyword != AEConstants.keyErrorString {
-        print("  \(param.keyword.quotedDescription): \(param.value.displayString)")
+        printText("  \(param.keyword.quotedDescription): \(param.value.displayString)")
     }
 }
 
@@ -752,7 +754,7 @@ extension PPCCommand {
                             print("Clipboard is empty (no flavors reported).")
                         } else {
                             for f in flavors {
-                                print("'\(f.typeCode)'\t\(f.byteSize) bytes")
+                                printLine("'\(f.typeCode)'\t\(f.byteSize) bytes")
                             }
                         }
                         return
@@ -775,20 +777,20 @@ extension PPCCommand {
                         if (type == .pict || (type == .auto && content.pngImage != nil && content.text == nil)),
                            let png = content.pngImage {
                             try png.write(to: url)
-                            print("Saved PNG image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes) -> \(outPath)")
+                            printLine("Saved PNG image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes) -> \(outPath)")
                         } else if let text = content.text {
                             try Data(text.utf8).write(to: url)
-                            print("Saved UTF-8 text (\(text.count) chars) -> \(outPath)")
+                            printLine("Saved UTF-8 text (\(text.count) chars) -> \(outPath)")
                         } else if let png = content.pngImage {
                             try png.write(to: url)
-                            print("Saved PNG image (\(png.count) bytes) -> \(outPath)")
+                            printLine("Saved PNG image (\(png.count) bytes) -> \(outPath)")
                         }
                     } else if let text = content.text {
-                        print(text)
+                        printText(text)
                     } else if let png = content.pngImage {
-                        print("Remote clipboard contains PICT image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes PNG). Pass --out <file.png> to save.")
+                        printLine("Remote clipboard contains PICT image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes PNG). Pass --out <file.png> to save.")
                     } else {
-                        print("Remote clipboard: \(content.summaryDescription)")
+                        printLine("Remote clipboard: \(content.summaryDescription)")
                     }
                 }
             }
@@ -834,7 +836,7 @@ extension PPCCommand {
                 ) { sender in
                     try await sender.setClipboard(content, preferImage: content.hasImage && !content.hasText)
                 }
-                print("Pushed \(content.summaryDescription) to \(host) (\(app)).")
+                printLine("Pushed \(content.summaryDescription) to \(host) (\(app)).")
             }
         }
     }

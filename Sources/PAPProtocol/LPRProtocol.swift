@@ -518,6 +518,9 @@ public struct LPRSessionStateMachine: Sendable {
     public let maxDataFileBytes: Int
     /// Maximum number of data files accepted on one connection.
     static let maxDataFileCount = 256
+    /// Most print directives accepted in one control file. Each one prints a job, and several may name the same
+    /// data file, which is how a client asks for copies.
+    static let maxPrintDirectiveCount = 1_000
     /// Maximum allowed LF-terminated RFC 1179 §5/§6 command line length before rejecting with NAK.
     public let maxCommandLineBytes: Int
     /// Maximum wire-byte shortfall tolerated for Classic Mac OS fixed-length §6.2/§6.3 transfers
@@ -733,7 +736,14 @@ public struct LPRSessionStateMachine: Sendable {
                         actions.append(.closeConnection)
                         break loop
                     }
-                    controlFile = LPRControlFile.parse(received)
+                    let parsed = LPRControlFile.parse(received)
+                    guard parsed.printDirectives.count <= Self.maxPrintDirectiveCount else {
+                        phase = .closed
+                        actions.append(.sendNak)
+                        actions.append(.closeConnection)
+                        break loop
+                    }
+                    controlFile = parsed
                     phase = .awaitingSubcommand(queue: queue)
                     actions.append(.sendAck)
                 } else {
@@ -830,7 +840,12 @@ public struct LPRSessionStateMachine: Sendable {
             // Strip the RFC 1179 §6.2 trailing 0x00 terminator absorbed into the control file buffer
             // (RFC 1179 §7 control files are strictly text and never contain NUL bytes).
             let payload = Data(received.dropLast())
-            controlFile = LPRControlFile.parse(payload)
+            let parsed = LPRControlFile.parse(payload)
+            guard parsed.printDirectives.count <= Self.maxPrintDirectiveCount else {
+                phase = .closed
+                return [.sendNak, .closeConnection]
+            }
+            controlFile = parsed
             phase = .awaitingSubcommand(queue: queue)
             return [.sendAck]
 

@@ -153,6 +153,8 @@ public struct ANAShareScreenOptions: Sendable, Equatable {
     public var clientIndex: UInt16
     /// Keepalive cadence when no frames change (`0x03 sub=8` + `0x2C`).
     public var keepaliveInterval: Duration
+    /// How long to wait for the workstation to acknowledge a full window before ending the session.
+    public var acknowledgementTimeout: Duration
 
     public init(
         mode: ANAShareScreenEncodingMode = .auto,
@@ -165,8 +167,10 @@ public struct ANAShareScreenOptions: Sendable, Equatable {
         targetHeight: Int? = nil,
         sessionID: UInt16 = 0,
         clientIndex: UInt16 = 0,
-        keepaliveInterval: Duration = .seconds(15)
+        keepaliveInterval: Duration = .seconds(15),
+        acknowledgementTimeout: Duration = .seconds(30)
     ) {
+        self.acknowledgementTimeout = acknowledgementTimeout
         self.mode = mode
         self.framesPerSecond = max(0.5, min(30.0, framesPerSecond))
         self.scaleToFit = scaleToFit
@@ -680,13 +684,24 @@ public actor ANAShareScreenSession {
 
     // MARK: - Flow-Control Wait Helpers
 
+    /// Pauses until the workstation has acknowledged enough packets for the 32-packet window.
+    ///
+    /// The original sender never goes past the window (`PROC_501.bin` `FUN_10007164`), and neither may this one:
+    /// a packet that is no longer in the retransmission history can't be sent again, so the workstation could
+    /// never catch up after a network gap. A workstation that stays silent ends the session.
     private func waitForARQWindowSpace() async throws {
-        for attempt in 0..<4 {
-            guard active else { return }
-            if !arqWindow.isWindowFull { return }
+        let deadline = ContinuousClock.now.advanced(by: options.acknowledgementTimeout)
+        var attempt = 0
+        while active && arqWindow.isWindowFull {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else {
+                isActive = false
+                throw ANAClientError.timeout("Share Screen acknowledgement from the workstation")
+            }
             let probe = ANAWireCodec.encodeScreenPacket(arqWindow.makeSyncProbe())
             try await session.sendRawDatagram(ANADatagram(handlerID: ANAOpcodes.screenData, payload: probe))
-            await waitForARQSignal(timeout: .milliseconds(80 + attempt * 40))
+            await waitForARQSignal(timeout: .milliseconds(min(1000, 80 + attempt * 40)))
+            attempt += 1
         }
     }
 
@@ -761,8 +776,10 @@ extension ANASession {
             throw ANAClientError.remoteError(.busy, "Workstation screen is busy")
         }
 
-        let clientW = max(64, info.bounds.width > 0 ? info.bounds.width : 640)
-        let clientH = max(64, info.bounds.height > 0 ? info.bounds.height : 480)
+        // The workstation reports its own screen size, up to 65535x65535, and frames are scaled to it.
+        let maxDimension = ANAConstants.maxScreenDimension
+        let clientW = min(maxDimension, max(64, info.bounds.width > 0 ? info.bounds.width : 640))
+        let clientH = min(maxDimension, max(64, info.bounds.height > 0 ? info.bounds.height : 480))
         let clientDepth = info.colorDepth > 0 ? info.colorDepth : 16
 
         let resolvedMode = options.mode.resolved(for: authTier, clientDepth: clientDepth)
@@ -772,8 +789,8 @@ extension ANASession {
         // Ensure even width (QuickDraw `rowBytes` invariant) and cap within client bounds if scaling.
         let clampedW = options.scaleToFit ? min(clientW, desiredW) : desiredW
         let clampedH = options.scaleToFit ? min(clientH, desiredH) : desiredH
-        let finalW = max(32, clampedW & ~1)
-        let finalH = max(32, clampedH)
+        let finalW = min(maxDimension, max(32, clampedW & ~1))
+        let finalH = min(maxDimension, max(32, clampedH))
 
         let sid: UInt16 = options.sessionID != 0 ? options.sessionID : UInt16.random(in: 1...0x7FFF)
         let isFastNetwork = transport.maxPayloadSize > ANAConstants.maxDDPPayloadSize

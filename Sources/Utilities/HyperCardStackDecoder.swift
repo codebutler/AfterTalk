@@ -640,14 +640,27 @@ public struct HyperCardStack: Sendable, Equatable {
 
         // 3. Optional software-rasterized background & card parts (for PNG export & headless preview)
         if includePartOverlays {
+            // Real cards cover themselves a few times at most. A small file can hold 65,000 parts that each fill
+            // the whole card, which would take hours, so later parts are left out.
+            var remainingPixels = 100 * w * h + 1_000_000
+            func canDraw(_ part: HyperCardPart, _ text: String) -> Bool {
+                let visibleWidth = max(0, min(w, part.rect.right + 2) - max(0, part.rect.left))
+                let visibleHeight = max(0, min(h, part.rect.bottom + 2) - max(0, part.rect.top))
+                // The outline is walked in full, also where it lies outside the card.
+                let outline = 4 * (max(0, part.rect.width) + max(0, part.rect.height))
+                remainingPixels -= 2 * visibleWidth * visibleHeight + outline + 35 * (text.utf8.count + part.name.utf8.count) + 100
+                return remainingPixels > 0
+            }
             if let bkgnd {
                 for part in bkgnd.parts where part.isVisible {
                     let text = resolvedText(for: part, on: card, background: bkgnd)
+                    guard canDraw(part, text) else { break }
                     Self.rasterizePart(part, text: text, into: &rgba, width: w, height: h)
                 }
             }
             for part in card.parts where part.isVisible {
                 let text = resolvedText(for: part, on: card, background: bkgnd)
+                guard canDraw(part, text) else { break }
                 Self.rasterizePart(part, text: text, into: &rgba, width: w, height: h)
             }
         }

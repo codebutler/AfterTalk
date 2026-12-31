@@ -70,6 +70,8 @@ public struct TimbuktuPUPCache: Sendable {
     private var slotTable: [Int]
     /// Contiguous heap blocks indexed by byte offset.
     private var blocks: [Int: Block]
+    /// Blocks in the heap, which `insert(_:)` may have to walk.
+    var blockCount: Int { blocks.count }
     private var lruClock: Int32 = 0
     private var freePayloadBytes: Int
     private var freeBlockCount: Int = 1
@@ -594,6 +596,8 @@ public final class TimbuktuQDPDecoder {
         /// Sorted scanline transition rows `(y, sortedXTransitions)` for non-rectangular regions;
         /// empty when the region is simply `bbox`.
         let rows: [(y: Int, xs: [Int])]
+        /// Rows and X transitions, the size a region is limited by.
+        var transitionCount: Int { rows.reduce(0) { $0 + 1 + $1.xs.count } }
     }
 
     private struct SavedBits {
@@ -647,6 +651,10 @@ public final class TimbuktuQDPDecoder {
     private var saveStack: [SavedBits] = []
     private var stagedBitmap: StagedBitmap?
     private var stagedRegion: RegionData?
+    /// Pixels and bytes drawn, decoded or copied since `feed(_:)` was called, compared with `workLimit`.
+    private var workDone = 0
+    /// Screens' worth of work the current `feed(_:)` call may do.
+    private var workScreens = TimbuktuQDPDecoder.maxScreensPerRead
 
     /// Creates a decoder with a cleared framebuffer.
     ///
@@ -669,6 +677,8 @@ public final class TimbuktuQDPDecoder {
     public func feed(_ chunk: Data) throws -> (controls: [TimbuktuStreamControlMessage], updated: Bool) {
         guard !chunk.isEmpty else { return ([], false) }
         buffer.append(contentsOf: chunk)
+        workDone = 0
+        workScreens = Self.maxScreensPerRead * (1 + chunk.count / Self.readSizeForWorkLimit)
 
         var controls: [TimbuktuStreamControlMessage] = []
         var updated = false
@@ -691,13 +701,13 @@ public final class TimbuktuQDPDecoder {
                 // State 0 (`FUN_1002ae20`): 0x07 (1B), 0x3B <depth> (2B), or 0x78 <ver> [cache]
                 if lead == 0x07 {
                     readOffset += 1
-                    switchDepth(1)
+                    try switchDepth(1)
                     updated = true
                 } else if lead == 0x3B {
                     guard availableBytes >= 2 else { break parseLoop }
                     let depth = Int(buffer[readOffset + 1])
                     readOffset += 2
-                    switchDepth(depth)
+                    try switchDepth(depth)
                     updated = true
                 } else if lead == 0x78 {
                     guard availableBytes >= 3 else { break parseLoop }
@@ -709,6 +719,11 @@ public final class TimbuktuQDPDecoder {
                             | (Int(buffer[readOffset + 5]) << 8)
                             | Int(buffer[readOffset + 6])
                         let maxSlots = (Int(buffer[readOffset + 7]) << 8) | Int(buffer[readOffset + 8])
+                        // Both sides must evict the same slots, so a smaller cache than the host's would
+                        // corrupt the picture. Refuse one that is too large instead.
+                        guard cacheBytes <= Self.maxCacheBytes else {
+                            throw TimbuktuError.qdpDecodeFailed("Oversized 0x78 cache (\(cacheBytes) bytes)")
+                        }
                         readOffset += 9
                         qdpVersion = ver
                         coords.reset()
@@ -769,6 +784,18 @@ public final class TimbuktuQDPDecoder {
             sequenceNumber &+= 1
         }
         return (controls, updated)
+    }
+
+    /// Counts `amount` pixels (or bytes) of work and throws once the current `feed(_:)` call has done too much.
+    ///
+    /// QDP can ask for a lot of drawing in very few bytes: a cached full-screen rectangle (`0x46`) is 2 bytes,
+    /// a cached bitmap 3. Without a limit, one 64 KB chunk keeps the decoder busy for minutes.
+    /// The limit is relative to the screen size, so it doesn't depend on what a real host draws at once.
+    private func charge(_ amount: Int) throws {
+        workDone += max(0, amount)
+        guard workDone <= workScreens * max(width * height, Self.minScreenPixelsForWorkLimit) else {
+            throw TimbuktuError.qdpDecodeFailed("Too much drawing for the amount of data")
+        }
     }
 
     /// Renders the current native framebuffer to an RGBA8888 ``TimbuktuFrame`` snapshot.
@@ -910,6 +937,7 @@ public final class TimbuktuQDPDecoder {
             guard !mulOverflow, totalBytes <= Self.maxStagedBitmapBytes else {
                 throw TimbuktuError.qdpDecodeFailed("Oversized 0x71 staged bitmap (\(bytesPerRow)x\(totalRows))")
             }
+            try charge(totalBytes)
             c = 8
             var bmp = StagedBitmap(
                 bpp: bpp,
@@ -931,6 +959,7 @@ public final class TimbuktuQDPDecoder {
                 throw TimbuktuError.qdpDecodeFailed("Invalid 0x72 continuation chunk")
             }
             let rowsInChunk = Int(readI16(payload, at: 0))
+            stagedBitmap = nil // `bmp` is the only owner now, so changing it doesn't copy the pixels
             guard rowsInChunk >= 0 else {
                 throw TimbuktuError.qdpDecodeFailed("Negative 0x72 rowsInChunk \(rowsInChunk)")
             }
@@ -959,6 +988,11 @@ public final class TimbuktuQDPDecoder {
             // Continue staged region
             let moreRows = try decodeDeltaRegionScanlines(payload, cursor: &c)
             if let existing = stagedRegion {
+                let transitions = existing.transitionCount + moreRows.reduce(0) { $0 + 1 + $1.xs.count }
+                guard transitions <= Self.maxRegionTransitions else {
+                    throw TimbuktuError.qdpDecodeFailed("Oversized 0x74 staged region")
+                }
+                try charge(transitions)
                 stagedRegion = RegionData(bbox: existing.bbox, rows: existing.rows + moreRows)
             }
             return false
@@ -1144,7 +1178,7 @@ public final class TimbuktuQDPDecoder {
                 // MoveTo(p0) + LineTo(p1) (`FUN_1002d864`)
                 let p0 = try coords.readDeltaPoint(payload, cursor: &c)
                 let p1 = try coords.readDeltaPoint(payload, cursor: &c)
-                drawLine(from: p0, to: p1)
+                try drawLine(from: p0, to: p1)
                 ports[activePortIndex].penLoc = p1
                 drew = true
 
@@ -1166,6 +1200,7 @@ public final class TimbuktuQDPDecoder {
                 if newW != width || newH != height {
                     width = newW
                     height = newH
+                    try charge(width * height)
                     nativePixels = [UInt32](repeating: whitePixelValue(), count: width * height)
                 }
                 drew = true
@@ -1196,7 +1231,7 @@ public final class TimbuktuQDPDecoder {
 
             case 0x40:
                 let p1 = try coords.readDeltaPoint(payload, cursor: &c)
-                drawLine(from: ports[activePortIndex].penLoc, to: p1)
+                try drawLine(from: ports[activePortIndex].penLoc, to: p1)
                 ports[activePortIndex].penLoc = p1
                 drew = true
 
@@ -1206,7 +1241,7 @@ public final class TimbuktuQDPDecoder {
                 _ = payload[c]; c += 1
                 let srcRect = try coords.readDeltaRect(payload, cursor: &c)
                 let dstRect = try coords.readDeltaRect(payload, cursor: &c)
-                blitScreenRect(from: srcRect, to: dstRect)
+                try blitScreenRect(from: srcRect, to: dstRect)
                 drew = true
 
             case 0x42:
@@ -1214,7 +1249,7 @@ public final class TimbuktuQDPDecoder {
                 let r = try coords.readDeltaRect(payload, cursor: &c)
                 let dh = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
                 let dv = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
-                scrollRect(r, dh: Int(dh), dv: Int(dv))
+                try scrollRect(r, dh: Int(dh), dv: Int(dv))
                 drew = true
 
             case 0x43:
@@ -1226,12 +1261,12 @@ public final class TimbuktuQDPDecoder {
 
             case 0x45...0x49:
                 let r = try coords.readDeltaRect(payload, cursor: &c)
-                applyShapeVerb(Int(op - 0x45), rect: r)
+                try applyShapeVerb(Int(op - 0x45), rect: r)
                 drew = true
 
             case 0x4A...0x4E:
                 if let rgn = try readRegion(payload, cursor: &c) {
-                    applyRegionVerb(Int(op - 0x4A), region: rgn)
+                    try applyRegionVerb(Int(op - 0x4A), region: rgn)
                     drew = true
                 }
 
@@ -1239,24 +1274,24 @@ public final class TimbuktuQDPDecoder {
                 _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c) // ovalWidth
                 _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c) // ovalHeight
                 let r = try coords.readDeltaRect(payload, cursor: &c)
-                applyShapeVerb(Int(op - 0x4F), rect: r)
+                try applyShapeVerb(Int(op - 0x4F), rect: r)
                 drew = true
 
             case 0x54...0x58:
                 let r = try coords.readDeltaRect(payload, cursor: &c)
-                applyShapeVerb(Int(op - 0x54), rect: r)
+                try applyShapeVerb(Int(op - 0x54), rect: r)
                 drew = true
 
             case 0x59...0x5D:
                 _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c) // startAngle
                 _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c) // arcAngle
                 let r = try coords.readDeltaRect(payload, cursor: &c)
-                applyShapeVerb(Int(op - 0x59), rect: r)
+                try applyShapeVerb(Int(op - 0x59), rect: r)
                 drew = true
 
             case 0x5E...0x62:
                 if let r = try readPoly(payload, cursor: &c) {
-                    applyShapeVerb(Int(op - 0x5E), rect: r)
+                    try applyShapeVerb(Int(op - 0x5E), rect: r)
                     drew = true
                 }
 
@@ -1269,14 +1304,14 @@ public final class TimbuktuQDPDecoder {
             case 0x65:
                 // SaveBits Push (max depth 7)
                 let r = try coords.readDeltaRect(payload, cursor: &c)
-                let saved = captureRect(r)
+                let saved = try captureRect(r)
                 if saveStack.count >= 7 { saveStack.removeFirst() }
                 saveStack.append(saved)
 
             case 0x66:
                 // SaveBits Restore & Pop
                 if let top = saveStack.popLast() {
-                    restoreRect(top.rect, pixels: top.pixels)
+                    try restoreRect(top.rect, pixels: top.pixels)
                     drew = true
                 }
 
@@ -1319,7 +1354,7 @@ public final class TimbuktuQDPDecoder {
             // Native-depth compressed pixel block
             let bpr = bytesPerRow(width: w, bpp: pixelDepth)
             let raw = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bpr, height: h, bpp: pixelDepth)
-            blitNativeBytes(raw, bytesPerRow: bpr, bpp: pixelDepth, to: r)
+            try blitNativeBytes(raw, bytesPerRow: bpr, bpp: pixelDepth, to: r)
 
         case 0x05:
             // 2-color 1bpp bitmap (`FUN_1002b74c @ 0x1002b8fc`): NO inline palette header at any
@@ -1334,7 +1369,7 @@ public final class TimbuktuQDPDecoder {
             }
             let packedBPR = (w + 7) >> 3
             let raw = try decodeCachedIndexedBitmap(payload, cursor: &c, packedBPR: packedBPR, height: h)
-            blitIndexedBytes(raw, packedBPR: packedBPR, indexBits: 1, palette: pal, to: r)
+            try blitIndexedBytes(raw, packedBPR: packedBPR, indexBits: 1, palette: pal, to: r)
 
         case 0x16:
             // Paletted rect OR solid fill (countMinus1 == 0)
@@ -1347,7 +1382,7 @@ public final class TimbuktuQDPDecoder {
                 pal.append(try readScreenColor(payload, cursor: &c))
             }
             if numColors == 1 {
-                fillRect(r, with: pal[0])
+                try fillRect(r, with: pal[0])
             } else {
                 let idxBits: Int
                 if numColors <= 2 { idxBits = 1 }
@@ -1356,7 +1391,7 @@ public final class TimbuktuQDPDecoder {
                 else { idxBits = 8 }
                 let packedBPR = (w * idxBits + 7) >> 3
                 let raw = try decodeCachedIndexedBitmap(payload, cursor: &c, packedBPR: packedBPR, height: h)
-                blitIndexedBytes(raw, packedBPR: packedBPR, indexBits: idxBits, palette: pal, to: r)
+                try blitIndexedBytes(raw, packedBPR: packedBPR, indexBits: idxBits, palette: pal, to: r)
             }
 
         case 0x33:
@@ -1419,7 +1454,7 @@ public final class TimbuktuQDPDecoder {
             // 1-bit using active port ForeColor (1) / BackColor (0); srcOr (1) skips 0-bits
             let p = ports[activePortIndex]
             let transparentZero = (srcMode == 1 || srcMode == 36)
-            blitIndexedBytes(
+            try blitIndexedBytes(
                 rawBytes,
                 packedBPR: bpr,
                 indexBits: 1,
@@ -1430,9 +1465,9 @@ public final class TimbuktuQDPDecoder {
                 transparentZero: transparentZero
             )
         } else if let pal = localPal {
-            blitIndexedBytes(rawBytes, packedBPR: bpr, indexBits: effBpp, palette: pal, to: dstRect, leftBitOffset: leftBitOff, clip: clip)
+            try blitIndexedBytes(rawBytes, packedBPR: bpr, indexBits: effBpp, palette: pal, to: dstRect, leftBitOffset: leftBitOff, clip: clip)
         } else {
-            blitNativeBytes(rawBytes, bytesPerRow: bpr, bpp: effBpp, to: dstRect, clip: clip)
+            try blitNativeBytes(rawBytes, bytesPerRow: bpr, bpp: effBpp, to: dstRect, clip: clip)
         }
     }
 
@@ -1474,6 +1509,7 @@ public final class TimbuktuQDPDecoder {
         let pal: [UInt32]? = srcBpp == 0 ? [ports[activePortIndex].bgColor, ports[activePortIndex].fgColor] : localPal
         let w = dstRect.width
         let h = dstRect.height
+        try charge(w * h)
         for row in 0..<h {
             let py = Int(dstRect.top) + row
             guard py >= clip.minY && py < clip.maxY else { continue }
@@ -1513,6 +1549,7 @@ public final class TimbuktuQDPDecoder {
             // FUN_1002531c: only insert if signed Int16(raw.count) > 0 (i.e. 1...32767 bytes)
             let len16 = Int16(truncatingIfNeeded: raw.count)
             if len16 > 0 {
+                try charge(pupCache.blockCount) // inserting walks the heap
                 pupCache.insert(raw)
             }
             return raw
@@ -1544,7 +1581,8 @@ public final class TimbuktuQDPDecoder {
         guard !overflow, byteCount <= Self.maxStagedBitmapBytes else {
             throw TimbuktuError.qdpDecodeFailed("Oversized bitmap: \(bytesPerRow) bytes per row, \(height) rows")
         }
-        var decoded = [UInt8](repeating: 0, count: bytesPerRow * height)
+        try charge(byteCount)
+        var decoded = [UInt8](repeating: 0, count: byteCount)
         var wasMiss = false
         let blob = try readPUPBlob(buf, cursor: &c) { src, pos in
             wasMiss = true
@@ -1702,6 +1740,7 @@ public final class TimbuktuQDPDecoder {
     ) throws {
         let h = rect.height
         guard bytesPerRow > 0 && h > 0 else { return }
+        try charge(bytesPerRow * h)
 
         var ring = [Int](repeating: 0, count: 64)
         var ringIdx = 0
@@ -1917,6 +1956,7 @@ public final class TimbuktuQDPDecoder {
             let text = Array(buf[c..<(c + textLen)])
             c += textLen
             if !text.isEmpty {
+                try charge(pupCache.blockCount) // inserting walks the heap
                 pupCache.insert(text)
             }
             return text
@@ -1958,6 +1998,7 @@ public final class TimbuktuQDPDecoder {
         guard !mulOverflow, pixelCount <= Self.maxPixPatPixels else {
             throw TimbuktuError.qdpDecodeFailed("Oversized PixPat \(w)x\(h)")
         }
+        try charge(pixelCount)
         var pixels = [UInt32](repeating: 0, count: pixelCount)
         for row in 0..<h {
             let rowOff = row * bpr
@@ -1975,7 +2016,8 @@ public final class TimbuktuQDPDecoder {
 
     // MARK: - Framebuffer Blit & Drawing Helpers
 
-    private func switchDepth(_ depth: Int) {
+    private func switchDepth(_ depth: Int) throws {
+        try charge(width * height)
         pixelDepth = Self.sanitizeDepth(depth)
         clut = Self.defaultMacCLUT(forDepth: pixelDepth)
         nativePixels = [UInt32](repeating: whitePixelValue(), count: width * height)
@@ -2061,12 +2103,13 @@ public final class TimbuktuQDPDecoder {
         }
     }
 
-    private func fillRect(_ rect: TimbuktuCoordCoder.Rect, with pixel: UInt32) {
+    private func fillRect(_ rect: TimbuktuCoordCoder.Rect, with pixel: UInt32) throws {
         let x0 = max(0, Int(rect.left))
         let y0 = max(0, Int(rect.top))
         let x1 = min(width, Int(rect.right))
         let y1 = min(height, Int(rect.bottom))
         guard x0 < x1 && y0 < y1 else { return }
+        try charge((x1 - x0) * (y1 - y0))
         for y in y0..<y1 {
             let rowStart = y * width
             for x in x0..<x1 {
@@ -2081,13 +2124,14 @@ public final class TimbuktuQDPDecoder {
         bpp: Int,
         to rect: TimbuktuCoordCoder.Rect,
         clip: (minX: Int, minY: Int, maxX: Int, maxY: Int)? = nil
-    ) {
+    ) throws {
         let cMinX = clip?.minX ?? 0
         let cMinY = clip?.minY ?? 0
         let cMaxX = clip?.maxX ?? width
         let cMaxY = clip?.maxY ?? height
         let w = rect.width
         let h = rect.height
+        try charge(w * h)
         for row in 0..<h {
             let py = Int(rect.top) + row
             guard py >= cMinY && py < cMaxY else { continue }
@@ -2110,13 +2154,14 @@ public final class TimbuktuQDPDecoder {
         leftBitOffset: Int = 0,
         clip: (minX: Int, minY: Int, maxX: Int, maxY: Int)? = nil,
         transparentZero: Bool = false
-    ) {
+    ) throws {
         let cMinX = clip?.minX ?? 0
         let cMinY = clip?.minY ?? 0
         let cMaxX = clip?.maxX ?? width
         let cMaxY = clip?.maxY ?? height
         let w = rect.width
         let h = rect.height
+        try charge(w * h)
         for row in 0..<h {
             let py = Int(rect.top) + row
             guard py >= cMinY && py < cMaxY else { continue }
@@ -2139,6 +2184,17 @@ public final class TimbuktuQDPDecoder {
 
     private static let maxScreenDimension = 8192
     private static let maxScreenPixels = 16_777_216 // 4096x4096 (64 MiB nativePixels)
+    /// How often one read may redraw the whole screen (see `charge(_:)`).
+    private static let maxScreensPerRead = 64
+    /// Reads larger than this may do proportionally more work. `TimbuktuScreenSession` reads up to this many bytes.
+    private static let readSizeForWorkLimit = 16_384
+    /// Screens smaller than 640x480 get the work limit of a 640x480 screen.
+    private static let minScreenPixelsForWorkLimit = 640 * 480
+    /// Largest `PUP_BigCache` accepted from opcode `0x78`.
+    private static let maxCacheBytes = 16_777_216
+    /// Transitions in one staged region (`0x73`/`0x74`). A QuickDraw region is at most 64 KB of 16-bit words
+    /// (*Inside Macintosh: Imaging with QuickDraw*, Ch. 2, `rgnSize`), so no real region has more.
+    private static let maxRegionTransitions = 32_768
     private static let maxPixPatPixels = 4_194_304  // 2048x2048 (16 MiB)
     private static let maxStagedBitmapBytes = 67_108_864 // 64 MiB
 
@@ -2174,7 +2230,7 @@ public final class TimbuktuQDPDecoder {
         }
     }
 
-    private func blitScreenRect(from localSrc: TimbuktuCoordCoder.Rect, to localDst: TimbuktuCoordCoder.Rect) {
+    private func blitScreenRect(from localSrc: TimbuktuCoordCoder.Rect, to localDst: TimbuktuCoordCoder.Rect) throws {
         let src = localToGlobal(localSrc)
         let dst = localToGlobal(localDst)
         let w = min(src.width, dst.width)
@@ -2185,6 +2241,7 @@ public final class TimbuktuQDPDecoder {
         let colStart = max(0, clip.minX - Int(dst.left)), colEnd = min(w, clip.maxX - Int(dst.left))
         guard rowStart < rowEnd && colStart < colEnd else { return }
         let clippedW = colEnd - colStart
+        try charge(clippedW * (rowEnd - rowStart))
         // Copy through a buffer because the source and destination may overlap (0x42 ScrollRect).
         var temp = [UInt32](repeating: 0, count: clippedW * (rowEnd - rowStart))
         for row in rowStart..<rowEnd {
@@ -2205,21 +2262,21 @@ public final class TimbuktuQDPDecoder {
         }
     }
 
-    private func scrollRect(_ r: TimbuktuCoordCoder.Rect, dh: Int, dv: Int) {
+    private func scrollRect(_ r: TimbuktuCoordCoder.Rect, dh: Int, dv: Int) throws {
         let dst = TimbuktuCoordCoder.Rect(
             top: Int16(clamping: Int(r.top) + dv),
             left: Int16(clamping: Int(r.left) + dh),
             bottom: Int16(clamping: Int(r.bottom) + dv),
             right: Int16(clamping: Int(r.right) + dh)
         )
-        blitScreenRect(from: r, to: dst)
+        try blitScreenRect(from: r, to: dst)
     }
 
     /// Saves the on-screen part of `requested` (`0x65` SaveBits Push).
     ///
     /// The rectangle is clipped to the framebuffer first, because off-screen pixels are never restored
     /// and the wire rectangle may span 65535x65535.
-    private func captureRect(_ requested: TimbuktuCoordCoder.Rect) -> SavedBits {
+    private func captureRect(_ requested: TimbuktuCoordCoder.Rect) throws -> SavedBits {
         // Screen dimensions are at most `maxScreenDimension`, so they always fit in `Int16`.
         let r = TimbuktuCoordCoder.Rect(
             top: max(0, requested.top),
@@ -2229,6 +2286,7 @@ public final class TimbuktuQDPDecoder {
         )
         let w = r.width
         guard w > 0 && r.height > 0 else { return SavedBits(rect: r, pixels: []) }
+        try charge(w * r.height)
         var out: [UInt32] = []
         out.reserveCapacity(w * r.height)
         for py in Int(r.top)..<Int(r.bottom) {
@@ -2238,10 +2296,11 @@ public final class TimbuktuQDPDecoder {
         return SavedBits(rect: r, pixels: out)
     }
 
-    private func restoreRect(_ r: TimbuktuCoordCoder.Rect, pixels: [UInt32]) {
+    private func restoreRect(_ r: TimbuktuCoordCoder.Rect, pixels: [UInt32]) throws {
         let w = r.width
         let h = r.height
         guard w > 0 && h > 0, pixels.count >= w * h else { return }
+        try charge(w * h)
         for row in 0..<h {
             let py = Int(r.top) + row
             guard py >= 0 && py < height else { continue }
@@ -2254,26 +2313,27 @@ public final class TimbuktuQDPDecoder {
         }
     }
 
-    private func applyShapeVerb(_ verb: Int, rect localRect: TimbuktuCoordCoder.Rect) {
+    private func applyShapeVerb(_ verb: Int, rect localRect: TimbuktuCoordCoder.Rect) throws {
         let rect = localToGlobal(localRect)
         let p = ports[activePortIndex]
         switch verb {
         case 0: // Frame
             let pw = max(1, Int(p.penSize.h))
             let ph = max(1, Int(p.penSize.v))
-            fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.top, left: rect.left, bottom: rect.top &+ Int16(ph), right: rect.right), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
-            fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.bottom &- Int16(ph), left: rect.left, bottom: rect.bottom, right: rect.right), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
-            fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.left &+ Int16(pw)), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
-            fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.top, left: rect.right &- Int16(pw), bottom: rect.bottom, right: rect.right), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
+            try fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.top, left: rect.left, bottom: rect.top &+ Int16(ph), right: rect.right), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
+            try fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.bottom &- Int16(ph), left: rect.left, bottom: rect.bottom, right: rect.right), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
+            try fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.left &+ Int16(pw)), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
+            try fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.top, left: rect.right &- Int16(pw), bottom: rect.bottom, right: rect.right), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
         case 1: // Paint
-            fillPatternRect(rect, pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
+            try fillPatternRect(rect, pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
         case 2: // Erase
-            fillPatternRect(rect, pat: p.backPat, pixPat: p.backPixPat, fg: p.fgColor, bg: p.bgColor)
+            try fillPatternRect(rect, pat: p.backPat, pixPat: p.backPixPat, fg: p.fgColor, bg: p.bgColor)
         case 3: // Invert
             let clip = globalClipBounds()
             let x0 = max(clip.minX, Int(rect.left)), y0 = max(clip.minY, Int(rect.top))
             let x1 = min(clip.maxX, Int(rect.right)), y1 = min(clip.maxY, Int(rect.bottom))
             if x0 < x1 && y0 < y1 {
+                try charge((x1 - x0) * (y1 - y0))
                 let mask: UInt32 = (pixelDepth == 16) ? 0x7FFF : (pixelDepth == 32 ? 0x00FF_FFFF : UInt32((1 << pixelDepth) - 1))
                 for y in y0..<y1 {
                     for x in x0..<x1 {
@@ -2283,7 +2343,7 @@ public final class TimbuktuQDPDecoder {
             }
             ports[activePortIndex].hiliteOneShot = false
         case 4: // Fill
-            fillPatternRect(rect, pat: p.fillPat, pixPat: p.fillPixPat, fg: p.fgColor, bg: p.bgColor)
+            try fillPatternRect(rect, pat: p.fillPat, pixPat: p.fillPixPat, fg: p.fgColor, bg: p.bgColor)
         default:
             break
         }
@@ -2291,9 +2351,9 @@ public final class TimbuktuQDPDecoder {
 
     /// Evaluates a QuickDraw Region (including non-rectangular XOR inversion scanline rows per
     /// *Inside Macintosh: Imaging with QuickDraw*, Ch. 2 "Regions") and paints each horizontal span.
-    private func applyRegionVerb(_ verb: Int, region: RegionData) {
+    private func applyRegionVerb(_ verb: Int, region: RegionData) throws {
         if region.rows.isEmpty {
-            applyShapeVerb(verb, rect: region.bbox)
+            try applyShapeVerb(verb, rect: region.bbox)
             return
         }
         let p = ports[activePortIndex]
@@ -2313,6 +2373,8 @@ public final class TimbuktuQDPDecoder {
         var activeXs: [Int] = []
         for idx in 0..<region.rows.count {
             let entry = region.rows[idx]
+            // Every transition is looked up in the active list, then the list is sorted and drawn.
+            try charge((entry.xs.count + 1) * (activeXs.count + entry.xs.count + 1))
             // XOR-toggle each X coordinate in entry.xs into activeXs.
             for x in entry.xs {
                 if let existing = activeXs.firstIndex(of: x) {
@@ -2334,12 +2396,13 @@ public final class TimbuktuQDPDecoder {
                 pairIdx += 2
                 guard gX0 < gX1 else { continue }
                 if isInvert {
+                    try charge((gX1 - gX0) * (gY1 - gY0))
                     for y in gY0..<gY1 {
                         let fbRow = y * width
                         for x in gX0..<gX1 { nativePixels[fbRow + x] ^= mask }
                     }
                 } else {
-                    fillPatternSpan(x0: gX0, x1: gX1, y0: gY0, y1: gY1, pat: pat, pixPat: pixPat, fg: p.fgColor, bg: p.bgColor)
+                    try fillPatternSpan(x0: gX0, x1: gX1, y0: gY0, y1: gY1, pat: pat, pixPat: pixPat, fg: p.fgColor, bg: p.bgColor)
                 }
             }
         }
@@ -2354,12 +2417,12 @@ public final class TimbuktuQDPDecoder {
         pixPat: PixPatData? = nil,
         fg: UInt32,
         bg: UInt32
-    ) {
+    ) throws {
         let clip = globalClipBounds()
         let x0 = max(clip.minX, Int(rect.left)), y0 = max(clip.minY, Int(rect.top))
         let x1 = min(clip.maxX, Int(rect.right)), y1 = min(clip.maxY, Int(rect.bottom))
         guard x0 < x1 && y0 < y1 else { return }
-        fillPatternSpan(x0: x0, x1: x1, y0: y0, y1: y1, pat: pat, pixPat: pixPat, fg: fg, bg: bg)
+        try fillPatternSpan(x0: x0, x1: x1, y0: y0, y1: y1, pat: pat, pixPat: pixPat, fg: fg, bg: bg)
     }
 
     private func fillPatternSpan(
@@ -2371,7 +2434,8 @@ public final class TimbuktuQDPDecoder {
         pixPat: PixPatData?,
         fg: UInt32,
         bg: UInt32
-    ) {
+    ) throws {
+        try charge((x1 - x0) * (y1 - y0))
         if let pp = pixPat, pp.width > 0, pp.height > 0 {
             let pw = pp.width
             let ph = pp.height
@@ -2408,7 +2472,7 @@ public final class TimbuktuQDPDecoder {
         }
     }
 
-    private func drawLine(from localP0: TimbuktuCoordCoder.Point, to localP1: TimbuktuCoordCoder.Point) {
+    private func drawLine(from localP0: TimbuktuCoordCoder.Point, to localP1: TimbuktuCoordCoder.Point) throws {
         let p = ports[activePortIndex]
         let p0 = localToGlobal(localP0)
         let p1 = localToGlobal(localP1)
@@ -2418,6 +2482,7 @@ public final class TimbuktuQDPDecoder {
         let dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1
         let dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1
         var err = dx + dy
+        try charge(max(dx, -dy))
         while true {
             if x0 >= clip.minX && x0 < clip.maxX && y0 >= clip.minY && y0 < clip.maxY {
                 nativePixels[y0 * width + x0] = p.fgColor

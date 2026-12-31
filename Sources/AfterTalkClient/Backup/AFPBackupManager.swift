@@ -39,6 +39,8 @@ public actor AFPBackupManager {
     }
 
     private var jobs: [AFPBackupJobConfig] = []
+    private var jobsRevision: UInt64 = 0
+    private let savedRevision = SavedRevision()
     private var snapshotCache: [String: [AFPBackupSnapshotManifest]] = [:]
     private var lastErrors: [String: String] = [:]
     private var activeProgress: [String: AFPBackupProgress] = [:]
@@ -140,7 +142,12 @@ public actor AFPBackupManager {
         }
         retries.removeValue(forKey: job.id)
 
-        await persistJobs()
+        do {
+            try await persistJobs()
+        } catch {
+            notifyObserver()
+            throw AFPBackupError.jobsNotSaved(error.localizedDescription)
+        }
         let manifests = await AFPBackupEngine.listSnapshots(in: job.destinationPath, jobID: job.id)
         if jobs.contains(where: { $0.id == job.id }) {
             snapshotCache[job.id] = manifests
@@ -161,7 +168,11 @@ public actor AFPBackupManager {
         lastErrors.removeValue(forKey: id)
         retries.removeValue(forKey: id)
         activeProgress.removeValue(forKey: id)
-        await persistJobs()
+        do {
+            try await persistJobs()
+        } catch {
+            logger.error("The list of backups could not be saved: \(error.localizedDescription)")
+        }
         notifyObserver()
     }
 
@@ -277,6 +288,12 @@ public actor AFPBackupManager {
                         retries.removeValue(forKey: job.id)
                     } else {
                         delayRetry(jobID: job.id, cadence: cadence, now: now)
+                    }
+                } catch is CancellationError {
+                    // Cancelled by the user, who does not want it back a minute later. When the scheduler itself
+                    // stops, the job stays due.
+                    if !Task.isCancelled {
+                        retries[job.id] = (failures: 0, notBefore: now.addingTimeInterval(cadence))
                     }
                 } catch {
                     delayRetry(jobID: job.id, cadence: cadence, now: now)
@@ -465,10 +482,21 @@ public actor AFPBackupManager {
         return AFPBackupCredentials(password: loginPW, volumePassword: volPW)
     }
 
-    private func persistJobs() async {
+    /// Remembers which version of the job list is on disk. Only used on `AFPBackupDiskIO`'s serial queue.
+    private final class SavedRevision: @unchecked Sendable {
+        var number: UInt64 = 0
+    }
+
+    /// Write the job list. Two quick edits may reach the disk queue in either order, so an older list never
+    /// replaces a newer one.
+    private func persistJobs() async throws {
         guard let configURL else { return }
         let snapshotJobs = jobs
-        try? await AFPBackupDiskIO.run {
+        jobsRevision += 1
+        let revision = jobsRevision
+        let saved = savedRevision
+        try await AFPBackupDiskIO.run {
+            guard revision > saved.number else { return }
             let dir = configURL.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
@@ -480,6 +508,7 @@ public actor AFPBackupManager {
                 [.posixPermissions: 0o600],
                 ofItemAtPath: configURL.path
             )
+            saved.number = revision
         }
     }
 
@@ -540,7 +569,25 @@ public actor AFPBackupManager {
         let session = AFPSession(config: sessionConfig, transport: afpTransport)
         try await session.connect()
 
-        if let rawUAM = tx.uam?.afpTrimmedASCII(), !rawUAM.isEmpty,
+        do {
+            try await logIn(to: session, job: job, credentials: credentials)
+        } catch {
+            // Nobody else can close it: the caller never gets this session.
+            await session.disconnect()
+            throw error
+        }
+
+        return session
+        #endif
+    }
+
+    #if !os(WASI)
+    private static func logIn(
+        to session: AFPSession,
+        job: AFPBackupJobConfig,
+        credentials: AFPBackupCredentials
+    ) async throws {
+        if let rawUAM = job.transport.uam?.afpTrimmedASCII(), !rawUAM.isEmpty,
            let parsedMethod = AFPBackupManager.parseLoginMethod(rawUAM) {
             if parsedMethod == .guest {
                 try await session.loginGuest()
@@ -555,10 +602,8 @@ public actor AFPBackupManager {
         } else {
             try await session.login(username: job.username, password: credentials.password ?? "")
         }
-
-        return session
-        #endif
     }
+    #endif
 
     private static func parseLoginMethod(_ raw: String) -> AFPLoginMethod? {
         switch raw.lowercased() {

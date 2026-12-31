@@ -73,11 +73,9 @@ public final class ANAAudioCapture: @unchecked Sendable {
 
     /// Start capturing live microphone audio and return an `AsyncStream<[Float]>` of mono PCM chunks.
     public func start() throws -> AsyncStream<[Float]> {
+        stop()
         lock.lock()
         defer { lock.unlock() }
-        if isRunning {
-            stopLocked()
-        }
 
         var capturedCont: AsyncStream<[Float]>.Continuation?
         let stream = AsyncStream<[Float]>(bufferingPolicy: .bufferingNewest(16)) { cont in
@@ -100,10 +98,33 @@ public final class ANAAudioCapture: @unchecked Sendable {
     }
 
     /// Stop microphone capture and finish the PCM stream.
+    ///
+    /// The device is stopped without holding `lock`: on macOS `AudioQueueStop(_:_:)` with an immediate stop waits
+    /// for callbacks that are running, and those take `lock`.
     public func stop() {
         lock.lock()
-        defer { lock.unlock() }
-        stopLocked()
+        isRunning = false
+        let finished = continuation
+        continuation = nil
+        #if os(macOS)
+        let stoppedQueue = unsafe queue
+        unsafe queue = nil
+        unsafe buffers.removeAll()
+        #elseif os(Linux)
+        let stoppedProcess = process
+        process = nil
+        #endif
+        lock.unlock()
+
+        #if os(macOS)
+        if let q = unsafe stoppedQueue {
+            unsafe AudioQueueStop(q, true)
+            unsafe AudioQueueDispose(q, true)
+        }
+        #elseif os(Linux)
+        if let stoppedProcess, stoppedProcess.isRunning { stoppedProcess.terminate() }
+        #endif
+        finished?.finish()
     }
 
     private func emitSamples(_ samples: [Float]) {
@@ -111,25 +132,6 @@ public final class ANAAudioCapture: @unchecked Sendable {
             isRunning ? continuation : nil
         }
         cont?.yield(samples)
-    }
-
-    private func stopLocked() {
-        isRunning = false
-        #if os(macOS)
-        if let q = unsafe queue {
-            unsafe AudioQueueStop(q, true)
-            unsafe AudioQueueDispose(q, true)
-            unsafe queue = nil
-            unsafe buffers.removeAll()
-        }
-        #elseif os(Linux)
-        if let proc = process {
-            if proc.isRunning { proc.terminate() }
-            process = nil
-        }
-        #endif
-        continuation?.finish()
-        continuation = nil
     }
 
     #if os(macOS)
@@ -295,6 +297,8 @@ public final class ANAAudioPlayer: @unchecked Sendable {
     private let ioQueue = DispatchQueue(label: "com.codebutler.aftertalk.ana.audio.playback")
     private var process: Process?
     private var writeHandle: FileHandle?
+    /// Bytes handed to `ioQueue` that the player hasn't taken yet.
+    private var queuedBytes = 0
     #endif
 
     public init(sampleRateHz: Double = 22050.0) {
@@ -307,9 +311,9 @@ public final class ANAAudioPlayer: @unchecked Sendable {
 
     /// Open and start the host speaker playback stream.
     public func start() throws {
+        stop()
         lock.lock()
         defer { lock.unlock() }
-        if isRunning { stopLocked() }
         sampleRing.removeAll()
 
         #if os(macOS)
@@ -349,40 +353,54 @@ public final class ANAAudioPlayer: @unchecked Sendable {
             bytes.append(UInt8((u >> 8) & 0xFF))
         }
         let payload = bytes
-        let handle = lock.withLock { isRunning ? writeHandle : nil }
+        // Like the macOS ring, hold at most about 1.5 seconds. When the player stalls, drop new audio.
+        let maxQueued = Int(sampleRateHz * 1.5) * 2
+        let handle: FileHandle? = lock.withLock {
+            guard isRunning, let writeHandle, queuedBytes + payload.count <= max(maxQueued, payload.count) else { return nil }
+            queuedBytes += payload.count
+            return writeHandle
+        }
         if let handle {
-            ioQueue.async {
+            ioQueue.async { [weak self] in
                 try? handle.write(contentsOf: payload)
+                guard let self else { return }
+                self.lock.withLock { self.queuedBytes -= payload.count }
             }
         }
         #endif
     }
 
     /// Stop playback and release host speaker hardware.
+    ///
+    /// The device is stopped without holding `lock`, because `AudioQueueStop(_:_:)` waits for running callbacks
+    /// that take it.
     public func stop() {
         lock.lock()
-        defer { lock.unlock() }
-        stopLocked()
-    }
-
-    private func stopLocked() {
         isRunning = false
         sampleRing.removeAll()
         #if os(macOS)
-        if let q = unsafe queue {
+        let stoppedQueue = unsafe queue
+        unsafe queue = nil
+        unsafe buffers.removeAll()
+        #elseif os(Linux)
+        let stoppedProcess = process
+        let stoppedHandle = writeHandle
+        process = nil
+        writeHandle = nil
+        #endif
+        lock.unlock()
+
+        #if os(macOS)
+        if let q = unsafe stoppedQueue {
             unsafe AudioQueueStop(q, true)
             unsafe AudioQueueDispose(q, true)
-            unsafe queue = nil
-            unsafe buffers.removeAll()
         }
         #elseif os(Linux)
-        if let h = writeHandle {
-            try? h.close()
-            writeHandle = nil
-        }
-        if let proc = process {
-            if proc.isRunning { proc.terminate() }
-            process = nil
+        // Ending the player first makes a write that is blocked on it fail. The pipe is closed after that write,
+        // on the same queue, so its descriptor can't be reused while the write still runs.
+        if let stoppedProcess, stoppedProcess.isRunning { stoppedProcess.terminate() }
+        if let stoppedHandle {
+            ioQueue.async { try? stoppedHandle.close() }
         }
         #endif
     }
@@ -486,6 +504,10 @@ public final class ANAAudioPlayer: @unchecked Sendable {
         guard let tool = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
             throw ANAAudioHostError.noAudioDevice("No Linux playback tool found (pw-play, paplay, or aplay).")
         }
+
+        // Writing to a player that has ended raises SIGPIPE, which ends the process by default. Linux has no
+        // per-pipe option for that, so ignore it as SwiftNIO does; the write then fails with EPIPE.
+        _ = signal(SIGPIPE, SIG_IGN)
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: tool.path)

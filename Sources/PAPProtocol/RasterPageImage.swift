@@ -536,8 +536,14 @@ public struct RasterJobBudget: Sendable {
     public private(set) var pageCount = 0
     /// Pixels accepted so far.
     private var pixelCount: Int64 = 0
-    /// True once a page was refused.
+    /// True once a page was refused, or the job did too much drawing.
     public private(set) var isExhausted = false
+    /// Pixels drawn or decoded so far (see ``chargeWork(_:)``).
+    private var work: Int64 = 0
+    private var workAtLastCancellationCheck: Int64 = 0
+    /// How often a job may paint every pixel of its pages. Four-color printing in several passes needs
+    /// fewer than 10; repeat and delta-row commands could otherwise ask for hours of work in a few megabytes.
+    private static let maxWorkPerPixel: Int64 = 64
 
     /// Create an unused budget.
     public init(limits: RasterJobLimits) {
@@ -555,6 +561,23 @@ public struct RasterJobBudget: Sendable {
         pageCount += 1
         pixelCount = pixels
         return true
+    }
+
+    /// Count `amount` pixels (or bytes) of drawing. Returns `false`, and ends the job, when the job has drawn far
+    /// more than its pages can hold or was cancelled.
+    public mutating func chargeWork(_ amount: Int) -> Bool {
+        guard !isExhausted else { return false }
+        work += Int64(max(0, amount))
+        // At least a letter page's worth, because decoding can start before the first page is reserved.
+        let allowance = max(pixelCount, 612 * 792) * Self.maxWorkPerPixel
+        if work > allowance { isExhausted = true }
+        #if !os(WASI)
+        if work - workAtLastCancellationCheck > 1_000_000 {
+            workAtLastCancellationCheck = work
+            if PrintToolRunner.cancellation?.isCancelled == true { isExhausted = true }
+        }
+        #endif
+        return !isExhausted
     }
 }
 

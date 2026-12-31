@@ -243,6 +243,15 @@ public struct PCL3Decoder: Sendable {
             return true
         }
 
+        /// Count drawing work. Returns `false` when the job has done too much or was cancelled.
+        func charge(_ amount: Int) -> Bool {
+            guard budget.chargeWork(amount) else {
+                truncated = true
+                return false
+            }
+            return true
+        }
+
         /// Whether the current page carries ink.
         func pageHasInk() -> Bool {
             currentPage?.hasInk ?? false
@@ -357,11 +366,13 @@ public struct PCL3Decoder: Sendable {
             let xOrigin = clampAddNonNegative(rasterLeftX, rasterXOffset)
             let y = cursorY
 
-            if y >= 0 && y < geometry.height && pixelWidth > 0 && beginMarking() {
+            // Pixels past the right edge print nothing, so they cost nothing either.
+            let visibleWidth = min(pixelWidth, max(0, geometry.width - xOrigin))
+            if y >= 0 && y < geometry.height && visibleWidth > 0 && beginMarking() && charge(visibleWidth) {
                 switch colorMode {
                 case .monochrome:
                     let kPlane = planeBuffers[0]
-                    for px in 0..<pixelWidth {
+                    for px in 0..<visibleWidth {
                         let byteIdx = px >> 3
                         guard byteIdx < kPlane.count else { break }
                         // PCL raster bit order: MSB (bit 7) = leftmost pixel in each byte.
@@ -375,7 +386,7 @@ public struct PCL3Decoder: Sendable {
                     let cPlane = planeBuffers[0]
                     let mPlane = planeBuffers[1]
                     let yPlane = planeBuffers[2]
-                    for px in 0..<pixelWidth {
+                    for px in 0..<visibleWidth {
                         let byteIdx = px >> 3
                         let mask: UInt8 = 0x80 >> (px & 7)
                         let hasC = byteIdx < cPlane.count && (cPlane[byteIdx] & mask) != 0
@@ -392,7 +403,7 @@ public struct PCL3Decoder: Sendable {
                     let cPlane = planeBuffers[1]
                     let mPlane = planeBuffers[2]
                     let yPlane = planeBuffers[3]
-                    for px in 0..<pixelWidth {
+                    for px in 0..<visibleWidth {
                         let byteIdx = px >> 3
                         let mask: UInt8 = 0x80 >> (px & 7)
                         let hasK = byteIdx < kPlane.count && (kPlane[byteIdx] & mask) != 0
@@ -410,7 +421,7 @@ public struct PCL3Decoder: Sendable {
                     let rPlane = planeBuffers[0]
                     let gPlane = planeBuffers[1]
                     let bPlane = planeBuffers[2]
-                    for px in 0..<pixelWidth {
+                    for px in 0..<visibleWidth {
                         let byteIdx = px >> 3
                         let mask: UInt8 = 0x80 >> (px & 7)
                         let rOn = byteIdx < rPlane.count && (rPlane[byteIdx] & mask) != 0
@@ -450,6 +461,8 @@ public struct PCL3Decoder: Sendable {
             case .compressedDeltaRow:
                 decoded = Self.decompressCompressedDeltaRow(rawPayload, seedRow: seedRows[planeIdx])
             }
+            // Delta rows (methods 3 and 9) copy the whole previous row for as little as one byte of input.
+            guard charge(decoded.count) else { return }
             planeBuffers[planeIdx] = decoded
             seedRows[planeIdx] = decoded
 

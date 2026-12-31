@@ -23,6 +23,7 @@
 public import Foundation
 import Utilities
 import AppleTalkCore
+import Dispatch
 import Logging
 
 // MARK: - Copy Items Constants & Fork Selectors
@@ -337,8 +338,10 @@ public struct ANACopyItem: Sendable, Equatable {
     public var name: String
     /// `true` for a directory/folder, `false` for a file.
     public var isDirectory: Bool
-    /// Data fork payload bytes (empty for directories).
+    /// Data fork payload bytes (empty for directories, and for files with a `localDataFork`).
     public var dataFork: Data
+    /// A data fork that is read from disk only when it is sent, so a large folder isn't held in memory.
+    public var localDataFork: LocalDataFork?
     /// Resource fork payload bytes (empty for directories or data-only files).
     public var resourceFork: Data
     /// 4-character Mac File Type (`FInfo.fdType`, e.g. `"APPL"`, `"TEXT"`).
@@ -359,6 +362,16 @@ public struct ANACopyItem: Sendable, Equatable {
     public var isLocked: Bool
     /// Child items when `isDirectory == true`.
     public var children: [ANACopyItem]
+
+    /// A file whose content is the data fork, with the size it had when the copy was prepared.
+    /// The size is announced to the workstation before the content is sent.
+    public struct LocalDataFork: Sendable, Equatable {
+        public let path: String
+        public let size: Int
+    }
+
+    /// Bytes in the data fork, whether it is in memory or on disk.
+    public var dataForkSize: Int { localDataFork?.size ?? dataFork.count }
 
     /// Create a dual-fork Classic Mac file item.
     public init(
@@ -471,7 +484,7 @@ public struct ANACopyItem: Sendable, Equatable {
             }
             return stats
         } else {
-            let dLen = UInt64(dataFork.count)
+            let dLen = UInt64(dataForkSize)
             let rLen = UInt64(resourceFork.count)
             let dPhys = dLen == 0 ? 0 : ((dLen + blk - 1) / blk) * blk
             let rPhys = rLen == 0 ? 0 : ((rLen + blk - 1) / blk) * blk
@@ -506,16 +519,33 @@ public struct ANACopyItem: Sendable, Equatable {
         overrideType: UInt32? = nil,
         overrideCreator: UInt32? = nil
     ) throws -> ANACopyItem {
-        let url = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: url.path) else {
+        guard FileManager.default.fileExists(atPath: path) else {
             throw ANAClientError.transportError("Local path not found: \(path)")
         }
+        let url = URL(fileURLWithPath: path)
+        // The chosen item itself may be a link; copy what it points to under the link's name.
+        return try load(
+            from: url.resolvingSymlinksInPath(),
+            name: overrideName?.isEmpty == false ? overrideName! : url.lastPathComponent,
+            overrideType: overrideType,
+            overrideCreator: overrideCreator,
+            readsDataForkLater: false
+        )
+    }
+
+    /// Loads one file or folder. Files inside a folder keep their data fork on disk until it is sent.
+    private static func load(
+        from url: URL,
+        name itemName: String,
+        overrideType: UInt32? = nil,
+        overrideCreator: UInt32? = nil,
+        readsDataForkLater: Bool
+    ) throws -> ANACopyItem {
         let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
 
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let creationDate = (attrs?[.creationDate] as? Date) ?? Date()
         let modDate = (attrs?[.modificationDate] as? Date) ?? Date()
-        let itemName = overrideName?.isEmpty == false ? overrideName! : url.lastPathComponent
 
         if isDir {
             let entries = try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
@@ -523,8 +553,17 @@ public struct ANACopyItem: Sendable, Equatable {
             for entry in entries {
                 // Skip macOS Finder metadata files & AppleDouble sidecars (they attach to sibling files).
                 if entry == ".DS_Store" || entry.hasPrefix("._") { continue }
-                let childPath = url.appendingPathComponent(entry).path
-                kids.append(try load(fromLocalPath: childPath))
+                let child = url.appendingPathComponent(entry)
+                // A link to a file is copied as that file. Links to folders could lead back here, and pipes and
+                // devices have no end, so both are left out, like links that lead nowhere.
+                let target = child.resolvingSymlinksInPath()
+                let isLink = (try? child.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
+                let values = try? target.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+                guard values?.isRegularFile == true || (values?.isDirectory == true && !isLink) else {
+                    logger.info("Copy Items skips \(entry): not a file or folder")
+                    continue
+                }
+                kids.append(try load(from: isLink ? target : child, name: entry, readsDataForkLater: true))
             }
             return ANACopyItem(
                 directoryName: itemName,
@@ -534,7 +573,12 @@ public struct ANACopyItem: Sendable, Equatable {
             )
         }
 
-        let rawData = try Data(contentsOf: url)
+        // An AppleDouble file is unpacked below, so its content is needed now.
+        var localDataFork: LocalDataFork?
+        if readsDataForkLater, try !startsWithAppleDoubleMagic(url) {
+            localDataFork = LocalDataFork(path: url.path, size: (attrs?[.size] as? NSNumber)?.intValue ?? 0)
+        }
+        let rawData = localDataFork == nil ? try Data(contentsOf: url) : Data()
 
         // Check for standalone AppleDouble sidecar file (`._*`) or sibling AppleDouble sidecar.
         var dataFork = rawData
@@ -591,7 +635,7 @@ public struct ANACopyItem: Sendable, Equatable {
             fxInfo = Data(repeating: 0, count: 16)
         }
 
-        return ANACopyItem(
+        var item = ANACopyItem(
             name: itemName,
             dataFork: dataFork,
             resourceFork: resourceFork,
@@ -602,7 +646,37 @@ public struct ANACopyItem: Sendable, Equatable {
             creationDateMac: macTimestamp(from: creationDate),
             modificationDateMac: macTimestamp(from: modDate)
         )
+        item.localDataFork = localDataFork
+        return item
     }
+
+    private static let logger = Logger(label: "com.codebutler.aftertalk.ana.copyitems")
+
+    /// Whether a file starts with the AppleDouble magic number `0x00051607` (RFC 1740, Appendix A).
+    private static func startsWithAppleDoubleMagic(_ url: URL) throws -> Bool {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        return try handle.read(upToCount: 4) == Data([0x00, 0x05, 0x16, 0x07])
+    }
+
+    /// The data fork to send, read from disk when it isn't in memory. A file that no longer has the size
+    /// announced to the workstation is an error, because the workstation would wait for the missing bytes.
+    func loadedDataFork() async throws -> Data {
+        guard let localDataFork else { return dataFork }
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result {
+                    let data = try Data(contentsOf: URL(fileURLWithPath: localDataFork.path))
+                    guard data.count == localDataFork.size else {
+                        throw ANAClientError.transportError("\(name) changed while it was being copied")
+                    }
+                    return data
+                })
+            }
+        }
+    }
+    #else
+    func loadedDataFork() async throws -> Data { dataFork }
     #endif
 }
 
@@ -800,7 +874,7 @@ public struct ANACopyMetadataPacket: Sendable, Equatable {
         self.isDirectory = item.isDirectory
         self.fInfo = item.fInfoBytes
         self.resourceForkLength = UInt32(clamping: item.resourceFork.count)
-        self.dataForkLength = UInt32(clamping: item.dataFork.count)
+        self.dataForkLength = UInt32(clamping: item.dataForkSize)
         self.creationDateMac = item.creationDateMac
         self.modificationDateMac = item.modificationDateMac
         self.backupDateMac = item.backupDateMac
@@ -1442,9 +1516,9 @@ extension ANASession {
 
                 if !current.isDirectory {
                     // 3b. Stream Data Fork (`forkType = 1`) first, matching `FUN_000150e0` & `FUN_0001a518`.
-                    if !current.dataFork.isEmpty {
+                    if current.dataForkSize > 0 {
                         let forkStats = try await sendForkWithARQ(
-                            forkData: current.dataFork,
+                            forkData: try await current.loadedDataFork(),
                             forkType: ANACopyConstants.dataForkType,
                             itemName: current.name,
                             sessionID: sessionID,
@@ -1533,8 +1607,15 @@ extension ANASession {
                 maxPacketIndex: 0,
                 flagByte: 0
             )
+            // The reply body is always the byte 1 (`Handler_0x0f`, `*param_6 = 1`), whatever happened. A problem
+            // while moving the items into place, such as a full disk, comes as a `0x02` error instead.
             _ = try await sendRPC(handlerID: ANAOpcodes.fileTransferData, payload: finishPayload)
             windowsSent += 1
+            if let failure = fileTransferAckQueue.first(where: { $0.sessionID == sessionID && $0.status == .error }) {
+                let detail = ANACopyErrorCode(rawValue: failure.errorCode)?.description
+                    ?? "Workstation transfer error \(failure.errorCode)"
+                throw ANAClientError.remoteError(ANAStatusCode(rawValue: failure.errorCode), detail)
+            }
 
             onProgress?(ANACopyProgressUpdate(
                 phase: .completed,
@@ -1866,13 +1947,17 @@ extension ANASession {
         }
     }
 
+    private static let maxQueuedAcks = 256
+
     /// Dispatch an incoming opcode `0x02` File Transfer ACK/NACK datagram from `ANASession.dispatchIncoming`.
     internal func handleIncomingFileTransferAck(_ payload: Data) {
         guard let ack = try? ANAWireCodec.decodeFileTransferAck(payload) else { return }
         if let waiter = fileTransferAckWaiter {
             fileTransferAckWaiter = nil
             waiter.resume(returning: ack)
-        } else {
+        } else if isCopyingItem {
+            // Only the newest matter, and the workstation decides how many it sends.
+            if fileTransferAckQueue.count >= Self.maxQueuedAcks { fileTransferAckQueue.removeFirst() }
             fileTransferAckQueue.append(ack)
         }
     }

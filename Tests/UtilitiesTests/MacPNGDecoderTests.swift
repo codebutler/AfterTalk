@@ -10,7 +10,7 @@ import Testing
 @Suite struct MacPNGDecoderTests {
 
     /// Wraps a zlib stream in an 8-bit grayscale PNG. The decoder does not check chunk CRCs.
-    private func grayscalePNG(width: Int, height: Int, interlaced: Bool, zlib: [UInt8]) -> Data {
+    private func grayscalePNG(width: Int, height: Int, interlaced: Bool, transparent: Data? = nil, zlib: [UInt8]) -> Data {
         var d = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         func chunk(_ type: String, _ body: Data) {
             d.appendUInt32BE(UInt32(body.count))
@@ -23,6 +23,7 @@ import Testing
         header.appendUInt32BE(UInt32(height))
         header.append(contentsOf: [8, 0, 0, 0, interlaced ? 1 : 0])
         chunk("IHDR", header)
+        if let transparent { chunk("tRNS", transparent) }
         chunk("IDAT", Data(zlib))
         chunk("IEND", Data())
         return d
@@ -32,6 +33,13 @@ import Testing
     private func storedZlib(_ bytes: [UInt8]) -> [UInt8] {
         let n = UInt16(bytes.count)
         return [0x78, 0x01, 0x00, UInt8(n & 0xFF), UInt8(n >> 8), UInt8(~n & 0xFF), UInt8(~n >> 8)] + bytes
+    }
+
+    @Test("One gray value can be transparent")
+    func transparentGray() throws {
+        let png = grayscalePNG(width: 3, height: 1, interlaced: false, transparent: Data([0, 7]), zlib: storedZlib([0, 6, 7, 8]))
+        let image = try MacPNGDecoder.decode(png)
+        #expect((0..<3).map { image.rgba[$0 * 4 + 3] } == [255, 0, 255])
     }
 
     @Test func inflatingStopsOnceTheImageIsComplete() throws {

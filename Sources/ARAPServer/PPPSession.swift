@@ -41,6 +41,8 @@ public struct PPPSessionConfiguration: Equatable, Sendable {
     /// Milliseconds without a frame from the peer before an LCP Echo-Request is sent
     /// (RFC 1661 §5.8), or `0` to send none.
     public var echoIntervalMilliseconds: Int
+    /// Longest time a caller may stay connected, in seconds, or `0` for no limit.
+    public var maxConnectTimeSeconds: UInt32
 
     public init(
         serverName: String = ARAPConstants.defaultServerName,
@@ -51,8 +53,10 @@ public struct PPPSessionConfiguration: Equatable, Sendable {
         physicalModemInit: String = "ATZ\r",
         mru: UInt16 = PPPConstants.defaultMRU,
         restartTimerMilliseconds: Int = PPPConstants.restartTimerMilliseconds,
-        echoIntervalMilliseconds: Int = 30_000
+        echoIntervalMilliseconds: Int = 30_000,
+        maxConnectTimeSeconds: UInt32 = 0
     ) {
+        self.maxConnectTimeSeconds = maxConnectTimeSeconds
         self.echoIntervalMilliseconds = max(0, echoIntervalMilliseconds)
         self.serverName = serverName
         self.authPolicy = authPolicy
@@ -1250,6 +1254,12 @@ public actor PPPSession {
         guard !isStopped else { return }
         let now = Date()
         let interval = TimeInterval(configuration.restartTimerMilliseconds) / 1000.0
+
+        let timeLimit = configuration.maxConnectTimeSeconds
+        if phase == .active, timeLimit > 0, now.timeIntervalSince(connectedAt) >= TimeInterval(timeLimit) {
+            await stop(sendTerminate: true, reason: "Connection time limit reached")
+            return
+        }
 
         if phase == .lcpNegotiation, !lcpSelfAcked, let sent = lcpReqSentAt,
            now.timeIntervalSince(sent) >= interval {

@@ -470,6 +470,50 @@ struct ANACopyAndQuitTests {
         }
     }
 
+    @Test("A folder's files are read when they are sent, and links that could loop are left out", .timeLimit(.minutes(1)))
+    func localFolder() async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("ana-folder-\(UUID().uuidString)")
+        try files.createDirectory(at: folder.appendingPathComponent("Sub"), withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        try Data("one".utf8).write(to: folder.appendingPathComponent("One"))
+        try files.createSymbolicLink(at: folder.appendingPathComponent("Sub/Loop"), withDestinationURL: folder)
+        try files.createSymbolicLink(at: folder.appendingPathComponent("Gone"), withDestinationURL: folder.appendingPathComponent("missing"))
+        try files.createSymbolicLink(at: folder.appendingPathComponent("Link"), withDestinationURL: folder.appendingPathComponent("One"))
+        #expect(mkfifo(folder.appendingPathComponent("Pipe").path, 0o600) == 0)
+
+        let item = try ANACopyItem.load(fromLocalPath: folder.path)
+        #expect(Set(item.children.map(\.name)) == ["One", "Link", "Sub"])
+        #expect(item.children.first { $0.name == "Sub" }?.children.isEmpty == true)
+        let one = try #require(item.children.first { $0.name == "One" })
+        #expect(one.dataFork.isEmpty && one.dataForkSize == 3)
+        #expect(try await one.loadedDataFork() == Data("one".utf8))
+        let link = try #require(item.children.first { $0.name == "Link" })
+        #expect(try await link.loadedDataFork() == Data("one".utf8))
+
+        // The workstation was told three bytes, so other content must not be sent.
+        try Data("longer".utf8).write(to: folder.appendingPathComponent("One"))
+        await #expect(throws: ANAClientError.self) { _ = try await one.loadedDataFork() }
+    }
+
+    #if os(Linux)
+    @Test("A tool that hangs is ended, and only a successful one gives output", .timeLimit(.minutes(1)))
+    func toolTimeout() async {
+        let (slow, fine, failed) = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: (
+                    ANAHostScreenCapture.runCommandStdout("/bin/sleep", args: ["50"], timeout: .milliseconds(200)),
+                    ANAHostScreenCapture.runCommandStdout("/bin/echo", args: ["hi"]),
+                    ANAHostScreenCapture.runCommandStdout("/bin/sh", args: ["-c", "echo hi; exit 3"])
+                ))
+            }
+        }
+        #expect(slow == nil)
+        #expect(fine == Data("hi\n".utf8))
+        #expect(failed == nil)
+    }
+    #endif
+
     @Test func localFileLoaderReadsAppleDoubleSidecar() throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("ana-copy-test-\(UUID().uuidString)", isDirectory: true)

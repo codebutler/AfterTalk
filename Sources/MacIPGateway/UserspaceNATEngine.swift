@@ -385,7 +385,13 @@ public actor UserspaceNATEngine {
 
     private static let udpIdleTimeout: TimeInterval = 60
     /// Silence after which a TCP connection is dropped and reset. A variable for tests only.
-    private var tcpIdleTimeout: TimeInterval = 300
+    /// At least 2 hours 4 minutes, so that TCP keep-alives, which come every 2 hours, arrive in time (RFC 5382
+    /// REQ-5).
+    private var tcpIdleTimeout: TimeInterval = 7_500
+    /// When a client is at its limit, connections silent for this long make room for new ones. A Mac that was
+    /// switched off never closes its own.
+    private var tcpEvictableAfter: TimeInterval = 300
+    func setTCPEvictableAfter(_ seconds: TimeInterval) { tcpEvictableAfter = seconds }
     func setTCPIdleTimeout(_ seconds: TimeInterval) { tcpIdleTimeout = seconds }
     private static let tcpRetransmitBase: TimeInterval = 0.4
     private static let tcpMaxRetries = 8
@@ -400,6 +406,7 @@ public actor UserspaceNATEngine {
     private static let maxTCPFlows = 256
     private static let maxUDPFlows = 256
     private static let maxPingsInFlight = 64
+    static let maxQueuedUDPReplies = 64
 
     public init(
         gatewayIP: IPv4Address,
@@ -899,9 +906,10 @@ public actor UserspaceNATEngine {
         let id = allocateFlowID()
         do {
             let remote = try SocketAddress(ipAddress: targetIP.description, port: Int(targetPort))
-            let handler = NATUDPInboundHandler(key: key, remote: remote) { [weak self] payload in
-                Task { await self?.handleUDPHostResponse(key: key, id: id, payload: payload) }
-            }
+            // One reader per flow keeps the datagrams in order, and drops the oldest when a server sends faster
+            // than the link to the Mac takes them, as a router with a full queue does.
+            let (replies, queue) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(Self.maxQueuedUDPReplies))
+            let handler = NATUDPInboundHandler(key: key, remote: remote) { queue.yield($0) }
             // Leave SO_REUSEADDR disabled when binding ephemeral port `0` so concurrent NAT UDP
             // flows never collide on the same Linux ephemeral port (`udp_lib_get_port()`).
             let channel = try await DatagramBootstrap(group: eventLoopGroup)
@@ -910,6 +918,12 @@ public actor UserspaceNATEngine {
                 }
                 .bind(host: "0.0.0.0", port: 0)
                 .get()
+            channel.closeFuture.whenComplete { _ in queue.finish() }
+            Task { [weak self] in
+                for await payload in replies {
+                    await self?.handleUDPHostResponse(key: key, id: id, payload: payload)
+                }
+            }
 
             // Re-check stop state and concurrent flow creation after suspension so we never
             // leak a newly bound UDP socket onto a stopped engine or overwrite an existing flow.
@@ -938,6 +952,23 @@ public actor UserspaceNATEngine {
             natLogger.debug("NAT UDP bind failed: \(error)")
             return nil
         }
+    }
+
+    /// Close the longest idle TCP flow if `client`, or all clients together, are at the limit and it has been
+    /// silent long enough.
+    private func makeRoomForTCPFlow(from client: IPv4Address) async {
+        let own = tcpFlows.values.filter { $0.key.clientIP == client }
+        let candidates: [TCPFlow]
+        if own.count >= Self.maxTCPFlowsPerClient {
+            candidates = own
+        } else if tcpFlows.count >= Self.maxTCPFlows {
+            candidates = Array(tcpFlows.values)
+        } else {
+            return
+        }
+        guard let oldest = candidates.min(by: { $0.lastActivity < $1.lastActivity }),
+              Date().timeIntervalSince(oldest.lastActivity) > tcpEvictableAfter else { return }
+        await teardownTCPFlow(key: oldest.key, sendRSTToMac: true)
     }
 
     /// Close the longest idle flow if `client`, or all clients together, are at the limit.
@@ -1095,12 +1126,7 @@ public actor UserspaceNATEngine {
                 writeToHostChannel(&flow, data: tcp.payload)
                 tcpSegmentsForwarded &+= 1
 
-                // Drain any contiguous out-of-order segments we buffered.
-                while let nextData = flow.outOfOrder.removeValue(forKey: flow.clientNextSeq) {
-                    flow.clientNextSeq &+= UInt32(nextData.count)
-                    writeToHostChannel(&flow, data: nextData)
-                    tcpSegmentsForwarded &+= 1
-                }
+                deliverOutOfOrderSegments(&flow)
             } else if seqLess(tcp.sequenceNumber, flow.clientNextSeq) {
                 // Retransmission / overlap: handle partial new tail if any, then re-ACK.
                 let overlap = Int(flow.clientNextSeq &- tcp.sequenceNumber)
@@ -1109,6 +1135,7 @@ public actor UserspaceNATEngine {
                     flow.clientNextSeq &+= UInt32(fresh.count)
                     writeToHostChannel(&flow, data: fresh)
                     tcpSegmentsForwarded &+= 1
+                    deliverOutOfOrderSegments(&flow)
                 }
                 needAck = true
             } else {
@@ -1198,6 +1225,7 @@ public actor UserspaceNATEngine {
             }
         }
 
+        await makeRoomForTCPFlow(from: key.clientIP)
         let ownFlows = tcpFlows.values.count { $0.key.clientIP == key.clientIP && $0.state != .connecting }
         guard isAllowed(key.remoteIP, port: key.remotePort, over: .tcp),
               ownFlows + pendingConnects[key.clientIP, default: 0] < Self.maxTCPFlowsPerClient,
@@ -1463,6 +1491,21 @@ public actor UserspaceNATEngine {
                 flags: [.rst, .ack],
                 window: 0
             )
+        }
+    }
+
+    /// Pass on the segments that arrived early and are due now. A segment that the Mac cut differently when it sent
+    /// the data again can start before the next expected byte; the part that is new is used and the rest dropped,
+    /// so that no old segment keeps its place in the buffer.
+    private func deliverOutOfOrderSegments(_ flow: inout TCPFlow) {
+        while let sequence = flow.outOfOrder.keys.first(where: { seqLessOrEqual($0, flow.clientNextSeq) }),
+              let segment = flow.outOfOrder.removeValue(forKey: sequence) {
+            let known = Int(flow.clientNextSeq &- sequence)
+            guard known < segment.count else { continue }
+            let fresh = Data(segment.dropFirst(known))
+            flow.clientNextSeq &+= UInt32(fresh.count)
+            writeToHostChannel(&flow, data: fresh)
+            tcpSegmentsForwarded &+= 1
         }
     }
 

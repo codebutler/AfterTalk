@@ -138,7 +138,7 @@ public enum MCPToolRegistrar {
     static func credentialSchema() -> Value {
         .object([
             "type": "object",
-            "description": "Optional CredentialRef: {mode: 'guest'|'saved'|'env'|'keychain'|'password', username?, password_env?, password?, volume_password_env?, allow_cleartext_password?}. allow_cleartext_password (default false) lets an AFP login send the password unencrypted if the server accepts nothing else. Prefer password_env over an inline password; mode 'env' without password_env uses AFTERTALK_PASSWORD. Environment variable names must begin with AFTERTALK_. Read-only clients cannot use stored passwords (password_env, 'env', 'saved', 'keychain'): they pass password or mode 'guest'.",
+            "description": "Optional CredentialRef: {mode: 'guest'|'saved'|'env'|'keychain'|'password', username?, password_env?, password?, volume_password_env?, allow_cleartext_password?}. allow_cleartext_password (default false) lets an AFP or Timbuktu login send the password in a form others can read if the server accepts nothing else. Prefer password_env over an inline password; mode 'env' without password_env uses AFTERTALK_PASSWORD. Environment variable names must begin with AFTERTALK_. Read-only clients cannot use stored passwords (password_env, 'env', 'saved', 'keychain'): they pass password or mode 'guest'.",
         ])
     }
 

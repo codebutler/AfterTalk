@@ -155,6 +155,8 @@ aft mcp --pair aftadmin1... --remote-endpoint 192.168.1.50:8749
 aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749
 ```
 
+`--remote` takes the daemon's Peer ID, which proves its identity, and `--remote-endpoint` its address. Put an IPv6 address in brackets, as in `[fe80::1]:8749`.
+
 Standard MCP JSON-RPC 2.0 frames stream directly through an encrypted remote tunnel; the daemon enforces `allow_mcp_tunneling` and automatically locks `read_only` keys to read-only MCP tools.
 
 ---

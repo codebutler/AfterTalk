@@ -123,7 +123,6 @@ public enum DaemonMCPTunnelFactory {
         }
         let mcpConfig = MCPConfiguration(
             serverName: config.hostName,
-            serverVersion: "1.0.0",
             mode: .standalone,
             enabledProfiles: MCPProfile.defaultStandalone,
             readOnly: effectiveReadOnly,
@@ -152,6 +151,8 @@ public enum DaemonMCPTunnelFactory {
                 await channel.sendError(error.localizedDescription)
             }
             await server.stop()
+            // Otherwise the sessions stay logged in on the Macs until the daemon ends.
+            await backend.closeClientState()
         }
 
         return BinaryTunnelOpenAck(

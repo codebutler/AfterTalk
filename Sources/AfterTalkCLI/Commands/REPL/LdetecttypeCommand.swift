@@ -38,8 +38,11 @@ struct Ldetecttype: AsyncParsableCommand {
             var finderInfo = FinderInfo()
             finderInfo.fileType = FourCharCode(result.type)
             finderInfo.creator = FourCharCode(result.creator)
-            MetadataPreserver.setFinderInfo(finderInfo, at: path)
-            print("Applied xattr to: \(path)")
+            if MetadataPreserver.setFinderInfo(finderInfo, at: path) {
+                print("Applied file type to: \(path)")
+            } else {
+                print("Could not save the file type of: \(path)")
+            }
         }
     }
 }

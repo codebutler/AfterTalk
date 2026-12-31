@@ -405,6 +405,7 @@ public actor AirPrintIPPServer {
         method: HTTPMethod,
         uri: String,
         hostHeader: String?,
+        contentType: String?,
         remoteAddress: String,
         body: Data
     ) async -> HTTPResponsePayload {
@@ -427,6 +428,17 @@ public actor AirPrintIPPServer {
                 status: .methodNotAllowed,
                 contentType: "text/plain; charset=utf-8",
                 body: Data("Method not allowed. Use POST with application/ipp.".utf8)
+            )
+        }
+
+        // RFC 8010 §4 requires this type. It also keeps out web pages: a browser sends it to another site only
+        // after asking that site, which this server never allows, while it sends `text/plain` without asking.
+        let mediaType = (contentType ?? "").split(separator: ";").first.map(String.init) ?? ""
+        guard mediaType.trimmingCharacters(in: .whitespaces).lowercased() == "application/ipp" else {
+            return HTTPResponsePayload(
+                status: .unsupportedMediaType,
+                contentType: "text/plain; charset=utf-8",
+                body: Data("Unsupported content type. Use POST with application/ipp.".utf8)
             )
         }
 
@@ -765,17 +777,15 @@ public actor AirPrintIPPServer {
             IPPAttribute(name: "preferred-attributes-supported", value: .boolean(false)),
             IPPAttribute(name: "printer-get-attributes-supported", value: .keyword("document-format")),
             IPPAttribute(name: "which-jobs-supported", values: [.keyword("completed"), .keyword("not-completed"), .keyword("all")]),
-            IPPAttribute(name: "overrides-supported", values: [.keyword("document-number"), .keyword("pages")]),
-            IPPAttribute(name: "page-ranges-supported", value: .boolean(true)),
+            // Every page of a document is printed. A client that is told so sends only the pages it wants.
+            IPPAttribute(name: "page-ranges-supported", value: .boolean(false)),
             IPPAttribute(name: "job-creation-attributes-supported", values: [
                 .keyword("copies"),
                 .keyword("finishings"),
                 .keyword("media"),
                 .keyword("media-col"),
                 .keyword("multiple-document-handling"),
-                .keyword("orientation-requested"),
                 .keyword("output-bin"),
-                .keyword("page-ranges"),
                 .keyword("print-color-mode"),
                 .keyword("print-content-optimize"),
                 .keyword("print-quality"),
@@ -809,7 +819,7 @@ public actor AirPrintIPPServer {
             IPPAttribute(name: "copies-default", value: .integer(1)),
             IPPAttribute(name: "copies-supported", value: .rangeOfInteger(lower: 1, upper: 99)),
             IPPAttribute(name: "orientation-requested-default", value: .enum(3)),
-            IPPAttribute(name: "orientation-requested-supported", values: [.enum(3), .enum(4)]),
+            IPPAttribute(name: "orientation-requested-supported", value: .enum(3)),
             IPPAttribute(name: "print-quality-default", value: .enum(4)),
             IPPAttribute(name: "print-quality-supported", values: [.enum(3), .enum(4), .enum(5)]),
             IPPAttribute(name: "finishings-default", value: .enum(3)),
@@ -1630,17 +1640,8 @@ public actor AirPrintIPPServer {
 
     private func isSupportedMime(_ mime: String) -> Bool {
         let base = mime.split(separator: ";").first.map(String.init) ?? mime
-        let allowed: Set<String> = [
-            "application/pdf",
-            "image/urf",
-            "image/pwg-raster",
-            "application/postscript",
-            "text/plain",
-            "image/png",
-            "image/jpeg",
-            "application/octet-stream",
-        ]
-        return allowed.contains(base)
+        return AirPrintAdvertisement.supportedPDLs.contains(base)
+            || base == "image/png" || base == "application/octet-stream"
     }
 
     private func resolveColorRequest(request: IPPMessage, printer: AirPrintBridgedPrinterConfig) -> Bool {
@@ -1889,6 +1890,7 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
             let keepAlive = head.isKeepAlive
             let httpVersion = head.version
             let hostHeader = head.headers.first(name: "Host")
+            let contentType = head.headers.first(name: "Content-Type")
             let remoteAddr = context.channel.remoteAddress?.ipAddress ?? "unknown"
             let channel = context.channel
             let srv = self.server
@@ -1917,6 +1919,7 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
                     method: head.method,
                     uri: head.uri,
                     hostHeader: hostHeader,
+                    contentType: contentType,
                     remoteAddress: remoteAddr,
                     body: body
                 )

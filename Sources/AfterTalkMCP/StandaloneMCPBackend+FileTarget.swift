@@ -466,12 +466,14 @@ extension StandaloneMCPBackend {
                     #if os(macOS)
                     if !classicFile.resourceFork.isEmpty {
                         let rsrcPath = expanded + "/..namedfork/rsrc"
-                        try? classicFile.resourceFork.write(to: URL(fileURLWithPath: rsrcPath))
+                        try classicFile.resourceFork.write(to: URL(fileURLWithPath: rsrcPath))
                     }
-                    MetadataPreserver.setFinderInfo(finderInfo, at: expanded)
+                    guard MetadataPreserver.setFinderInfo(finderInfo, at: expanded) else {
+                        throw AfterTalkMCPError.operationFailed("Could not save the file type of '\(expanded)'.")
+                    }
                     #elseif os(Linux)
                     if !classicFile.resourceFork.isEmpty || finderInfo.fileType.value != 0 {
-                        try? MetadataPreserver.writeResourceFork(classicFile.resourceFork, at: expanded, finderInfo: finderInfo)
+                        try MetadataPreserver.writeResourceFork(classicFile.resourceFork, at: expanded, finderInfo: finderInfo)
                     }
                     #endif
                 }
@@ -578,11 +580,28 @@ extension StandaloneMCPBackend {
 
     // MARK: - Internal FileTarget & AFP Helpers
 
+    /// Largest host file that is read, as large as the largest AFP 2.x fork.
+    static let maxLocalFileBytes = Int64(Int32.max)
+
+    /// Reads a host file. Devices and pipes are refused: they can be endless, or never answer, and the
+    /// backend serves no one else meanwhile.
+    static func readLocalFile(_ path: String) throws -> Data {
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw AfterTalkMCPError.invalidArgument("'\(path)' is not a regular file.")
+        }
+        guard (attributes[.size] as? NSNumber)?.int64Value ?? 0 <= maxLocalFileBytes else {
+            throw AfterTalkMCPError.invalidArgument("'\(path)' is larger than 2 GB.")
+        }
+        return try Data(contentsOf: url)
+    }
+
     func loadRawDataFork(target: FileTarget) async throws -> Data {
         switch target {
         case .local(let rawPath):
             let expanded = try resolveLocalPath(rawPath)
-            return try Data(contentsOf: URL(fileURLWithPath: expanded))
+            return try Self.readLocalFile(expanded)
         case .afp(let sid, let volume, let path):
             return try await withAFPVolume(sid, volume: volume) { session, volName in
                 let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
@@ -620,7 +639,7 @@ extension StandaloneMCPBackend {
         case .local(let rawPath):
             let expanded = try resolveLocalPath(rawPath)
             let url = URL(fileURLWithPath: expanded)
-            let data = try Data(contentsOf: url)
+            let data = try Self.readLocalFile(expanded)
             let rsrc = MetadataPreserver.readResourceFork(at: expanded) ?? Data()
             var fi = MetadataPreserver.getFinderInfo(at: expanded) ?? FinderInfo()
             if fi.fileType.value == 0, !url.pathExtension.isEmpty {

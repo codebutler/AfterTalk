@@ -12,6 +12,18 @@ typealias HFSFourCharCode = Utilities.FourCharCode
 
 @Suite(.serialized) struct HFSTypeCreatorTests {
 
+    @Test("Shared container formats are told apart by what is inside", arguments: [
+        ("RIFF....WAVEfmt ", "a.wav", "WAVE"), ("RIFF....AVI LIST", "x", "VfW "), ("RIFF....WEBPVP8 ", "a.webp", nil),
+        ("FORM....AIFFCOMM", "x", "AIFF"), ("FORM....ILBMBMHD", "a.iff", nil),
+        ("\0\0\0 ftypM4A ", "x", "M4A "), ("\0\0\0 ftypisom", "song.m4a", "M4A "), ("\0\0\0 ftypqt  ", "x", "MooV"),
+        ("\0\0\0 ftypheic", "photo", nil), ("PK\u{03}\u{04}........", "letter.docx", "WDBN"), ("PK\u{03}\u{04}........", "x", "ZIP "),
+    ] as [(String, String, String?)])
+    func containerFormats(start: String, name: String, type: String?) {
+        #expect(FileTypeDetector.detect(data: Data(start.utf8), filename: name)?.type == type)
+        // Also when the data is a slice of a larger buffer.
+        #expect(FileTypeDetector.detect(data: Data("xx\(start)".utf8).dropFirst(2), filename: name)?.type == type)
+    }
+
     // MARK: - HFSFourCharCode Initialization Tests
 
     @Test func hfsFourCharCodeFromUInt32() {

@@ -340,6 +340,21 @@ public struct FileUpdateManifestFetcher: UpdateManifestFetching {
 }
 
 #if os(macOS)
+/// Refuses redirects from `https` to anything else. The redirect response then counts as the answer, and its status
+/// as an error.
+private final class SecureRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let isSecure = request.url?.scheme?.lowercased() == "https"
+        completionHandler(isSecure || response.url?.scheme?.lowercased() != "https" ? request : nil)
+    }
+}
+
 /// macOS `URLSession` fetcher (ephemeral session: no cookies, no disk cache; system proxies & trust store).
 public struct URLSessionUpdateManifestFetcher: UpdateManifestFetching {
     public init() {}
@@ -351,7 +366,7 @@ public struct URLSessionUpdateManifestFetcher: UpdateManifestFetching {
         config.httpCookieAcceptPolicy = .never
         config.timeoutIntervalForRequest = TimeInterval(timeoutSeconds)
         config.timeoutIntervalForResource = TimeInterval(timeoutSeconds)
-        let session = URLSession(configuration: config)
+        let session = URLSession(configuration: config, delegate: SecureRedirectDelegate(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
         var request = URLRequest(url: url)

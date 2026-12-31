@@ -777,6 +777,28 @@ public enum ClassicMacUnpacker {
         }
     }
 
+    /// Files of one archive or disk image that could not be extracted. The rest is still delivered, with a warning
+    /// for each of these. When nothing could be extracted, the first error stands for the whole archive.
+    ///
+    /// Only the archive the user opened is treated so. One inside another archive is kept whole as a file instead,
+    /// because its remaining entries would otherwise be lost.
+    private struct SkippedEntries {
+        let isOutermost: Bool
+        var extractedAny = false
+        private var firstError: ClassicMacArchiveError?
+
+        mutating func record(_ error: ClassicMacArchiveError, path: String, budget: inout Budget) throws {
+            guard isOutermost else { throw error }
+            if case .archiveLimitExceeded = error { throw error }
+            firstError = firstError ?? error
+            budget.warnings.append("Skipped '\(path)': \(error.errorDescription ?? String(describing: error))")
+        }
+
+        func throwIfNothingWasExtracted() throws {
+            if !extractedAny, let firstError { throw firstError }
+        }
+    }
+
     // MARK: - Layer Decoders
 
     /// Peel a BinHex 4.0 (`.hqx`, RFC 1741) 1-to-1 single-file wrapper and recurse into the decoded file.
@@ -875,6 +897,7 @@ public enum ClassicMacUnpacker {
             sourceName: sourceName
         ))
 
+        var failures = SkippedEntries(isOutermost: depth == 0)
         let tree = DirectoryTreeBuilder()
         for entry in archive.entries {
             let safeComps = sanitizeRelativePathComponents(entry.pathComponents)
@@ -890,7 +913,14 @@ public enum ClassicMacUnpacker {
                     budget: &budget
                 )
             } else {
-                let extracted = try archive.extract(entry)
+                let extracted: ClassicMacFile
+                do {
+                    extracted = try archive.extract(entry)
+                } catch let error as ClassicMacArchiveError {
+                    try failures.record(error, path: safeComps.joined(separator: "/"), budget: &budget)
+                    continue
+                }
+                failures.extractedAny = true
                 try budget.chargeIntermediateBytes(
                     Int64(extracted.dataFork.count) + Int64(extracted.resourceFork.count),
                     context: extracted.filename
@@ -901,6 +931,7 @@ public enum ClassicMacUnpacker {
                 parentBuilder.appendNodes(resolvedNodes)
             }
         }
+        try failures.throwIfNothingWasExtracted()
         return tree.buildChildren()
     }
 
@@ -923,7 +954,8 @@ public enum ClassicMacUnpacker {
                 data,
                 maxEntryBytes: maxEntry,
                 maxTotalBytes: maxTotal,
-                maxEntries: maxEntries
+                maxEntries: maxEntries,
+                skippingUnsupported: depth == 0
             )
         } catch ClassicMacArchiveError.corruptedStructure(let detail)
             where detail.contains("exceeds") && (detail.contains("limit") || detail.contains("max")) {
@@ -934,6 +966,10 @@ public enum ClassicMacUnpacker {
             throw ClassicMacArchiveError.archiveLimitExceeded(
                 "ZIP archive '\(sourceName)' contains \(archive.entries.count) entries, exceeding limit of \(budget.options.maxFileCount)"
             )
+        }
+
+        for path in archive.skippedEntries {
+            budget.warnings.append("Skipped '\(path)' in '\(sourceName)': unsupported compression method")
         }
 
         let label = archive.hasMacOSXMetadata ? "Mac .zip" : "ZIP"
@@ -1018,14 +1054,17 @@ public enum ClassicMacUnpacker {
         try budget.chargeEntry(isDirectory: true, name: volumeFolderName)
 
         var visitedCNIDs: Set<UInt32> = [HFSVolume.rootDirectoryID]
+        var skipped = SkippedEntries(isOutermost: depth == 0)
         let children = try extractHFSDirectory(
             volume: volume,
             directoryID: HFSVolume.rootDirectoryID,
             folderDepth: 0,
             archiveDepth: depth + 1,
             visitedCNIDs: &visitedCNIDs,
+            skipped: &skipped,
             budget: &budget
         )
+        try skipped.throwIfNothingWasExtracted()
 
         var volDirFI = FinderInfo(isDirectory: true)
         if volume.volumeFinderInfo.count == 32 {
@@ -1049,6 +1088,7 @@ public enum ClassicMacUnpacker {
         folderDepth: Int,
         archiveDepth: Int,
         visitedCNIDs: inout Set<UInt32>,
+        skipped: inout SkippedEntries,
         budget: inout Budget
     ) throws -> [ClassicMacUnpackedNode] {
         guard folderDepth < 64 else {
@@ -1077,6 +1117,7 @@ public enum ClassicMacUnpacker {
                     folderDepth: folderDepth + 1,
                     archiveDepth: archiveDepth,
                     visitedCNIDs: &visitedCNIDs,
+                    skipped: &skipped,
                     budget: &budget
                 )
                 nodes.append(.directory(ClassicMacUnpackedDirectory(
@@ -1093,7 +1134,14 @@ public enum ClassicMacUnpacker {
                         "HFS file '\(item.name)' (\(declared) bytes) exceeds single-file limit (\(budget.singleFileLimit) bytes)"
                     )
                 }
-                let extracted = try volume.extractFile(item)
+                let extracted: ClassicMacFile
+                do {
+                    extracted = try volume.extractFile(item)
+                } catch let error as ClassicMacArchiveError {
+                    try skipped.record(error, path: item.name, budget: &budget)
+                    continue
+                }
+                skipped.extractedAny = true
                 try budget.chargeIntermediateBytes(
                     Int64(extracted.dataFork.count) + Int64(extracted.resourceFork.count),
                     context: extracted.filename
