@@ -9,6 +9,7 @@ import AFPSession
 import AppleTalkCore
 import Foundation
 import NetBootServer
+import Shared
 import Testing
 @testable import AfterTalkDaemon
 
