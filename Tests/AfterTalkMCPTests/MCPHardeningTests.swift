@@ -288,6 +288,8 @@ struct MCPHardeningTests {
             #expect(servers.map(\.password) == ["annas"])
             #expect(servers.map(\.volumePassword) == ["vols"])
             #expect(CredentialRef(username: "ben").resolve(serverKey: key, savedPasswords: store).password == "bens")
+            // Mode `env` asks for the password in the environment, not for a saved one.
+            #expect(CredentialRef(mode: "env", username: "ben").resolve(serverKey: key, savedPasswords: store).password != "bens")
         }
         MCPStoredSecrets.$areAllowed.withValue(false) {
             let servers = StandaloneMCPBackend.loadSavedServers(from: url, passwords: store)

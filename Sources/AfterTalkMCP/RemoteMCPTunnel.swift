@@ -137,7 +137,7 @@ public enum DaemonMCPTunnelFactory {
         )
 
         Task {
-            let transport = MCPBinaryTunnelTransport(channel: channel)
+            let transport = ReplyDrainingTransport(MCPBinaryTunnelTransport(channel: channel))
             let (server, eventTask) = await MCPServerFactory.makeServer(
                 backend: backend,
                 approvalStore: nil,

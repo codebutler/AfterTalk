@@ -320,10 +320,10 @@ struct NetBootCommand: AsyncParsableCommand {
                 onTFTPEvent: { event in
                     switch event {
                     case .transferCompleted(let rec):
-                        print("[tftp] \(rec.clientAddress) \(rec.filename) -> \(rec.bytesSent)B (blksize \(rec.blockSize))")
+                        printLine("[tftp] \(rec.clientAddress) \(rec.filename) -> \(rec.bytesSent)B (blksize \(rec.blockSize))")
                         fflush(nil)
                     case .requestRejected(let client, let file, let code, let reason):
-                        print("[tftp] Rejected \(client) '\(file)' (err \(code.rawValue)): \(reason)")
+                        printLine("[tftp] Rejected \(client) '\(file)' (err \(code.rawValue)): \(reason)")
                         fflush(nil)
                     case .started, .stopped:
                         break
@@ -332,7 +332,7 @@ struct NetBootCommand: AsyncParsableCommand {
                 onBSDPEvent: { event in
                     switch event {
                     case .replied(let rec):
-                        print("[bsdp] \(rec.kindLabel) \(rec.clientMAC) (\(rec.clientIP)) [\(rec.hardwareLabel)] — \(rec.detail)")
+                        printLine("[bsdp] \(rec.kindLabel) \(rec.clientMAC) (\(rec.clientIP)) [\(rec.hardwareLabel)] — \(rec.detail)")
                         fflush(nil)
                     case .ignoredNonApplePacket, .started, .stopped:
                         break
@@ -341,10 +341,10 @@ struct NetBootCommand: AsyncParsableCommand {
                 onA2BootEvent: { event in
                     switch event {
                     case .stageActivity(let rec):
-                        print("[a2boot] \(rec.clientAddress) [\(rec.stageLabel)] — \(rec.detail)")
+                        printLine("[a2boot] \(rec.clientAddress) [\(rec.stageLabel)] — \(rec.detail)")
                         fflush(nil)
                     case .invalidRequest(let rawKind, let client):
-                        print("[a2boot] Rejected unknown boot type 0x\(String(rawKind, radix: 16, uppercase: true)) from \(client)")
+                        printLine("[a2boot] Rejected unknown boot type 0x\(String(rawKind, radix: 16, uppercase: true)) from \(client)")
                         fflush(nil)
                     case .started, .stopped:
                         break

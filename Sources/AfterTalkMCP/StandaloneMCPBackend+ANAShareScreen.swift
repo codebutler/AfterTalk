@@ -94,7 +94,7 @@ extension StandaloneMCPBackend {
         switch effectiveSource {
         case "image":
             if let rawPath = trimmedImagePath, !rawPath.isEmpty {
-                let loaded = try ANAHostScreenCapture.loadImageFile(at: rawPath)
+                let loaded = try ANAHostScreenCapture.loadImageFile(at: try resolveLocalPath(rawPath))
                 staticImage = loaded
                 captureTarget = nil
                 sourceKindLabel = "image_file"
@@ -171,7 +171,7 @@ extension StandaloneMCPBackend {
         let durationLimit = Duration.milliseconds(Int((clampedDuration * 1000.0).rounded()))
 
         let shouldPersist = request.keepSession || (request.anaSessionID != nil && !(request.anaSessionID?.isEmpty ?? true))
-        let (managed, createdTemporary) = try await acquireANASession(
+        let (managed, createdTemporary, isNew) = try await acquireANASession(
             target: request.target,
             anaSessionID: request.anaSessionID,
             transport: request.transport,
@@ -259,8 +259,8 @@ extension StandaloneMCPBackend {
                 "duration_seconds": .double(clampedDuration),
             ])
         } catch {
-            if createdTemporary {
-                await managed.session.disconnect()
+            if isNew {
+                await endANASession(managed)
             }
             throw error
         }

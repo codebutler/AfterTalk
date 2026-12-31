@@ -441,21 +441,21 @@ public enum UI {
 
     /// Selection row background for Platinum lists and tables:
     /// full accent highlight when the window is active, muted neutral when inactive.
-    public static func platinumRowHighlightU32() -> ImU32 {
-        if isWindowActive {
+    public static func platinumRowHighlightU32(active: Bool = isWindowActive) -> ImU32 {
+        if active {
             return platinumHighlightU32()
         }
         return isDarkMode ? 0xFF443B3B : 0xFFCCCCCC
     }
 
     /// Text color for Platinum list and table rows (white on active selection, muted on inactive selection).
-    public static func platinumRowTextColor(selected: Bool) -> ImVec4 {
+    public static func platinumRowTextColor(selected: Bool, active: Bool = isWindowActive) -> ImVec4 {
         guard selected else {
             return isDarkMode
                 ? ImVec4(0.925, 0.925, 0.950, 1.0)
                 : ImVec4(0.0, 0.0, 0.0, 1.0)
         }
-        return isWindowActive ? ImVec4(1, 1, 1, 1) : platinumInactiveSelectionTextColor
+        return active ? ImVec4(1, 1, 1, 1) : platinumInactiveSelectionTextColor
     }
 
     /// Whether something of this size, drawn at the cursor, would be seen.

@@ -331,26 +331,26 @@ struct TimbuktuCommand: AsyncParsableCommand {
             }
 
             let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
-            defer { Task { await cleanup() } }
-
-            let info = try await TimbuktuClient.queryHostInfo(
-                provider: provider,
-                service: svc,
-                timeout: .seconds(max(1.0, transport.timeout))
-            )
-            printLine("Host Name:        \(info.hostName)")
-            printLine("Machine Info:     \(info.machineInfo)")
-            printLine("Protocol Version: 0x\(String(format: "%04X", info.protocolVersion))")
-            printLine("Platform:         \(info.hostPlatform == .macintosh ? "Macintosh" : "Windows / Non-Mac")")
-            printLine("Auth Method:      \(info.authMethod == .desChallengeResponse ? "Double-Pass DES (3)" : "Legacy Scrambled (1)")")
-            printLine("Queried Service:  \(info.queriedService.displayName) (v\(info.serviceVersion))")
-            printLine("Guest Allowed:    \(info.guestAllowed ? "Yes" : "No")")
-            printLine("Reg User Allowed: \(info.registeredUserAllowed ? "Yes" : "No")")
-            printLine("Old Guest Mode:   \(info.oldGuestAllowed ? "Yes" : "No")")
-            printLine("Auth Required:    \(info.authRequired ? "Yes" : "No")")
-            if !info.challenge.isEmpty {
-                let hex = info.challenge.map { String(format: "%02X", $0) }.joined()
-                printLine("Challenge:        \(hex)")
+            try await withCleanup(cleanup) {
+                let info = try await TimbuktuClient.queryHostInfo(
+                    provider: provider,
+                    service: svc,
+                    timeout: .seconds(max(1.0, transport.timeout))
+                )
+                printLine("Host Name:        \(info.hostName)")
+                printLine("Machine Info:     \(info.machineInfo)")
+                printLine("Protocol Version: 0x\(String(format: "%04X", info.protocolVersion))")
+                printLine("Platform:         \(info.hostPlatform == .macintosh ? "Macintosh" : "Windows / Non-Mac")")
+                printLine("Auth Method:      \(info.authMethod == .desChallengeResponse ? "Double-Pass DES (3)" : "Legacy Scrambled (1)")")
+                printLine("Queried Service:  \(info.queriedService.displayName) (v\(info.serviceVersion))")
+                printLine("Guest Allowed:    \(info.guestAllowed ? "Yes" : "No")")
+                printLine("Reg User Allowed: \(info.registeredUserAllowed ? "Yes" : "No")")
+                printLine("Old Guest Mode:   \(info.oldGuestAllowed ? "Yes" : "No")")
+                printLine("Auth Required:    \(info.authRequired ? "Yes" : "No")")
+                if !info.challenge.isEmpty {
+                    let hex = info.challenge.map { String(format: "%02X", $0) }.joined()
+                    printLine("Challenge:        \(hex)")
+                }
             }
         }
     }
@@ -377,21 +377,21 @@ struct TimbuktuCommand: AsyncParsableCommand {
         func run() async throws {
             root.globalOptions.configureLogging()
             let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
-            defer { Task { await cleanup() } }
-
-            let credentials = await auth.resolveCredentials()
-            let frame = try await explainingReadablePassword {
-                try await TimbuktuClient.captureScreenshot(
-                    provider: provider,
-                    credentials: credentials,
-                    clientDisplayName: auth.clientName,
-                    timeout: .seconds(max(2.0, transport.timeout)),
-                    settleDuration: .milliseconds(max(50, settleMs))
-                )
+            try await withCleanup(cleanup) {
+                let credentials = await auth.resolveCredentials()
+                let frame = try await explainingReadablePassword {
+                    try await TimbuktuClient.captureScreenshot(
+                        provider: provider,
+                        credentials: credentials,
+                        clientDisplayName: auth.clientName,
+                        timeout: .seconds(max(2.0, transport.timeout)),
+                        settleDuration: .milliseconds(max(50, settleMs))
+                    )
+                }
+                let png = frame.toPNG()
+                try png.write(to: URL(fileURLWithPath: out))
+                printLine("Captured \(frame.width)x\(frame.height) (\(frame.pixelDepth)-bit, seq \(frame.sequenceNumber)) -> \(out) (\(png.count) bytes)")
             }
-            let png = frame.toPNG()
-            try png.write(to: URL(fileURLWithPath: out))
-            printLine("Captured \(frame.width)x\(frame.height) (\(frame.pixelDepth)-bit, seq \(frame.sequenceNumber)) -> \(out) (\(png.count) bytes)")
         }
     }
 
@@ -440,88 +440,96 @@ struct TimbuktuCommand: AsyncParsableCommand {
 
         func run() async throws {
             root.globalOptions.configureLogging()
+            let parsedMods = try parseModifiers()
             let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
-            defer { Task { await cleanup() } }
-
-            let credentials = await auth.resolveCredentials()
-            let session = try await explainingReadablePassword {
-                try await TimbuktuClient.openScreenSession(
-                    provider: provider,
-                    mode: .control,
-                    credentials: credentials,
-                    clientDisplayName: auth.clientName,
-                    timeout: .seconds(max(2.0, transport.timeout))
-                )
-            }
-            defer { Task { await session.close() } }
-
-            // Wait for initial screen paint burst to settle before injecting Control input.
-            let initialFrame = try await session.waitForFrame(afterSequence: 0, timeout: .seconds(max(2.0, transport.timeout)))
-            var seq = initialFrame.sequenceNumber
-            for _ in 0..<8 {
-                if let next = try? await session.waitForFrame(afterSequence: seq, timeout: .milliseconds(350)) {
-                    seq = next.sequenceNumber
-                } else {
-                    break
+            try await withCleanup(cleanup) {
+                let credentials = await auth.resolveCredentials()
+                let session = try await explainingReadablePassword {
+                    try await TimbuktuClient.openScreenSession(
+                        provider: provider,
+                        mode: .control,
+                        credentials: credentials,
+                        clientDisplayName: auth.clientName,
+                        timeout: .seconds(max(2.0, transport.timeout))
+                    )
                 }
-            }
-            if let beforePath = beforeOut {
-                let beforeSnap = await session.latestFrame()
-                try beforeSnap.toPNG().write(to: URL(fileURLWithPath: beforePath))
-                printLine("Saved before screenshot -> \(beforePath)")
-            }
+                try await withCleanup({ await session.close() }) {
+                    // Wait for initial screen paint burst to settle before injecting Control input.
+                    let initialFrame = try await session.waitForFrame(afterSequence: 0, timeout: .seconds(max(2.0, transport.timeout)))
+                    var seq = initialFrame.sequenceNumber
+                    for _ in 0..<8 {
+                        if let next = try? await session.waitForFrame(afterSequence: seq, timeout: .milliseconds(350)) {
+                            seq = next.sequenceNumber
+                        } else {
+                            break
+                        }
+                    }
+                    if let beforePath = beforeOut {
+                        let beforeSnap = await session.latestFrame()
+                        try beforeSnap.toPNG().write(to: URL(fileURLWithPath: beforePath))
+                        printLine("Saved before screenshot -> \(beforePath)")
+                    }
 
-            let parsedMods: TimbuktuModifiers = {
-                guard let modifiers, !modifiers.isEmpty else { return [] }
-                let names = modifiers.split(separator: ",").map(String.init)
-                if let parsed = ClassicMacModifiers.parse(names) {
-                    return TimbuktuModifiers(rawValue: parsed.rawValue)
-                }
-                return []
-            }()
+                    if let moveStr = move {
+                        let (x, y) = try parsePoint(moveStr)
+                        try await session.moveMouse(x: x, y: y)
+                        printLine("Moved mouse to (\(x), \(y))")
+                    }
+                    if let clickStr = click {
+                        let (x, y) = try parsePoint(clickStr)
+                        try await session.click(x: x, y: y, modifiers: parsedMods)
+                        printLine("Clicked at (\(x), \(y))")
+                    }
+                    if let dblStr = doubleClick {
+                        let (x, y) = try parsePoint(dblStr)
+                        try await session.doubleClick(x: x, y: y, modifiers: parsedMods)
+                        printLine("Double-clicked at (\(x), \(y))")
+                    }
+                    if let keyName = key, !keyName.isEmpty {
+                        let sent = try await session.sendKeyCombo(key: keyName, modifiers: parsedMods)
+                        printLine("Sent key '\(keyName)' (ADB 0x\(String(format: "%02X", sent.adbKeyCode)), char 0x\(String(format: "%02X", sent.character)))")
+                    }
+                    if let text = type, !text.isEmpty {
+                        try await session.typeText(text)
+                        printLine("Typed \(text.count) character(s)")
+                    }
+                    if pressReturn {
+                        try await session.pressKey(adbKeyCode: 0x24, character: 0x0D)
+                        print("Pressed Return")
+                    }
 
-            if let moveStr = move {
-                let (x, y) = try parsePoint(moveStr)
-                try await session.moveMouse(x: x, y: y)
-                printLine("Moved mouse to (\(x), \(y))")
-            }
-            if let clickStr = click {
-                let (x, y) = try parsePoint(clickStr)
-                try await session.click(x: x, y: y, modifiers: parsedMods)
-                printLine("Clicked at (\(x), \(y))")
-            }
-            if let dblStr = doubleClick {
-                let (x, y) = try parsePoint(dblStr)
-                try await session.doubleClick(x: x, y: y, modifiers: parsedMods)
-                printLine("Double-clicked at (\(x), \(y))")
-            }
-            if let keyName = key, !keyName.isEmpty {
-                let sent = try await session.sendKeyCombo(key: keyName, modifiers: parsedMods)
-                printLine("Sent key '\(keyName)' (ADB 0x\(String(format: "%02X", sent.adbKeyCode)), char 0x\(String(format: "%02X", sent.character)))")
-            }
-            if let text = type, !text.isEmpty {
-                try await session.typeText(text)
-                printLine("Typed \(text.count) character(s)")
-            }
-            if pressReturn {
-                try await session.pressKey(adbKeyCode: 0x24, character: 0x0D)
-                print("Pressed Return")
-            }
-
-            if let afterPath = afterOut {
-                try await Task.sleep(for: .milliseconds(max(100, waitMs)))
-                var seq = await session.latestFrame().sequenceNumber
-                for _ in 0..<6 {
-                    if let next = try? await session.waitForFrame(afterSequence: seq, timeout: .milliseconds(300)) {
-                        seq = next.sequenceNumber
-                    } else {
-                        break
+                    if let afterPath = afterOut {
+                        try await Task.sleep(for: .milliseconds(max(100, waitMs)))
+                        var seq = await session.latestFrame().sequenceNumber
+                        for _ in 0..<6 {
+                            if let next = try? await session.waitForFrame(afterSequence: seq, timeout: .milliseconds(300)) {
+                                seq = next.sequenceNumber
+                            } else {
+                                break
+                            }
+                        }
+                        let afterSnap = await session.latestFrame()
+                        try afterSnap.toPNG().write(to: URL(fileURLWithPath: afterPath))
+                        printLine("Saved after screenshot -> \(afterPath)")
                     }
                 }
-                let afterSnap = await session.latestFrame()
-                try afterSnap.toPNG().write(to: URL(fileURLWithPath: afterPath))
-                printLine("Saved after screenshot -> \(afterPath)")
             }
+        }
+
+        /// The keys named by `--modifiers`. An unknown name is an error: the key without its modifier
+        /// would do something else in the front application.
+        func parseModifiers() throws -> TimbuktuModifiers {
+            guard let modifiers, !modifiers.isEmpty else { return [] }
+            guard let parsed = ClassicMacModifiers.parse(modifiers.split(separator: ",").map(String.init)) else {
+                throw ValidationError(
+                    "Invalid --modifiers '\(modifiers)'. Use command, shift, option, control, or capslock, separated by commas."
+                )
+            }
+            return TimbuktuModifiers(rawValue: parsed.rawValue)
+        }
+
+        func validate() throws {
+            _ = try parseModifiers()
         }
 
         private func parsePoint(_ raw: String) throws -> (Int16, Int16) {
@@ -565,19 +573,19 @@ struct TimbuktuCommand: AsyncParsableCommand {
             }
 
             let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
-            defer { Task { await cleanup() } }
-
-            let credentials = await auth.resolveCredentials()
-            try await explainingReadablePassword {
-                try await TimbuktuClient.sendFlashNote(
-                    provider: provider,
-                    note: TimbuktuFlashNote(message: message, attachments: attachments),
-                    credentials: credentials,
-                    clientDisplayName: auth.clientName,
-                    timeout: .seconds(max(2.0, transport.timeout))
-                )
+            try await withCleanup(cleanup) {
+                let credentials = await auth.resolveCredentials()
+                try await explainingReadablePassword {
+                    try await TimbuktuClient.sendFlashNote(
+                        provider: provider,
+                        note: TimbuktuFlashNote(message: message, attachments: attachments),
+                        credentials: credentials,
+                        clientDisplayName: auth.clientName,
+                        timeout: .seconds(max(2.0, transport.timeout))
+                    )
+                }
+                printLine("FlashNote delivered to \(host)\(attachments.isEmpty ? "" : " with \(attachments.count) attachment(s)").")
             }
-            printLine("FlashNote delivered to \(host)\(attachments.isEmpty ? "" : " with \(attachments.count) attachment(s)").")
         }
     }
 
@@ -607,39 +615,39 @@ struct TimbuktuCommand: AsyncParsableCommand {
             func run() async throws {
                 root.globalOptions.configureLogging()
                 let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
-                defer { Task { await cleanup() } }
-
-                let credentials = await auth.resolveCredentials()
-                let content = try await explainingReadablePassword {
-                    try await TimbuktuClient.pullClipboard(
-                        provider: provider,
-                        credentials: credentials,
-                        clientDisplayName: auth.clientName,
-                        timeout: .seconds(max(5.0, transport.timeout))
-                    )
-                }
-                if content.isEmpty {
-                    print("Remote clipboard is empty.")
-                    return
-                }
-                if let outPath = out {
-                    let url = URL(fileURLWithPath: outPath)
-                    if let png = content.pngImage, content.text == nil || outPath.lowercased().hasSuffix(".png") {
-                        try png.write(to: url)
-                        printLine("Saved PNG image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes) -> \(outPath)")
-                    } else if let text = content.text {
-                        try Data(text.utf8).write(to: url)
-                        printLine("Saved UTF-8 text (\(text.count) chars) -> \(outPath)")
-                    } else if let png = content.pngImage {
-                        try png.write(to: url)
-                        printLine("Saved PNG image (\(png.count) bytes) -> \(outPath)")
+                try await withCleanup(cleanup) {
+                    let credentials = await auth.resolveCredentials()
+                    let content = try await explainingReadablePassword {
+                        try await TimbuktuClient.pullClipboard(
+                            provider: provider,
+                            credentials: credentials,
+                            clientDisplayName: auth.clientName,
+                            timeout: .seconds(max(5.0, transport.timeout))
+                        )
                     }
-                } else if let text = content.text {
-                    printText(text)
-                } else if let png = content.pngImage {
-                    printLine("Remote clipboard contains PICT image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes PNG). Pass --out <file.png> to save.")
-                } else {
-                    printLine("Remote clipboard: \(content.summaryDescription)")
+                    if content.isEmpty {
+                        print("Remote clipboard is empty.")
+                        return
+                    }
+                    if let outPath = out {
+                        let url = URL(fileURLWithPath: outPath)
+                        if let png = content.pngImage, content.text == nil || outPath.lowercased().hasSuffix(".png") {
+                            try png.write(to: url)
+                            printLine("Saved PNG image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes) -> \(outPath)")
+                        } else if let text = content.text {
+                            try Data(text.utf8).write(to: url)
+                            printLine("Saved UTF-8 text (\(text.count) chars) -> \(outPath)")
+                        } else if let png = content.pngImage {
+                            try png.write(to: url)
+                            printLine("Saved PNG image (\(png.count) bytes) -> \(outPath)")
+                        }
+                    } else if let text = content.text {
+                        printText(text)
+                    } else if let png = content.pngImage {
+                        printLine("Remote clipboard contains PICT image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes PNG). Pass --out <file.png> to save.")
+                    } else {
+                        printLine("Remote clipboard: \(content.summaryDescription)")
+                    }
                 }
             }
         }
@@ -697,19 +705,19 @@ struct TimbuktuCommand: AsyncParsableCommand {
                 }
 
                 let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
-                defer { Task { await cleanup() } }
-
-                let credentials = await auth.resolveCredentials()
-                try await explainingReadablePassword {
-                    try await TimbuktuClient.pushClipboard(
-                        content,
-                        provider: provider,
-                        credentials: credentials,
-                        clientDisplayName: auth.clientName,
-                        timeout: .seconds(max(5.0, transport.timeout))
-                    )
+                try await withCleanup(cleanup) {
+                    let credentials = await auth.resolveCredentials()
+                    try await explainingReadablePassword {
+                        try await TimbuktuClient.pushClipboard(
+                            content,
+                            provider: provider,
+                            credentials: credentials,
+                            clientDisplayName: auth.clientName,
+                            timeout: .seconds(max(5.0, transport.timeout))
+                        )
+                    }
+                    printLine("Pushed \(content.summaryDescription) to \(host).")
                 }
-                printLine("Pushed \(content.summaryDescription) to \(host).")
             }
         }
     }

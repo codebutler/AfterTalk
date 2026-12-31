@@ -147,6 +147,36 @@ extension StandaloneMCPBackend {
         }
     }
 
+    /// What `print_send` was asked to print.
+    enum PrintJobSource: Sendable {
+        case postScript(String)
+        case text(String)
+        /// A host file, already checked against the allowed folders.
+        case file(String)
+    }
+
+    /// Converts `source` to the language that printers of `family` understand.
+    static func preparePrintJob(_ source: PrintJobSource, for family: ClassicPrinterType, color: Bool) async throws -> Data {
+        switch source {
+        case .postScript(let program):
+            guard family == .laserWriter else {
+                throw AfterTalkMCPError.invalidArgument(
+                    "The printer is \(family.displayName), which does not understand PostScript. Use 'text_content' or 'local_path'."
+                )
+            }
+            return Data(program.utf8)
+        case .text(let text):
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-mcp-\(UUID().uuidString).txt")
+            try Data(text.utf8).write(to: file)
+            defer { try? FileManager.default.removeItem(at: file) }
+            return try await PrintOutputBackend.prepareJobAsync(from: file, for: family, colorMode: color)
+        case .file(let path):
+            return try await PrintOutputBackend.prepareJobAsync(
+                from: URL(fileURLWithPath: path), for: family, colorMode: color
+            )
+        }
+    }
+
     public func sendPrintJob(
         printer: String,
         localPath: String?,
@@ -157,19 +187,21 @@ extension StandaloneMCPBackend {
         zone: String?,
         color: Bool
     ) async throws -> Value {
-        let targetFamily = printerType.flatMap { ClassicPrinterType.from(cliToken: $0) } ?? .laserWriter
-
-        let payload: Data
+        let requestedFamily = try printerType.map { token in
+            guard let family = ClassicPrinterType.from(cliToken: token) else {
+                throw AfterTalkMCPError.invalidArgument(
+                    "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, or stylewriter."
+                )
+            }
+            return family
+        }
+        let source: PrintJobSource
         if let ps = postscriptContent {
-            payload = Data(ps.utf8)
+            source = .postScript(ps)
         } else if let txt = textContent {
-            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-mcp-\(UUID().uuidString).txt")
-            try Data(txt.utf8).write(to: tmp)
-            defer { try? FileManager.default.removeItem(at: tmp) }
-            payload = try await PrintOutputBackend.prepareJobAsync(from: tmp, for: targetFamily, colorMode: color)
+            source = .text(txt)
         } else if let path = localPath {
-            let expanded = try resolveLocalPath(path)
-            payload = try await PrintOutputBackend.prepareJobAsync(from: URL(fileURLWithPath: expanded), for: targetFamily, colorMode: color)
+            source = .file(try resolveLocalPath(path))
         } else {
             throw AfterTalkMCPError.invalidArgument("Provide 'local_path', 'text_content', or 'postscript_content'.")
         }
@@ -177,7 +209,7 @@ extension StandaloneMCPBackend {
         let tx = try resolveAppleTalkTransport(transport)
         let replySocket: UInt8 = 0x22
         let opened = try await openDatagramIO(transport: tx, replySocket: replySocket)
-        let nbpTypes = printerType != nil ? targetFamily.allNBPTypes : ClassicPrinterType.allSupportedNBPTypes
+        let nbpTypes = requestedFamily?.allNBPTypes ?? ClassicPrinterType.allSupportedNBPTypes
 
         do {
             let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
@@ -196,6 +228,9 @@ extension StandaloneMCPBackend {
                 replySocket: replySocket,
                 router: discovery.router
             )
+            // Each family has its own printer language, so the job can only be made once the printer is known.
+            let targetFamily = requestedFamily ?? ClassicPrinterType.from(nbpType: resolved.nbpType) ?? .laserWriter
+            let payload = try await Self.preparePrintJob(source, for: targetFamily, color: color)
             let client = PAPClient(io: opened.io, localSocket: replySocket)
             try await client.sendJob(payload, to: resolved.address)
             await opened.io.close()

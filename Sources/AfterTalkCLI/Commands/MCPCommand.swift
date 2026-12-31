@@ -273,7 +273,7 @@ struct MCPCommand: AsyncParsableCommand {
             approvalStore: nil,
             transportDescription: "stdio"
         )
-        let stdio = StdioTransport()
+        let stdio = ReplyDrainingTransport(StdioTransport())
 
         let signalTask = installShutdownHandler {
             Task {

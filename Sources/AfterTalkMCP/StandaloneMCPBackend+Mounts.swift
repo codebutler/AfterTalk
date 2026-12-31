@@ -60,10 +60,13 @@ extension StandaloneMCPBackend {
         volume: String?,
         readOnly: Bool
     ) async throws -> Value {
-        let resolvedMP = URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath(mountPoint)).standardizedFileURL.path
+        let resolvedMP = URL(fileURLWithPath: try resolveLocalPath(mountPoint)).standardizedFileURL.path
         try FileManager.default.createDirectory(atPath: resolvedMP, withIntermediateDirectories: true)
 
         #if os(Linux)
+        guard fuseMounts[resolvedMP] == nil else {
+            throw AfterTalkMCPError.invalidArgument("A volume is already mounted at '\(resolvedMP)'.")
+        }
         let connVal = try await connectAFP(
             savedServer: savedServer,
             transport: transport,
@@ -74,9 +77,13 @@ extension StandaloneMCPBackend {
             uam: nil
         )
         guard let sid = connVal.objectValue?["session_id"]?.stringValue,
-              let managed = sessions.removeValue(forKey: sid),
-              let volName = await managed.session.volumeName,
+              let managed = sessions.removeValue(forKey: sid) else {
+            throw AfterTalkMCPError.operationFailed("Could not open AFP volume for Linux FUSE mount.")
+        }
+        guard let volName = await managed.session.volumeName,
               let volID = await managed.session.currentVolumeID else {
+            managed.noticeTask?.cancel()
+            await managed.session.disconnect()
             throw AfterTalkMCPError.operationFailed("Could not open AFP volume for Linux FUSE mount.")
         }
         let client = await managed.session.afpClient
@@ -89,8 +96,32 @@ extension StandaloneMCPBackend {
         )
         let fs = AFPFuseFileSystem(client: client, config: cfg)
         let fuseSession = FuseMountSession(mountPoint: resolvedMP, filesystem: fs, fsName: "aft://\(managed.hostDescription)/\(volName)")
-        let task = Task<Void, Never> { _ = try? await fuseSession.mountAndRun() }
+        // One element once the volume is mounted, or the error that prevented it.
+        let (mounted, mountedContinuation) = AsyncThrowingStream<Void, any Error>.makeStream()
+        let task = Task<Void, Never> {
+            do {
+                try await fuseSession.mountAndRun { mountedContinuation.yield(()) }
+                mountedContinuation.finish()
+            } catch {
+                mountedContinuation.finish(throwing: error)
+            }
+            await self.fuseMountEnded(at: resolvedMP, session: fuseSession)
+        }
         fuseMounts[resolvedMP] = (fuseSession, client, volID, volName, managed.hostDescription, task)
+        do {
+            var outcome = mounted.makeAsyncIterator()
+            guard try await outcome.next() != nil else {
+                try Task.checkCancellation()
+                throw AfterTalkMCPError.operationFailed("The volume was unmounted before the mount had finished.")
+            }
+        } catch {
+            managed.noticeTask?.cancel()
+            // When the caller gave up, `fusermount3` may still be running. The task then unmounts what it
+            // mounted, and ends with `fuseMountEnded`, so nothing stays behind.
+            task.cancel()
+            await task.value
+            throw error
+        }
         return .object([
             "mount_point": .string(resolvedMP),
             "volume": .string(volName),
@@ -107,7 +138,8 @@ extension StandaloneMCPBackend {
             throw AfterTalkMCPError.invalidArgument("Provide 'saved_server' or 'transport.host' for macOS FSKit mount.")
         }
         let port = transport?.port ?? saved?.port ?? 548
-        let resolvedCreds = credentials?.resolve(serverKey: saved?.key)
+        try credentials?.requireUsername(savedUsername: saved?.username)
+        let resolvedCreds = credentials?.resolve(serverKey: saved?.key, savedUsername: saved?.username)
         let user = resolvedCreds?.username ?? saved?.username ?? "guest"
         let volPath = volume.map { "/\($0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? $0)" } ?? "/"
         let urlStr = "aft://\(user)@\(host):\(port)\(volPath)"
@@ -131,7 +163,7 @@ extension StandaloneMCPBackend {
     }
 
     public func unmountVolume(mountPoint: String) async throws -> Value {
-        let resolvedMP = URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath(mountPoint)).standardizedFileURL.path
+        let resolvedMP = URL(fileURLWithPath: try resolveLocalPath(mountPoint)).standardizedFileURL.path
         #if os(Linux)
         if let entry = fuseMounts.removeValue(forKey: resolvedMP) {
             let stopped: Result<Void, any Error>
@@ -156,6 +188,17 @@ extension StandaloneMCPBackend {
         return .object(["mount_point": .string(resolvedMP), "unmounted": .bool(true)])
         #endif
     }
+
+    #if os(Linux)
+    /// Forgets a mount that failed, or that something else unmounted, and closes its AFP session.
+    /// Does nothing after `unmount_volume`, which has already done both.
+    private func fuseMountEnded(at mountPoint: String, session: FuseMountSession) async {
+        guard let entry = fuseMounts[mountPoint], entry.session === session else { return }
+        fuseMounts[mountPoint] = nil
+        try? await entry.client.closeVolume(entry.volumeID)
+        await entry.client.disconnect()
+    }
+    #endif
 
     #if !os(Linux)
     /// Runs `mount` or `umount` and returns what it printed, standard output first. No deadline: a

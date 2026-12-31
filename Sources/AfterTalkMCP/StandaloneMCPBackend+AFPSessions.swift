@@ -101,7 +101,7 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         _ = openInGUI
         let (effectiveSpec, savedRecord) = try resolveAFPTargetSpec(savedServer: savedServer, transport: transport)
-        if credentials == nil, let savedRecord, !savedRecord.isGuest, !savedRecord.username.isEmpty {
+        if credentials?.usesOwnLogin != true, let savedRecord, !savedRecord.isGuest, !savedRecord.username.isEmpty {
             try MCPStoredSecrets.require(for: "saved server '\(savedRecord.name)'")
         }
         let (netTransport, afpTransport) = try makeAFPTransport(effectiveSpec)
@@ -115,37 +115,31 @@ extension StandaloneMCPBackend {
 
         do {
             let explicitMethod = try uam.map { try Self.parseAFPLoginMethod($0) }
-            if let creds = credentials {
-                let resolved = creds.resolve(serverKey: savedRecord?.key)
-                if resolved.isGuest {
-                    try await session.loginGuest()
-                } else if let method = explicitMethod {
-                    let uBytes = Array(MacRomanCodec.encode(resolved.username ?? "") ?? Data((resolved.username ?? "").utf8))
-                    let pBytes = Array(MacRomanCodec.encode(resolved.password ?? "") ?? Data((resolved.password ?? "").utf8))
-                    try await session.login(method: method, user: uBytes, password: pBytes)
-                } else {
-                    try await Self.explainingCleartextRefusal(repeatWith: Self.cleartextLoginOption) {
-                        try await session.login(
-                            username: resolved.username ?? "",
-                            password: resolved.password ?? "",
-                            allowCleartext: creds.allowCleartextPassword ?? false
-                        )
-                    }
+            let savedUsername = savedRecord.flatMap { $0.isGuest || $0.username.isEmpty ? nil : $0.username }
+            let login: (username: String?, password: String?, isGuest: Bool)
+            if let credentials {
+                // A saved server that signs in as a guest has no user name to miss.
+                if savedRecord?.isGuest != true || credentials.mode?.lowercased() != "saved" {
+                    try credentials.requireUsername(savedUsername: savedUsername)
                 }
-            } else if let s = savedRecord {
-                if s.isGuest || s.username.isEmpty {
-                    try await session.loginGuest()
-                } else if let method = explicitMethod {
-                    let uBytes = Array(MacRomanCodec.encode(s.username) ?? Data(s.username.utf8))
-                    let pBytes = Array(MacRomanCodec.encode(s.password) ?? Data(s.password.utf8))
-                    try await session.login(method: method, user: uBytes, password: pBytes)
-                } else {
-                    try await Self.explainingCleartextRefusal(repeatWith: Self.cleartextLoginOption) {
-                        try await session.login(username: s.username, password: s.password)
-                    }
-                }
+                login = credentials.resolve(serverKey: savedRecord?.key, savedUsername: savedUsername)
             } else {
+                login = (savedUsername, savedRecord?.password, savedUsername == nil)
+            }
+            if login.isGuest {
                 try await session.loginGuest()
+            } else if let explicitMethod {
+                try await session.login(
+                    method: explicitMethod, username: login.username ?? "", password: login.password ?? ""
+                )
+            } else {
+                try await Self.explainingCleartextRefusal(repeatWith: Self.cleartextLoginOption) {
+                    try await session.login(
+                        username: login.username ?? "",
+                        password: login.password ?? "",
+                        allowCleartext: credentials?.allowCleartextPassword ?? false
+                    )
+                }
             }
 
             let serverName = await session.serverName
@@ -393,7 +387,10 @@ extension StandaloneMCPBackend {
         if let vol = volume, !vol.isEmpty {
             let current = await managed.session.volumeName
             if current != vol {
-                try await managed.session.openVolume(vol)
+                // Opening it again would need its password, which is not kept.
+                if await !managed.session.selectOpenVolume(vol) {
+                    try await managed.session.openVolume(vol)
+                }
                 // Re-fetch after suspension so a concurrent disconnect or volume update is not clobbered.
                 guard var fresh = sessions[sessionID] else {
                     throw AfterTalkMCPError.sessionNotFound(sessionID)

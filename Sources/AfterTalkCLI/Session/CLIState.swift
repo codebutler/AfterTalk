@@ -81,6 +81,25 @@ final class CLIState: @unchecked Sendable {
         await session.disconnect()
     }
 
+    /// Whether the server is gone, after a command failed with `error`.
+    ///
+    /// Many errors do not say: a local file may be missing, or a read may have timed out once. So unless
+    /// the server itself refused the command, this asks it for its volume list (`FPGetSrvrParms`, *Inside
+    /// AppleTalk, 2nd Ed.*, Ch. 13), which any logged-in user may read.
+    func hasLostConnection(after error: any Error) async -> Bool {
+        if let cause = (error as? REPLCommandError)?.cause ?? error as? AFPError, case AFPError.afpError = cause {
+            return false
+        }
+        do {
+            _ = try await session.listVolumes()
+            return false
+        } catch AFPError.afpError {
+            return false
+        } catch {
+            return true
+        }
+    }
+
     func loginGuest() async throws {
         try await session.loginGuest()
     }
@@ -90,16 +109,7 @@ final class CLIState: @unchecked Sendable {
     }
 
     func login(method: AFPLoginMethod, username: String, password: String) async throws {
-        let client = await session.afpClient
-        let useUTF8 = await client.afpVersion >= .afp30 && (method == .dhx2 || method == .dhcast128)
-        let userBytes: [UInt8] = useUTF8
-            ? Array(username.utf8)
-            : Array(MacRomanCodec.encode(username) ?? Data(username.utf8))
-        var passwordBytes: [UInt8] = useUTF8
-            ? Array(password.utf8)
-            : Array(MacRomanCodec.encode(password) ?? Data(password.utf8))
-        defer { passwordBytes.zeroFill() }
-        try await session.login(method: method, user: userBytes, password: passwordBytes)
+        try await session.login(method: method, username: username, password: password)
     }
 
     var loggedInUsername: String? {
@@ -308,27 +318,18 @@ final class CLIState: @unchecked Sendable {
     // MARK: - Tab Completion
 
     func completeRemotePath(_ partial: String, directoriesOnly: Bool) -> [String] {
-        // Strip leading quote if present
-        var isQuoted = false
-        var cleanPartial = partial
-        if cleanPartial.hasPrefix("\"") {
-            isQuoted = true
-            cleanPartial = String(cleanPartial.dropFirst())
-        }
-
         // Split into directory path and name prefix
         // A name in a path is typed with ":" for each "/" in it (AFPPath.names(inTyped:)).
-        let components = cleanPartial.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let components = partial.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
 
         if components.count <= 1 {
             // No subdirectory - complete in current directory
             let dirID = getValueSync { await self.session.directoryID }
             return completeInDirectory(
                 dirID,
-                prefix: cleanPartial,
+                prefix: partial,
                 directoriesOnly: directoriesOnly,
-                pathPrefix: "",
-                isQuoted: isQuoted
+                pathPrefix: ""
             )
         }
 
@@ -346,8 +347,7 @@ final class CLIState: @unchecked Sendable {
             targetDirID,
             prefix: namePrefix,
             directoriesOnly: directoriesOnly,
-            pathPrefix: pathPrefix,
-            isQuoted: isQuoted
+            pathPrefix: pathPrefix
         )
     }
 
@@ -355,8 +355,7 @@ final class CLIState: @unchecked Sendable {
         _ dirID: UInt32,
         prefix: String,
         directoriesOnly: Bool,
-        pathPrefix: String,
-        isQuoted: Bool
+        pathPrefix: String
     ) -> [String] {
         // Fetch directory contents
         let contents = fetchDirectorySync(dirID)
@@ -377,13 +376,7 @@ final class CLIState: @unchecked Sendable {
         return items.map { item in
             let typedName = AFPPath.typed(item.name)
             let name = item.isDirectory ? typedName + "/" : typedName
-            let fullPath = pathPrefix + name
-
-            // Quote if path contains space or was already quoted
-            if fullPath.contains(" ") || isQuoted {
-                return "\"" + fullPath + "\""
-            }
-            return fullPath
+            return pathPrefix + name
         }
     }
 

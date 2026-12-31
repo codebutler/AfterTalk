@@ -8,6 +8,7 @@
 
 public import Foundation
 public import AfterTalkClient
+import Utilities
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)

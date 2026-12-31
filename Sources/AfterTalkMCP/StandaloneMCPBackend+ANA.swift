@@ -168,13 +168,13 @@ extension StandaloneMCPBackend {
             }
         }
 
-        let (managed, createdTemporary) = try await acquireANASession(
+        let (managed, createdTemporary, isNew) = try await acquireANASession(
             target: target,
             anaSessionID: anaSessionID,
             transport: transport,
             credentials: credentials,
             timeoutSeconds: timeoutSeconds,
-            keepSession: anaSessionID != nil
+            keepSession: anaSessionID?.isEmpty == false
         )
 
         do {
@@ -316,8 +316,8 @@ extension StandaloneMCPBackend {
             }
             return result
         } catch {
-            if createdTemporary {
-                await managed.session.disconnect()
+            if isNew {
+                await endANASession(managed)
             }
             throw error
         }
@@ -354,7 +354,7 @@ extension StandaloneMCPBackend {
         credentials: CredentialRef?,
         timeoutSeconds: Double,
         keepSession: Bool
-    ) async throws -> (managed: ManagedANASession, createdTemporary: Bool) {
+    ) async throws -> (managed: ManagedANASession, createdTemporary: Bool, isNew: Bool) {
         if let sid = anaSessionID, !sid.isEmpty {
             guard let existing = anaSessions[sid], await existing.session.connected else {
                 anaSessions.removeValue(forKey: sid)
@@ -366,7 +366,7 @@ extension StandaloneMCPBackend {
             }
             fresh.lastUsed = Date()
             anaSessions[sid] = fresh
-            return (fresh, false)
+            return (fresh, false, false)
         }
 
         let host = try requireANATarget(target: target, transport: transport)
@@ -473,9 +473,16 @@ extension StandaloneMCPBackend {
         )
         if keepSession {
             anaSessions[sid] = managed
-            return (managed, false)
+            return (managed, false, true)
         }
-        return (managed, true)
+        return (managed, true, true)
+    }
+
+    /// Closes a session that the failing call had just opened. The caller never learned its ID, so
+    /// nobody else could close it, and the Mac would stay under control.
+    func endANASession(_ managed: ManagedANASession) async {
+        anaSessions[managed.id] = nil
+        await managed.session.disconnect()
     }
 
     private func requireANATarget(target: String?, transport: TransportSpec?) throws -> String {
@@ -586,7 +593,7 @@ extension StandaloneMCPBackend {
 
         switch lowerAction {
         case "start":
-            let (managed, _) = try await acquireANASession(
+            let (managed, _, isNew) = try await acquireANASession(
                 target: target,
                 anaSessionID: anaSessionID,
                 transport: transport,
@@ -594,33 +601,40 @@ extension StandaloneMCPBackend {
                 timeoutSeconds: timeoutSeconds,
                 keepSession: true
             )
-            let chat: ANAChatSession
-            if let existing = anaSessions[managed.id]?.activeChat, await existing.state == .active {
-                chat = existing
-            } else {
-                chat = try await managed.session.startTextChat(adminName: effectiveAdmin)
-                anaSessions[managed.id]?.activeChat = chat
+            do {
+                let chat: ANAChatSession
+                if let existing = anaSessions[managed.id]?.activeChat, await existing.state == .active {
+                    chat = existing
+                } else {
+                    chat = try await managed.session.startTextChat(adminName: effectiveAdmin)
+                    anaSessions[managed.id]?.activeChat = chat
+                }
+                var sentMessages: [ANAChatMessage] = []
+                if let initial = message, !initial.isEmpty {
+                    sentMessages = try await chat.sendMessage(initial)
+                }
+                if waitDurationSecs > 0 {
+                    await waitForRemoteChatActivity(chat: chat, sinceSequence: cursor, maxSeconds: waitDurationSecs)
+                }
+                return await encodeANAChatSnapshot(
+                    action: lowerAction,
+                    managed: managed,
+                    chat: chat,
+                    sinceSequence: cursor,
+                    sent: sentMessages
+                )
+            } catch {
+                if isNew {
+                    await endANASession(managed)
+                }
+                throw error
             }
-            var sentMessages: [ANAChatMessage] = []
-            if let initial = message, !initial.isEmpty {
-                sentMessages = try await chat.sendMessage(initial)
-            }
-            if waitDurationSecs > 0 {
-                await waitForRemoteChatActivity(chat: chat, sinceSequence: cursor, maxSeconds: waitDurationSecs)
-            }
-            return await encodeANAChatSnapshot(
-                action: lowerAction,
-                managed: managed,
-                chat: chat,
-                sinceSequence: cursor,
-                sent: sentMessages
-            )
 
         case "send":
             guard let msgText = message, !msgText.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("Action 'send' requires a non-empty 'message'.")
             }
-            let (managed, _) = try await acquireANASession(
+            let (managed, _, isNew) = try await acquireANASession(
                 target: target,
                 anaSessionID: anaSessionID,
                 transport: transport,
@@ -628,26 +642,33 @@ extension StandaloneMCPBackend {
                 timeoutSeconds: timeoutSeconds,
                 keepSession: true
             )
-            let chat: ANAChatSession
-            if let existing = anaSessions[managed.id]?.activeChat, await existing.state == .active {
-                chat = existing
-            } else {
-                chat = try await managed.session.startTextChat(adminName: effectiveAdmin)
-                anaSessions[managed.id]?.activeChat = chat
+            do {
+                let chat: ANAChatSession
+                if let existing = anaSessions[managed.id]?.activeChat, await existing.state == .active {
+                    chat = existing
+                } else {
+                    chat = try await managed.session.startTextChat(adminName: effectiveAdmin)
+                    anaSessions[managed.id]?.activeChat = chat
+                }
+                let baselineSeq = await chat.messages.last?.sequence ?? cursor
+                let sentMessages = try await chat.sendMessage(msgText)
+                if waitDurationSecs > 0 {
+                    let afterSentSeq = sentMessages.last?.sequence ?? baselineSeq
+                    await waitForRemoteChatActivity(chat: chat, sinceSequence: afterSentSeq, maxSeconds: waitDurationSecs)
+                }
+                return await encodeANAChatSnapshot(
+                    action: lowerAction,
+                    managed: managed,
+                    chat: chat,
+                    sinceSequence: cursor,
+                    sent: sentMessages
+                )
+            } catch {
+                if isNew {
+                    await endANASession(managed)
+                }
+                throw error
             }
-            let baselineSeq = await chat.messages.last?.sequence ?? cursor
-            let sentMessages = try await chat.sendMessage(msgText)
-            if waitDurationSecs > 0 {
-                let afterSentSeq = sentMessages.last?.sequence ?? baselineSeq
-                await waitForRemoteChatActivity(chat: chat, sinceSequence: afterSentSeq, maxSeconds: waitDurationSecs)
-            }
-            return await encodeANAChatSnapshot(
-                action: lowerAction,
-                managed: managed,
-                chat: chat,
-                sinceSequence: cursor,
-                sent: sentMessages
-            )
 
         case "read":
             guard let sid = anaSessionID, !sid.isEmpty,

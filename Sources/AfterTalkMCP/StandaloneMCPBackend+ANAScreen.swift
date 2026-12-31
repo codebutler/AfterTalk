@@ -15,7 +15,7 @@ extension StandaloneMCPBackend {
 
     public func anaScreenshot(_ request: ANAScreenshotRequest) async throws -> (payload: Value, pngData: Data) {
         let shouldPersist = request.keepSession || request.controlMode || (request.anaSessionID != nil && !request.anaSessionID!.isEmpty)
-        let (managed, createdTemporary) = try await acquireANASession(
+        let (managed, createdTemporary, isNew) = try await acquireANASession(
             target: request.target,
             anaSessionID: request.anaSessionID,
             transport: request.transport,
@@ -67,8 +67,8 @@ extension StandaloneMCPBackend {
             ])
             return (payload, capture.pngData)
         } catch {
-            if createdTemporary {
-                await managed.session.disconnect()
+            if isNew {
+                await endANASession(managed)
             }
             throw error
         }
@@ -81,7 +81,7 @@ extension StandaloneMCPBackend {
         let mods = try ANAAdbKeyMapper.parseModifiers(request.modifiers ?? [])
         let shouldPersist = request.keepSession || (request.anaSessionID != nil && !request.anaSessionID!.isEmpty)
 
-        let (managed, createdTemporary) = try await acquireANASession(
+        let (managed, createdTemporary, isNew) = try await acquireANASession(
             target: request.target,
             anaSessionID: request.anaSessionID,
             transport: request.transport,
@@ -223,8 +223,8 @@ extension StandaloneMCPBackend {
             }
             return (.object(summaryFields), pngData)
         } catch {
-            if createdTemporary {
-                await managed.session.disconnect()
+            if isNew {
+                await endANASession(managed)
             }
             throw error
         }
