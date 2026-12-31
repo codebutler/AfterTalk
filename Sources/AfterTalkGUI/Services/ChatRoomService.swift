@@ -172,15 +172,20 @@ final class ChatRoomService {
     /// Opens a room of someone else, or brings its window to the front.
     func open(_ room: DiscoveredServer, defaultInterface: String, useXPC: (String) -> Bool) {
         if isOwn(room) { return openOwnRoom() }
-        if let window = windows.first(where: { $0.room?.object == room.object && $0.room?.zone == room.zone }) {
-            // The room can have moved to another socket since then.
-            if case .ended = window.phase {
-                window.room = room
-                join(window)
-            }
+        if let window = windows.first(where: { window in window.room.map { Self.isSame($0, room) } ?? false }) {
+            if case .ended = window.phase { join(window) }
             return focus(window)
         }
         let interface = room.interface.isEmpty ? defaultInterface : room.interface
+        // A room that opened again has the same name on the same network, but usually another socket.
+        if let window = windows.first(where: { window in
+            guard case .ended = window.phase, let old = window.room else { return false }
+            return old.object == room.object && old.zone == room.zone && window.interface == interface
+        }) {
+            window.room = room
+            join(window)
+            return focus(window)
+        }
         let window = ChatWindow(title: room.displayName, room: room, usesHelper: useXPC(interface))
         window.interface = interface
         open(window)
@@ -188,8 +193,15 @@ final class ChatRoomService {
 
     /// Whether a room that was found on the network is the one of this computer.
     func isOwn(_ room: DiscoveredServer) -> Bool {
-        guard let address = snapshot?.boundAddress else { return false }
+        guard let snapshot, let address = snapshot.boundAddress else { return false }
         return address == AppleTalkAddress(network: room.network, node: room.node, socket: room.socket)
+            && AppleTalkNameCodec.equalsCaseInsensitive(snapshot.roomName, room.object)
+    }
+
+    /// Whether two results are the same room. The address alone is not enough: networks that are not
+    /// connected to each other can use the same ones.
+    private static func isSame(_ a: DiscoveredServer, _ b: DiscoveredServer) -> Bool {
+        (a.object, a.zone, a.network, a.node, a.socket) == (b.object, b.zone, b.network, b.node, b.socket)
     }
 
     private func open(_ window: ChatWindow) {
@@ -198,7 +210,7 @@ final class ChatRoomService {
         focus(window)
     }
 
-    private func focus(_ window: ChatWindow) {
+    func focus(_ window: ChatWindow) {
         SetWindowFocus.now(window.windowID)
     }
 

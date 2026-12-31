@@ -329,9 +329,11 @@ struct ChatClientTests {
         #expect(await server.snapshot().sessions.map(\.login.nickname) == ["Grace"])
         await server.leave()
         await #expect(throws: ChatServerError.noNickname) { try await server.post("Hello") }
+        await #expect(throws: ChatServerError.emptyMessage) { try await server.post(" ", visitingAs: "Alan") }
+        try await server.post("Hi", visitingAs: "Alan")
         let snapshot = await server.snapshot()
         #expect(snapshot.nickname == nil && snapshot.isRunning)
-        #expect(snapshot.lines.map(\.summary) == ["Ada joined", "ADA: Hello", "Grace joined", "ADA left", "Grace left"])
+        #expect(snapshot.lines.map(\.summary) == ["Ada joined", "ADA: Hello", "Grace joined", "ADA left", "Grace left", "Alan joined", "Alan: Hi", "Alan left"])
         await server.stop()
     }
 

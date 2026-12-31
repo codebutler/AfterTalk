@@ -44,7 +44,7 @@ struct GUIActions {
     func run() throws -> MCP.Value {
         switch action.lowercased() {
         case "open_window", "focus_window", "window.open", "window.focus": try openWindow()
-        case "close_window", "window.close": closeWindow()
+        case "close_window", "window.close": try closeWindow()
         case "refresh", "chooser.refresh", "browser.refresh": try refresh()
         case "navigate": try navigate()
         case "select": try select()
@@ -105,12 +105,25 @@ struct GUIActions {
         if name.lowercased() == "settings", let tab = params["tab"]?.intValue {
             app.openSettingsWindow(tab: Int32(clamping: tab))
         } else {
-            focusWindow(name)
+            try focusWindow(name)
         }
         return reply(["window": .string(name)])
     }
 
-    func focusWindow(_ name: String) {
+    /// The chat window with an ID of the state tree. `nil` if the ID is not one of a chat window.
+    ///
+    /// - Throws: If that window is not open, so that no other one is used in its place.
+    private func chatWindow(_ id: String) throws -> ChatWindow? {
+        guard id.lowercased().hasPrefix("chat_room:") else { return nil }
+        let window = app.chatRoomService.windows.first {
+            $0.isOpen && $0.id.uuidString.caseInsensitiveCompare(id.dropFirst("chat_room:".count)) == .orderedSame
+        }
+        guard let window else { throw AfterTalkMCPError.invalidArgument("The chat window '\(id)' is not open.") }
+        return window
+    }
+
+    func focusWindow(_ name: String) throws {
+        if let window = try chatWindow(name) { return app.chatRoomService.focus(window) }
         switch name.lowercased() {
         case "main", "main_window", "aftertalk": app.openMainWindow()
         case "network_map", "map": app.openNetworkMapWindow()
@@ -157,8 +170,12 @@ struct GUIActions {
     }
 
     /// Close the named window, or the front window when there is no name or an unknown one.
-    private func closeWindow() -> Value {
+    private func closeWindow() throws -> Value {
         let target = param("window", "window_id", "name")?.stringValue?.lowercased()
+        if let target, let window = try chatWindow(target) {
+            window.isOpen = false
+            return reply()
+        }
         switch target {
         case "main", "main_window", "aftertalk", "toolbar", "chooser",
              "remote_control", "network_assistant", "ana":
@@ -185,6 +202,7 @@ struct GUIActions {
         case "retro_proxy_log", "proxy_activity": app.showRetroProxyLog = false
         case "time_activity": app.showTimeActivity = false
         case "chat_activity": app.showChatActivity = false
+        case "chat_room": app.chatRoomService.windows.first { $0.room == nil }?.isOpen = false
         case "netboot_activity": app.showNetBootActivity = false
         case "arap_activity": app.showARAPActivity = false
         default: app.closeCurrentWindow()

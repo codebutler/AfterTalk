@@ -342,6 +342,7 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
     public let afpServerID: String?
     public let afpTransportKind: String?
     public let printerID: String?
+    public let chatRoomID: String?
     public let remoteControlHostID: String?
     public let p2pPeerID: String?
     public let routerPortID: String?
@@ -388,6 +389,7 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         afpServerID: String? = nil,
         afpTransportKind: String? = nil,
         printerID: String? = nil,
+        chatRoomID: String? = nil,
         remoteControlHostID: String? = nil,
         p2pPeerID: String? = nil,
         routerPortID: String? = nil,
@@ -433,6 +435,7 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         self.afpServerID = afpServerID
         self.afpTransportKind = afpTransportKind
         self.printerID = printerID
+        self.chatRoomID = chatRoomID
         self.remoteControlHostID = remoteControlHostID
         self.p2pPeerID = p2pPeerID
         self.routerPortID = routerPortID

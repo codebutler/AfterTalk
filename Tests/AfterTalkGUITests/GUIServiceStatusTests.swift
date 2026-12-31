@@ -345,6 +345,27 @@ struct GUIServiceStatusTests {
         }
     }
 
+    @Test("A chat message needs the nickname from Settings, but no open window")
+    func chatWithoutWindow() async throws {
+        try await keepingSettings {
+            let setup = try Setup()
+            let service = setup.app.chatRoomService
+            service.nickname = ""
+            service.start(availableInterfaces: [setup.ethernet])
+            try await wait(for: service.isRunning, or: service.errorMessage)
+            let hello: [String: Value] = ["text": .string("Hello")]
+            await #expect(throws: (any Error).self) {
+                try await setup.backend.serviceAction(serviceID: "gui:chat", action: "send_message", params: hello)
+            }
+            service.nickname = "Ada"
+            _ = try await setup.backend.serviceAction(serviceID: "gui:chat", action: "send_message", params: hello)
+            let lines = await service.server?.snapshot().lines.map(\.summary)
+            #expect(lines == ["Ada joined", "Ada: Hello", "Ada left"])
+            service.stop()
+            await setup.remove()
+        }
+    }
+
     @Test("Limits for old Macs and Fix-a-Fork reach the app's volumes", arguments: [true, false])
     func volumeSettings(isRunning: Bool) async throws {
         try await keepingSettings {

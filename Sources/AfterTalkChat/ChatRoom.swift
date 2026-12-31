@@ -169,7 +169,9 @@ public struct ChatRoom: Sendable {
     /// Lets someone in.
     ///
     /// - Returns: The new session, and the ones that had to end for it. A Mac that has too many loses the
-    ///   one that was silent for longest: after a crash its old sessions are still there.
+    ///   one that was silent for longest: after a crash its old sessions are still there. The person at this
+    ///   computer (`node` is `nil`) takes the nickname from whoever uses it on the network, because two
+    ///   people with one name could not be told apart.
     public mutating func logIn(
         _ login: ChatLogin, from node: ChatNode?, now: ContinuousClock.Instant = .now, date: Date
     ) throws(Problem) -> (session: ChatSession, ended: [UInt32]) {
@@ -188,6 +190,11 @@ public struct ChatRoom: Sendable {
             for old in here.dropLast(max(0, limits.sessionsPerNode - 1)) {
                 end(old.id, as: .offline, date: date)
                 ended.append(old.id)
+            }
+        } else if let known {
+            for other in sessions(of: known.id) where other.node != nil {
+                end(other.id, as: .offline, date: date)
+                ended.append(other.id)
             }
         }
 

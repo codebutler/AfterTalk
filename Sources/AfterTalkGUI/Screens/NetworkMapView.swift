@@ -1291,10 +1291,10 @@ struct NetworkMapView: Screen {
         case .ppc:
             state.openProgramLinkingForNetworkMapNode(node)
         case .chat:
-            if let room = state.chatRooms.first(where: {
-                $0.network == node.appleTalkNetwork && $0.node == node.appleTalkNode
-            }) {
+            if let room = state.chatRoom(for: node) {
                 state.openChatRoom(room)
+            } else {
+                state.openNetworkMapInspector(for: node)
             }
         case .game, .macIP, .time, .router, .p2p, .workstation, .other:
             state.openNetworkMapInspector(for: node)

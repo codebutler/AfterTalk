@@ -512,14 +512,29 @@ public actor ChatServer {
         let nickname = try ChatServerConfiguration.checked(nickname: nickname)
         guard startedAt != nil else { throw ChatServerError.notRunning }
         let old = ownSession
-        do {
-            ownSession = try room.logIn(ChatLogin(nickname: nickname), from: nil, now: now(), date: clock()).session.id
-        } catch {
-            throw ChatServerError.invalidNickname
-        }
+        let (session, ended) = try logInHost(as: nickname)
+        ownSession = session
         // Afterwards, so that nobody sees someone leave who keeps the nickname.
         if let old { room.logOut(old, date: clock()) }
+        await dismiss(ended)
         await publish()
+    }
+
+    private func logInHost(as nickname: String) throws(ChatServerError) -> (session: UInt32, ended: [UInt32]) {
+        do {
+            let (session, ended) = try room.logIn(ChatLogin(nickname: nickname), from: nil, now: now(), date: clock())
+            return (session.id, ended)
+        } catch {
+            throw .invalidNickname
+        }
+    }
+
+    /// Tells the Macs whose sessions the room ended, if they wait for an answer.
+    private func dismiss(_ sessions: [UInt32]) async {
+        for id in sessions {
+            sentLines[id] = nil
+            if let poll = takePoll(id) { await reply(ChatReply.error(.session), to: poll.request) }
+        }
     }
 
     /// Takes the person at this computer out of the room, which stays open.
@@ -534,15 +549,37 @@ public actor ChatServer {
     public func post(_ text: String) async throws {
         guard startedAt != nil else { throw ChatServerError.notRunning }
         guard let ownSession else { throw ChatServerError.noNickname }
+        try write(text, in: ownSession)
+        await publish()
+    }
+
+    /// Writes something as the person at this computer, who comes in only for this message if they are not
+    /// in the room.
+    public func post(_ text: String, visitingAs nickname: String) async throws {
+        guard ownSession == nil else { return try await post(text) }
+        let nickname = try ChatServerConfiguration.checked(nickname: nickname)
+        guard startedAt != nil else { throw ChatServerError.notRunning }
+        guard !ChatRoom.clean(ChatText.parse(text).text, limit: GlobalTalkChat.maxTextLength).isEmpty else {
+            throw ChatServerError.emptyMessage
+        }
+        // In one step, so that a window that enters the room meanwhile can't get in between.
+        let (session, ended) = try logInHost(as: nickname)
+        let result = Result { try write(text, in: session) }
+        room.logOut(session, date: clock())
+        await dismiss(ended)
+        await publish()
+        try result.get()
+    }
+
+    private func write(_ text: String, in session: UInt32) throws {
         let (text, isAction) = ChatText.parse(text)
         do {
-            try room.post(text, isAction: isAction, in: ownSession, now: now(), date: clock())
+            try room.post(text, isAction: isAction, in: session, now: now(), date: clock())
         } catch .empty {
             throw ChatServerError.emptyMessage
         } catch {
             throw ChatServerError.notRunning
         }
-        await publish()
     }
 
     // MARK: - Requests
@@ -617,10 +654,7 @@ public actor ChatServer {
         guard login.protocolVersion >= 1 else { return await reply(ChatReply.error(.parameters), to: request) }
         do throws(ChatRoom.Problem) {
             let (session, ended) = try room.logIn(login, from: node, now: now(), date: clock())
-            for id in ended {
-                sentLines[id] = nil
-                if let poll = takePoll(id) { await reply(ChatReply.error(.session), to: poll.request) }
-            }
+            await dismiss(ended)
             await reply(ChatReply.login(
                 ChatLoginReply(
                     session: session.id, user: session.user, sessionTimeout: sessionTimeout, pollTimeout: pollTimeout

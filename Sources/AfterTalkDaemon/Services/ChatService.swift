@@ -40,9 +40,10 @@ final class ChatService: ManagedService {
 public enum ChatRoomActions {
     /// Carries out one action.
     ///
+    /// - Parameter visitor: Who writes a message when nobody at this computer is in the room.
     /// - Returns: The answer without the ID of the service, or `nil` for an unknown action.
     public static func perform(
-        _ name: String, _ params: [String: DaemonValue], on server: ChatServer
+        _ name: String, _ params: [String: DaemonValue], on server: ChatServer, visitor: String? = nil
     ) async throws -> [String: DaemonValue]? {
         switch name {
         case "list_messages":
@@ -55,7 +56,11 @@ public enum ChatRoomActions {
                 throw DaemonError.invalidArgument("'text' is required for send_message.")
             }
             do {
-                try await server.post(text)
+                if let visitor {
+                    try await server.post(text, visitingAs: visitor)
+                } else {
+                    try await server.post(text)
+                }
             } catch let error as ChatServerError {
                 throw DaemonError.invalidArgument(error.localizedDescription)
             }

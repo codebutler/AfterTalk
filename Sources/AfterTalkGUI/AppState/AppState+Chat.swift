@@ -4,6 +4,7 @@
 // Chat rooms in the Chooser, and the chat room of this computer.
 
 import AfterTalkChat
+import AfterTalkClient
 import AppleTalkCore
 import Foundation
 import SwiftImGui
@@ -50,6 +51,20 @@ extension AppState {
             network: address.network, node: address.node, socket: address.socket, interface: chatRoomService.interface
         )
         return [room] + found
+    }
+
+    /// The room of a Network Map node. AppleTalk Tools can have found it instead of the Chooser. Of a Mac with
+    /// several rooms it is the first one that was found.
+    func chatRoom(for node: NetworkMapNode) -> DiscoveredServer? {
+        guard let id = node.chatRoomID else { return nil }
+        if let room = (chatRooms + discovery.nbp.allEntries).first(where: { $0.id == id }) { return room }
+        return networkInspector.inspection.entities.first { $0.id == id }.map { entity in
+            DiscoveredServer(
+                object: entity.object, type: entity.type, zone: entity.zone,
+                network: entity.network, node: entity.node, socket: entity.socket,
+                interface: entity.interface.isEmpty ? networkInspector.lastScannedInterface : entity.interface
+            )
+        }
     }
 
     var selectedChatRoomIndex: Int32 {

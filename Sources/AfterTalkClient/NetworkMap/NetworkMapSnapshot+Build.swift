@@ -368,6 +368,7 @@ extension NetworkMapSnapshot {
             var gameLatency: NetworkMapGameLatencyMetrics?
             var afpServerID: String?
             var printerID: String?
+            var chatRoomID: String?
             var remoteControlHostID: String?
             var macIPAddress: String?
             var hopCount: Int?
@@ -457,6 +458,7 @@ extension NetworkMapSnapshot {
             gameLobby: NetworkMapGameLobby? = nil,
             afpServerID: String? = nil,
             printerID: String? = nil,
+            chatRoomID: String? = nil,
             remoteControlHostID: String? = nil,
             osVersionBCD: UInt32? = nil,
             osVersion: String? = nil,
@@ -547,6 +549,9 @@ extension NetworkMapSnapshot {
                 if existing.printerID == nil, let printerID {
                     existing.printerID = printerID
                 }
+                if existing.chatRoomID == nil, let chatRoomID {
+                    existing.chatRoomID = chatRoomID
+                }
                 if existing.remoteControlHostID == nil, let remoteControlHostID {
                     existing.remoteControlHostID = remoteControlHostID
                 }
@@ -606,6 +611,7 @@ extension NetworkMapSnapshot {
                     gameLatency: gameLobby != nil ? (gameLobby?.latency ?? nodeLatency) : nil,
                     afpServerID: afpServerID,
                     printerID: printerID,
+                    chatRoomID: chatRoomID,
                     remoteControlHostID: remoteControlHostID,
                     macIPAddress: matchedLease?.ipAddress,
                     hopCount: hopCount,
@@ -673,6 +679,7 @@ extension NetworkMapSnapshot {
                 gameLobby: gameLobby,
                 afpServerID: cap == .afp ? entity.id : nil,
                 printerID: cap == .pap ? entity.id : nil,
+                chatRoomID: cap == .chat ? entity.id : nil,
                 osVersion: entity.osVersion,
                 machineType: entity.machineType,
                 papProduct: entity.papProduct,
@@ -961,6 +968,7 @@ extension NetworkMapSnapshot {
                 afpServerID: dev.afpServerID,
                 afpTransportKind: dev.afpServerID != nil ? "nbp" : nil,
                 printerID: dev.printerID,
+                chatRoomID: dev.chatRoomID,
                 remoteControlHostID: dev.remoteControlHostID
             )
 
