@@ -944,6 +944,7 @@ struct SetupWizardScreen: Screen {
         let trailing: [DialogButton] = [
             DialogButton("Go Back", minWidth: 92, enabled: !isFirst) { [self] in
                 if let prev = step.previous(mode: wizard.setupMode) {
+                    if isRemoteStep { appState.remoteHost.cancelHostCheck() }
                     wizard.currentStep = prev
                 }
             },

@@ -14,15 +14,20 @@ import AppleTalkP2P
 final class RemoteHostController {
     var sessionMode: HostSessionMode = .local
     var savedHosts: [SavedRemoteHost] = []
-    @State var showSwitcher: Bool = false
-    @State var showAddHost: Bool = false
+    var showSwitcher = false {
+        didSet { if oldValue && !showSwitcher { cancelHostCheck() } }
+    }
+    var showAddHost = false {
+        didSet { if oldValue && !showAddHost { cancelHostCheck() } }
+    }
     @State var selectedIndex: Int32 = 0
     @State var keyDraft: String = ""
     @State var showAdvancedLAN: Bool = false
     @State var lanURLDraft: String = ""
     @State var errorMessage: String = ""
     @State var pairingStatus: String = ""
-    private var checkingHost = false
+    private var hostCheck: Task<Void, Never>?
+    private var checkingHost: Bool { hostCheck != nil }
     var trustPrompt: PendingTLSTrustPrompt? = nil
     @State var showTrustDetails: Bool = false
     private var onTrustedHostConnected: (() -> Void)? = nil
@@ -134,6 +139,13 @@ final class RemoteHostController {
         }
     }
 
+    func cancelHostCheck() {
+        hostCheck?.cancel()
+        hostCheck = nil
+        pairingStatus = ""
+        cancelTrustPrompt()
+    }
+
     /// Returns true only for a browser connection request. Native pairing verifies
     /// and saves a host without switching the controls or completing remote setup.
     ///
@@ -206,15 +218,19 @@ final class RemoteHostController {
             return false
         }
 
-        checkingHost = true
         errorMessage = ""
         pairingStatus = "Checking \(address)…"
-        Task {
-            defer { checkingHost = false }
+        hostCheck = Task {
+            defer {
+                // A cancelled probe may finish after the user has started another.
+                if !Task.isCancelled { hostCheck = nil }
+            }
             do {
+                try Task.checkCancellation()
                 let certificate = try await LANWebSocketClientConnector.probeServerCertificateInfo(
                     webSocketURL: trimmedURL
                 )
+                try Task.checkCancellation()
                 let observed = certificate.sha256Fingerprint
                 let trusted = pinnedFingerprint ?? saved?.pinnedTLSFingerprint
                 guard trusted.map(SelfSignedTLSIdentity.normalizeFingerprint)
@@ -236,6 +252,7 @@ final class RemoteHostController {
                 let result = key == nil ? "Verified" : "Paired with"
                 pairingStatus = "\(result) \(address). Controls still apply to this computer."
             } catch {
+                guard !Task.isCancelled else { return }
                 pairingStatus = ""
                 errorMessage = error.localizedDescription
             }
@@ -255,6 +272,7 @@ final class RemoteHostController {
                 continuation.resume(with: Result { try NodeIdentity.loadOrCreate() })
             }
         }
+        try Task.checkCancellation()
         let expectedID: String
         let client: RemoteAdminClient
         let ack: AdminHandshakeAck
@@ -274,6 +292,7 @@ final class RemoteHostController {
             throw DaemonError.invalidArgument("This host needs an Admin Key.")
         }
         await client.close()
+        try Task.checkCancellation()
         guard case .accepted(let name, let hostID, let peer, let role, _) = ack,
               try NodeIdentity.parsePeerReference(peer).peerID == expectedID else {
             throw DaemonError.unauthorized("The host did not confirm the expected identity.")

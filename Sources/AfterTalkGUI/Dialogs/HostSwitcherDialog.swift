@@ -198,7 +198,7 @@ struct AddRemoteHostDialog: Screen {
 
         Window(
             "Connect to Remote Host\(AfterTalkWindowID.addRemoteHost)",
-            open: appState.remoteHost.$showAddHost,
+            open: Binding(get: { appState.remoteHost.showAddHost }, set: { appState.remoteHost.showAddHost = $0 }),
             size: ImVec2(dialogWidth, 0),
             sizeCondition: .always,
             minSize: ImVec2(dialogWidth, 0),
@@ -284,7 +284,9 @@ struct HostSwitcherDialog: Screen {
 
         Window(
             title,
-            open: isStandaloneBrowserAdmin ? nil : appState.remoteHost.$showSwitcher,
+            open: isStandaloneBrowserAdmin ? nil : Binding(
+                get: { appState.remoteHost.showSwitcher }, set: { appState.remoteHost.showSwitcher = $0 }
+            ),
             size: ImVec2(dialogWidth, 0),
             sizeCondition: .always,
             position: centeredPos,
