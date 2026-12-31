@@ -90,7 +90,8 @@ jobs:
           name: live-bin
           path: live-bin.tar.zst
           compression-level: 0
-          retention-days: 3
+          overwrite: true  # For a second run of all jobs
+          retention-days: 30  # As long as GitHub lets failed jobs run again
 
   # Each entry gets its own machine, so the slowest one sets the time, not the sum.
   live:
@@ -155,4 +156,5 @@ jobs:
         with:
           name: classic-mac-screenshots-${{ matrix.id }}
           path: /var/cache/aft-live/shots
+          overwrite: true
           if-no-files-found: ignore
