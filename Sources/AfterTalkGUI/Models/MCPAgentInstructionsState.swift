@@ -113,7 +113,7 @@ final class MCPAgentInstructionsState {
         switch source {
         case .settings:
             let mcp = appState.mcpService
-            httpURL = MCPAgentSetupInstructions.localHTTPURL(enabled: mcp.enableLocalHTTP, port: mcp.httpPort)
+            httpURL = MCPAgentSetupInstructions.localHTTPURL(enabled: mcp.enableLocalHTTP, port: mcp.reachableHTTPPort)
         case .setupWizard:
             let draft = appState.setupWizard.draft
             httpURL = MCPAgentSetupInstructions.localHTTPURL(enabled: draft.mcpEnableLocalHTTP, port: draft.mcpHTTPPort)
@@ -139,5 +139,17 @@ final class MCPAgentInstructionsState {
         copiedResetTask?.cancel()
         copiedResetTask = nil
         copiedSnippetID = ""
+    }
+}
+
+extension MCPBridgeService {
+    /// The port that clients reach: the one the server listens on while it runs, else the one it will use.
+    var reachableHTTPPort: String {
+        boundHTTPPort > 0 ? "\(boundHTTPPort)" : httpPort
+    }
+
+    /// Moves a running server to the port that was typed.
+    func applyTypedHTTPPort() {
+        if enableLocalHTTP, reachableHTTPPort != httpPort { restartIfRunning() }
     }
 }

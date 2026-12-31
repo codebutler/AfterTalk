@@ -183,7 +183,8 @@ extension AppState {
         case .diskImageContentViewer(let disk): "###dimg_text_\(disk.id)"
         case .diskImageResourceViewer(let disk): "###dimg_rsrc_\(disk.id)"
         case .getInfo(let entry): "###getinfo_\(entry.windowID)"
-        case .networkMapInspector, .serverAddress, .changePassword, .connectionInfo, .errorAlert,
+        case .networkMapInspector, .serverAddress, .changePassword, .anaPassword, .timbuktuLogin,
+             .timbuktuFlashNote, .connectionInfo, .errorAlert,
              .cleartextPassword, .closeDuringTransfer, .widgetGallery, .about, .updateDialog, nil:
             nil
         }
@@ -300,6 +301,15 @@ extension AppState {
         case .changePassword:
             login.cancelChangePassword()
             _focusedWindow = .login
+        case .anaPassword:
+            anaService.cancelPasswordPrompt()
+            _focusedWindow = nil
+        case .timbuktuLogin:
+            timbuktuService.showAuthModal = false
+            _focusedWindow = nil
+        case .timbuktuFlashNote:
+            timbuktuService.showFlashNoteModal = false
+            _focusedWindow = nil
         case .serverAddress:
             addressDraft.isOpen = false
             addressDraft.error = ""

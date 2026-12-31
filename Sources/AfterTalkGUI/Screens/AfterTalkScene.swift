@@ -251,6 +251,17 @@ struct AfterTalkScene: Scene {
             RemoteFolderBrowserDialog(appState: state).render()
         }
 
+        // Remote windows ask for these too, also while the main window is closed or collapsed.
+        if state.anaService.showPasswordModal {
+            ANAPasswordDialog(appState: state).render()
+        }
+        if state.timbuktuService.showAuthModal {
+            TimbuktuLoginDialog(appState: state).render()
+        }
+        if state.timbuktuService.showFlashNoteModal {
+            TimbuktuFlashNoteDialog(appState: state).render()
+        }
+
         // Global dialogs (shown on top of any screen)
         ServerAddressDialog(state: state).render()
         if state.login.server == nil {

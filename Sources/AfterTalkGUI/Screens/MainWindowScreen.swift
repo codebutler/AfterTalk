@@ -124,9 +124,8 @@ struct MainWindowScreen: Screen {
                 case .chooser:
                     ChooserBodyView(state: state)
                 }
-                // The Chooser and the Network Map both ask for passwords and notes with these.
+                // The Chooser and the Network Map both open these.
                 ANAActionModals(appState: state)
-                TimbuktuActionModals(appState: state)
             }
         }
         .edgeToEdge()

@@ -150,7 +150,7 @@ final class ChooserServers {
 
         let savedOnly = saved.servers.filter { saved in
             switch saved.transportType {
-            case "ethertalk":
+            case "ethertalk", "ltoudp", "tashtalk", "aurp":
                 return !discovered.contains { discoveredServer($0, matchesSaved: saved) }
             case "tcp":
                 return !bonjour.contains { bonjourServer($0, matchesSaved: saved) }
@@ -189,11 +189,33 @@ final class ChooserServers {
     }
 
     private func isAddress(of server: DiscoveredServer, savedIn saved: SavedServer) -> Bool {
-        saved.transportType == "ethertalk" && saved.host == "\(server.network).\(server.node).\(server.socket)"
+        saved.transportType != "tcp" && saved.host == "\(server.network).\(server.node).\(server.socket)"
     }
 
+    /// Whether the server was found on the link that `saved` connects over.
     private func isInterface(of server: DiscoveredServer, savedIn saved: SavedServer) -> Bool {
-        saved.interface == server.interface
+        let interface = server.interface.lowercased()
+        switch saved.transportType {
+        case "ltoudp":
+            guard interface.hasPrefix(LToUDPConstants.interfacePrefix) else { return false }
+            let link = LToUDPConstants.parseSpec(server.interface)
+            return (saved.interface ?? LToUDPConstants.defaultMulticastGroup)
+                == (link?.group ?? LToUDPConstants.defaultMulticastGroup)
+                && saved.port == (link?.port ?? LToUDPConstants.defaultPort)
+        case "tashtalk":
+            guard TashTalkConstants.isTashTalkInterface(server.interface),
+                  let device = TashTalkConstants.parseSpec(server.interface) else { return false }
+            return saved.interface.flatMap(TashTalkConstants.parseSpec) == device
+        case "aurp":
+            guard interface.hasPrefix(AURPConstants.interfacePrefix),
+                  let link = AURPConstants.parseSpec(server.interface) else { return false }
+            return saved.interface?.caseInsensitiveCompare(link.peerHost) == .orderedSame
+                && saved.port == link.peerPort
+        default:
+            break
+        }
+        guard !interface.contains("://") || PeerAppleTalkNode.isPeerInterface(server.interface) else { return false }
+        return saved.interface == server.interface
             || !PeerAppleTalkNode.isPeerInterface(server.interface)
             && (saved.interface == nil || server.interface.isEmpty)
     }

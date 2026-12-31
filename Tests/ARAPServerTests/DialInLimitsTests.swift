@@ -377,6 +377,35 @@ struct DialInLimitsTests {
         await port.close()
     }
 
+    @Test("A running server moves its port between routers, and callers keep their node numbers")
+    func movesBetweenRouters() async throws {
+        func hasPort(_ router: AppleTalkRouter) async -> Bool {
+            await router.snapshot().ports.contains { $0.id == "arap:601" }
+        }
+        let server = ARAPServer(configuration: ARAPServerConfiguration(tcpPort: 0, network: 601))
+        try await server.start()
+        let node = try #require(await server.routerPort.registerSession(sessionID: "s", preferredNode: 40) { _ in })
+            .clientAddress.node
+
+        let shared = AppleTalkRouter(config: AppleTalkRouterConfig(ports: []), ports: [])
+        try await shared.start()
+        await server.attachRouter(shared)
+        #expect(await hasPort(shared))
+        await server.attachRouter(shared)
+        #expect(await server.snapshot().isRunning)
+
+        await server.attachRouter(nil)
+        #expect(await !hasPort(shared))
+        let again = try #require(await server.routerPort.registerSession(sessionID: "t", preferredNode: node) { _ in })
+        #expect(again.clientAddress.node != node, "the first caller still has it")
+
+        await server.attachRouter(shared)
+        #expect(await hasPort(shared))
+        await server.stop()
+        #expect(await !hasPort(shared))
+        await shared.stop()
+    }
+
     #if !os(WASI)
     // MARK: - Sockets
 

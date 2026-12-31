@@ -1745,6 +1745,54 @@ struct KeyboardNavigationTests {
         }
     }
 
+    @Test("Arrow keys select radio buttons in every window's own context")
+    func radioArrowsPerContext() {
+        withHeadlessImGuiContext {
+            let first = ImGui.GetCurrentContext()
+            withHeadlessImGuiContext {
+                let second = ImGui.GetCurrentContext()
+                var radio: Int32 = 0
+                let radioB = Binding(get: { radio }, set: { radio = $0 })
+                @MainActor @UIBuilder func render() -> Void {
+                    Window("Radios", size: ImVec2(300, 200), sizeCondition: .always) {
+                        RadioButtonInt("One", value: radioB, buttonValue: 0)
+                        RadioButtonInt("Two", value: radioB, buttonValue: 1)
+                    }
+                }
+                // As the desktop does: the frame starts in the first context, the window has its own.
+                @MainActor func frame() {
+                    ImGui.SetCurrentContext(first)
+                    KeyboardNavState.shared.beginFrame()
+                    ImGui.SetCurrentContext(second)
+                    ImGui.NewFrame()
+                    render()
+                    ImGui.Render()
+                }
+                for _ in 0..<2 { frame() }
+                UI.injectKeyPress(ImGuiKey_Tab)
+                for _ in 0..<2 { frame() }
+                UI.injectKeyPress(ImGuiKey_DownArrow)
+                for _ in 0..<3 { frame() }
+                #expect(radio == 1)
+            }
+            ImGui.SetCurrentContext(first)
+        }
+    }
+
+    @Test("Letting go of held keys leaves none down")
+    func releaseHeldKeys() {
+        withHeadlessImGuiContext {
+            let io = ImGui.GetIO()
+            io.pointee.AddKeyEvent(ImGuiMod_Super, true)
+            io.pointee.AddKeyEvent(ImGuiKey_LeftSuper, true)
+            runHeadlessFrame {}
+            #expect(io.pointee.KeySuper)
+            CImGui_ReleaseHeldKeys()
+            runHeadlessFrame {}
+            #expect(!io.pointee.KeySuper && !ImGui.IsKeyDown(ImGuiKey_LeftSuper))
+        }
+    }
+
     @Test("Space activates Checkbox, RadioButton, DisclosureTriangle, and focused Button")
     func spaceActivationAcrossWidgets() {
         withHeadlessImGuiContext {

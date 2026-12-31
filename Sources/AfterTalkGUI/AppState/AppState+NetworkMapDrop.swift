@@ -608,10 +608,9 @@ extension AppState {
         }
 
         if let firstURL = externalURLs.first {
-            anaService.copyItemsTargetMachineID = machine.id
             anaService.setCopySource(firstURL)
             anaService.copyItemsErrorText = ""
-            networkMapState.dropANACopyTargetMachineID = machine.id
+            networkMapState.dropANACopyTarget = machine
             networkMapState.showDropANACopyModal = true
             return
         }
@@ -621,10 +620,9 @@ extension AppState {
                 guard let self else { return }
                 switch result {
                 case .success(let staged):
-                    self.anaService.copyItemsTargetMachineID = machine.id
                     self.anaService.setCopySource(staged.url, isStaged: true)
                     self.anaService.copyItemsErrorText = ""
-                    self.networkMapState.dropANACopyTargetMachineID = machine.id
+                    self.networkMapState.dropANACopyTarget = machine
                     self.networkMapState.showDropANACopyModal = true
                 case .failure(let error):
                     self.showError(title: "Could Not Prepare Item", message: PlatinumForm.friendlyError(error))

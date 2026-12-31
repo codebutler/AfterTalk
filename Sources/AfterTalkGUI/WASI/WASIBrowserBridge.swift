@@ -1388,6 +1388,15 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
     case AfterTalkWindowID.changePassword:
         appState.login.cancelChangePassword()
         return true
+    case AfterTalkWindowID.anaPassword:
+        appState.anaService.cancelPasswordPrompt()
+        return true
+    case AfterTalkWindowID.timbuktuLogin:
+        appState.timbuktuService.showAuthModal = false
+        return true
+    case AfterTalkWindowID.timbuktuFlashNote:
+        appState.timbuktuService.showFlashNoteModal = false
+        return true
     case AfterTalkWindowID.volumeSelect:
         appState.dismissVolumeSelect()
         return true

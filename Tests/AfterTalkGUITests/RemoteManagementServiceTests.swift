@@ -130,4 +130,22 @@ struct RemoteManagementServiceTests {
             #expect(folder.lastPathComponent.hasSuffix("-12345678"))
         }
     }
+
+    @Test("What another program changes shows up without a restart, and typed settings stay")
+    func refreshes() async throws {
+        var config = DaemonConfig()
+        config.remoteManagement.authorizedAdmins = [admin("alice"), admin("bob")]
+        let url = try makeConfigURL(config)
+        let service = RemoteManagementService(configURL: url)
+        service.selectedAdminIndex = 1
+        service.lanPort = "9"
+        let carol = admin("carol")
+        try await DaemonConfigStore.update(at: url) {
+            $0.remoteManagement.authorizedAdmins.insert(carol, at: 0)
+        }
+        await service.refresh()
+        #expect(service.authorizedAdmins.map(\.label) == ["carol", "alice", "bob"])
+        #expect(service.selectedAdminIndex == 2)
+        #expect(service.lanPort == "9")
+    }
 }

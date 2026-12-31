@@ -168,6 +168,8 @@ public actor ARAPServer {
 
     private weak var externalRouter: AppleTalkRouter?
     private var ownedRouter: AppleTalkRouter?
+    /// Ports that a router of this server's own joins with `routerPort`.
+    private let bridgePorts: [any RouterPort]
     private let onUpdate: (@Sendable (ARAPServerSnapshot) -> Void)?
 
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
@@ -222,11 +224,57 @@ public actor ARAPServer {
             )
         )
         self.externalRouter = router
+        self.bridgePorts = bridgePorts
         self.onUpdate = onUpdate
         if router == nil && configuration.protocolMode != .ppp {
-            let allPorts: [any RouterPort] = [self.routerPort] + bridgePorts
-            let routerConfig = AppleTalkRouterConfig(ports: allPorts.map(\.config))
-            self.ownedRouter = AppleTalkRouter(config: routerConfig, ports: allPorts)
+            self.ownedRouter = Self.makeOwnRouter(ports: [self.routerPort] + bridgePorts)
+        }
+    }
+
+    private static func makeOwnRouter(ports: [any RouterPort]) -> AppleTalkRouter {
+        AppleTalkRouter(config: AppleTalkRouterConfig(ports: ports.map(\.config)), ports: ports)
+    }
+
+    /// Moves the dial-in port of a running server to another router, or to a router of its own when
+    /// `router` is `nil`. Connected callers stay connected and keep their node numbers.
+    ///
+    /// Call it before a router that is about to stop closes its ports, and not twice at once.
+    public func attachRouter(_ router: AppleTalkRouter?) async {
+        guard isRunning, configuration.protocolMode != .ppp else { return }
+        if let router {
+            guard router !== externalRouter else { return }
+        } else {
+            guard ownedRouter == nil else { return }
+        }
+        let gen = lifecycleGeneration
+
+        let oldOwn = ownedRouter
+        let oldExternal = externalRouter
+        ownedRouter = nil
+        externalRouter = nil
+        await oldOwn?.stop()
+        await oldExternal?.detachPort(id: routerPort.id)
+
+        // `stop()` finds the new router in these properties, and either call then gives up if the
+        // server was stopped in the meantime.
+        if let router, lifecycleGeneration == gen {
+            externalRouter = router
+            do {
+                try await router.attachPort(routerPort)
+                return
+            } catch {
+                guard lifecycleGeneration == gen else { return }
+                externalRouter = nil
+                serverLogger.warning("Dial-in port could not join the router: \(error)")
+            }
+        }
+        guard lifecycleGeneration == gen else { return }
+        let own = Self.makeOwnRouter(ports: [routerPort] + bridgePorts)
+        ownedRouter = own
+        do {
+            try await own.start()
+        } catch {
+            serverLogger.warning("Dial-in port could not start its own router: \(error)")
         }
     }
 

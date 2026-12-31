@@ -659,6 +659,7 @@ final class WASIVirtualEnvironment {
         }
         appState.routerService.onRouterStateChanged = { [weak appState] router in
             appState?.p2pService.attachRouter(router)
+            appState?.arapService.followRouter()
         }
         appState.fileSharingService.onServerStateChanged = { [weak appState] core in
             appState?.p2pService.attachAFPServer(core)

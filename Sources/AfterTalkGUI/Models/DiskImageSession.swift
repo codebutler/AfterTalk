@@ -226,8 +226,8 @@ final class DiskImageSession: Identifiable {
     func navigateInto(_ folder: AFPFileInfo) {
         guard folder.isDirectory else { return }
         directoryStack.append((directoryID: currentDirectoryID, pathComponents: pathComponents))
+        pathComponents += listRows.folderNames(enclosing: folder.nodeID) + [folder.name]
         currentDirectoryID = folder.nodeID
-        pathComponents.append(folder.name)
         selectedNodeIDs.removeAll()
         expandedFolders.removeAll()
         loadCurrentDirectory()
@@ -577,12 +577,17 @@ final class DiskImageSession: Identifiable {
     nonisolated static func writeClassicMacFileLocally(_ file: ClassicMacFile, to localURL: URL) throws {
         try file.dataFork.writeAtomicallyIfSupported(to: localURL)
         try writeLocalMetadata(resourceFork: file.resourceFork, finderInfo: file.finderInfo.data, to: localURL)
+        applyLocalDates(creationDate: file.creationDate, modificationDate: file.modificationDate, to: localURL)
+    }
+
+    /// Gives a local file or folder the dates it had where it came from. A disk that refuses them is
+    /// no reason to fail a finished copy.
+    nonisolated static func applyLocalDates(creationDate: Date?, modificationDate: Date?, to localURL: URL) {
         var attrs: [FileAttributeKey: Any] = [:]
-        if let cr = file.creationDate { attrs[.creationDate] = cr }
-        if let md = file.modificationDate { attrs[.modificationDate] = md }
-        if !attrs.isEmpty {
-            try? FileManager.default.setAttributes(attrs, ofItemAtPath: localURL.path)
-        }
+        if let creationDate { attrs[.creationDate] = creationDate }
+        if let modificationDate { attrs[.modificationDate] = modificationDate }
+        guard !attrs.isEmpty else { return }
+        try? FileManager.default.setAttributes(attrs, ofItemAtPath: localURL.path)
     }
 
     /// AppleDouble companion (`._<name>`) that holds a file's Mac metadata where extended attributes
@@ -636,12 +641,7 @@ final class DiskImageSession: Identifiable {
             try? adData.writeAtomicallyIfSupported(to: sidecarURL)
             #endif
         }
-        var attrs: [FileAttributeKey: Any] = [:]
-        if let cr = creationDate { attrs[.creationDate] = cr }
-        if let md = modificationDate { attrs[.modificationDate] = md }
-        if !attrs.isEmpty {
-            try? FileManager.default.setAttributes(attrs, ofItemAtPath: dirURL.path)
-        }
+        applyLocalDates(creationDate: creationDate, modificationDate: modificationDate, to: dirURL)
     }
 
     nonisolated static func safeLocalName(_ name: String) -> String {

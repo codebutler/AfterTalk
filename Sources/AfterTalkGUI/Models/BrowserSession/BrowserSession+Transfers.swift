@@ -16,17 +16,18 @@ extension BrowserSession {
 
     /// Destination for a server item inside `parentURL`. Characters a local name cannot hold are
     /// replaced ("/" is legal in a Mac name), and an existing item is never reused: the new one is
-    /// numbered instead.
+    /// numbered instead. For a folder that includes the companion its Finder info is stored in.
     nonisolated static func newDownloadURL(
         canonicalRootPath: String,
         parentURL: URL,
-        remoteName: String
+        remoteName: String,
+        isDirectory: Bool = false
     ) throws -> URL {
         try DiskImageSession.resolveSafeExtractionURL(
             canonicalRootPath: canonicalRootPath,
             parentURL: parentURL,
             componentName: LocalNaming.uniqueName(
-                for: DiskImageSession.safeLocalName(remoteName), in: parentURL
+                for: DiskImageSession.safeLocalName(remoteName), in: parentURL, withMetadata: isDirectory
             )
         )
     }
@@ -108,13 +109,14 @@ extension BrowserSession {
                 let targetURL = try Self.newDownloadURL(
                     canonicalRootPath: canonicalRoot,
                     parentURL: destinationDirectoryURL,
-                    remoteName: pair.item.name
+                    remoteName: pair.item.name,
+                    isDirectory: pair.item.isDirectory
                 )
                 if pair.item.isDirectory {
                     dlVisited.insert(pair.item.nodeID)
                     try await Self.downloadDirectoryRecursive(
                         client: client, volumeID: volumeID,
-                        directoryID: pair.item.nodeID,
+                        folder: pair.item,
                         canonicalRoot: canonicalRoot,
                         to: targetURL,
                         depth: 0,
@@ -208,6 +210,9 @@ extension BrowserSession {
             try? FileManager.default.removeItem(at: sidecarURL)
         }
         #endif
+        DiskImageSession.applyLocalDates(
+            creationDate: item.creationDate, modificationDate: item.modificationDate, to: localURL
+        )
     }
 
     /// Upload one or more local files and/or directories recursively into `currentDirectoryID`
@@ -303,6 +308,13 @@ extension BrowserSession {
             return nil
         }
         return result
+    }
+
+    /// Lowercased names of everything in a folder on the server.
+    nonisolated static func remoteNames(
+        client: AFPClient, volumeID: UInt16, directoryID: UInt32
+    ) async throws -> Set<String> {
+        Set(try await client.enumerate(volumeID: volumeID, directoryID: directoryID).map { $0.name.lowercased() })
     }
 
     nonisolated static func uniqueRemoteName(
@@ -576,6 +588,11 @@ extension BrowserSession {
                     onUnpackFinished: onUnpackFinished
                 )
             }
+            // Last, because each new item changes the folder's modification date.
+            await copyLocalMetadata(
+                of: localURL, isDirectory: true, to: remoteDirName,
+                client: client, volumeID: volumeID, directoryID: directoryID
+            )
             return
         }
 
@@ -691,13 +708,29 @@ extension BrowserSession {
             throw error
         }
 
-        if let fiBuffer = PlatformBridge.readXattr(localPath, name: "com.apple.FinderInfo"),
-           fiBuffer.count == 32 {
-            let finderInfo = FinderInfo(data: fiBuffer)
-            try? await client.setFileDirParams(
-                volumeID: volumeID, directoryID: directoryID, path: remoteFileName, finderInfo: finderInfo
-            )
-        }
+        await copyLocalMetadata(
+            of: localURL, isDirectory: false, to: remoteFileName,
+            client: client, volumeID: volumeID, directoryID: directoryID
+        )
+    }
+
+    /// Gives an uploaded item the Finder info and dates of the local one. The contents are safely on
+    /// the server by then, so a server that refuses these does not fail the upload.
+    nonisolated private static func copyLocalMetadata(
+        of localURL: URL, isDirectory: Bool, to name: String,
+        client: AFPClient, volumeID: UInt16, directoryID: UInt32
+    ) async {
+        let finderInfo = PlatformBridge.readXattr(localURL.path, name: ClassicMacMetadata.finderInfo)
+            .flatMap { $0.count == 32 ? FinderInfo(data: $0, isDirectory: isDirectory) : nil }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: localURL.path)
+        let modified = attributes?[.modificationDate] as? Date
+        // Where a disk keeps no creation date, some systems report when the copy on it was made.
+        let created = [attributes?[.creationDate] as? Date, modified].compactMap { $0 }.min()
+        guard finderInfo != nil || modified != nil || created != nil else { return }
+        try? await client.setFileDirParams(
+            volumeID: volumeID, directoryID: directoryID, path: name, finderInfo: finderInfo,
+            creationDate: created, modificationDate: modified
+        )
     }
 
     nonisolated static let maxRecursionDepth = 64
@@ -733,7 +766,7 @@ extension BrowserSession {
     nonisolated private static func downloadDirectoryRecursive(
         client: AFPClient,
         volumeID: UInt16,
-        directoryID: UInt32,
+        folder: AFPFileInfo,
         canonicalRoot: String,
         to localURL: URL,
         depth: Int,
@@ -748,19 +781,21 @@ extension BrowserSession {
         try Task.checkCancellation()
         try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
 
+        let directoryID = folder.nodeID
         let contents = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
         for item in contents {
             try Task.checkCancellation()
             let itemURL = try newDownloadURL(
                 canonicalRootPath: canonicalRoot,
                 parentURL: localURL,
-                remoteName: item.name
+                remoteName: item.name,
+                isDirectory: item.isDirectory
             )
             if item.isDirectory {
                 guard visited.insert(item.nodeID).inserted else { continue }
                 try await downloadDirectoryRecursive(
                     client: client, volumeID: volumeID,
-                    directoryID: item.nodeID, canonicalRoot: canonicalRoot,
+                    folder: item, canonicalRoot: canonicalRoot,
                     to: itemURL, depth: depth + 1, visited: &visited,
                     totalBytes: totalBytes, doneBytes: &doneBytes,
                     onStatus: onStatus
@@ -781,6 +816,11 @@ extension BrowserSession {
                 onStatus(itemName, doneBytes, totalBytes)
             }
         }
+        // Last, because each new item changes the folder's modification date.
+        DiskImageSession.applyLocalDirectoryMetadata(
+            at: localURL, finderInfo: folder.finderInfo,
+            creationDate: folder.creationDate, modificationDate: folder.modificationDate
+        )
     }
 
 }

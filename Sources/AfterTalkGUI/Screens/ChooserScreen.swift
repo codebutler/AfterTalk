@@ -799,8 +799,7 @@ struct ChooserBodyView: Screen {
             ana.requestInventory(for: machine, useHelper: useHelper(for: machine))
         }
         MenuItem("Message...") { [self] in
-            ana.messageBodyDraft = ""
-            ana.showSendMessageModal = true
+            ana.openMessageDialog(for: machine)
         }
         MenuItem("Announce / Talk...") { [self] in
             ana.audioController.open(for: machine)
@@ -812,10 +811,7 @@ struct ChooserBodyView: Screen {
             if machine.isScreenLocked {
                 ana.setScreenLocked(for: machine, locked: false, message: "", useHelper: useHelper(for: machine))
             } else {
-                ana.lockMessageDraft = machine.curtainMessage.isEmpty
-                    ? "Eyes on the front of the room."
-                    : machine.curtainMessage
-                ana.showLockModal = true
+                ana.openLockDialog(for: machine)
             }
         }
         Separator()
@@ -823,8 +819,7 @@ struct ChooserBodyView: Screen {
             ana.openCopyItemsModal(for: machine)
         }
         MenuItem("Open Application...") { [self] in
-            ana.launchAppDraft = "SimpleText"
-            ana.showLaunchAppModal = true
+            ana.openLaunchDialog(for: machine)
         }
         MenuItem("Quit Applications...") { [self] in
             ana.openQuitAppsModal(for: machine)
@@ -837,16 +832,13 @@ struct ChooserBodyView: Screen {
         }
         Separator()
         MenuItem("Sleep Computer...") { [self] in
-            ana.pendingPowerAction = .sleep
-            ana.showPowerConfirmModal = true
+            ana.confirmPowerAction(.sleep, for: machine)
         }
         MenuItem("Restart Computer...") { [self] in
-            ana.pendingPowerAction = .restart
-            ana.showPowerConfirmModal = true
+            ana.confirmPowerAction(.restart, for: machine)
         }
         MenuItem("Shut Down Computer...") { [self] in
-            ana.pendingPowerAction = .shutDown
-            ana.showPowerConfirmModal = true
+            ana.confirmPowerAction(.shutDown, for: machine)
         }
     }
 
