@@ -4,7 +4,7 @@
 // Common formatting utilities for sizes, dates, and strings
 
 #if os(WASI)
-public import FoundationEssentials
+import FoundationEssentials
 #else
 public import Foundation
 #endif
