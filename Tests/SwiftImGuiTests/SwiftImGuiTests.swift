@@ -1727,6 +1727,36 @@ struct KeyboardNavigationTests {
         }
     }
 
+    @Test("Tab then Return in an alert presses the safe button, not the one before it")
+    func firstTabGoesToTheFocusedFirstButton() {
+        withHeadlessImGuiContext {
+            var deleteCount = 0
+            var cancelCount = 0
+            var opens = true
+            let trigger = Binding(get: { opens }, set: { opens = $0 })
+
+            @MainActor @UIBuilder func renderDialog() -> Void {
+                Window("AlertOwner", size: ImVec2(320, 140), sizeCondition: .always) {
+                    OpenPopupTrigger("Alert", trigger: trigger)
+                    PopupModal("Alert") {
+                        DialogButtonBar(trailing: [
+                            DialogButton("Delete") { deleteCount += 1 },
+                            DialogButton("Cancel", isDefault: true, isFocusedFirst: true) { cancelCount += 1 },
+                        ])
+                    }
+                }
+            }
+
+            for _ in 0..<4 { runHeadlessFrame(renderDialog) }
+            UI.injectKeyPress(ImGuiKey_Tab)
+            for _ in 0..<2 { runHeadlessFrame(renderDialog) }
+            UI.injectKeyPress(ImGuiKey_Enter)
+            runHeadlessFrame(renderDialog)
+            #expect(deleteCount == 0)
+            #expect(cancelCount == 1)
+        }
+    }
+
     @Test("Escape and Cmd+. dismiss PopupModal and trigger Escape KeyboardShortcut")
     func escapeAndCmdPeriodDismissal() {
         withHeadlessImGuiContext {

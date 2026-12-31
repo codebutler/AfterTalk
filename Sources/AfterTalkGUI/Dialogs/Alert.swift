@@ -51,7 +51,7 @@ struct Alert {
     var dismissTitle: String { action == nil ? "OK" : "Cancel" }
 
     var buttons: [DialogButton] {
-        let dismissButton = DialogButton(dismissTitle, minWidth: 80, isDefault: true, action: dismiss)
+        let dismissButton = DialogButton(dismissTitle, minWidth: 80, isDefault: true, isFocusedFirst: true, action: dismiss)
         guard let action else { return [dismissButton] }
         return [
             DialogButton(action.title, minWidth: 80, enabled: action.isEnabled, action: action.perform),
