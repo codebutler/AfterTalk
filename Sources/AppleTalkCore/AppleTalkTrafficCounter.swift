@@ -269,15 +269,21 @@ public final class AppleTalkInterfaceTrafficRegistry: @unchecked Sendable {
     /// Shared singleton registry.
     public static let shared = AppleTalkInterfaceTrafficRegistry()
 
-    private static let maxTrackedInterfaces = 32
+    /// Most interfaces tracked at once. One more replaces the interface that has been quiet longest.
+    static let maxTrackedInterfaces = 32
     private let lock = FrameDeviceLock()
     private var trackersByInterface: [String: AppleTalkTrafficTracker] = [:]
+    /// When each tracked interface last recorded a packet, as a value of ``recordCount``.
+    private var lastRecordByInterface: [String: UInt64] = [:]
+    /// Number of records so far, used as a clock to order the interfaces by last use.
+    private var recordCount: UInt64 = 0
     /// Dedicated tracker for cross-fabric unicast flows forwarded by `AppleTalkRouter`
     /// (e.g. LocalTalk <-> EtherTalk, EtherTalk <-> P2P Peer, ARAP <-> EtherTalk, AURP <-> EtherTalk).
     private let routedFlowTracker = AppleTalkTrafficTracker()
     private var globalObserver: (@Sendable () -> Void)?
 
-    private init() {}
+    /// The app uses ``shared``; tests make their own.
+    init() {}
 
     /// Installs or clears an optional lightweight callback invoked whenever any tracked
     /// interface or cross-fabric router flow records a DDP packet.
@@ -305,15 +311,25 @@ public final class AppleTalkInterfaceTrafficRegistry: @unchecked Sendable {
         return String(slice).lowercased()
     }
 
-    /// Returns (or creates, up to `maxTrackedInterfaces`) the tracker for `interface`.
+    /// Returns (or creates) the tracker that records a packet on `interface`.
+    ///
+    /// When `maxTrackedInterfaces` are tracked already, a new interface takes the place of the one
+    /// that has been quiet longest. Otherwise an app that had opened many tunnels and ports over
+    /// time would never show traffic on the ones it opens later.
     private func tracker(for interface: String) -> AppleTalkTrafficTracker? {
         let key = Self.normalizedInterfaceKey(interface)
         guard !key.isEmpty else { return nil }
         return lock.withLock {
+            recordCount &+= 1
+            lastRecordByInterface[key] = recordCount
             if let existing = trackersByInterface[key] {
                 return existing
             }
-            guard trackersByInterface.count < Self.maxTrackedInterfaces else { return nil }
+            if trackersByInterface.count >= Self.maxTrackedInterfaces,
+               let quietest = lastRecordByInterface.min(by: { $0.value < $1.value })?.key {
+                trackersByInterface[quietest] = nil
+                lastRecordByInterface[quietest] = nil
+            }
             let created = AppleTalkTrafficTracker()
             if let obs = globalObserver {
                 created.setPacketObserver(obs)
@@ -406,6 +422,7 @@ public final class AppleTalkInterfaceTrafficRegistry: @unchecked Sendable {
     public func resetForTesting() {
         lock.withLock {
             trackersByInterface.removeAll()
+            lastRecordByInterface.removeAll()
         }
         routedFlowTracker.reset()
     }

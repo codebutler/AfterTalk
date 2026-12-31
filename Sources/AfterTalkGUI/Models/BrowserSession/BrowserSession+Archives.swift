@@ -343,6 +343,7 @@ extension BrowserSession {
                 prefix: [String],
                 depth: Int,
                 visited: inout Set<UInt32>,
+                takenPaths: inout Set<String>,
                 append: (MacZipEntry) throws -> Void,
                 totalBytes: Int64,
                 doneBytes: inout Int64
@@ -351,11 +352,12 @@ extension BrowserSession {
                     throw BrowserTransferError.maxDepthExceeded
                 }
                 try Task.checkCancellation()
-                let safeName = DiskImageSession.safeLocalName(item.name)
-                let components = prefix + [safeName]
+                if item.isDirectory, !visited.insert(item.nodeID).inserted { return }
+                let components = LocalNaming.uniquePath(
+                    for: DiskImageSession.safeLocalName(item.name), in: prefix, taken: &takenPaths
+                )
 
                 if item.isDirectory {
-                    guard visited.insert(item.nodeID).inserted else { return }
                     try append(MacZipEntry(
                         pathComponents: components,
                         isDirectory: true,
@@ -371,6 +373,7 @@ extension BrowserSession {
                             prefix: components,
                             depth: depth + 1,
                             visited: &visited,
+                            takenPaths: &takenPaths,
                             append: append,
                             totalBytes: totalBytes,
                             doneBytes: &doneBytes
@@ -422,6 +425,7 @@ extension BrowserSession {
             let writer = try MacZipFileWriter(destination: localURL)
             #endif
             var collectVisited: Set<UInt32> = []
+            var takenPaths: Set<String> = []
             var doneBytes: Int64 = 0
             for pair in pairs {
                 try await collectEntries(
@@ -430,6 +434,7 @@ extension BrowserSession {
                     prefix: [],
                     depth: 0,
                     visited: &collectVisited,
+                    takenPaths: &takenPaths,
                     append: { try writer.append($0) },
                     totalBytes: max(1, totalBytes),
                     doneBytes: &doneBytes
