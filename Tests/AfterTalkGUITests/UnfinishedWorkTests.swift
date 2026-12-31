@@ -32,19 +32,6 @@ struct UnfinishedWorkTests {
         Issue.record("Timed out")
     }
 
-    /// Runs `body` and puts the app's saved settings back afterwards.
-    private func keepingSettings(_ body: () async throws -> Void) async throws {
-        let defaults = UserDefaults.standard
-        let saved = defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("AfterTalkGUI.") }
-        defer {
-            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("AfterTalkGUI.") && saved[key] == nil {
-                defaults.removeObject(forKey: key)
-            }
-            for (key, value) in saved { defaults.set(value, forKey: key) }
-        }
-        try await body()
-    }
-
     // MARK: - Uploads
 
     @Test("A stopped upload leaves nothing on the server", arguments: [false, true])

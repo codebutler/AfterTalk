@@ -21,7 +21,7 @@ public enum MCPServerFactory {
         transportDescription: String = "stdio",
         clientNameOverride: String? = nil
     ) async -> (server: Server, eventTask: Task<Void, Never>) {
-        let config = backend.configuration
+        let config = backend.standalone.configuration
         let capabilities = Server.Capabilities(
             logging: .init(),
             prompts: .init(listChanged: true),
@@ -173,10 +173,10 @@ public enum MCPServerFactory {
             }
         )
         await MCPResourceRegistrar.registerAll(on: server, backend: backend)
-        await MCPPromptRegistrar.registerAll(on: server, backend: backend)
+        await MCPPromptRegistrar.registerAll(on: server)
 
         // Fan out live MCPEventBus notifications to this MCP server session.
-        let eventBus = backend.eventBus
+        let eventBus = backend.standalone.eventBus
         let eventTask = Task { [weak server] in
             let (_, stream) = await eventBus.subscribe()
             for await event in stream {
