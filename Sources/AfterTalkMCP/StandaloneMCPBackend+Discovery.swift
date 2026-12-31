@@ -134,8 +134,15 @@ extension StandaloneMCPBackend {
 
         // 4. AppleTalk NBP / InterPoll
         if lowerType != "bonjour" && lowerType != "slp" && lowerType != "tcp" && lowerType != "p2p" {
-            if let tx = try? resolveAppleTalkTransport(transport),
-               let opened = try? await openDatagramIO(transport: tx, replySocket: 0x20) {
+            let opened: OpenedAppleTalkIO?
+            do {
+                opened = try await openDatagramIO(transport: resolveAppleTalkTransport(transport), replySocket: 0x20)
+            } catch {
+                // The other searches are still useful, unless the caller asked for this network.
+                guard transport == nil else { throw error }
+                opened = nil
+            }
+            if let opened {
                 do {
                     let effectiveType = gamesOnly ? "=" : (nbpType ?? "AFPServer")
                     let effectiveObject = nbpObject ?? "="
@@ -325,14 +332,7 @@ extension StandaloneMCPBackend {
             }
             let tx = try resolveAppleTalkTransport(txSpec)
             let runtimeMode: RuntimeMode = configuration.useXPC ? .xpc : .standalone
-            let iface: String
-            switch tx {
-            case .etherTalk(let i): iface = i
-            case .ltoUDP(let g, let p): iface = LToUDPConstants.interfaceString(group: g, port: p)
-            case .tashTalk(let dev): iface = TashTalkConstants.interfaceString(device: dev)
-            case .aurp(let h, let p, let lp): iface = AURPConstants.interfaceString(peerHost: h, peerPort: p, localPort: lp)
-            default: iface = NetworkInterfaces.defaultEthernetInterface()
-            }
+            let iface = tx.appleTalkInterface ?? NetworkInterfaces.defaultEthernetInterface()
 
             var net: UInt16?
             var nd: UInt8?

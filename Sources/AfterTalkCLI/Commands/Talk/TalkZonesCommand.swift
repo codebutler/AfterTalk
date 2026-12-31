@@ -32,7 +32,7 @@ extension TalkCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            let transport = parent.resolveTransport()
+            let transport = try parent.resolveTransport()
             let opened = try await AppleTalkDatagramOpener.open(
                 transport: transport,
                 mode: parent.root.globalOptions.mode,

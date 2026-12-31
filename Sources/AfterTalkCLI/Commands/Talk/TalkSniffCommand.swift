@@ -55,7 +55,7 @@ extension TalkCommand {
                 allowedProtocols = []
             }
 
-            let transport = parent.resolveTransport()
+            let transport = try parent.resolveTransport()
             let timeFormatter = DateFormatter()
             timeFormatter.dateFormat = "HH:mm:ss.SSS"
 

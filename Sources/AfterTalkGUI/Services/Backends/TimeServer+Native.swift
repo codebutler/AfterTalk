@@ -91,17 +91,9 @@ extension TimeServerService {
         let timeLordIO: (any AppleTalkDatagramIO)?
         if startTimeLord {
             do {
-                let transport = try AppleTalkDatagramOpener.resolveTransport(interface: effectiveInterface)
-                let mode: RuntimeMode
-                #if os(macOS)
-                mode = useXPC ? .xpc : .standalone
-                #else
-                _ = useXPC
-                mode = .standalone
-                #endif
-                timeLordIO = try AppleTalkDatagramOpener.make(
-                    transport: transport,
-                    mode: mode,
+                timeLordIO = try PlatformBridge.makeAppleTalkIO(
+                    interface: effectiveInterface,
+                    useXPC: useXPC,
                     replySocket: serviceConfig.resolvedTimeLordSocket,
                     isServerNode: true
                 ).io

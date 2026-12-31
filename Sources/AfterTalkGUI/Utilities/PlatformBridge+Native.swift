@@ -129,18 +129,7 @@ extension PlatformBridge {
     }
 
     static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
-        let mode: RuntimeMode
-        #if os(macOS)
-        mode = useXPC ? .xpc : .standalone
-        #else
-        _ = useXPC
-        mode = .standalone
-        #endif
-        if let transport = try? AppleTalkDatagramOpener.resolveTransport(interface: interface),
-           let built = try? AppleTalkDatagramOpener.make(transport: transport, mode: mode, replySocket: replySocket) {
-            return built.io
-        }
-        return LocalAppleTalkService()
+        (try? makeAppleTalkIO(interface: interface, useXPC: useXPC, replySocket: replySocket).io) ?? LocalAppleTalkService()
     }
 
     nonisolated static func validateTCPUDPAddress(_ host: String) -> String? {
@@ -157,60 +146,15 @@ extension PlatformBridge {
         for selection: ServerSelection,
         localNode: UInt8,
         useXPC: Bool
-    ) -> any AFPTransport {
-        switch selection.transport {
-        case .etherTalk(let interface, let address):
-            return AppleTalkTransport(
-                interface: interface,
-                serverSLS: address,
-                localNode: localNode,
-                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                    #if os(macOS)
-                    if useXPC { return XPCDDPDatagramIO() }
-                    #endif
-                    return LocalAppleTalkService()
-                }
-            )
-        case .ltoUDP(let group, let port, let address):
-            return AppleTalkTransport(
-                interface: LToUDPConstants.interfaceString(group: group, port: port),
-                serverSLS: address,
-                localNode: localNode,
-                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                    LToUDPService(group: group, port: port)
-                }
-            )
-        case .tashTalk(let device, let address):
-            return AppleTalkTransport(
-                interface: TashTalkConstants.interfaceString(device: device),
-                serverSLS: address,
-                localNode: localNode,
-                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                    TashTalkService(devicePath: device)
-                }
-            )
-        case .aurp(let peerHost, let peerPort, let localPort, let address):
-            return AppleTalkTransport(
-                interface: AURPConstants.interfaceString(
-                    peerHost: peerHost,
-                    peerPort: peerPort,
-                    localPort: localPort
-                ),
-                serverSLS: address,
-                localNode: localNode,
-                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                    AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-                }
-            )
-        case .tcp(let host, let port):
-            #if os(macOS)
-            return useXPC
-                ? DSITransport(frameTransport: XPCDSIFrameTransport(host: host, port: port))
-                : DSITransport(host: host, port: port)
-            #else
-            return DSITransport(host: host, port: port)
-            #endif
-        }
+    ) throws -> any AFPTransport {
+        let network = selection.transport.network
+        // Only EtherTalk takes the node number from Settings. The other networks find a free one.
+        let node: UInt8? = if case .etherTalk = network { localNode } else { nil }
+        return try makeServiceFactory(mode: RuntimeMode(useXPC: useXPC)).createTransport(
+            transport: network,
+            serverAddress: selection.transport.address,
+            localNode: node
+        )
     }
 
     static func drainShutdownCleanup(_ work: @escaping @Sendable () async -> Void) {

@@ -205,8 +205,8 @@ struct DialInCLIOptions: ParsableArguments {
 
         // If parent --ltoudp or --interface was explicitly given without --bridge-port, bridge it as non-seed.
         if extraPorts.isEmpty && resolvedMode != .ppp {
-            if parent.ltoudp || parent.ltoudpGroup != nil {
-                let endpoint = parent.ltoudpGroup ?? "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
+            if parent.link.ltoudp || parent.link.ltoudpGroup != nil {
+                let endpoint = parent.link.ltoudpGroup ?? "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
                 let cfg = RouterPortConfig(
                     id: "ltoudp",
                     kind: .ltoUDP,
@@ -214,7 +214,7 @@ struct DialInCLIOptions: ParsableArguments {
                     seedMode: .nonSeed
                 )
                 extraPorts.append(LToUDPRouterPort(config: cfg))
-            } else if let iface = parent.interface, !iface.isEmpty {
+            } else if let iface = parent.link.interface, !iface.isEmpty {
                 if UDPEthernetSpec.isUDPEthernetInterface(iface) {
                     let cfg = RouterPortConfig(
                         id: iface,

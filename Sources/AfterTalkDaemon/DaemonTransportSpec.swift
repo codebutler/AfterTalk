@@ -7,6 +7,7 @@
 
 import Foundation
 #if !os(WASI)
+import AFPSession
 public import AppleTalkCore
 public import Shared
 #endif
@@ -94,72 +95,74 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
         return decode(from: value)
     }
 
-    /// Resolves this transport specification to an AfterTalk ``Shared/NetworkTransport``.
+    /// The network that these settings name, and the server's AppleTalk address if `host` is one.
+    ///
+    /// `type` decides. Without it the first setting that only one network has does, then the form of
+    /// `host`, then the defaults. The settings are read as the `aft` options with those names are
+    /// (``AFPSession/AppleTalkDatagramOpener``). `defaultInterface` is left out when it belongs to another network.
+    /// - Throws: ``DaemonError/invalidArgument(_:)`` when a setting can't be read or is missing.
     public func resolveNetworkTransport(
         defaultInterface: String? = nil,
         defaultTransportType: String? = nil
     ) throws -> (transport: Shared.NetworkTransport, serverAddress: AppleTalkAddress?) {
-        let inferredType: String
-        if let explicit = type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !explicit.isEmpty {
-            inferredType = explicit
-        } else if let aurp = aurpPeer, !aurp.isEmpty {
-            inferredType = "aurp"
-        } else if let serial = serialDevice, !serial.isEmpty {
-            inferredType = "tashtalk"
-        } else if let group = ltoudpGroup, !group.isEmpty {
-            inferredType = "ltoudp"
-        } else if let iface = interface, UDPEthernetSpec.isUDPEthernetInterface(iface) {
-            inferredType = "ethertalk"
-        } else if let h = host, !h.isEmpty {
-            inferredType = NetworkInterfaces.detectTransport(from: h)
-        } else if let def = defaultTransportType?.lowercased(), !def.isEmpty {
-            inferredType = def
+        typealias Opener = AppleTalkDatagramOpener
+        let host = Opener.given(host), aurpPeer = Opener.given(aurpPeer), serialDevice = Opener.given(serialDevice)
+        let ltoudpGroup = Opener.given(ltoudpGroup), interface = Opener.given(interface)
+        let defaultInterface = Opener.given(defaultInterface)
+        let named = interface.flatMap(Opener.network(ofInterface:))
+        let defaultNamed = defaultInterface.flatMap(Opener.network(ofInterface:))
+
+        var kind = if let type = Opener.given(type) {
+            type.lowercased()
+        } else if aurpPeer != nil {
+            "aurp"
+        } else if serialDevice != nil {
+            "tashtalk"
+        } else if ltoudpGroup != nil {
+            "ltoudp"
+        } else if let named {
+            named
+        } else if let host {
+            // An AppleTalk address doesn't say which AppleTalk network it is on.
+            NetworkInterfaces.detectTransport(from: host) == "tcp"
+                ? "tcp" : (interface == nil ? defaultNamed : nil) ?? "ethertalk"
         } else {
-            inferredType = "ethertalk"
+            Opener.given(defaultTransportType)?.lowercased() ?? (interface == nil ? defaultNamed : nil) ?? "ethertalk"
         }
+        if kind == "appletalk" { kind = "ethertalk" }
+        // An interface that names no network is an Ethernet interface, or a bare LToUDP group.
+        let chosen = interface ?? ((defaultNamed ?? "ethertalk") == kind ? defaultInterface : nil)
 
-        let parsedAddress: AppleTalkAddress? = host.flatMap { try? AddressParser.parseAddress($0) }
-
-        switch inferredType {
-        case "tcp":
-            guard let host, !host.isEmpty else {
-                throw DaemonError.invalidArgument("TCP transport requires 'host'.")
+        let transport: Shared.NetworkTransport
+        do {
+            switch kind {
+            case "tcp":
+                guard let host else { throw DaemonError.invalidArgument("TCP transport requires 'host'.") }
+                return (.tcp(host: host, port: port ?? 548), nil)
+            case "ethertalk":
+                transport = try Opener.resolveTransport(interface: chosen, transport: kind)
+            case "ltoudp":
+                transport = try Opener.resolveTransport(interface: chosen, ltoudpGroup: ltoudpGroup, transport: kind)
+            case "aurp":
+                let peer = chosen.flatMap { Opener.network(ofInterface: $0) == nil ? nil : $0 }
+                guard aurpPeer != nil || peer != nil else {
+                    throw DaemonError.invalidArgument("AURP transport requires 'aurp_peer' (host[:port]).")
+                }
+                transport = try Opener.resolveTransport(
+                    interface: peer, aurp: aurpPeer, aurpLocalPort: aurpLocalPort, transport: kind
+                )
+            case "tashtalk":
+                let device = chosen.flatMap { Opener.network(ofInterface: $0) == nil ? nil : $0 }
+                transport = try Opener.resolveTransport(interface: device, serialDevice: serialDevice, transport: kind)
+            default:
+                throw DaemonError.invalidArgument(
+                    "Unsupported transport type '\(kind)'. Expected tcp, ethertalk, ltoudp, aurp, or tashtalk."
+                )
             }
-            return (.tcp(host: host, port: port ?? 548), nil)
-
-        case "ethertalk", "appletalk":
-            let iface = interface ?? defaultInterface ?? NetworkInterfaces.defaultEthernetInterface()
-            return (.etherTalk(interface: iface), parsedAddress)
-
-        case "ltoudp":
-            if let spec = ltoudpGroup, let parsed = LToUDPConstants.parseSpec(spec) {
-                return (.ltoUDP(group: parsed.group, port: parsed.port), parsedAddress)
-            }
-            return (.ltoUDP(), parsedAddress)
-
-        case "aurp":
-            guard let aurpSpec = aurpPeer, let parsed = AURPConstants.parseSpec(aurpSpec) else {
-                throw DaemonError.invalidArgument("AURP transport requires 'aurp_peer' (host[:port]).")
-            }
-            return (
-                .aurp(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: aurpLocalPort ?? AURPConstants.defaultPort
-                ),
-                parsedAddress
-            )
-
-        case "tashtalk":
-            let dev = serialDevice?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let device = dev.isEmpty || TashTalkConstants.isAutoSpec(dev)
-                ? TashTalkConstants.autoDeviceToken
-                : (TashTalkConstants.parseSpec(dev) ?? dev)
-            return (.tashTalk(device: device), parsedAddress)
-
-        default:
-            throw DaemonError.invalidArgument("Unsupported transport type '\(inferredType)'. Expected tcp, ethertalk, ltoudp, aurp, or tashtalk.")
+        } catch let error as ServiceFactoryError {
+            throw DaemonError.invalidArgument(error.localizedDescription)
         }
+        return (transport, host.flatMap { try? AddressParser.parseAddress($0) })
     }
     #endif
 }

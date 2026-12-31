@@ -64,7 +64,7 @@ extension AppState: LoginHost {
     }
 
     /// Construct the appropriate `AFPTransport` for `selection` honoring XPC helper settings.
-    func makeAFPTransport(for selection: ServerSelection) -> any AFPTransport {
+    func makeAFPTransport(for selection: ServerSelection) throws -> any AFPTransport {
         let useXPC: Bool = {
             switch selection.transport {
             case .etherTalk(let iface, _): return shouldUseHelper(forInterface: iface)
@@ -72,7 +72,7 @@ extension AppState: LoginHost {
             case .tcp: return shouldUseHelper(forInterface: nil)
             }
         }()
-        return PlatformBridge.makeAFPTransport(
+        return try PlatformBridge.makeAFPTransport(
             for: selection,
             localNode: links.localNodeNumber,
             useXPC: useXPC

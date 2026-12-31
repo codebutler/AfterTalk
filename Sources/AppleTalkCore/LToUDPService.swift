@@ -83,7 +83,7 @@ public enum LToUDPConstants {
         guard !body.isEmpty else {
             return (defaultMulticastGroup, defaultPort)
         }
-        let parts = body.split(separator: ":", maxSplits: 1)
+        let parts = body.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         let host = String(parts[0])
         guard isIPv4Literal(host) else { return nil }
         if parts.count == 2 {

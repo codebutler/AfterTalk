@@ -26,49 +26,13 @@ struct PrintCommand: AsyncParsableCommand {
 
     @OptionGroup var root: AFTCommand
 
-    @Option(name: [.short, .long], help: "Ethernet interface (default: system default route)")
-    var interface: String?
-
-    @Flag(name: .long, help: "Use zero-privilege LocalTalk over UDP (239.192.76.84:1954)")
-    var ltoudp: Bool = false
-
-    @Option(name: .long, help: "LToUDP multicast group[:port] (default: 239.192.76.84:1954)")
-    var ltoudpGroup: String?
-
-    @Option(name: .long, help: "AURP tunnel peer host[:port] (default port: 387)")
-    var aurp: String?
-
-    @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
-    var aurpLocalPort: UInt16 = AURPConstants.defaultPort
-
-    @Option(name: .long, help: "TashTalk USB serial device path (e.g. /dev/cu.usbserial-... or /dev/ttyUSB0)")
-    var serialDevice: String?
+    @OptionGroup var link: AppleTalkLinkOptions
 
     @Option(name: .long, help: "Transport: ethertalk, ltoudp, tashtalk, aurp, or lpr (serve only)")
     var transport: String?
 
-    func resolveInterface() -> String {
-        if let explicit = interface, !explicit.isEmpty {
-            return explicit
-        }
-        return NetworkInterfaces.defaultEthernetInterface()
-    }
-
     func openDatagramIO(replySocket: UInt8, isServerNode: Bool = false) async throws -> (io: any AppleTalkDatagramIO, interfaceName: String) {
-        let resolved: NetworkTransport
-        do {
-            resolved = try AppleTalkDatagramOpener.resolveTransport(
-                interface: interface,
-                ltoudp: ltoudp,
-                ltoudpGroup: ltoudpGroup,
-                aurp: aurp,
-                aurpLocalPort: aurpLocalPort,
-                serialDevice: serialDevice,
-                transport: transport
-            )
-        } catch {
-            throw ValidationError(error.localizedDescription)
-        }
+        let resolved = try link.resolve(transport: transport)
         let opened = try await AppleTalkDatagramOpener.open(
             transport: resolved,
             mode: root.globalOptions.mode,

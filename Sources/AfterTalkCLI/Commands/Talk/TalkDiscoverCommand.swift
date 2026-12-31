@@ -97,7 +97,7 @@ extension TalkCommand {
                 all: all || games,
                 timeout: timeout
             )
-            let transport = parent.resolveTransport()
+            let transport = try parent.resolveTransport()
             let (interfaceLabel, interfaceSpec, io) = try makeDiscoveryIO(for: transport)
 
             try await io.open(interface: interfaceSpec, promiscuous: true)

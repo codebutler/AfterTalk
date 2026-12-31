@@ -46,9 +46,9 @@ Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share
 
 | Flag | Description |
 | --- | --- |
-| `-i, --interface <iface>` | Wired Ethernet interface (such as `en0`, `eth0`, `vmenet0`). |
+| `-i, --interface <iface>` | Wired Ethernet interface (such as `en0`, `eth0`, `vmenet0`). Without it, EtherTalk uses the default Ethernet interface. |
 | `--ltoudp` | Use zero-privilege LocalTalk over UDP multicast (`239.192.76.84:1954`). |
-| `--ltoudp-group <group[:port]>` | Custom LocalTalk over UDP multicast group and port. |
+| `--ltoudp-group <group[:port]>` | Custom LocalTalk over UDP multicast group and port. Selects LocalTalk over UDP without `--ltoudp`. |
 | `--serial-device <path\|auto>` | TashTalk USB LocalTalk serial device (for example `/dev/cu.usbserial-...`, `/dev/ttyUSB0`, or `auto` for v2 Self-ID auto-discovery). |
 | `--aurp <host[:port]>` | Tunnel AppleTalk over AURP (RFC 1504, default UDP port `387`). |
 | `--aurp-local-port <port>` | Local UDP port for AURP peering (default `387`). |
@@ -103,7 +103,7 @@ Connect to classic AFP 1.1–3.2 servers, share local folders, change AFP user p
 
 Open an interactive AFP prompt or execute a single command and exit.
 
-- **Connection:** `-H, --host <host|net.node.socket>` (required), `-p, --port <548>`, `--transport`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <239.192.76.84>`, `--ltoudp-port <1954>`, `--serial-device`, `--aurp`, `--local-node`
+- **Connection:** `-H, --host <host|net.node.socket>` (required), `-p, --port <548>`, `--transport`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <group[:port]>`, `--ltoudp-port <1954>`, `--serial-device`, `--aurp`, `--aurp-local-port`, `--local-node`
 - **Authentication:** `-u, --user <name>`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `-g, --guest`, `--uam <guest|cleartext|randnum|2way|dhcast128|dhx2>`. If a server accepts passwords only unencrypted, `aft` does not send yours unless you pass `--uam cleartext`.
 - **Volume & execution:** `-v, --volume <name>`, `--list-volumes`, `-c, --command <cmd>`, `--read-only`
 
