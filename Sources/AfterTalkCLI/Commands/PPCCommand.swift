@@ -147,27 +147,27 @@ struct PPCCommand: AsyncParsableCommand {
                 mode: parent.root.globalOptions.mode,
                 replySocket: replySocket
             )
-            defer { await io.close() }
+            try await withCleanup({ await io.close() }) {
+                let hosts = try await PPCClient.discoverHosts(
+                    io: io,
+                    localAddress: localAddr,
+                    replySocket: replySocket,
+                    zone: tx.zone,
+                    timeout: .seconds(max(0.5, tx.timeout))
+                )
 
-            let hosts = try await PPCClient.discoverHosts(
-                io: io,
-                localAddress: localAddr,
-                replySocket: replySocket,
-                zone: tx.zone,
-                timeout: .seconds(max(0.5, tx.timeout))
-            )
+                if hosts.isEmpty {
+                    printLine("No PPCToolBox hosts found on \(iface) (zone '\(tx.zone)').")
+                    return
+                }
 
-            if hosts.isEmpty {
-                printLine("No PPCToolBox hosts found on \(iface) (zone '\(tx.zone)').")
-                return
-            }
-
-            let nameW = max(4, hosts.map(\.name.count).max() ?? 4)
-            let zoneW = max(4, hosts.map(\.zone.count).max() ?? 4)
-            printLine("\(pad("HOST", to: nameW))  \(pad("ZONE", to: zoneW))  ADDRESS")
-            printLine("\(String(repeating: "-", count: nameW))  \(String(repeating: "-", count: zoneW))  -------------")
-            for host in hosts {
-                printLine("\(pad(host.name, to: nameW))  \(pad(host.zone, to: zoneW))  \(host.addressString)")
+                let nameW = max(4, hosts.map(\.name.count).max() ?? 4)
+                let zoneW = max(4, hosts.map(\.zone.count).max() ?? 4)
+                printLine("\(pad("HOST", to: nameW))  \(pad("ZONE", to: zoneW))  ADDRESS")
+                printLine("\(String(repeating: "-", count: nameW))  \(String(repeating: "-", count: zoneW))  -------------")
+                for host in hosts {
+                    printLine("\(pad(host.name, to: nameW))  \(pad(host.zone, to: zoneW))  \(host.addressString)")
+                }
             }
         }
     }
@@ -193,17 +193,19 @@ struct PPCCommand: AsyncParsableCommand {
             if host.lowercased().hasPrefix("eppc://") {
                 let parsed = try parseEPPCHost(host)
                 let client = try await EPPCClient.connect(host: parsed.host, port: parsed.port)
-                defer { await client.close() }
-                ports = try await client.listPorts()
+                ports = try await withCleanup({ await client.close() }) {
+                    try await client.listPorts()
+                }
             } else {
                 let replySocket: UInt8 = 0x91
                 let (io, localAddr, _) = try await tx.openDatagramIO(
                     mode: parent.root.globalOptions.mode,
                     replySocket: replySocket
                 )
-                defer { await io.close() }
-                let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
-                ports = try await PPCClient.listPorts(on: targetAddr, over: io, localSocket: replySocket)
+                ports = try await withCleanup({ await io.close() }) {
+                    let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
+                    return try await PPCClient.listPorts(on: targetAddr, over: io, localSocket: replySocket)
+                }
             }
 
             if ports.isEmpty {
@@ -592,34 +594,36 @@ private func sendEvent(
         // rejects wildcard "=" on 'SREQ' with destPortErr (-906) (`04-ppc-eppc.md` §2.3-§2.4).
         let targetPort = try await EPPCClient.resolvePort(named: effectiveApp, host: parsed.host, port: parsed.port)
         let client = try await EPPCClient.connect(host: parsed.host, port: parsed.port)
-        defer { await client.close() }
-        try await client.startSession(targetPort: targetPort, auth: auth)
-        return try await client.sendAppleEvent(event, expectReply: expectReply)
+        return try await withCleanup({ await client.close() }) {
+            try await client.startSession(targetPort: targetPort, auth: auth)
+            return try await client.sendAppleEvent(event, expectReply: expectReply)
+        }
     }
 
     let auth = try await authOptions.resolveAuth()
     let replySocket: UInt8 = 0x92
     let (io, localAddr, _) = try await tx.openDatagramIO(mode: mode, replySocket: replySocket)
-    defer { await io.close() }
-
-    let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
-    // Query 'LPRT' first to obtain the exact PPCPortRec (name, portKindSelector, portTypeStr)
-    // required by Classic Mac OS 'SREQ' (`nlib -20987` `FUN_10008518`, `04-ppc-eppc.md` §2.4).
-    let targetPort = try await PPCClient.resolvePort(
-        named: appName,
-        at: targetAddr,
-        over: io,
-        localSocket: 0x9A
-    )
-    let session = try await PPCClient.connect(
-        to: targetAddr,
-        port: targetPort,
-        auth: auth,
-        over: io,
-        localSocket: replySocket
-    )
-    defer { await session.end() }
-    return try await session.sendAppleEvent(event, expectReply: expectReply, throwOnReplyError: false)
+    return try await withCleanup({ await io.close() }) {
+        let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
+        // Query 'LPRT' first to obtain the exact PPCPortRec (name, portKindSelector, portTypeStr)
+        // required by Classic Mac OS 'SREQ' (`nlib -20987` `FUN_10008518`, `04-ppc-eppc.md` §2.4).
+        let targetPort = try await PPCClient.resolvePort(
+            named: appName,
+            at: targetAddr,
+            over: io,
+            localSocket: 0x9A
+        )
+        let session = try await PPCClient.connect(
+            to: targetAddr,
+            port: targetPort,
+            auth: auth,
+            over: io,
+            localSocket: replySocket
+        )
+        return try await withCleanup({ await session.end() }) {
+            return try await session.sendAppleEvent(event, expectReply: expectReply, throwOnReplyError: false)
+        }
+    }
 }
 
 private func printReply(_ reply: PPCToolbox.AppleEvent) {
@@ -801,33 +805,35 @@ private func withPPCSender(
         let auth = try await authOptions.resolveAuth(fallbackUser: parsed.username)
         let targetPort = try await EPPCClient.resolvePort(named: effectiveApp, host: parsed.host, port: parsed.port)
         let client = try await EPPCClient.connect(host: parsed.host, port: parsed.port)
-        defer { await client.close() }
-        try await client.startSession(targetPort: targetPort, auth: auth)
-        try await body(client)
+        try await withCleanup({ await client.close() }) {
+            try await client.startSession(targetPort: targetPort, auth: auth)
+            try await body(client)
+        }
         return
     }
 
     let auth = try await authOptions.resolveAuth()
     let replySocket: UInt8 = 0x92
     let (io, localAddr, _) = try await tx.openDatagramIO(mode: mode, replySocket: replySocket)
-    defer { await io.close() }
-
-    let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
-    let targetPort = try await PPCClient.resolvePort(
-        named: appName,
-        at: targetAddr,
-        over: io,
-        localSocket: 0x9A
-    )
-    let session = try await PPCClient.connect(
-        to: targetAddr,
-        port: targetPort,
-        auth: auth,
-        over: io,
-        localSocket: replySocket
-    )
-    defer { await session.end() }
-    try await body(session)
+    try await withCleanup({ await io.close() }) {
+        let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
+        let targetPort = try await PPCClient.resolvePort(
+            named: appName,
+            at: targetAddr,
+            over: io,
+            localSocket: 0x9A
+        )
+        let session = try await PPCClient.connect(
+            to: targetAddr,
+            port: targetPort,
+            auth: auth,
+            over: io,
+            localSocket: replySocket
+        )
+        try await withCleanup({ await session.end() }) {
+            try await body(session)
+        }
+    }
 }
 
 private func buildClipboardInput(

@@ -16,6 +16,7 @@ import AFPProtocol
 import AFPSession
 import AppleTalkCore
 import AppleTalkP2P
+import Utilities
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -952,13 +953,14 @@ struct DaemonCommand: AsyncParsableCommand {
                 } else {
                     throw ValidationError("Pass either --pair <aftadmin1...> or --peer <aft1...>.")
                 }
-                defer { await client.close() }
-                let resp = try await client.call(.getStatus)
-                if case .accepted(let hostName, _, let daemonPeer, let role, _) = ack {
-                    print("LAN WSS connected to '\(hostName)' (\(daemonPeer)) as \(role.displayName).")
-                }
-                if case .status(let st) = resp {
-                    print("Remote host '\(st.hostName)' (\(st.platform), PID \(st.pid)): \(st.services.count) service(s)")
+                try await withCleanup({ await client.close() }) {
+                    let resp = try await client.call(.getStatus)
+                    if case .accepted(let hostName, _, let daemonPeer, let role, _) = ack {
+                        print("LAN WSS connected to '\(hostName)' (\(daemonPeer)) as \(role.displayName).")
+                    }
+                    if case .status(let st) = resp {
+                        print("Remote host '\(st.hostName)' (\(st.platform), PID \(st.pid)): \(st.services.count) service(s)")
+                    }
                 }
             }
         }

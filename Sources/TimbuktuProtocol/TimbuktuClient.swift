@@ -832,22 +832,22 @@ public enum TimbuktuClient {
             clientDisplayName: clientDisplayName,
             timeout: timeout
         )
-        defer { await session.close() }
-
-        // Wait for the first decoded framebuffer update.
-        var frame = try await session.waitForFrame(afterSequence: 0, timeout: timeout)
-        // Allow any trailing initial-paint bands to finish decoding until quiet for `settleDuration`.
-        let maxSettleDeadline = ContinuousClock.now.advanced(by: min(timeout, .seconds(3)))
-        while ContinuousClock.now < maxSettleDeadline {
-            let remaining = min(settleDuration, maxSettleDeadline - ContinuousClock.now)
-            guard remaining > .zero else { break }
-            do {
-                frame = try await session.waitForFrame(afterSequence: frame.sequenceNumber, timeout: remaining)
-            } catch TimbuktuError.timeout {
-                break
+        return try await withCleanup({ await session.close() }) {
+            // Wait for the first decoded framebuffer update.
+            var frame = try await session.waitForFrame(afterSequence: 0, timeout: timeout)
+            // Allow any trailing initial-paint bands to finish decoding until quiet for `settleDuration`.
+            let maxSettleDeadline = ContinuousClock.now.advanced(by: min(timeout, .seconds(3)))
+            while ContinuousClock.now < maxSettleDeadline {
+                let remaining = min(settleDuration, maxSettleDeadline - ContinuousClock.now)
+                guard remaining > .zero else { break }
+                do {
+                    frame = try await session.waitForFrame(afterSequence: frame.sequenceNumber, timeout: remaining)
+                } catch TimbuktuError.timeout {
+                    break
+                }
             }
+            return await session.latestFrame()
         }
-        return await session.latestFrame()
     }
 
     // MARK: - FlashNotes & Send File (Service ID 2)
@@ -870,61 +870,61 @@ public enum TimbuktuClient {
             clientPlatform: .macintosh,
             timeout: timeout
         )
-        defer { await stream.close() }
-
-        let noteBody = TimbuktuWire.formatFlashNoteDocument(message: note.message)
-        let noteFile = TimbuktuFileAttachment(
-            filename: "FlashNote",
-            fileType: 0x5445_5854,    // 'TEXT'
-            fileCreator: 0x5424_3261, // 'T$2a' (Timbuktu Pro authentic FlashNote creator)
-            dataFork: noteBody
-        )
-        let allFiles = [noteFile] + note.attachments
-        let totalBytes = allFiles.reduce(UInt32(0)) { acc, f in
-            acc &+ UInt32(f.dataFork.count) &+ UInt32(f.resourceFork.count)
-        }
-        let macNow = UInt32(clamping: Int64(Date().timeIntervalSince1970) + 0x7C25_B080)
-
-        // 1. StartTransfer (0xFF [+ totalBytes + itemCount when ver >= 5])
-        try await stream.send(
-            TimbuktuWire.encodeStartTransfer(
-                protocolVersion: setup.negotiatedServiceVersion,
-                totalBytes: totalBytes,
-                itemCount: UInt32(allFiles.count)
+        try await withCleanup({ await stream.close() }) {
+            let noteBody = TimbuktuWire.formatFlashNoteDocument(message: note.message)
+            let noteFile = TimbuktuFileAttachment(
+                filename: "FlashNote",
+                fileType: 0x5445_5854,    // 'TEXT'
+                fileCreator: 0x5424_3261, // 'T$2a' (Timbuktu Pro authentic FlashNote creator)
+                dataFork: noteBody
             )
-        )
+            let allFiles = [noteFile] + note.attachments
+            let totalBytes = allFiles.reduce(UInt32(0)) { acc, f in
+                acc &+ UInt32(f.dataFork.count) &+ UInt32(f.resourceFork.count)
+            }
+            let macNow = UInt32(clamping: Int64(Date().timeIntervalSince1970) + 0x7C25_B080)
 
-        // 2. Transmit the FlashNote text document first (dirDepth == 0), then any attachments.
-        for file in allFiles {
+            // 1. StartTransfer (0xFF [+ totalBytes + itemCount when ver >= 5])
             try await stream.send(
-                TimbuktuWire.encodeStartFile(
-                    filename: file.filename,
-                    fileType: file.fileType,
-                    fileCreator: file.fileCreator,
-                    finderFlags: file.finderFlags,
-                    dataForkLength: UInt32(file.dataFork.count),
-                    resourceForkLength: UInt32(file.resourceFork.count),
-                    macTimestamp: macNow
+                TimbuktuWire.encodeStartTransfer(
+                    protocolVersion: setup.negotiatedServiceVersion,
+                    totalBytes: totalBytes,
+                    itemCount: UInt32(allFiles.count)
                 )
             )
-            // Data fork (forkType = 0)
-            try await sendFork(file.dataFork, isResourceFork: false, over: stream)
-            // Resource fork (forkType = 1, only if non-empty)
-            if !file.resourceFork.isEmpty {
-                try await sendFork(file.resourceFork, isResourceFork: true, over: stream)
+
+            // 2. Transmit the FlashNote text document first (dirDepth == 0), then any attachments.
+            for file in allFiles {
+                try await stream.send(
+                    TimbuktuWire.encodeStartFile(
+                        filename: file.filename,
+                        fileType: file.fileType,
+                        fileCreator: file.fileCreator,
+                        finderFlags: file.finderFlags,
+                        dataForkLength: UInt32(file.dataFork.count),
+                        resourceForkLength: UInt32(file.resourceFork.count),
+                        macTimestamp: macNow
+                    )
+                )
+                // Data fork (forkType = 0)
+                try await sendFork(file.dataFork, isResourceFork: false, over: stream)
+                // Resource fork (forkType = 1, only if non-empty)
+                if !file.resourceFork.isEmpty {
+                    try await sendFork(file.resourceFork, isResourceFork: true, over: stream)
+                }
+                // EndFile (0xFA)
+                try await stream.send(Data([TimbuktuWire.SendOpcode.endFile.rawValue]))
             }
-            // EndFile (0xFA)
-            try await stream.send(Data([TimbuktuWire.SendOpcode.endFile.rawValue]))
-        }
 
-        // 3. EndTransfer (0xFE)
-        try await stream.send(Data([TimbuktuWire.SendOpcode.endTransfer.rawValue]))
+            // 3. EndTransfer (0xFE)
+            try await stream.send(Data([TimbuktuWire.SendOpcode.endTransfer.rawValue]))
 
-        // 4. Read 2-byte big-endian Mac OS OSErr acknowledgment (`SendHost @ 0x10002798`).
-        let statusBytes = try await readExact(from: stream, count: 2, timeout: timeout)
-        let status = TimbuktuWire.readI16BE(statusBytes, at: 0)
-        if status != 0 {
-            throw TimbuktuError.fromHostCode(status, service: .send)
+            // 4. Read 2-byte big-endian Mac OS OSErr acknowledgment (`SendHost @ 0x10002798`).
+            let statusBytes = try await readExact(from: stream, count: 2, timeout: timeout)
+            let status = TimbuktuWire.readI16BE(statusBytes, at: 0)
+            if status != 0 {
+                throw TimbuktuError.fromHostCode(status, service: .send)
+            }
         }
     }
 

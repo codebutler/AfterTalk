@@ -27,6 +27,7 @@ import NIOPosix
 #endif
 public import AppleTalkCore
 import Logging
+import Utilities
 
 private let transportLogger = Logger(label: "com.codebutler.aftertalk.timbuktu.transport")
 
@@ -183,12 +184,12 @@ public final class TimbuktuAppleTalkTransportProvider: TimbuktuTransportProvider
             throw TimbuktuError.malformedPacket("ATP transaction payload \(payload.count) B exceeds 508 B limit")
         }
         let socket = try await node.openSocket()
-        defer { await socket.close() }
-
-        let tid = allocateTID()
-        return try await TimbuktuATP.transaction(
-            payload, transactionID: tid, over: socket, to: hostAddress, from: socket.number, timeout: timeout
-        )
+        return try await withCleanup({ await socket.close() }) {
+            let tid = allocateTID()
+            return try await TimbuktuATP.transaction(
+                payload, transactionID: tid, over: socket, to: hostAddress, from: socket.number, timeout: timeout
+            )
+        }
     }
 
     public func openStream(port: UInt16, timeout: Duration) async throws -> any TimbuktuStreamTransport {
