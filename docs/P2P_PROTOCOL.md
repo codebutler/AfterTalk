@@ -779,6 +779,7 @@ A native node opens sockets on its P2P link through one `AppleTalkSocketHost` (`
 
 - **File server:** `AFPServerCore` listens on DDP socket `250` of the node, in addition to its other transports (also when it otherwise serves TCP only), and the node answers NBP lookups for `<server>:AFPServer@<zone>`. The server information that it sends to peers does not contain its TCP address.
 - **Chooser:** sends NBP `LkUp` for `=:AFPServer@*` to all connected peers, whatever zone is selected, and again when a peer connects or leaves. AFP connections open a dynamic socket on the node.
+- **Permissions:** A peer's permissions cover what it may use here, not what this node uses at the peer. `P2PAppleTalkService` therefore always accepts NBP `LkUp-Reply`, and ATP to a socket from which this node sent the peer an ASP `GetStatus` or `OpenSess` or a PAP `OpenConn` or `SendStatus`.
 
 The browser build has its own node (`WASIVirtualEnvironment`), which passes datagrams between the peers and its virtual network.
 

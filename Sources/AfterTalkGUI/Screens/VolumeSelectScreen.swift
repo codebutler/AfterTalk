@@ -34,7 +34,7 @@ struct VolumeSelectScreen: Screen {
                isModal: true) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .volumeSelect }
 
-            let canMountFinder = state.fskitService.extensionStatus.isWorking
+            let canMountFinder = state.fskitService.canMount(volumeState.selection.transport)
             let effectiveDestination: Int32 = canMountFinder ? volumeState.openDestination : 0
             let startX = UI.cursorPos.x
             let availW = UI.contentRegionAvail.x
@@ -127,7 +127,10 @@ struct VolumeSelectScreen: Screen {
                     RadioButtonInt(labels.mountDestinationName, value: destBinding, buttonValue: 1)
                 }
 
-                if !canMountFinder {
+                if !canMountFinder, state.fskitService.extensionStatus.isWorking {
+                    Spacing()
+                    Caption("\(labels.mountDestinationName) cannot reach this server. Open it in AfterTalk.")
+                } else if !canMountFinder {
                     Spacing()
                     Caption(labels.volumeSelectDisabledCaption).alignTextToFramePadding()
                     SameLine(spacing: 10)

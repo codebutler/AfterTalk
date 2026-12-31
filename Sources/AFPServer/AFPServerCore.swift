@@ -1719,9 +1719,17 @@ public actor AFPServerCore {
         return id
     }
 
-    /// Ends the listener's sessions and closes its socket.
+    /// Ends the listener's sessions, each after the reply it still owes (``AFPSessionHandler/drain(replyTimeout:)``,
+    /// *Inside AppleTalk, 2nd Ed.*, Ch. 11 p. 11-36), and closes its socket. Other listeners carry on.
     public func removeListener(_ id: UUID) async {
-        await addedListeners.removeValue(forKey: id)?.stopListening()
+        guard let listener = addedListeners.removeValue(forKey: id) else { return }
+        await listener.stopAcceptingSessions()
+        await withTaskGroup(of: Void.self) { group in
+            for running in sessionHandlers.values where running.listener === listener {
+                group.addTask { await running.handler.drain(replyTimeout: .seconds(1)) }
+            }
+        }
+        await listener.stopListening()
     }
 
     private func boundListenerPort() async -> UInt16? {

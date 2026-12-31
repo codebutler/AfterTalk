@@ -75,4 +75,30 @@ struct PeerDiscoveryTests {
         #expect(NetworkInterfaceDisplay.label(for: PeerAppleTalkNode.interface) == "Peers")
         #expect(NetworkInterfaceDisplay.shortLabel(for: PeerAppleTalkNode.interface) == "Peers")
     }
+
+    @Test("A saved peer server connects over the link to the peer, never over a network interface")
+    func savedServer() throws {
+        let app = AppState(isInteractiveMockMode: true)
+        app.connectSavedServer(SavedServer(
+            name: "Bob's Mac", transportType: "ethertalk", host: "19606.235.250", port: 0,
+            interface: PeerAppleTalkNode.interface, isGuest: false, username: "bob", lastVolume: ""
+        ))
+        guard case .etherTalk(let interface, let address)? = app.login.server?.transport else {
+            Issue.record("No login window for the server")
+            return
+        }
+        #expect(interface == PeerAppleTalkNode.interface)
+        #expect(address == AppleTalkAddress(network: 19606, node: 235, socket: 250))
+    }
+
+    #if os(macOS)
+    @Test("Only volumes that the mount program can reach are offered to the Finder")
+    func finderMounts() {
+        let service = FSKitMountService()
+        service.extensionStatus = .enabled
+        let address = AppleTalkAddress(network: 19606, node: 235, socket: 250)
+        #expect(service.canMount(.etherTalk(interface: "en0", address: address)))
+        #expect(!service.canMount(.etherTalk(interface: PeerAppleTalkNode.interface, address: address)))
+    }
+    #endif
 }

@@ -591,6 +591,8 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         let virtualNetwork: UInt16
         /// The peer's latest `"ctrl"` route advertisements.
         var adverts: [P2PRouteAdvertisement] = []
+        /// This node's sockets that contacted a server of the peer (``isClientContact(_:)``).
+        var clientSockets: Set<UInt8> = []
         var rxTask: Task<Void, Never>?
         var ctrlTask: Task<Void, Never>?
         /// Distinguishes this attachment from a later one for the same peer.
@@ -861,6 +863,10 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         if let target = peers.values.first(where: {
             $0.remapper.activeAliases.contains(where: { $0.localAliasRange.contains(destination.network) })
         }) {
+            // Not the file server's own socket, which a client may have had before the server started.
+            if sourceSocket != P2PManager.afpSocket, Self.isClientContact(datagram) {
+                peers[target.peerID]?.clientSockets.insert(sourceSocket)
+            }
             let rewritten = target.remapper.rewriteEgress(datagram)
             let wire = DDPHelper.buildLongHeader(
                 destination: rewritten.destination,
@@ -948,12 +954,40 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         return try await received.pop()
     }
 
+    /// Whether `datagram` belongs to something this node asked of the peer. The permissions say what the peer
+    /// may use here, so they do not apply to that.
+    ///
+    /// - An NBP `LkUp-Reply` (*Inside AppleTalk, 2nd Ed.*, Ch. 7 Fig. 7-1).
+    /// - ATP to a socket from which this node contacted a server of the peer: responses, and the server's own
+    ///   requests on the session, such as `Tickle` and `WriteContinue` (Ch. 11 pp. 11-14-11-19).
+    private func isAnswer(_ datagram: DDPDatagram, from peer: AttachedPeer) -> Bool {
+        switch datagram.protocolType {
+        case DDPConstants.protocolNBP:
+            return datagram.payload.first.map { $0 >> 4 } == NBPConstants.lookupReply
+        case DDPConstants.protocolATP:
+            return peer.clientSockets.contains(datagram.destination.socket)
+        default:
+            return false
+        }
+    }
+
+    /// Whether `datagram` is a client's first request to a server: ASP `GetStatus` (3) or `OpenSess` (4)
+    /// (Ch. 11), or a PAP contact. A server never sends these, so its sockets are never taken for a client's.
+    private static func isClientContact(_ datagram: DDPDatagram) -> Bool {
+        let bytes = [UInt8](datagram.payload.prefix(5))
+        guard datagram.protocolType == DDPConstants.protocolATP, bytes.count == 5, bytes[0] & 0xC0 == 0x40 else {
+            return false
+        }
+        return bytes[4] == 3 || bytes[4] == 4 || P2PPacketPolicyFilter.isPAPContact(datagram)
+    }
+
     private func handlePeerDDP(peerID: String, attachID: UUID, raw: Data) {
         guard isOpen, let peer = peers[peerID], peer.attachID == attachID,
               let parsed = DDPHelper.parse(raw, lapType: 2) else { return }
         // Ingress filter: only sources on networks this peer advertised (§7.3 Invariant 4).
         guard P2PNetworkOwnership.ownsSource(of: parsed, remapper: peer.remapper) else { return }
-        guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: peer.policy) else { return }
+        guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: peer.policy)
+                || isAnswer(parsed, from: peer) else { return }
         let rewritten = peer.remapper.rewriteIngress(parsed)
 
         // Virtual router boundary for standalone P2P nodes (*Inside AppleTalk, 2nd Ed.*,

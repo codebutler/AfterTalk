@@ -47,6 +47,21 @@ final class FSKitMountService {
     private nonisolated(unsafe) var unmountObserver: (any NSObjectProtocol)?
     private nonisolated(unsafe) var activeObserver: (any NSObjectProtocol)?
     #elseif os(Linux)
+    /// Whether the system can mount volumes of a server reached this way. On macOS the mount runs in another
+    /// program, which has neither the links to peers nor the other direct links.
+    func canMount(_ transport: ServerSelection.Transport) -> Bool {
+        guard extensionStatus.isWorking else { return false }
+        #if os(macOS)
+        switch transport {
+        case .tcp: return true
+        case .etherTalk(let interface, _): return !PeerAppleTalkNode.isPeerInterface(interface)
+        case .ltoUDP, .tashTalk, .aurp: return false
+        }
+        #else
+        return true
+        #endif
+    }
+
     private var activeFuseSessions: [String: (session: FuseMountSession, task: Task<Void, Never>)] = [:]
     #endif
 

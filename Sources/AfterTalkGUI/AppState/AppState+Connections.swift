@@ -110,9 +110,10 @@ extension AppState: LoginHost {
         }
 
         let defaultDest: Int32
-        if preferFinderDestinationOnNextConnect && fskitService.extensionStatus.isWorking {
+        let canMount = fskitService.canMount(selection.transport)
+        if preferFinderDestinationOnNextConnect && canMount {
             defaultDest = 1
-        } else if let saved = matchingSaved, saved.preferredOpenInFinder && fskitService.extensionStatus.isWorking {
+        } else if let saved = matchingSaved, saved.preferredOpenInFinder && canMount {
             defaultDest = 1
         } else {
             defaultDest = 0

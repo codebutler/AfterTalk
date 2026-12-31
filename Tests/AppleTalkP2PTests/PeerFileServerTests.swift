@@ -106,6 +106,11 @@ struct PeerFileServerTests {
             return states.0[bobID.peerID]?.isConnected == true && states.1[aliceID.peerID]?.isConnected == true
         }
 
+        // Alice lets Bob use nothing here. That must not keep her from what Bob shares.
+        await alice.updatePeerPermissions(peerID: bobID.peerID) {
+            $0 = PeerPermissions(allowAppleShare: false, allowPrinting: false, allowRouterBridge: false)
+        }
+
         var found: [NBPTuple] = []
         try await poll("Alice finds Bob's server") {
             found = try await lookUpServers(from: aliceNode)
@@ -155,10 +160,13 @@ struct PeerFileServerTests {
         }
         try await client.closeFork(writeFork)
         #expect(try Data(contentsOf: root.appendingPathComponent("From Alice")) == payload)
-        await client.disconnect()
 
+        // Detaching ends the session, and the server still serves the local network.
+        #expect(await server.sessions().count == 1)
         await bob.attachAFPServer(nil)
+        #expect(await server.sessions().isEmpty)
         #expect(try await lookUpServers(from: aliceNode).isEmpty)
+        await client.disconnect()
         #expect(await server.waitUntilListening(), "The server still serves the local network")
 
         await server.stop()

@@ -148,7 +148,10 @@ extension AppState {
                 return
             }
             let iface: String
-            if let savedIface = saved.interface, !savedIface.isEmpty, links.interfaces.contains(savedIface) {
+            if let savedIface = saved.interface, PeerAppleTalkNode.isPeerInterface(savedIface) {
+                // Never another interface: the address means nothing outside the links to peers.
+                iface = savedIface
+            } else if let savedIface = saved.interface, !savedIface.isEmpty, links.interfaces.contains(savedIface) {
                 iface = savedIface
             } else if !links.defaultInterface.isEmpty && links.defaultInterface != "(none)" {
                 iface = links.defaultInterface
