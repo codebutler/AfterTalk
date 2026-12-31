@@ -374,6 +374,7 @@ final class ResourceViewerState {
         soundPeaks = []
         primaryRGBA = []
         lastSelectedKey = ""
+        styledTextState.clear()
         destroyTextures()
     }
 

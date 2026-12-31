@@ -902,6 +902,7 @@ final class QuickLookController {
         lastFollowedNodeID = nil
         lastAppliedFitKey = ""
         content = .loading(fileName: "")
+        textState.clear()
     }
 
     private func releaseActiveResources() {

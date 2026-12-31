@@ -640,6 +640,7 @@ struct DiskImageBrowserScreen: Screen {
                     }
                 },
                 downloadButtonTitle: "Extract...",
+                offersExtractWithoutPreview: true,
                 canExtractArchive: true,
                 archivePrimaryActionLabel: { format in
                     format == .diskImage ? "Open in Browser" : "Extract to Disk..."

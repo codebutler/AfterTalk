@@ -175,13 +175,14 @@ struct MCPAgentInstructionsView: Screen {
             Spacing()
         }
 
+        let shown = state.shownSnippet(of: item.snippets.count)
         if item.snippets.count > 1 {
             WithFont(AppFonts.geneva) { [self] in
                 SegmentedControl(
                     "##\(idPrefix)_choice",
                     segmentSize: SegmentedControl.textSegmentSize(item.snippets.map(\.choiceTitle)),
                     segments: item.snippets.indices.map { i in
-                        .init(.text(item.snippets[i].choiceTitle), isSelected: i == state.selectedSnippet) {
+                        .init(.text(item.snippets[i].choiceTitle), isSelected: i == shown) {
                             state.selectSnippet(i)
                         }
                     }
@@ -189,8 +190,8 @@ struct MCPAgentInstructionsView: Screen {
             }
             Spacing()
         }
-        if item.snippets.indices.contains(state.selectedSnippet) {
-            renderSnippet(item.snippets[state.selectedSnippet], innerWidth: innerWidth)
+        if item.snippets.indices.contains(shown) {
+            renderSnippet(item.snippets[shown], innerWidth: innerWidth)
         }
 
         if let note = item.note {

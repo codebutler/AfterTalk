@@ -43,6 +43,8 @@ struct QuickLookHostActions {
     let onViewResources: ((AFPFileInfo) -> Void)?
     let onDownloadOrExtract: ((AFPFileInfo) -> Void)?
     let downloadButtonTitle: String
+    /// Offers `onDownloadOrExtract` also for folders and files without a preview.
+    var offersExtractWithoutPreview = false
     let canExtractArchive: Bool
     let archivePrimaryActionLabel: (ClassicMacArchiveFormat) -> String
 }
@@ -482,6 +484,13 @@ struct QuickLookDialog: Screen {
                     id: "##ql_open",
                     title: "Open",
                     handler: { [actions] in actions.onOpenItem(item) }
+                ))
+            }
+            if actions.offersExtractWithoutPreview, let onExtract = actions.onDownloadOrExtract {
+                result.append(QuickLookHeaderAction(
+                    id: "##ql_download",
+                    title: actions.downloadButtonTitle,
+                    handler: { onExtract(item) }
                 ))
             }
         }

@@ -33,6 +33,11 @@ final class SelectableTextState {
         return String(layout.characters[selection.clamped(to: 0..<layout.characters.count)])
     }
 
+    /// Forgets the text, its lines and the selection.
+    func clear() {
+        (anchor, focus, layout) = (0, 0, nil)
+    }
+
     func selectAll() {
         anchor = 0
         focus = layout?.characters.count ?? 0
@@ -301,15 +306,42 @@ struct SelectableText: Screen {
 
     /// Offset of the character boundary closest to a point in the text.
     fileprivate static func offset(at point: ImVec2, in layout: Layout) -> Int {
-        guard let line = layout.lines.last(where: { $0.y <= point.y }) ?? layout.lines.first else { return 0 }
-        guard let piece = line.pieces.last(where: { $0.x <= point.x }) else { return line.start }
-        var previous = piece.x
-        for count in 0..<piece.source.count {
-            let next = piece.x + width(of: piece.source[...count], in: piece)
-            if point.x < (previous + next) / 2 { return piece.start + count }
-            previous = next
+        guard let (line, piece, count) = hit(point, in: layout) else { return 0 }
+        guard let piece else { return line.start }
+        guard count < piece.source.count else { return piece.start + count }
+        let left = piece.x + width(of: piece.source[..<count], in: piece)
+        let right = piece.x + width(of: piece.source[...count], in: piece)
+        return piece.start + (point.x < (left + right) / 2 ? count : count + 1)
+    }
+
+    /// Offset of the character under a point in the text, or of the last one of its line.
+    fileprivate static func character(at point: ImVec2, in layout: Layout) -> Int {
+        guard let (line, piece, count) = hit(point, in: layout) else { return 0 }
+        guard let piece else { return line.start }
+        return max(line.start, min(piece.start + count, line.end - 1))
+    }
+
+    /// The line and piece at a point, and how many characters of the piece end left of it.
+    private static func hit(_ point: ImVec2, in layout: Layout) -> (Line, Piece?, Int)? {
+        guard let line = layout.lines.last(where: { $0.y <= point.y }) ?? layout.lines.first else { return nil }
+        guard let piece = line.pieces.last(where: { $0.x <= point.x }) else { return (line, nil, 0) }
+        let count = longestPrefix(of: piece.source.count) { count in
+            piece.x + width(of: piece.source[..<count], in: piece) <= point.x
         }
-        return piece.start + piece.source.count
+        return (line, piece, count)
+    }
+
+    /// The largest number from 0 to `count` that `fits`, when every smaller one fits too. Tries
+    /// numbers close to the result only, so that the cost does not grow with the rest of the text.
+    static func longestPrefix(of count: Int, fits: (Int) -> Bool) -> Int {
+        var (low, high) = (0, 64)
+        while high <= count, fits(high) { (low, high) = (high, high * 2) }
+        high = min(high, count + 1)
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if fits(middle) { low = middle } else { high = middle }
+        }
+        return low
     }
 
     private static func width(of characters: ArraySlice<Character>, in piece: Piece) -> Float {
@@ -411,24 +443,27 @@ struct SelectableText: Screen {
                     line = Line(start: characters.count, end: characters.count)
                 }
                 for token in Self.tokens(paragraph) {
+                    if token.first?.isBlank == true {
+                        add(token, width: measured(token))
+                        continue
+                    }
                     var rest = token
-                    var restWidth = measured(rest)
-                    let isSpace = rest.first?.isBlank == true
-                    if penX > 0, !isSpace, penX + restWidth > width {
-                        endLine()
-                        line = Line(start: characters.count, end: characters.count)
-                    }
-                    // Break a word that is wider than the whole line.
-                    while !isSpace, restWidth > width, rest.count > 1 {
-                        var count = max(1, min(rest.count - 1, Int(Float(rest.count) * width / restWidth)))
-                        while count > 1, measured(rest.prefix(count)) > width { count -= 1 }
-                        add(rest.prefix(count), width: measured(rest.prefix(count)))
-                        endLine()
-                        line = Line(start: characters.count, end: characters.count)
+                    // A word that is wider than the whole line goes on several lines. Never measure
+                    // all of it, because a file can be one long word.
+                    while true {
+                        let count = max(1, Self.longestPrefix(of: rest.count) { measured(rest.prefix($0)) <= width })
+                        let part = rest.prefix(count)
+                        let partWidth = measured(part)
+                        if penX > 0, count < rest.count || penX + partWidth > width {
+                            endLine()
+                            line = Line(start: characters.count, end: characters.count)
+                        }
+                        add(part, width: partWidth)
                         rest = rest.dropFirst(count)
-                        restWidth = measured(rest)
+                        if rest.isEmpty { break }
+                        endLine()
+                        line = Line(start: characters.count, end: characters.count)
                     }
-                    add(rest, width: restWidth)
                 }
             }
         }
@@ -480,19 +515,20 @@ private struct SelectionArea: UIComponent {
                 ImGui.SetMouseCursor(ImGuiMouseCursor(ImGuiMouseCursor_TextInput.rawValue))
             }
             let mouse = ImGui.GetMousePos()
-            let offset = SelectableText.offset(at: ImVec2(mouse.x - origin.x, mouse.y - origin.y), in: layout)
+            let point = ImVec2(mouse.x - origin.x, mouse.y - origin.y)
             if ImGui.IsItemActivated() {
                 switch ImGui.GetMouseClickedCount(0) {
                 case 2:
-                    state.selectWord(at: offset)
+                    state.selectWord(at: SelectableText.character(at: point, in: layout))
                 case 3...:
-                    state.selectParagraph(at: offset)
+                    state.selectParagraph(at: SelectableText.character(at: point, in: layout))
                 default:
+                    let offset = SelectableText.offset(at: point, in: layout)
                     state.focus = offset
                     if !ImGui.GetIO().pointee.KeyShift { state.anchor = offset }
                 }
             } else if ImGui.IsItemActive(), ImGui.IsMouseDragging(0, 2) {
-                state.focus = offset
+                state.focus = SelectableText.offset(at: point, in: layout)
                 scrollTowardPointer(mouse)
             }
         }

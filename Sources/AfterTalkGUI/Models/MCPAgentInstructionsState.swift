@@ -93,6 +93,12 @@ final class MCPAgentInstructionsState {
         clearCopied()
     }
 
+    /// The snippet to show of `count`. The selected one can be gone, such as the HTTP one after
+    /// HTTP was turned off.
+    func shownSnippet(of count: Int) -> Int {
+        selectedSnippet < count ? selectedSnippet : 0
+    }
+
     /// Show another snippet of the same agent.
     func selectSnippet(_ index: Int) {
         guard index != selectedSnippet else { return }
