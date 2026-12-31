@@ -265,9 +265,8 @@ extension GUIMCPBackend {
                     svc.maxBodyBytes = parsed.httpConfig.maxBodyBytes
                     svc.connectTimeoutSeconds = parsed.httpConfig.connectTimeoutSeconds
                     svc.waybackBaseURL = parsed.httpConfig.waybackBaseURL
-                    if let rules = parsed.tlsRules {
-                        svc.tlsRules = rules
-                    }
+                    // Otherwise the rules in Settings stay.
+                    if parsed.namesTLSRules { svc.tlsRules = parsed.tlsRules }
                 }
                 if wantHTTP && !svc.isHTTPRunning && !svc.isHTTPStarting {
                     svc.startHTTPProxy(allowEphemeralPort: allowEphemeral)
