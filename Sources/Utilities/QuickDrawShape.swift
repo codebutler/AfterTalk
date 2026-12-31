@@ -11,8 +11,8 @@
 /// QuickDraw coordinates lie between the pixels: pixel (x, y) is the square from (x, y) to (x + 1, y + 1)
 /// (*Inside Macintosh: Imaging With QuickDraw*, Ch. 2, "The Mathematical Foundations of QuickDraw"). A pixel is
 /// part of a shape if its centre is.
-package struct QuickDrawShape {
-    package enum Kind {
+public struct QuickDrawShape {
+    public enum Kind {
         /// Ellipse that fills the bounds (`PaintOval`).
         case oval
         /// Rectangle whose corners are quarters of an ellipse of this size (`PaintRoundRect`).
@@ -25,13 +25,13 @@ package struct QuickDrawShape {
         case polygon([(x: Int, y: Int)])
     }
 
-    package let kind: Kind
-    package let left: Int
-    package let top: Int
-    package let right: Int
-    package let bottom: Int
+    public let kind: Kind
+    public let left: Int
+    public let top: Int
+    public let right: Int
+    public let bottom: Int
 
-    package init(_ kind: Kind, left: Int, top: Int, right: Int, bottom: Int) {
+    public init(_ kind: Kind, left: Int, top: Int, right: Int, bottom: Int) {
         self.kind = kind
         self.left = left
         self.top = top
@@ -40,7 +40,7 @@ package struct QuickDrawShape {
     }
 
     /// A polygon with the bounds of its points.
-    package init(polygon points: [(x: Int, y: Int)]) {
+    public init(polygon points: [(x: Int, y: Int)]) {
         self.init(
             .polygon(points),
             left: points.map(\.x).min() ?? 0, top: points.map(\.y).min() ?? 0,
@@ -51,7 +51,7 @@ package struct QuickDrawShape {
     /// The runs of the filled shape on row `y`, limited to `visible`, from left to right.
     ///
     /// An arc costs time for every pixel of `visible`, a polygon for each of its points.
-    package func spans(onRow y: Int, within visible: Range<Int>) -> [Range<Int>] {
+    public func spans(onRow y: Int, within visible: Range<Int>) -> [Range<Int>] {
         guard y >= top, y < bottom, left < right else { return [] }
         switch kind {
         case .oval:
@@ -118,7 +118,7 @@ package struct QuickDrawShape {
     /// Ch. 3, `FrameOval`). The straight sides of a wedge are not part of it (`FrameArc`).
     ///
     /// Polygons are framed with lines instead (`FramePoly`), so for them this returns the filled shape.
-    package func frameSpans(onRow y: Int, within visible: Range<Int>, penWidth: Int, penHeight: Int) -> [Range<Int>] {
+    public func frameSpans(onRow y: Int, within visible: Range<Int>, penWidth: Int, penHeight: Int) -> [Range<Int>] {
         let filled = spans(onRow: y, within: visible)
         let innerKind: Kind
         switch kind {

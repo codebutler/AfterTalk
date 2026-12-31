@@ -182,7 +182,7 @@ public struct RasterPage: Equatable, Sendable {
     }
 
     /// This page at `dpi`, reduced to fit within the limits by averaging pixels. Smaller pages stay as they are.
-    package func reduced(maxWidth: Int, maxHeight: Int = .max, dpi: Int) -> RasterPage {
+    public func reduced(maxWidth: Int, maxHeight: Int = .max, dpi: Int) -> RasterPage {
         let factor = min(Double(maxWidth) / Double(width), Double(maxHeight) / Double(height))
         guard factor < 1 else { return self }
         let dstW = max(1, min(maxWidth, Int((Double(width) * factor).rounded())))

@@ -13,7 +13,7 @@ import Foundation
 ///
 /// The file server has its own rule for long names, which holds the file's ID so that it can find the file again
 /// (`AFPLongNameMangler`). This one is for files that are copied and don't come back.
-package enum MacFileName {
+public enum MacFileName {
     private static let maxBytes = 31
     /// Longer "extensions" are more likely the rest of a sentence.
     private static let maxExtensionBytes = 8
@@ -25,7 +25,7 @@ package enum MacFileName {
     /// - Longer names lose their middle, not their extension, and get a short code made from the whole name:
     ///   "Quarterly report for the board 2024.txt" becomes "Quarterly report for th#1A2B.txt". A file gets the same
     ///   name whenever it is copied, and files that differ only at the end stay different.
-    package static func names(for hostNames: [String]) -> [String] {
+    public static func names(for hostNames: [String]) -> [String] {
         // The Mac's file system does not tell upper and lower case apart.
         var used: Set<String> = []
         var result = [String?](repeating: nil, count: hostNames.count)
@@ -47,7 +47,7 @@ package enum MacFileName {
     }
 
     /// The name of a single file, by the rules of ``names(for:)``.
-    package static func name(for hostName: String) -> String {
+    public static func name(for hostName: String) -> String {
         names(for: [hostName])[0]
     }
 
