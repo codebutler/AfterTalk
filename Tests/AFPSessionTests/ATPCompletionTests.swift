@@ -483,7 +483,7 @@ struct ATPCompletionTests {
 
     @Test("A cancelled write still sends its data, so the server is not left waiting; the next one is not sent")
     func cancelledWriteIsFinished() async throws {
-        let received = Box(Data()), asked = Box<SentRequest?>(nil)
+        let received = Box(Data()), asked = Box<SentRequest?>(nil), nextSequence = Box<UInt32?>(nil)
         let io = RespondingDatagramIO { request, payload in
             if request.control & 0xC0 == 0x80, request.transactionID == 0x7777 {
                 received.update { $0.append(payload) }
@@ -494,6 +494,9 @@ struct ATPCompletionTests {
             switch request.userBytes >> 24 {
             case 4: return [(tresp(request.transactionID, seq: 0, userBytes: 0xFB01_0000), sls)]
             case 6: asked.update { $0 = request }
+            case 2:
+                nextSequence.update { $0 = request.userBytes & 0xFFFF }
+                return [(tresp(request.transactionID, seq: 0, eom: true), sss)]
             default: break
             }
             return []
@@ -518,6 +521,9 @@ struct ATPCompletionTests {
         try await writing.value
         #expect(received.get() == Data("Hello".utf8))
         #expect(isNextRefused.get())
+        // The write that was not sent leaves no gap in the numbers.
+        _ = try await asp.sendCommand(Data([0x04, 0]))
+        #expect(nextSequence.get() == (try #require(asked.get())).userBytes & 0xFFFF + 1)
         await asp.abandon()
         await dispatcher.stop()
     }

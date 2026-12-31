@@ -1899,13 +1899,16 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             return nil
         }
         let canonicalTarget = UnicodeCanonicalNormalizer.toNFC(macName)
-        // Several entries can match on a case-sensitive disk: always the same one of them.
-        return entries.filter { entry in
+        let matches = entries.filter { entry in
             guard !entry.hasPrefix(".") else { return false }
             let entryMacName = Self.macName(entry)
             return macEncoding.equal(entryMacName, macName)
                 || macEncoding.equal(UnicodeCanonicalNormalizer.toNFC(entryMacName), canonicalTarget)
-        }.min { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+        }
+        // Several entries can match on a case-sensitive disk. The one with the same case is meant (`==`
+        // takes "é" in one or two characters as equal); without one, always the same of them.
+        return matches.filter { Self.macName($0) == macName }.min { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+            ?? matches.min { $0.utf8.lexicographicallyPrecedes($1.utf8) }
     }
 
     /// Resolve `(directoryID, path)` to an existing host-relative path, falling back to a

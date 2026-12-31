@@ -288,7 +288,7 @@ public enum MCPPathNormalizer {
     public static func normalizeComponents(_ rawPath: String, volumeName: String? = nil) -> [String] {
         let path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         var names = AFPPath.names(inSlashOrColonPath: path, volumeName: volumeName)
-        if path.hasPrefix("/"), let volumeName, names.first?.caseInsensitiveCompare(volumeName) == .orderedSame {
+        if AFPPath.isFromRoot(typed: path), let volumeName, names.first?.caseInsensitiveCompare(volumeName) == .orderedSame {
             names.removeFirst()
         }
         return names.filter { $0 != "." }

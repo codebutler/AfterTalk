@@ -348,7 +348,7 @@ public actor AFPSession {
 
     /// Change to the directory at a typed path (``AFPPath/names(inTyped:)``).
     public func changeDirectory(_ path: String) async throws {
-        try await changeDirectory(AFPPath.names(inTyped: path), fromRoot: path.isEmpty || path.hasPrefix("/"))
+        try await changeDirectory(AFPPath.names(inTyped: path), fromRoot: path.isEmpty || AFPPath.isFromRoot(typed: path))
     }
 
     /// Change to the directory `name` in the current one. The name is exact: "/" is part of it.
@@ -392,7 +392,7 @@ public actor AFPSession {
     func directoryID(atPath path: String) async throws -> UInt32 {
         let (volume, _) = try requireVolume()
         return try await resolveDirectory(
-            AFPPath.names(inTyped: path), fromRoot: path.hasPrefix("/"), volumeID: volume.volumeID
+            AFPPath.names(inTyped: path), fromRoot: AFPPath.isFromRoot(typed: path), volumeID: volume.volumeID
         ).directoryID
     }
 

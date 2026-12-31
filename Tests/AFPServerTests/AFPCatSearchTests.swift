@@ -1100,6 +1100,32 @@ struct AFPCatSearchTests {
         #expect(await volume.walks == 3)
     }
 
+    @Test("Writing to a file makes the next search read the volume again")
+    func writesAreSeen() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("hello".utf8).write(to: dir.appendingPathComponent("Report"))
+        let volume = LocalFilesystemVolume(name: "V", volumeID: 1, rootPath: dir, readOnly: false)
+        let (handler, session) = await makeSession(version: "AFPVersion 2.1", volumes: [volume], supportsAFP3: false)
+        let shared = await handler.shared
+        var seen = [shared.searchGeneration(for: 1)]
+
+        let open = Data([26, 0] + be16(1) + be32(2) + be16(0) + be16(3) + [2, 6] + Array("Report".utf8))
+        let opened = await send(open, to: handler, session: session)
+        try #require(opened.errorCode == 0)
+        let fork = Array(opened.payload.dropFirst(2).prefix(2))
+        let write = Data([33, 0] + fork + be32(5) + be32(3))
+        #expect(await handler.handleWrite(write, writeData: Data("abc".utf8)).errorCode == 0)
+        seen.append(shared.searchGeneration(for: 1))
+        #expect(await handler.handleSetForkParms(Data([31, 0] + fork + be16(0x0200) + be32(2))).errorCode == 0)
+        seen.append(shared.searchGeneration(for: 1))
+        #expect(await handler.handleCloseFork(Data([4, 0] + fork)).errorCode == 0)
+        seen.append(shared.searchGeneration(for: 1))
+        #expect(seen == seen.sorted() && Set(seen).count == 4)
+        // The listing of a folder that is read in several parts stays as it is.
+        #expect(shared.catalogGeneration(for: 1) == 0)
+    }
+
     @Test("A volume that is quick to read is read for every page")
     func quickWalkIsNotKept() async throws {
         let volume = SyntheticCatalogVolume(items: [])

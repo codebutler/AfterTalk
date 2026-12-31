@@ -33,19 +33,14 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
         // Strip NUL bytes (AFP wire path separator) to prevent path-separator injection
         let sanitized = String(rawPath.filter { $0 != "\0" })
 
-        // Check if path is absolute before trimming
-        let abs = sanitized.hasPrefix("/")
+        let abs = Self.isFromRoot(typed: sanitized)
         self.isAbsolute = abs
-
-        // Trim leading/trailing slashes
-        let trimmed = String(sanitized.drop { $0 == "/" }.reversed().drop { $0 == "/" }.reversed())
-
-        if trimmed.isEmpty {
-            self.components = []
-        } else {
-            self.components = Self.normalize(Self.names(inTyped: trimmed), clampAtRoot: abs)
-        }
+        self.components = Self.normalize(Self.names(inTyped: sanitized), clampAtRoot: abs)
     }
+
+    /// Whether a typed path starts at the root of the volume. (`hasPrefix("/")` misses a "/" that is
+    /// followed by a combining accent.)
+    public static func isFromRoot(typed path: String) -> Bool { path.utf8.first == UInt8(ascii: "/") }
 
     // MARK: - Typed Form
 

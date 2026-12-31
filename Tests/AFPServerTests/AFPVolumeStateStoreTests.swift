@@ -192,6 +192,20 @@ struct AFPVolumeStateStoreTests {
         await volume.closeStateStore()
     }
 
+    @Test("Names that differ in case are kept apart when their accents are characters of their own")
+    func caseTwinsWithAccents() async throws {
+        let fixture = try Fixture()
+        try fixture.write("Cafe\u{301}", "upper")
+        try fixture.write("cafe\u{301}", "lower")
+        // Most Macs keep only one of them.
+        guard try FileManager.default.contentsOfDirectory(atPath: fixture.share.path).count == 2 else { return }
+        let volume = await fixture.volume()
+        #expect(try await names(volume).count == 2)
+        try await volume.delete(directoryID: 2, path: "caf\u{E9}")
+        #expect(try String(contentsOf: fixture.share.appendingPathComponent("Cafe\u{301}"), encoding: .utf8) == "upper")
+        #expect(try await names(volume).count == 1)
+        await volume.closeStateStore()
+    }
 
     @Test("A restart keeps IDs, attributes, backup dates, ProDOS info, comments, icons and APPL mappings")
     func restart() async throws {

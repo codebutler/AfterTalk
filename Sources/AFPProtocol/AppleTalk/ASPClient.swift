@@ -365,6 +365,9 @@ public actor ASPClient {
         defer { releaseCommandSlot() }
         guard !sessionEnded else { throw AFPError.notConnected }
 
+        // A cancelled caller sends nothing new and takes no sequence number, because a server may refuse a
+        // command after a gap. From here on the write is finished (``finishWrite(_:)``).
+        try Task.checkCancellation()
         let sequence = sequenceCounter.next()
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.commandUserBytes(function: .command, sessionID: sessionID, sequence: sequence)
@@ -372,9 +375,6 @@ public actor ASPClient {
         logger.debug("sendCommandWithWriteData: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
         logger.debug("  commandBlock: \(commandBlock.count) bytes")
         logger.debug("  writeData size: \(writeData.count) bytes")
-
-        // A cancelled caller sends nothing new; from here on the write is finished (``finishWrite(_:)``).
-        try Task.checkCancellation()
 
         // Get WriteContinue stream before sending (event-driven)
         let writeContinueStream = await dispatcher.writeContinueStream(sequence: sequence)
@@ -410,6 +410,9 @@ public actor ASPClient {
         defer { releaseCommandSlot() }
         guard !sessionEnded else { throw AFPError.notConnected }
 
+        // A cancelled caller sends nothing new and takes no sequence number, because a server may refuse a
+        // command after a gap. From here on the write is finished (``finishWrite(_:)``).
+        try Task.checkCancellation()
         let sequence = sequenceCounter.next()
         // Use ASPPacketBuilder for user bytes and raw command block payload (no 2-byte CBSize prefix)
         let userBytes = ASPPacketBuilder.commandUserBytes(function: .write, sessionID: sessionID, sequence: sequence)
@@ -420,9 +423,6 @@ public actor ASPClient {
         logger.debug("  commandBlock: \(commandBlock.count) bytes")
         logger.debug("  requestPayload: \(requestPayload.count) bytes")
         logger.debug("  writeData size: \(writeData.count) bytes")
-
-        // A cancelled caller sends nothing new; from here on the write is finished (``finishWrite(_:)``).
-        try Task.checkCancellation()
 
         // Get WriteContinue stream before sending (event-driven)
         let writeContinueStream = await dispatcher.writeContinueStream(sequence: sequence)

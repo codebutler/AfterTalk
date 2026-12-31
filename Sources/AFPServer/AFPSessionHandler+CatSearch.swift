@@ -144,7 +144,7 @@ extension AFPSessionHandler {
         let snapshot: AFPCatalogSnapshot
         do {
             snapshot = try await shared.catalogs.snapshot(of: entry.volume, encoding: config.macEncoding) { [shared] in
-                shared.catalogGeneration(for: entry.volumeID)
+                shared.searchGeneration(for: entry.volumeID)
             }
         } catch {
             logger.error("CatSearch: catalog traversal failed: \(error)")

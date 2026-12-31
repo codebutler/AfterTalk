@@ -280,6 +280,8 @@ import Testing
     @Test("A separator with an accent after it is still a separator")
     func accentAfterSeparator() {
         #expect(AFPPath("a/\u{301}b").components == ["a", "\u{301}b"])
+        #expect(AFPPath("/\u{301}b").isAbsolute)
+        #expect(AFPPath("/\u{301}b/").components == ["\u{301}b"])
         #expect(Array(AFPPath(components: ["a/\u{301}b"]).localName.utf8) == Array("a:\u{301}b".utf8))
         #expect(AFPPath.names(inSlashOrColonPath: "a:\u{301}b") == ["a", "\u{301}b"])
     }
