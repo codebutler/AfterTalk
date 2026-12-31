@@ -141,7 +141,7 @@ extension TalkCommand {
                 : filter.map(\.displayLabel).sorted().joined(separator: ",")
             print("Sniffing AppleTalk on \(interface) (\(mode), filter: \(filterDesc))... (Ctrl+C to stop)")
             print("TIME          PROTO  SRC -> DST                        SUMMARY")
-            try? FileHandle.standardOutput.synchronize()
+            fflush(nil)
         }
 
         private func runFrameLoop(
@@ -221,7 +221,7 @@ extension TalkCommand {
                     print("    \(line)")
                 }
             }
-            try? FileHandle.standardOutput.synchronize()
+            fflush(nil)
         }
 
         private func padRight(_ text: String, to width: Int) -> String {

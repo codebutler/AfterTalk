@@ -780,6 +780,31 @@ struct AFP3ServerTests {
 
     // MARK: - 5. 64-Bit >2 GB / >4 GB Fork I/O, Locking, & Volume Capacity
 
+    /// FPRead (*Inside AppleTalk* p. 13-123). AppleShare 3.7.4 on Mac OS 8.1 asks for 128 KiB at a
+    /// time over TCP and takes a shorter reply without `kFPEOFErr` for a full one.
+    @Test("FPRead answers with as much as the transport can carry", arguments: [131_072, 4_624])
+    func readUsesTransportQuantum(quantum: Int) async throws {
+        let volume = Sparse64Volume(name: "Vol", volumeID: 1, freeBytes: 1 << 30, totalBytes: 1 << 30, blockSize: 4096)
+        let contents = Data((0..<200_000).map { UInt8(truncatingIfNeeded: $0 &* 31 >> 3) })
+        _ = await volume.writeSparse(key: "huge.bin", isResource: false, offset: 0, data: contents)
+        let config = AFPServerConfig(serverName: "Host", enableAppleTalk: false, enableTCP: true, allowGuest: true)
+        let shared = AFPServerSharedState(volumes: [volume], volumeAccess: config.volumeAccess)
+        let session = StubSession(maxReplyQuantum: quantum)
+        let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: shared)
+
+        let login = Data([0x12] + pstr("AFP2.2") + pstr("No User Authent"))
+        #expect(await send(login, to: handler, session: session).errorCode == 0)
+        #expect(await send(buildOpenVol(bitmap: 0x0020, name: "Vol"), to: handler, session: session).errorCode == 0)
+        let open: [UInt8] = [0x1A, 0x00] + be16(1) + be32(2) + be16(0) + be16(0x0001) + [0x02] + pstr("huge.bin")
+        let opened = await send(Data(open), to: handler, session: session)
+        #expect(opened.errorCode == 0)
+
+        let read: [UInt8] = [0x1B, 0x00] + be16(readBE16(opened.payload, at: 2)) + be32(4_096) + be32(131_072) + [0, 0]
+        let reply = await send(Data(read), to: handler, session: session)
+        #expect(reply.errorCode == 0)
+        #expect(reply.payload == contents.dropFirst(4_096).prefix(quantum))
+    }
+
     @Test("64-bit >4 GB FPWriteExt, FPReadExt, FPByteRangeLockExt, FPSetForkParms, FPGetForkParms, and FPGetVolParms")
     func sixtyFourBitExtCommandsAndVolumeCapacity() async throws {
         let sparseVol = Sparse64Volume(

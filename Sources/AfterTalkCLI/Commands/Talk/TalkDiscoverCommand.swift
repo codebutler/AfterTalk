@@ -322,7 +322,7 @@ extension TalkCommand {
                         print(Self.formatBonjourServer(server))
                     }
                 }
-                try? FileHandle.standardOutput.synchronize()
+                fflush(nil)
                 try await Task.sleep(for: .seconds(3))
             }
         }
@@ -445,7 +445,7 @@ extension TalkCommand {
                         print(Discover.formatBonjourServer(server))
                     }
                 }
-                try? FileHandle.standardOutput.synchronize()
+                fflush(nil)
             }
         }
 
@@ -477,7 +477,7 @@ extension TalkCommand {
             if includeSLP { sources.append("SLP") }
             if includeBonjour { sources.append("Bonjour") }
             print("Watching for \(sources.joined(separator: " & ")) entities [\(scopeDesc)]... (Ctrl+C to stop)\n")
-            try? FileHandle.standardOutput.synchronize()
+            fflush(nil)
 
             let slpTask: Task<Void, Never>?
             if includeSLP {
