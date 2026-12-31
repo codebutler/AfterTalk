@@ -104,7 +104,7 @@ Connect to classic AFP 1.1–3.2 servers, share local folders, change AFP user p
 Open an interactive AFP prompt or execute a single command and exit.
 
 - **Connection:** `-H, --host <host|net.node.socket>` (required), `-p, --port <548>`, `--transport`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <group[:port]>`, `--ltoudp-port <1954>`, `--serial-device`, `--aurp`, `--aurp-local-port`, `--local-node`
-- **Authentication:** `-u, --user <name>`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `-g, --guest`, `--uam <guest|cleartext|randnum|2way|dhcast128|dhx2>`. If a server accepts passwords only unencrypted, `aft` does not send yours unless you pass `--uam cleartext`.
+- **Authentication:** `-u, --user <name>`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `-g, --guest`, `--uam <guest|cleartext|randnum|2way|dhcast128|dhx2>`. If a server accepts passwords only unencrypted, `aft` does not send yours unless you pass `--uam cleartext`. Over TCP/IP, without a password from you, `aft` uses the one that the desktop app saved for the same host, port, and user name, and asks only if there is none. macOS may ask you to allow access to the Keychain.
 - **Volume & execution:** `-v, --volume <name>`, `--list-volumes`, `-c, --command <cmd>`, `--read-only`
 
 ```bash
