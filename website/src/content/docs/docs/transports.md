@@ -47,10 +47,9 @@ AfterTalk talks to TashTalk directly over USB serial (1,000,000 baud, 8N1, RTS/C
 
 *LocalTalk over UDP and TashTalk USB settings in Settings → Network*
 
-From Terminal, pass `--serial-device auto` (or omit `--serial-device` with `--transport tashtalk`) to auto-discover attached TashTalk v2 bridges via Self-ID (`0x04`), or specify the serial device path directly:
+From Terminal, pass `--serial-device auto` (or omit `--serial-device` with `--transport tashtalk`) to use the only USB serial port. With several, `aft` lists them so you can choose, because a TashTalk adapter can't identify itself. Or specify the serial device path directly:
 
 ```bash
-aft talk tashtalk
 aft talk discover --serial-device auto
 aft talk discover --serial-device /dev/cu.usbserial-FT1234
 ```

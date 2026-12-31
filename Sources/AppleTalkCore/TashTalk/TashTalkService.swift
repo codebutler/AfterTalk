@@ -57,7 +57,7 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
     ///
     /// - Parameters:
     ///   - devicePath: Explicit serial path (`"/dev/cu.usbserial-..."`), `"tashtalk://..."`,
-    ///     or `"auto"` / `""` to auto-discover an attached TashTalk v2 bridge via Self-ID (`0x04`).
+    ///     or `"auto"` / `""` for the only USB serial port.
     ///   - configuration: UART configuration (default `.tashTalk`: 1 Mbps, 8N1, RTS/CTS).
     ///   - isServerNode: When `true`, probes server-class LLAP nodes `128...254`; otherwise `1...127`.
     ///   - preferredNode: Optional initial node ID hint (`1...254`).
@@ -108,11 +108,6 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
     /// Current serial link state (`.disconnected`, `.connected`, or `.reconnecting(attempt:)`).
     public func currentLinkState() async -> TashTalkLinkState {
         await link.state
-    }
-
-    /// TashTalk v2 Self-ID response observed during open/reconnect, if the firmware supports `0x04`.
-    public func currentSelfID() async -> TashTalkSelfID? {
-        await link.selfID
     }
 
     /// Number of successful USB hotplug reconnect recoveries performed since `open()`.
