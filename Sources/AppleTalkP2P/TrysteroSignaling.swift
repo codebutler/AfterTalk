@@ -54,6 +54,7 @@ extension TrysteroTopics {
 
 // MARK: - Signaling Transport Protocol
 
+/// A message from a relay, addressed to a topic.
 public struct SignalingEvent: Sendable, Equatable {
     public let id: String
     public let topicTag: String
@@ -68,6 +69,7 @@ public struct SignalingEvent: Sendable, Equatable {
     }
 }
 
+/// Exchanges messages by topic so that two peers can set up a connection (`docs/P2P_PROTOCOL.md`).
 public protocol SignalingTransport: Sendable {
     func start() async
     func stop() async
@@ -156,6 +158,7 @@ public actor InMemorySignalingHub {
     }
 }
 
+/// Signaling between nodes in one process, for tests.
 public final class InMemorySignalingClient: SignalingTransport, @unchecked Sendable {
     private let hub: InMemorySignalingHub
     private let id = UUID()
@@ -221,6 +224,7 @@ public final class InMemorySignalingClient: SignalingTransport, @unchecked Senda
 
 // MARK: - Nostr NIP-01 Event Builder (Real Public Relays)
 
+/// Builds and checks the signed events that Nostr relays carry (NIP-01).
 public enum NostrEventBuilder {
     /// Build a valid NIP-01 signed JSON `["EVENT", {...}]` frame using BIP-340 secp256k1 Schnorr.
     ///
@@ -347,6 +351,7 @@ public enum NostrEventBuilder {
 
 // MARK: - NostrRelayPool (Real Cross-Platform SwiftNIO WebSocket + TLS Client)
 
+/// Puts the text messages of a relay's WebSocket together from its frames (RFC 6455).
 final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = WebSocketFrame
     typealias OutboundOut = WebSocketFrame

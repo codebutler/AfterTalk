@@ -452,6 +452,47 @@ public struct HFSVolume: Sendable {
         return itemsByParent[directoryID] ?? []
     }
 
+    /// Why ``item(at:)`` or ``directoryID(at:)`` found nothing.
+    public enum LookupError: Error, LocalizedError, Equatable {
+        case emptyPath
+        case notFound(name: String)
+        case notAFolder(name: String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .emptyPath: "Name an item inside the disk image."
+            case .notFound(let name): "'\(name)' was not found in the disk image."
+            case .notAFolder(let name): "'\(name)' in the disk image is a file, not a folder."
+            }
+        }
+    }
+
+    /// The item reached from the volume root by the exact `names`. HFS names ignore case
+    /// (*Inside Macintosh: Files*, Ch. 2).
+    public func item(at names: [String]) throws(LookupError) -> HFSCatalogItem {
+        guard let last = names.last else { throw .emptyPath }
+        let parent = try directoryID(at: names.dropLast())
+        guard let item = child(named: last, of: parent) else { throw .notFound(name: last) }
+        return item
+    }
+
+    /// The Catalog Node ID of the folder reached from the volume root by the exact `names`.
+    public func directoryID(at names: some Sequence<String>) throws(LookupError) -> UInt32 {
+        var directoryID = HFSVolume.rootDirectoryID
+        for name in names {
+            guard let folder = child(named: name, of: directoryID) else { throw .notFound(name: name) }
+            guard folder.isDirectory else { throw .notAFolder(name: name) }
+            directoryID = folder.nodeID
+        }
+        return directoryID
+    }
+
+    private func child(named name: String, of directoryID: UInt32) -> HFSCatalogItem? {
+        // `caseInsensitiveCompare` is not available in the browser build.
+        let name = name.lowercased()
+        return contents(ofDirectoryID: directoryID).first { $0.name.lowercased() == name }
+    }
+
     /// Look up a single catalog item by its Catalog Node ID (`CNID`).
     public func item(nodeID: UInt32) -> HFSCatalogItem? {
         return itemsByID[nodeID]

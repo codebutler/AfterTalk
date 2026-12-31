@@ -7,11 +7,13 @@ public import AppleTalkCore
 import Logging
 import Utilities
 
+/// Result code and reply data of an ASP `SPCommand` (*Inside AppleTalk, 2nd Ed.*, Ch. 11).
 struct ASPCommandResponse {
     let resultCode: UInt32
     let payload: Data
 }
 
+/// Result code and reply data of an ASP `SPWrite` (*Inside AppleTalk, 2nd Ed.*, Ch. 11).
 struct ASPWriteResponse {
     let resultCode: UInt32
     let payload: Data
@@ -40,6 +42,8 @@ public enum ASPSessionLoss: Sendable, Equatable {
     case timedOut
 }
 
+/// Workstation side of the AppleTalk Session Protocol: opens a session, sends commands and writes, and
+/// answers tickles and attentions (*Inside AppleTalk, 2nd Ed.*, Ch. 11).
 public actor ASPClient {
     private let logger = Logger(label: "com.codebutler.aftertalk.asp")
     private let dispatcher: AppleTalkPacketDispatcher

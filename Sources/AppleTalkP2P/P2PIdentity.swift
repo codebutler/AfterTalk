@@ -27,6 +27,7 @@ import Utilities
 
 // MARK: - Errors
 
+/// Reasons a peer code, invite or key cannot be read.
 public enum P2PIdentityError: Error, LocalizedError, Sendable {
     case invalidPeerCode(String)
     /// Has no copy of the input, because an invite link holds a one-time secret and errors get logged.
@@ -65,6 +66,7 @@ public enum P2PIdentityError: Error, LocalizedError, Sendable {
 
 // MARK: - Bech32 Encoding (`aft1...`)
 
+/// Text encoding with a checksum, used for codes people copy (BIP-173).
 public enum Bech32 {
     private static let charset = Array("qpzry9x8gf2tvdw0s3jn54khce6mua7l")
     private static let charsetRev: [Character: UInt8] = {
@@ -150,6 +152,7 @@ public enum Bech32 {
 
 // MARK: - Parsed Peer Code / Invite URI
 
+/// What a peer code, invite link or Directory entry says about a peer.
 public struct ParsedPeerReference: Equatable, Sendable {
     /// Canonical peer ID, 64 lowercase hex digits.
     public let peerID: String

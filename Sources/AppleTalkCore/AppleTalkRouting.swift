@@ -172,6 +172,8 @@ public struct AppleTalkRouterInfo: Equatable, Sendable {
 
 // MARK: - RTMP (Inside AppleTalk Ch. 5)
 
+/// Socket, DDP types and function codes of the Routing Table Maintenance Protocol (*Inside AppleTalk, 2nd
+/// Ed.*, Ch. 5).
 public enum RTMPConstants {
     public static let socket: UInt8 = 1
     public static let dataProtocolType: UInt8 = 1
@@ -247,6 +249,8 @@ public struct RTMPDataHeader: Equatable, Sendable {
     }
 }
 
+/// Builds RTMP Request, Response, Data and Route Data Request packets (*Inside AppleTalk, 2nd Ed.*, Ch.
+/// 5).
 public enum RTMPBuilder {
     /// 1-byte RTMP Request (`0x01`), sent via DDP type 5 to `(0, 0xFF, socket 1)`
     /// (*Inside AppleTalk, 2nd Ed.* Ch. 5 p. 5-16).
@@ -368,6 +372,8 @@ public enum RTMPBuilder {
     }
 }
 
+/// Reads RTMP packets. Returns `nil` for a packet that is too short or malformed (*Inside AppleTalk, 2nd
+/// Ed.*, Ch. 5).
 public enum RTMPParser {
     /// Parse an RTMP Data packet (`DDP type = 1`), returning the header and all routing tuples.
     public static func parseDataPacket(_ data: Data) -> RTMPDataPacket? {
@@ -478,6 +484,8 @@ public enum RTMPParser {
 
 // MARK: - ZIP (Inside AppleTalk Ch. 8)
 
+/// Socket, DDP type and function codes of the Zone Information Protocol, over DDP and over ATP (*Inside
+/// AppleTalk, 2nd Ed.*, Ch. 8).
 public enum ZIPConstants {
     public static let socket: UInt8 = 6
     public static let ddpProtocolType: UInt8 = 6
@@ -556,6 +564,8 @@ public struct ZIPATPQueryResponse: Equatable, Sendable {
     }
 }
 
+/// Builds ZIP packets: Query, Reply, GetNetInfo, Notify and the zone list requests carried by ATP
+/// (*Inside AppleTalk, 2nd Ed.*, Ch. 8).
 public enum ZIPBuilder {
     /// Build a ZIP `Query` packet (`DDP type = 6`, function `1`).
     public static func queryPacket(networks: [UInt16]) -> Data {
@@ -717,6 +727,8 @@ public enum ZIPBuilder {
     }
 }
 
+/// Reads ZIP packets. Returns `nil` for a packet that is too short or malformed (*Inside AppleTalk, 2nd
+/// Ed.*, Ch. 8).
 public enum ZIPParser {
     /// Parse a ZIP `GetNetInfo` Request (`DDP type = 6`, byte 0 == `0x05`). Returns requested zone name (may be empty).
     public static func parseGetNetInfoRequest(_ data: Data) -> String? {
@@ -858,6 +870,8 @@ public enum ZIPParser {
 
 // MARK: - ELAP Zone Multicast Hashing (Inside AppleTalk Ch. 3 & Ch. 8)
 
+/// Works out the Ethernet multicast address of a zone from the checksum of its name (*Inside AppleTalk,
+/// 2nd Ed.*, Ch. 3 and 8).
 public enum ZIPZoneMulticast {
     /// Compute the 16-bit DDP checksum over the Table D-2 uppercased MacRoman zone name bytes
     /// (excluding length byte), per *Inside AppleTalk* Ch. 3 p. 3-10 & Ch. 8 p. 8-18.
@@ -880,6 +894,7 @@ public enum ZIPZoneMulticast {
 
 // MARK: - High-Level Router & Zone Discovery
 
+/// The router and zones found on the local network. ``noRouter`` when nothing answered.
 public struct AppleTalkZoneDiscoveryResult: Equatable, Sendable {
     public let router: AppleTalkRouterInfo?
     public let myZone: String?
@@ -894,6 +909,8 @@ public struct AppleTalkZoneDiscoveryResult: Equatable, Sendable {
     }
 }
 
+/// Finds the local router and its zones, as a node does when it starts (*Inside AppleTalk, 2nd Ed.*, Ch.
+/// 5 and 8).
 public enum AppleTalkZoneDiscovery {
     /// Probe the local network for an AppleTalk router via ZIP `GetNetInfo` and RTMP Request,
     /// then fetch `GetMyZone` (if needed) and paginated `GetZoneList` from `A-ROUTER`.

@@ -515,6 +515,7 @@ public actor AppleDoubleHelper {
 
 // MARK: - Errors
 
+/// Reasons an AppleDouble file cannot be read.
 public enum AppleDoubleError: Error, LocalizedError {
     case invalidFormat
     case fileNotFound

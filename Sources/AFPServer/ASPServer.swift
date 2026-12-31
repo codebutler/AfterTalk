@@ -16,6 +16,7 @@ import Utilities
 
 // MARK: - Error Types
 
+/// Reasons an ASP exchange with a workstation ends early.
 enum ASPServerError: Error {
     case sessionClosed
     case noTransaction
@@ -24,6 +25,7 @@ enum ASPServerError: Error {
 
 // MARK: - ASP Constants
 
+/// Function codes and limits of the AppleTalk Session Protocol (*Inside AppleTalk, 2nd Ed.*, Ch. 11).
 enum ASPConstants {
     static let functionClose: UInt8 = 1
     static let functionCommand: UInt8 = 2
@@ -1174,6 +1176,7 @@ public actor ASPServer: AFPServerTransport {
 
 // MARK: - ASP Server Session Implementation
 
+/// Server end of one ASP session (*Inside AppleTalk, 2nd Ed.*, Ch. 11).
 actor ASPServerSessionImpl: AFPServerSession {
     private let logger = Logger(label: "com.codebutler.aftertalk.aspsession")
 

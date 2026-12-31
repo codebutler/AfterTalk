@@ -27,6 +27,8 @@ public struct ATPResponse: Sendable {
     public var linkSource: [UInt8]? = nil
 }
 
+/// Requesting side of the AppleTalk Transaction Protocol: sends a request, repeats it until every
+/// response packet has come, then releases the transaction (*Inside AppleTalk, 2nd Ed.*, Ch. 9).
 actor ATPClient {
     private let logger = Logger(label: "com.codebutler.aftertalk.atp")
     private let dispatcher: AppleTalkPacketDispatcher

@@ -12,6 +12,8 @@ public enum AppleTalkBindingError: Error, Sendable, CustomStringConvertible {
     public var description: String { "the server's hardware address could not be verified" }
 }
 
+/// AFP over AppleTalk: finds the server, then runs each AFP request over an ASP session (*Inside
+/// AppleTalk, 2nd Ed.*, Ch. 11 and 13).
 public actor AppleTalkTransport: AFPTransport {
     /// One ASP quantum: eight ATP packets of 578 bytes. The server may take
     /// less per request, which the write flow handles, but it will never take

@@ -368,6 +368,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
 
 // MARK: - Supporting Types
 
+/// One frame read from a packet capture device, with the time it arrived.
 public struct BPFPacket: Sendable {
     public let data: Data
     public let timestamp: Double

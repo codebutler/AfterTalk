@@ -29,6 +29,7 @@ import Logging
 
 private let logger = Logger(label: "com.codebutler.aftertalk.node")
 
+/// Reasons a socket of an ``AppleTalkNode`` cannot be opened or used.
 public enum AppleTalkNodeError: Error, Sendable, Equatable, CustomStringConvertible {
     /// The node was closed.
     case closed
@@ -146,6 +147,9 @@ public protocol AppleTalkNameRegistering: Sendable {
     func registerNBPName(object: String, type: String, zone: String) throws
 }
 
+/// One AppleTalk node that several services share: it owns the address and the link, hands datagrams to
+/// the socket they are for, and answers NBP lookups and AEP echoes itself (*Inside AppleTalk, 2nd Ed.*,
+/// Ch. 4, 6 and 7).
 public final class AppleTalkNode: @unchecked Sendable {
     public struct Limits: Sendable {
         /// Datagrams a bound socket holds while its reader is busy.
