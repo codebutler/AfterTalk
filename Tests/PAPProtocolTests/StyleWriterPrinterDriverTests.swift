@@ -97,8 +97,10 @@ import Utilities
         let line = Data([4, 0x43, 0x61, 0x66, 0x8E]) // "Café" as a Pascal string
         #expect(try await job("mac.txt", line.dropFirst()).range(of: line) != nil)
         #expect(try await job("utf8.txt", Data("Caf\u{E9}".utf8)).range(of: line) != nil)
-        let page = RasterPage(width: 20, height: 20, dpiX: 72, dpiY: 72, background: .black)
-        #expect(StyleWriterPrintFile(dataFork: try await job("a.png", RasterPageEncoder.encodePNG(page)))?.pages.count == 1)
+        for width in [20, 5_120] { // 5,120: as wide as the picture of a 5K screen
+            let page = RasterPage(width: width, height: 20, dpiX: 72, dpiY: 72, background: .black)
+            #expect(StyleWriterPrintFile(dataFork: try await job("a.png", RasterPageEncoder.encodePNG(page)))?.pages.count == 1)
+        }
         for name in ["a.ps", "a"] {
             await #expect(throws: PrintBackendError.self) { try await job(name, Data("%!PS\nshowpage".utf8)) }
         }

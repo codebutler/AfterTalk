@@ -1169,7 +1169,10 @@ public enum PrintOutputBackend {
         }
         return ok ? page : nil
         #else
-        return (try? MacPNGDecoder.decode(data)).map { RasterPage(onPaper: $0, dpi: 72).reduced(maxWidth: maxWidth, dpi: 72) }
+        // The decoder's usual limit, 4,096 pixels a side, is less than the picture of a 5K screen.
+        return (try? MacPNGDecoder.decode(data, maxDimension: 8_192)).map {
+            RasterPage(onPaper: $0, dpi: 72).reduced(maxWidth: maxWidth, dpi: 72)
+        }
         #endif
     }
 
