@@ -1179,6 +1179,8 @@ def host_chat(mac: Mac, name: str) -> None:
     mac.choose_menu((89, 10), (120, 156), "preferences")
     time.sleep(3)
     mac.click(93, 97)  # Enable hosting
+    time.sleep(2)
+    mac.key("Return")  # An alert says that it must be opened again
     time.sleep(1)
     mac.screenshot("hosting-on")
     mac.key("alt+w")
