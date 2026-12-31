@@ -122,7 +122,7 @@ final class SLPAFPBrowser {
 
     // MARK: - Lifecycle
 
-    // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.
+    // Platform lifecycle lives in `Backends/SLPBrowser+Native.swift` and `WASI/Backends/SLPBrowser+WASI.swift`.
 
     /// Stop periodic SLP queries and cancel any in-flight DSI `GetStatus` probe tasks.
     func stop() {

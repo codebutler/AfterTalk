@@ -180,9 +180,6 @@ public enum DarwinPlatformServices: PlatformServices {
     }
 }
 
-// Legacy alias for backwards compatibility
-public typealias DarwinNetworking = DarwinPlatformServices
-
 /// Observes macOS network interface list and link-status changes via `SCDynamicStore`
 /// (`State:/Network/Interface`, `State:/Network/Global/IPv4`, and `State:/Network/Interface/.*/Link`)
 /// so UIs stay automatically up to date without manual "Refresh Interfaces" buttons.

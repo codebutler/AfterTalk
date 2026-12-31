@@ -396,6 +396,7 @@ Certificate::credentials() const {
 
 #include <openssl/bn.h>
 #include <openssl/ec.h>
+#include <openssl/err.h>
 #include <openssl/rsa.h>
 
 namespace {
@@ -404,6 +405,18 @@ namespace {
 int dummy_pass_cb(char *buf, int size, int /*rwflag*/, void *u) {
 	const char *pass = static_cast<char *>(u);
 	return snprintf(buf, size, "%s", pass);
+}
+
+std::vector<shared_ptr<X509>> read_chain(BIO *bio) {
+	std::vector<shared_ptr<X509>> chain;
+	// The final read reports PEM_R_NO_START_LINE even for a valid chain.
+	ERR_set_mark();
+	while (auto extra =
+	           shared_ptr<X509>(PEM_read_bio_X509(bio, nullptr, nullptr, nullptr), X509_free)) {
+		chain.push_back(std::move(extra));
+	}
+	ERR_pop_to_mark();
+	return chain;
 }
 
 } // namespace
@@ -418,11 +431,7 @@ Certificate Certificate::FromString(string crt_pem, string key_pem) {
 		BIO_free(bio);
 		throw std::invalid_argument("Unable to import PEM certificate");
 	}
-	std::vector<shared_ptr<X509>> chain;
-	while (auto extra =
-	           shared_ptr<X509>(PEM_read_bio_X509(bio, nullptr, nullptr, nullptr), X509_free)) {
-		chain.push_back(std::move(extra));
-	}
+	auto chain = read_chain(bio);
 	BIO_free(bio);
 
 	bio = BIO_new(BIO_s_mem());
@@ -449,11 +458,7 @@ Certificate Certificate::FromFile(const string &crt_pem_file, const string &key_
 		BIO_free(bio);
 		throw std::invalid_argument("Unable to import PEM certificate from file");
 	}
-	std::vector<shared_ptr<X509>> chain;
-	while (auto extra =
-	           shared_ptr<X509>(PEM_read_bio_X509(bio, nullptr, nullptr, nullptr), X509_free)) {
-		chain.push_back(std::move(extra));
-	}
+	auto chain = read_chain(bio);
 	BIO_free(bio);
 
 	bio = openssl::BIO_new_from_file(key_pem_file);
@@ -624,10 +629,61 @@ string make_fingerprint(X509 *x509, CertificateFingerprint::Algorithm fingerprin
 
 // Common for GnuTLS, Mbed TLS, and OpenSSL
 
+struct FutureCertificate::State {
+	explicit State(std::function<certificate_ptr()> func)
+	    : task(std::move(func)), future(task.get_future().share()) {}
+
+	explicit State(certificate_ptr certificate) : started(true) {
+		std::promise<certificate_ptr> promise;
+		promise.set_value(std::move(certificate));
+		future = promise.get_future().share();
+	}
+
+	// Run the task if it has not started yet, the first caller claims it
+	void run() {
+		if (!started.exchange(true))
+			task();
+	}
+
+	std::atomic<bool> started = false;
+	std::packaged_task<certificate_ptr()> task;
+	std::shared_future<certificate_ptr> future;
+};
+
+FutureCertificate::FutureCertificate(certificate_ptr certificate)
+    : mState(std::make_shared<State>(std::move(certificate))) {}
+
+FutureCertificate::FutureCertificate(shared_ptr<State> state) : mState(std::move(state)) {}
+
+certificate_ptr FutureCertificate::get() const {
+	if (!mState)
+		throw std::logic_error("No certificate");
+
+	// If generation has not started yet, perform it on the calling thread instead of waiting for
+	// the thread pool, which might be busy with tasks waiting for the certificate
+	mState->run();
+	return mState->future.get();
+}
+
 future_certificate_ptr make_certificate(CertificateType type) {
-	return ThreadPool::Instance().enqueue([type, token = Init::Instance().token()]() {
-		return std::make_shared<Certificate>(Certificate::Generate(type, "libdatachannel"));
+	auto state = std::make_shared<FutureCertificate::State>(
+	    [type, token = Init::Instance().token()]() -> certificate_ptr {
+		    try {
+			    return std::make_shared<Certificate>(Certificate::Generate(type, "libdatachannel"));
+		    } catch (const std::exception &e) {
+			    PLOG_WARNING << "Certificate generation failed: " << e.what();
+			    throw;
+		    }
+	    });
+
+	// Start generation in the background, unless it is already performed by a waiting thread
+	// or the certificate is not needed anymore
+	ThreadPool::Instance().enqueue([weakState = std::weak_ptr<FutureCertificate::State>(state)]() {
+		if (auto state = weakState.lock())
+			state->run();
 	});
+
+	return FutureCertificate(std::move(state));
 }
 
 CertificateFingerprint Certificate::fingerprint() const {

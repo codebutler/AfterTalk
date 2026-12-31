@@ -116,23 +116,6 @@ public enum PrintBackendError: Error, Sendable, Equatable, CustomStringConvertib
 
 // MARK: - Print Output Backend
 
-/// Dependency-injection abstraction for processing received print jobs into files or CUPS queues.
-public protocol PrintJobOutputBackend: Sendable {
-    /// Persist, convert, or spool `data` according to `mode`.
-    func process(data: Data, title: String?, receivedAt: Date, mode: PrintOutputMode) throws -> PrintOutputResult
-}
-
-/// Default ``PrintJobOutputBackend`` implementation backed by the host filesystem and CLI print tools.
-public struct SystemPrintOutputBackend: PrintJobOutputBackend {
-    /// Create a system-backed print output backend.
-    public init() {}
-
-    /// Delegate job processing to ``PrintOutputBackend/process(data:title:receivedAt:mode:)``.
-    public func process(data: Data, title: String?, receivedAt: Date, mode: PrintOutputMode) throws -> PrintOutputResult {
-        try PrintOutputBackend.process(data: data, title: title, receivedAt: receivedAt, mode: mode)
-    }
-}
-
 /// Stateless host-side print job output pipeline and client-side job preparation utilities.
 public enum PrintOutputBackend {
     /// Handle a received AppleTalk PAP print job (*Inside AppleTalk*, Ch. 10) according to `mode`

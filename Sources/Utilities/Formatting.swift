@@ -4,7 +4,7 @@
 // Common formatting utilities for sizes, dates, and strings
 
 #if os(WASI)
-public import FoundationEssentials
+import FoundationEssentials
 #else
 public import Foundation
 #endif
@@ -89,41 +89,6 @@ public enum DateFormatter {
     }
 }
 #endif // !os(WASI)
-
-// MARK: - Time Interval Formatting
-
-public enum DurationFormatter {
-    /// Format a time interval as human-readable duration
-    public static func format(_ interval: TimeInterval) -> String {
-        if interval < 1 {
-            return "\((interval * 1000).fixed(0)) ms"
-        } else if interval < 60 {
-            return "\(interval.fixed(1)) sec"
-        } else if interval < 3600 {
-            let minutes = Int(interval) / 60
-            let seconds = Int(interval) % 60
-            return "\(minutes)m \(seconds)s"
-        } else {
-            let hours = Int(interval) / 3600
-            let minutes = (Int(interval) % 3600) / 60
-            return "\(hours)h \(minutes)m"
-        }
-    }
-
-    /// Format remaining time (for progress indicators)
-    public static func formatRemaining(_ interval: TimeInterval) -> String {
-        if interval < 60 {
-            return "\(interval.fixed(0))s remaining"
-        } else if interval < 3600 {
-            let minutes = Int(interval / 60)
-            return "\(minutes)m remaining"
-        } else {
-            let hours = Int(interval / 3600)
-            let minutes = (Int(interval) % 3600) / 60
-            return "\(hours)h \(minutes)m remaining"
-        }
-    }
-}
 
 // MARK: - String Extensions
 

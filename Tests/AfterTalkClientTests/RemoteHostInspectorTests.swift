@@ -10,6 +10,7 @@
 // - Progressive RemoteHostInfo aggregation, precedence, Codable round-trip & Copy Info formatter
 
 import Testing
+import TestSupport
 import Foundation
 @testable import AfterTalkClient
 import AFPProtocol

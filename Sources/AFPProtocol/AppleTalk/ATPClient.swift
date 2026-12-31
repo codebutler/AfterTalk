@@ -325,13 +325,6 @@ enum ATPConstants {
 
 // Note: AEPConstants is now defined in AEPPacketBuilder.swift
 
-struct ATPParsedResponse {
-    let sequence: UInt8
-    let userBytes: UInt32
-    let payload: Data
-    let isEndOfMessage: Bool
-}
-
 public struct ATPHeader: Sendable {
     public let control: UInt8
     public let bitmapOrSeq: UInt8

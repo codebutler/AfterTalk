@@ -131,7 +131,7 @@ extension StandaloneMCPBackend {
     }
 
     /// Pure testable helper executing Timbuktu Pro Service 4 clipboard pull against any
-    /// ``TimbuktuTransportProvider`` (including ``TimbuktuMockHost``).
+    /// ``TimbuktuTransportProvider``.
     public static func executeTimbuktuClipboardGet(
         provider: any TimbuktuTransportProvider,
         credentials: TimbuktuCredentials = .guest,
@@ -146,7 +146,7 @@ extension StandaloneMCPBackend {
     }
 
     /// Pure testable helper executing Timbuktu Pro Service 4 clipboard push against any
-    /// ``TimbuktuTransportProvider`` (including ``TimbuktuMockHost``).
+    /// ``TimbuktuTransportProvider``.
     public static func executeTimbuktuClipboardSet(
         provider: any TimbuktuTransportProvider,
         text: String? = nil,
@@ -263,7 +263,7 @@ extension StandaloneMCPBackend {
         ])
     }
 
-    // MARK: - Shared Pure Helpers (Testable with TimbuktuMockHost)
+    // MARK: - Shared Pure Helpers
 
     public static func encodeTimbuktuHostInfo(_ info: TimbuktuHostInfo, target: String) -> Value {
         .object([
