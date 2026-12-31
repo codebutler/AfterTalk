@@ -4,6 +4,8 @@ public import FoundationEssentials
 public import Foundation
 #endif
 
+/// Carries AFP requests and replies over one session, either ``DSITransport`` (TCP) or
+/// ``AppleTalkTransport`` (ASP).
 public protocol AFPTransport: Sendable {
     /// The largest block of write data this transport will carry in one
     /// request, once the session has been opened.
@@ -31,6 +33,7 @@ public extension AFPTransport {
     func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) async {}
 }
 
+/// AFP over TCP: runs each AFP request over a Data Stream Interface session.
 public actor DSITransport: AFPTransport {
     private let session: DSISession
 

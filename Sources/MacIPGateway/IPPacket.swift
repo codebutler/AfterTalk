@@ -9,12 +9,14 @@ public import Foundation
 
 // MARK: - Protocol Numbers & MTU Constants
 
+/// Protocol number in the IPv4 header (RFC 791, Section 3.1) of the protocols the gateway handles.
 public enum IPProtocol: UInt8, Sendable {
     case icmp = 1
     case tcp = 6
     case udp = 17
 }
 
+/// Largest packets that fit through MacIP, where one IP packet travels in one DDP datagram.
 public enum MacIPMTU {
     /// Hard AppleTalk DDP payload limit (Inside AppleTalk Ch. 4).
     public static let maxDDPPayload = 586
@@ -26,6 +28,7 @@ public enum MacIPMTU {
 
 // MARK: - RFC 1071 Internet Checksum
 
+/// The Internet checksum of IPv4, ICMP, UDP and TCP (RFC 1071).
 public enum IPChecksum {
     /// Accumulate 16-bit big-endian words from `data` into `sum`.
     public static func accumulate(_ data: Data, into sum: inout UInt32) {
@@ -85,6 +88,7 @@ public enum IPChecksum {
 
 // MARK: - IPv4 Packet
 
+/// A parsed IPv4 packet (RFC 791, Section 3.1).
 public struct IPv4Packet: Sendable, Equatable {
     public var ihlBytes: Int
     public var dscpECN: UInt8
@@ -369,6 +373,7 @@ public struct IPv4Reassembler: Sendable {
 
 // MARK: - ICMP Packet
 
+/// A parsed ICMP echo message (RFC 792).
 public struct ICMPPacket: Sendable, Equatable {
     public static let typeEchoReply: UInt8 = 0
     public static let typeEchoRequest: UInt8 = 8
@@ -422,6 +427,7 @@ public struct ICMPPacket: Sendable, Equatable {
 
 // MARK: - UDP Packet
 
+/// A parsed UDP datagram (RFC 768).
 public struct UDPPacket: Sendable, Equatable {
     public var sourcePort: UInt16
     public var destinationPort: UInt16
@@ -491,6 +497,7 @@ public struct UDPPacket: Sendable, Equatable {
 
 // MARK: - TCP Packet & MSS Clamping
 
+/// Control bits of the TCP header (RFC 9293, Section 3.1).
 public struct TCPFlags: OptionSet, Sendable, Equatable {
     public let rawValue: UInt8
     public init(rawValue: UInt8) { self.rawValue = rawValue }
@@ -503,6 +510,7 @@ public struct TCPFlags: OptionSet, Sendable, Equatable {
     public static let urg = TCPFlags(rawValue: 0x20)
 }
 
+/// A parsed TCP segment (RFC 9293, Section 3.1).
 public struct TCPPacket: Sendable, Equatable {
     public var sourcePort: UInt16
     public var destinationPort: UInt16

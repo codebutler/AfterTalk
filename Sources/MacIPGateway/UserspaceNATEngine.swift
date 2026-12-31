@@ -26,6 +26,7 @@ private let natLogger = Logger(label: "com.codebutler.aftertalk.macip.nat")
 
 // MARK: - System Hostname Resolution (IPNAME)
 
+/// Looks up host names with the system's DNS for the gateway's `IPNAME` requests.
 public enum HostnameResolver {
     /// Resolve a hostname (or literal IPv4 string) to its first IPv4 address using system DNS (`getaddrinfo`).
     public static func resolveIPv4(_ hostname: String) async -> IPv4Address? {
@@ -75,6 +76,7 @@ public enum HostnameResolver {
 
 // MARK: - NAT Flow Keys & Statistics
 
+/// Addresses and ports that identify one connection through the gateway.
 public struct NATFlowKey: Hashable, Sendable {
     public let clientIP: IPv4Address
     public let clientPort: UInt16
@@ -119,6 +121,7 @@ public struct NATHostServices: Sendable, Equatable {
     }
 }
 
+/// Connection and packet counters of the gateway's address translation at one moment.
 public struct NATStatsSnapshot: Sendable, Equatable {
     public let activeTCPConnections: Int
     public let activeUDPFlows: Int

@@ -12,6 +12,8 @@ public import Foundation
 #endif
 import Darwin
 
+/// Reads and writes Finder info and resource forks of local files, natively on macOS and as AppleDouble
+/// files elsewhere.
 public enum MetadataPreserver {
     private static let finderInfoAttr = "com.apple.FinderInfo"
 
@@ -56,6 +58,8 @@ public import Foundation
 
 #if os(WASI)
 // Stub for WASI - FinderInfo is macOS-specific
+/// Reads and writes Finder info and resource forks of local files, natively on macOS and as AppleDouble
+/// files elsewhere.
 public enum MetadataPreserver {
     public static func getFinderInfo(at path: String) -> FinderInfo? { nil }
     @discardableResult
@@ -64,6 +68,8 @@ public enum MetadataPreserver {
 }
 #else
 // Cross-platform Linux fallback using AppleDouble (._filename) sidecars
+/// Reads and writes Finder info and resource forks of local files, natively on macOS and as AppleDouble
+/// files elsewhere.
 public enum MetadataPreserver {
     private static func appleDoubleURL(for path: String) -> URL {
         let url = URL(fileURLWithPath: path)

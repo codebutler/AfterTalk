@@ -11,6 +11,7 @@ public import Foundation
 
 // MARK: - Size Formatting
 
+/// Formats byte counts for people.
 public enum SizeFormatter {
     /// Format bytes as human-readable string (e.g., "1.5M", "2.3G")
     public static func format(_ bytes: Int64) -> String {
@@ -53,6 +54,7 @@ public enum SizeFormatter {
 // MARK: - Date Formatting
 
 #if !os(WASI) // Foundation.DateFormatter needs ICU (FoundationInternationalization)
+/// Formats dates for people.
 public enum DateFormatter {
     private static let mediumFormatter: Foundation.DateFormatter = {
         let formatter = Foundation.DateFormatter()

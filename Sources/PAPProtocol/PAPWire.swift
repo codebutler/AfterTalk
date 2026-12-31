@@ -10,6 +10,7 @@ import Utilities
 
 // MARK: - Protocol Constants
 
+/// Packet sizes, timers and limits of the Printer Access Protocol (*Inside AppleTalk, 2nd Ed.*, Ch. 10).
 public enum PAPConstants {
     /// NBP entity type advertised by PostScript printers and spoolers.
     public static let nbpType = "LaserWriter"
@@ -85,6 +86,7 @@ public struct PAPTiming: Sendable, Equatable {
 
 // MARK: - PAP Function & Result Codes
 
+/// PAP function code in the second ATP user byte (*Inside AppleTalk, 2nd Ed.*, Ch. 10).
 public enum PAPFunction: UInt8, Sendable, Equatable, CaseIterable {
     case openConn = 1
     case openConnReply = 2
@@ -97,6 +99,7 @@ public enum PAPFunction: UInt8, Sendable, Equatable, CaseIterable {
     case status = 9
 }
 
+/// Result in an `OpenConnReply` (*Inside AppleTalk, 2nd Ed.*, Ch. 10).
 public enum PAPResultCode: UInt16, Sendable, Equatable {
     case noError = 0x0000
     case printerBusy = 0xFFFF
@@ -120,6 +123,8 @@ public enum PAPFlowQuantum {
 
 // MARK: - Sequence Numbering
 
+/// Sequence numbers of `SendData` requests, which let the receiver drop repeats (*Inside AppleTalk, 2nd
+/// Ed.*, Ch. 10).
 public enum PAPSequenceNumber {
     /// Increment a PAP SendData sequence number: 1..65535, wrapping 65535 -> 1 (never 0).
     public static func next(after current: UInt16) -> UInt16 {
@@ -152,6 +157,7 @@ extension ATPHeader {
 
 // MARK: - Parsed PAP Messages
 
+/// A parsed `OpenConn` request (*Inside AppleTalk, 2nd Ed.*, Ch. 10).
 public struct PAPOpenConnRequest: Equatable, Sendable {
     public let connID: UInt8
     public let workstationSocket: UInt8
@@ -198,6 +204,7 @@ public struct PAPOpenConnReply: Equatable, Sendable {
     }
 }
 
+/// A parsed `SendData` request: the sender is ready to take data (*Inside AppleTalk, 2nd Ed.*, Ch. 10).
 public struct PAPSendDataRequest: Equatable, Sendable {
     public let connID: UInt8
     public let sequenceNumber: UInt16
@@ -210,6 +217,7 @@ public struct PAPSendDataRequest: Equatable, Sendable {
     }
 }
 
+/// One `Data` response packet (*Inside AppleTalk, 2nd Ed.*, Ch. 10).
 public struct PAPDataPacket: Equatable, Sendable {
     public let connID: UInt8
     public let sequenceIndex: UInt8
@@ -244,6 +252,8 @@ public struct PAPStatusReply: Equatable, Sendable {
 
 // MARK: - PAP Wire Builders & Parsers
 
+/// Builds and parses PAP packets, which travel in ATP user bytes and data (*Inside AppleTalk, 2nd Ed.*,
+/// Ch. 10).
 public enum PAPWire {
     // MARK: Status Field (Pascal Length + MacRoman or Binary Bitmask)
 

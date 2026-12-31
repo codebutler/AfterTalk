@@ -24,6 +24,7 @@ import Glibc
 
 // MARK: - Errors
 
+/// Reasons the AFP over TCP server cannot start or go on with a session.
 public enum DSIServerError: Error, LocalizedError, Sendable {
     case sessionClosed
     case noPendingCommand
@@ -796,6 +797,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
 
 // MARK: - DSI Server Session Implementation
 
+/// Server end of one AFP over TCP (DSI) session.
 actor DSIServerSessionImpl: AFPServerSession {
     public nonisolated let sessionID: UInt8
     public nonisolated let clientDescription: String
