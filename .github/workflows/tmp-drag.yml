@@ -1,0 +1,66 @@
+name: Temporary drag check
+permissions:
+  contents: read
+on:
+  push:
+    branches: [claude/project-thread-arj5kb]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: |
+          docker run --rm -v "$PWD:/src" -w /src swift:6.4.4-noble \
+            swift build --product aft --static-swift-stdlib --disable-index-store
+          mkdir -p aft-bin
+          sudo cp -rL .build/debug/aft aft-bin/
+          sudo find .build/debug/ -maxdepth 1 -name '*.resources' -exec cp -r {} aft-bin/ \;
+          sudo tar czf aft.tgz aft-bin
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aft
+          path: aft.tgz
+          retention-days: 1
+  drag:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [old, new]
+        n: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: aft
+      - run: tar xzf aft.tgz
+      - name: Install emulator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            basilisk2 hfsutils xvfb xdotool imagemagick ghostscript socat \
+            fuse3 qemu-system-ppc openbios-ppc seabios genisoimage \
+            nftables ethtool \
+            g++ make tcpdump libpcap-dev libxext-dev libx11-dev xfonts-base
+
+      - if: matrix.arm == 'old'
+        run: git checkout origin/main -- scripts/vm-lab
+      - run: |
+          cat > /tmp/many.py <<'P'
+          import sys
+          sys.path.insert(0, "scripts/vm-lab")
+          import live_tests as t
+          names = []
+          for test in ("dial", "macip", "tashtalk"):
+              for i in range(4):
+                  t.TESTS[f"{test}{i}-8.1"] = t.TESTS[f"{test}-8.1"]
+                  names.append(f"{test}{i}-8.1")
+          names += ["copy-7.5.5", "killed-7.5.5"]
+          sys.argv = ["live_tests.py", "--aft", "aft-bin/aft", "--print-screenshots", *names]
+          sys.exit(t.main())
+          P
+          sudo python3 -u /tmp/many.py
