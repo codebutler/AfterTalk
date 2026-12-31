@@ -293,7 +293,6 @@ final class AppleTalkRouterService {
     @State var selectedSettingsTab: Int32 = 0 // 0 = Ports, 1 = AURP Tunnels
     @State var selectedAURPIndex: Int32 = -1
     @State var aurpPeerDraft: String = ""
-    @State var aurpLocalPortDraft: String = "\(AppleTalkRouterConfig.Defaults.aurpLocalPort)"
 
     // Add / Edit Port & AURP Tunnel Modal State
     @State var showPortModal: Bool = false
@@ -461,31 +460,6 @@ final class AppleTalkRouterService {
         persistPorts()
     }
 
-    func addPort(defaultInterface: String) {
-        let nextBase = nextAvailableNetworkBase()
-        let inheritedZone = ports
-            .compactMap { draft -> String? in
-                let first = draft.zones
-                    .split(separator: ",")
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .first { !$0.isEmpty }
-                return first
-            }
-            .first ?? RouterPortConfig.defaultZoneName
-        let draft = RouterPortDraft(
-            kind: .etherTalk,
-            interface: defaultInterface,
-            seedMode: .softSeed,
-            rangeStart: "\(nextBase)",
-            rangeEnd: "\(nextBase + 5)",
-            zones: inheritedZone
-        )
-        ports.append(draft)
-        selectedPortIndex = Int32(ports.count - 1)
-        errorMessage = ""
-        persistPorts()
-    }
-
     func removeSelectedPort() {
         let idx = Int(selectedPortIndex)
         guard idx >= 0, idx < ports.count else { return }
@@ -497,13 +471,6 @@ final class AppleTalkRouterService {
         } else if let next = remainingLocal.first(where: { $0 >= idx }) ?? remainingLocal.last {
             selectedPortIndex = Int32(next)
         }
-        errorMessage = ""
-        persistPorts()
-    }
-
-    func updatePort(at index: Int, _ mutate: (inout RouterPortDraft) -> Void) {
-        guard index >= 0, index < ports.count else { return }
-        mutate(&ports[index])
         errorMessage = ""
         persistPorts()
     }

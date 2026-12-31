@@ -390,21 +390,6 @@ final class RetroProxyService {
         draftStartTLSIndex = Int32(STARTTLSProtocol.allCases.firstIndex(of: rule.startTLS) ?? 0)
     }
 
-    func addPreset(_ preset: TLSBridgePreset) {
-        let rule = preset.makeRule(enabled: true)
-        // Avoid duplicating identical localPort + remoteEndpoint
-        if let existingIdx = tlsRules.firstIndex(where: {
-            $0.localPort == rule.localPort && $0.remoteHost == rule.remoteHost && $0.remotePort == rule.remotePort
-        }) {
-            tlsRules[existingIdx].enabled = true
-            selectedRuleIndex = Int32(existingIdx)
-        } else {
-            tlsRules.append(rule)
-            selectedRuleIndex = Int32(tlsRules.count - 1)
-        }
-        persistConfig()
-    }
-
     func addDraftRule() {
         guard let localPort = UInt16(draftLocalPort.trimmingCharacters(in: .whitespacesAndNewlines)), localPort > 0 else {
             return
