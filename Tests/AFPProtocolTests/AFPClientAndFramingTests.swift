@@ -59,6 +59,10 @@ actor MockAFPTransport: AFPTransport {
         self.commandHandler = handler
     }
 
+    func setWriteHandler(_ handler: @escaping @Sendable (Data, Data) throws -> Data) {
+        self.writeHandler = handler
+    }
+
     /// Build a minimal valid FPGetSrvrInfo response advertising AFP2.2 and both Cleartxt + 2-Way Randnum
     static func defaultServerInfoPayload(
         versions: [String] = ["AFP2.2"],
@@ -309,5 +313,22 @@ struct AFPClientAndFramingTests {
         #expect(UInt16(cmd[8]) << 8 | UInt16(cmd[9]) == 0x0001)
         #expect(cmd[15] == 0x00) // even-boundary pad byte
         #expect(UInt16(cmd[16]) << 8 | UInt16(cmd[17]) == 0x8001)
+    }
+}
+
+@Suite("FPWriteExt replies")
+struct WriteExtReplyTests {
+    /// LastWritten is a signed 64-bit offset that the server chooses.
+    @Test("An impossible LastWritten is an error", arguments: [Int64.min, -1, 0, 100, 105, Int64.max])
+    func impossibleLastWritten(lastWritten: Int64) async throws {
+        let transport = MockAFPTransport(statusResponse: MockAFPTransport.defaultServerInfoPayload(versions: ["AFP3.1"]))
+        await transport.setWriteHandler { _, _ in
+            withUnsafeBytes(of: lastWritten.bigEndian) { Data($0) }
+        }
+        let client = AFPClient(transport: transport)
+        try await client.connect()
+        await #expect(throws: AFPError.self) {
+            _ = try await client.writeExt(forkRefNum: 1, offset: 100, data: Data([1, 2, 3, 4]))
+        }
     }
 }

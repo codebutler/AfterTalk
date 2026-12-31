@@ -762,8 +762,10 @@ struct AppleScriptEngineTests {
 
     @Test("Deeply nested data is formatted in time and without using up the stack")
     func deepNestingIsCutOff() {
+        // More than the formatter writes out (100), far more than a script can build (64). Not
+        // thousands: releasing the list is recursive too, and test threads on macOS have 512 KB.
         var value = AppleScriptValue.integer(1)
-        for _ in 0..<2_000 { value = .list([value]) }
+        for _ in 0..<200 { value = .list([value]) }
         #expect(value.prettyAppleScriptDescription().contains("…"))
         var shallow = AppleScriptValue.integer(1)
         for _ in 0..<40 { shallow = .list([shallow, .integer(2)]) }

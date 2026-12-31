@@ -543,6 +543,7 @@ public actor PAPServer {
     private var standaloneMux: PAPSocketMux?
     private var activeConnections: [UUID: PAPConnection] = [:]
     private var activeJobTasks: [UUID: Task<Void, Never>] = [:]
+    private let deliveries = PrintJobDeliveries()
     /// Candidates that won arbitration and are currently awaiting dynamic socket allocation (`openSocket()`),
     /// tracked across actor suspension so duplicate `OpenConn` retransmissions never trigger false `.printerBusy`.
     private var acceptingCandidates: [PAPArbitrationCandidate] = []
@@ -751,6 +752,8 @@ public actor PAPServer {
     }
 
     /// Stop the PAP server, cancel arbitration, close active connections, and release SLS.
+    ///
+    /// Returns once jobs that had arrived completely are delivered. A job cut off by the stop is dropped.
     public func stop() async {
         lifecycleGeneration &+= 1
         isStarting = false
@@ -779,6 +782,7 @@ public actor PAPServer {
         for conn in conns {
             await conn.close()
         }
+        await deliveries.finishAll()
 
         standaloneMux?.closeAll()
         standaloneMux = nil
@@ -1319,28 +1323,18 @@ public actor PAPServer {
                     // query (or client `CloseConn`) by looping back to `connection.read()`.
                     continue
                 } else if !accumulated.isEmpty {
+                    // The server stopped in the middle of the transfer.
+                    guard receivedEOF || !Task.isCancelled else { break }
                     // Standard print job: signal EOF back to workstation so it closes cleanly
-                    if !sentReplyEOF {
-                        try? await connection.write(Data(), eof: true)
-                    }
-                    await connection.waitForPeerClose(timeout: .milliseconds(500))
-
-                    let metadata = handleDSCQueries ? PostScriptMetadata.parse(accumulated) : PostScriptMetadata()
-                    if handleDSCQueries {
-                        virtualLaserWriter.recordPrintedPages(metadata.pages ?? 1)
-                    }
-                    let job = PAPReceivedJob(
-                        id: jobID,
-                        data: accumulated,
-                        metadata: metadata,
-                        sourceAddress: sourceAddress,
-                        receivedAt: Date(),
-                        printerType: configuration.printerType,
-                        printerName: configuration.printerName
-                    )
-                    if let handler = onJobReceived {
-                        await handler(job)
-                    }
+                    let data = accumulated
+                    let acknowledge = !sentReplyEOF
+                    await deliveries.start {
+                        if acknowledge {
+                            try? await connection.write(Data(), eof: true)
+                        }
+                        await connection.waitForPeerClose(timeout: .milliseconds(500))
+                        await self.deliverJob(jobID: jobID, data: data, sourceAddress: sourceAddress, countsPages: true)
+                    }.value
                     break
                 } else if answeredInteractiveQuery || receivedEOF {
                     // Clean empty EOF after interactive query or empty job: keep the peer-close
@@ -1363,20 +1357,12 @@ public actor PAPServer {
             let allowCloseWithoutEOF = !handleDSCQueries
             if !accumulated.isEmpty
                 && (!handleDSCQueries || !queryResponder.isQueryDocument(accumulated))
-                && (receivedEOF || allowCloseWithoutEOF) {
-                let metadata = handleDSCQueries ? PostScriptMetadata.parse(accumulated) : PostScriptMetadata()
-                let job = PAPReceivedJob(
-                    id: jobID,
-                    data: accumulated,
-                    metadata: metadata,
-                    sourceAddress: sourceAddress,
-                    receivedAt: Date(),
-                    printerType: configuration.printerType,
-                    printerName: configuration.printerName
-                )
-                if let handler = onJobReceived {
-                    await handler(job)
-                }
+                // When the server itself closed the connection, a job without EOF is cut off.
+                && (receivedEOF || (allowCloseWithoutEOF && !Task.isCancelled)) {
+                let data = accumulated
+                await deliveries.start {
+                    await self.deliverJob(jobID: jobID, data: data, sourceAddress: sourceAddress, countsPages: false)
+                }.value
             }
         } catch {
             papServerLogger.debug("PAPServer job \(jobID) ended with error: \(error)")
@@ -1384,6 +1370,24 @@ public actor PAPServer {
 
         await connection.close()
         finishJob(jobID: jobID)
+    }
+
+    /// Describe a completely received job and hand it to `onJobReceived`.
+    private func deliverJob(jobID: UUID, data: Data, sourceAddress: AppleTalkAddress, countsPages: Bool) async {
+        let isPostScript = configuration.printerType.supportsPostScriptDSCQueries
+        let metadata = isPostScript ? PostScriptMetadata.parse(data) : PostScriptMetadata()
+        if countsPages && isPostScript {
+            virtualLaserWriter.recordPrintedPages(metadata.pages ?? 1)
+        }
+        await onJobReceived?(PAPReceivedJob(
+            id: jobID,
+            data: data,
+            metadata: metadata,
+            sourceAddress: sourceAddress,
+            receivedAt: Date(),
+            printerType: configuration.printerType,
+            printerName: configuration.printerName
+        ))
     }
 
     /// Longest DSC query transfer answered before PAP EOF (*Inside AppleTalk* Ch. 14
