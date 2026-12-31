@@ -248,11 +248,12 @@ The ROM and disk images are the browser demo's, listed in `scripts/wasm/demo/mac
 
 Screenshots of each step go to `/var/cache/aft-live/shots`, and the workflow uploads them as the `classic-mac-screenshots` artifact. `--print-screenshots` also writes them to the log as base64, for places that can read job logs but not artifacts.
 
-Two more scripts test what Basilisk II cannot:
+Three more scripts test what Basilisk II cannot:
 
 - `live_fuse_test.py` mounts a server on Linux with `aft afp mount`, checks reading, writing, names and Mac attributes, kills the server at awkward moments, and unmounts from outside. It needs `fuse3`.
 - `live_netboot_test.py` starts a diskless Power Mac in QEMU from `aft netboot serve`. The script asks for the server over BOOTP and downloads `Mac OS ROM` over TFTP in place of Open Firmware, because QEMU's firmware has no network driver. Then Apple's own network disk driver logs in to the server and starts Mac OS 9. It needs `qemu-system-ppc openbios-ppc seabios genisoimage`.
+- `live_apple2_test.py` starts a diskless Apple IIgs (ROM 03) in [GSport](https://sourceforge.net/projects/gsport/) from `aft netboot serve --apple2`, once as a guest and once with a password. Apple's own code downloads the boot files, logs in and starts ProDOS 8, and the test then saves, loads and saves a BASIC program on the server. The script compiles GSport, which needs `g++ make libpcap-dev libxext-dev libx11-dev xfonts-base`, and sets the IIgs's battery RAM as its Control Panel would. GSport's network bridge needs an AppleTalk router, so `aft router start` runs too.
 
-Not covered: ARAP dial-in, because none of the disk images has Apple's Remote Access client, and Apple II NetBoot, which needs a IIgs emulator with its ROM and Apple's boot files.
+Not covered: ARAP dial-in, because none of the disk images has Apple's Remote Access client; starting GS/OS from the network, because the boot files on the asset host only have ProDOS 8; and the Apple IIe Workstation Card.
 
 To add a Mac that Basilisk II can run, add it to `machines.json`, describe where things are on its screen in a `Desktop` in `live_tests.py`, and list its tests in `TESTS`.

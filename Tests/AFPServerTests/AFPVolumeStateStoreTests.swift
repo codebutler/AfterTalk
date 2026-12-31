@@ -57,6 +57,27 @@ struct AFPVolumeStateStoreTests {
         try #require(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int)
     }
 
+    @Test("ProDOS system files copied without a type can still start an Apple II")
+    func untypedProDOSSystemFiles() async throws {
+        let fixture = try Fixture()
+        for name in ["BASIC.SYSTEM", "prodos", "NOTES"] {
+            try Data([1]).write(to: fixture.share.appendingPathComponent(name))
+        }
+        let volume = await fixture.volume()
+        // Type $FF (SYS), auxiliary type $2000, low byte first.
+        let system = Data([0xFF, 0x00, 0x00, 0x20, 0, 0])
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "BASIC.SYSTEM").proDOSInfo == system)
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "prodos").proDOSInfo == system)
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "NOTES").proDOSInfo == Data(count: 6))
+
+        // A type that a client set wins over the name.
+        var text = SettableFileDirParams()
+        text.bitmap = SettableFileDirParams.finderInfoBit
+        text.finderInfo = Data("TEXTttxt".utf8) + Data(count: 24)
+        try await volume.setFileDirParams(directoryID: 2, path: "BASIC.SYSTEM", params: text)
+        #expect(try await volume.getFileDirParams(directoryID: 2, path: "BASIC.SYSTEM").proDOSInfo == Data([4, 0, 0, 0, 0, 0]))
+    }
+
     // MARK: - Restart
 
     @Test("A restart keeps IDs, attributes, backup dates, ProDOS info, comments, icons and APPL mappings")

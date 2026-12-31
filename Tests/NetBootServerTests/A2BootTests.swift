@@ -342,7 +342,7 @@ struct A2BootLoopbackTests {
             apple2Interface: "ltoudp://a2coord-test",
             apple2ServerName: "Apple2Coord",
             apple2EnableAFP: true,
-            apple2AFPVolumeName: "Apple II Boot",
+            apple2AFPVolumeName: A2BootConstants.defaultAFPVolumeName,
             apple2AFPAllowGuest: true
         )
 

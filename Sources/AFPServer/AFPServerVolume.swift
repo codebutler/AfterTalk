@@ -1893,7 +1893,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             if let cachedProDOS = proDOSInfoCache[foldedKey] {
                 info.proDOSInfo = cachedProDOS.wireData
             } else {
-                info.proDOSInfo = AFPProDOSInfo.derivedFromFinderInfo(info.finderInfo).wireData
+                info.proDOSInfo = AFPProDOSInfo.derived(fromFinderInfo: info.finderInfo, fileName: info.name).wireData
             }
 
             // Classic Mac OS 9 `.LANDisk` (`LANDisk_922.pef` `.OpenImageFile @ 0x10001f08`,
