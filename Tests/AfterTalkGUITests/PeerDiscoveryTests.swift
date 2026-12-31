@@ -68,7 +68,8 @@ struct PeerDiscoveryTests {
         try await poll("the server and the printer are listed") { !browser.afpServers.isEmpty && !browser.laserWriters.isEmpty }
         #expect(browser.afpServers.map(\.object) == ["Bob's Mac"])
         #expect(browser.laserWriters.map(\.object) == ["Bob's Printer"])
-        #expect(browser.allEntries.count == 2, "The Chooser cannot print to a StyleWriter and has no use for a Workstation")
+        // The Chooser cannot print to a StyleWriter, but the Network Map shows it. Neither uses a Workstation.
+        #expect(browser.allEntries.map(\.type).sorted() == ["AFPServer", "ColorStyleWriter2400", "LaserWriter"])
         #expect(browser.afpServers.first?.interface == PeerAppleTalkNode.interface(ofPeer: bobID.peerID))
         #expect(browser.afpServers.first?.network == bobID.defaultVirtualNetwork)
 

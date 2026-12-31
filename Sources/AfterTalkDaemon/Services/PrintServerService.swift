@@ -58,6 +58,11 @@ final class PrintServerService: ManagedService {
                 jobs.record(title: title, source: source, byteCount: job.data.count, outputDetail: detail)
             }
             if isPeersOnly {
+                // The printers start later, with the peers' service. A name that they can't have is an
+                // error now, as it is on a local network.
+                guard AppleTalkNameCodec.fitsNameField(config.zone) else {
+                    throw DaemonError.invalidArgument("The zone '\(config.zone)' is too long for an AppleTalk name.")
+                }
                 boundPrinters = []
             } else {
                 let network = try await start.openAppleTalk(

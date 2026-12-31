@@ -7,6 +7,8 @@
 // - docs/P2P_PROTOCOL.md §7.2 (standalone peers)
 // - Inside AppleTalk, Second Edition (1990), Chapter 4: Datagram Delivery Protocol
 
+import Utilities
+
 /// This program's AppleTalk node on the links to peers.
 ///
 /// Unlike a network interface, the links can't be opened a second time: they have one address, which
@@ -47,7 +49,7 @@ public enum PeerAppleTalkNode {
         get { ownerLock.withLock { unsafe currentOwner } }
         set { ownerLock.withLock { unsafe currentOwner = newValue } }
     }
-    private static let ownerLock = FrameDeviceLock()
+    private static let ownerLock = PlatformLock()
 
     /// Opens a socket with the number `preferred`, or a free one when that is in use or not given. The
     /// caller closes it.
@@ -86,7 +88,7 @@ public enum PeerAppleTalkNode {
 /// A place for an AppleTalk node that comes and goes, and for servers that follow it: they start whenever
 /// there is a node, whether that comes before or after them.
 public final class AppleTalkHostSlot: Sendable {
-    private let lock = FrameDeviceLock()
+    private let lock = PlatformLock()
     private nonisolated(unsafe) var current: AppleTalkSocketHost?
     private nonisolated(unsafe) var observers: [Int: AsyncStream<AppleTalkSocketHost?>.Continuation] = [:]
     private nonisolated(unsafe) var lastObserver = 0

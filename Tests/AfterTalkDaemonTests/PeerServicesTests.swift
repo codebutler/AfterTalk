@@ -48,7 +48,7 @@ struct PeerServicesTests {
             try Data("hello".utf8).write(to: folder.appendingPathComponent("File"))
         }
 
-        func start(_ kind: String, printTransport: DaemonValue? = nil) async throws {
+        func start(_ kind: String, printTransport: DaemonValue? = nil, zone: String = "*") async throws {
             let config: [String: DaemonValue] = switch kind {
             case "afp_server": [
                 "server_name": .string("Files"), "enable_appletalk": .bool(false), "enable_tcp": .bool(true),
@@ -62,7 +62,7 @@ struct PeerServicesTests {
                 ]),
             ]
             case "print_server": [
-                "printer_name": .string("Paper"), "output_dir": .string(folder.path), "enable_lpr": .bool(false),
+                "printer_name": .string("Paper"), "zone": .string(zone), "output_dir": .string(folder.path), "enable_lpr": .bool(false),
                 "printer_types": .array([.string("imageWriterII"), .string("styleWriter")]),
                 "transport": printTransport
                     ?? .object(["type": .string("ethertalk"), "interface": .string("udp://127.0.0.1:\(hub.port)")]),
@@ -217,7 +217,11 @@ struct PeerServicesTests {
     @Test("Printers for peers only need no local AppleTalk network")
     func printersForPeersOnly() async throws {
         let pair = try await Pair()
-        try await pair.start("print_server", printTransport: .object(["type": .string("p2p")]))
+        let peersOnly = DaemonValue.object(["type": .string("p2p")])
+        await #expect(throws: DaemonError.self, "32 characters are the longest name") {
+            try await pair.start("print_server", printTransport: peersOnly, zone: String(repeating: "z", count: 33))
+        }
+        try await pair.start("print_server", printTransport: peersOnly)
         try await pair.start("p2p")
         try await pair.connect(PeerPermissions(allowAppleShare: false, allowPrinting: true))
         try await Self.poll("the peer finds the printer") { try await pair.lookUp()["ImageWriter"] != nil }
