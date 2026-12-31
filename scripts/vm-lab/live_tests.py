@@ -1125,12 +1125,13 @@ def dial_arap(lab: Lab, modem: Server) -> None:
 
 
 CHAT_RELEASE = "https://github.com/kalleboo/GlobalTalk-Chat/releases/download/release-1.2/"
+CHAT_SHA256 = "cad56434e043b237aeaf42ba13f3ce69bdaf3aeae7a32178b3c8ac37158e7f0d"
 CHAT_ROOM = "Test Room"
 
 
 def fetch_chat_app(lab: Lab) -> Path:
     """Download the released GlobalTalk Chat and unpack it with `aft`. Returns a MacBinary file."""
-    archive = fetch_asset(CHAT_RELEASE, "GlobalTalk-Chat-1.2.sit", lab.cache)
+    archive = fetch_asset(CHAT_RELEASE, "GlobalTalk-Chat-1.2.sit", lab.cache, CHAT_SHA256)
     unpacked = lab.dir / "chat-app"
     unpacked.mkdir()
     done = subprocess.run([str(lab.aft), "mac", "decode", str(archive), "--output-dir", str(unpacked)], capture_output=True, text=True)
@@ -1145,14 +1146,18 @@ def fetch_chat_app(lab: Lab) -> Path:
     raise LiveMacError("No application in GlobalTalk Chat's archive")
 
 
-def join_chat(mac: Mac, nickname: str) -> None:
-    """Open GlobalTalk Chat and join the first room in its list."""
+def open_chat(mac: Mac) -> None:
     mac.click(*EMPTY_DESKTOP)
     mac.type("globaltalk")
     time.sleep(2)
     mac.key("alt+o")
     time.sleep(8)
     mac.screenshot("chat-opened")
+
+
+def join_chat(mac: Mac, nickname: str) -> None:
+    """Open GlobalTalk Chat and join the first room in its list."""
+    open_chat(mac)
     mac.key("alt+n")
     time.sleep(6)  # It looks for zones and rooms; the caret never lets the screen settle
     mac.screenshot("rooms")
@@ -1165,6 +1170,31 @@ def join_chat(mac: Mac, nickname: str) -> None:
 
 # The Join Room dialog is centered on the screen, and its list starts 68 pixels below its top.
 CHAT_FIRST_ROOM = (270, 180)
+CHAT_TEXT_FIELD = (150, 295)
+
+
+def host_chat(mac: Mac, name: str) -> None:
+    """Open a room in GlobalTalk Chat itself. Hosting must be turned on first, for the next start."""
+    open_chat(mac)
+    mac.choose_menu((89, 10), (120, 156), "preferences")
+    time.sleep(3)
+    mac.click(93, 97)  # Enable hosting
+    time.sleep(1)
+    mac.screenshot("hosting-on")
+    mac.key("alt+w")
+    time.sleep(1)
+    mac.key("alt+q")
+    time.sleep(4)
+    open_chat(mac)
+    mac.choose_menu((131, 10), (150, 28), "new-room")
+    time.sleep(3)
+    mac.click(224, 114)  # Room name
+    mac.key("alt+a")
+    mac.type(name)
+    mac.screenshot("room-named")
+    mac.click(301, 145)  # Start
+    time.sleep(6)
+    mac.screenshot("room-hosted")
 
 
 def test_chat(lab: Lab) -> None:
@@ -1188,6 +1218,7 @@ def test_chat(lab: Lab) -> None:
         room.wait_for(f"{name} joined", 30)
         mac.screenshot("joined")
     for name, (mac, _) in people.items():
+        mac.click(*CHAT_TEXT_FIELD)
         mac.type(f"Hello from {name}")
         mac.key("Return")
         room.wait_for(f"{name}: Hello from {name}", 30)
@@ -1204,6 +1235,11 @@ def test_chat(lab: Lab) -> None:
     room.wait_for("Grace left", 150)
     time.sleep(8)
     people["Alan"][0].screenshot("others-left")
+
+    host_chat(lab.mac, "Mac Room")
+    run([str(lab.aft), "chat", "send", "Mac Room", "Hello from aft", "--nickname", "Terminal", "--interface", client])
+    time.sleep(3)
+    lab.mac.screenshot("aft-visited")
 
 
 TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
