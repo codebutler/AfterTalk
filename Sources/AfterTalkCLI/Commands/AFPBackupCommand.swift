@@ -40,44 +40,8 @@ struct AFPBackupCommand: AsyncParsableCommand {
     )
     var host: String?
 
-    @Option(name: .shortAndLong, help: "TCP port number (default: 548)")
-    var port: UInt16 = 548
-
-    @Option(name: .long, help: "Transport: tcp, ethertalk, ltoudp, tashtalk, or aurp (auto-detected from host)")
-    var transport: String?
-
-    @Flag(name: .long, help: "Shortcut for --transport ltoudp (LocalTalk over UDP 239.192.76.84:1954)")
-    var ltoudp: Bool = false
-
-    @Option(name: .long, help: "LToUDP multicast group (default: 239.192.76.84)")
-    var ltoudpGroup: String = LToUDPConstants.defaultMulticastGroup
-
-    @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
-    var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
-
-    @Option(name: .long, help: "TashTalk USB serial device path (implies --transport tashtalk)")
-    var serialDevice: String?
-
-    @Option(name: .long, help: "AURP tunnel peer host[:port] (implies --transport aurp, default port 387)")
-    var aurp: String?
-
-    @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
-    var aurpLocalPort: UInt16?
-
-    @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
-    var interface: String?
-
-    @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/ltoudp (default: auto)")
-    var localNode: UInt8?
-
-    @Option(name: .shortAndLong, help: "Username for authentication")
-    var user: String?
-
-    @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD)")
-    var passwordStdin: Bool = false
-
-    @Flag(name: .shortAndLong, help: "Connect as guest")
-    var guest: Bool = false
+    @OptionGroup var connection: AFPConnectionOptions
+    @OptionGroup var login: AFPLoginOptions
 
     @Option(name: .long, help: "Explicit UAM override (guest, cleartext, randnum, 2way, dhcast128, dhx2)")
     var uam: String?
@@ -129,16 +93,12 @@ struct AFPBackupCommand: AsyncParsableCommand {
                 throw ValidationError("--host is required unless --list-snapshots is specified.")
             }
         }
-        if let t = transport?.lowercased(),
-           t != "tcp" && t != "ethertalk" && t != "ltoudp" && t != "tashtalk" && t != "aurp" {
-            throw ValidationError("Invalid --transport '\(t)'. Use tcp, ethertalk, ltoudp, tashtalk, or aurp.")
-        }
         if let sched = schedule {
             guard let parsed = AFPBackupScheduleInterval.parse(sched), parsed != .manual else {
                 throw ValidationError("Invalid --schedule '\(sched)'. Use 'hourly', 'daily', or 'weekly'.")
             }
         }
-        if let uam, AFPCommand.Connect.parseLoginMethod(uam) == nil {
+        if let uam, AFPLoginMethod(name: uam) == nil {
             throw ValidationError("Invalid --uam '\(uam)'. Use guest, cleartext, randnum, 2way, dhcast128, or dhx2.")
         }
         if let k = keep, k < 1 {
@@ -168,18 +128,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
         }
 
         // Resolve credentials safely (--password-stdin / env var)
-        let resolvedPassword: String?
-        if guest {
-            resolvedPassword = nil
-        } else if passwordStdin {
-            guard let stdinPass = await TerminalHelpers.readPasswordFromStdinAsync() else {
-                throw ValidationError("Failed to read password from stdin.")
-            }
-            resolvedPassword = stdinPass
-        } else {
-            resolvedPassword = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"]
-        }
-
+        let resolvedPassword = login.guest ? nil : try await login.givenPassword()
         let resolvedVolPassword = ProcessInfo.processInfo.environment["AFTERTALK_VOLUME_PASSWORD"]
 
         let jobConfig = try buildJobConfig(
@@ -192,13 +141,16 @@ struct AFPBackupCommand: AsyncParsableCommand {
             volumePassword: resolvedVolPassword
         )
 
-        let serviceFactory = try parent.root.globalOptions.makeServiceFactory()
-        let sessionOpener = Self.makeSessionOpener(factory: serviceFactory)
+        let openSession = AFPBackupManager.sessionOpener(factory: try parent.root.globalOptions.serviceFactory())
         let manager = AFPBackupManager(
             configURL: nil,
             credentialsStore: nil,
             pollInterval: .seconds(15),
-            sessionOpener: sessionOpener
+            sessionOpener: { job, credentials in
+                try await explainingCleartextRefusal(repeatWith: "--uam cleartext") {
+                    try await openSession(job, credentials)
+                }
+            }
         )
 
         // Mode 2: Scheduled continuous daemon loop
@@ -356,37 +308,9 @@ struct AFPBackupCommand: AsyncParsableCommand {
         destinationPath: String,
         interval: AFPBackupScheduleInterval
     ) throws -> AFPBackupJobConfig {
-        let transportMode: String
-        let resolvedInterface: String?
-
-        if let aurpSpec = aurp {
-            transportMode = "aurp"
-            guard let parsed = AURPConstants.parseSpec(aurpSpec) else {
-                throw ValidationError("Invalid --aurp peer '\(aurpSpec)'. Expected host[:port].")
-            }
-            resolvedInterface = AURPConstants.interfaceString(
-                peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: aurpLocalPort ?? parsed.localPort
-            )
-        } else if let ser = serialDevice {
-            transportMode = "tashtalk"
-            resolvedInterface = ser
-        } else if let iface = interface, TashTalkConstants.isTashTalkInterface(iface) {
-            transportMode = "tashtalk"
-            resolvedInterface = iface
-        } else if ltoudp {
-            transportMode = "ltoudp"
-            resolvedInterface = LToUDPConstants.interfaceString(group: ltoudpGroup, port: ltoudpPort)
-        } else {
-            let detected = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
-            transportMode = detected
-            if detected == "ltoudp" {
-                resolvedInterface = interface ?? LToUDPConstants.interfaceString(group: ltoudpGroup, port: ltoudpPort)
-            } else {
-                resolvedInterface = interface
-            }
-        }
-
-        let isGuestMode = guest || (user == nil && uam?.lowercased() != "cleartext" && uam?.lowercased() != "randnum" && uam?.lowercased() != "2way" && uam?.lowercased() != "dhcast128" && uam?.lowercased() != "dhx2")
+        let network = try connection.endpoint(host: host).transport
+        let method = uam.flatMap(AFPLoginMethod.init(name:))
+        let isGuestMode = login.guest || method == .guest || (login.user == nil && method == nil)
 
         let displayName = name ?? {
             if let v = volume, !v.isEmpty {
@@ -398,15 +322,15 @@ struct AFPBackupCommand: AsyncParsableCommand {
         return AFPBackupJobConfig(
             name: displayName,
             transport: AFPBackupTransportConfig(
-                transportType: transportMode,
+                transportType: network.typeName,
                 host: host,
-                port: port,
-                interface: resolvedInterface,
-                localNode: localNode,
+                port: connection.port,
+                interface: network.appleTalkInterface,
+                localNode: connection.localNode,
                 uam: uam
             ),
             isGuest: isGuestMode,
-            username: user ?? "",
+            username: login.user ?? "",
             volumeName: volume ?? "",
             remoteSubpath: path,
             destinationPath: destinationPath,
@@ -416,59 +340,6 @@ struct AFPBackupCommand: AsyncParsableCommand {
             overdueAfterSeconds: overdueHours.map { $0 * 3600.0 },
             includeSystemFolders: includeSystemFolders
         )
-    }
-
-    private static func makeSessionOpener(factory: any ServiceFactory) -> AFPBackupSessionOpener {
-        return { job, credentials in
-            let tx = job.transport
-            let lowerTx = tx.transportType.lowercased()
-            let networkTransport: NetworkTransport
-            let serverAddress: AppleTalkAddress?
-
-            if lowerTx == "tcp" || lowerTx.isEmpty {
-                networkTransport = .tcp(host: tx.host, port: tx.port)
-                serverAddress = nil
-            } else {
-                let addr = try AddressParser.parseAddress(tx.host)
-                serverAddress = addr
-                networkTransport = try AppleTalkDatagramOpener.resolveTransport(
-                    interface: tx.interface,
-                    transport: lowerTx
-                )
-            }
-
-            let afpTransport = factory.createTransport(
-                transport: networkTransport,
-                serverAddress: serverAddress,
-                localNode: tx.localNode
-            )
-
-            let session = AFPSession(
-                config: AFPSessionConfig(
-                    transport: networkTransport,
-                    username: job.isGuest ? nil : job.username,
-                    password: job.isGuest ? nil : credentials.password,
-                    initialVolume: nil,
-                    readOnly: true
-                ),
-                transport: afpTransport
-            )
-            try await session.connect()
-            let method = tx.uam.flatMap(AFPCommand.Connect.parseLoginMethod)
-            let password = credentials.password ?? ""
-            if job.isGuest || job.username.isEmpty || method == .guest {
-                try await session.loginGuest()
-            } else if let method {
-                let userBytes = Array(MacRomanCodec.encode(job.username) ?? Data(job.username.utf8))
-                let passwordBytes = Array(MacRomanCodec.encode(password) ?? Data(password.utf8))
-                try await session.login(method: method, user: userBytes, password: passwordBytes)
-            } else {
-                try await explainingCleartextRefusal(repeatWith: "--uam cleartext") {
-                    try await session.login(username: job.username, password: password)
-                }
-            }
-            return session
-        }
     }
 
     private func printManifestSummary(_ manifest: AFPBackupSnapshotManifest) {

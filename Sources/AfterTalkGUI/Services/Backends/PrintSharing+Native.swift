@@ -143,24 +143,11 @@ extension PrintSharingService {
         if useAppleTalk && !papConfigs.isEmpty {
             do {
                 let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interfaceName)
-                #if os(macOS)
-                if case .etherTalk = transport, useXPC {
+                if case .etherTalk = transport, RuntimeMode(useXPC: useXPC) == .xpc {
                     papSetup = .xpcFactory
                 } else {
-                    papSetup = .sharedIO(try AppleTalkDatagramOpener.make(
-                        transport: transport,
-                        mode: .standalone,
-                        isServerNode: true
-                    ).io)
+                    papSetup = .sharedIO(try AppleTalkDatagramOpener.make(transport: transport, isServerNode: true).io)
                 }
-                #else
-                _ = useXPC
-                papSetup = .sharedIO(try AppleTalkDatagramOpener.make(
-                    transport: transport,
-                    mode: .standalone,
-                    isServerNode: true
-                ).io)
-                #endif
             } catch {
                 isStarting = false
                 errorMessage = error.localizedDescription
@@ -471,27 +458,7 @@ extension PrintSharingService {
 
         let io: any AppleTalkDatagramIO
         do {
-            let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interfaceName)
-            #if os(macOS)
-            if case .etherTalk = transport, useXPC {
-                io = XPCDDPDatagramIO(socket: 0x24)
-            } else {
-                io = try AppleTalkDatagramOpener.make(
-                    transport: transport,
-                    mode: .standalone,
-                    replySocket: 0x24,
-                    isServerNode: false
-                ).io
-            }
-            #else
-            _ = useXPC
-            io = try AppleTalkDatagramOpener.make(
-                transport: transport,
-                mode: .standalone,
-                replySocket: 0x24,
-                isServerNode: false
-            ).io
-            #endif
+            io = try PlatformBridge.makeAppleTalkIO(interface: interfaceName, useXPC: useXPC, replySocket: 0x24).io
         } catch {
             airPrintErrorMessage = error.localizedDescription
             return
@@ -620,28 +587,7 @@ extension PrintSharingService {
             guard let self else { return }
             defer { self.isScanningAirPrintPrinters = false }
             do {
-                let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interfaceName)
-                let io: any AppleTalkDatagramIO
-                #if os(macOS)
-                if case .etherTalk = transport, useXPC {
-                    io = XPCDDPDatagramIO(socket: 0x25)
-                } else {
-                    io = try AppleTalkDatagramOpener.make(
-                        transport: transport,
-                        mode: .standalone,
-                        replySocket: 0x25,
-                        isServerNode: false
-                    ).io
-                }
-                #else
-                _ = useXPC
-                io = try AppleTalkDatagramOpener.make(
-                    transport: transport,
-                    mode: .standalone,
-                    replySocket: 0x25,
-                    isServerNode: false
-                ).io
-                #endif
+                let io = try PlatformBridge.makeAppleTalkIO(interface: interfaceName, useXPC: useXPC, replySocket: 0x25).io
                 defer {
                     Task { await io.close() }
                 }

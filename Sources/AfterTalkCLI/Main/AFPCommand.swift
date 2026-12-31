@@ -34,17 +34,8 @@ struct GlobalOptions: ParsableArguments {
     var receiveInterface: String?
 
     /// Create the service factory for this session (throws on unsupported platform modes)
-    func makeServiceFactory() throws -> any ServiceFactory {
-        switch mode {
-        case .standalone:
-            return StandaloneServiceFactory(receiveInterface: receiveInterface)
-        case .xpc:
-            #if os(macOS)
-            return XPCServiceFactory()
-            #else
-            throw ValidationError("--mode xpc is only supported on macOS; use --mode standalone on Linux.")
-            #endif
-        }
+    func serviceFactory() throws -> any ServiceFactory {
+        try makeServiceFactory(mode: mode, receiveInterface: receiveInterface)
     }
 
     func validate() throws {

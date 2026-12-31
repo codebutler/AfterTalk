@@ -104,19 +104,7 @@ extension StandaloneMCPBackend {
         if credentials == nil, let savedRecord, !savedRecord.isGuest, !savedRecord.username.isEmpty {
             try MCPStoredSecrets.require(for: "saved server '\(savedRecord.name)'")
         }
-        let (netTransport, serverAddr) = try effectiveSpec.resolveNetworkTransport(
-            defaultInterface: configuration.defaultInterface,
-            defaultTransportType: configuration.defaultTransportType
-        )
-        let factory = try makeServiceFactory(
-            mode: configuration.useXPC ? .xpc : .standalone,
-            receiveInterface: configuration.defaultReceiveInterface
-        )
-        let afpTransport = factory.createTransport(
-            transport: netTransport,
-            serverAddress: serverAddr,
-            localNode: effectiveSpec.localNode
-        )
+        let (netTransport, afpTransport) = try makeAFPTransport(effectiveSpec)
 
         let effectiveReadOnly = configuration.readOnly || (readOnly ?? false)
         let session = AFPSession(
@@ -223,6 +211,24 @@ extension StandaloneMCPBackend {
         }
     }
 
+    /// The network that `spec` names, and a connection to the file server that is not open yet.
+    private func makeAFPTransport(
+        _ spec: TransportSpec
+    ) throws -> (network: Shared.NetworkTransport, transport: any AFPTransport) {
+        let (network, address) = try spec.resolveNetworkTransport(
+            defaultInterface: configuration.defaultInterface,
+            defaultTransportType: configuration.defaultTransportType
+        )
+        let factory = try makeServiceFactory(
+            mode: configuration.useXPC ? .xpc : .standalone,
+            receiveInterface: configuration.defaultReceiveInterface
+        )
+        let transport = try factory.createTransport(
+            transport: network, serverAddress: address, localNode: spec.localNode
+        )
+        return (network, transport)
+    }
+
     public func changeAFPPassword(
         savedServer: String?,
         transport: TransportSpec?,
@@ -242,19 +248,7 @@ extension StandaloneMCPBackend {
         let newPassword = try MCPCredentialEnvironment.value(named: newKey, argument: "new_password_env")
 
         let (effectiveSpec, _) = try resolveAFPTargetSpec(savedServer: savedServer, transport: transport)
-        let (netTransport, serverAddr) = try effectiveSpec.resolveNetworkTransport(
-            defaultInterface: configuration.defaultInterface,
-            defaultTransportType: configuration.defaultTransportType
-        )
-        let factory = try makeServiceFactory(
-            mode: configuration.useXPC ? .xpc : .standalone,
-            receiveInterface: configuration.defaultReceiveInterface
-        )
-        let afpTransport = factory.createTransport(
-            transport: netTransport,
-            serverAddress: serverAddr,
-            localNode: effectiveSpec.localNode
-        )
+        let (netTransport, afpTransport) = try makeAFPTransport(effectiveSpec)
 
         let session = AFPSession(
             config: AFPSessionConfig(transport: netTransport, readOnly: false),
@@ -467,26 +461,10 @@ extension StandaloneMCPBackend {
     }
 
     private static func parseAFPLoginMethod(_ raw: String) throws -> AFPLoginMethod {
-        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            .replacingOccurrences(of: " ", with: "")
-            .replacingOccurrences(of: "-", with: "")
-            .replacingOccurrences(of: "_", with: "")
-        switch normalized {
-        case "guest", "nouserauthent":
-            return .guest
-        case "cleartext", "cleartxt", "cleartxtpasswrd":
-            return .cleartext
-        case "randnum", "randnumexchange":
-            return .randnum
-        case "2wayrandnum", "twowayrandnum", "2wayrandnumexchange":
-            return .twoWayRandnum
-        case "dhcast128", "dhx":
-            return .dhcast128
-        case "dhx2":
-            return .dhx2
-        default:
+        guard let method = AFPLoginMethod(name: raw) else {
             throw AfterTalkMCPError.invalidArgument("Unknown AFP UAM '\(raw)'. Expected guest, cleartext, randnum, 2-way-randnum, dhcast128, or dhx2.")
         }
+        return method
     }
 }
 #endif

@@ -240,15 +240,10 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
     // MARK: - Internal Transport Helpers
 
     func resolveAppleTalkTransport(_ spec: TransportSpec?) throws -> Shared.NetworkTransport {
-        let effective = spec ?? TransportSpec(
-            type: configuration.defaultTransportType ?? "ethertalk",
-            interface: configuration.defaultInterface ?? NetworkInterfaces.defaultEthernetInterface()
-        )
-        let (tx, _) = try effective.resolveNetworkTransport(
+        try (spec ?? TransportSpec()).resolveNetworkTransport(
             defaultInterface: configuration.defaultInterface,
             defaultTransportType: configuration.defaultTransportType
-        )
-        return tx
+        ).transport
     }
 
     func openDatagramIO(

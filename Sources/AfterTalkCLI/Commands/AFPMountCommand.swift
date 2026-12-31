@@ -34,44 +34,8 @@ struct AFPMountCommand: AsyncParsableCommand {
     )
     var host: String
 
-    @Option(name: .shortAndLong, help: "Port number (default: 548)")
-    var port: UInt16 = 548
-
-    @Option(name: .long, help: "Transport: tcp, ethertalk, ltoudp, tashtalk, or aurp (auto-detected from host format)")
-    var transport: String?
-
-    @Flag(name: .long, help: "Shortcut for --transport ltoudp (LocalTalk over UDP 239.192.76.84:1954)")
-    var ltoudp: Bool = false
-
-    @Option(name: .long, help: "LToUDP multicast group (default: 239.192.76.84)")
-    var ltoudpGroup: String = LToUDPConstants.defaultMulticastGroup
-
-    @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
-    var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
-
-    @Option(name: .long, help: "TashTalk USB serial device path (implies --transport tashtalk)")
-    var serialDevice: String?
-
-    @Option(name: .long, help: "AURP tunnel peer host[:port] (implies --transport aurp, default port 387)")
-    var aurp: String?
-
-    @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
-    var aurpLocalPort: UInt16 = AURPConstants.defaultPort
-
-    @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
-    var interface: String?
-
-    @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/ltoudp (default: auto)")
-    var localNode: UInt8?
-
-    @Option(name: .shortAndLong, help: "Username for authentication")
-    var user: String?
-
-    @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD)")
-    var passwordStdin: Bool = false
-
-    @Flag(name: .shortAndLong, help: "Connect as guest")
-    var guest: Bool = false
+    @OptionGroup var connection: AFPConnectionOptions
+    @OptionGroup var login: AFPLoginOptions
 
     @Option(name: .shortAndLong, help: "Volume name to mount (auto-selected if server has only one)")
     var volume: String?
@@ -85,23 +49,11 @@ struct AFPMountCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Allow other local users to access the mount (requires user_allow_other in /etc/fuse.conf)")
     var allowOther: Bool = false
 
-    func validate() throws {
-        if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "ltoudp" && t != "tashtalk" && t != "aurp" {
-            throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', 'ltoudp', 'tashtalk', or 'aurp'.")
-        }
-        if transport?.lowercased() == "ethertalk" && interface == nil {
-            throw ValidationError("--interface is required when using --transport ethertalk.")
-        }
-        if transport?.lowercased() == "aurp" && aurp == nil {
-            throw ValidationError("--aurp <peer-host[:387]> is required when using --transport aurp.")
-        }
-    }
-
     func run() async throws {
         #if !os(Linux)
         print("FUSE mounting (`aft afp mount`) is supported on Linux.")
         print("On macOS, mount natively via FSKit:")
-        print("  mount -F -t aft \"aft://\(user ?? "guest")@\(host):\(port)/\(volume ?? "")\" \(mountPoint)")
+        print("  mount -F -t aft \"aft://\(login.user ?? "guest")@\(host):\(connection.port)/\(volume ?? "")\" \(mountPoint)")
         throw ExitCode(1)
         #else
         parent.root.globalOptions.configureLogging()
@@ -123,67 +75,7 @@ struct AFPMountCommand: AsyncParsableCommand {
             throw FuseMountError.mountPointInvalid(resolvedMountPoint)
         }
 
-        let transportMode: String
-        if aurp != nil {
-            transportMode = "aurp"
-        } else if serialDevice != nil || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
-            transportMode = "tashtalk"
-        } else if ltoudp {
-            transportMode = "ltoudp"
-        } else if transport == nil && (interface.map { UDPEthernetSpec.isUDPEthernetInterface($0) } ?? false) {
-            transportMode = "ethertalk"
-        } else {
-            transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
-        }
-        let factory = try parent.root.globalOptions.makeServiceFactory()
-
-        let networkTransport: NetworkTransport
-        let serverAddress: AppleTalkAddress?
-        let node: UInt8?
-
-        switch transportMode {
-        case "ethertalk":
-            let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
-            let address = try AddressParser.parseAddress(host)
-            networkTransport = .etherTalk(interface: interfaceName)
-            serverAddress = address
-            node = localNode ?? 1
-        case "ltoudp":
-            let address = try AddressParser.parseAddress(host)
-            networkTransport = .ltoUDP(group: ltoudpGroup, port: ltoudpPort)
-            serverAddress = address
-            node = localNode
-        case "tashtalk":
-            // "auto" finds the adapter by asking each serial port, as `aft afp connect` does. The
-            // first serial port of a computer is often something else.
-            let rawDev = serialDevice ?? interface ?? TashTalkConstants.autoDeviceToken
-            let trimmed = rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
-            let devPath = TashTalkConstants.isAutoSpec(trimmed)
-                ? TashTalkConstants.autoDeviceToken
-                : (TashTalkConstants.parseSpec(trimmed) ?? trimmed)
-            let address = try AddressParser.parseAddress(host)
-            networkTransport = .tashTalk(device: devPath)
-            serverAddress = address
-            node = localNode
-        case "aurp":
-            guard let aurpSpec = aurp, let parsed = AURPConstants.parseSpec(aurpSpec) else {
-                throw ValidationError("Invalid --aurp peer specification.")
-            }
-            let address = try AddressParser.parseAddress(host)
-            networkTransport = .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: aurpLocalPort)
-            serverAddress = address
-            node = localNode ?? 1
-        default:
-            networkTransport = .tcp(host: host, port: port)
-            serverAddress = nil
-            node = nil
-        }
-
-        let afpTransport = factory.createTransport(
-            transport: networkTransport,
-            serverAddress: serverAddress,
-            localNode: node
-        )
+        let (_, afpTransport) = try connection.makeTransport(host: host, options: parent.root.globalOptions)
         let client = AFPClient(transport: afpTransport)
         if readOnly {
             await client.setReadOnly(true)
@@ -192,30 +84,17 @@ struct AFPMountCommand: AsyncParsableCommand {
         print("Connecting to \(host)...")
         try await client.connect()
 
-        let effectiveGuest = guest || user == nil
+        let effectiveGuest = login.guest || login.user == nil
         var authUsername = ""
         var authPassword = ""
 
         do {
             if effectiveGuest {
                 try await client.loginGuest()
-            } else if let username = user {
-                let password: String
-                if passwordStdin {
-                    guard let stdinPass = await TerminalHelpers.readPasswordFromStdinAsync() else {
-                        throw ValidationError("Failed to read password from stdin")
-                    }
-                    password = stdinPass
-                } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
-                    password = envPass
-                } else {
-                    print("Password: ", terminator: "")
-                    fflush(nil)
-                    guard let prompted = await TerminalHelpers.readPasswordAsync() else {
-                        await client.disconnect()
-                        return
-                    }
-                    password = prompted
+            } else if let username = login.user {
+                guard let password = try await login.password() else {
+                    await client.disconnect()
+                    return
                 }
                 authUsername = username
                 authPassword = password

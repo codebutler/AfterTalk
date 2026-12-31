@@ -25,23 +25,7 @@ import Utilities
 
 /// Shared transport and authentication options for `aft ppc` subcommands.
 struct PPCTransportOptions: ParsableArguments {
-    @Option(name: [.short, .long], help: "Ethernet interface (default: system default route)")
-    var interface: String?
-
-    @Flag(name: .long, help: "Use zero-privilege LocalTalk over UDP (239.192.76.84:1954)")
-    var ltoudp: Bool = false
-
-    @Option(name: .long, help: "LToUDP multicast group[:port] (default: 239.192.76.84:1954)")
-    var ltoudpGroup: String?
-
-    @Option(name: .long, help: "AURP tunnel peer host[:port] (default port: 387)")
-    var aurp: String?
-
-    @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
-    var aurpLocalPort: UInt16 = AURPConstants.defaultPort
-
-    @Option(name: .long, help: "TashTalk USB serial device path (e.g. /dev/cu.usbserial-...)")
-    var serialDevice: String?
+    @OptionGroup var link: AppleTalkLinkOptions
 
     @Option(name: .long, help: "Transport: ethertalk, ltoudp, tashtalk, or aurp")
     var transport: String?
@@ -52,49 +36,16 @@ struct PPCTransportOptions: ParsableArguments {
     @Option(name: .long, help: "Discovery timeout in seconds (default: 3)")
     var timeout: Double = 3.0
 
-    func resolveInterface() -> String {
-        if let explicit = interface, !explicit.isEmpty {
-            return explicit
-        }
-        return NetworkInterfaces.defaultEthernetInterface()
-    }
-
     func openDatagramIO(mode: RuntimeMode, replySocket: UInt8) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress, interfaceName: String) {
-        let resolved: NetworkTransport
-        do {
-            resolved = try AppleTalkDatagramOpener.resolveTransport(
-                interface: interface,
-                ltoudp: ltoudp,
-                ltoudpGroup: ltoudpGroup,
-                aurp: aurp,
-                aurpLocalPort: aurpLocalPort,
-                serialDevice: serialDevice,
-                transport: transport
-            )
-        } catch {
-            throw ValidationError(error.localizedDescription)
-        }
+        let resolved = try link.resolve(transport: transport)
         let isEtherTalk: Bool
         if case .etherTalk = resolved { isEtherTalk = true } else { isEtherTalk = false }
-        let opened = try await AppleTalkDatagramOpener.open(
+        let (opened, localAddr) = try await AppleTalkDatagramOpener.openNode(
             transport: resolved,
             mode: mode,
-            replySocket: replySocket,
-            promiscuous: true
+            replySocket: replySocket
         )
         let io = opened.io
-        let iface = opened.interface
-
-        let localAddr: AppleTalkAddress
-        if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-           let acquired = await selfAddr.acquiredLocalAddress() {
-            localAddr = AppleTalkAddress(network: acquired.network, node: acquired.node, socket: replySocket)
-        } else {
-            let net: UInt16 = 65280
-            let node = UInt8.random(in: 1...253)
-            try await io.setLocalAddress(network: net, node: node)
-            localAddr = AppleTalkAddress(network: net, node: node, socket: replySocket)
-        }
 
         if isEtherTalk, let configurable = io as? any AppleTalkRouterConfigurable {
             let router = await AppleTalkZoneDiscovery.probeRouter(
@@ -105,7 +56,7 @@ struct PPCTransportOptions: ParsableArguments {
             await configurable.setRouter(router)
         }
 
-        return (io, localAddr, iface)
+        return (io, localAddr, opened.interface)
     }
 
     /// Resolve a target host argument (either `net.node.socket` or an NBP `PPCToolBox` host name)

@@ -194,7 +194,7 @@ extension PlatformBridge {
         for selection: ServerSelection,
         localNode: UInt8,
         useXPC: Bool
-    ) -> any AFPTransport {
+    ) throws -> any AFPTransport {
         _ = (localNode, useXPC)
         if let virtualTransport = WASIVirtualEnvironment.shared.makeTransport(for: selection) {
             return virtualTransport

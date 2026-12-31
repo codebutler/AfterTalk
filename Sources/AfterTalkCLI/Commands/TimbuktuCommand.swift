@@ -71,6 +71,15 @@ struct TimbuktuCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Network timeout in seconds (default: 5.0)")
         var timeout: Double = 5.0
 
+        func resolve() throws -> NetworkTransport {
+            try AppleTalkDatagramOpener.resolveTransport(
+                interface: interface,
+                ltoudp: ltoudp,
+                aurp: aurp,
+                serialDevice: serialDevice
+            )
+        }
+
         func openNodeAndProvider(
             host: String,
             mode: RuntimeMode
@@ -80,15 +89,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
                 return (provider, {})
             }
 
-            let resolvedTransport = try AppleTalkDatagramOpener.resolveTransport(
-                interface: interface,
-                ltoudp: ltoudp,
-                ltoudpGroup: nil,
-                aurp: aurp,
-                aurpLocalPort: AURPConstants.defaultPort,
-                serialDevice: serialDevice,
-                transport: nil
-            )
+            let resolvedTransport = try resolve()
 
             // Prefer full AppleTalkNode on direct EtherTalk / rootless udp:// interfaces so ATP and ADSP
             // get clean multi-socket demultiplexing on a single acquired AppleTalk node address.
@@ -117,23 +118,12 @@ struct TimbuktuCommand: AsyncParsableCommand {
 
             // Fallback for LToUDP / TashTalk / AURP / XPC Helper via generic AppleTalkDatagramIO.
             let replySocket = UInt8.random(in: 140...240)
-            let opened = try await AppleTalkDatagramOpener.open(
+            let (opened, localAddr) = try await AppleTalkDatagramOpener.openNode(
                 transport: resolvedTransport,
                 mode: mode,
-                replySocket: replySocket,
-                promiscuous: true
+                replySocket: replySocket
             )
             let io = opened.io
-            let localAddr: AppleTalkAddress
-            if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-               let acquired = await selfAddr.acquiredLocalAddress() {
-                localAddr = AppleTalkAddress(network: acquired.network, node: acquired.node, socket: replySocket)
-            } else {
-                let net: UInt16 = 65280
-                let nodeByte = UInt8.random(in: 1...253)
-                try await io.setLocalAddress(network: net, node: nodeByte)
-                localAddr = AppleTalkAddress(network: net, node: nodeByte, socket: replySocket)
-            }
 
             do {
                 let targetAddr = try await resolveAppleTalkAddress(
@@ -262,15 +252,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
 
         func run() async throws {
             root.globalOptions.configureLogging()
-            let resolvedTransport = try AppleTalkDatagramOpener.resolveTransport(
-                interface: transport.interface,
-                ltoudp: transport.ltoudp,
-                ltoudpGroup: nil,
-                aurp: transport.aurp,
-                aurpLocalPort: AURPConstants.defaultPort,
-                serialDevice: transport.serialDevice,
-                transport: nil
-            )
+            let resolvedTransport = try transport.resolve()
 
             let endpoints: [TimbuktuEndpoint]
             if case .etherTalk(let iface) = resolvedTransport, root.globalOptions.mode == .standalone {
@@ -294,24 +276,12 @@ struct TimbuktuCommand: AsyncParsableCommand {
                 )
             } else {
                 let replySocket = UInt8.random(in: 140...240)
-                let opened = try await AppleTalkDatagramOpener.open(
+                let (opened, localAddr) = try await AppleTalkDatagramOpener.openNode(
                     transport: resolvedTransport,
                     mode: root.globalOptions.mode,
-                    replySocket: replySocket,
-                    promiscuous: true
+                    replySocket: replySocket
                 )
                 let io = opened.io
-                defer { Task { await io.close() } }
-                let localAddr: AppleTalkAddress
-                if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-                   let acquired = await selfAddr.acquiredLocalAddress() {
-                    localAddr = AppleTalkAddress(network: acquired.network, node: acquired.node, socket: replySocket)
-                } else {
-                    let net: UInt16 = 65280
-                    let nodeByte = UInt8.random(in: 1...253)
-                    try await io.setLocalAddress(network: net, node: nodeByte)
-                    localAddr = AppleTalkAddress(network: net, node: nodeByte, socket: replySocket)
-                }
                 endpoints = try await TimbuktuClient.discoverHosts(
                     io: io,
                     localAddress: localAddr,

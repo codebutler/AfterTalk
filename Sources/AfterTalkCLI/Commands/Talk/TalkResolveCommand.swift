@@ -34,10 +34,8 @@ extension TalkCommand {
                 throw ValidationError("--local-node must be between 1 and 254.")
             }
 
-            let transport = parent.resolveTransport()
-            if case .etherTalk = transport {
-                // Fall through to EtherTalk AARP + NBP resolution below
-            } else {
+            let transport = try parent.resolveTransport()
+            guard case .etherTalk(let iface) = transport else {
                 let opened = try await AppleTalkDatagramOpener.open(
                     transport: transport,
                     mode: parent.root.globalOptions.mode,
@@ -61,8 +59,6 @@ extension TalkCommand {
                 }
                 return
             }
-
-            let iface = parent.resolveInterface()
 
             let io = LocalAppleTalkService()
             try await io.open(interface: iface, promiscuous: true)
