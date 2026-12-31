@@ -52,6 +52,8 @@ public enum TimbuktuStreamControlMessage: Sendable, Equatable {
 /// and LRU eviction order so slot IDs remain 100% synchronized across long sessions.
 public struct TimbuktuPUPCache: Sendable {
     private struct Block: Sendable {
+        /// Offset of the block before this one, so that a freed block can be merged with it.
+        var previous = 0
         var blockSize: Int
         /// `-1` = sentinel, `0` = free, `1..<maxSlots` = active slot ID.
         var slotID: Int
@@ -122,6 +124,7 @@ public struct TimbuktuPUPCache: Sendable {
         )
         // Tail sentinel at offset (totalBytes - overhead)
         self.blocks[self.totalBytes - self.overhead] = Block(
+            previous: self.overhead,
             blockSize: self.overhead,
             slotID: -1,
             lruStamp: 0,
@@ -174,20 +177,11 @@ public struct TimbuktuPUPCache: Sendable {
             // Verified PUP_BigCache quirk (`0x1002fe7c..0x1002fedc`):
             // when compactable < len, evict until compactable >= totalBytes / 4 (25% of heap)!
             if compactableFreeBytes() < len {
-                let target = max(len, totalBytes / 4)
-                while compactableFreeBytes() < target {
-                    let victim = findLRUOffset()
-                    if victim == 0 { break }
-                    freeBlock(at: victim)
-                }
+                evictOldest(untilFree: max(len, totalBytes / 4))
             }
         } else {
             // PUP_SmallCache (`0x1002f58c..0x1002f5c0`): evict only until compactable >= len
-            while compactableFreeBytes() < len {
-                let victim = findLRUOffset()
-                if victim == 0 { break }
-                freeBlock(at: victim)
-            }
+            evictOldest(untilFree: len)
         }
 
         // 4. First-fit search starting from firstFreeOffset; compact if no single free block fits
@@ -217,7 +211,9 @@ public struct TimbuktuPUPCache: Sendable {
             let allocSize = (len + overhead + 3) & ~3
             let remOff = off + allocSize
             let remSize = blk.blockSize - allocSize
+            blocks[off + blk.blockSize]?.previous = remOff
             blocks[remOff] = Block(
+                previous: off,
                 blockSize: remSize,
                 slotID: 0,
                 lruStamp: 0x7FFF_FFFF,
@@ -252,6 +248,19 @@ public struct TimbuktuPUPCache: Sendable {
             }
         }
         return id
+    }
+
+    /// Frees the least recently used blocks until `byteCount` bytes are free after compaction.
+    ///
+    /// Sorts the blocks once. Searching the heap for every victim would take time with the square of the number
+    /// of blocks, and a host can fill the heap with tens of thousands of small ones.
+    private mutating func evictOldest(untilFree byteCount: Int) {
+        guard compactableFreeBytes() < byteCount else { return }
+        let oldestFirst = blocks.filter { $0.value.slotID > 0 }.sorted { $0.value.lruStamp < $1.value.lruStamp }
+        for (offset, _) in oldestFirst {
+            guard compactableFreeBytes() < byteCount else { return }
+            freeBlock(at: offset)
+        }
     }
 
     private func compactableFreeBytes() -> Int {
@@ -291,15 +300,9 @@ public struct TimbuktuPUPCache: Sendable {
         }
 
         coalesceWithNext(at: off)
-        // Find previous block offset and coalesce if also free
-        var scan = overhead
-        var prev = 0
-        while scan < off, let sblk = blocks[scan] {
-            prev = scan
-            scan += sblk.blockSize
-        }
-        if prev >= overhead {
-            coalesceWithNext(at: prev)
+        // Coalesce with the previous block if it is also free
+        if blk.previous >= overhead {
+            coalesceWithNext(at: blk.previous)
         }
     }
 
@@ -313,6 +316,7 @@ public struct TimbuktuPUPCache: Sendable {
         blk.blockSize += next.blockSize
         blk.dataLen = blk.blockSize - overhead
         blocks[off] = blk
+        blocks[off + blk.blockSize]?.previous = off
         if firstFreeOffset == nextOff {
             firstFreeOffset = off
         }
@@ -332,13 +336,16 @@ public struct TimbuktuPUPCache: Sendable {
         }
 
         let tailOff = totalBytes - overhead
-        let tailSentinel = blocks[tailOff]!
+        var tailSentinel = blocks[tailOff]!
         let headSentinel = blocks[0]!
         blocks.removeAll(keepingCapacity: true)
         blocks[0] = headSentinel
 
         var writeOff = overhead
-        for blk in activeBlocks {
+        var previous = 0
+        for var blk in activeBlocks {
+            blk.previous = previous
+            previous = writeOff
             blocks[writeOff] = blk
             slotTable[blk.slotID - 1] = writeOff
             writeOff += blk.blockSize
@@ -346,12 +353,14 @@ public struct TimbuktuPUPCache: Sendable {
 
         let freeSize = tailOff - writeOff
         blocks[writeOff] = Block(
+            previous: previous,
             blockSize: freeSize,
             slotID: 0,
             lruStamp: 0x7FFF_FFFF,
             dataLen: freeSize - overhead,
             payload: []
         )
+        tailSentinel.previous = writeOff
         blocks[tailOff] = tailSentinel
         freePayloadBytes = freeSize - overhead
         freeBlockCount = 1
@@ -1271,29 +1280,37 @@ public final class TimbuktuQDPDecoder {
                 }
 
             case 0x4F...0x53:
-                _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c) // ovalWidth
-                _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c) // ovalHeight
+                let ovalWidth = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
+                let ovalHeight = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
                 let r = try coords.readDeltaRect(payload, cursor: &c)
-                try applyShapeVerb(Int(op - 0x4F), rect: r)
+                try drawShape(
+                    .roundRect(ovalWidth: Int(ovalWidth), ovalHeight: Int(ovalHeight)), verb: Int(op - 0x4F), rect: r
+                )
                 drew = true
 
             case 0x54...0x58:
                 let r = try coords.readDeltaRect(payload, cursor: &c)
-                try applyShapeVerb(Int(op - 0x54), rect: r)
+                try drawShape(.oval, verb: Int(op - 0x54), rect: r)
                 drew = true
 
             case 0x59...0x5D:
-                _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c) // startAngle
-                _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c) // arcAngle
+                let startAngle = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
+                let arcAngle = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
                 let r = try coords.readDeltaRect(payload, cursor: &c)
-                try applyShapeVerb(Int(op - 0x59), rect: r)
+                try drawShape(
+                    .arc(startAngle: Int(startAngle), arcAngle: Int(arcAngle)), verb: Int(op - 0x59), rect: r
+                )
                 drew = true
 
             case 0x5E...0x62:
-                if let r = try readPoly(payload, cursor: &c) {
-                    try applyShapeVerb(Int(op - 0x5E), rect: r)
-                    drew = true
+                let points = try readPoly(payload, cursor: &c)
+                if op == 0x5E {
+                    for (from, to) in zip(points, points.dropFirst()) { try drawLine(from: from, to: to) }
+                } else if points.count >= 3 {
+                    let global = points.map(localToGlobal).map { (x: Int($0.h), y: Int($0.v)) }
+                    try drawShape(QuickDrawShape(polygon: global), verb: Int(op - 0x5E))
                 }
+                drew = drew || points.count >= 2
 
             case 0x63:
                 ports[activePortIndex].clipRect = try coords.readDeltaRect(payload, cursor: &c)
@@ -1936,15 +1953,12 @@ public final class TimbuktuQDPDecoder {
         return rows
     }
 
-    private func readPoly(_ buf: [UInt8], cursor c: inout Int) throws -> TimbuktuCoordCoder.Rect? {
+    /// Reads the points of a polygon, in local coordinates.
+    private func readPoly(_ buf: [UInt8], cursor c: inout Int) throws -> [TimbuktuCoordCoder.Point] {
         let polySize = try TimbuktuCoordCoder.readCompactU16(buf, cursor: &c)
-        if polySize == 0xFFFF || polySize < 10 { return nil }
-        let bbox = try coords.readDeltaRect(buf, cursor: &c)
-        let numPts = (Int(polySize) - 10) / 4
-        for _ in 0..<numPts {
-            _ = try coords.readDeltaPoint(buf, cursor: &c)
-        }
-        return bbox
+        if polySize == 0xFFFF || polySize < 10 { return [] }
+        _ = try coords.readDeltaRect(buf, cursor: &c) // polyBBox
+        return try (0..<((Int(polySize) - 10) / 4)).map { _ in try coords.readDeltaPoint(buf, cursor: &c) }
     }
 
     private func readCachedText(_ buf: [UInt8], cursor c: inout Int) throws -> [UInt8] {
@@ -2230,13 +2244,22 @@ public final class TimbuktuQDPDecoder {
         }
     }
 
-    private func blitScreenRect(from localSrc: TimbuktuCoordCoder.Rect, to localDst: TimbuktuCoordCoder.Rect) throws {
+    /// - Parameter limit: Pixels outside this local rectangle keep their value.
+    private func blitScreenRect(
+        from localSrc: TimbuktuCoordCoder.Rect, to localDst: TimbuktuCoordCoder.Rect, within limit: TimbuktuCoordCoder.Rect? = nil
+    ) throws {
         let src = localToGlobal(localSrc)
         let dst = localToGlobal(localDst)
         let w = min(src.width, dst.width)
         let h = min(src.height, dst.height)
         // Clip to the visible destination before allocating: the wire rectangle may span 65535x65535.
-        let clip = globalClipBounds()
+        var clip = globalClipBounds()
+        if let limit = limit.map(localToGlobal) {
+            clip = (
+                max(clip.minX, Int(limit.left)), max(clip.minY, Int(limit.top)),
+                min(clip.maxX, Int(limit.right)), min(clip.maxY, Int(limit.bottom))
+            )
+        }
         let rowStart = max(0, clip.minY - Int(dst.top)), rowEnd = min(h, clip.maxY - Int(dst.top))
         let colStart = max(0, clip.minX - Int(dst.left)), colEnd = min(w, clip.maxX - Int(dst.left))
         guard rowStart < rowEnd && colStart < colEnd else { return }
@@ -2262,6 +2285,10 @@ public final class TimbuktuQDPDecoder {
         }
     }
 
+    /// Moves the pixels of `r` and fills the area they leave with the background pattern.
+    ///
+    /// Nothing outside `r` changes: pixels that would move out of it are lost (*Inside Macintosh: Imaging With
+    /// QuickDraw*, Ch. 2, `ScrollRect`).
     private func scrollRect(_ r: TimbuktuCoordCoder.Rect, dh: Int, dv: Int) throws {
         let dst = TimbuktuCoordCoder.Rect(
             top: Int16(clamping: Int(r.top) + dv),
@@ -2269,7 +2296,19 @@ public final class TimbuktuQDPDecoder {
             bottom: Int16(clamping: Int(r.bottom) + dv),
             right: Int16(clamping: Int(r.right) + dh)
         )
-        try blitScreenRect(from: r, to: dst)
+        try blitScreenRect(from: r, to: dst, within: r)
+        let top = Int(r.top), left = Int(r.left), bottom = Int(r.bottom), right = Int(r.right)
+        func erase(top: Int, left: Int, bottom: Int, right: Int) throws {
+            try applyShapeVerb(2, rect: TimbuktuCoordCoder.Rect(
+                top: Int16(clamping: top), left: Int16(clamping: left),
+                bottom: Int16(clamping: bottom), right: Int16(clamping: right)
+            ))
+        }
+        // The strip above or below the moved pixels, and the one beside them
+        if dv > 0 { try erase(top: top, left: left, bottom: min(bottom, top + dv), right: right) }
+        if dv < 0 { try erase(top: max(top, bottom + dv), left: left, bottom: bottom, right: right) }
+        if dh > 0 { try erase(top: top, left: left, bottom: bottom, right: min(right, left + dh)) }
+        if dh < 0 { try erase(top: top, left: max(left, right + dh), bottom: bottom, right: right) }
     }
 
     /// Saves the on-screen part of `requested` (`0x65` SaveBits Push).
@@ -2346,6 +2385,54 @@ public final class TimbuktuQDPDecoder {
             try fillPatternRect(rect, pat: p.fillPat, pixPat: p.fillPixPat, fg: p.fgColor, bg: p.bgColor)
         default:
             break
+        }
+    }
+
+    private func drawShape(_ kind: QuickDrawShape.Kind, verb: Int, rect localRect: TimbuktuCoordCoder.Rect) throws {
+        let rect = localToGlobal(localRect)
+        try drawShape(
+            QuickDrawShape(
+                kind, left: Int(rect.left), top: Int(rect.top), right: Int(rect.right), bottom: Int(rect.bottom)
+            ),
+            verb: verb
+        )
+    }
+
+    /// Applies a verb (Frame, Paint, Erase, Invert, Fill) to a shape in global coordinates.
+    private func drawShape(_ shape: QuickDrawShape, verb: Int) throws {
+        let p = ports[activePortIndex]
+        let clip = globalClipBounds()
+        let y0 = max(clip.minY, shape.top), y1 = min(clip.maxY, shape.bottom)
+        let x0 = max(clip.minX, shape.left), x1 = min(clip.maxX, shape.right)
+        defer { if verb == 3 { ports[activePortIndex].hiliteOneShot = false } }
+        guard x0 < x1 && y0 < y1 else { return }
+        // Working out the runs costs up to a pixel's work per pixel, and every edge of a polygon is tested on every row.
+        try charge((y1 - y0) * (x1 - x0))
+        if case .polygon(let points) = shape.kind { try charge((y1 - y0) * points.count) }
+        let (pattern, pixPat): ([UInt8], PixPatData?) = switch verb {
+        case 2: (p.backPat, p.backPixPat)
+        case 4: (p.fillPat, p.fillPixPat)
+        default: (p.penPat, p.penPixPat)
+        }
+        let mask: UInt32 = (pixelDepth == 16) ? 0x7FFF : (pixelDepth == 32 ? 0x00FF_FFFF : UInt32((1 << pixelDepth) - 1))
+        for y in y0..<y1 {
+            let spans = if verb == 0 {
+                shape.frameSpans(
+                    onRow: y, within: x0..<x1, penWidth: max(1, Int(p.penSize.h)), penHeight: max(1, Int(p.penSize.v))
+                )
+            } else {
+                shape.spans(onRow: y, within: x0..<x1)
+            }
+            for span in spans {
+                if verb == 3 {
+                    for x in span { nativePixels[y * width + x] ^= mask }
+                } else {
+                    try fillPatternSpan(
+                        x0: span.lowerBound, x1: span.upperBound, y0: y, y1: y + 1,
+                        pat: pattern, pixPat: pixPat, fg: p.fgColor, bg: p.bgColor
+                    )
+                }
+            }
         }
     }
 

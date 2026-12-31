@@ -443,7 +443,6 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
 
     func channelInactive(context: ChannelHandlerContext) {
         cancelShortfallTimer()
-        // Ensure fixed-length or un-half-closed sessions still emit completed jobs on full disconnect.
         idleTimer?.cancel()
         idleTimer = nil
         guard holdsConnectionSlot else { return }
@@ -452,7 +451,9 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
             countsAsJob = false
             server.connectionsSendingJobs.withLockedValue { $0 -= 1 }
         }
-        let actions = stateMachine.finishEOF()
+        // A client that finished in order was handled as `.inputClosed`. Here the connection was reset, or this side
+        // closed it. Files that arrived completely still print.
+        let actions = stateMachine.finishEOF(isCutOff: true)
         execute(actions)
         budget.closeConnection(from: peerAddress)
         let ch = channel
@@ -570,7 +571,10 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
             case .emitJob(let rawJob):
                 let srv = self.server
                 let peer = self.peerAddress
+                // The jobs of one connection print in the order in which they were sent.
+                let previous = pendingDeliveries.last
                 pendingDeliveries.append(srv.deliveries.start {
+                    await previous?.value
                     await srv.deliverJob(rawJob, peerAddress: peer)
                 })
 

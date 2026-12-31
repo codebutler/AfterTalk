@@ -363,6 +363,12 @@ public actor ANAChatSession {
     /// Tracks whether `localLiveText` has been displayed on the remote workstation and should be
     /// committed via `[0x03, 0x00, 0x00, 0x00]` before replacing it with a subsequent message line.
     private var hasDisplayedLocalLine: Bool = false
+    /// Time between two packets of a message.
+    ///
+    /// Classic Mac / ARD `Handler_0x35` uses a 1-slot mailbox (`FUN_0000ec88`) that drops packets arriving before the
+    /// UI thread wakes and consumes the previous datagram.
+    private static let packetInterval = Duration.milliseconds(40)
+    private var lastMessagePacket: ContinuousClock.Instant?
     /// Chat events and packets kept for a reader that falls behind. The workstation decides how many it sends.
     private static let maxBufferedEvents = 1024
 
@@ -451,14 +457,10 @@ public actor ANAChatSession {
         for line in lines {
             if hasDisplayedLocalLine {
                 // Commit the previous line on ARD 1.2 before replacing the live box.
-                // Pace slightly (40ms) because Classic Mac / ARD `Handler_0x35` uses a
-                // 1-slot mailbox (`FUN_0000ec88`) that drops packets arriving before the
-                // UI thread wakes and consumes the previous datagram.
-                try await sendPacket(.nextLine)
+                try await sendPacedPacket(.nextLine)
                 hasDisplayedLocalLine = false
-                try? await Task.sleep(for: .milliseconds(40))
             }
-            try await sendPacket(.text(line))
+            try await sendPacedPacket(.text(line))
             localLiveText = line
             hasDisplayedLocalLine = true
 
@@ -615,6 +617,15 @@ public actor ANAChatSession {
     }
 
     // MARK: - Private Keepalive & State Helpers
+
+    /// Sends a packet of a message, at least ``packetInterval`` after the one before.
+    private func sendPacedPacket(_ packet: ANAChatPacket) async throws {
+        if let last = lastMessagePacket {
+            try? await Task.sleep(until: last + Self.packetInterval, clock: .continuous)
+        }
+        lastMessagePacket = .now
+        try await sendPacket(packet)
+    }
 
     private func sendPacket(_ packet: ANAChatPacket) async throws {
         let payload = ANAWireCodec.encodeTextChat(packet)

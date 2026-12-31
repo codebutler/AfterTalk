@@ -384,6 +384,8 @@ public enum AEConstants {
     public static let eventActivate: AEFourCC = "actv"
     /// Set Data value parameter (`keyAEData = 'data'`, `AppleEvents.h`).
     public static let keyAEData: AEFourCC = "data"
+    /// The class of every item, whatever its kind (`cObject = 'cobj'`, `AEObjects.h`).
+    public static let classItem: AEFourCC = "cobj"
     /// Count Elements class parameter (`keyAEObjectClass = 'kocl'`, `AERegistry.h`).
     public static let keyAEObjectClass: AEFourCC = "kocl"
 

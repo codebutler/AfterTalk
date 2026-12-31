@@ -187,9 +187,9 @@ extension ANAHostScreenCapture {
         configuration: ANAHostCaptureConfiguration
     ) async throws -> ANAHostCaptureStream {
         let sources = try await listCaptureSourcesLinux()
-        let resolved = try resolveTarget(configuration.target, in: sources)
         let env = ProcessInfo.processInfo.environment
         let isWayland = !(env["WAYLAND_DISPLAY"] ?? "").isEmpty
+        let resolved = try resolveLinuxTarget(configuration.target, in: sources, isWayland: isWayland)
         let x11Display = env["DISPLAY"] ?? ""
 
         let initialSize: (width: Int, height: Int)? = (resolved.width > 0 && resolved.height > 0)
@@ -378,6 +378,17 @@ extension ANAHostScreenCapture {
         )
     }
 
+    private static func resolveLinuxTarget(
+        _ target: ANAHostCaptureTarget, in sources: ANAHostCaptureSources, isWayland: Bool
+    ) throws -> ANAResolvedCaptureTarget {
+        let resolved = try resolveTarget(target, in: sources)
+        if isWayland { return resolved }
+        guard let visible = ANALinuxCaptureParser.visiblePart(of: resolved, displays: sources.displays) else {
+            throw ANAHostCaptureError.sourceNotFound("\(resolved.label) is outside the screen.")
+        }
+        return visible
+    }
+
     // MARK: - Linux One-Shot Capture
 
     /// Capture a single frame on Linux strictly off Swift's cooperative thread pool.
@@ -387,8 +398,8 @@ extension ANAHostScreenCapture {
         maxHeight: Int?
     ) async throws -> ANARGBAImage {
         let sources = try await listCaptureSourcesLinux()
-        let resolved = try resolveTarget(target, in: sources)
         let isWayland = !(ProcessInfo.processInfo.environment["WAYLAND_DISPLAY"] ?? "").isEmpty
+        let resolved = try resolveLinuxTarget(target, in: sources, isWayland: isWayland)
 
         return try await withCheckedThrowingContinuation { cont in
             linuxCaptureQueue.async {
@@ -424,20 +435,9 @@ extension ANAHostScreenCapture {
                     args.append(contentsOf: ["-o", disp.nativeID])
                 }
                 // Ask `grim` to downscale natively when capturing large monitors to smaller Classic Mac sizes.
-                if resolved.width > 0 && resolved.height > 0, (maxWidth != nil || maxHeight != nil) {
-                    let targetSize = ANAPixelConverter.computeCaptureSize(
-                        sourceWidth: resolved.width,
-                        sourceHeight: resolved.height,
-                        maxWidth: maxWidth,
-                        maxHeight: maxHeight
-                    )
-                    let scale = min(
-                        Double(targetSize.width) / Double(resolved.width),
-                        Double(targetSize.height) / Double(resolved.height)
-                    )
-                    if scale > 0.05 && scale < 0.98 {
-                        args.append(contentsOf: ["-s", String(format: "%.4f", scale)])
-                    }
+                if let scale = ANALinuxCaptureParser.grimScale(for: resolved, maxWidth: maxWidth, maxHeight: maxHeight),
+                   scale > 0.05 {
+                    args.append(contentsOf: ["-s", String(format: "%.4f", scale)])
                 }
                 args.append("-")
 

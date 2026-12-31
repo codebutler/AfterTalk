@@ -48,6 +48,12 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
         public var initialClipboardFlavors: [MacScrapFlavor] = []
         /// Optional forced OSStatus error returned by Service 4 (`clipboard`) for error-path tests.
         public var clipboardErrorStatus: Int16 = 0
+        /// Newest version of the file transfer service that the host speaks.
+        public var sendVersion: UInt16 = TimbuktuConstants.maxSendVersion
+        /// Newest version of the screen service that the host speaks.
+        public var screenShareVersion: UInt16 = TimbuktuConstants.maxScreenShareVersion
+        /// Steps of a file transfer (`TimbuktuWire.SendOpcode`) that fail, with their error.
+        public var sendErrors: [UInt8: Int16] = [:]
         public init() {}
     }
 
@@ -201,9 +207,9 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
         buf[0x76] = service.rawValue
         let svcVer: UInt16
         switch service {
-        case .send: svcVer = TimbuktuConstants.maxSendVersion
+        case .send: svcVer = config.sendVersion
         case .clipboard: svcVer = TimbuktuConstants.maxClipboardVersion
-        default: svcVer = TimbuktuConstants.maxScreenShareVersion
+        default: svcVer = config.screenShareVersion
         }
         TimbuktuWire.writeU16BE(svcVer, into: &buf, at: 0x78)
         buf[0x7B] = config.guestAllowed ? 1 : 0
@@ -231,9 +237,9 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
             buf[off + 3] = config.oldGuestPassword != nil ? 1 : 0
             let legacyVer: UInt16
             switch svc {
-            case 2: legacyVer = TimbuktuConstants.maxSendVersion
+            case 2: legacyVer = config.sendVersion
             case 4: legacyVer = TimbuktuConstants.maxClipboardVersion
-            default: legacyVer = TimbuktuConstants.maxScreenShareVersion
+            default: legacyVer = config.screenShareVersion
             }
             TimbuktuWire.writeU16BE(legacyVer, into: &buf, at: off + 6)
             TimbuktuWire.writeU16BE(UInt16(150 + svc), into: &buf, at: off + 8)
@@ -311,9 +317,9 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
         nextToken &+= 1
         let maxSupported: UInt16
         switch svcID {
-        case .send: maxSupported = TimbuktuConstants.maxSendVersion
+        case .send: maxSupported = config.sendVersion
         case .clipboard: maxSupported = TimbuktuConstants.maxClipboardVersion
-        default: maxSupported = TimbuktuConstants.maxScreenShareVersion
+        default: maxSupported = config.screenShareVersion
         }
         let negVer = min(maxSvcVer, maxSupported)
         pendingSessions[port] = PendingSession(
@@ -403,9 +409,9 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
         reply[0x05] = svcID.rawValue
         let maxLegacy: UInt16
         switch svcID {
-        case .send: maxLegacy = TimbuktuConstants.maxSendVersion
+        case .send: maxLegacy = config.sendVersion
         case .clipboard: maxLegacy = TimbuktuConstants.maxClipboardVersion
-        default: maxLegacy = TimbuktuConstants.maxScreenShareVersion
+        default: maxLegacy = config.screenShareVersion
         }
         let negVer = min(maxSvcVer, maxLegacy)
         TimbuktuWire.writeU16BE(negVer, into: &reply, at: 0x06)
@@ -588,6 +594,7 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
         var currentData = Data()
         var currentRsrc = Data()
         var inRsrc = false
+        var firstError: Int16 = 0
 
         while let opData = await readExactLoopback(from: stream, count: 1) {
             let op = opData[opData.startIndex]
@@ -629,12 +636,22 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
                     resourceFork: currentRsrc
                 ))
             case TimbuktuWire.SendOpcode.endTransfer.rawValue:
-                // Send 2-byte big-endian OSErr = 0 (noErr)
-                try? await stream.send(Data([0x00, 0x00]))
-                return
+                break
             default:
                 return
             }
+
+            // `docs/reverse-engineering/11-timbuktu.md` §6: which steps get a 2-byte big-endian OSErr.
+            let error = config.sendErrors[op] ?? 0
+            if firstError == 0 { firstError = error }
+            let isEnd = op == TimbuktuWire.SendOpcode.endTransfer.rawValue
+            let answers = op == TimbuktuWire.SendOpcode.startTransfer.rawValue
+                || (version < 5 ? !isEnd && op != TimbuktuWire.SendOpcode.dataChunk.rawValue : isEnd || error != 0)
+            if answers {
+                let status = UInt16(bitPattern: isEnd ? firstError : error)
+                try? await stream.send(Data([UInt8(status >> 8), UInt8(status & 0xFF)]))
+            }
+            if isEnd { return }
         }
     }
 }

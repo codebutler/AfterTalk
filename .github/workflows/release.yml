@@ -409,6 +409,7 @@ jobs:
           apt-get update -qq
           apt-get install -y --no-install-recommends \
             ca-certificates curl cmake ninja-build pkg-config dpkg-dev binutils zsync zstd \
+            desktop-file-utils file \
             libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev \
             libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
@@ -465,15 +466,22 @@ jobs:
           fi
           echo "can_upload=${can_upload}" >> "$GITHUB_OUTPUT"
 
-      - name: Build & package Linux desktop and headless CLI artifacts (.tar.gz & .deb)
+      # The website and install.sh send users to the AppImage, so a release must contain it.
+      - name: Install appimagetool
+        run: .github/scripts/install-appimagetool.sh /opt/appimagetool
+
+      - name: Build & package Linux desktop and headless CLI artifacts (.tar.gz, .deb & AppImage)
         env:
           CAN_UPLOAD_SYMBOLS: ${{ steps.sentry.outputs.can_upload }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          APPIMAGETOOL: /opt/appimagetool/appimagetool
+          APPIMAGE_RUNTIME_FILE: /opt/appimagetool/appimage-runtime
         run: |
           args=(
             --version "$VERSION"
             --arch "${{ matrix.arch }}"
             --out-dir dist/linux
+            --appimage
           )
           if [ "$CAN_UPLOAD_SYMBOLS" = "true" ]; then
             args+=(--debug-symbols-dir dist/linux/debug-symbols)

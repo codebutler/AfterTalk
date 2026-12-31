@@ -197,7 +197,7 @@ actor WASIVFSVolume: AFPServerVolume {
         info.creationDate = createdAtAFP
         info.modificationDate = Self.afpTimestamp(from: Date())
         let used = computeUsedBytes(at: rootPath)
-        info.totalBytes = 512 * 1024 * 1024 // 512 MB Classic Mac volume
+        info.totalBytes = UInt64(Self.capacity)
         info.freeBytes = info.totalBytes > used ? (info.totalBytes - used) : 0
         info.blockSize = 4096
         return info
@@ -519,18 +519,30 @@ actor WASIVFSVolume: AFPServerVolume {
         return WASIVFSForkHandle(volume: self, nodeID: nodeID, isResourceFork: resourceFork, writable: wantsWrite)
     }
 
+    /// Size of the volume that Macs see.
+    private static let capacity = 512 * 1024 * 1024
+
+    /// Checks where a write or a new fork length ends. `FPWriteExt` and `FPSetForkParms` (*AFP 3.x*)
+    /// carry 64-bit values, which do not fit into WebAssembly's 32-bit `Int`, and a file as large as
+    /// its largest valid offset would use up the page's memory.
+    private static func forkEnd(offset: Int64, adding count: Int = 0) throws -> Int {
+        let (end, overflow) = max(0, offset).addingReportingOverflow(Int64(count))
+        guard !overflow, end <= Int64(capacity) else { throw AFPVolumeError.diskFull }
+        return Int(end)
+    }
+
     // MARK: - Live Fork I/O (Data Fork = VFS File, Resource Fork = `com.apple.ResourceFork` xattr)
 
     func readFork(nodeID: UInt32, resourceFork: Bool, offset: Int64, length: Int32) throws -> Data {
         let full = try existingFilePath(for: nodeID)
-        let start = Int(max(0, offset))
+        // No fork is longer than `Int.max`, 2 GB in WebAssembly.
+        guard let start = Int(exactly: max(0, offset)) else { throw AFPVolumeError(.eofErr) }
         let count = Int(max(0, length))
 
         if resourceFork {
             let fork = WASIVFSXattr.get(path: full, name: WASIVFSXattr.resourceFork) ?? Data()
             guard start < fork.count else { throw AFPVolumeError(.eofErr) }
-            let end = min(fork.count, start + count)
-            return fork.subdata(in: start..<end)
+            return fork.subdata(in: start..<(start + min(count, fork.count - start)))
         }
 
         let fileSize = try dataForkSize(at: full)
@@ -558,8 +570,8 @@ actor WASIVFSVolume: AFPServerVolume {
 
     func writeFork(nodeID: UInt32, resourceFork: Bool, offset: Int64, data: Data) throws -> Int64 {
         let full = try existingFilePath(for: nodeID)
-        let start = Int(max(0, offset))
-        let end = start + data.count
+        let end = try Self.forkEnd(offset: offset, adding: data.count)
+        let start = end - data.count
 
         if resourceFork {
             var fork = WASIVFSXattr.get(path: full, name: WASIVFSXattr.resourceFork) ?? Data()
@@ -609,7 +621,7 @@ actor WASIVFSVolume: AFPServerVolume {
 
     func setForkLength(nodeID: UInt32, resourceFork: Bool, length: Int64) throws {
         let full = try existingFilePath(for: nodeID)
-        let newLen = Int(max(0, length))
+        let newLen = try Self.forkEnd(offset: length)
 
         if resourceFork {
             if newLen == 0 {

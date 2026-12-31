@@ -16,16 +16,16 @@ struct MacZipArchiveTests {
     func deflateRoundTrip() throws {
         let empty = Data()
         let emptyDeflated = DeflateCodec.deflateRaw(empty)
-        #expect(try DeflateCodec.inflateRaw(emptyDeflated) == empty)
+        #expect(try inflated(emptyDeflated) == empty)
 
         let tiny = Data([0x42])
-        #expect(try DeflateCodec.inflateRaw(DeflateCodec.deflateRaw(tiny)) == tiny)
+        #expect(try inflated(DeflateCodec.deflateRaw(tiny)) == tiny)
 
         // Repetitive text should compress strongly (fixed Huffman + LZ77 hash chains)
         let repetitive = Data(String(repeating: "AfterTalk Classic Mac OS 9 AppleTalk Filing Protocol! ", count: 200).utf8)
         let repDeflated = DeflateCodec.deflateRaw(repetitive)
         #expect(repDeflated.count < repetitive.count / 5)
-        #expect(try DeflateCodec.inflateRaw(repDeflated) == repetitive)
+        #expect(try inflated(repDeflated) == repetitive)
 
         // Run-length overlap (length > distance == 1 and distance == 4)
         var patterned = Data(repeating: 0xAA, count: 4096)
@@ -34,7 +34,7 @@ struct MacZipArchiveTests {
         }
         let patDeflated = DeflateCodec.deflateRaw(patterned)
         #expect(patDeflated.count < patterned.count / 4)
-        #expect(try DeflateCodec.inflateRaw(patDeflated) == patterned)
+        #expect(try inflated(patDeflated) == patterned)
 
         // Pseudo-random incompressible buffer (deterministic LCG)
         var state: UInt64 = 0x1234_5678_9ABC_DEF0
@@ -44,7 +44,7 @@ struct MacZipArchiveTests {
             randomBytes[i] = UInt8((state >> 33) & 0xFF)
         }
         let randomData = Data(randomBytes)
-        #expect(try DeflateCodec.inflateRaw(DeflateCodec.deflateRaw(randomData)) == randomData)
+        #expect(try inflated(DeflateCodec.deflateRaw(randomData)) == randomData)
     }
 
     // MARK: - AppleDouble Entry ID 8 Dates
@@ -611,4 +611,8 @@ struct MacZipArchiveTests {
         appendU16(&out, 0)
         return out
     }
+}
+
+private func inflated(_ data: Data) throws -> Data {
+    Data(try Inflate.raw([UInt8](data), maxOutputBytes: 128 << 20).output)
 }

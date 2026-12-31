@@ -8,6 +8,7 @@ import Foundation
 import NIOHTTP1
 import PAPProtocol
 import Testing
+import Utilities
 @testable import AirPrintBridge
 
 @Suite("AirPrint Limits")
@@ -32,6 +33,7 @@ struct AirPrintLimitsTests {
         _ operation: IPPOperation,
         to server: AirPrintIPPServer,
         from address: String = "192.168.1.5",
+        printer: String = "lab",
         user: String? = nil,
         jobID: Int32? = nil,
         extra: [IPPAttribute] = [],
@@ -40,7 +42,7 @@ struct AirPrintLimitsTests {
         var attributes = [
             IPPAttribute(name: "attributes-charset", value: .charset("utf-8")),
             IPPAttribute(name: "attributes-natural-language", value: .naturalLanguage("en")),
-            IPPAttribute(name: "printer-uri", value: .uri("ipp://127.0.0.1/printers/lab")),
+            IPPAttribute(name: "printer-uri", value: .uri("ipp://127.0.0.1/printers/\(printer)")),
         ]
         if let jobID { attributes.append(IPPAttribute(name: "job-id", value: .integer(jobID))) }
         if let user { attributes.append(IPPAttribute(name: "requesting-user-name", value: .nameWithoutLanguage(user))) }
@@ -49,7 +51,7 @@ struct AirPrintLimitsTests {
             groups: [IPPAttributeGroup(tag: .operationAttributes, attributes: attributes + extra)], data: data
         )
         let response = await server.handleHTTPRequest(
-            method: .POST, uri: "/printers/lab", hostHeader: nil, contentType: "application/ipp", remoteAddress: address, body: request.encode()
+            method: .POST, uri: "/printers/\(printer)", hostHeader: nil, contentType: "application/ipp", remoteAddress: address, body: request.encode()
         )
         return try IPPMessage.decode(from: response.body)
     }
@@ -203,6 +205,12 @@ struct AirPrintLimitsTests {
 
     /// An AppleTalk network without printers that records who uses the socket.
     private actor SilentIO: AppleTalkDatagramIO {
+        /// Node that answers name lookups, if any. Nothing else is answered.
+        private let namedNode: UInt8?
+        private var replies: [AppleTalkDatagram] = []
+
+        init(namedNode: UInt8? = nil) { self.namedNode = namedNode }
+
         private var readers = 0
         private(set) var mostReaders = 0
         private(set) var contactedNodes: Set<UInt8> = []
@@ -212,6 +220,23 @@ struct AirPrintLimitsTests {
         func setLocalAddress(network: UInt16, node: UInt8) async throws {}
         func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
             contactedNodes.insert(destination.node)
+            guard let namedNode, protocolType == DDPConstants.protocolNBP else { return }
+            let lookup = AppleTalkDatagram(
+                sourceNet: 65_280, sourceNode: 1, sourceSocket: sourceSocket,
+                destinationNet: destination.network, destinationNode: destination.node, destinationSocket: destination.socket,
+                protocolType: protocolType, payload: payload
+            )
+            let reply = NBPResponder.reply(
+                to: lookup, at: AppleTalkAddress(network: 65_280, node: namedNode, socket: 2), localZone: nil,
+                isNonExtendedLink: false, names: [NBPRegisteredName(object: "Lab", type: "LaserWriter", zone: "*", socket: 251)]
+            )
+            for packet in reply?.packets ?? [] {
+                replies.append(AppleTalkDatagram(
+                    sourceNet: 65_280, sourceNode: namedNode, sourceSocket: 2,
+                    destinationNet: 65_280, destinationNode: 1, destinationSocket: sourceSocket,
+                    protocolType: protocolType, payload: packet
+                ))
+            }
         }
         func sendDDPBatch(
             destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]
@@ -222,6 +247,7 @@ struct AirPrintLimitsTests {
             readers += 1
             mostReaders = max(mostReaders, readers)
             defer { readers -= 1 }
+            if !replies.isEmpty { return replies.removeFirst() }
             try await Task.sleep(for: .milliseconds(10))
             return nil
         }
@@ -231,7 +257,7 @@ struct AirPrintLimitsTests {
     func serializedPAPAccess() async throws {
         let printers = [50, 51].map { node in
             AirPrintBridgedPrinterConfig(
-                displayName: "Lab \(node)", appleTalkTarget: "Lab \(node):LaserWriter", printerType: .laserWriter,
+                displayName: "Lab \(node)", appleTalkTarget: "65280.\(node).251", printerType: .laserWriter,
                 address: "65280.\(node).251", colorSupported: false, enabled: true
             )
         }
@@ -270,5 +296,81 @@ struct AirPrintLimitsTests {
         _ = await (first.result, second.result)
         #expect(await io.mostReaders == 1)
         await bridge.stop()
+    }
+
+    @Test("A printer that got a new address is found by its name", .timeLimit(.minutes(1)))
+    func movedPrinter() async throws {
+        let printer = AirPrintBridgedPrinterConfig(
+            displayName: "Lab", appleTalkTarget: "Lab:LaserWriter", printerType: .laserWriter,
+            address: "65280.50.251", colorSupported: false, enabled: true
+        )
+        let io = SilentIO(namedNode: 77)
+        let bridge = AirPrintBridge(
+            configuration: try AirPrintBridgeConfiguration.build(
+                bindHost: "127.0.0.1", port: 0, enableBonjour: false, printers: [printer]
+            ),
+            io: io
+        )
+        _ = try await bridge.start()
+        let status = Task { await bridge.probeAppleTalkPrinterStatus(printer) }
+        while await !io.contactedNodes.contains(77) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await !io.contactedNodes.contains(50))
+        status.cancel()
+        _ = await status.value
+        await bridge.stop()
+    }
+
+    @Test("A job prints on the printer it was created on, and the other one stays free", .timeLimit(.minutes(1)))
+    func jobSentToAnotherPrinter() async throws {
+        let printers = ["Alpha", "Beta"].map {
+            AirPrintBridgedPrinterConfig(
+                displayName: $0, appleTalkTarget: "\($0):LaserWriter", printerType: .laserWriter, colorSupported: false, enabled: true
+            )
+        }
+        let server = AirPrintIPPServer(
+            configuration: try AirPrintBridgeConfiguration.build(bindHost: "127.0.0.1", port: 0, enableBonjour: false, printers: printers),
+            deliverJob: { job in (job.documentData.count, job.printer.id) }
+        )
+        _ = try await server.start()
+        let text = IPPAttribute(name: "document-format", value: .mimeMediaType("text/plain"))
+        let last = IPPAttribute(name: "last-document", value: .boolean(true))
+        for operation in [IPPOperation.sendDocument, .closeJob] {
+            let id = try #require(try await send(.createJob, to: server, printer: "alpha").jobAttributes?.intValue(for: "job-id"))
+            if operation == .closeJob {
+                let more = IPPAttribute(name: "last-document", value: .boolean(false))
+                _ = try await send(.sendDocument, to: server, printer: "alpha", jobID: id, extra: [text, more], data: Data("x".utf8))
+            }
+            let reply = try await send(operation, to: server, printer: "beta", jobID: id, extra: [text, last], data: Data("x".utf8))
+            #expect(reply.statusCode == .successfulOK)
+        }
+        _ = try await send(.printJob, to: server, printer: "beta", extra: [text], data: Data("y".utf8))
+        while await server.listTrackedJobs().contains(where: { $0.state != .completed }) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await Set(server.listTrackedJobs().map { "\($0.jobID) \($0.printerSlug)" }) == ["1 alpha", "2 alpha", "3 beta"])
+        await server.stop()
+    }
+
+    @Test("The printer icon is a valid picture")
+    func printerIcon() async throws {
+        let server = try makeServer()
+        let response = await server.handleHTTPRequest(
+            method: .GET, uri: "/printers/lab/icon.png", hostHeader: nil, contentType: nil, remoteAddress: "127.0.0.1", body: Data()
+        )
+        let icon = try MacPNGDecoder.decode(response.body)
+        #expect(icon.width == 128)
+    }
+
+    @Test("Tall pictures fit on one page", arguments: [ClassicPrinterType.imageWriterII, .imageWriterLQ, .deskWriter])
+    func tallPicture(printer: ClassicPrinterType) throws {
+        var picture = RasterPage(width: 300, height: 1_500, dpiX: 72, dpiY: 72)
+        for y in 0..<picture.height { picture.setPixel(x: 5, y: y, color: .black) }
+        let job = try AirPrintJobRenderer.render(
+            documentData: RasterPageEncoder.encodePNG(picture), declaredMimeType: "image/png", title: "T",
+            targetPrinterType: printer, colorMode: false
+        )
+        #expect(job.pageCount == 1)
+        if printer != .deskWriter {
+            let model: ImageWriterModel = printer == .imageWriterLQ ? .imageWriterLQ : .imageWriterII
+            #expect(ImageWriterDecoder(options: ImageWriterDecoderOptions(model: model)).decode(job.wireData).pages.count == 1)
+        }
     }
 }

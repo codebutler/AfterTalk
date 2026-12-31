@@ -137,8 +137,7 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         case (.list(let a), .list(let b)):
             return a.elements == b.elements
         case (.record(let a), .record(let b)):
-            guard a.count == b.count else { return false }
-            return zip(a, b).allSatisfy { $0.key.lowercased() == $1.key.lowercased() && $0.value == $1.value }
+            return recordsEqual(a, b, by: ==)
         case (.objectSpecifier(let a), .objectSpecifier(let b)):
             return a == b
         case (.typeCode(let a), .typeCode(let b)):
@@ -429,8 +428,9 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         case .boolean(let b): return b ? "true" : "false"
         case .integer(let i): return "\(i)"
         case .real(let d):
+            // A real keeps its decimal part as text: `(6 / 2) as string` is "3.0".
             if d.isFinite && d.rounded() == d && abs(d) < 1e15 {
-                return "\(Int64(d))"
+                return "\(Int64(d)).0"
             }
             return "\(d)"
         case .string(let s): return s
@@ -484,9 +484,20 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         switch typeName.lowercased() {
         case "string", "text", "unicode":
             return .string(stringValue)
-        case "integer", "number":
+        case "integer":
             if let i = asInteger { return .integer(i) }
-            if typeName.lowercased() == "number", let d = asDouble { return .real(d) }
+            // Text such as "3.0", which is how a real turns into text.
+            if let d = asDouble, let i = AppleScriptValue.real(d).asInteger { return .integer(i) }
+            throw AppleScriptError.runtimeError(
+                message: "Can't make \(appleScriptDescription) into type \(typeName).",
+                number: -1700,
+                location: location
+            )
+        case "number":
+            // A real is a number already, so it keeps its value.
+            if case .real = self { return self }
+            if let i = asInteger { return .integer(i) }
+            if let d = asDouble { return .real(d) }
             throw AppleScriptError.runtimeError(
                 message: "Can't make \(appleScriptDescription) into type \(typeName).",
                 number: -1700,
@@ -678,8 +689,30 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         case (.list(let a), .list(let b)):
             guard a.count == b.count else { return false }
             return zip(a, b).allSatisfy { appleScriptEquals($0, $1) }
+        case (.record(let a), .record(let b)):
+            return recordsEqual(a, b, by: appleScriptEquals)
         default:
             return lhs == rhs
+        }
+    }
+
+    /// Whether two records have the same fields. Their order does not matter (*AppleScript Language Guide*,
+    /// Ch. 6, "Equal, Is Not Equal To").
+    private static func recordsEqual(
+        _ lhs: AppleScriptRecord, _ rhs: AppleScriptRecord, by equal: (AppleScriptValue, AppleScriptValue) -> Bool
+    ) -> Bool {
+        lhs.count == rhs.count && recordContains(lhs, rhs, by: equal)
+    }
+
+    /// Whether `record` has every field of `fields` with an equal value.
+    static func recordContains(
+        _ record: AppleScriptRecord,
+        _ fields: AppleScriptRecord,
+        by equal: (AppleScriptValue, AppleScriptValue) -> Bool = appleScriptEquals
+    ) -> Bool {
+        let values = Dictionary(record.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+        return fields.allSatisfy { field in
+            values[field.key.lowercased()].map { equal($0, field.value) } ?? false
         }
     }
 
@@ -776,7 +809,8 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         if k >= 0 {
             var p = 1.0
             for _ in 0..<min(k, 1023) { p *= 2.0 }
-            return sum * p
+            // 2^1024 is not a Double, but `sum` can be below 1, so multiply by the last factor of 2 separately.
+            return k > 1023 ? sum * p * 2.0 : sum * p
         } else {
             var p = 1.0
             for _ in 0..<min(-k, 1022) { p *= 0.5 }

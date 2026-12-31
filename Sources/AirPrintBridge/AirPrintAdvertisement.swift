@@ -216,8 +216,10 @@ public final class AirPrintBonjourAdvertiser: @unchecked Sendable {
         unsafe deallocateMacOSServices()
         #elseif os(Linux)
         for proc in avahiProcesses {
+            // Not SIGTERM: `aft` ignores that to shut down in order, and programs that it starts inherit this.
+            // Avahi withdraws the service when the publisher's connection ends.
             if proc.isRunning {
-                proc.terminate()
+                kill(proc.processIdentifier, SIGKILL)
             }
         }
         avahiProcesses.removeAll()

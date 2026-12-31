@@ -181,6 +181,50 @@ public struct RasterPage: Equatable, Sendable {
         }
     }
 
+    /// This page at `dpi`, reduced to fit within the limits by averaging pixels. Smaller pages stay as they are.
+    public func reduced(maxWidth: Int, maxHeight: Int = .max, dpi: Int) -> RasterPage {
+        let factor = min(Double(maxWidth) / Double(width), Double(maxHeight) / Double(height))
+        guard factor < 1 else { return self }
+        let dstW = max(1, min(maxWidth, Int((Double(width) * factor).rounded())))
+        let dstH = max(1, min(maxHeight, Int((Double(height) * factor).rounded())))
+        var out = RasterPage(width: dstW, height: dstH, dpiX: dpi, dpiY: dpi)
+
+        let scaleX = Double(width) / Double(dstW)
+        let scaleY = Double(height) / Double(dstH)
+
+        for dy in 0..<dstH {
+            let y0 = Int(Double(dy) * scaleY)
+            let y1 = min(height, max(y0 + 1, Int(Double(dy + 1) * scaleY)))
+            for dx in 0..<dstW {
+                let x0 = Int(Double(dx) * scaleX)
+                let x1 = min(width, max(x0 + 1, Int(Double(dx + 1) * scaleX)))
+                var sumR = 0, sumG = 0, sumB = 0, count = 0
+                for sy in y0..<y1 {
+                    let rowOff = sy * width
+                    for sx in x0..<x1 {
+                        let idx = (rowOff + sx) * 4
+                        sumR += Int(rgba[idx])
+                        sumG += Int(rgba[idx + 1])
+                        sumB += Int(rgba[idx + 2])
+                        count += 1
+                    }
+                }
+                if count > 0 {
+                    out.setPixel(
+                        x: dx,
+                        y: dy,
+                        color: RasterColor(
+                            r: UInt8(sumR / count),
+                            g: UInt8(sumG / count),
+                            b: UInt8(sumB / count)
+                        )
+                    )
+                }
+            }
+        }
+        return out
+    }
+
     /// Deposit a subtractive ink dot of size `dotWidth x dotHeight` at `(x, y)`.
     ///
     /// Uses multiplicative overprinting (`RasterColor.multiply`) so multiple passes

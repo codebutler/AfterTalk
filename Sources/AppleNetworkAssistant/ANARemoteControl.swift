@@ -397,8 +397,10 @@ extension ANASession {
         let pngData: Data
         let outW: Int
         let outH: Int
-        if let mw = maxWidth, let mh = maxHeight, (mw < fb.width || mh < fb.height) {
-            let thumb = fb.makeThumbnail(maxWidth: mw, maxHeight: mh)
+        // A limit that is not given does not limit.
+        let widthLimit = min(maxWidth ?? fb.width, fb.width), heightLimit = min(maxHeight ?? fb.height, fb.height)
+        if widthLimit < fb.width || heightLimit < fb.height {
+            let thumb = fb.makeThumbnail(maxWidth: widthLimit, maxHeight: heightLimit)
             guard let encoded = MacIconParser.MacIcon(width: thumb.width, height: thumb.height, rgba: Data(thumb.rgba)).toPNG() else {
                 throw ANAClientError.wireError(.invalidField("Failed to encode remote thumbnail PNG"))
             }
@@ -551,18 +553,22 @@ extension ANASession {
     }
 
     /// Type an ASCII text string character-by-character via opcode `0x20` keyDown/keyUp pairs.
-    /// Returns the number of characters transmitted.
+    /// Returns the number of characters transmitted. Types nothing if a character has no key.
     @discardableResult
     public func typeText(
         _ text: String,
         interKeyDelay: Duration = .milliseconds(25),
         location: ANAQuickDrawPoint = ANAQuickDrawPoint(v: 0, h: 0)
     ) async throws -> Int {
-        var count = 0
-        for ch in text {
-            guard let resolved = ANAAdbKeyMapper.resolveCharacter(ch) else {
+        let keys = try text.map { ch in
+            // Swift reads a Windows line ending as one character.
+            guard let resolved = ANAAdbKeyMapper.resolveCharacter(ch == "\r\n" ? "\n" : ch) else {
                 throw ANAClientError.wireError(.invalidField("Unsupported character '\(ch)' in Classic Mac text input."))
             }
+            return resolved
+        }
+        var count = 0
+        for resolved in keys {
             try await sendKeyEvent(
                 ANAKeyEvent(
                     virtualKeyCode: resolved.virtualKeyCode,

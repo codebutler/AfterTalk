@@ -252,7 +252,7 @@ struct AppleScriptEngineTests {
             .integer(1234),
             .string("exact"),
         ]))
-        #expect(res.logs == ["Script error (1234): boom"])
+        #expect(res.logs == ["boom"])
     }
 
     @Test("User-defined handlers with recursion and delay")
@@ -1020,7 +1020,7 @@ struct AppleScriptEngineTests {
         let (name, _, _, levels) = Self.nestingSteps[index]
         let deepest = await evaluateOnSmallStack(Self.nestingScript(index, times: 63 / levels))
         #expect(deepest.filter { $0 == "{" }.count == 1 + 63 / levels * levels, "\(name)")
-        for last in ["return x = x", "return x is in {x}", "return (x as string) = (x as string)", "log x\nreturn true"] {
+        for last in ["return x = x", "return {x} is in {x}", "return (x as string) = (x as string)", "log x\nreturn true"] {
             #expect(await evaluateOnSmallStack(Self.nestingScript(index, times: 62 / levels, then: last)) == "true", "\(name): \(last)")
         }
         for times in [64, 100_000] {

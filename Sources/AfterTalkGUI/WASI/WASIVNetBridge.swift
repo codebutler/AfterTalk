@@ -84,7 +84,8 @@ func aftertalk_vnet_macip_unregister(_ ipPtr: UnsafeRawPointer?, _ ipLen: Int32)
 @_extern(wasm, module: "aftertalk_gui", name: "aftertalk_vnet_macip_tx")
 func aftertalk_vnet_macip_tx(_ pktPtr: UnsafeRawPointer?, _ pktLen: Int32) -> Int32
 
-/// Initiates an asynchronous browser `fetch()` for the Retro HTTP Proxy upstream.
+/// Initiates an asynchronous browser `fetch()` for the Retro HTTP Proxy upstream. The content type
+/// and the body are those of the request, and empty for one without a body.
 /// Completion is delivered via `aftertalk_vnet_on_http_fetch_done`.
 @_extern(wasm, module: "aftertalk_gui", name: "aftertalk_vnet_http_fetch")
 func aftertalk_vnet_http_fetch(
@@ -92,7 +93,11 @@ func aftertalk_vnet_http_fetch(
     _ methodPtr: UnsafeRawPointer?,
     _ methodLen: Int32,
     _ urlPtr: UnsafeRawPointer?,
-    _ urlLen: Int32
+    _ urlLen: Int32,
+    _ contentTypePtr: UnsafeRawPointer?,
+    _ contentTypeLen: Int32,
+    _ bodyPtr: UnsafeRawPointer?,
+    _ bodyLen: Int32
 ) -> Int32
 
 /// Starts `BrowserP2PBridge` (Nostr relay pool + WebRTC DataChannel + optional BroadcastChannel)
@@ -214,6 +219,8 @@ final class WASIVNetTCPConnection: @unchecked Sendable {
                 return false
             }
             let first = await group.next() ?? false
+            // The group waits for `waitForConnect()`, which only ends when the connection does.
+            if !first { conn.close() }
             group.cancelAll()
             return first
         }
@@ -291,6 +298,11 @@ final class WASIVNetTCPConnection: @unchecked Sendable {
     func close() {
         guard !isClosed else { return }
         isClosed = true
+        if connectResult == nil { connectResult = false }
+        if let waiter = connectWaiter {
+            connectWaiter = nil
+            waiter.resume(returning: false)
+        }
         continuation.finish()
         WASIVNetRegistry.shared.unregisterConnection(id: id)
         aftertalk_vnet_tcp_close(id)
@@ -420,7 +432,10 @@ struct WASIVNetHTTPResponse: Sendable {
 
 /// Async helper for performing browser `fetch()` upstream HTTP requests from WASI.
 enum WASIVNetHTTPFetcher {
-    static func fetch(method: String = "GET", url: String, timeout: Duration = .seconds(8)) async -> WASIVNetHTTPResponse {
+    static func fetch(
+        method: String = "GET", url: String, requestContentType: String = "", requestBody: Data = Data(),
+        timeout: Duration = .seconds(8)
+    ) async -> WASIVNetHTTPResponse {
         let reqId = WASIVNetRegistry.shared.allocateHTTPRequestID()
         let response: WASIVNetHTTPResponse = await withTaskGroup(of: WASIVNetHTTPResponse?.self) { group in
             group.addTask {
@@ -428,15 +443,24 @@ enum WASIVNetHTTPFetcher {
                     WASIVNetRegistry.shared.registerHTTPWaiter(reqId: reqId, continuation: cont)
                     let mBytes = Array(method.utf8)
                     let uBytes = Array(url.utf8)
+                    let tBytes = Array(requestContentType.utf8)
                     let started: Int32 = mBytes.withUnsafeBytes { mBuf in
                         uBytes.withUnsafeBytes { uBuf in
-                            aftertalk_vnet_http_fetch(
-                                reqId,
-                                mBuf.baseAddress,
-                                Int32(mBuf.count),
-                                uBuf.baseAddress,
-                                Int32(uBuf.count)
-                            )
+                            tBytes.withUnsafeBytes { tBuf in
+                                requestBody.withUnsafeBytes { bBuf in
+                                    aftertalk_vnet_http_fetch(
+                                        reqId,
+                                        mBuf.baseAddress,
+                                        Int32(mBuf.count),
+                                        uBuf.baseAddress,
+                                        Int32(uBuf.count),
+                                        tBuf.baseAddress,
+                                        Int32(tBuf.count),
+                                        bBuf.baseAddress,
+                                        Int32(bBuf.count)
+                                    )
+                                }
+                            }
                         }
                     }
                     if started < 0 {

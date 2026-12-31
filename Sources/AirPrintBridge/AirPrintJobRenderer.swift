@@ -338,11 +338,15 @@ public enum AirPrintJobRenderer {
             targetDPI = 150
         }
 
+        // A picture has no paper size, so fit it on a Letter page with half an inch free above and below.
+        let isPicture = format == .png || format == .jpeg
+        let targetHeight = isPicture ? targetDPI * 10 : .max
+
         // Convert each page before decoding the next, so only one full-size page is in memory.
         var combined = Data()
         var pageCount = 0
         try forEachPage(documentData: documentData, format: format, dpi: targetDPI) { page in
-            let scaled = resamplePage(page, maxWidth: targetWidth, targetDPI: targetDPI)
+            let scaled = page.reduced(maxWidth: targetWidth, maxHeight: targetHeight, dpi: targetDPI)
             let dithered = floydSteinbergDither(scaled, colorMode: colorMode)
             let encoded: Data
             switch targetPrinterType {
@@ -618,7 +622,7 @@ public enum AirPrintJobRenderer {
         let page: RasterPage
         if rawPage.width > maxW {
             let effectiveDPI = max(1, Int((Double(rawPage.dpiX) * Double(maxW) / Double(rawPage.width)).rounded()))
-            page = resamplePage(rawPage, maxWidth: maxW, targetDPI: effectiveDPI)
+            page = rawPage.reduced(maxWidth: maxW, dpi: effectiveDPI)
         } else {
             page = rawPage
         }
@@ -705,52 +709,7 @@ public enum AirPrintJobRenderer {
         out.append(contentsOf: "grestore\nshowpage\n".utf8)
     }
 
-    // MARK: - Pure-Swift Resampling & Floyd-Steinberg Dithering
-
-    /// Area-averaged / bilinear downscale of `page` to fit within `maxWidth` while preserving aspect ratio.
-    public static func resamplePage(_ page: RasterPage, maxWidth: Int, targetDPI: Int) -> RasterPage {
-        guard page.width > maxWidth else {
-            return page
-        }
-        let dstW = max(1, maxWidth)
-        let dstH = max(1, Int((Double(page.height) * Double(dstW) / Double(page.width)).rounded()))
-        var out = RasterPage(width: dstW, height: dstH, dpiX: targetDPI, dpiY: targetDPI)
-
-        let scaleX = Double(page.width) / Double(dstW)
-        let scaleY = Double(page.height) / Double(dstH)
-
-        for dy in 0..<dstH {
-            let y0 = Int(Double(dy) * scaleY)
-            let y1 = min(page.height, max(y0 + 1, Int(Double(dy + 1) * scaleY)))
-            for dx in 0..<dstW {
-                let x0 = Int(Double(dx) * scaleX)
-                let x1 = min(page.width, max(x0 + 1, Int(Double(dx + 1) * scaleX)))
-                var sumR = 0, sumG = 0, sumB = 0, count = 0
-                for sy in y0..<y1 {
-                    let rowOff = sy * page.width
-                    for sx in x0..<x1 {
-                        let idx = (rowOff + sx) * 4
-                        sumR += Int(page.rgba[idx])
-                        sumG += Int(page.rgba[idx + 1])
-                        sumB += Int(page.rgba[idx + 2])
-                        count += 1
-                    }
-                }
-                if count > 0 {
-                    out.setPixel(
-                        x: dx,
-                        y: dy,
-                        color: RasterColor(
-                            r: UInt8(sumR / count),
-                            g: UInt8(sumG / count),
-                            b: UInt8(sumB / count)
-                        )
-                    )
-                }
-            }
-        }
-        return out
-    }
+    // MARK: - Pure-Swift Floyd-Steinberg Dithering
 
     /// Pure-Swift Floyd-Steinberg error-diffusion dithering (monochrome or 3-channel RGB -> 1-bit-per-channel
     /// primaries matching ImageWriter CMYK ribbon & HP DeskWriter PCL3 ink thresholds).

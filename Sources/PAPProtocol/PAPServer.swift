@@ -79,14 +79,14 @@ public struct PAPServerConfiguration: Sendable, Equatable {
         self.busyStatus = busyStatus ?? printerType.defaultBusyStatus
         if let explicitIdleBytes = idleStatusBytes {
             self.idleStatusBytes = explicitIdleBytes
-        } else if let explicitIdleText = idleStatus {
+        } else if let explicitIdleText = idleStatus, printerType.hasTextStatus {
             self.idleStatusBytes = Data(AppleTalkNameCodec.encode(explicitIdleText, maxBytes: PAPConstants.maxStatusStringLength))
         } else {
             self.idleStatusBytes = printerType.defaultIdleStatusBytes
         }
         if let explicitBusyBytes = busyStatusBytes {
             self.busyStatusBytes = explicitBusyBytes
-        } else if let explicitBusyText = busyStatus {
+        } else if let explicitBusyText = busyStatus, printerType.hasTextStatus {
             self.busyStatusBytes = Data(AppleTalkNameCodec.encode(explicitBusyText, maxBytes: PAPConstants.maxStatusStringLength))
         } else {
             self.busyStatusBytes = printerType.defaultBusyStatusBytes

@@ -1076,12 +1076,9 @@ export function createYoreFSAdapter(yorefs) {
           if (target.type === 'dir' && (await list(dst)).length > 0) {
             throw new VfsError('ENOTEMPTY', dst);
           }
-          // Remove existing target file/empty dir before replacing if needed
-          if (target.type === 'file') {
-            await yorefs.rm(dst, { recursive: false }).catch(() => {});
-          }
         }
-        await yorefs.mv(src, dst);
+        // Replaces the target, and keeps it when the move fails.
+        await yorefs.rename(src, dst);
       } catch (err) {
         throw normalizeError(err, src);
       }

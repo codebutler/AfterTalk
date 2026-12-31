@@ -738,6 +738,13 @@ public enum TimbuktuClient {
             timeout: timeout
         )
 
+        // Older hosts take pointer movement as separate datagrams (`docs/reverse-engineering/11-timbuktu.md` §5.3)
+        // and don't know opcode 0x08, which would leave the stream out of step.
+        guard mode == .observe || setup.negotiatedServiceVersion >= 9 else {
+            await stream.close()
+            throw TimbuktuError.unsupportedHostVersion("its screen can be watched but not controlled")
+        }
+
         // When advertising clientPlatform = 0 (Macintosh) to a Mac host, send opcode 0x05 Display
         // Capabilities immediately so the host starts font/QDC negotiation (`ScreenSharingHost @ 0x100030fc`).
         // When clientPlatform = 1, ScreenSharingHost (`@ 0x10004b38`) starts QDC immediately without
@@ -882,7 +889,24 @@ public enum TimbuktuClient {
             let totalBytes = allFiles.reduce(UInt32(0)) { acc, f in
                 acc &+ UInt32(f.dataFork.count) &+ UInt32(f.resourceFork.count)
             }
-            let macNow = UInt32(clamping: Int64(Date().timeIntervalSince1970) + 0x7C25_B080)
+            // HFS dates count local time (*Inside Macintosh: Files*, Ch. 2).
+            let now = Date()
+            let macNow = UInt32(
+                clamping: Int64(now.timeIntervalSince1970) + Int64(TimeZone.current.secondsFromGMT(for: now)) + 0x7C25_B080
+            )
+            // Hosts before version 5 answer every step; later ones only the start, the end, and a step that failed
+            // (`docs/reverse-engineering/11-timbuktu.md` §6).
+            let answersEveryStep = setup.negotiatedServiceVersion < 5
+            func checkReply(after byteCount: Int = 0) async throws {
+                // Data that was sent may still be under way; LocalTalk moves about 20 KB a second.
+                let reply = try await readExact(from: stream, count: 2, timeout: timeout + .seconds(byteCount / 20_000))
+                let status = TimbuktuWire.readI16BE(reply, at: 0)
+                if status != 0 { throw TimbuktuError.fromHostCode(status, service: .send) }
+            }
+            func finishStep(_ message: Data, after byteCount: Int = 0) async throws {
+                try await stream.send(message)
+                if answersEveryStep { try await checkReply(after: byteCount) }
+            }
 
             // 1. StartTransfer (0xFF [+ totalBytes + itemCount when ver >= 5])
             try await stream.send(
@@ -892,12 +916,13 @@ public enum TimbuktuClient {
                     itemCount: UInt32(allFiles.count)
                 )
             )
+            try await checkReply()
 
             // 2. Transmit the FlashNote text document first (dirDepth == 0), then any attachments.
-            for file in allFiles {
-                try await stream.send(
+            for (file, macName) in zip(allFiles, MacFileName.names(for: allFiles.map(\.filename))) {
+                try await finishStep(
                     TimbuktuWire.encodeStartFile(
-                        filename: file.filename,
+                        filename: macName,
                         fileType: file.fileType,
                         fileCreator: file.fileCreator,
                         finderFlags: file.finderFlags,
@@ -907,23 +932,24 @@ public enum TimbuktuClient {
                     )
                 )
                 // Data fork (forkType = 0)
-                try await sendFork(file.dataFork, isResourceFork: false, over: stream)
+                try await sendFork(file.dataFork, isResourceFork: false, over: stream, step: finishStep)
                 // Resource fork (forkType = 1, only if non-empty)
                 if !file.resourceFork.isEmpty {
-                    try await sendFork(file.resourceFork, isResourceFork: true, over: stream)
+                    try await sendFork(file.resourceFork, isResourceFork: true, over: stream, step: finishStep)
                 }
                 // EndFile (0xFA)
-                try await stream.send(Data([TimbuktuWire.SendOpcode.endFile.rawValue]))
+                try await finishStep(Data([TimbuktuWire.SendOpcode.endFile.rawValue]))
             }
 
             // 3. EndTransfer (0xFE)
             try await stream.send(Data([TimbuktuWire.SendOpcode.endTransfer.rawValue]))
 
-            // 4. Read 2-byte big-endian Mac OS OSErr acknowledgment (`SendHost @ 0x10002798`).
-            let statusBytes = try await readExact(from: stream, count: 2, timeout: timeout)
-            let status = TimbuktuWire.readI16BE(statusBytes, at: 0)
-            if status != 0 {
-                throw TimbuktuError.fromHostCode(status, service: .send)
+            // 4. Read the final OSErr (`SendHost @ 0x10002798`), or the first error of a step before.
+            if answersEveryStep {
+                // Everything was answered, and this step has no answer. Give it time to arrive before the stream closes.
+                _ = try? await readExact(from: stream, count: 1, timeout: .milliseconds(500))
+            } else {
+                try await checkReply(after: Int(totalBytes))
             }
         }
     }
@@ -931,9 +957,10 @@ public enum TimbuktuClient {
     private static func sendFork(
         _ data: Data,
         isResourceFork: Bool,
-        over stream: any TimbuktuStreamTransport
+        over stream: any TimbuktuStreamTransport,
+        step: (Data, Int) async throws -> Void
     ) async throws {
-        try await stream.send(TimbuktuWire.encodeStartFork(isResourceFork: isResourceFork))
+        try await step(TimbuktuWire.encodeStartFork(isResourceFork: isResourceFork), 0)
         let maxChunk = 0x4000 // 16 KiB per 0xF8 chunk (well within signed i16 0x7FFF max)
         var offset = data.startIndex
         while offset < data.endIndex {
@@ -941,7 +968,7 @@ public enum TimbuktuClient {
             try await stream.send(TimbuktuWire.encodeForkChunk(Data(data[offset..<end])))
             offset = end
         }
-        try await stream.send(Data([TimbuktuWire.SendOpcode.endFork.rawValue]))
+        try await step(Data([TimbuktuWire.SendOpcode.endFork.rawValue]), data.count)
     }
 
     /// Reads exactly `count` bytes from `stream` within `timeout`.
