@@ -47,6 +47,10 @@ struct TransportOpenerTests {
         (["interface": "aurp://router.example:400"], .aurp(peerHost: "router.example", peerPort: 400)),
         (["interface": "aurp://router.example", "aurpPort": "401"], .aurp(peerHost: "router.example", localPort: 401)),
         (["interface": "aurp://router.example?localPort=402", "aurpPort": "387"], .aurp(peerHost: "router.example")),
+        (["groupPort": "2000", "interface": "en0"], .ltoUDP(port: 2000)),
+        (["group": "239.1.2.3", "groupPort": "2000"], .ltoUDP(group: "239.1.2.3", port: 2000)),
+        (["ltoudp": "yes", "interface": "239.1.2.3", "groupPort": "2000"], .ltoUDP(group: "239.1.2.3", port: 2000)),
+        (["interface": "ltoudp://239.1.2.3", "groupPort": "2000"], .ltoUDP(group: "239.1.2.3", port: 2000)),
         (["ltoudp": "yes", "interface": "239.1.2.3:2000"], .ltoUDP(group: "239.1.2.3", port: 2000)),
         (["serial": "/dev/ttyUSB0"], .tashTalk(device: "/dev/ttyUSB0")),
         (["serial": "auto"], .tashTalk(device: TashTalkConstants.autoDeviceToken)),
@@ -62,6 +66,7 @@ struct TransportOpenerTests {
             interface: options["interface"],
             ltoudp: options["ltoudp"] != nil,
             ltoudpGroup: options["group"],
+            ltoudpPort: options["groupPort"].flatMap { UInt16($0) },
             aurp: options["aurp"],
             aurpLocalPort: options["aurpPort"].flatMap { UInt16($0) },
             serialDevice: options["serial"],
@@ -75,6 +80,7 @@ struct TransportOpenerTests {
             interface: options["interface"],
             ltoudp: options["ltoudp"] != nil,
             ltoudpGroup: options["group"],
+            ltoudpPort: options["groupPort"].flatMap { UInt16($0) },
             aurp: options["aurp"],
             aurpLocalPort: options["aurpPort"].flatMap { UInt16($0) },
             serialDevice: options["serial"],
@@ -107,6 +113,9 @@ struct TransportOpenerTests {
         }
         #expect(throws: ServiceFactoryError.self) {
             try AppleTalkDatagramOpener.resolveTransport(interface: "239.1.2.3:port", ltoudp: true)
+        }
+        #expect(throws: ServiceFactoryError.self) {
+            try AppleTalkDatagramOpener.resolveTransport(ltoudpGroup: "239.1.2.3:2000", ltoudpPort: 2001)
         }
         // The interface belongs to another network than the one asked for.
         #expect(throws: ServiceFactoryError.self) {

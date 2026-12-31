@@ -845,7 +845,7 @@ if enableGUI {
     ]
     if isWasmGUI {
         guiDependencies.append("HostPolledExecutor")
-        // Desktop-only capture harness, native MCP host backend, OS mount/NetBoot daemons,
+        // Desktop-only capture harness, native MCP host backend, OS mounts,
         // and native executable entry point are excluded cleanly at the package manifest level
         // rather than wrapping dozens of native files in `#if !os(WASI)`.
         guiExcludes.append(contentsOf: [
@@ -863,7 +863,6 @@ if enableGUI {
             "Services/GUIMCPBackend+ServiceActions.swift",
             "Services/GUIMCPBackend+Services.swift",
             "Services/FSKitMountService.swift",
-            "Services/NetBootSharingService.swift",
         ])
     }
     packageTargets.append(
