@@ -40,6 +40,17 @@ var packageTargets: [Target] = [
         path: "Sources/CLinuxCapabilities"
     ),
 
+    // One HTTP(S) request per connection over SwiftNIO, for telemetry, crash reports and update checks
+    .target(
+        name: "OneShotHTTP",
+        dependencies: [
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
+        ]
+    ),
+
     // Shared AFP Protocol definitions
     .target(
         name: "Shared",
@@ -310,14 +321,11 @@ var packageTargets: [Target] = [
             "PAPProtocol",
             "PPCToolbox",
             "ClassicMacArchives",
+            "OneShotHTTP",
             "Utilities",
             "Shared",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
-            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
-            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
-            .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
         ]
     ),
 
@@ -501,6 +509,15 @@ var packageTargets: [Target] = [
             "PAPProtocol",
             "PPCToolbox",
             "Shared",
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ]
+    ),
+    .testTarget(
+        name: "OneShotHTTPTests",
+        dependencies: [
+            "OneShotHTTP",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -734,10 +751,7 @@ packageTargets.append(
     )
 )
 crashReportingDependencies.append(.target(name: "CCrashSignalHandler", condition: .when(platforms: [.linux])))
-crashReportingDependencies.append(.product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: [.linux])))
-crashReportingDependencies.append(.product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: [.linux])))
-crashReportingDependencies.append(.product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: [.linux])))
-crashReportingDependencies.append(.product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: [.linux])))
+crashReportingDependencies.append(.target(name: "OneShotHTTP", condition: .when(platforms: [.linux])))
 
 let sdl3PkgConfigPaths = [
     "/usr/local/lib/pkgconfig/sdl3.pc",
