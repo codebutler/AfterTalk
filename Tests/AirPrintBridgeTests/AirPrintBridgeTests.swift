@@ -311,6 +311,17 @@ struct AirPrintJobRendererTests {
 
 @Suite("AirPrint Bonjour TXT & Status Mapping")
 struct AirPrintAdvertisementTests {
+    /// Its own queue can hold the last reference, and waiting there for that queue ends the process.
+    @Test("An advertiser that nobody keeps after stopping it goes away quietly")
+    func advertiserStops() async throws {
+        for _ in 1...200 {
+            let advertiser = AirPrintBonjourAdvertiser()
+            advertiser.start(printers: [], host: "127.0.0.1", port: 0)
+            advertiser.stop()
+        }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+
     @Test("Builds spec-compliant RFC 6763 AirPrint TXT records with mandatory keys and UUID stability")
     func txtRecordCompliance() {
         let printer = AirPrintBridgedPrinterConfig(
