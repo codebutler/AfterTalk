@@ -8,6 +8,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 import Utilities
 @testable import ClassicMacArchives
 
@@ -96,189 +97,25 @@ struct ClassicMacUnpackerTests {
         return archive
     }
 
-    /// Build a compact synthetic Classic HFS volume (`'BD'`) containing `"Apps/RetroApp"` (dual-fork
-    /// `'APPL'`/`'RAPP'`, locked, custom FinderFlags) and `"Read Me"` (`'TEXT'`/`'ttxt'`).
+    /// A volume with a text file, and a labeled folder that holds a locked application.
     private static func buildSyntheticHFS(
         volumeName: String = "Retro Disk",
         appData: Data = Data("RetroApp executable data".utf8),
-        appRsrc: Data = Data([0x00, 0x00, 0x01, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x42, 0x99]),
-        readmeData: Data = Data("Read Me from HFS volume".utf8),
-        timestamp: Date = Date(timeIntervalSince1970: 946_684_800)
+        appRsrc: Data = Data([0x00, 0x00, 0x01, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x42, 0x99])
     ) -> Data {
-        let blockSize = 512
-        let firstAllocSector = 4
-        let totalAllocBlocks = 32
-        var img = Data(count: (firstAllocSector + totalAllocBlocks) * blockSize)
-
-        func writeBE16(_ off: Int, _ v: UInt16) {
-            img[off] = UInt8(v >> 8); img[off + 1] = UInt8(v & 0xFF)
-        }
-        func writeBE32(_ off: Int, _ v: UInt32) {
-            let b = v.bigEndianBytes
-            for i in 0..<4 { img[off + i] = b[i] }
-        }
-        func writeBlock(_ allocBlock: Int, _ data: Data) {
-            let start = (firstAllocSector + allocBlock) * blockSize
-            let len = min(data.count, blockSize)
-            img.replaceSubrange(start..<(start + len), with: data.prefix(len))
-        }
-        func makeHeaderNode(firstLeaf: UInt32, totalNodes: UInt32, numRecs: UInt32) -> Data {
-            var node = Data(count: 512)
-            node[8] = 0x01
-            node[11] = 3
-            func put16(_ o: Int, _ v: UInt16) { node[o] = UInt8(v >> 8); node[o + 1] = UInt8(v & 0xFF) }
-            func put32(_ o: Int, _ v: UInt32) {
-                let b = v.bigEndianBytes
-                for i in 0..<4 { node[o + i] = b[i] }
-            }
-            put16(14, 1)
-            put32(16, firstLeaf)
-            put32(20, numRecs)
-            put32(24, firstLeaf)
-            put32(28, firstLeaf)
-            put16(32, 512)
-            put16(34, 37)
-            put32(36, totalNodes)
-            put16(510, 14); put16(508, 120); put16(506, 248); put16(504, 504)
-            return node
-        }
-        func makeLeafNode(records: [Data]) -> Data {
-            var node = Data(count: 512)
-            func put16(_ o: Int, _ v: UInt16) { node[o] = UInt8(v >> 8); node[o + 1] = UInt8(v & 0xFF) }
-            node[8] = 0xFF; node[9] = 1
-            put16(10, UInt16(records.count))
-            var cursor = 14
-            for (i, rec) in records.enumerated() {
-                put16(512 - 2 * (i + 1), UInt16(cursor))
-                node.replaceSubrange(cursor..<(cursor + rec.count), with: rec)
-                cursor += rec.count
-            }
-            put16(512 - 2 * (records.count + 1), UInt16(cursor))
-            return node
-        }
-        func makeKey(parentID: UInt32, name: String) -> Data {
-            let nb = Array(MacRomanCodec.encodeWithReplacement(name).prefix(31))
-            var key = Data()
-            key.append(UInt8(6 + nb.count))
-            key.append(0)
-            key.appendUInt32BE(parentID)
-            key.append(UInt8(nb.count))
-            key.append(contentsOf: nb)
-            if key.count % 2 != 0 { key.append(0) }
-            return key
-        }
-        let macTS = ClassicMacDate.macTimestamp(from: timestamp)
-
-        // Dir record: "Apps" (CNID 16, parent 2)
-        var dirRec = makeKey(parentID: 2, name: "Apps")
-        var dirBody = Data(count: 70)
-        dirBody[0] = 1
-        dirBody[5] = 1 // valence
-        let d16 = UInt32(16).bigEndianBytes
-        let tsB = macTS.bigEndianBytes
-        for i in 0..<4 { dirBody[6 + i] = d16[i]; dirBody[10 + i] = tsB[i]; dirBody[14 + i] = tsB[i] }
-        var dirFI = FinderInfo(isDirectory: true)
-        dirFI.finderFlags.setLabelColor(4)
-        dirBody.replaceSubrange(22..<38, with: dirFI.data.prefix(16))
-        dirBody.replaceSubrange(38..<54, with: dirFI.data.suffix(16))
-        dirRec.append(dirBody)
-
-        func makeFileRec(
-            parentID: UInt32, fileID: UInt32, name: String, type: String, creator: String,
-            flags: FinderFlags, locked: Bool, dataLen: Int, rsrcLen: Int,
-            dataBlk: UInt16?, rsrcBlk: UInt16?
-        ) -> Data {
-            var rec = makeKey(parentID: parentID, name: name)
-            var body = Data(count: 102)
-            body[0] = 2
-            body[2] = locked ? 0x01 : 0x00
-            var fi = FinderInfo(isDirectory: false)
-            fi.fileType = Utilities.FourCharCode(type)
-            fi.creator = Utilities.FourCharCode(creator)
-            fi.finderFlags = flags
-            body.replaceSubrange(4..<20, with: fi.data.prefix(16))
-            body.replaceSubrange(56..<72, with: fi.data.suffix(16))
-            func put32(_ o: Int, _ v: UInt32) {
-                let b = v.bigEndianBytes
-                for i in 0..<4 { body[o + i] = b[i] }
-            }
-            put32(20, fileID)
-            put32(26, UInt32(dataLen)); put32(30, UInt32(((dataLen + 511) / 512) * 512))
-            put32(36, UInt32(rsrcLen)); put32(40, UInt32(((rsrcLen + 511) / 512) * 512))
-            put32(44, macTS); put32(48, macTS)
-            if let db = dataBlk {
-                body[74] = UInt8(db >> 8); body[75] = UInt8(db & 0xFF)
-                body[76] = 0; body[77] = 1
-            }
-            if let rb = rsrcBlk {
-                body[86] = UInt8(rb >> 8); body[87] = UInt8(rb & 0xFF)
-                body[88] = 0; body[89] = 1
-            }
-            rec.append(body)
-            return rec
-        }
-
-        writeBlock(10, readmeData)
-        writeBlock(11, appData)
-        writeBlock(12, appRsrc)
-
-        // Empty extents overflow B-Tree (blocks 0..1)
-        writeBlock(0, makeHeaderNode(firstLeaf: 1, totalNodes: 2, numRecs: 0))
-        writeBlock(1, makeLeafNode(records: []))
-
-        // Catalog B-Tree (blocks 2..3)
         var appFlags: FinderFlags = [.hasBundle, .hasCustomIcon]
         appFlags.setLabelColor(6)
-        let fReadme = makeFileRec(
-            parentID: 2, fileID: 17, name: "Read Me", type: "TEXT", creator: "ttxt",
-            flags: [.hasBeenInited], locked: false,
-            dataLen: readmeData.count, rsrcLen: 0, dataBlk: 10, rsrcBlk: nil
+        var disk = HFSImageBuilder(volumeName: volumeName, totalBlocks: 32)
+        let apps = disk.addFolder("Apps", label: 4)
+        disk.addFile(
+            "Read Me", type: "TEXT", creator: "ttxt", flags: [.hasBeenInited],
+            dataFork: Data("Read Me from HFS volume".utf8)
         )
-        let fApp = makeFileRec(
-            parentID: 16, fileID: 18, name: "RetroApp", type: "APPL", creator: "RAPP",
-            flags: appFlags, locked: true,
-            dataLen: appData.count, rsrcLen: appRsrc.count, dataBlk: 11, rsrcBlk: 12
+        disk.addFile(
+            "RetroApp", in: apps, type: "APPL", creator: "RAPP", flags: appFlags, isLocked: true,
+            dataFork: appData, resourceFork: appRsrc
         )
-        writeBlock(2, makeHeaderNode(firstLeaf: 1, totalNodes: 2, numRecs: 3))
-        writeBlock(3, makeLeafNode(records: [dirRec, fReadme, fApp]))
-
-        // Master Directory Block at byte offset 1024
-        let mdb = 1024
-        writeBE16(mdb + 0, 0x4244) // 'BD'
-        writeBE32(mdb + 2, macTS)
-        writeBE32(mdb + 6, macTS)
-        writeBE16(mdb + 18, UInt16(totalAllocBlocks))
-        writeBE32(mdb + 20, UInt32(blockSize))
-        writeBE16(mdb + 28, UInt16(firstAllocSector))
-        writeBE16(mdb + 34, 20)
-        let vnb = Array(MacRomanCodec.encodeWithReplacement(volumeName).prefix(27))
-        img[mdb + 36] = UInt8(vnb.count)
-        for (i, b) in vnb.enumerated() { img[mdb + 37 + i] = b }
-        // Extents overflow file: 2 blocks @ 0
-        writeBE32(mdb + 130, 1024); writeBE16(mdb + 134, 0); writeBE16(mdb + 136, 2)
-        // Catalog file: 2 blocks @ 2
-        writeBE32(mdb + 146, 1024); writeBE16(mdb + 150, 2); writeBE16(mdb + 152, 2)
-        return img
-    }
-
-    /// Wrap a raw HFS image inside an authentic 84-byte Disk Copy 4.2 header with valid ROR-1 checksum.
-    private static func wrapInDiskCopy42(_ hfsData: Data, diskName: String = "Retro Disk") -> Data {
-        var hdr = Data(count: 84)
-        let nb = Array(diskName.utf8.prefix(63))
-        hdr[0] = UInt8(nb.count)
-        for (i, b) in nb.enumerated() { hdr[1 + i] = b }
-        let dLen = UInt32(hfsData.count).bigEndianBytes
-        let cksum = ClassicMacCRC.diskCopy42Checksum(hfsData).bigEndianBytes
-        for i in 0..<4 {
-            hdr[64 + i] = dLen[i]
-            hdr[72 + i] = cksum[i]
-        }
-        hdr[80] = 3    // 1440K MFM encoding
-        hdr[81] = 0x22 // Mac format
-        hdr[82] = 0x01; hdr[83] = 0x00 // DC42 private magic
-        var out = hdr
-        out.append(hfsData)
-        return out
+        return disk.build()
     }
 
     /// Build a minimal valid Resource Fork containing a single `'bcem'` ID 128 NDIF v11 resource
@@ -429,7 +266,7 @@ struct ClassicMacUnpackerTests {
         let appData = Data("Marathon Infinity data fork".utf8)
         let appRsrc = Data([0x00, 0x00, 0x01, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66])
         let rawHFS = Self.buildSyntheticHFS(volumeName: "Marathon Disk", appData: appData, appRsrc: appRsrc)
-        let dc42 = Self.wrapInDiskCopy42(rawHFS, diskName: "Marathon Disk")
+        let dc42 = wrapInDiskCopy42(rawHFS, name: "Marathon Disk")
 
         let imgFile = ClassicMacFile(
             filename: "Marathon.img",

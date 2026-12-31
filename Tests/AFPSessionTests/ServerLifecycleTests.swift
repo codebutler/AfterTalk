@@ -10,6 +10,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 import AFPSession
@@ -112,7 +113,7 @@ private func startServer(
 struct ServerLifecycleTests {
     @Test("A graceful stop sends the shutdown attention (with message and minutes), then CloseSess; forks close once each, in order")
     func gracefulStop() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alphaNode = lan.node(1), cNode = lan.node(3)
         defer { [alphaNode, cNode].forEach { $0.close() } }
         let log = ForkLog(), events = EventLog()
@@ -123,7 +124,7 @@ struct ServerLifecycleTests {
         lan.tap { frame in
             let bytes = [UInt8](frame)
             // ATP request, ASP function 8 (Attention), from Alpha.
-            if bytes.count >= 43, bytes[6...11].elementsEqual([2, 0, 0, 0, 1, 1]), bytes[34] == 3, bytes[35] & 0xC0 == 0x40, bytes[39] == 8 {
+            if bytes.count >= 43, bytes[6...11].elementsEqual([2, 0, 0, 0, 0, 1]), bytes[34] == 3, bytes[35] & 0xC0 == 0x40, bytes[39] == 8 {
                 attention.set(Array(bytes[41...42]))
             }
         }
@@ -151,7 +152,7 @@ struct ServerLifecycleTests {
 
     @Test("A silent workstation is expired by the server's own maintenance; its forks close once")
     func silentWorkstationExpires() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alphaNode = lan.node(1), cNode = lan.node(3)
         defer { alphaNode.close() }
         let log = ForkLog(), events = EventLog()
@@ -173,7 +174,7 @@ struct ServerLifecycleTests {
 
     @Test("A stop while an OpenSess is being verified registers no session")
     func stopDuringVerification() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alphaNode = lan.node(1)
         defer { alphaNode.close() }
         let events = EventLog()
@@ -195,7 +196,7 @@ struct ServerLifecycleTests {
 
     @Test("Concurrent OpenSess get distinct sessions; a close during an in-flight command still closes its fork once")
     func concurrentOpensAndCloseDuringCommand() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alphaNode = lan.node(1), cNode = lan.node(3), dNode = lan.node(4)
         defer { [alphaNode, cNode, dNode].forEach { $0.close() } }
         let log = ForkLog(), events = EventLog()
@@ -227,7 +228,7 @@ struct ServerLifecycleTests {
 
     @Test("A second stop during the grace period ends it at once")
     func secondStopCutsGrace() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alphaNode = lan.node(1), cNode = lan.node(3)
         defer { [alphaNode, cNode].forEach { $0.close() } }
         let volume = WrappedVolume(inner: MemoryVolume(name: "Shared", volumeID: 1, files: [:]), log: ForkLog(), desktop: nil)
@@ -246,7 +247,7 @@ struct ServerLifecycleTests {
 
     @Test("Closing a station sends CloseSess both ways: its server's sessions and its client sessions' servers")
     func stationCloseSendsCloseSess() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alphaNode = lan.node(1), cNode = lan.node(3)
         defer { [alphaNode, cNode].forEach { $0.close() } }
         let events = EventLog()
@@ -286,7 +287,7 @@ struct ServerLifecycleTests {
 
     @Test("The client closing reports reason 1")
     func clientCloseEvent() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alphaNode = lan.node(1), cNode = lan.node(3)
         defer { [alphaNode, cNode].forEach { $0.close() } }
         let events = EventLog()

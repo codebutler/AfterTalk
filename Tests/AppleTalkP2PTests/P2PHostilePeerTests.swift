@@ -2,6 +2,7 @@
 // Regression tests for input from hostile peers and relays (`docs/P2P_PROTOCOL.md` §2.4, §3, §7).
 
 import Testing
+import TestSupport
 import Foundation
 import Crypto
 import AFPServer
@@ -376,11 +377,6 @@ struct P2PHostileSignalingTests {
 
 @Suite("P2P Hostile Peer: Trust Store and Files")
 struct P2PTrustStoreHardeningTests {
-    private func temporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("aft-p2p-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
 
     private func permissions(_ url: URL) throws -> Int? {
         try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
@@ -415,7 +411,7 @@ struct P2PTrustStoreHardeningTests {
 
     @Test("An inbox message is handled once and never after a newer one, also after a restart")
     func inboxReplay() throws {
-        let url = try temporaryDirectory().appendingPathComponent("peers.json")
+        let url = try makeTempDir().appendingPathComponent("peers.json")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = TrustStore(storageURL: url)
         #expect(store.markInboxMessageHandled(peerID: "a", timestamp: 10, signatureHex: "s1"))
@@ -430,7 +426,7 @@ struct P2PTrustStoreHardeningTests {
 
     @Test("A damaged trust file is kept and reported")
     func damagedTrustFile() throws {
-        let directory = try temporaryDirectory()
+        let directory = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("peers.json")
         try Data("{ damaged".utf8).write(to: url)
@@ -443,7 +439,7 @@ struct P2PTrustStoreHardeningTests {
 
     @Test("A damaged identity file is not replaced, and a new one is private")
     func identityFile() throws {
-        let directory = try temporaryDirectory()
+        let directory = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("identity.json")
         let created = try NodeIdentity.loadOrCreate(at: url)

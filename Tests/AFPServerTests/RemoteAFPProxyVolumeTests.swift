@@ -19,6 +19,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 import AppleTalkCore
@@ -26,13 +27,6 @@ import Utilities
 
 @Suite("RemoteAFPProxyVolume End-to-End Tests (Issue #400)", .serialized)
 struct RemoteAFPProxyVolumeTests {
-
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-proxy-test-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     /// Build a realistic 32-byte HFS `FinderInfo` (FInfo + FXInfo) with custom Type, Creator,
     /// Finder flags, and icon location for lossless round-trip verification.

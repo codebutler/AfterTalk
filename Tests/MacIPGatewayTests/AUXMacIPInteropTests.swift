@@ -18,32 +18,12 @@
 import Foundation
 import Synchronization
 import Testing
+import TestSupport
 @testable import AppleTalkCore
 @testable import MacIPGateway
 
 @Suite("A/UX 3.1.1 MacIP / MacTCP Interop Tests", .timeLimit(.minutes(1)))
 struct AUXMacIPInteropTests {
-
-    private final class VirtualEtherHub: @unchecked Sendable {
-        private let lock = NSLock()
-        private var nextID = 0
-        private var ports: [(id: Int, device: QueuedFrameDevice)] = []
-
-        func attach() -> QueuedFrameDevice {
-            let myID = lock.withLock { nextID += 1; return nextID }
-            let device = QueuedFrameDevice { [weak self] frame in
-                guard let self else { return }
-                let targets = self.lock.withLock {
-                    self.ports.compactMap { $0.id == myID ? nil : $0.device }
-                }
-                for target in targets {
-                    target.deliver(frame)
-                }
-            }
-            lock.withLock { ports.append((myID, device)) }
-            return device
-        }
-    }
 
     /// Collects every datagram a socket receives, so a test can wait for one without cancelling a
     /// read. Racing `readDDP()` against a timer drops a datagram that arrives as the timer fires.
@@ -81,7 +61,7 @@ struct AUXMacIPInteropTests {
 
     @Test("A/UX MacTCP lifecycle over EtherTalk Phase 2: IPGATEWAY NBP, IPGP_ASSIGN -> IPGP_SERVER (no release) -> DDP type 22 ICMP -> IPGP_RELEASE")
     func auxMacTCPLifecycleOverEtherTalkPhase2() async throws {
-        let hub = VirtualEtherHub()
+        let hub = VirtualEthernet()
         var limits = AppleTalkNode.Limits()
         limits.aarpProbeIntervalSeconds = 0.005
 

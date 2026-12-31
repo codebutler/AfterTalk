@@ -17,14 +17,8 @@ import NIOCore
 import NIOPosix
 import Shared
 import Testing
+import TestSupport
 @testable import AfterTalkDaemon
-
-private func makeTempDir() throws -> URL {
-    let dir = FileManager.default.temporaryDirectory
-        .appendingPathComponent("aftertalk-admin-sec-\(UUID().uuidString)", isDirectory: true)
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    return dir.resolvingSymlinksInPath()
-}
 
 /// Two connected in-memory transports. `sent` records what the first one sent.
 private struct TransportPair {

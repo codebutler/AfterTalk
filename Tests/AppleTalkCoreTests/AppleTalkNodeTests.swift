@@ -7,59 +7,20 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleTalkCore
 
-/// A switch for nodes: unicast by destination MAC, multicast to every other port.
-final class NodeTestSwitch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ports: [(mac: [UInt8], device: QueuedFrameDevice)] = []
-    private(set) var frames = 0
-
-    func node(_ last: UInt8, limits: AppleTalkNode.Limits = .init()) -> AppleTalkNode {
-        let mac: [UInt8] = [0x02, 0, 0, 0, 0, last]
-        let device = QueuedFrameDevice { [weak self] frame in self?.forward(frame, from: mac) }
-        lock.withLock { ports.append((mac, device)) }
-        var effectiveLimits = limits
-        if effectiveLimits.aarpProbeIntervalSeconds == AppleTalkAddressAcquirer.defaultProbeIntervalSeconds {
-            effectiveLimits.aarpProbeIntervalSeconds = 0.005
-        }
-        return AppleTalkNode(device: device, mac: mac, limits: effectiveLimits)
-    }
-
-    /// A raw port: frames for `mac` (and multicast) queue on the returned
-    /// device until read.
-    func port(_ mac: [UInt8]) -> QueuedFrameDevice {
-        let device = QueuedFrameDevice { [weak self] frame in self?.forward(frame, from: mac) }
-        lock.withLock { ports.append((mac, device)) }
-        return device
-    }
-
-    /// A frame from outside every port (a station not modelled here).
-    func inject(_ frame: Data) {
+extension VirtualEthernet {
+    /// A frame from a station that has no port.
+    fileprivate func inject(_ frame: Data) {
         forward(frame, from: [0x02, 0, 0, 0, 0, 0xFE])
     }
 
-    /// A whole frame sent from the port with MAC `source`.
-    func inject(frameFrom source: [UInt8], frame: Data) {
-        forward(frame, from: source)
-    }
-
     /// A DDP frame from `source`'s MAC to `destination`'s.
-    func inject(frameFrom source: [UInt8], to destination: [UInt8], ddp: Data) {
+    fileprivate func inject(frameFrom source: [UInt8], to destination: [UInt8], ddp: Data) {
         forward(EtherTalkFramer.buildAppleTalkFrame(
             destination: MacAddress(bytes: destination), source: MacAddress(bytes: source), payload: ddp
         ), from: source)
-    }
-
-    private func forward(_ frame: Data, from source: [UInt8]) {
-        guard frame.count >= 14 else { return }
-        let destination = Array(frame.prefix(6))
-        let multicast = destination[0] & 0x01 != 0
-        let targets = lock.withLock {
-            frames += 1
-            return ports.filter { $0.mac != source && (multicast || $0.mac == destination) }
-        }
-        for port in targets { port.device.deliver(frame) }
     }
 }
 
@@ -119,7 +80,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func routesBySocketAndDropsUnbound() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let a = lan.node(1), b = lan.node(2)
         defer { a.close(); b.close() }
         let sender = try await a.openSocket()
@@ -146,7 +107,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func boundedQueueDropsOldest() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let node = lan.node(1)
         defer { node.close() }
         let socket = try await node.openSocket(150, capacity: 4)
@@ -163,7 +124,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func slowReaderDoesNotStarveOthers() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let node = lan.node(1)
         defer { node.close() }
         let dead = try await node.openSocket(150, capacity: 8)
@@ -179,7 +140,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func dynamicSocketsAllocateExhaustAndRelease() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let node = lan.node(1)
         defer { node.close() }
         var opened: [AppleTalkSocket] = []
@@ -204,7 +165,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func releasedNumberIsNotReusedAtOnce() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let node = lan.node(1)
         defer { node.close() }
         let first = try await node.openSocket()
@@ -214,21 +175,21 @@ struct AppleTalkNodeTests {
     }
 
     @Test func intranodeDeliveryStaysOffTheWire() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let node = lan.node(1)
         defer { node.close() }
         let a = try await node.openSocket()
         let b = try await node.openSocket()
-        let before = lan.frames
+        let before = lan.frameCount
         try await a.sendDDP(destination: b.address, sourceSocket: 0, protocolType: 3, payload: Data([5]))
         let got = try #require(try await read(b))
         #expect(got.payload == Data([5]))
         #expect(got.sourceSocket == a.number)
-        #expect(lan.frames == before)
+        #expect(lan.frameCount == before)
     }
 
     @Test func nbpLookupFindsRemoteAndOwnNames() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let a = lan.node(1), b = lan.node(2), c = lan.node(3)
         defer { a.close(); b.close(); c.close() }
         let alpha = try await a.openSocket(250)
@@ -256,7 +217,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func echoesAEP() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let a = lan.node(1), b = lan.node(2)
         defer { a.close(); b.close() }
         let socket = try await a.openSocket()
@@ -272,7 +233,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func aarpProbeDoesNotRedirectTraffic() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let a = lan.node(1), c = lan.node(3)
         defer { a.close(); c.close() }
         let sender = try await a.openSocket()
@@ -295,7 +256,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func wireCannotImpersonateThisNode() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let node = lan.node(1)
         defer { node.close() }
         let a = try await node.openSocket()
@@ -312,7 +273,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func aarpCannotRebindMappings() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let a = lan.node(1), c = lan.node(3)
         defer { a.close(); c.close() }
         let sender = try await a.openSocket()
@@ -382,21 +343,21 @@ struct AppleTalkNodeTests {
 
     /// A Mac at a fixed node (as after its own acquisition): answers AARP
     /// for itself, sends and reads DDP.
-    private func mac(_ lan: NodeTestSwitch, _ hw: [UInt8], node: UInt8) async throws -> LocalAppleTalkService {
-        let mac = LocalAppleTalkService(device: lan.port(hw), mac: hw)
+    private func mac(_ lan: VirtualEthernet, _ hw: [UInt8], node: UInt8) async throws -> LocalAppleTalkService {
+        let mac = LocalAppleTalkService(device: lan.attach(mac: hw), mac: hw)
         try await mac.setLocalAddress(network: 0xFF00, node: node)
         return mac
     }
 
     @Test func probeForALiveAddressDoesNotDisplaceIt() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let server = lan.node(1)
         defer { server.close() }
         let sls = try await server.openSocket(250)
         let serverAddress = try #require(server.address)
         let a = try await mac(lan, Self.macA1, node: serverAddress.node == 1 ? 2 : 1)
         let aAddress = AppleTalkAddress(network: 0xFF00, node: serverAddress.node == 1 ? 2 : 1, socket: 0xFD)
-        let d = lan.port(Self.macD)
+        let d = lan.attach(mac: Self.macD)
 
         // A and S talk.
         try await a.sendDDP(destination: sls.address, sourceSocket: 0xFD, protocolType: 3, payload: Data([1]))
@@ -430,12 +391,12 @@ struct AppleTalkNodeTests {
     @Test func probeDoesNotDisplaceASilentPeer() async throws {
         // A peer that does not answer the verification (busy, or AARP lost)
         // keeps its mapping: an unanswered check is not evidence it moved.
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let server = lan.node(1)
         defer { server.close() }
         let sls = try await server.openSocket(250)
         let serverAddress = try #require(server.address)
-        let silent = lan.port(Self.macA1)
+        let silent = lan.attach(mac: Self.macA1)
         let aAddress = AppleTalkAddress(network: 0xFF00, node: serverAddress.node == 1 ? 2 : 1, socket: 0xFD)
         // A datagram from the silent peer: S gleans its MAC.
         let ddp = DDPHelper.buildLongHeader(destination: sls.address, source: aAddress, protocolType: 3, payload: Data([1]))
@@ -457,7 +418,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func restartedMacIsFollowedThroughAARP() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let server = lan.node(1)
         defer { server.close() }
         let sls = try await server.openSocket(250)
@@ -487,7 +448,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func restartedMacThatProbesIsFollowed() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let server = lan.node(1)
         defer { server.close() }
         let sls = try await server.openSocket(250)
@@ -519,7 +480,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func forgedFramesDoNotMoveAPeersTraffic() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let server = lan.node(1)
         defer { server.close() }
         let sls = try await server.openSocket(250)
@@ -528,14 +489,14 @@ struct AppleTalkNodeTests {
         let node: UInt8 = serverAddress.node == 1 ? 2 : 1
         let aAddress = AppleTalkAddress(network: 0xFF00, node: node, socket: 0xFD)
         let a = try await mac(lan, Self.macA1, node: node)
-        let d = lan.port(Self.macD)
+        let d = lan.attach(mac: Self.macD)
         try await a.sendDDP(destination: sls.address, sourceSocket: 0xFD, protocolType: 3, payload: Data([1]))
         #expect(try await read(sls)?.payload == Data([1]))
 
         // Broadcast and unicast frames from D claiming A's address.
         let forgedSource = AppleTalkAddress(network: 0xFF00, node: node, socket: 2)
-        lan.inject(frameFrom: Self.macD, frame: forgedLookup(from: Self.macD, claiming: forgedSource))
-        lan.inject(frameFrom: Self.macD, frame: forgedLookup(from: Self.macD, claiming: forgedSource, to: [0x02, 0, 0, 0, 0, 1], destinationNode: serverAddress.node))
+        lan.forward(forgedLookup(from: Self.macD, claiming: forgedSource), from: Self.macD)
+        lan.forward(forgedLookup(from: Self.macD, claiming: forgedSource, to: [0x02, 0, 0, 0, 0, 1], destinationNode: serverAddress.node), from: Self.macD)
         let unicast = DDPHelper.buildLongHeader(destination: sls.address, source: aAddress, protocolType: 3, payload: Data([9]))
         lan.inject(frameFrom: Self.macD, to: [0x02, 0, 0, 0, 0, 1], ddp: unicast)
         #expect(try await read(sls)?.payload == Data([9]))
@@ -569,16 +530,16 @@ struct AppleTalkNodeTests {
     }
 
     @Test func directReplyReachesARequesterTheTableDoesNotKnow() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let server = lan.node(1)
         defer { server.close() }
         let sls = try await server.openSocket(250)
         try sls.registerNBPName(object: "S", type: "AFPServer", zone: "*")
         let serverAddress = try #require(server.address)
         let requester = AppleTalkAddress(network: 0xFF00, node: serverAddress.node == 1 ? 2 : 1, socket: 0xFD)
-        let silent = lan.port(Self.macA1)  // never answers AARP
+        let silent = lan.attach(mac: Self.macA1)  // never answers AARP
         let started = ContinuousClock.now
-        lan.inject(frameFrom: Self.macA1, frame: forgedLookup(from: Self.macA1, claiming: requester))
+        lan.forward(forgedLookup(from: Self.macA1, claiming: requester), from: Self.macA1)
         var rawFrames: [Data] = []
         var replies: [DDPDatagram] = []
         while replies.isEmpty, ContinuousClock.now - started < .seconds(5) {
@@ -604,11 +565,11 @@ struct AppleTalkNodeTests {
     }
 
     @Test func nodeDefendsItsOwnAddressAgainstAProbe() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let server = lan.node(1)
         defer { server.close() }
         let address = try await server.start()
-        let d = lan.port(Self.macD)
+        let d = lan.attach(mac: Self.macD)
         lan.inject(probe(AppleTalkAddress(network: address.network, node: address.node, socket: 0), from: Self.macD))
         let expectedProto: [UInt8] = [0, UInt8(address.network >> 8), UInt8(address.network & 0xFF), address.node]
         var answers: [(UInt16, [UInt8])] = []
@@ -639,7 +600,7 @@ struct AppleTalkNodeTests {
     }
 
     @Test func closeFailsReadersAndStopsRouting() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let node = lan.node(1)
         let socket = try await node.openSocket()
         let reader = Task { try await socket.readDDP() }
@@ -779,7 +740,7 @@ struct AppleTalkNodeTests {
 
     @Test("AppleTalkNode tracks per-peer and interface DDP RX/TX packet counters (ignoring broadcast peer 0xFF)")
     func trafficCountersTrackPerPeerAndInterfaceExcludingBroadcast() async throws {
-        let lan = NodeTestSwitch()
+        let lan = VirtualEthernet()
         let a = lan.node(1)
         let b = lan.node(2)
         defer { a.close(); b.close() }

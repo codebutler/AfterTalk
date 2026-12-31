@@ -11,6 +11,7 @@
 #if !os(WASI)
 
 import Testing
+import TestSupport
 import Foundation
 @testable import AFPServer
 @testable import AFPProtocol
@@ -18,13 +19,6 @@ import Foundation
 
 @Suite("DSI (AFP-over-TCP) Server End-to-End Tests")
 struct DSIServerTests {
-
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-dsi-test-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     @Test("Full end-to-end TCP/DSI lifecycle: GetStatus, guest login, >64KB write/read, resource fork, rename, delete, attention")
     func fullLoopbackLifecycle() async throws {

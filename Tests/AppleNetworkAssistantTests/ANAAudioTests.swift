@@ -11,36 +11,10 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AppleNetworkAssistant
 import AppleTalkCore
 import Utilities
-
-/// In-memory virtual Ethernet switch for DDP audio loopback tests.
-private final class ANAAudioTestSwitch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ports: [(mac: [UInt8], device: QueuedFrameDevice)] = []
-
-    func makeNode(_ id: UInt8) -> AppleTalkNode {
-        let mac: [UInt8] = [0x02, 0xAA, 0x41, 0x55, 0x00, id]
-        let device = QueuedFrameDevice { [weak self] frame in
-            self?.forward(frame, from: mac)
-        }
-        lock.withLock { ports.append((mac, device)) }
-        return AppleTalkNode(device: device, mac: mac)
-    }
-
-    private func forward(_ frame: Data, from source: [UInt8]) {
-        guard frame.count >= 14 else { return }
-        let dst = Array(frame.prefix(6))
-        let isMulticast = (dst[0] & 0x01) != 0
-        let targets = lock.withLock {
-            ports.filter { $0.mac != source && (isMulticast || $0.mac == dst) }
-        }
-        for port in targets {
-            port.device.deliver(frame)
-        }
-    }
-}
 
 @Suite("ANA 4.0 Audio Announce & Talk Codec and Session Tests", .timeLimit(.minutes(1)))
 struct ANAAudioTests {
@@ -262,9 +236,9 @@ struct ANAAudioTests {
 
     @Test("End-to-end Audio Announce and Two-Way Talk over AppleTalk DDP 0x27")
     func testEndToEndAudioDDPLoopback() async throws {
-        let lan = ANAAudioTestSwitch()
-        let adminNode = lan.makeNode(1)
-        let macNode = lan.makeNode(2)
+        let lan = VirtualEthernet()
+        let adminNode = lan.node(1)
+        let macNode = lan.node(2)
         defer {
             adminNode.close()
             macNode.close()

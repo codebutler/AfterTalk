@@ -9,6 +9,7 @@
 #if !os(WASI)
 import Foundation
 import Testing
+import TestSupport
 import MCP
 @testable import AfterTalkMCP
 import AFPProtocol
@@ -854,8 +855,8 @@ struct SharedConfigAndParityTests {
 
         let dsk1 = tmpDir.appendingPathComponent("BootDisk.dsk")
         let dsk2 = tmpDir.appendingPathComponent("Tools.img")
-        try Self.makeMinimalHFSImage(volumeName: "System 7.5").write(to: dsk1)
-        try Self.makeMinimalHFSImage(volumeName: "Disk Tools").write(to: dsk2)
+        try HFSImageBuilder(volumeName: "System 7.5").build().write(to: dsk1)
+        try HFSImageBuilder(volumeName: "Disk Tools").build().write(to: dsk2)
 
         let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
         defer { Task { await backend.shutdown() } }
@@ -942,29 +943,6 @@ struct SharedConfigAndParityTests {
 
         let stopped = try await backend.stopService(serviceID: "router_udpeth_mcp", graceSeconds: nil, message: nil)
         #expect(stopped.objectValue?["stopped"]?.boolValue == true)
-    }
-
-    /// Minimal valid Classic HFS image with empty Catalog B-Tree for MCP service tests.
-    private static func makeMinimalHFSImage(volumeName: String) -> Data {
-        let blk = 512
-        var img = Data(count: (4 + 16) * blk)
-        let mdb = 1024
-        img[mdb] = 0x42; img[mdb + 1] = 0x44 // 'BD'
-        img[mdb + 18] = 0; img[mdb + 19] = 16 // drNmAlBlks
-        img[mdb + 20] = 0; img[mdb + 21] = 0; img[mdb + 22] = 2; img[mdb + 23] = 0 // drAlBlkSiz = 512
-        img[mdb + 28] = 0; img[mdb + 29] = 4 // drAlBlSt = 4
-        let vn = Array(MacRomanCodec.encodeWithReplacement(volumeName).prefix(27))
-        img[mdb + 36] = UInt8(vn.count)
-        for (i, b) in vn.enumerated() { img[mdb + 37 + i] = b }
-        // Empty Extents & Catalog B-Trees (512B header node each, firstLeaf = 0)
-        img[mdb + 132] = 2; img[mdb + 136] = 0; img[mdb + 137] = 1
-        img[mdb + 148] = 2; img[mdb + 150] = 0; img[mdb + 151] = 1; img[mdb + 152] = 0; img[mdb + 153] = 1
-        for allocBlk in 0..<2 {
-            let off = (4 + allocBlk) * blk
-            img[off + 8] = 0x01 // header node
-            img[off + 14 + 18] = 0x02 // node size 512
-        }
-        return img
     }
 }
 #endif

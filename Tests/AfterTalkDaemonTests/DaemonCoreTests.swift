@@ -8,18 +8,12 @@
 
 import Foundation
 import Testing
+import TestSupport
 import AfterTalkClient
 @testable import AfterTalkDaemon
 
 @Suite("AfterTalkDaemon Core Tests")
 struct DaemonCoreTests {
-
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-daemon-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     @Test("Initializes, saves, loads, and validates versioned daemon.json")
     func configLifecycleAndValidation() throws {

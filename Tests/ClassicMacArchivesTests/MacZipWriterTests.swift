@@ -3,6 +3,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import ClassicMacArchives
 
 @Suite("MacZipWriter (streaming .zip export)")
@@ -24,16 +25,10 @@ struct MacZipWriterTests {
         ]
     }
 
-    private func temporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("maczip-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
-
     @Test("Streamed archive decodes to the same files as the in-memory encoder")
     func matchesEncoder() throws {
         let entries = sampleEntries()
-        let dir = try temporaryDirectory()
+        let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("out.zip")
         let writer = try MacZipFileWriter(destination: url)
@@ -66,7 +61,7 @@ struct MacZipWriterTests {
 
     @Test("An abandoned export keeps the file that was already there and leaves nothing behind")
     func abandonedExport() throws {
-        let dir = try temporaryDirectory()
+        let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("out.zip")
         try Data("original".utf8).write(to: url)

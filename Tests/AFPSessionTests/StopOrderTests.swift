@@ -11,6 +11,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 import AFPSession
@@ -96,7 +97,7 @@ final class WireOrder: @unchecked Sendable {
     func observe(_ frame: Data) {
         let bytes = [UInt8](frame)
         // SNAP DDP from Alpha (02:00:00:00:01:01), DDP type 3 (ATP).
-        guard bytes.count >= 43, bytes[6...11].elementsEqual([2, 0, 0, 0, 1, 1]), bytes[34] == 3 else { return }
+        guard bytes.count >= 43, bytes[6...11].elementsEqual([2, 0, 0, 0, 0, 1]), bytes[34] == 3 else { return }
         let function = bytes[35] & 0xC0
         let item: Item
         if function == 0x80 {
@@ -130,7 +131,7 @@ private func startAlpha(
 struct StopOrderTests {
     @Test("A fork close in progress when the stop begins: the client gets its success reply, then CloseSess")
     func inFlightCloseIsAnswered() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alphaNode = lan.node(1), cNode = lan.node(3)
         defer { [alphaNode, cNode].forEach { $0.close() } }
         let gate = Gate(), log = ForkLog(), events = EventLog(), wire = WireOrder()
@@ -169,7 +170,7 @@ struct StopOrderTests {
 
     @Test("A volume that never answers: the client gets ServerGoingDown within the bound, then CloseSess; the stop ends")
     func neverAnsweredGetsAnError() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alphaNode = lan.node(1), cNode = lan.node(3)
         defer { [alphaNode, cNode].forEach { $0.close() } }
         let gate = Gate(), log = ForkLog(), events = EventLog(), wire = WireOrder()
@@ -215,7 +216,7 @@ struct StopOrderTests {
 
     @Test("Commands that arrive after the stop began are answered ServerGoingDown")
     func lateCommandsGoingDown() async throws {
-        let lan = ClosureSwitch()
+        let lan = VirtualEthernet()
         let alphaNode = lan.node(1), cNode = lan.node(3), dNode = lan.node(4)
         defer { [alphaNode, cNode, dNode].forEach { $0.close() } }
         let gate = Gate(), log = ForkLog(), events = EventLog()

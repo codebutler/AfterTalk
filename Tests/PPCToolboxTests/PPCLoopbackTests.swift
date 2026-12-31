@@ -12,6 +12,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 import AppleTalkCore
 @testable import PPCToolbox
 #if !os(WASI)
@@ -21,33 +22,6 @@ import NIOPosix
 
 private typealias AEDesc = PPCToolbox.AEDesc
 private typealias AppleEvent = PPCToolbox.AppleEvent
-
-/// In-memory Ethernet switch linking two `AppleTalkNode` instances for deterministic ADSP loopback.
-private final class PPCTestSwitch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ports: [(mac: [UInt8], device: QueuedFrameDevice)] = []
-
-    func node(_ lastOctet: UInt8) -> AppleTalkNode {
-        let mac: [UInt8] = [0x02, 0xAA, 0xCC, 0x00, 0x00, lastOctet]
-        let device = QueuedFrameDevice { [weak self] frame in
-            self?.forward(frame, from: mac)
-        }
-        lock.withLock { ports.append((mac, device)) }
-        return AppleTalkNode(device: device, mac: mac)
-    }
-
-    private func forward(_ frame: Data, from source: [UInt8]) {
-        guard frame.count >= 14 else { return }
-        let dest = Array(frame.prefix(6))
-        let multicast = (dest[0] & 0x01) != 0
-        let targets = lock.withLock {
-            ports.filter { $0.mac != source && (multicast || $0.mac == dest) }
-        }
-        for target in targets {
-            target.device.deliver(frame)
-        }
-    }
-}
 
 private let fastLoopbackADSPConfig = ADSPConfiguration(
     probeInterval: .seconds(5),
@@ -66,7 +40,7 @@ private let fastLoopbackADSPConfig = ADSPConfiguration(
 @Suite("PPC End-to-End ADSP Loopback", .timeLimit(.minutes(1)))
 struct PPCLoopbackTests {
     @Test func discoverListAuthenticateSendEventsAndFetchDictionaryOverADSP() async throws {
-        let lan = PPCTestSwitch()
+        let lan = VirtualEthernet()
         let macNode = lan.node(1)
         let clientNode = lan.node(2)
         defer {
