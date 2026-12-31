@@ -2792,7 +2792,7 @@ public enum ANAWireCodec {
         return out
     }
 
-    /// Encode a structured `ANAInventoryReport` reply payload for `0x16` (used by `ANAMockClientAgent`
+    /// Encode a structured `ANAInventoryReport` reply payload for `0x16` (used by the test agent `ANAMockClientAgent`
     /// inside `0x0000` reply body after the 2-byte `0x0000` status code).
     public static func encodeInventoryReportBody(_ report: ANAInventoryReport) -> Data {
         var out = Data()

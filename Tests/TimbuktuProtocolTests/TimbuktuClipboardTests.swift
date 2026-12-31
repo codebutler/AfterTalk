@@ -7,6 +7,7 @@
 
 import Foundation
 import Testing
+import TestSupport
 @testable import TimbuktuProtocol
 import Utilities
 

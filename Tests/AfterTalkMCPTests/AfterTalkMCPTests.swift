@@ -20,6 +20,7 @@ import Darwin
 import Glibc
 #endif
 import Testing
+import TestSupport
 import MCP
 import AfterTalkMCP
 import AFPProtocol
