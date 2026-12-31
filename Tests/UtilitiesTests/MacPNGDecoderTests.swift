@@ -39,7 +39,8 @@ import Testing
     func transparentGray() throws {
         let png = grayscalePNG(width: 3, height: 1, interlaced: false, transparent: Data([0, 7]), zlib: storedZlib([0, 6, 7, 8]))
         let image = try MacPNGDecoder.decode(png)
-        #expect((0..<3).map { image.rgba[$0 * 4 + 3] } == [255, 0, 255])
+        let opacity: [UInt8] = (0..<3).map { (pixel: Int) -> UInt8 in image.rgba[pixel * 4 + 3] }
+        #expect(opacity == [255, 0, 255])
     }
 
     @Test func inflatingStopsOnceTheImageIsComplete() throws {

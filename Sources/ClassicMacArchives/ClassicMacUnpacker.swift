@@ -787,6 +787,10 @@ public enum ClassicMacUnpacker {
         var extractedAny = false
         private var firstError: ClassicMacArchiveError?
 
+        init(isOutermost: Bool) {
+            self.isOutermost = isOutermost
+        }
+
         mutating func record(_ error: ClassicMacArchiveError, path: String, budget: inout Budget) throws {
             guard isOutermost else { throw error }
             if case .archiveLimitExceeded = error { throw error }
