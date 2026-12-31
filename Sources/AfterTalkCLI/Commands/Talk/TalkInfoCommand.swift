@@ -185,7 +185,7 @@ extension TalkCommand {
             if passwordStdin {
                 return try await withCheckedThrowingContinuation { cont in
                     DispatchQueue.global(qos: .userInitiated).async {
-                        let line = readLine(strippingNewline: true) ?? ""
+                        let line = TerminalHelpers.nextLine() ?? ""
                         cont.resume(returning: line)
                     }
                 }
