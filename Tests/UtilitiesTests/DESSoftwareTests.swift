@@ -1,12 +1,12 @@
 // DESSoftwareTests.swift
-// AFPProtocolTests
+// UtilitiesTests
 //
 // The software DES (what WASI and Linux use) against a published vector
 // and, where the platform has it, against the platform's DES.
 
 import Foundation
 import Testing
-@testable import AFPProtocol
+@testable import Utilities
 
 @Suite("Software DES")
 struct DESSoftwareTests {

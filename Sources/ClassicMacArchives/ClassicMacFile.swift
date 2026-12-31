@@ -456,23 +456,6 @@ public enum ClassicMacCRC {
 
     // MARK: - CRC-32 IEEE 802.3 (used by StuffIt Arsenic Method 15)
 
-    /// Precomputed 256-entry lookup table for reflected IEEE 802.3 CRC-32 (`0xEDB88320`).
-    private static let crc32Table: [UInt32] = {
-        var table = [UInt32](repeating: 0, count: 256)
-        for i in 0..<256 {
-            var c = UInt32(i)
-            for _ in 0..<8 {
-                if (c & 1) != 0 {
-                    c = 0xEDB8_8320 ^ (c >> 1)
-                } else {
-                    c >>= 1
-                }
-            }
-            table[i] = c
-        }
-        return table
-    }()
-
     /// Compute IEEE 802.3 CRC-32 (reflected poly `0xEDB88320`, init `0xFFFFFFFF`, XorOut `0xFFFFFFFF`).
     ///
     /// Used at the end of **StuffIt 5 Arsenic (Method 15)** compressed streams to verify the
@@ -480,12 +463,7 @@ public enum ClassicMacCRC {
     ///
     /// Standard check value: `crc32(Data("123456789".utf8)) == 0xCBF43926`.
     public static func crc32(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in data {
-            let idx = Int((crc ^ UInt32(byte)) & 0xFF)
-            crc = crc32Table[idx] ^ (crc >> 8)
-        }
-        return crc ^ 0xFFFF_FFFF
+        CRC32.checksum(data)
     }
 
     // MARK: - Disk Copy 4.2 32-bit Rotate-Right-1 Word Checksum

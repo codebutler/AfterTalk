@@ -16,6 +16,7 @@ import Foundation
 #if canImport(Security)
 import Security
 #endif
+import Utilities
 
 /// Randnum Exchange authentication for Classic Mac OS AFP servers
 /// This is the primary secure authentication method for System 7/8/9

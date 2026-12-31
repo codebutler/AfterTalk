@@ -912,28 +912,9 @@ extension PlatformBridge {
     }
 
     #if !os(macOS)
-    /// Run a program and collect its output. The pipe is read to its end before waiting: a program
-    /// that writes more than the pipe holds would otherwise never exit.
-    nonisolated private static func collectOutput(
-        of executable: String, arguments: [String]
-    ) throws -> (status: Int32, output: String) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
-    }
-
     private static func runQuickOutput(_ executable: String, arguments: [String]) -> String {
-        guard let result = try? collectOutput(of: executable, arguments: arguments), result.status == 0 else {
-            return ""
-        }
-        return result.output
+        let result = SubprocessRunner.run(executablePath: executable, arguments: arguments, limits: .init(timeout: 10))
+        return result.succeeded ? String(decoding: result.stdout, as: UTF8.self) : ""
     }
 
     /// Show a zenity file panel without blocking the app, then call `completion` with the chosen
@@ -952,13 +933,14 @@ extension PlatformBridge {
         if multiple { args.append("--multiple"); args.append("--separator=\n") }
         if let defaultName { args.append("--filename=\(defaultName)") }
         DispatchQueue.global(qos: .userInitiated).async { [args] in
-            let result = try? collectOutput(of: "/usr/bin/env", arguments: args)
+            // No deadline: the panel stays up until the user answers it.
+            let result = SubprocessRunner.run(executablePath: "/usr/bin/env", arguments: args, limits: .init(timeout: nil))
             Task { @MainActor in
-                // 127 is env's status for a program that was not found.
-                if result == nil || result?.status == 127 {
+                // -1 means env did not start, and 127 is its status for a program that was not found.
+                if result.status == -1 || result.status == 127 {
                     reportFileError?("The file panel needs the \"zenity\" program. Install it and try again.")
                 }
-                let paths = result?.status == 0 ? result?.output.split(separator: "\n") ?? [] : []
+                let paths = result.succeeded ? String(decoding: result.stdout, as: UTF8.self).split(separator: "\n") : []
                 completion(paths.map { URL(fileURLWithPath: String($0)) })
             }
         }

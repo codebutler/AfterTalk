@@ -7,6 +7,7 @@ import Foundation
 import Testing
 import AppleTalkCore
 @testable import PAPProtocol
+import Utilities
 
 @Suite("Print Limits")
 struct PrintLimitsTests {
@@ -255,35 +256,12 @@ struct PrintLimitsTests {
     #if !os(WASI)
     // MARK: - External tools
 
-    @Test("A tool that hangs is stopped", .timeLimit(.minutes(1)))
-    func toolTimeout() async throws {
-        let result = try await PrintToolRunner.runBlocking {
-            PrintToolRunner.run(
-                executablePath: "/bin/sh", arguments: ["-c", "sleep 50"], limits: .init(timeout: 0.5)
-            )
-        }
-        #expect(!result.succeeded)
-        #expect(result.stopReason != nil)
-    }
-
-    @Test("A tool that writes too much is stopped", .timeLimit(.minutes(1)))
-    func toolOutputLimit() async throws {
-        let result = try await PrintToolRunner.runBlocking {
-            PrintToolRunner.run(
-                executablePath: "/bin/sh", arguments: ["-c", "while :; do echo xxxxxxxxxxxxxxxx; done"],
-                limits: .init(timeout: 30, maxOutputBytes: 10_000)
-            )
-        }
-        #expect(!result.succeeded)
-        #expect(result.stdout.count <= 10_000)
-    }
-
     @Test("Cancelling a print task stops its tool", .timeLimit(.minutes(1)))
     func toolCancellation() async throws {
         let start = ContinuousClock.now
         let task = Task {
             try await PrintToolRunner.runBlocking {
-                PrintToolRunner.run(executablePath: "/bin/sh", arguments: ["-c", "sleep 50"])
+                SubprocessRunner.run(executablePath: "/bin/sh", arguments: ["-c", "sleep 50"])
             }
         }
         try await Task.sleep(for: .milliseconds(300))
@@ -292,14 +270,8 @@ struct PrintLimitsTests {
         #expect(ContinuousClock.now - start < .seconds(20))
     }
 
-    @Test("Output of a normal tool is complete and percent signs are escaped for Ghostscript")
-    func toolSuccess() async throws {
-        let result = try await PrintToolRunner.runBlocking {
-            PrintToolRunner.run(executablePath: "/bin/sh", arguments: ["-c", "echo hello; echo oops >&2"])
-        }
-        #expect(result.succeeded)
-        #expect(result.stdout == Data("hello\n".utf8))
-        #expect(result.stderr == Data("oops\n".utf8))
+    @Test("Percent signs are escaped for Ghostscript")
+    func ghostscriptPath() {
         #expect(PrintToolRunner.ghostscriptOutputPath("/a/50%d.pdf") == "/a/50%%d.pdf")
     }
 

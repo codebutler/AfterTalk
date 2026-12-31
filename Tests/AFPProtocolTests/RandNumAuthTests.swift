@@ -6,6 +6,7 @@
 import Testing
 import Foundation
 @testable import AFPProtocol
+import Utilities
 
 @Suite("RandNum Auth Tests")
 struct RandNumAuthTests {

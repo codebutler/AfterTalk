@@ -21,6 +21,7 @@
 
 import Foundation
 import AppleNetworkAssistant
+import Utilities
 import HostPolledExecutor
 
 // MARK: - Browser Host Imports ("aftertalk_gui")

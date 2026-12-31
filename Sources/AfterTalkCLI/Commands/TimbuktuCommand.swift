@@ -155,19 +155,8 @@ struct TimbuktuCommand: AsyncParsableCommand {
             }
         }
 
-        func parseDottedAddress(_ host: String) -> AppleTalkAddress? {
-            let parts = host.split(separator: ".")
-            guard parts.count == 3,
-                  let net = UInt16(parts[0]),
-                  let node = UInt8(parts[1]),
-                  let sock = UInt8(parts[2]) else {
-                return nil
-            }
-            return AppleTalkAddress(network: net, node: node, socket: sock)
-        }
-
         private func resolveAppleTalkAddress(host: String, on node: AppleTalkNode) async throws -> AppleTalkAddress {
-            if let direct = parseDottedAddress(host) {
+            if let direct = try? AddressParser.parseAddress(host) {
                 return direct
             }
             let hosts = try await TimbuktuClient.discoverHosts(
@@ -189,7 +178,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
             replySocket: UInt8,
             interface: String
         ) async throws -> AppleTalkAddress {
-            if let direct = parseDottedAddress(host) {
+            if let direct = try? AddressParser.parseAddress(host) {
                 return direct
             }
             let hosts = try await TimbuktuClient.discoverHosts(

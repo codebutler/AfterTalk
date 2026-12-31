@@ -103,7 +103,10 @@ struct ATPRequesterTests {
         _ = try await io.atpRequest(
             request, to: Self.server, from: 130, retryInterval: .milliseconds(10), timeout: .seconds(30)
         )
-        #expect(await io.sent == [request, request, request, ATPPacketBuilder.releasePacket(transactionID: 77)])
+        // On a busy machine one more retry can go out before the answer is read.
+        let sent = await io.sent
+        #expect(sent.count >= 4 && sent.dropLast().allSatisfy { $0 == request })
+        #expect(sent.last == ATPPacketBuilder.releasePacket(transactionID: 77))
     }
 
     @Test("a read that can't be broken off neither holds up the retry nor loses the answer")

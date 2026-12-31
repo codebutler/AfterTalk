@@ -26,6 +26,7 @@ import NIOPosix
 #endif
 public import AppleTalkCore
 import Logging
+import Utilities
 
 private let ppcResponderLogger = Logger(label: "com.codebutler.aftertalk.ppc.responder")
 
@@ -510,7 +511,7 @@ public actor PPCResponder {
                 }
 
                 let expected = (try? PPCCrypto.classicDESResponse(challenge: challenge, password: storedPassword)) ?? Data()
-                guard PPCCrypto.constantTimeEqual(clientEncrypted, expected) else {
+                guard constantTimeEqual(clientEncrypted, expected) else {
                     // 'SREJ' code 4 = authFailErr (-927).
                     try? await conn.send(
                         PPCControlMessage.sessionReject(code: PPCSessionRejectCode.authFail.rawValue).encode(),
@@ -855,7 +856,7 @@ public actor EPPCResponder {
             guard let (expectedResponse, derivedKey) = try? PPCCrypto.eppcV0Auth(
                 challenge: challenge,
                 password: storedPassword
-            ), PPCCrypto.constantTimeEqual(clientEncrypted, expectedResponse) else {
+            ), constantTimeEqual(clientEncrypted, expectedResponse) else {
                 try? await conn.sendCOBSFrame(
                     PPCControlMessage.sessionReject(code: PPCSessionRejectCode.authFail.rawValue).encode()
                 )
@@ -1016,7 +1017,7 @@ private actor EPPCServerConnection {
 
         if let key = sessionKey {
             let expected = PPCCrypto.eppcV0ChainedMAC(sessionKey: key, message: body, previousDigest: recvChainMAC)
-            guard PPCCrypto.constantTimeEqual(trailer, expected) else {
+            guard constantTimeEqual(trailer, expected) else {
                 throw PPCError.integrityCheckFailed
             }
             recvChainMAC = trailer

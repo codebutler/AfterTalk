@@ -13,6 +13,7 @@
 //   backslash escaping (`\\`, `\(`, `\)`), plus standard Ctrl-D (`0x04`) job-end prefix.
 
 public import Foundation
+import Utilities
 #if !os(WASI)
 import Dispatch
 #if canImport(ImageIO) && canImport(CoreGraphics)
@@ -592,10 +593,10 @@ public enum PrintOutputBackend {
         }
 
         let effectiveTitle = title ?? baseName
-        guard let lp = PrintToolRunner.findExecutable("lp") else {
+        guard let lp = SubprocessRunner.findExecutable("lp") else {
             throw PrintBackendError.cupsSpoolFailed("lp not found")
         }
-        let result = PrintToolRunner.run(
+        let result = SubprocessRunner.run(
             executablePath: lp,
             arguments: ["-d", printerName, "-t", effectiveTitle, tempFile.path]
         )
@@ -635,11 +636,11 @@ public enum PrintOutputBackend {
         #if os(WASI)
         return []
         #else
-        guard let lpstat = PrintToolRunner.findExecutable("lpstat") else { return [] }
-        let result = PrintToolRunner.run(
+        guard let lpstat = SubprocessRunner.findExecutable("lpstat") else { return [] }
+        let result = SubprocessRunner.run(
             executablePath: lpstat,
             arguments: ["-a"],
-            limits: PrintToolRunner.Limits(timeout: 15, maxOutputBytes: 1 << 20)
+            limits: SubprocessRunner.Limits(timeout: 15, maxOutputBytes: 1 << 20)
         )
         guard result.succeeded else { return [] }
         let stdout = String(decoding: result.stdout, as: UTF8.self)
@@ -1021,12 +1022,12 @@ public enum PrintOutputBackend {
     /// 2. Ghostscript `gs -sDEVICE=pdfwrite -dSAFER`
     /// 3. CUPS `cupsfilter -m application/pdf`
     ///
-    /// A converter stopped by ``PrintToolRunner`` ends the search: the next one would run the
+    /// A converter stopped by ``SubprocessRunner`` ends the search: the next one would run the
     /// same endless program.
     private static func convertPostScriptToPDF(inputPS: URL, outputPDF: URL) -> Bool {
         // 1. macOS built-in pstopdf
-        if let pstopdf = PrintToolRunner.findExecutable("pstopdf") {
-            let result = PrintToolRunner.run(
+        if let pstopdf = SubprocessRunner.findExecutable("pstopdf") {
+            let result = SubprocessRunner.run(
                 executablePath: pstopdf,
                 arguments: [inputPS.path, "-o", outputPDF.path],
                 outputPath: outputPDF.path
@@ -1038,8 +1039,8 @@ public enum PrintOutputBackend {
         }
 
         // 2. Ghostscript (gs) with -dSAFER sandbox enabled for untrusted PostScript
-        if let gs = PrintToolRunner.findExecutable("gs") {
-            let result = PrintToolRunner.run(
+        if let gs = SubprocessRunner.findExecutable("gs") {
+            let result = SubprocessRunner.run(
                 executablePath: gs,
                 arguments: [
                     "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
@@ -1056,8 +1057,8 @@ public enum PrintOutputBackend {
         }
 
         // 3. CUPS filter (cupsfilter) emitting PDF bytes to stdout
-        if let cupsfilter = PrintToolRunner.findExecutable("cupsfilter") {
-            let result = PrintToolRunner.run(
+        if let cupsfilter = SubprocessRunner.findExecutable("cupsfilter") {
+            let result = SubprocessRunner.run(
                 executablePath: cupsfilter,
                 arguments: ["-m", "application/pdf", inputPS.path]
             )
@@ -1077,14 +1078,14 @@ public enum PrintOutputBackend {
     /// Pages are written as `<baseName>.png` for a one-page job and `<baseName>-p<n>.png`
     /// otherwise. Returns the images in page order, or an empty array on failure.
     private static func convertPostScriptToPNG(inputPS: URL, directory: URL, baseName: String) -> [URL] {
-        guard let gs = PrintToolRunner.findExecutable("gs"),
+        guard let gs = SubprocessRunner.findExecutable("gs"),
               let workDir = try? PrintToolRunner.makePrivateTemporaryDirectory() else {
             return []
         }
         defer { try? FileManager.default.removeItem(at: workDir) }
         // A PNG file holds one page, so `%06d` gives every page its own file.
         let pattern = PrintToolRunner.ghostscriptOutputPath(workDir.path) + "/page-%06d.png"
-        let result = PrintToolRunner.run(
+        let result = SubprocessRunner.run(
             executablePath: gs,
             arguments: [
                 "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
@@ -1224,8 +1225,8 @@ public enum PrintOutputBackend {
     /// or Poppler (`pdftops`).
     private static func convertPDFToPostScript(inputPDF: URL) -> Data? {
         // 1. Ghostscript (gs) PostScript Level 2 writer
-        if let gs = PrintToolRunner.findExecutable("gs") {
-            let result = PrintToolRunner.run(
+        if let gs = SubprocessRunner.findExecutable("gs") {
+            let result = SubprocessRunner.run(
                 executablePath: gs,
                 arguments: [
                     "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
@@ -1241,8 +1242,8 @@ public enum PrintOutputBackend {
         }
 
         // 2. Poppler pdftops
-        if let pdftops = PrintToolRunner.findExecutable("pdftops") {
-            let result = PrintToolRunner.run(
+        if let pdftops = SubprocessRunner.findExecutable("pdftops") {
+            let result = SubprocessRunner.run(
                 executablePath: pdftops,
                 arguments: [inputPDF.path, "-"]
             )

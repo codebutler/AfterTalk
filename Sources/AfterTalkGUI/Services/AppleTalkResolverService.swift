@@ -504,7 +504,7 @@ final class AppleTalkResolverService {
                 let parsedAddress: AppleTalkAddress
                 let displayAddress: String
 
-                if let direct = Self.parseAddress(query) {
+                if let direct = AddressParser.parseNodeOrSocketAddress(query) {
                     parsedAddress = direct
                     displayAddress = "\(direct.network).\(direct.node).\(direct.socket)"
                     if !(io is any AppleTalkSelfAddressingIO) {
@@ -624,16 +624,5 @@ final class AppleTalkResolverService {
 
     func copyToClipboard(_ text: String) {
         PlatformBridge.copyToClipboard(text)
-    }
-
-    private static func parseAddress(_ input: String) -> AppleTalkAddress? {
-        let parts = input.split(separator: ".")
-        guard parts.count == 2 || parts.count == 3,
-              let net = UInt16(parts[0]),
-              let node = UInt8(parts[1]) else {
-            return nil
-        }
-        let sock = parts.count == 3 ? (UInt8(parts[2]) ?? 0) : 0
-        return AppleTalkAddress(network: net, node: node, socket: sock)
     }
 }
