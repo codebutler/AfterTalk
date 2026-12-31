@@ -1103,7 +1103,7 @@ The one-line Linux installer (`curl -fsSL https://codebutler.github.io/AfterTalk
 
 Stable tagged releases automatically publish to AfterTalk's self-hosted Cloudflare R2 bucket (`aftertalk`, public base URL `https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev`):
 
-- **APT repository (`/apt/`):** GPG-signed `dists/stable/InRelease`, `Release.gpg`, `Packages.gz`, `pool/main/a/aftertalk/*.deb` (merged with existing pool versions), and `apt/aftertalk-archive-keyring.gpg` (also mirrored at `/aftertalk-archive-keyring.gpg`).
+- **APT repository (`/apt/`):** GPG-signed `dists/stable/InRelease`, `Release.gpg`, `Packages.gz`, and `pool/main/a/aftertalk/*.deb` with the packages of every stable GitHub release. The public key is `apt/aftertalk-archive-keyring.gpg` (also at `/aftertalk-archive-keyring.gpg`).
   ```bash
   sudo install -d -m 0755 /etc/apt/keyrings
   curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/apt/aftertalk-archive-keyring.gpg \

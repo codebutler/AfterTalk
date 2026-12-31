@@ -157,6 +157,8 @@ if [[ -z "$KEY_ID" ]]; then
   exit 1
 fi
 echo "==> Using GPG signing key: ${KEY_ID}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+run_cmd "'${SCRIPT_DIR}/check-signing-key.sh' '${KEY_ID}'"
 
 # Export public keyring in both ASCII-armored and binary formats
 run_cmd "gpg --armor --export '${KEY_ID}'" > "${OUT_DIR}/aftertalk-archive-keyring.asc"
@@ -238,11 +240,11 @@ EOF
   cp "$pkg_file" "${arch_out}/${pkg_base}"
   cp "${pkg_file}.sig" "${arch_out}/${pkg_base}.sig"
 
-  # Stage repo-add in a builder-owned directory so existing DB files (if pulled from R2)
-  # can be updated and GPG-signed cleanly.
+  # Run repo-add in a builder-owned directory. The database is always a new one: Pacman keeps only
+  # the newest version of a package in it, which is the one built above.
   db_work="${WORK_DIR}/db-${arch}"
   mkdir -p "$db_work"
-  cp -a "${arch_out}/." "$db_work/"
+  cp "${arch_out}/${pkg_base}" "${arch_out}/${pkg_base}.sig" "$db_work/"
   if [[ "$RUN_AS_BUILDER" -eq 1 ]]; then
     chown -R builder:builder "$db_work"
   fi
