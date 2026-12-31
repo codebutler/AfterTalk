@@ -171,6 +171,42 @@ struct NATAndGatewayRobustnessTests {
         try await server.close()
     }
 
+    /// Mac OS 8.1 loses most of a burst that fills its window. One segment per retransmission timer
+    /// (RFC 5681 sections 3.1 and 3.2, RFC 6582) would take minutes for this transfer.
+    @Test("Lost segments are sent again without waiting for a timer each time")
+    func lossRecovery() async throws {
+        let message = Data((0..<200_000).map { UInt8(truncatingIfNeeded: $0 / 7) })
+        let (server, port) = try await tcpServer(greeting: message)
+        let harness = await Harness(ports: [port])
+
+        await harness.sendTCP(to: port, [.syn], seq: 100, window: 32_768)
+        let synAck = try #require(try await harness.nextTCP())
+        var expected = synAck.sequenceNumber &+ 1
+        await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected, window: 32_768)
+
+        // This Mac keeps no segments that arrive after a gap.
+        var received = Data()
+        var highest = expected
+        var fresh = 0
+        let deadline = ContinuousClock.now + .seconds(20)
+        while received.count < message.count, ContinuousClock.now < deadline {
+            let segment = try #require(try await harness.nextTCP())
+            if Int32(bitPattern: segment.sequenceNumber &- highest) >= 0 {
+                highest = segment.sequenceNumber &+ UInt32(segment.payload.count)
+                fresh += 1
+                if fresh.isMultiple(of: 20) { continue }
+            }
+            if segment.sequenceNumber == expected {
+                received += segment.payload
+                expected &+= UInt32(segment.payload.count)
+            }
+            await harness.sendTCP(to: port, [.ack], seq: 101, ack: expected, window: 32_768)
+        }
+        #expect(received == message)
+        await harness.nat.stop()
+        try await server.close()
+    }
+
     @Test("A host that does not read closes the window offered to the Mac, and reopens it")
     func hostBackpressure() async throws {
         let accepted = Locked<(any Channel)?>(nil)

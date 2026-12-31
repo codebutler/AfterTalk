@@ -605,6 +605,10 @@ var packageTargets: [Target] = [
             "AppleTalkP2P", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOWebSocket", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ]
     ),
     .testTarget(

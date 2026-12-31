@@ -286,6 +286,61 @@ public actor UserspaceNATEngine {
         var probeInterval = UserspaceNATEngine.tcpProbeBase
         var unansweredProbes = 0
 
+        // Congestion control (RFC 5681, RFC 6582). A Mac offers a window of many segments and then
+        // drops part of a burst that fills it, so what it takes has to be found out.
+        /// Bytes that may be unacknowledged at once, however large the Mac's window is.
+        var congestionWindow = 0
+        /// Below this, the congestion window grows by a segment for every acknowledgment.
+        var slowStartThreshold = Int.max
+        var duplicateAcks = 0
+        /// While lost data is being sent again: the end of all data sent when the loss was noticed.
+        var recoverySeq: UInt32?
+
+        var bytesInFlight: Int { Int(serverNextSeq &- serverUnackedSeq) }
+
+        /// At most four segments to begin with (RFC 5681 section 3.1).
+        var initialCongestionWindow: Int { min(4 * Int(effectiveMSS), max(2 * Int(effectiveMSS), 4380)) }
+
+        /// Data was lost: send at half the speed once it has arrived (RFC 5681 section 3.1, equation 4).
+        mutating func noteLoss(window: Int) {
+            if recoverySeq == nil {
+                slowStartThreshold = max(bytesInFlight / 2, 2 * Int(effectiveMSS))
+            }
+            congestionWindow = window
+            recoverySeq = serverNextSeq
+        }
+
+        /// Counts an acknowledgment. Returns whether the oldest unacknowledged segment is lost and
+        /// has to go out again now rather than when its timer runs out.
+        mutating func noteAcknowledgment(from old: UInt32, to new: UInt32, isDuplicate: Bool) -> Bool {
+            let mss = Int(effectiveMSS)
+            if congestionWindow == 0 { congestionWindow = initialCongestionWindow }
+            guard new != old else {
+                guard isDuplicate, recoverySeq == nil else { return false }
+                duplicateAcks += 1
+                // Fast retransmit (RFC 5681 section 3.2).
+                guard duplicateAcks == 3 else { return false }
+                noteLoss(window: max(bytesInFlight / 2, 2 * mss))
+                return true
+            }
+            duplicateAcks = 0
+            if let end = recoverySeq {
+                if Int32(bitPattern: new &- end) >= 0 {
+                    recoverySeq = nil
+                    congestionWindow = slowStartThreshold
+                    return false
+                }
+                // A partial acknowledgment: the next segment was lost too (RFC 6582 section 3.2, step 3).
+                return !unacked.isEmpty
+            }
+            let acknowledged = Int(new &- old)
+            congestionWindow += congestionWindow < slowStartThreshold
+                ? min(acknowledged, mss)
+                : max(1, mss * mss / max(congestionWindow, 1))
+            congestionWindow = min(congestionWindow, Int(UInt16.max))
+            return false
+        }
+
         /// Room left for data from the Mac. Unsent bytes count against it so that a slow server
         /// slows the Mac down instead of filling memory (RFC 9293 section 3.8.6).
         var receiveWindow: UInt16 {
@@ -972,16 +1027,25 @@ public actor UserspaceNATEngine {
         }
 
         flow.lastActivity = Date()
+        var lostSegment: UnackedSegment?
 
         // Process ACK number (handles 32-bit modular wraparound).
         if tcp.flags.contains(.ack) {
             let ackNum = tcp.acknowledgmentNumber
             if seqLessOrEqual(flow.serverUnackedSeq, ackNum) && seqLessOrEqual(ackNum, flow.serverNextSeq) {
+                // RFC 5681 section 2: a duplicate carries no data and leaves the window as it was.
+                let isDuplicate = tcp.payload.isEmpty && !tcp.flags.contains(.fin)
+                    && tcp.windowSize == flow.peerWindow && !flow.unacked.isEmpty
+                let previous = flow.serverUnackedSeq
                 flow.serverUnackedSeq = ackNum
                 flow.unacked.removeAll { seg in
                     seqLessOrEqual(seg.endSequence, ackNum)
                 }
                 flow.peerWindow = tcp.windowSize
+                if flow.noteAcknowledgment(from: previous, to: ackNum, isDuplicate: isDuplicate), flow.peerWindow > 0 {
+                    flow.unacked[0].sentAt = Date()
+                    lostSegment = flow.unacked[0]
+                }
 
                 // The Mac answers, so nothing sent so far counts towards giving up on it. It may
                 // keep its window closed for as long as it likes (RFC 1122 section 4.2.2.17).
@@ -1005,6 +1069,18 @@ public actor UserspaceNATEngine {
                 await teardownTCPFlow(key: key, sendRSTToMac: false)
                 return
             }
+        }
+
+        if let lostSegment {
+            emitTCPPacketSync(
+                key: key,
+                sequence: lostSegment.sequence,
+                acknowledgment: flow.clientNextSeq,
+                flags: lostSegment.flags,
+                window: flow.receiveWindow,
+                options: lostSegment.options,
+                payload: lostSegment.payload
+            )
         }
 
         // Process inbound payload from Mac -> Host NIO channel.
@@ -1312,8 +1388,8 @@ public actor UserspaceNATEngine {
         }
 
         var packetsToEmit: [(seq: UInt32, ack: UInt32, flags: TCPFlags, payload: Data)] = []
-        let inFlight = Int(flow.serverNextSeq &- flow.serverUnackedSeq)
-        var availableWindow = max(0, Int(flow.peerWindow) - inFlight)
+        if flow.congestionWindow == 0 { flow.congestionWindow = flow.initialCongestionWindow }
+        var availableWindow = max(0, min(Int(flow.peerWindow), flow.congestionWindow) - flow.bytesInFlight)
 
         while !flow.sendBuffer.isEmpty && availableWindow > 0 {
             let wanted = min(flow.sendBuffer.count, Int(flow.effectiveMSS))
@@ -1525,6 +1601,7 @@ public actor UserspaceNATEngine {
                     oldest.retries += 1
                     oldest.sentAt = now
                     flow.unacked[0] = oldest
+                    flow.noteLoss(window: Int(flow.effectiveMSS)) // RFC 5681 section 3.1
                     tcpFlows[key] = flow
                     toRetransmit.append((key, oldest, flow.clientNextSeq))
                 }

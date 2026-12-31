@@ -350,6 +350,10 @@ public struct VirtualLaserWriterState: Sendable {
                 for val in stack.reversed() {
                     output += (tok == "pstack" ? val.formattedDoubleEqual : val.formattedEqual) + "\r"
                 }
+            case ")":
+                // Unmatched `)`: PostScript stops with `syntaxerror` (PLRM 3rd Ed. §3.2.2, §8.2).
+                output += "%%[ Error: syntaxerror; OffendingCommand: ) ]%%\r"
+                return output
             default:
                 if tok.hasPrefix("(") && tok.hasSuffix(")") {
                     stack.append(.string(LaserWriterPostScriptBuilder.unquotePostScriptValue(tok)))
@@ -446,9 +450,13 @@ public struct VirtualLaserWriterState: Sendable {
                 }
                 idx = source.index(after: idx)
             }
-            if idx > start {
-                tokens.append(String(source[start..<idx]))
+            if idx == start {
+                // Only a `)` with no `(` before it stops here with nothing taken: every other
+                // delimiter was handled above. Make it a token of its own (the evaluator reports
+                // the syntax error), so that every pass of this loop moves forward.
+                idx = source.index(after: idx)
             }
+            tokens.append(String(source[start..<idx]))
         }
         return tokens
     }

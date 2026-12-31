@@ -334,6 +334,13 @@ extern "C" bool PlatinumIsWindowActive(void)
     return false;
 }
 
+extern "C" bool PlatinumIsWindowUnderPointer(const char* name)
+{
+    const ImGuiContext* g = ImGui::GetCurrentContext();
+    const ImGuiWindow* window = name ? ImGui::FindWindowByName(name) : NULL;
+    return window != NULL && g->HoveredWindow != NULL && g->HoveredWindow->RootWindow == window->RootWindow;
+}
+
 extern "C" void PlatinumSetColorScheme(
     uint8_t c0r, uint8_t c0g, uint8_t c0b,
     uint8_t c1r, uint8_t c1g, uint8_t c1b,
