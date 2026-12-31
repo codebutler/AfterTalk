@@ -63,6 +63,19 @@ public enum BrowserProxyExchange {
         endpoint.withScheme("https", port: endpoint.port == 80 ? 443 : endpoint.port)
     }
 
+    /// `request` in a form that may go unencrypted to a server that is known to use HTTPS: without
+    /// cookies, passwords and the address of the page before it. `nil` for a form or an address with
+    /// a query, which can hold what the user typed on an `https://` page.
+    public static func withoutPrivateData(_ request: HTTPRequest) -> HTTPRequest? {
+        guard request.method == "GET" || request.method == "HEAD",
+              request.body.isEmpty, !request.target.contains("?") else { return nil }
+        let privateNames: Set = ["cookie", "authorization", "referer"]
+        return HTTPRequest(
+            method: request.method, target: request.target, version: request.version,
+            headers: request.headers.filter { !privateNames.contains($0.name.lowercased()) }
+        )
+    }
+
     /// Undoes compression and makes a response usable for a browser that has no TLS: links and
     /// redirects lead to `http://`, and cookies are not marked `Secure` (RFC 6265 §4.1.2.5).
     public static func clientResponse(

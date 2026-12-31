@@ -972,8 +972,15 @@ actor WASIRetroHTTPProxy {
 
         let canRepeat = request.method == "GET" || request.method == "HEAD"
         let authority = BrowserProxyExchange.authority(of: endpoint)
+        var request = request
         if endpoint.scheme == "http", secureAuthorities.contains(authority) {
-            return try await Self.fetchWithBrowser(request, url: BrowserProxyExchange.secureEquivalent(of: endpoint))
+            do {
+                return try await Self.fetchWithBrowser(request, url: BrowserProxyExchange.secureEquivalent(of: endpoint))
+            } catch {
+                // The server may have this page on `http://` only. Ask there, but without private data.
+                guard let plain = BrowserProxyExchange.withoutPrivateData(request) else { throw error }
+                request = plain
+            }
         }
         if endpoint.scheme == "http" {
             do {

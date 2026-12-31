@@ -473,7 +473,8 @@ private struct BrowserDesktopScene: Scene {
                         stagedURLs.append(url)
                     }
                 }
-                if !stagedURLs.isEmpty,
+                // The map does not know what covers it, so a node behind another window is ruled out here.
+                if !stagedURLs.isEmpty, UI.isPointerOverWindow(key: AfterTalkWindowID.main),
                    appState.handleExternalFileDropOnNetworkMap(urls: stagedURLs, windowKey: nil, position: firstPos) {
                     // Handled by the Network Map node under the pointer.
                     WASIBrowserFilePicker.shared.retire(URL(fileURLWithPath: dropBatchDir, isDirectory: true))

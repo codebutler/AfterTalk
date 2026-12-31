@@ -143,4 +143,17 @@ struct BrowserProxyExchangeTests {
         #expect(BrowserProxyExchange.secureEquivalent(of: try parse("http://a.example:8443/x")).absoluteURLString
             == "https://a.example:8443/x")
     }
+
+    @Test("A page of an HTTPS server is asked for unencrypted only without private data")
+    func withoutPrivateData() throws {
+        let page = HTTPRequest(method: "GET", target: "http://a.example/x", headers: [
+            ("Host", "a.example"), ("COOKIE", "a=b"), ("Authorization", "Basic eA=="), ("Referer", "http://a.example/?token=1"),
+        ])
+        #expect(BrowserProxyExchange.withoutPrivateData(page)
+            == HTTPRequest(method: "GET", target: "http://a.example/x", headers: [("Host", "a.example")]))
+        #expect(BrowserProxyExchange.withoutPrivateData(HTTPRequest(method: "GET", target: "http://a.example/?q=1")) == nil)
+        #expect(BrowserProxyExchange.withoutPrivateData(
+            HTTPRequest(method: "POST", target: "http://a.example/x", body: Data("pw=1".utf8))
+        ) == nil)
+    }
 }
