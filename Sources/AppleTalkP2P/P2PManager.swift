@@ -144,9 +144,8 @@ public actor P2PManager {
     var subscribedTopics: Set<String> = []
     /// Peers whose keys are being looked for, by the topic of their key card.
     var keyRequests: [String: String] = [:]
-    var lastKeyCardPublishAt: ContinuousClock.Instant?
-    /// Relays connected when that was last checked.
-    var keyCardRelayCount = 0
+    /// When this node publishes its own keys.
+    var keyCardSchedule = KeyCardSchedule()
     /// Bumped on every start and stop, see `SessionGeneration`.
     var lifecycleGeneration: UInt64 = 0
     var eventLoopTask: Task<Void, Never>?

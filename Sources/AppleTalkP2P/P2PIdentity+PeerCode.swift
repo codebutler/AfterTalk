@@ -14,7 +14,7 @@ extension NodeIdentity {
 
     /// Bech32 peer code (`aft1...`) of a 32-byte peer ID. The keys that belong to it come from the
     /// peer's key card (`docs/P2P_PROTOCOL.md` §3.2.1).
-    static func peerCode(for id: Data) -> String {
+    public static func peerCode(for id: Data) -> String {
         Bech32.encode(hrp: "aft", data: Data([peerCodeFormat]) + id)
     }
 

@@ -2,16 +2,17 @@
 // AppleTalkP2PTests
 //
 // Comprehensive unit + integration + full E2E test suite for AfterTalk P2P Trusted Peers:
-// - NodeIdentity (Ed25519 + X25519, Bech32 `aft1...`, invite URI, fingerprint, backup/restore, BIP-340 Schnorr, NIP-13 PoW)
+// - NodeIdentity (Bech32 `aft1...`, invite URI, fingerprint, backup/restore, BIP-340 Schnorr)
 // - TrustStore (requests, ignore 24h cooldown, blocklist, one-time invite auto-approval & burn, mutual auto-approval, per-share ACLs)
 // - NetworkNumberRemapper (identity pass-through, collision alias allocation, bidirectional DDP + checksum + NBP tuple rewriting)
 // - AppleTalkRouter hot-plug (`attachPort`/`detachPort`) & strict pairwise P2P transit isolation
 // - AFPServer per-peer ACL enforcement (`Hidden` omitted from FPGetSrvrParms, `Read-Only` write refusal, `disconnectPeer`)
 // - STUN RFC 5389 packet encode/decode + WebRTCDataChannelTransport (libdatachannel) real localhost loopback
-// - Cross-language Swift <-> JS golden vectors (NodeIdentity, SignedDirectoryCard, SignedInboxMessage, PairwiseSignalMessage, BIP-340)
+// - Cross-language Swift <-> JS golden vectors (NodeIdentity, BIP-340); those of messages are in HybridCryptoTests
 // - Full End-to-End P2P Trust + Offline Inbox + NBP/AFP + Live Revocation loopback
 
 import Foundation
+import HybridCrypto
 import Testing
 import Crypto
 import AppleTalkCore
@@ -36,32 +37,14 @@ struct P2PIdentityTests {
 
         let parsedCode = try NodeIdentity.parsePeerReference(id.peerCode)
         #expect(parsedCode.peerID == id.peerID)
-        #expect(parsedCode.signingPublicKey == id.signingPublicKey)
-        #expect(parsedCode.encryptionPublicKey == id.encryptionPublicKey)
+        #expect(parsedCode.isPeerCode)
         #expect(parsedCode.inviteToken == nil)
 
         let invite = id.inviteURI(token: "deadbeef1234", displayName: "Alice's Mac")
         let parsedInvite = try NodeIdentity.parsePeerReference(invite)
         #expect(parsedInvite.peerID == id.peerID)
-        #expect(parsedInvite.encryptionPublicKey == id.encryptionPublicKey)
         #expect(parsedInvite.inviteToken == "deadbeef1234")
         #expect(parsedInvite.displayNameHint == "Alice's Mac")
-    }
-
-    @Test("X25519 sealed inbox round-trip & wrong-recipient rejection")
-    func sealedInboxEncryption() throws {
-        let bob = try NodeIdentity()
-        let eve = try NodeIdentity()
-
-        let secret = Data("Hey Bob, it's Alice from 68kMLA!".utf8)
-        let sealed = try NodeIdentity.seal(plaintext: secret, toRecipientEncryptionKey: bob.encryptionPublicKey)
-        let opened = try bob.unseal(sealed)
-        #expect(opened == secret)
-
-        // Eve cannot decrypt Bob's sealed inbox message
-        #expect(throws: (any Error).self) {
-            _ = try eve.unseal(sealed)
-        }
     }
 
     @Test("Passphrase-protected identity backup export/import")
@@ -76,14 +59,6 @@ struct P2PIdentityTests {
         #expect(throws: P2PIdentityError.self) {
             _ = try NodeIdentity.importEncryptedBackup(backup, passphrase: "wrong-password")
         }
-    }
-
-    @Test("NIP-13 Proof-of-Work mining & verification")
-    func nip13PoWRoundTrip() {
-        let payload = Data("dir|1|alice|zone".utf8)
-        let nonce = NIP13PoW.mine(payload: payload, difficulty: 10)
-        #expect(NIP13PoW.verify(payload: payload, nonce: nonce, difficulty: 10))
-        #expect(!NIP13PoW.verify(payload: Data("tampered".utf8), nonce: nonce, difficulty: 10))
     }
 
     @Test("BIP-340 secp256k1 Nostr NIP-01 signed event frame")
@@ -118,10 +93,10 @@ struct P2PIdentityTests {
         #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "---z!g1c") == "AfterTalk-1C00")
         #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "xyz") == "AfterTalk-0000")
 
-        // Golden seed 0x07 * 32 -> fingerprint "FE81-2C12"
+        // Golden seed 0x07 * 32 -> fingerprint "BBE8-1F10"
         let golden = try NodeIdentity(seed: Data(repeating: 0x07, count: 32))
-        #expect(golden.fingerprint == "FE81-2C12")
-        #expect(golden.defaultBrowserDisplayName == "AfterTalk-FE81")
+        #expect(golden.fingerprint == "BBE8-1F10")
+        #expect(golden.defaultBrowserDisplayName == "AfterTalk-BBE8")
         #expect(golden.defaultBrowserDisplayName == NodeIdentity.defaultBrowserDisplayName(fingerprint: golden.fingerprint))
 
         // Verify strict ASCII format, exact 14-byte length (<= 31-byte NBP/AFP limit), and uniqueness.
@@ -155,9 +130,9 @@ struct TrustStoreTests {
         let mallory = try NodeIdentity()
 
         // 1. Standard incoming request queues cleanly
+        store.rememberKeys(alice.keys.publicKeys)
         let d1 = store.recordIncomingRequest(
             peerID: alice.peerID,
-            encryptionPublicKeyHex: alice.encryptionPublicKey.p2pHexString,
             displayName: "Alice's Mac",
             zoneName: "Alice's Lab",
             note: "Hi!",
@@ -174,9 +149,9 @@ struct TrustStoreTests {
         // 2. Ignore applies 24h cooldown
         store.ignoreIncoming(peerID: alice.peerID, cooldown: 3600)
         #expect(store.incomingRequests.isEmpty)
+        store.rememberKeys(alice.keys.publicKeys)
         let d2 = store.recordIncomingRequest(
             peerID: alice.peerID,
-            encryptionPublicKeyHex: alice.encryptionPublicKey.p2pHexString,
             displayName: "Alice's Mac",
             zoneName: "Alice's Lab",
             note: "Retry",
@@ -190,9 +165,9 @@ struct TrustStoreTests {
             permissions: PeerPermissions(allowAppleShare: true, allowPrinting: true, allowRouterBridge: true),
             shareOverrides: ["Drop Box": .readWrite]
         )
+        store.rememberKeys(bob.keys.publicKeys)
         let dBob = store.recordIncomingRequest(
             peerID: bob.peerID,
-            encryptionPublicKeyHex: bob.encryptionPublicKey.p2pHexString,
             displayName: "Bob's PowerMac",
             zoneName: "Bob",
             note: "",
@@ -209,9 +184,9 @@ struct TrustStoreTests {
         #expect(store.isTrusted(bob.peerID))
 
         // Token is burned — Mallory replaying the same token cannot auto-approve
+        store.rememberKeys(mallory.keys.publicKeys)
         let dMallory = store.recordIncomingRequest(
             peerID: mallory.peerID,
-            encryptionPublicKeyHex: mallory.encryptionPublicKey.p2pHexString,
             displayName: "Mallory",
             zoneName: "",
             note: "",
@@ -224,9 +199,9 @@ struct TrustStoreTests {
         // 4. Blocking permanently rejects
         store.blockPeer(peerID: mallory.peerID, displayName: "Mallory")
         #expect(store.isBlocked(mallory.peerID))
+        store.rememberKeys(mallory.keys.publicKeys)
         let dBlocked = store.recordIncomingRequest(
             peerID: mallory.peerID,
-            encryptionPublicKeyHex: mallory.encryptionPublicKey.p2pHexString,
             displayName: "Mallory",
             zoneName: "",
             note: "",
@@ -246,9 +221,9 @@ struct TrustStoreTests {
             permissions: PeerPermissions(allowAppleShare: true),
             shareOverrides: ["Private": .readWrite, "Archive": .hidden]
         )
+        store.rememberKeys(alice.keys.publicKeys)
         _ = store.recordIncomingRequest(
             peerID: alice.peerID,
-            encryptionPublicKeyHex: alice.encryptionPublicKey.p2pHexString,
             displayName: "Alice",
             zoneName: "Lab",
             note: "",
@@ -277,7 +252,7 @@ struct TrustStoreTests {
         let kept = url.appendingPathExtension("unreadable")
         defer { for file in [url, kept] { try? FileManager.default.removeItem(at: file) } }
         let json = """
-        {"version":1,"trustedPeers":[],"pendingRequests":[],"inviteTokens":[],"ignoredCooldownUntil":{},
+        {"version":2,"trustedPeers":[],"pendingRequests":[],"inviteTokens":[],"ignoredCooldownUntil":{},"peerKeys":{},
          "blockedPeers":[{"peerID":"\(String(repeating: "ab", count: 32))","displayName":"B","blockedAt":750000000}]
         """
         try Data((json + "}").utf8).write(to: url)
@@ -482,6 +457,9 @@ struct PeerTransportTests {
             bindAddress: "127.0.0.1"
         )
 
+        let secrets = SessionSecrets(sharedSecret: SymmetricKey(size: .bits256), transcriptHash: Data())
+        await tA.secure(with: secrets, as: .initiator)
+        await tB.secure(with: secrets, as: .responder)
         do {
             let offerSDP = try await tA.createOfferSDP(gatherTimeoutMs: 1200)
             #expect(offerSDP.contains("m=application"))
@@ -535,59 +513,15 @@ struct PeerTransportTests {
         await tB.close()
     }
 
-    @Test("Cross-language Swift <-> JS golden vectors (NodeIdentity, SignedDirectoryCard, Sealed Inbox, Pairwise Signal, BIP-340)")
+    @Test("Cross-language Swift <-> JS golden vectors (NodeIdentity, BIP-340)")
     func crossLanguageGoldenVectors() throws {
         // Seed = 32 bytes of 0x07 (verified identically in scripts/wasm/demo/p2p-nostr.test.mjs)
         let alice = try NodeIdentity(seed: Data(repeating: 0x07, count: 32))
-        let bob = try NodeIdentity(seed: Data(repeating: 0x11, count: 32))
 
-        #expect(alice.peerID == "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c")
-        #expect(alice.encryptionPublicKey.p2pHexString == "bc4633967198cd9bc70812b93977bcd444c0a5db1bff5978fa1e78552e995403")
-        #expect(alice.peerCode == "aft1af9xcclzn3fq40h42pa3xtk9lx25wa4wh6l8hyjzrm4xj9zx6gktc33njece3nvmcuyp9wfew77dg3xq5hd3hl6e0rapu7z496v4gqcfyrukf")
-        #expect(alice.fingerprint == "FE81-2C12")
-        #expect(alice.defaultVirtualNetwork == 44644)
-
-        // Pairwise ECDH key symmetry & deterministic digest
-        let kAB = try alice.derivePairwiseKey(peerEncryptionPublicKey: bob.encryptionPublicKey)
-        let kBA = try bob.derivePairwiseKey(peerEncryptionPublicKey: alice.encryptionPublicKey)
-        let kABHex = kAB.withUnsafeBytes { Data($0).p2pHexString }
-        let kBAHex = kBA.withUnsafeBytes { Data($0).p2pHexString }
-        #expect(kABHex == kBAHex)
-
-        // SignedDirectoryCard deterministic signature & verification
-        let fixedDate = Date(timeIntervalSince1970: 1_735_387_200)
-        let card = try SignedDirectoryCard(
-            identity: alice,
-            displayName: "Alice Golden",
-            zoneName: "GoldenZone",
-            note: "Cross-lang vector",
-            accessMode: "public",
-            services: ["LaserWriter", "AppleShare"],
-            powDifficulty: 8,
-            now: fixedDate
-        )
-        #expect(card.verify(minPowDifficulty: 8, maxAgeSeconds: 60, now: fixedDate))
-
-        // SignedInboxMessage + X25519 seal/unseal round-trip
-        let inboxMsg = try SignedInboxMessage(
-            kind: .trustRequest,
-            identity: alice,
-            recipientPeerID: bob.peerID,
-            displayName: "Alice Golden",
-            zoneName: "GoldenZone",
-            note: "Hello Bob from Swift!",
-            inviteToken: nil,
-            powDifficulty: 8,
-            now: fixedDate
-        )
-        #expect(inboxMsg.verify(recipientPeerID: bob.peerID, minRequestPowDifficulty: 8, now: fixedDate))
-        let sealed = try NodeIdentity.seal(
-            plaintext: try JSONEncoder().encode(inboxMsg),
-            toRecipientEncryptionKey: bob.encryptionPublicKey
-        )
-        let unsealed = try bob.unseal(sealed)
-        let decodedInbox = try JSONDecoder().decode(SignedInboxMessage.self, from: unsealed)
-        #expect(decodedInbox == inboxMsg)
+        #expect(alice.peerID == "2906c0c1af3820f658a56acfa75c0c00891c669ad8ea68ad64adcfb025cf42f2")
+        #expect(alice.peerCode == "aft1qy5sdsxp4uuzpajc544vlf6upsqgj8rxntvw569dvjkulvp9eap0ycd95my")
+        #expect(alice.fingerprint == "BBE8-1F10")
+        #expect(alice.defaultVirtualNetwork == 44559)
 
         // BIP-340 secp256k1 deterministic x-only pubkey & Schnorr signature
         let sec = Data(repeating: 0x03, count: 32)

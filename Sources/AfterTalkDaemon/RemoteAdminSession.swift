@@ -9,6 +9,7 @@
 #if !os(WASI)
 
 public import Foundation
+import HybridCrypto
 import Logging
 public import AppleTalkP2P
 import NIOCore
@@ -20,6 +21,8 @@ import NIOPosix
 /// and Plane 2 (multiplexed binary tunnel) frames.
 public protocol AdminFrameTransport: Sendable {
     var incomingFrames: AsyncStream<Data> { get }
+    /// Largest frame that ``sendFrame(_:)`` accepts.
+    var maximumFrameByteCount: Int { get }
     func sendFrame(_ data: Data) async throws
     func close() async
     /// Tells the transport that the session has read a frame of this size.
@@ -29,6 +32,8 @@ public protocol AdminFrameTransport: Sendable {
 }
 
 extension AdminFrameTransport {
+    /// Both sides refuse longer frames on sockets.
+    public var maximumFrameByteCount: Int { 16 * 1024 * 1024 }
     public func frameConsumed(byteCount: Int) {}
     public func sessionAuthenticated() {}
 }
@@ -46,6 +51,9 @@ public struct PeerAdminChannelAdapter: AdminFrameTransport, Sendable {
     public var incomingFrames: AsyncStream<Data> {
         link.incomingAdmin
     }
+
+    /// `max-message-size` (RFC 8841 section 6) that AfterTalk and browsers offer.
+    public var maximumFrameByteCount: Int { 256 * 1024 }
 
     public func sendFrame(_ data: Data) async throws {
         try await link.sendAdmin(data)
@@ -170,8 +178,6 @@ public actor RemoteAdminDispatcher {
     private var pendingHandshakes = 0
     private var revocationWatchdog: Task<Void, Never>?
     private let revocationCheckInterval: Duration
-    /// Nonces of accepted signed HTTP requests, with the time after which they may be forgotten.
-    private var usedRequestNonces: [Data: Date] = [:]
     private let logger = Logger(label: "com.codebutler.aftertalk.daemon.admin")
 
     public init(
@@ -198,7 +204,7 @@ public actor RemoteAdminDispatcher {
 
     /// One authenticated admin connection.
     private struct LiveSession {
-        let publicKeyHex: String
+        let peerID: String
         let role: AdminRole
         let close: @Sendable () async -> Void
     }
@@ -223,13 +229,13 @@ public actor RemoteAdminDispatcher {
     ///
     /// - Parameter close: Closes the connection and with it every tunnel inside it.
     func registerSession(
-        publicKeyHex: String,
+        peerID: String,
         role: AdminRole,
         close: @escaping @Sendable () async -> Void
     ) -> UUID? {
         guard sessions.count < Self.maximumSessions else { return nil }
         let id = UUID()
-        sessions[id] = LiveSession(publicKeyHex: publicKeyHex, role: role, close: close)
+        sessions[id] = LiveSession(peerID: peerID, role: role, close: close)
         startRevocationWatchdog()
         return id
     }
@@ -241,7 +247,7 @@ public actor RemoteAdminDispatcher {
     /// Whether the session may still act with the role that it authenticated with.
     func isSessionAuthorized(_ id: UUID) -> Bool {
         guard let session = sessions[id] else { return false }
-        return currentRole(of: session.publicKeyHex) == session.role
+        return currentRole(of: session.peerID) == session.role
     }
 
     /// Whether an unknown client could currently pair.
@@ -256,7 +262,7 @@ public actor RemoteAdminDispatcher {
     private func endUnauthorizedSessions() {
         for (id, session) in sessions where !isSessionAuthorized(id) {
             sessions.removeValue(forKey: id)
-            logger.notice("Closing admin session of \(session.publicKeyHex.prefix(12)): its key was revoked, its role changed, or Remote Management was switched off.")
+            logger.notice("Closing admin session of \(session.peerID.prefix(12)): its key was revoked, its role changed, or Remote Management was switched off.")
             Task {
                 // Lets the reply to a client that revoked its own key go out first. The session
                 // is already refused everything else.
@@ -286,21 +292,6 @@ public actor RemoteAdminDispatcher {
             return false
         }
         await syncRemoteManagementFromDisk()
-        return true
-    }
-
-    // MARK: Signed HTTP Requests
-
-    /// Records the nonce of a signed HTTP request. Returns `false` when it was used before.
-    func consumeRequestNonce(_ nonce: Data, validUntil: Date) -> Bool {
-        let now = Date()
-        if usedRequestNonces.count >= 1024 {
-            usedRequestNonces = usedRequestNonces.filter { $0.value > now }
-        }
-        // A full table means thousands of requests within the time window. Refusing is safer
-        // than forgetting nonces that are still valid.
-        guard usedRequestNonces.count < 16_384, usedRequestNonces[nonce] == nil else { return false }
-        usedRequestNonces[nonce] = validUntil
         return true
     }
 
@@ -363,20 +354,17 @@ public actor RemoteAdminDispatcher {
         return result.value
     }
 
-    /// Verifies and burns a single-use pairing request, persisting the newly authorized admin key.
+    /// Verifies and burns a single-use invite and stores the client that proved to have it.
     ///
-    /// - Parameter sessionTranscript: Transcript hash of the handshake that carried the request.
-    public func handlePairingRequest(
-        _ request: AdminPairingRequest,
-        sessionTranscript: Data
+    /// - Parameter transcriptHash: Transcript hash of the handshake that carried the proof.
+    func handlePairing(
+        clientID: Data, clientLabel: String, pairingProof: Data, transcriptHash: Data
     ) async throws -> AdminPairingResult {
         let identity = daemonIdentity
         var result = try await editConfig { config in
             try AdminPairingAuthority.verifyAndConsumePairing(
-                request: request,
-                daemonIdentity: identity,
-                config: &config,
-                sessionTranscript: sessionTranscript
+                clientID: clientID, clientLabel: clientLabel, pairingProof: pairingProof,
+                transcriptHash: transcriptHash, daemonIdentity: identity, config: &config
             )
         }
         result.hostName = configSnapshot.hostName
@@ -386,7 +374,7 @@ public actor RemoteAdminDispatcher {
 
     /// Authorizes a peer ID against `configSnapshot.remoteManagement.authorizedAdmins`.
     ///
-    /// Pass only a key that the peer has proved to hold.
+    /// Pass only the ID of a peer that has proved to hold its keys.
     public func roleForPeer(_ peerID: String) async -> AdminRole? {
         await syncRemoteManagementFromDisk()
         return currentRole(of: peerID)
@@ -694,32 +682,12 @@ public actor RemoteAdminClient {
 
 // MARK: - Local Length-Prefixed Admin Socket Server & Client (Real Subprocess / Loopback P2P Pairing & RPC)
 
-/// Length-prefixed TCP/loopback admin transport used for direct local/LAN pairing
-/// & real multi-process testing (4-byte big-endian length + frame bytes).
-///
-/// Both sides first run the handshake in AdminHandshake.swift. This type is its frame 3: the
-/// client's proof, either `.pair` (which burns the single-use `aftadmin1...` key) or `.auth`
-/// with an already paired Ed25519 key. After the ``AdminDirectHandshakeAck`` the connection
-/// carries the usual Plane 1 CBOR + Plane 2 binary-tunnel frames.
-public enum AdminDirectHandshake: Codable, Equatable, Sendable {
-    case pair(AdminPairingRequest)
-    case auth(clientPeerID: String, clientPublicKeyHex: String, nonce: Data, signature: Data)
-}
-
-public enum AdminDirectHandshakeAck: Codable, Equatable, Sendable {
-    case accepted(
-        hostName: String,
-        hostID: String,
-        daemonPeerID: String,
-        role: AdminRole,
-        pairingResult: AdminPairingResult?
-    )
-    case rejected(String)
-}
-
 /// SwiftNIO non-blocking length-prefixed framing server exposing ``RemoteAdminDispatcher``
 /// and a per-session ``BinaryTunnelMultiplexer`` on a local TCP endpoint (never blocks
 /// Swift's cooperative thread pool).
+///
+/// Each frame has a 4-byte big-endian length before it. After the handshake in AdminHandshake.swift
+/// the connection carries encrypted Plane 1 CBOR and Plane 2 binary-tunnel frames.
 public actor LocalAdminControlServer {
     public typealias TunnelOpenHandler = @Sendable (BinaryTunnelChannel, BinaryTunnelOpenRequest, AdminRole) async -> BinaryTunnelOpenAck
 
@@ -798,15 +766,13 @@ public actor LocalAdminControlServer {
     /// Runs one admin connection: handshake, then control and tunnel frames until it closes.
     ///
     /// - Parameters:
-    ///   - channelBinding: Name of the secure channel under `transport` (``AdminChannelBinding``).
-    ///   - requiredClientKeyHex: When set, the only client key that may authenticate.
+    ///   - requiredClientID: When set, the only peer ID that may authenticate.
     ///   - handshakeTimeout: Time after which a connection that has not authenticated is closed.
     internal static func runAdminSession(
         transport: any AdminFrameTransport,
         dispatcher: RemoteAdminDispatcher,
         daemonIdentity: NodeIdentity,
-        channelBinding: String = AdminChannelBinding.none,
-        requiredClientKeyHex: String? = nil,
+        requiredClientID: String? = nil,
         handshakeTimeout: Duration = .seconds(15),
         onOpenTunnelChannel: TunnelOpenHandler?
     ) async {
@@ -820,25 +786,20 @@ public actor LocalAdminControlServer {
         }
 
         var iterator = transport.incomingFrames.makeAsyncIterator()
-        let client: AdminServerHandshake.AuthenticatedClient
+        var client: AdminServerHandshake.AuthenticatedClient
         do {
             client = try await AdminServerHandshake.authenticate(
                 frames: &iterator,
                 transport: transport,
                 dispatcher: dispatcher,
                 daemonIdentity: daemonIdentity,
-                channelBinding: channelBinding,
-                requiredClientKeyHex: requiredClientKeyHex
+                requiredClientID: requiredClientID
             )
             watchdog.cancel()
             await dispatcher.endHandshake()
         } catch {
             watchdog.cancel()
             await dispatcher.endHandshake()
-            let rejection = AdminDirectHandshakeAck.rejected(error.localizedDescription)
-            if let frame = try? CBORCodableEncoder().encode(rejection) {
-                try? await transport.sendFrame(frame)
-            }
             await transport.close()
             return
         }
@@ -846,21 +807,22 @@ public actor LocalAdminControlServer {
         // Registered before the acknowledgement, so there is no moment in which the client can
         // act but a revocation would miss it.
         let role = client.role
+        let sender = client.sender
         guard let sessionID = await dispatcher.registerSession(
-            publicKeyHex: client.publicKeyHex,
+            peerID: client.peerID,
             role: role,
             close: { await transport.close() }
         ) else {
-            let rejection = AdminDirectHandshakeAck.rejected("Too many admin sessions are open on this daemon.")
+            let rejection = AdminHandshakeAck.rejected("Too many admin sessions are open on this daemon.")
             if let frame = try? CBORCodableEncoder().encode(rejection) {
-                try? await transport.sendFrame(frame)
+                try? await sender.send(frame)
             }
             await transport.close()
             return
         }
         transport.sessionAuthenticated()
         do {
-            try await transport.sendFrame(try CBORCodableEncoder().encode(client.ack))
+            try await sender.send(CBORCodableEncoder().encode(client.ack))
         } catch {
             await dispatcher.unregisterSession(sessionID)
             await transport.close()
@@ -872,7 +834,7 @@ public actor LocalAdminControlServer {
         let mux = BinaryTunnelMultiplexer(
             isClient: false,
             sendRawFrame: { frame in
-                try await transport.sendFrame(frame)
+                try await sender.send(frame)
             },
             onOpenChannel: { channel, req in
                 guard await dispatcher.isSessionAuthorized(sessionID) else {
@@ -893,8 +855,10 @@ public actor LocalAdminControlServer {
         )
 
         // Dispatch subsequent CBOR control frames and Plane 2 binary tunnel frames.
-        while let frame = await iterator.next() {
-            transport.frameConsumed(byteCount: frame.count)
+        while let record = await iterator.next() {
+            transport.frameConsumed(byteCount: record.count)
+            // An altered, missing or repeated record ends the session.
+            guard let frame = try? client.opener.open(record) else { break }
             guard await dispatcher.isSessionAuthorized(sessionID) else { break }
             guard let kind = AdminWireFraming.peekKind(frame) else { continue }
             switch kind {
@@ -903,7 +867,7 @@ public actor LocalAdminControlServer {
                    case .request(let reqID, let req) = env {
                     let resp = await dispatcher.handle(request: req, role: role)
                     do {
-                        try await transport.sendFrame(try AdminWireFraming.encodeControl(.response(id: reqID, response: resp)))
+                        try await sender.send(try AdminWireFraming.encodeControl(.response(id: reqID, response: resp)))
                     } catch {
                         // A data channel refuses messages over its limit. Without any answer the
                         // client would wait for one.
@@ -911,7 +875,7 @@ public actor LocalAdminControlServer {
                             code: "too_large", message: "The answer could not be sent: \(error.localizedDescription)"
                         )
                         if let out = try? AdminWireFraming.encodeControl(.response(id: reqID, response: failure)) {
-                            try? await transport.sendFrame(out)
+                            try? await sender.send(out)
                         }
                     }
                 }
@@ -926,7 +890,7 @@ public actor LocalAdminControlServer {
 }
 
 /// Connects a client to ``LocalAdminControlServer`` using either a single-use
-/// `aftadmin1...` pairing key or a previously paired Ed25519 `NodeIdentity`.
+/// `aftadmin1...` pairing key or a previously paired `NodeIdentity`.
 public enum LocalAdminControlClientConnector {
 
     public static func connectAndPair(
@@ -935,12 +899,12 @@ public enum LocalAdminControlClientConnector {
         clientIdentity: NodeIdentity,
         clientLabel: String,
         pairingKey: AdminPairingKey
-    ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
+    ) async throws -> (client: RemoteAdminClient, ack: AdminHandshakeAck) {
         try await connect(
             host: host,
             port: port,
             clientIdentity: clientIdentity,
-            daemonPublicKey: pairingKey.daemonPublicKeyBytes,
+            daemonID: pairingKey.daemonID,
             credential: .pairingKey(pairingKey, clientLabel: clientLabel)
         )
     }
@@ -950,15 +914,13 @@ public enum LocalAdminControlClientConnector {
         port: UInt16,
         clientIdentity: NodeIdentity,
         daemonPeerID: String
-    ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
-        guard let daemonPublicKey = resolvePeerPubKey(daemonPeerID) else {
-            throw DaemonError.invalidArgument("Invalid daemon peer ID '\(daemonPeerID)'.")
-        }
+    ) async throws -> (client: RemoteAdminClient, ack: AdminHandshakeAck) {
+        let daemonID = try resolveDaemonID(daemonPeerID)
         return try await connect(
             host: host,
             port: port,
             clientIdentity: clientIdentity,
-            daemonPublicKey: daemonPublicKey,
+            daemonID: daemonID,
             credential: .pairedIdentity
         )
     }
@@ -967,9 +929,9 @@ public enum LocalAdminControlClientConnector {
         host: String,
         port: UInt16,
         clientIdentity: NodeIdentity,
-        daemonPublicKey: Data,
+        daemonID: Data,
         credential: AdminClientHandshake.Credential
-    ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
+    ) async throws -> (client: RemoteAdminClient, ack: AdminHandshakeAck) {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let (rawStream, cont) = AsyncStream.makeStream(of: Data.self)
         let bootstrap = ClientBootstrap(group: group)
@@ -988,20 +950,18 @@ public enum LocalAdminControlClientConnector {
         return try await AdminClientHandshake.establish(
             over: transport,
             clientIdentity: clientIdentity,
-            daemonPublicKey: daemonPublicKey,
-            credential: credential,
-            isExpectedBinding: { $0 == AdminChannelBinding.none }
+            daemonID: daemonID,
+            credential: credential
         )
     }
 
-    internal static func resolvePeerPubKey(_ peerID: String) -> Data? {
-        if let ref = try? NodeIdentity.parsePeerReference(peerID) {
-            return ref.signingPublicKey
+    /// The 32-byte ID in a daemon's peer code (`aft1...`) or hex peer ID.
+    static func resolveDaemonID(_ peerID: String) throws -> Data {
+        guard let reference = try? NodeIdentity.parsePeerReference(peerID),
+              let id = Data(p2pHexString: reference.peerID) else {
+            throw DaemonError.invalidArgument("Invalid daemon peer ID '\(peerID)'.")
         }
-        if let decoded = Bech32.decode(peerID), decoded.hrp == "aft", decoded.data.count >= 32 {
-            return Data(decoded.data.prefix(32))
-        }
-        return decodeHex(peerID).flatMap { $0.count == 32 ? $0 : nil }
+        return id
     }
 }
 
@@ -1096,21 +1056,6 @@ private final class NIOAdminFrameTransport: AdminFrameTransport, @unchecked Send
             try? await ownedGroup.shutdownGracefully()
         }
     }
-}
-
-private func decodeHex(_ hex: String) -> Data? {
-    let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard clean.count % 2 == 0, !clean.isEmpty else { return nil }
-    var out = Data()
-    out.reserveCapacity(clean.count / 2)
-    var idx = clean.startIndex
-    while idx < clean.endIndex {
-        let next = clean.index(idx, offsetBy: 2)
-        guard let b = UInt8(clean[idx..<next], radix: 16) else { return nil }
-        out.append(b)
-        idx = next
-    }
-    return out
 }
 
 #endif

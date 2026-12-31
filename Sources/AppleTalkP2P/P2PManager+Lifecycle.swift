@@ -88,8 +88,6 @@ extension P2PManager {
 
     /// Three times the interval between a peer's cards.
     static let directoryTTLSeconds: TimeInterval = 540
-    /// How often the own key card is published again.
-    static let keyCardInterval: Duration = .seconds(3600)
     static let directoryMaxEntries = 500
     /// Most guests served at once while visibility is Public.
     static let maxInboundGuests = 16
@@ -222,8 +220,7 @@ extension P2PManager {
         linkFailures.removeAll()
         subscribedTopics.removeAll()
         keyRequests.removeAll()
-        lastKeyCardPublishAt = nil
-        keyCardRelayCount = 0
+        keyCardSchedule = KeyCardSchedule()
         await signaling.stop()
         // Wait for cancelled background tasks (especially any in-flight `handleSignalingEvent`)
         // to unwind completely, then sweep any router port that might have been registered mid-unwind.

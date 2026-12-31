@@ -85,12 +85,12 @@ private final class InboundBudget: @unchecked Sendable {
         }
     }
 
-    /// `base` with each message released as it is read.
     /// Releases part of a message that stays queued.
     func release(bytes byteCount: Int) {
         lock.withLock { bytes -= byteCount }
     }
 
+    /// `base` with each message released as it is read.
     func releasing(_ base: AsyncStream<Data>) -> AsyncStream<Data> {
         AsyncStream(unfolding: {
             // All iterators of an `AsyncStream` read the same queue.

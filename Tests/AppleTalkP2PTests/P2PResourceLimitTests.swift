@@ -5,6 +5,7 @@
 import AppleTalkCore
 import AppleTalkRouter
 import Foundation
+import HybridCrypto
 import Testing
 
 private func poll(_ condition: @Sendable () async -> Bool) async -> Bool {
@@ -35,8 +36,8 @@ private struct UnreachableLink: PeerChannelLink {
 }
 
 extension P2PManager {
-    fileprivate func addGuestWithoutLink(_ key: String) {
-        publicGuests[key] = PublicGuest(encryptionPublicKeyHex: "00", displayName: "G", isInbound: true)
+    fileprivate func addGuestWithoutLink(_ guest: NodeIdentity) {
+        publicGuests[guest.peerID] = PublicGuest(keys: guest.keys.publicKeys, displayName: "G", isInbound: true)
     }
     fileprivate var guestCount: Int { publicGuests.count }
 }
@@ -148,7 +149,7 @@ struct P2PResourceLimitTests {
             signaling: await InMemorySignalingHub().makeClient(), enableSTUN: false
         )
         await node.start()
-        await node.addGuestWithoutLink(String(repeating: "ab", count: 32))
+        await node.addGuestWithoutLink(try NodeIdentity())
         await node.recoverLinks()
         #expect(await node.guestCount == 1)
         await node.recoverLinks(guestTimeout: .zero)
@@ -161,8 +162,9 @@ struct P2PResourceLimitTests {
         let store = TrustStore(storageURL: nil)
         let peer = try NodeIdentity()
         let long = String(repeating: "x", count: 100_000)
+        store.rememberKeys(peer.keys.publicKeys)
         let disposition = store.recordIncomingRequest(
-            peerID: peer.peerID, encryptionPublicKeyHex: peer.encryptionPublicKey.p2pHexString, displayName: long,
+            peerID: peer.peerID, displayName: long,
             zoneName: "e" + String(repeating: "\u{301}", count: 100_000), note: long, inviteToken: long,
             privacyPolicy: .directoryAndCodes
         )

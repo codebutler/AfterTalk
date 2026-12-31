@@ -19,15 +19,55 @@ public enum P2PMessageLabel {
     public static let signal = "aftertalk.signal.v2"
 }
 
-/// How far a sender's clock may be off, in seconds. Also how long a message counts that relays do
-/// not store.
-let p2pClockToleranceSeconds: Int64 = 300
+/// Time limits of messages, which stop old ones from being replayed.
+public enum P2PClock {
+    /// How far a sender's clock may be off, in seconds. Also how long a message counts that relays
+    /// do not store.
+    public static let toleranceSeconds: Int64 = 300
 
-/// Whether a sender's `timestamp` is at most `maxAge` seconds old, and not from the future.
-/// Safe against overflow, because the timestamp comes from the network.
-private func isAcceptable(_ timestamp: Int64, maxAge: Int64, now: Date) -> Bool {
-    let (age, overflow) = Int64(now.timeIntervalSince1970).subtractingReportingOverflow(timestamp)
-    return !overflow && age >= -p2pClockToleranceSeconds && age <= maxAge
+    /// Whether a sender's `timestamp` is at most `maxAge` seconds old, and not from the future.
+    /// Safe against overflow, because the timestamp comes from the network.
+    public static func isAcceptable(
+        _ timestamp: Int64, maxAge: Int64 = toleranceSeconds, now: Date = Date()
+    ) -> Bool {
+        let (age, overflow) = Int64(now.timeIntervalSince1970).subtractingReportingOverflow(timestamp)
+        return !overflow && age >= -toleranceSeconds && age <= maxAge
+    }
+}
+
+// MARK: - Key Cards
+
+/// When a node publishes its own keys: whenever a relay may not have them, so after a connection, and
+/// now and then because relays forget (`docs/P2P_PROTOCOL.md` §3.2.1).
+public struct KeyCardSchedule: Sendable {
+    private static let interval: Duration = .seconds(3600)
+
+    private var relayCount = 0
+    private var lastPublishedAt: ContinuousClock.Instant?
+
+    public init() {}
+
+    /// Whether to publish now. Call it regularly, and publish if it says so.
+    public mutating func isDue(connectedRelays: Int) -> Bool {
+        let hasNewRelay = connectedRelays > relayCount
+        relayCount = connectedRelays
+        let now = ContinuousClock.now
+        let isOld = lastPublishedAt.map { now - $0 >= Self.interval } ?? true
+        guard connectedRelays > 0, hasNewRelay || isOld else { return false }
+        lastPublishedAt = now
+        return true
+    }
+}
+
+extension SignalingTransport {
+    /// Publishes a node's keys, encrypted under its ID.
+    public func publishKeyCard(of identity: NodeIdentity) async throws {
+        try await publishReplacing(
+            topicTag: TrysteroTopics.keyCardTag(for: identity.peerID),
+            content: KeyCard.seal(identity.keys.publicKeys),
+            nostrSecret: NodeKeys.deriveSecret("nostr-key-card", from: identity.seed)
+        )
+    }
 }
 
 // MARK: - Directory
@@ -90,7 +130,7 @@ public struct DirectoryCard: Codable, Equatable, Sendable {
                   label: P2PMessageLabel.directory, minPowDifficulty: minPowDifficulty
               ),
               let card = try? JSONDecoder().decode(Self.self, from: verified.payload),
-              card.version > 0, isAcceptable(card.timestamp, maxAge: p2pClockToleranceSeconds, now: now) else {
+              card.version > 0, P2PClock.isAcceptable(card.timestamp, now: now) else {
             return nil
         }
         return (card, verified.senderKeys)
@@ -173,7 +213,7 @@ public struct InboxMessage: Codable, Equatable, Sendable {
     }
 
     public func isFresh(now: Date = Date()) -> Bool {
-        isAcceptable(timestamp, maxAge: p2pClockToleranceSeconds, now: now)
+        P2PClock.isAcceptable(timestamp, now: now)
     }
 
     /// The content of the relay event that carries this message to `recipient`.
@@ -202,9 +242,9 @@ public struct InboxMessage: Codable, Equatable, Sendable {
                   minPowDifficulty: message.requiresProofOfWork ? minPowDifficulty : 0
               ),
               message.version > 0,
-              isAcceptable(
+              P2PClock.isAcceptable(
                   message.timestamp,
-                  maxAge: message.isStored ? retentionSeconds : p2pClockToleranceSeconds, now: now
+                  maxAge: message.isStored ? retentionSeconds : P2PClock.toleranceSeconds, now: now
               ) else { return nil }
         return (message, verified.senderKeys, Data(SHA256.hash(data: verified.signedBytes)))
     }
@@ -294,7 +334,7 @@ public struct PairwiseSignal: Codable, Equatable, Sendable {
                   label: P2PMessageLabel.signal, recipientID: recipient.keys.publicKeys.id, senderKeys: sender
               ),
               let signal = try? JSONDecoder().decode(Self.self, from: verified.payload),
-              isAcceptable(signal.timestamp, maxAge: p2pClockToleranceSeconds, now: now) else { return nil }
+              P2PClock.isAcceptable(signal.timestamp, now: now) else { return nil }
         return (signal, Data(SHA256.hash(data: verified.signedBytes)))
     }
 }

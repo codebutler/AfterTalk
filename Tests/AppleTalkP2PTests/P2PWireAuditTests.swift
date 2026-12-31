@@ -46,26 +46,10 @@ struct P2PWireAuditTests {
         #expect(rewrittenOut.destination.network == 40000, "Egress must map 40006 -> 40000 once, without chaining through alias 1")
     }
 
-    @Test("SignedDirectoryCard.verify handles Int64.min timestamp from untrusted JSON without arithmetic overflow trap")
-    func signedDirectoryCardMinTimestampDoesNotTrap() throws {
-        let hex32 = String(repeating: "ab", count: 32)
-        let hex64 = String(repeating: "cd", count: 64)
-        let json = """
-        {
-          "version": 1,
-          "peerID": "\(hex32)",
-          "encryptionPublicKeyHex": "\(hex32)",
-          "displayName": "Rogue",
-          "zoneName": "Zone",
-          "note": "",
-          "accessMode": "public",
-          "services": [],
-          "timestamp": -9223372036854775808,
-          "powNonce": 0,
-          "signatureHex": "\(hex64)"
-        }
-        """
-        let card = try JSONDecoder().decode(SignedDirectoryCard.self, from: Data(json.utf8))
-        #expect(card.verify(minPowDifficulty: 0, maxAgeSeconds: 300) == false)
+    @Test("A timestamp of Int64.min from the network does not overflow")
+    func extremeTimestamps() {
+        #expect(!P2PClock.isAcceptable(.min))
+        #expect(!P2PClock.isAcceptable(.max))
+        #expect(P2PClock.isAcceptable(Int64(Date().timeIntervalSince1970)))
     }
 }

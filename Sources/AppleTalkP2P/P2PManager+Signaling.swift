@@ -76,22 +76,10 @@ extension P2PManager {
         notifCont.yield(.snapshotChanged)
     }
 
-    /// Publishes this node's own keys, encrypted under its peer ID, whenever a relay may not have
-    /// them: after a connection, and now and then because relays forget.
     func publishKeyCardIfNeeded() async {
-        let relays = await signaling.connectedRelayCount()
-        let hasNewRelay = relays > keyCardRelayCount
-        keyCardRelayCount = relays
-        let now = ContinuousClock.now
-        let isDue = lastKeyCardPublishAt.map { now - $0 >= Self.keyCardInterval } ?? true
-        guard relays > 0, hasNewRelay || isDue else { return }
-        lastKeyCardPublishAt = now
+        guard keyCardSchedule.isDue(connectedRelays: await signaling.connectedRelayCount()) else { return }
         do {
-            try await signaling.publishReplacing(
-                topicTag: TrysteroTopics.keyCardTag(for: identity.peerID),
-                content: KeyCard.seal(identity.keys.publicKeys),
-                nostrSecret: NodeKeys.deriveSecret("nostr-key-card", from: identity.seed)
-            )
+            try await signaling.publishKeyCard(of: identity)
         } catch {
             p2pLogger.warning("Failed to publish the key card: \(error.localizedDescription)")
         }
@@ -319,7 +307,7 @@ extension P2PManager {
         let digest = Data(SHA256.hash(data: identifier))
         guard handled[digest] == nil, handled.count < Self.maxHandledSignalsPerPeer else { return false }
         // A signal dated up to the tolerance ahead stays acceptable for twice the tolerance.
-        handled[digest] = now + .seconds(2 * p2pClockToleranceSeconds)
+        handled[digest] = now + .seconds(2 * P2PClock.toleranceSeconds)
         handledSignals[peerID] = handled
         return true
     }

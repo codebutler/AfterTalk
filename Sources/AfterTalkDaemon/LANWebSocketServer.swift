@@ -1,9 +1,8 @@
 // LANWebSocketServer.swift
 // AfterTalkDaemon
 //
-// Phase 4: Optional air-gapped local LAN HTTP/HTTPS + RFC 6455 WebSocket (`/ws`)
-// and streaming HTTP file transfer (`/api/v1/transfers/{id}`) fallback server
-// plus fingerprint-pinned client connectors.
+// Phase 4: Optional local LAN HTTP/HTTPS + RFC 6455 WebSocket (`/ws`) fallback server plus
+// fingerprint-pinned client connectors.
 //
 // Specifications cited:
 // - RFC 6455: The WebSocket Protocol (binary frames carrying Plane 1 CBOR 0x01
@@ -57,31 +56,11 @@ public struct LANFallbackServerInfo: Codable, Equatable, Sendable {
     }
 }
 
-/// Summary returned by streaming `PUT /api/v1/transfers/{id}`.
-public struct LANHTTPTransferReceipt: Codable, Equatable, Sendable {
-    public let transferID: String
-    public let path: String
-    public let byteCount: UInt64
-    public let sha256Hex: String
-
-    enum CodingKeys: String, CodingKey {
-        case transferID = "transfer_id"
-        case path
-        case byteCount = "bytes"
-        case sha256Hex = "sha256"
-    }
-}
-
 // MARK: - LAN WebSocket & Streaming HTTP Fallback Server
 
-/// Optional air-gapped LAN HTTPS/WSS fallback server exposing:
+/// Optional LAN HTTPS/WSS fallback server exposing:
 /// - `GET /ws`: RFC 6455 WebSocket running the **exact same** Plane 1 CBOR (`0x01`)
 ///   and Plane 2 Binary Tunnel (`0x02`) protocol as the WebRTC `"admin"` DataChannel.
-/// - `PUT /api/v1/transfers/{id}?path=...`: Ed25519-authenticated streaming file upload
-///   with incremental SHA-256 verification and `allowedBrowseRoots` sandboxing.
-/// - `GET /api/v1/transfers/{id}?path=...`: Ed25519-authenticated streaming file download
-///   with `Content-Length` and `X-AfterTalk-SHA256` digest header. A `read_only` client can
-///   download only when `allowed_browse_roots` is configured.
 /// - `GET /healthz`: Lightweight JSON daemon health & TLS fingerprint summary.
 /// - `GET /` & `GET /admin/...`: Optional static Browser Admin GUI assets.
 public actor LANWebSocketServer {
@@ -164,8 +143,6 @@ public actor LANWebSocketServer {
                                     transport: transport,
                                     dispatcher: disp,
                                     daemonIdentity: identity,
-                                    channelBinding: capturedSHA256.map(AdminChannelBinding.tls(certificateSHA256:))
-                                        ?? AdminChannelBinding.none,
                                     onOpenTunnelChannel: openHandler
                                 )
                             }
@@ -175,7 +152,6 @@ public actor LANWebSocketServer {
 
                 let httpHandler = LANHTTPRequestHandler(
                     dispatcher: disp,
-                    daemonIdentity: identity,
                     tlsSHA256Fingerprint: capturedSHA256,
                     adminAssetsDirectory: assetsDir,
                     connections: tracker
@@ -301,199 +277,29 @@ public actor LANWebSocketServer {
     }
 }
 
-// MARK: - Ed25519 HTTP Request Signing Helper
-
-/// Ed25519 request-header authenticator for streaming `/api/v1/transfers/{id}` HTTP calls.
-///
-/// Header contract:
-/// - `X-AfterTalk-Peer`: Client Bech32 `aft1...` peer code (or hex signing pubkey)
-/// - `X-AfterTalk-Timestamp`: Unix epoch seconds (integer string; accepted within ±120 s)
-/// - `X-AfterTalk-Nonce`: 32 random bytes as lowercase hex, accepted once
-/// - `X-AfterTalk-SHA256`: Lowercase hex SHA-256 of the request body, required for `PUT`
-/// - `X-AfterTalk-Signature`: Base64 Ed25519 signature over
-///   `"aftertalk-admin-http-v2" LF METHOD LF URI LF TIMESTAMP LF NONCE LF DAEMON_KEY_HEX LF BODY_SHA256`
-///
-/// The signature covers the daemon's key and the body digest, so a recorded request cannot be
-/// sent to another daemon, sent again, or combined with another file.
-public enum LANHTTPAuth {
-    /// Largest clock difference between client and daemon, in seconds.
-    static let maximumClockSkew: Int64 = 120
-
-    /// Builds the signed headers for one request.
-    ///
-    /// - Parameters:
-    ///   - daemonPeerID: The daemon the request is for (`aft1...` or hex Ed25519 key).
-    ///   - bodySHA256Hex: Digest of the body, or an empty string for a request without one.
-    public static func makeHeaders(
-        method: String,
-        uri: String,
-        clientIdentity: NodeIdentity,
-        daemonPeerID: String,
-        bodySHA256Hex: String = "",
-        timestamp: Int64 = Int64(Date().timeIntervalSince1970)
-    ) throws -> [(String, String)] {
-        guard let daemonKey = LocalAdminControlClientConnector.resolvePeerPubKey(daemonPeerID) else {
-            throw DaemonError.invalidArgument("Invalid daemon peer ID '\(daemonPeerID)'.")
-        }
-        let ts = String(timestamp)
-        let nonce = AdminHandshakeCrypto.randomNonce().p2pHexString
-        let sig = try clientIdentity.sign(signedText(
-            method: method, uri: uri, timestamp: ts, nonce: nonce,
-            daemonKeyHex: daemonKey.p2pHexString, bodySHA256Hex: bodySHA256Hex.lowercased()
-        ))
-        var headers = [
-            ("X-AfterTalk-Peer", clientIdentity.peerCode),
-            ("X-AfterTalk-Timestamp", ts),
-            ("X-AfterTalk-Nonce", nonce),
-            ("X-AfterTalk-Signature", sig.base64EncodedString()),
-        ]
-        if !bodySHA256Hex.isEmpty {
-            headers.append(("X-AfterTalk-SHA256", bodySHA256Hex.lowercased()))
-        }
-        return headers
-    }
-
-    /// Verifies the signed headers and uses up their nonce. Returns the role of the signing key.
-    ///
-    /// Header values cannot contain line breaks (RFC 9110 section 5.5), so the signed text has
-    /// only one reading.
-    static func verify(
-        method: String,
-        uri: String,
-        headers: HTTPHeaders,
-        dispatcher: RemoteAdminDispatcher,
-        daemonIdentity: NodeIdentity
-    ) async -> AdminRole? {
-        guard let peer = headers.first(name: "X-AfterTalk-Peer"),
-              let key = LocalAdminControlClientConnector.resolvePeerPubKey(peer),
-              let tsRaw = headers.first(name: "X-AfterTalk-Timestamp"),
-              let ts = Int64(tsRaw),
-              let nonceHex = headers.first(name: "X-AfterTalk-Nonce"),
-              let nonce = Data(p2pHexString: nonceHex), nonce.count == AdminHandshakeCrypto.nonceLength,
-              let sigB64 = headers.first(name: "X-AfterTalk-Signature"),
-              let sig = Data(base64Encoded: sigB64) else {
-            return nil
-        }
-        let now = Int64(Date().timeIntervalSince1970)
-        // A range check cannot overflow, unlike a subtraction with a timestamp near Int64.min.
-        guard (now - maximumClockSkew...now + maximumClockSkew).contains(ts) else { return nil }
-        let text = signedText(
-            method: method, uri: uri, timestamp: tsRaw, nonce: nonceHex,
-            daemonKeyHex: daemonIdentity.peerID.lowercased(),
-            bodySHA256Hex: headers.first(name: "X-AfterTalk-SHA256")?.lowercased() ?? ""
-        )
-        guard NodeIdentity.verify(signature: sig, for: text, publicKey: key),
-              let role = await dispatcher.roleForPeer(key.p2pHexString) else { return nil }
-        // Recorded last, so only authorised clients can fill the table. After this time the
-        // timestamp check refuses the request anyway.
-        let expiry = Date(timeIntervalSince1970: TimeInterval(ts + maximumClockSkew + 1))
-        guard await dispatcher.consumeRequestNonce(key + nonce, validUntil: expiry) else { return nil }
-        return role
-    }
-
-    private static func signedText(
-        method: String, uri: String, timestamp: String, nonce: String, daemonKeyHex: String, bodySHA256Hex: String
-    ) -> Data {
-        Data([
-            "aftertalk-admin-http-v2", method.uppercased(), uri, timestamp, nonce, daemonKeyHex, bodySHA256Hex,
-        ].joined(separator: "\n").utf8)
-    }
-}
-
-// MARK: - Server HTTP Handler (`/healthz`, `/api/v1/transfers/{id}`, static `/admin/`)
-
-/// Body of one HTTP request, passed from the event loop to the task that handles it.
-///
-/// Reading from the socket stops while the task is behind, so an upload never piles up in
-/// memory. State is only touched on the channel's event loop.
-private final class HTTPRequestBody: @unchecked Sendable {
-    private static let bufferLimit = 256 * 1024
-
-    private let channel: any Channel
-    private var chunks: [Data] = []
-    private var bufferedBytes = 0
-    private var ended = false
-    private var complete = false
-    private var waiter: EventLoopPromise<Data?>?
-
-    init(channel: any Channel) {
-        self.channel = channel
-    }
-
-    /// Adds received bytes. Call on the event loop.
-    func push(_ data: Data) {
-        guard !ended else { return }
-        if let waiter {
-            self.waiter = nil
-            waiter.succeed(data)
-            return
-        }
-        chunks.append(data)
-        bufferedBytes += data.count
-        if bufferedBytes >= Self.bufferLimit {
-            _ = channel.setOption(.autoRead, value: false)
-        }
-    }
-
-    /// Ends the body. `complete` is `false` when the connection broke off. Call on the event loop.
-    func finish(complete: Bool) {
-        guard !ended else { return }
-        ended = true
-        self.complete = complete
-        waiter?.succeed(nil)
-        waiter = nil
-    }
-
-    /// Returns the next bytes, or `nil` at the end of the body.
-    func next() async throws -> Data? {
-        try await channel.eventLoop.flatSubmit { [self] () -> EventLoopFuture<Data?> in
-            if !chunks.isEmpty {
-                let chunk = chunks.removeFirst()
-                let wasFull = bufferedBytes >= Self.bufferLimit
-                bufferedBytes -= chunk.count
-                if wasFull, bufferedBytes < Self.bufferLimit {
-                    _ = channel.setOption(.autoRead, value: true)
-                }
-                return channel.eventLoop.makeSucceededFuture(chunk)
-            }
-            guard !ended else { return channel.eventLoop.makeSucceededFuture(nil) }
-            let promise = channel.eventLoop.makePromise(of: Data?.self)
-            waiter = promise
-            return promise.futureResult
-        }.get()
-    }
-
-    /// Whether the client sent the whole body.
-    func isComplete() async throws -> Bool {
-        try await channel.eventLoop.submit { [self] in complete }.get()
-    }
-}
+// MARK: - Server HTTP Handler (`/healthz`, static `/admin/`)
 
 private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
     private let dispatcher: RemoteAdminDispatcher
-    private let daemonIdentity: NodeIdentity
     private let tlsSHA256Fingerprint: String?
     private let adminAssetsDirectory: URL?
 
     /// Time a client may take between two parts of a request.
     private static let idleTimeout: TimeAmount = .seconds(30)
     private let connections: AdminConnectionTracker
-    private var requestBody: HTTPRequestBody?
     private var idleTimer: Scheduled<Void>?
 
     init(
         dispatcher: RemoteAdminDispatcher,
-        daemonIdentity: NodeIdentity,
         tlsSHA256Fingerprint: String?,
         adminAssetsDirectory: URL?,
         connections: AdminConnectionTracker
     ) {
         self.connections = connections
         self.dispatcher = dispatcher
-        self.daemonIdentity = daemonIdentity
         self.tlsSHA256Fingerprint = tlsSHA256Fingerprint
         self.adminAssetsDirectory = adminAssetsDirectory
     }
@@ -506,12 +312,10 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
     func handlerRemoved(context: ChannelHandlerContext) {
         idleTimer?.cancel()
         idleTimer = nil
-        requestBody?.finish(complete: false)
     }
 
     func channelInactive(context: ChannelHandlerContext) {
         idleTimer?.cancel()
-        requestBody?.finish(complete: false)
         context.fireChannelInactive()
     }
 
@@ -533,43 +337,31 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
         restartIdleTimer(context: context)
         switch unwrapInboundIn(data) {
         case .head(let head):
-            // The request is handled from here on, so that an upload is authorised before any
-            // of its body is stored.
             let channel = context.channel
-            let body = HTTPRequestBody(channel: channel)
-            requestBody = body
-            let (disp, identity, tlsFP, assetsDir) = (dispatcher, daemonIdentity, tlsSHA256Fingerprint, adminAssetsDirectory)
+            let (disp, tlsFP, assetsDir) = (dispatcher, tlsSHA256Fingerprint, adminAssetsDirectory)
             connections.run {
                 await Self.handleRequest(
                     head: head,
-                    body: body,
                     channel: channel,
                     dispatcher: disp,
-                    daemonIdentity: identity,
                     tlsSHA256Fingerprint: tlsFP,
                     adminAssetsDirectory: assetsDir
                 )
             }
 
-        case .body(var buf):
-            if let bytes = buf.readBytes(length: buf.readableBytes), !bytes.isEmpty {
-                requestBody?.push(Data(bytes))
-            }
+        case .body:
+            break // No request here has one.
 
         case .end:
             // The response, a large download for example, may take longer than the timeout.
             idleTimer?.cancel()
-            requestBody?.finish(complete: true)
-            requestBody = nil
         }
     }
 
     private static func handleRequest(
         head: HTTPRequestHead,
-        body: HTTPRequestBody,
         channel: any Channel,
         dispatcher: RemoteAdminDispatcher,
-        daemonIdentity: NodeIdentity,
         tlsSHA256Fingerprint: String?,
         adminAssetsDirectory: URL?
     ) async {
@@ -592,62 +384,7 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
             return
         }
 
-        // 2. Streaming HTTP file upload: PUT /api/v1/transfers/{id}?path=<remotePath>
-        if head.method == .PUT, let tid = parseTransferID(head.uri) {
-            await handleUpload(
-                transferID: tid, head: head, body: body, channel: channel,
-                dispatcher: dispatcher, daemonIdentity: daemonIdentity
-            )
-            return
-        }
-
-        // 3. Streaming HTTP file download: GET /api/v1/transfers/{id}?path=<remotePath>
-        if head.method == .GET, parseTransferID(head.uri) != nil {
-            guard let role = await LANHTTPAuth.verify(
-                method: "GET", uri: head.uri, headers: head.headers, dispatcher: dispatcher, daemonIdentity: daemonIdentity
-            ) else {
-                await writeJSONError(channel: channel, status: .unauthorized, message: "Missing or invalid Ed25519 admin authorization headers.")
-                return
-            }
-            guard let rawPath = queryParam("path", in: head.uri), !rawPath.isEmpty else {
-                await writeJSONError(channel: channel, status: .badRequest, message: "Missing 'path' query parameter.")
-                return
-            }
-            let resolved: URL
-            do {
-                resolved = try await dispatcher.validateReadablePath(rawPath, role: role)
-            } catch {
-                await writeJSONError(channel: channel, status: .forbidden, message: error.localizedDescription)
-                return
-            }
-
-            var headSent = false
-            do {
-                let (totalSize, sha256Hex) = try await ChunkedFileTransfer.runFileIO {
-                    (try ChunkedFileTransfer.regularFileSize(at: resolved), try computeFileSHA256(at: resolved))
-                }
-                var headers = HTTPHeaders()
-                headers.add(name: "Content-Type", value: "application/octet-stream")
-                headers.add(name: "Content-Length", value: String(totalSize))
-                headers.add(name: "X-AfterTalk-SHA256", value: sha256Hex)
-                headers.add(name: "Connection", value: "close")
-                let respHead = HTTPResponseHead(version: .http1_1, status: .ok, headers: headers)
-                let fh = try await ChunkedFileTransfer.runFileIO { try FileHandle(forReadingFrom: resolved) }
-                defer { try? fh.close() }
-                headSent = true
-                try await sendFile(fh, byteCount: totalSize, head: respHead, channel: channel)
-                try? await channel.close().get()
-            } catch where headSent {
-                // Too late for an error status. Closing early shows the client that the body is
-                // incomplete (RFC 9112 section 8).
-                try? await channel.close().get()
-            } catch {
-                await writeJSONError(channel: channel, status: .internalServerError, message: error.localizedDescription)
-            }
-            return
-        }
-
-        // 4. Optional static Browser Admin GUI assets (`GET /` or `GET /admin/...`)
+        // 2. Optional static Browser Admin GUI assets (`GET /` or `GET /admin/...`)
         if head.method == .GET, let assetsDir = adminAssetsDirectory {
             let rel: String
             if pathOnly == "/" || pathOnly == "/admin" || pathOnly == "/admin/" {
@@ -714,105 +451,6 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
         try await send(.end(nil))
     }
 
-    /// Handles `PUT /api/v1/transfers/{id}`: checks everything the headers say before it stores
-    /// the first byte, then writes to a temporary file and moves it into place.
-    private static func handleUpload(
-        transferID: String,
-        head: HTTPRequestHead,
-        body: HTTPRequestBody,
-        channel: any Channel,
-        dispatcher: RemoteAdminDispatcher,
-        daemonIdentity: NodeIdentity
-    ) async {
-        func reject(_ status: HTTPResponseStatus, _ message: String) async {
-            await writeJSONError(channel: channel, status: status, message: message, draining: body)
-        }
-        guard let role = await LANHTTPAuth.verify(
-            method: "PUT", uri: head.uri, headers: head.headers, dispatcher: dispatcher, daemonIdentity: daemonIdentity
-        ) else {
-            await reject(.unauthorized, "Missing or invalid Ed25519 admin authorization headers.")
-            return
-        }
-        guard role == .admin else {
-            await reject(.forbidden, "File upload requires the 'admin' role.")
-            return
-        }
-        guard let rawPath = queryParam("path", in: head.uri), !rawPath.isEmpty else {
-            await reject(.badRequest, "Missing 'path' query parameter.")
-            return
-        }
-        guard let lengthText = head.headers.first(name: "Content-Length"), let length = UInt64(lengthText) else {
-            await reject(.lengthRequired, "File upload requires a Content-Length header.")
-            return
-        }
-        // Signed together with the request, so this is the file the client meant to send.
-        guard let digest = head.headers.first(name: "X-AfterTalk-SHA256"), digest.count == 64 else {
-            await reject(.badRequest, "File upload requires an X-AfterTalk-SHA256 header.")
-            return
-        }
-        let writer: StagedFileWriter
-        do {
-            writer = StagedFileWriter(destination: try await dispatcher.validateWritablePath(rawPath))
-        } catch {
-            await reject(.forbidden, error.localizedDescription)
-            return
-        }
-        do {
-            // Fails when the volume has less free space than the client announced. The HTTP
-            // decoder ends the body after Content-Length bytes.
-            try await writer.open(expectedByteCount: length)
-        } catch {
-            await writer.discard()
-            await reject(.insufficientStorage, error.localizedDescription)
-            return
-        }
-        do {
-            while let chunk = try await body.next() {
-                try await writer.write(chunk)
-            }
-            guard try await body.isComplete() else {
-                await writer.discard()
-                return
-            }
-            let summary = try await writer.commit(expectedByteCount: length, expectedSHA256: digest)
-            let receipt = LANHTTPTransferReceipt(
-                transferID: transferID,
-                path: summary.path,
-                byteCount: summary.bytesTransferred,
-                sha256Hex: summary.sha256Hex
-            )
-            await writeSimpleResponse(
-                channel: channel, status: .ok, contentType: "application/json", body: try JSONEncoder().encode(receipt)
-            )
-        } catch {
-            await writer.discard()
-            await reject(.badRequest, error.localizedDescription)
-        }
-    }
-
-    private static func parseTransferID(_ uri: String) -> String? {
-        let pathOnly = uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? uri
-        let prefix = "/api/v1/transfers/"
-        guard pathOnly.hasPrefix(prefix) else { return nil }
-        let rest = String(pathOnly.dropFirst(prefix.count))
-        return rest.isEmpty ? nil : rest
-    }
-
-    private static func queryParam(_ name: String, in uri: String) -> String? {
-        guard let comps = URLComponents(string: "http://localhost" + uri) else { return nil }
-        return comps.queryItems?.first(where: { $0.name == name })?.value
-    }
-
-    private static func computeFileSHA256(at url: URL) throws -> String {
-        let fh = try FileHandle(forReadingFrom: url)
-        defer { try? fh.close() }
-        var hasher = SHA256()
-        while let chunk = try fh.read(upToCount: 65_536), !chunk.isEmpty {
-            hasher.update(data: chunk)
-        }
-        return Data(hasher.finalize()).map { String(format: "%02x", $0) }.joined()
-    }
-
     private static func mimeType(for ext: String) -> String {
         switch ext.lowercased() {
         case "html", "htm": return "text/html; charset=utf-8"
@@ -826,18 +464,14 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
         }
     }
 
-    /// - Parameter draining: Request body that nobody read. Up to 1 MiB of it is discarded before
-    ///   the connection closes, because closing with unread data can reset the connection before
-    ///   the client sees the response (RFC 9112 section 9.6).
     private static func writeJSONError(
         channel: any Channel,
         status: HTTPResponseStatus,
-        message: String,
-        draining: HTTPRequestBody? = nil
+        message: String
     ) async {
         let body = (try? JSONSerialization.data(withJSONObject: ["error": message])) ?? Data("{\"error\":\"error\"}".utf8)
         await writeSimpleResponse(
-            channel: channel, status: status, contentType: "application/json", body: body, draining: draining
+            channel: channel, status: status, contentType: "application/json", body: body
         )
     }
 
@@ -845,8 +479,7 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
         channel: any Channel,
         status: HTTPResponseStatus,
         contentType: String,
-        body: Data,
-        draining: HTTPRequestBody? = nil
+        body: Data
     ) async {
         var headers = HTTPHeaders()
         headers.add(name: "Content-Type", value: contentType)
@@ -858,12 +491,6 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
         channel.write(HTTPServerResponsePart.head(head), promise: nil)
         channel.write(HTTPServerResponsePart.body(.byteBuffer(buf)), promise: nil)
         _ = try? await channel.writeAndFlush(HTTPServerResponsePart.end(nil)).get()
-        if let draining {
-            var discarded = 0
-            while discarded < 1024 * 1024, let chunk = try? await draining.next() {
-                discarded += chunk.count
-            }
-        }
         try? await channel.close().get()
     }
 }
@@ -872,7 +499,7 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
 
 /// Adapts an upgraded RFC 6455 `NIOWebSocket` channel into ``AdminFrameTransport``
 /// so Plane 1 CBOR (`0x01`) and Plane 2 Binary Tunnel (`0x02`) run unchanged over
-/// air-gapped LAN `ws://` / `wss://`.
+/// LAN `ws://` / `wss://`.
 final class WebSocketAdminFrameTransport: AdminFrameTransport, @unchecked Sendable {
     private let channel: any Channel
     let incomingFrames: AsyncStream<Data>
@@ -1017,7 +644,7 @@ private final class LANWebSocketInboundHandler: ChannelInboundHandler, @unchecke
 // MARK: - Fingerprint-Pinned Client Connectors (`ws://`, `wss://`, `http://`, `https://`)
 
 /// Client connector speaking the exact same CBOR + Binary Tunnel admin protocol
-/// over an air-gapped LAN `ws://` or fingerprint-pinned `wss://` endpoint.
+/// over a LAN `ws://` or fingerprint-pinned `wss://` endpoint.
 public enum LANWebSocketClientConnector {
     /// Performs a lightweight, non-blocking TLS handshake probe against a `wss://`
     /// endpoint to retrieve the server's leaf X.509 certificate SHA-256 fingerprint
@@ -1118,31 +745,29 @@ public enum LANWebSocketClientConnector {
         clientLabel: String,
         pairingKey: AdminPairingKey,
         expectedTLSFingerprint: String? = nil
-    ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
+    ) async throws -> (client: RemoteAdminClient, ack: AdminHandshakeAck) {
         try await connect(
             webSocketURL: webSocketURL,
             clientIdentity: clientIdentity,
-            daemonPublicKey: pairingKey.daemonPublicKeyBytes,
+            daemonID: pairingKey.daemonID,
             credential: .pairingKey(pairingKey, clientLabel: clientLabel),
             expectedTLSFingerprint: expectedTLSFingerprint
         )
     }
 
     /// Connects to `ws://host:port/ws` or `wss://host:port/ws` with an already-paired
-    /// Ed25519 client identity and optional SHA-256 TLS fingerprint pinning.
+    /// client identity and optional SHA-256 TLS fingerprint pinning.
     public static func connectAuthenticated(
         webSocketURL: String,
         clientIdentity: NodeIdentity,
         daemonPeerID: String,
         expectedTLSFingerprint: String? = nil
-    ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
-        guard let daemonPublicKey = LocalAdminControlClientConnector.resolvePeerPubKey(daemonPeerID) else {
-            throw DaemonError.invalidArgument("Invalid daemon peer ID '\(daemonPeerID)'.")
-        }
+    ) async throws -> (client: RemoteAdminClient, ack: AdminHandshakeAck) {
+        let daemonID = try LocalAdminControlClientConnector.resolveDaemonID(daemonPeerID)
         return try await connect(
             webSocketURL: webSocketURL,
             clientIdentity: clientIdentity,
-            daemonPublicKey: daemonPublicKey,
+            daemonID: daemonID,
             credential: .pairedIdentity,
             expectedTLSFingerprint: expectedTLSFingerprint
         )
@@ -1151,10 +776,10 @@ public enum LANWebSocketClientConnector {
     private static func connect(
         webSocketURL: String,
         clientIdentity: NodeIdentity,
-        daemonPublicKey: Data,
+        daemonID: Data,
         credential: AdminClientHandshake.Credential,
         expectedTLSFingerprint: String?
-    ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
+    ) async throws -> (client: RemoteAdminClient, ack: AdminHandshakeAck) {
         guard let url = URL(string: webSocketURL),
               let scheme = url.scheme?.lowercased(),
               (scheme == "ws" || scheme == "wss"),
@@ -1244,31 +869,11 @@ public enum LANWebSocketClientConnector {
             maskOutboundFrames: true,
             ownedGroup: group
         )
-        // The daemon names the certificate that it serves. When this side saw another one, TLS
-        // ends at someone else. `none` over TLS is a daemon behind a reverse proxy: there the
-        // certificate has already been verified, and the daemon's signature covers the answer.
-        let tlsBinding: String?
-        if useTLS {
-            do {
-                guard let leaf = try await upgraded.nioSSL_peerCertificate().get() else {
-                    throw DaemonError.unauthorized("The server did not present a TLS certificate.")
-                }
-                tlsBinding = AdminChannelBinding.tls(
-                    certificateSHA256: try SelfSignedTLSIdentity.sha256Fingerprint(of: leaf)
-                )
-            } catch {
-                await transport.close()
-                throw error
-            }
-        } else {
-            tlsBinding = nil
-        }
         return try await AdminClientHandshake.establish(
             over: transport,
             clientIdentity: clientIdentity,
-            daemonPublicKey: daemonPublicKey,
-            credential: credential,
-            isExpectedBinding: { $0 == AdminChannelBinding.none || $0 == tlsBinding }
+            daemonID: daemonID,
+            credential: credential
         )
     }
 }

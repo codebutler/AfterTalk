@@ -16,6 +16,7 @@
 //    when local interfaces cannot be opened.
 
 import Foundation
+import HybridCrypto
 import Testing
 import TestSupport
 @testable import AppleTalkCore
@@ -140,9 +141,9 @@ struct P2PAutoLANBridgeTests {
         let storeB = TrustStore(storageURL: nil)
 
         // Pre-establish mutual trust with allowRouterBridge = true on both sides (zero manual router setup!)
+        storeA.rememberKeys(idB.keys.publicKeys)
         _ = storeA.recordIncomingRequest(
             peerID: idB.peerID,
-            encryptionPublicKeyHex: idB.encryptionPublicKey.p2pHexString,
             displayName: "Peer B Hub",
             zoneName: "PeerBZone",
             note: "",
@@ -153,9 +154,9 @@ struct P2PAutoLANBridgeTests {
             peerID: idB.peerID,
             permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true)
         )
+        storeB.rememberKeys(idA.keys.publicKeys)
         _ = storeB.recordIncomingRequest(
             peerID: idA.peerID,
-            encryptionPublicKeyHex: idA.encryptionPublicKey.p2pHexString,
             displayName: "Host A Hub",
             zoneName: "HostAZone",
             note: "",
@@ -501,9 +502,9 @@ struct P2PAutoLANBridgeTests {
         let storeA = TrustStore(storageURL: nil)
         let storeB = TrustStore(storageURL: nil)
 
+        storeA.rememberKeys(idB.keys.publicKeys)
         _ = storeA.recordIncomingRequest(
             peerID: idB.peerID,
-            encryptionPublicKeyHex: idB.encryptionPublicKey.p2pHexString,
             displayName: "Peer B",
             zoneName: "PeerBZone",
             note: "",
@@ -514,9 +515,9 @@ struct P2PAutoLANBridgeTests {
             peerID: idB.peerID,
             permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true)
         )
+        storeB.rememberKeys(idA.keys.publicKeys)
         _ = storeB.recordIncomingRequest(
             peerID: idA.peerID,
-            encryptionPublicKeyHex: idA.encryptionPublicKey.p2pHexString,
             displayName: "Host A",
             zoneName: "FallbackZone",
             note: "",
@@ -692,9 +693,9 @@ struct P2PAutoLANBridgeTests {
         let storeA = TrustStore(storageURL: nil)
         let storeB = TrustStore(storageURL: nil)
 
+        storeA.rememberKeys(idB.keys.publicKeys)
         _ = storeA.recordIncomingRequest(
             peerID: idB.peerID,
-            encryptionPublicKeyHex: idB.encryptionPublicKey.p2pHexString,
             displayName: "Peer B",
             zoneName: "PeerBZone",
             note: "",
@@ -705,9 +706,9 @@ struct P2PAutoLANBridgeTests {
             peerID: idB.peerID,
             permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true)
         )
+        storeB.rememberKeys(idA.keys.publicKeys)
         _ = storeB.recordIncomingRequest(
             peerID: idA.peerID,
-            encryptionPublicKeyHex: idA.encryptionPublicKey.p2pHexString,
             displayName: "Host A",
             zoneName: "UserZone",
             note: "",
@@ -809,9 +810,9 @@ struct P2PAutoLANBridgeTests {
         let storeA = TrustStore(storageURL: nil)
         let storeB = TrustStore(storageURL: nil)
 
+        storeA.rememberKeys(idB.keys.publicKeys)
         _ = storeA.recordIncomingRequest(
             peerID: idB.peerID,
-            encryptionPublicKeyHex: idB.encryptionPublicKey.p2pHexString,
             displayName: "Peer B",
             zoneName: "PeerBZone",
             note: "",
@@ -822,9 +823,9 @@ struct P2PAutoLANBridgeTests {
             peerID: idB.peerID,
             permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true)
         )
+        storeB.rememberKeys(idA.keys.publicKeys)
         _ = storeB.recordIncomingRequest(
             peerID: idA.peerID,
-            encryptionPublicKeyHex: idA.encryptionPublicKey.p2pHexString,
             displayName: "Host A",
             zoneName: "UserZone",
             note: "",
@@ -908,9 +909,9 @@ struct P2PAutoLANBridgeTests {
         let idA = try NodeIdentity()
         let idPeer = try NodeIdentity()
         let storeA = TrustStore(storageURL: nil)
+        storeA.rememberKeys(idPeer.keys.publicKeys)
         _ = storeA.recordIncomingRequest(
             peerID: idPeer.peerID,
-            encryptionPublicKeyHex: idPeer.encryptionPublicKey.p2pHexString,
             displayName: "Friend Mac",
             zoneName: "FriendZone",
             note: "",
@@ -1016,9 +1017,9 @@ struct P2PAutoLANBridgeTests {
         let idB = try NodeIdentity()
         let storeA = TrustStore(storageURL: nil)
         let storeB = TrustStore(storageURL: nil)
+        storeA.rememberKeys(idB.keys.publicKeys)
         _ = storeA.recordIncomingRequest(
             peerID: idB.peerID,
-            encryptionPublicKeyHex: idB.encryptionPublicKey.p2pHexString,
             displayName: "PeerB-Server",
             zoneName: "RemoteFriend",
             note: "",
@@ -1029,9 +1030,9 @@ struct P2PAutoLANBridgeTests {
             peerID: idB.peerID,
             permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true)
         )
+        storeB.rememberKeys(idA.keys.publicKeys)
         _ = storeB.recordIncomingRequest(
             peerID: idA.peerID,
-            encryptionPublicKeyHex: idA.encryptionPublicKey.p2pHexString,
             displayName: "PeerA-Bridge",
             zoneName: "HomeLAN",
             note: "",

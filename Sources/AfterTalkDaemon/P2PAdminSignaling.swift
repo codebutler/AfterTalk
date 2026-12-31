@@ -5,9 +5,10 @@
 // WebSocket relays (`NostrRelayPool`) for headless remote daemon management
 // (Issue #409):
 // - Deterministic daemon admin topic:
-//     `SHA-256("aftertalk.admin.v1:" + daemonPeerIDHex.lowercased())`
-// - Ephemeral NIP-01 kind 20000 SDP offer/answer exchange (`admin_offer` /
-//   `admin_answer`) between native `WebRTCDataChannelTransport` (libdatachannel)
+//     `SHA-256("aftertalk.admin.v2:" + daemonPeerIDHex.lowercased())`
+// - The daemon publishes its key card (docs/P2P_PROTOCOL.md section 3.2.1), and the client, which
+//   knows the daemon's ID, looks it up there.
+// - Ephemeral NIP-01 kind 20000 SDP offer/answer exchange (``AdminSignal``) between native `WebRTCDataChannelTransport` (libdatachannel)
 //   and either another native `aft` / AfterTalk app OR Browser `/admin/`
 //   (`RTCPeerConnection` in Chromium/Firefox/Safari).
 // - Once the DTLS 1.2 + SCTP ordered/reliable `"admin"` DataChannel opens,
@@ -15,15 +16,18 @@
 //   session (`LocalAdminControlServer.runAdminSession`) as local/WSS transports.
 //   Nostr relays never see `oneTimeSecret`, credentials, or control payloads.
 //
-// A relay, or anyone who posts to the topic, can read and replace events. Each SDP is therefore
-// signed with the sender's Ed25519 key, the answer is tied to one offer, and the admin handshake
-// (AdminHandshake.swift) is bound to both SDPs. Unsigned messages are ignored, never accepted
-// as a fallback.
+// A relay, or anyone who posts to the topic, can replace, withhold and repeat events. Offers and
+// answers are therefore signed and sealed (`SignedMessage`, `SealedMessage`), the answer is tied to
+// one offer, and a repeated offer is ignored. What protects the session itself is the admin handshake
+// (AdminHandshake.swift), which encrypts everything inside the data channel.
 
 #if !os(WASI)
 
 public import Foundation
+import Crypto
+import HybridCrypto
 import Logging
+import NIOConcurrencyHelpers
 public import AppleTalkP2P
 
 private let p2pAdminLogger = Logger(label: "com.codebutler.aftertalk.daemon.p2p-admin")
@@ -33,9 +37,9 @@ private let p2pAdminLogger = Logger(label: "com.codebutler.aftertalk.daemon.p2p-
 /// Deterministic topic and relay helpers shared by ``P2PAdminSignalingServer``
 /// and ``P2PAdminSignalingClient`` (matching `scripts/wasm/admin/admin-webrtc.mjs`).
 public enum P2PAdminSignalingConfig {
-    /// Computes the Nostr `#t` topic tag for a daemon's 32-byte Ed25519 peer ID (hex).
+    /// Computes the Nostr `#t` topic tag for a daemon's peer ID (hex).
     public static func topicTag(daemonPeerIDHex: String) -> String {
-        TrysteroTopics.topicHash("aftertalk.admin.v1:\(daemonPeerIDHex.lowercased())")
+        TrysteroTopics.topicHash("aftertalk.admin.v2:\(daemonPeerIDHex.lowercased())")
     }
 
     /// Resolves Nostr relay URLs from explicit CLI/config input, `AFTERTALK_NOSTR_RELAYS`
@@ -73,89 +77,103 @@ public enum P2PAdminSignalingConfig {
 
 // MARK: - Wire Signaling Payload
 
-/// JSON payload published inside NIP-01 kind `20000` ephemeral events on the
-/// daemon's `aftertalk.admin.v1:<daemonPeerID>` topic.
-///
-/// Version 2 adds an Ed25519 signature (RFC 8032) by `from_peer_id` over
-/// `"aftertalk-admin-signal-v2" LF kind LF session_id LF from LF to LF offer_sha256 LF sdp`.
-/// The SDP carries the DTLS certificate fingerprint, so a valid signature means that the DTLS
-/// channel ends at the owner of that key (the idea behind identity assertions in RFC 8827).
-public struct P2PAdminSignalMessage: Codable, Sendable {
+/// A WebRTC offer or answer for the `"admin"` channel (`docs/P2P_PROTOCOL.md` §10.2), as JSON in a
+/// signed message that is sealed to its recipient.
+struct AdminSignal: Codable, Sendable {
     /// Signaling version spoken by this build.
-    public static let currentVersion = 2
+    static let currentVersion = 3
+    /// Purpose of the signature and of the encryption.
+    static let label = "aftertalk.admin-signal.v2"
     /// Largest SDP accepted. Real ones are a few kilobytes.
-    static let maximumSDPLength = 64 * 1024
+    private static let maximumSDPLength = 64 * 1024
 
-    public let v: Int
-    /// `"admin_offer"` (client -> daemon) or `"admin_answer"` (daemon -> client).
-    public let kind: String
-    public let sessionID: String
-    public let fromPeerID: String
-    public let toPeerID: String
-    public let sdp: String
-    /// Lowercase hex SHA-256 of the offer SDP that an answer belongs to. Empty in an offer.
-    public let offerSHA256: String
-    /// Base64 Ed25519 signature by `fromPeerID`.
-    public let signature: Data
+    enum Kind: String, Codable {
+        /// Client to daemon, with the client's keys: the daemon may not know them yet.
+        case offer = "admin_offer"
+        /// Daemon to client.
+        case answer = "admin_answer"
+    }
+
+    let version: Int
+    let kind: Kind
+    let sdp: String
+    /// Answer: the hash of the offer that it belongs to.
+    let offerHash: Data?
+    /// Unix time in seconds.
+    let timestamp: Int64
 
     enum CodingKeys: String, CodingKey {
-        case v
+        case version
         case kind
-        case sessionID = "session_id"
-        case fromPeerID = "from_peer_id"
-        case toPeerID = "to_peer_id"
         case sdp
-        case offerSHA256 = "offer_sha256"
-        case signature
+        case offerHash = "offer_hash"
+        case timestamp
     }
 
-    /// Creates a message signed by `identity`.
-    ///
-    /// - Parameter answeredOfferSDP: The offer that this message answers, or `nil` for an offer.
-    public init(
-        kind: String,
-        sessionID: String,
-        identity: NodeIdentity,
-        toPeerID: String,
-        sdp: String,
-        answeredOfferSDP: String? = nil
-    ) throws {
-        self.v = Self.currentVersion
+    init(kind: Kind, sdp: String, offerHash: Data? = nil, now: Date = Date()) {
+        version = Self.currentVersion
         self.kind = kind
-        self.sessionID = sessionID
-        self.fromPeerID = identity.peerID.lowercased()
-        self.toPeerID = toPeerID.lowercased()
         self.sdp = sdp
-        self.offerSHA256 = answeredOfferSDP.map(AdminChannelBinding.sha256Hex) ?? ""
-        self.signature = try identity.sign(Self.signedText(
-            kind: kind, sessionID: sessionID, from: fromPeerID, to: self.toPeerID, offerSHA256: offerSHA256, sdp: sdp
-        ))
+        self.offerHash = offerHash
+        timestamp = Int64(now.timeIntervalSince1970)
     }
 
-    /// Whether the message is version 2 and signed by the owner of `fromPeerID`.
-    public var isAuthentic: Bool {
-        // A line break in a field before the SDP would let one signed text be read two ways.
-        guard v == Self.currentVersion,
-              sdp.utf8.count <= Self.maximumSDPLength,
-              ![kind, sessionID, toPeerID, offerSHA256].contains(where: { $0.contains(where: \.isNewline) }),
-              let key = Data(p2pHexString: fromPeerID), key.count == 32 else { return false }
-        let text = Self.signedText(
-            kind: kind, sessionID: sessionID, from: fromPeerID, to: toPeerID, offerSHA256: offerSHA256, sdp: sdp
+    /// Signs and seals the message. The hash names it: SHA-256 of the bytes that were signed.
+    func content(from identity: NodeIdentity, to recipient: NodePublicKeys) throws -> (content: String, hash: Data) {
+        let (frame, signedBytes) = try SignedMessage.sign(
+            JSONEncoder().encode(self), label: Self.label, sender: identity.keys, recipientID: recipient.id,
+            includesKeys: kind == .offer
         )
-        return NodeIdentity.verify(signature: signature, for: text, publicKey: key)
+        let sealed = try SealedMessage.seal(frame, label: Self.label, to: recipient)
+        return (sealed.base64EncodedString(), Data(SHA256.hash(data: signedBytes)))
     }
 
-    private static func signedText(
-        kind: String, sessionID: String, from: String, to: String, offerSHA256: String, sdp: String
-    ) -> Data {
-        Data(["aftertalk-admin-signal-v2", kind, sessionID, from, to, offerSHA256, sdp].joined(separator: "\n").utf8)
+    /// Opens a message to `recipient` and checks its signature and age.
+    ///
+    /// - Parameter sender: The keys that the sender must have; nil to accept anybody.
+    static func open(
+        _ content: String, recipient: NodeIdentity, sender: NodePublicKeys? = nil, now: Date = Date()
+    ) -> (signal: AdminSignal, sender: NodePublicKeys, hash: Data)? {
+        guard let sealed = Data(base64Encoded: content),
+              let frame = SealedMessage.open(sealed, label: label, recipient: recipient.keys),
+              let verified = SignedMessage(frame)?.verify(
+                  label: label, recipientID: recipient.keys.publicKeys.id, senderKeys: sender
+              ),
+              let signal = try? JSONDecoder().decode(Self.self, from: verified.payload),
+              signal.version == currentVersion, signal.sdp.utf8.count <= maximumSDPLength,
+              P2PClock.isAcceptable(signal.timestamp, now: now) else { return nil }
+        return (signal, verified.senderKeys, Data(SHA256.hash(data: verified.signedBytes)))
+    }
+}
+
+/// Remembers offers until they are too old to be accepted, so that a repeated one does not take up a
+/// session.
+struct AdminOfferLog {
+    /// Offers of clients without authorization that are remembered at once. When there are more, new
+    /// ones are refused rather than old ones forgotten.
+    private static let maximumUnauthorized = 1024
+    /// An offer may be dated in the future by the tolerance and is accepted for as long after that.
+    private static let lifetime: Duration = .seconds(2 * P2PClock.toleranceSeconds + 1)
+
+    private var entries: [Data: (expiry: ContinuousClock.Instant, isAuthorized: Bool)] = [:]
+
+    /// Records an offer. Returns false if it was recorded before, or if there is no room for it.
+    /// Paired clients always have room: anybody else can make up as many offers as they like.
+    mutating func record(_ hash: Data, isAuthorized: Bool, now: ContinuousClock.Instant = .now) -> Bool {
+        entries = entries.filter { $0.value.expiry > now }
+        guard entries[hash] == nil,
+              isAuthorized || entries.values.count(where: { !$0.isAuthorized }) < Self.maximumUnauthorized else {
+            return false
+        }
+        entries[hash] = (now + Self.lifetime, isAuthorized)
+        return true
     }
 }
 
 // MARK: - Daemon-Side P2P Admin Signaling Server
 
 /// Listens on Nostr WebSocket relays for incoming WebRTC `"admin"` DataChannel
-/// offers addressed to this daemon's Ed25519 peer ID, completes ICE + DTLS-SCTP
+/// offers addressed to this daemon's peer ID, completes ICE + DTLS-SCTP
 /// handshakes via `WebRTCDataChannelTransport`, and dispatches each live `"admin"`
 /// channel through `LocalAdminControlServer.runAdminSession`.
 public actor P2PAdminSignalingServer {
@@ -167,18 +185,18 @@ public actor P2PAdminSignalingServer {
 
     private var relayPool: NostrRelayPool?
     private var eventLoopTask: Task<Void, Never>?
-    /// IDs of recent offers, oldest first. Relays deliver the same event more than once.
-    private var handledSessions: [String] = []
+    private var keyCardTask: Task<Void, Never>?
+    private var offers = AdminOfferLog()
     private var activeTransports: [String: WebRTCDataChannelTransport] = [:]
     private var sessionTasks: [String: Task<Void, Never>] = [:]
-    /// Sessions whose offer came from a key that is not authorised, so it can only pair.
+    /// Sessions whose offer came from a client that is not authorised, so it can only pair.
     private var unauthorizedSessions: Set<String> = []
     private var isStopped = false
 
     /// Most concurrent WebRTC sessions. Each one gathers ICE candidates and holds sockets.
     private static let maximumSessions = 32
-    /// Most of those that keys without authorization may use. Anyone can sign an offer with a
-    /// fresh key, so these must not take the slots of paired admins.
+    /// Most of those that clients without authorization may use. Anyone can sign an offer with
+    /// fresh keys, so these must not take the slots of paired admins.
     private static let maximumUnauthorizedSessions = 4
 
     public init(
@@ -205,19 +223,28 @@ public actor P2PAdminSignalingServer {
         await pool.subscribe(topicTag: topic, since: Int64(Date().timeIntervalSince1970) - 10)
         p2pAdminLogger.info("P2P admin signaling listening on \(relayURLs.joined(separator: ", ")) (topic \(topic.prefix(12)))")
 
-        let myPeerHex = daemonIdentity.peerID.lowercased()
+        let identity = daemonIdentity
         eventLoopTask = Task { [weak self] in
-            for await ev in pool.events {
+            for await event in pool.events {
                 guard !Task.isCancelled else { break }
-                guard ev.topicTag == topic else { continue }
-                guard let data = ev.content.data(using: .utf8),
-                      let msg = try? JSONDecoder().decode(P2PAdminSignalMessage.self, from: data),
-                      msg.kind == "admin_offer",
-                      msg.toPeerID.lowercased() == myPeerHex,
-                      msg.isAuthentic else {
-                    continue
+                guard event.topicTag == topic,
+                      let (offer, sender, hash) = AdminSignal.open(event.content, recipient: identity),
+                      offer.kind == .offer else { continue }
+                await self?.handleIncomingOffer(offer, from: sender, hash: hash, topic: topic)
+            }
+        }
+        // Clients know only the daemon's ID and look up its keys on the relays.
+        keyCardTask = Task {
+            var schedule = KeyCardSchedule()
+            while !Task.isCancelled {
+                if schedule.isDue(connectedRelays: await pool.connectedRelayCount()) {
+                    do {
+                        try await pool.publishKeyCard(of: identity)
+                    } catch {
+                        p2pAdminLogger.warning("Failed to publish the daemon's keys: \(error.localizedDescription)")
+                    }
                 }
-                await self?.handleIncomingOffer(msg, topic: topic)
+                try? await Task.sleep(for: .seconds(5))
             }
         }
     }
@@ -228,6 +255,8 @@ public actor P2PAdminSignalingServer {
         isStopped = true
         eventLoopTask?.cancel()
         eventLoopTask = nil
+        keyCardTask?.cancel()
+        keyCardTask = nil
         for (_, task) in sessionTasks {
             task.cancel()
         }
@@ -243,19 +272,15 @@ public actor P2PAdminSignalingServer {
         }
     }
 
-    private func handleIncomingOffer(_ offer: P2PAdminSignalMessage, topic: String) async {
-        guard !isStopped, !handledSessions.contains(offer.sessionID) else { return }
-        handledSessions.append(offer.sessionID)
-        if handledSessions.count > 1024 {
-            handledSessions.removeFirst()
-        }
-
-        // The signature proves that the sender holds this key, so its role can be looked up.
-        // An unknown key is only useful for pairing, which needs an open invite.
-        let isAuthorized = await dispatcher.roleForPeer(offer.fromPeerID) != nil
+    private func handleIncomingOffer(
+        _ offer: AdminSignal, from sender: NodePublicKeys, hash: Data, topic: String
+    ) async {
+        // The signature proves that the sender holds these keys, so its role can be looked up. An
+        // unknown client is only useful for pairing, which needs an open invite.
+        let isAuthorized = await dispatcher.roleForPeer(sender.peerID) != nil
         if !isAuthorized {
             guard await dispatcher.hasPendingInvite() else {
-                p2pAdminLogger.info("Ignored a WebRTC offer from an unknown key: no invite is open.")
+                p2pAdminLogger.info("Ignored a WebRTC offer from an unknown client: no invite is open.")
                 return
             }
         }
@@ -265,21 +290,22 @@ public actor P2PAdminSignalingServer {
             p2pAdminLogger.warning("Ignored a WebRTC offer: too many admin connections are open.")
             return
         }
-        if !isAuthorized { unauthorizedSessions.insert(offer.sessionID) }
+        guard offers.record(hash, isAuthorized: isAuthorized) else { return }
+        let sessionID = hash.p2pHexString
+        if !isAuthorized { unauthorizedSessions.insert(sessionID) }
 
         let rtc = WebRTCDataChannelTransport(
             localPeerID: daemonIdentity.peerID,
-            remotePeerID: offer.fromPeerID,
-            sessionNonce: offer.sessionID,
+            remotePeerID: sender.peerID,
+            sessionNonce: sessionID,
             enableSTUN: enableSTUN
         )
-        activeTransports[offer.sessionID] = rtc
+        activeTransports[sessionID] = rtc
 
         let disp = dispatcher
         let identity = daemonIdentity
         let openHandler = onOpenTunnelChannel
         let pool = relayPool
-        let sessionID = offer.sessionID
 
         let task = Task { [weak self] in
             defer {
@@ -289,18 +315,10 @@ public actor P2PAdminSignalingServer {
             }
             do {
                 let answerSDP = try await rtc.acceptOfferAndCreateAnswerSDP(offer.sdp, gatherTimeoutMs: 2500)
-                let reply = try P2PAdminSignalMessage(
-                    kind: "admin_answer",
-                    sessionID: sessionID,
-                    identity: identity,
-                    toPeerID: offer.fromPeerID,
-                    sdp: answerSDP,
-                    answeredOfferSDP: offer.sdp
+                let answer = AdminSignal(kind: .answer, sdp: answerSDP, offerHash: hash)
+                try await pool?.publish(
+                    topicTag: topic, content: answer.content(from: identity, to: sender).content, ephemeral: true
                 )
-                let encoded = try JSONEncoder().encode(reply)
-                if let jsonStr = String(data: encoded, encoding: .utf8), let pool {
-                    try await pool.publish(topicTag: topic, content: jsonStr, ephemeral: true)
-                }
                 p2pAdminLogger.info("Published WebRTC admin_answer for session \(sessionID.prefix(8))")
 
                 let adapter = PeerAdminChannelAdapter(link: rtc)
@@ -308,8 +326,7 @@ public actor P2PAdminSignalingServer {
                     transport: adapter,
                     dispatcher: disp,
                     daemonIdentity: identity,
-                    channelBinding: AdminChannelBinding.webRTC(offerSDP: offer.sdp, answerSDP: answerSDP),
-                    requiredClientKeyHex: offer.fromPeerID,
+                    requiredClientID: sender.peerID,
                     // Includes the time that ICE needs to connect.
                     handshakeTimeout: .seconds(45),
                     onOpenTunnelChannel: openHandler
@@ -345,10 +362,10 @@ public enum P2PAdminSignalingClient {
         clientLabel: String = "CLI Client",
         relayURLs: [String]? = nil,
         timeoutSeconds: Double = 20
-    ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
+    ) async throws -> (client: RemoteAdminClient, ack: AdminHandshakeAck) {
         let parsed = try AdminPairingKey.parse(adminKey)
         return try await connectOverWebRTC(
-            daemonPublicKey: parsed.daemonPublicKeyBytes,
+            daemonID: parsed.daemonID,
             credential: .pairingKey(parsed, clientLabel: clientLabel),
             clientIdentity: clientIdentity,
             relayURLs: relayURLs ?? P2PAdminSignalingConfig.resolveRelays(),
@@ -357,18 +374,15 @@ public enum P2PAdminSignalingClient {
     }
 
     /// Reconnects to a paired remote daemon over real P2P WebRTC + Nostr using
-    /// mutual Ed25519 authentication (zero pairing key required).
+    /// the keys that both sides know (no pairing key required).
     public static func connectAuthenticated(
         daemonPeerID: String,
         clientIdentity: NodeIdentity,
         relayURLs: [String]? = nil,
         timeoutSeconds: Double = 20
-    ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
-        guard let daemonPub = LocalAdminControlClientConnector.resolvePeerPubKey(daemonPeerID) else {
-            throw DaemonError.invalidArgument("Invalid daemon peer ID '\(daemonPeerID)'.")
-        }
+    ) async throws -> (client: RemoteAdminClient, ack: AdminHandshakeAck) {
         return try await connectOverWebRTC(
-            daemonPublicKey: daemonPub,
+            daemonID: LocalAdminControlClientConnector.resolveDaemonID(daemonPeerID),
             credential: .pairedIdentity,
             clientIdentity: clientIdentity,
             relayURLs: relayURLs ?? P2PAdminSignalingConfig.resolveRelays(),
@@ -377,13 +391,13 @@ public enum P2PAdminSignalingClient {
     }
 
     private static func connectOverWebRTC(
-        daemonPublicKey: Data,
+        daemonID: Data,
         credential: AdminClientHandshake.Credential,
         clientIdentity: NodeIdentity,
         relayURLs: [String],
         timeoutSeconds: Double
-    ) async throws -> (client: RemoteAdminClient, ack: AdminDirectHandshakeAck) {
-        let daemonPeerIDHex = daemonPublicKey.p2pHexString
+    ) async throws -> (client: RemoteAdminClient, ack: AdminHandshakeAck) {
+        let daemonPeerIDHex = daemonID.p2pHexString
         let effectiveRelays = relayURLs.isEmpty ? TrysteroTopics.defaultRelays : relayURLs
         let enableSTUN = P2PAdminSignalingConfig.shouldEnableSTUN(forRelays: effectiveRelays)
         let topic = P2PAdminSignalingConfig.topicTag(daemonPeerIDHex: daemonPeerIDHex)
@@ -396,7 +410,9 @@ public enum P2PAdminSignalingClient {
             await pool.stop()
             throw DaemonError.operationFailed("Could not connect to any Nostr relay (\(effectiveRelays.joined(separator: ", "))).")
         }
+        let keyCardTopic = TrysteroTopics.keyCardTag(for: daemonPeerIDHex)
         await pool.subscribe(topicTag: topic, since: Int64(Date().timeIntervalSince1970) - 5)
+        await pool.subscribe(topicTag: keyCardTopic, since: nil)
 
         let rtc = WebRTCDataChannelTransport(
             localPeerID: clientIdentity.peerID,
@@ -407,50 +423,40 @@ public enum P2PAdminSignalingClient {
 
         do {
             let offerSDP = try await rtc.createOfferSDP(gatherTimeoutMs: 2500, includeAdminChannel: true)
-            let offerMsg = try P2PAdminSignalMessage(
-                kind: "admin_offer",
-                sessionID: sessionID,
-                identity: clientIdentity,
-                toPeerID: daemonPeerIDHex,
-                sdp: offerSDP
-            )
-            let offerData = try JSONEncoder().encode(offerMsg)
-            guard let offerJSON = String(data: offerData, encoding: .utf8) else {
-                throw DaemonError.operationFailed("Failed to encode WebRTC offer JSON.")
-            }
 
-            // Wait for matching admin_answer while publishing offer (with one retry after 2s)
-            let myPeerHex = clientIdentity.peerID.lowercased()
-            let offerHash = AdminChannelBinding.sha256Hex(offerSDP)
-            try await pool.publish(topicTag: topic, content: offerJSON, ephemeral: true)
-
+            let hasDaemonKeys = NIOLockedValueBox(false)
             let answerSDP: String = try await withThrowingTaskGroup(of: String.self) { group in
                 group.addTask {
-                    for await ev in pool.events {
-                        guard ev.topicTag == topic else { continue }
-                        guard let data = ev.content.data(using: .utf8),
-                              let msg = try? JSONDecoder().decode(P2PAdminSignalMessage.self, from: data),
-                              msg.kind == "admin_answer",
-                              msg.sessionID == sessionID,
-                              msg.toPeerID.lowercased() == myPeerHex else {
+                    var daemon: NodePublicKeys?
+                    var offerHash: Data?
+                    for await event in pool.events {
+                        // 1. The daemon's keys, which belong to its ID or are ignored. Then the offer
+                        //    can be sealed to them.
+                        guard let known = daemon else {
+                            guard event.topicTag == keyCardTopic,
+                                  let keys = KeyCard.open(event.content, id: daemonID) else { continue }
+                            daemon = keys
+                            hasDaemonKeys.withLockedValue { $0 = true }
+                            let offer = try AdminSignal(kind: .offer, sdp: offerSDP).content(from: clientIdentity, to: keys)
+                            offerHash = offer.hash
+                            try await pool.publish(topicTag: topic, content: offer.content, ephemeral: true)
                             continue
                         }
-                        // Anyone can post an answer to this topic. Only one signed by the
-                        // daemon's own key, for this offer, names the daemon's DTLS
-                        // certificate. Others are skipped, so that a forged answer cannot
-                        // end the attempt before the real one arrives.
-                        guard msg.fromPeerID.lowercased() == daemonPeerIDHex,
-                              msg.offerSHA256 == offerHash,
-                              msg.isAuthentic else {
-                            p2pAdminLogger.warning("Ignored a WebRTC answer that the daemon did not sign. Someone may be interfering.")
-                            continue
-                        }
-                        return msg.sdp
+                        // 2. The answer. Anyone can post to this topic, so whatever the daemon did not
+                        //    sign for this offer is skipped: it must not end the attempt before the
+                        //    real answer arrives.
+                        guard event.topicTag == topic,
+                              let (answer, _, _) = AdminSignal.open(event.content, recipient: clientIdentity, sender: known),
+                              answer.kind == .answer, answer.offerHash == offerHash else { continue }
+                        return answer.sdp
                     }
                     throw DaemonError.operationFailed("Nostr signaling stream ended before receiving WebRTC answer.")
                 }
                 group.addTask {
                     try await Task.sleep(for: .seconds(max(3.0, timeoutSeconds)))
+                    guard hasDaemonKeys.withLockedValue({ $0 }) else {
+                        throw DaemonError.operationFailed("The remote daemon's keys are not on the relays. Check that the daemon is running, is up to date, and uses the same relays.")
+                    }
                     throw DaemonError.operationFailed("Timed out waiting for a signed WebRTC answer from the remote daemon over Nostr. Check that the daemon is running, is up to date, and still has this key or invite.")
                 }
                 guard let first = try await group.next() else {
@@ -474,13 +480,11 @@ public enum P2PAdminSignalingClient {
             // Signaling is complete — stop Nostr relay pool now that WebRTC DTLS-SCTP is live.
             await pool.stop()
 
-            let binding = AdminChannelBinding.webRTC(offerSDP: offerSDP, answerSDP: answerSDP)
             return try await AdminClientHandshake.establish(
                 over: PeerAdminChannelAdapter(link: rtc),
                 clientIdentity: clientIdentity,
-                daemonPublicKey: daemonPublicKey,
-                credential: credential,
-                isExpectedBinding: { $0 == binding }
+                daemonID: daemonID,
+                credential: credential
             )
         } catch {
             await pool.stop()

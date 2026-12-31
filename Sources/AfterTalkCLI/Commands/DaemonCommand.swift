@@ -662,7 +662,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 root.globalOptions.configureLogging()
                 let parsedKey = try AdminPairingKey.parse(adminKey)
                 let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
-                let (client, ack): (RemoteAdminClient, AdminDirectHandshakeAck)
+                let (client, ack): (RemoteAdminClient, AdminHandshakeAck)
                 if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let (host, port) = try parseHostPort(endpoint)
                     (client, ack) = try await LocalAdminControlClientConnector.connectAndPair(
@@ -926,7 +926,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 root.globalOptions.configureLogging()
                 let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
                 let client: RemoteAdminClient
-                let ack: AdminDirectHandshakeAck
+                let ack: AdminHandshakeAck
                 if let keyStr = pair, !keyStr.isEmpty {
                     let parsed = try AdminPairingKey.parse(keyStr)
                     (client, ack) = try await LANWebSocketClientConnector.connectAndPair(

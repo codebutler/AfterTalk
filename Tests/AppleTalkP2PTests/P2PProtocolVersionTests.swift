@@ -1,5 +1,6 @@
 import Crypto
 import Foundation
+import HybridCrypto
 import Testing
 @testable import AppleTalkP2P
 
@@ -26,7 +27,7 @@ struct P2PProtocolVersionTests {
     /// way round. Raise `P2PProtocol.version` (and `P2P_PROTOCOL_VERSION` in `p2p-crypto.mjs`) and
     /// add a line. Do not replace the digest of a version that has been deployed.
     private static let formatDigests = [
-        3: "fd66a39311573b8cd34dbf44b9519a6a7525736ecb454e9419a2a1d29b10fb19",
+        4: "012fc261a7e7d8449a2d261346ff3b482d5d5336d097993b87bad5eff72e7747",
     ]
 
     @Test("The wire formats are the ones of this protocol version")
@@ -36,53 +37,35 @@ struct P2PProtocolVersionTests {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         func json(_ value: some Encodable) throws -> String { String(decoding: try encoder.encode(value), as: UTF8.self) }
 
-        // Also in `p2p-nostr.test.mjs`. Swift's signatures are randomised on Apple platforms, so
-        // the browser's are verified here instead of being compared.
-        func withSignature<T: Codable>(_ value: T, _ signature: String) throws -> T {
-            var object = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
-            object["signatureHex"] = signature
-            return try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: object))
-        }
-        let card = try withSignature(
-            SignedDirectoryCard(
-                identity: alice, displayName: "Alice é", zoneName: "Zone", note: "n", accessMode: "public",
-                services: ["LaserWriter", "AppleShare"], powDifficulty: 0, now: now
-            ),
-            "3c79895b4a176922446c7dab4ce270be2d26241ed565aad428708524848aad9052af687c7601d05584d45ad86e072713ec863e1be938958614f2208f71e6fe04"
-        )
-        #expect(card.verify(now: now))
-        let request = try withSignature(
-            SignedInboxMessage(
-                kind: .trustRequest, identity: alice, recipientPeerID: bob.peerID, displayName: "Alice é", zoneName: "Zone",
-                note: "a|b", inviteToken: "tok", viaDirectory: true, powDifficulty: 8, now: now
-            ),
-            "595efd3c947c576c564193d2817417960550b6998cb8ebe68163dc417aced78d5f32155ded1be13932d8c14d44abc814c36d31446b32c04255b8da9370908b06"
-        )
-        #expect(request.verify(recipientPeerID: bob.peerID, now: now))
-        let notice = try withSignature(
-            P2PVersionNotice(identity: alice, recipientPeerID: bob.peerID, now: now),
-            "af54c5eeadc6fed65d1e7df544aaf6751ca3c6c1b77f30f761c102a46a99179cfa6dff6398fad96777b5afadfddd2b287857a4bd696194e8c79647ef8ae87703"
-        )
-        #expect(notice.verify(recipientPeerID: bob.peerID, now: now))
-
-        // A box sealed by the browser fixes the key derivation and layout of sealing.
-        let box = try #require(Data(base64Encoded: "fTX+lk4fPoJzNMz2Gkm7Zmrw2uvaXPFJsVy3eZ4LbEW38hZuxTRRD0vQDTd5BrRhsjOLFEoewCEwrlzTf+ECD8y1"))
-        #expect(try bob.unseal(box) == Data("sealed".utf8))
-
+        // The layout of signed and sealed messages is fixed by the vectors in HybridCryptoTests, and
+        // the same payloads are in `p2p-nostr.test.mjs`.
         let route = P2PRouteAdvertisement(networkStart: 1, networkEnd: 2, distance: 3, zones: ["Z"])
-        let pairKey = try alice.derivePairwiseKey(peerEncryptionPublicKey: bob.encryptionPublicKey)
         var samples = try [
-            json(card), json(request), json(notice),
-            json(PairwiseSignalMessage(
-                kind: .offer, fromPeerID: alice.peerID, sessionNonce: "n", sdp: "s", candidate: "c", mid: "0", now: now
+            json(DirectoryCard(
+                displayName: "Alice é", zoneName: "Zone", note: "n", accessMode: "public",
+                services: ["LaserWriter", "AppleShare"], now: now
             )),
-            pairKey.withUnsafeBytes { Data($0).p2pHexString },
+            json(InboxMessage(
+                kind: TrustInboxKind.trustRequest.rawValue, displayName: "Alice é", zoneName: "Zone", note: "a|b",
+                inviteToken: "tok", viaDirectory: true, now: now
+            )),
+            json(InboxMessage(kind: InboxMessage.versionNotice, now: now)),
+            json(PairwiseSignal(
+                kind: .offer, sessionNonce: "n", sdp: "s", keyExchange: Data([1, 2, 3]), offerHash: Data([4]), now: now
+            )),
+            P2PMessageLabel.directory, P2PMessageLabel.inbox, P2PMessageLabel.signal,
             TrysteroTopics.directoryTopicHash,
             TrysteroTopics.inboxTag(for: alice.peerID),
+            TrysteroTopics.keyCardTag(for: alice.peerID),
             TrysteroTopics.pairwiseTopicHash(alice.peerID, bob.peerID),
+            alice.peerCode,
+            P2PKeyAgreement.secrets(
+                sharedSecret: SymmetricKey(data: Data(count: 32)), offerHash: Data(repeating: 1, count: 32),
+                answerHash: Data(repeating: 2, count: 32)
+            ).key(channel: "ddp", sender: .initiator).withUnsafeBytes { Data($0).p2pHexString },
         ]
         samples += [TrustInboxKind.trustRequest, .trustAccepted, .trustRevoked, .publicHello].map(\.rawValue)
-        samples += [PairwiseSignalMessage.Kind.offer, .answer, .candidate, .iceRestart, .bye].map(\.rawValue)
+        samples += [PairwiseSignal.Kind.offer, .answer, .bye].map(\.rawValue)
         samples += try [
             P2PControlMessage.hello(peerID: "p", displayName: "d", zoneName: "z", virtualNetwork: 1, localNode: 2),
             .routesSync(routes: [route]), .routesDelta(added: [route], removedStarts: [4]),
@@ -104,29 +87,22 @@ struct P2PProtocolVersionTests {
     @Test("A notice is valid only for its recipient, for five minutes and unchanged")
     func noticeVerification() throws {
         let alice = try identity(1), bob = try identity(2)
-        let notice = try P2PVersionNotice(identity: alice, recipientPeerID: bob.peerID, version: 9, now: now)
-        #expect(notice.verify(recipientPeerID: bob.peerID, now: now))
-        #expect(!notice.verify(recipientPeerID: alice.peerID, now: now))
-        #expect(!notice.verify(recipientPeerID: bob.peerID, now: now + 301))
-        #expect(!notice.verify(recipientPeerID: bob.peerID, now: now - 301))
-        var object = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(notice)) as? [String: Any])
-        for (field, value) in [("version", 8), ("timestamp", Int64.min)] as [(String, Any)] {
-            let original = object[field]
-            object[field] = value
-            let changed = try JSONDecoder().decode(P2PVersionNotice.self, from: JSONSerialization.data(withJSONObject: object))
-            #expect(!changed.verify(recipientPeerID: bob.peerID, now: now))
-            object[field] = original
-        }
+        let content = try InboxMessage(kind: InboxMessage.versionNotice, version: 9, now: now)
+            .content(from: alice, to: bob.keys.publicKeys)
+        #expect(InboxMessage.open(content, recipient: bob, minPowDifficulty: 30, now: now)?.message.version == 9)
+        #expect(InboxMessage.open(content, recipient: alice, now: now) == nil)
+        #expect(InboxMessage.open(content, recipient: bob, now: now + 301) == nil)
+        #expect(InboxMessage.open(content, recipient: bob, now: now - 301) == nil)
     }
 
-    @Test("Notices are limited per peer and in total, and older peers get none")
+    @Test("Notices are limited per peer and in total")
     func limiter() {
         var limiter = P2PVersionNoticeLimiter()
         let start = ContinuousClock.now, newer = P2PProtocol.version + 1
         func allows(_ peerID: String, _ version: Int, after seconds: Int) -> Bool {
             limiter.allows(peerID: peerID, peerVersion: version, now: start + .seconds(seconds))
         }
-        #expect(!allows("a", P2PProtocol.firstVersionWithNotices - 1, after: 0))
+        #expect(!allows("a", P2PProtocol.version, after: 0))
         #expect(allows("a", newer, after: 0))
         #expect(!allows("a", newer, after: 9))
         #expect(allows("a", newer, after: 10))
@@ -144,33 +120,42 @@ struct P2PProtocolVersionTests {
         let peer: NodeIdentity
         let client: InMemorySignalingClient
 
-        func sendInbox(_ payload: some Encodable) async throws {
-            let sealed = try NodeIdentity.seal(
-                plaintext: JSONEncoder().encode(payload), toRecipientEncryptionKey: host.encryptionPublicKey
-            )
+        func inboxContent(_ payload: some Encodable) throws -> String {
+            let hostKeys = host.keys.publicKeys
+            let frame = try SignedMessage.sign(
+                JSONEncoder().encode(payload), label: P2PMessageLabel.inbox, sender: peer.keys, recipientID: hostKeys.id,
+                includesKeys: true
+            ).frame
+            return try SealedMessage.seal(frame, label: P2PMessageLabel.inbox, to: hostKeys).base64EncodedString()
+        }
+
+        func sendInbox(_ payload: some Encodable) async throws { try await deliver(inboxContent(payload)) }
+
+        func deliver(_ content: String) async throws {
             try await client.publish(
-                topicTag: TrysteroTopics.inboxTag(for: host.peerID), content: sealed.base64EncodedString(), ephemeral: true
+                topicTag: TrysteroTopics.inboxTag(for: host.peerID), content: content, ephemeral: true
             )
         }
 
         func publishCard(version: Int) async throws {
-            let card = try SignedDirectoryCard(
-                identity: peer, displayName: "Peer", zoneName: "Z", note: "", accessMode: "public", services: [],
-                powDifficulty: 0, version: version
+            let card = DirectoryCard(
+                displayName: "Peer", zoneName: "Z", note: "", accessMode: "public", services: [], version: version
             )
             try await client.publish(
-                topicTag: TrysteroTopics.directoryTopicHash,
-                content: String(decoding: try JSONEncoder().encode(card), as: UTF8.self), ephemeral: true
+                topicTag: TrysteroTopics.directoryTopicHash, content: card.content(signedBy: peer, powDifficulty: 0),
+                ephemeral: true
             )
         }
 
         func state() async -> PeerConnectionState? { await node.snapshot().connectionStates[peer.peerID] }
 
         /// The next version notice sent to the peer.
-        func nextNotice() async throws -> P2PVersionNotice? {
+        func nextNotice() async -> InboxMessage? {
             for await event in client.events where event.topicTag == TrysteroTopics.inboxTag(for: peer.peerID) {
-                let plaintext = try peer.unseal(try #require(Data(base64Encoded: event.content)))
-                if let notice = try? JSONDecoder().decode(P2PVersionNotice.self, from: plaintext) { return notice }
+                guard let (message, sender, _) = InboxMessage.open(event.content, recipient: peer),
+                      message.kind == InboxMessage.versionNotice else { continue }
+                #expect(sender.peerID == host.peerID)
+                return message
             }
             return nil
         }
@@ -181,8 +166,9 @@ struct P2PProtocolVersionTests {
         let hub = InMemorySignalingHub()
         let store = TrustStore(storageURL: nil)
         if trusted {
+            store.rememberKeys(peer.keys.publicKeys)
             _ = store.recordIncomingRequest(
-                peerID: peer.peerID, encryptionPublicKeyHex: peer.encryptionPublicKey.p2pHexString, displayName: "Peer",
+                peerID: peer.peerID, displayName: "Peer",
                 zoneName: "Z", note: "", inviteToken: nil, privacyPolicy: .directoryAndCodes
             )
             store.approveIncoming(peerID: peer.peerID)
@@ -203,8 +189,7 @@ struct P2PProtocolVersionTests {
     private struct FutureMessage: Encodable {
         var version = P2PProtocol.version + 1
         var kind = "future"
-        let fromPeerID: String
-        let fromEncryptionPublicKeyHex: String
+        var timestamp = Int64(Date().timeIntervalSince1970)
     }
 
     @Test("A listed peer on another version is shown, and connecting to it fails with the reason",
@@ -234,13 +219,10 @@ struct P2PProtocolVersionTests {
     @Test("A request in another version is answered with a notice")
     func answersOtherVersion() async throws {
         let setup = try await setUp()
-        try await setup.sendInbox(FutureMessage(
-            fromPeerID: setup.peer.peerID, fromEncryptionPublicKeyHex: setup.peer.encryptionPublicKey.p2pHexString
-        ))
-        let notice = try #require(try await setup.nextNotice())
+        try await setup.sendInbox(FutureMessage())
+        let notice = try #require(await setup.nextNotice())
         #expect(notice.version == P2PProtocol.version)
-        #expect(notice.verify(recipientPeerID: setup.peer.peerID))
-        // The request was not authenticated, so it says nothing about the peer.
+        // Nobody here wants anything from this peer, so its version is not worth showing.
         #expect(await setup.state() == nil)
         await setup.node.stop()
     }
@@ -249,11 +231,9 @@ struct P2PProtocolVersionTests {
     func reportsNotice() async throws {
         let setup = try await setUp()
         var events = setup.node.notifications.makeAsyncIterator()
-        // Signatures must differ, so each notice has its own second.
-        func notice(_ version: Int, age: Double) throws -> P2PVersionNotice {
-            try P2PVersionNotice(
-                identity: setup.peer, recipientPeerID: setup.host.peerID, version: version, now: Date(timeIntervalSinceNow: -age)
-            )
+        // Each notice has its own second, so that no two are the same message.
+        func notice(_ version: Int, age: Double) -> InboxMessage {
+            InboxMessage(kind: InboxMessage.versionNotice, version: version, now: Date(timeIntervalSinceNow: -age))
         }
         func nextProblem() async -> P2PVersionProblem? {
             while let event = await events.next() {
@@ -262,20 +242,20 @@ struct P2PProtocolVersionTests {
             return nil
         }
         // Nobody asked: a stranger's notice is ignored.
-        try await setup.sendInbox(try notice(P2PProtocol.version + 1, age: 90))
+        try await setup.sendInbox(notice(P2PProtocol.version + 1, age: 90))
         // It must have arrived before the first request is made, or it counts as an answer to it.
         #expect(await poll { await setup.node.handledSignals[setup.peer.peerID]?.count == 1 })
-        let first = try notice(P2PProtocol.version + 1, age: 60)
-        for sent in [first, try notice(P2PProtocol.version + 1, age: 30)] {
+        let first = try setup.inboxContent(notice(P2PProtocol.version + 1, age: 60))
+        for sent in [first, try setup.inboxContent(notice(P2PProtocol.version + 1, age: 30))] {
             try await setup.node.sendTrustRequest(peerReference: setup.peer.peerCode)
-            try await setup.sendInbox(sent)
+            try await setup.deliver(sent)
             #expect(await nextProblem() == .thisSideIsOutdated)
             #expect(await setup.state() == .incompatible(.thisSideIsOutdated))
         }
         // A relay repeating the first one does not end the next attempt; a new notice does.
         try await setup.node.sendTrustRequest(peerReference: setup.peer.peerCode)
-        try await setup.sendInbox(first)
-        try await setup.sendInbox(try notice(P2PProtocol.version - 1, age: 0))
+        try await setup.deliver(first)
+        try await setup.sendInbox(notice(P2PProtocol.version - 1, age: 0))
         #expect(await nextProblem() == .peerIsOutdated)
         await setup.node.stop()
     }
@@ -283,16 +263,14 @@ struct P2PProtocolVersionTests {
     @Test("Trusted peers on different versions show as incompatible until one updates")
     func trustedPeer() async throws {
         let setup = try await setUp(trusted: true)
-        let key = try setup.peer.derivePairwiseKey(peerEncryptionPublicKey: setup.host.encryptionPublicKey)
         let topic = TrysteroTopics.pairwiseTopicHash(setup.host.peerID, setup.peer.peerID)
         func offer(version: Int) async throws {
-            let signal = PairwiseSignalMessage(
-                kind: .bye, fromPeerID: setup.peer.peerID, sessionNonce: "n", version: version
-            )
-            try await setup.client.publish(topicTag: topic, content: signal.encrypt(with: key), ephemeral: true)
+            let hostKeys = setup.host.keys.publicKeys
+            let signal = try PairwiseSignal(kind: .bye, sessionNonce: "n", version: version).signed(by: setup.peer, to: hostKeys)
+            try await setup.client.publish(topicTag: topic, content: signal.content(to: hostKeys), ephemeral: true)
         }
         try await offer(version: P2PProtocol.version + 1)
-        #expect(try await setup.nextNotice()?.version == P2PProtocol.version)
+        #expect(await setup.nextNotice()?.version == P2PProtocol.version)
         #expect(await setup.state() == .incompatible(.thisSideIsOutdated))
         try await offer(version: P2PProtocol.version)
         #expect(await poll { await setup.state() != .incompatible(.thisSideIsOutdated) })
@@ -301,11 +279,8 @@ struct P2PProtocolVersionTests {
 
     @Test("A signal of a later version is recognised even if its other fields changed")
     func futureSignal() throws {
-        let json = #"{"version":99,"kind":"new","fromPeerID":"AA","timestamp":1,"sdp":{"changed":true}}"#
-        let signal = try JSONDecoder().decode(PairwiseSignalMessage.self, from: Data(json.utf8))
-        #expect(signal.version == 99)
-        let old = #"{"kind":"bye","fromPeerID":"aa","sessionNonce":"n","timestamp":1}"#
-        #expect(try JSONDecoder().decode(PairwiseSignalMessage.self, from: Data(old.utf8)).version == 1)
+        let json = #"{"version":99,"kind":"new","timestamp":1,"sdp":{"changed":true}}"#
+        #expect(try JSONDecoder().decode(PairwiseSignal.self, from: Data(json.utf8)).version == 99)
     }
 
     @Test("A manual pairing code of another version, or an unreadable one, is refused")
