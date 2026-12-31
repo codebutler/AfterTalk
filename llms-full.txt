@@ -381,7 +381,7 @@ AfterTalk is tested against real vintage Mac operating systems in automated QEMU
 - **Dial-In:** ARAP 1.0 & 2.0 (MNP4/AR2 framing, DES mutual auth, Long DDP routing) and PPP (RFC 1661/1332/1877 LCP, PAP, CHAP-MD5, IPCP + DNS) with auto-detection and Hayes AT modem responder over POSIX serial ports or TCP (`2323`).
 - **Time sync:** TimeLord over AppleTalk ATP (System 6–Mac OS 9 & Apple IIgs) and SNTP / NTP (RFC 4330, UDP `123`).
 - **NetBoot:** NetBoot 2.0 BSDP ProxyDHCP (`AAPLBSDPC`, UDP `67`), optional filtered NetBoot 1.0 BOOTP (`macnc`), TFTP (RFC 1350 with `blksize`/`tsize`/`timeout`, UDP `69`), integrated per-client writable AFP shadow volumes, and Apple IIgs/IIe diskless `a2boot` over AppleTalk NBP/ATP + AFP 1.1/2.0 (verified live on Apple IIgs ROM 03 in headless GSport over LToUDP).
-- **Internet Peering:** Serverless encrypted peer-to-peer AppleTalk networking using Ed25519/X25519 identities, Nostr relay signaling, STUN/TURN + UDP hole-punching, forward-secret AES-256-GCM, automatic safe `.softSeed` local LAN bridging for bridged peers, always-on low-latency game DDP prioritization, and WebRTC browser peering (including Web Demo virtual Mac `wasm0` bridging).
+- **Internet Peering:** Serverless encrypted peer-to-peer AppleTalk networking with hybrid post-quantum identities and encryption (ML-KEM-768 + X25519, ML-DSA-65 + Ed25519), Nostr relay signaling, STUN/TURN + UDP hole-punching, forward-secret AES-256-GCM, automatic safe `.softSeed` local LAN bridging for bridged peers, always-on low-latency game DDP prioritization, and WebRTC browser peering (including Web Demo virtual Mac `wasm0` bridging).
 - **Classic Mac archives, disk images & media:** MacBinary I/II/III, BinHex 4.0, StuffIt Classic & StuffIt 5 (Methods 0, 1, 2, 3, 13, 15), lossless macOS `.zip` (`__MACOSX` AppleDouble), AppleDouble (`._*`), read-only Classic HFS disk images (Raw HFS, Disk Copy 4.2, Disk Copy 6.x NDIF, Apple Partition Map, `.iso`/`.toast`/`.hda`), Resource Forks with System `dcmp 0–3`, Classic Icons (`ICN#`/`icl8`/`icl4`/`ics#`/`ics8`/`ics4`), QuickDraw `PICT` v1/v2, **MacPaint (`PNTG`)**, **HyperCard 1.x/2.x stacks (`STAK`)**, Sound `'snd '` (PCM, MACE 3:1/6:1, IMA4, μ-Law, A-Law → WAV), and SimpleText `'styl'` styled text.
 - **Native mounts, AI & embedding:** macOS Finder mounting via FSKit (`AfterTalkFS`), Linux mounting via pure-Swift FUSE 3 (`AFPFuse`), Model Context Protocol (`AfterTalkMCP` over `stdio`, local Unix socket, and Streamable HTTP), and a WASI WebAssembly reactor (`AfterTalkEmbed.wasm`).
 
@@ -1364,7 +1364,7 @@ https://codebutler.github.io/AfterTalk/docs/peers/
 
 Link your vintage Mac network directly to a friend’s over the internet with a single invite code — no port forwarding, VPN, or central server required. Their Macs show up right in your Chooser so you can share files, print across town, or play classic LAN games like [Marathon](https://macintoshgarden.org/games/marathon) and [Bolo](https://macintoshgarden.org/games/bolo).
 
-Connections are end-to-end encrypted and isolated per peer. Friends who connect to you can’t reach one another through your computer, and you control which folders, printers, and local Macs each person can access. When local AppleTalk network linking is enabled, AfterTalk only shares directly connected local segments and never leaks remote networks learned from external routers such as Apple Internet Router or GlobalTalk.
+Connections are end-to-end encrypted, also against future quantum computers, and isolated per peer. Friends who connect to you can’t reach one another through your computer, and you control which folders, printers, and local Macs each person can access. When local AppleTalk network linking is enabled, AfterTalk only shares directly connected local segments and never leaks remote networks learned from external routers such as Apple Internet Router or GlobalTalk.
 
 ## Link with a friend
 
@@ -1379,6 +1379,8 @@ Connections are end-to-end encrypted and isolated per peer. Friends who connect 
 **Settings → Peers → Directory** lists people who are online now. Double-click one whose **Access** is **Public** and click **Connect** to visit as a guest, with no approval needed. The **Status** column changes to **Connecting…** and then **Connected**; double-click the peer again and click **Open in Chooser** to browse the folders it shares with everyone.
 
 Both sides need matching versions of AfterTalk. A peer whose **Status** is **Incompatible** cannot be reached until one side updates; double-click it to see which one. If yours is the outdated side, update AfterTalk, or reload the page if you use it in a browser.
+
+A request to a peer code shows **Not sent** in **Requests** until AfterTalk has received that peer’s public keys. It goes out by itself as soon as they arrive, which can take until your friend is online for the first time.
 
 If the peer doesn’t answer within about a minute, AfterTalk tells you. The peer may have just gone offline or be behind a firewall.
 
@@ -1422,6 +1424,14 @@ Classic AppleTalk lockstep games like **Marathon** and **Bolo** rely on unbatche
 
 *Peers Activity showing direct and relayed connections*
 
+## How connections are protected
+
+Every key exchange and every signature combines a well-tested elliptic-curve algorithm with a new post-quantum one: X25519 with ML-KEM-768, and Ed25519 with ML-DSA-65. An attacker would have to break both. Someone who records your traffic today can’t decrypt it later with a quantum computer.
+
+Your peer code is a fingerprint of your public keys. Since a code only fits the keys it was made from, nobody on the relays can put other keys in their place. AfterTalk encrypts files, print jobs and game traffic itself, on top of the encryption that WebRTC adds.
+
+This arrived with protocol version 4, which replaced all earlier keys. Peers from older versions have to update, exchange new peer codes and approve each other again. The [protocol specification](https://github.com/codebutler/AfterTalk/blob/main/docs/P2P_PROTOCOL.md) has every detail.
+
 ## Manage peers from Terminal
 
 The first command prints your peer code and fingerprint. The second generates an invite link, and the third lists saved peers and pending requests.
@@ -1444,13 +1454,14 @@ Run AfterTalk as a single always-on headless daemon (`aft daemon`) on a Raspberr
 
 AfterTalk’s remote control plane rides directly over the same encrypted, NAT-traversing WebRTC stack used by [Internet Peering](https://codebutler.github.io/AfterTalk/docs/peers/), adding an ordered, reliable **`"admin"`** DataChannel alongside the existing `"ddp"` and `"ctrl"` channels:
 
-- **Single-key pairing (`aftadmin1…`):** Generate a one-time Bech32 invite key on the headless daemon. The daemon stores only `SHA256(oneTimeSecret)` on disk, verifies an HMAC-SHA256 + Ed25519 proof, burns the key immediately on first use, and records your client’s persistent Ed25519 `aft1…` key in `authorized_admins`. The one-time secret itself is never sent.
-- **Both sides prove who they are:** The daemon signs the start of every connection with its own Ed25519 key, over the WebRTC or TLS channel in use, before the client sends any proof. An intermediary on the relay or the network cannot take a client's place. There is no fallback to the older unsigned handshake, so client and daemon must both be up to date.
+- **Single-key pairing (`aftadmin1…`):** Generate a one-time Bech32 invite key on the headless daemon. The daemon stores only `SHA256(oneTimeSecret)` on disk, verifies a signed HMAC-SHA256 proof, burns the key immediately on first use, and records your client’s persistent `aft1…` ID in `authorized_admins`. The one-time secret itself is never sent.
+- **Both sides prove who they are:** The daemon signs the start of every connection with its own keys before the client says who it is. Everything after that is encrypted by AfterTalk itself, inside of WebRTC or TLS, so nobody on a relay or the network can read along or take a client's place.
+- **Post-quantum security:** Key exchange and signatures combine X25519 with ML-KEM-768 and Ed25519 with ML-DSA-65. Traffic that is recorded today stays unreadable to a future quantum computer. There is no fallback to older handshakes, so client and daemon must both be up to date, and hosts paired before this change have to be paired again.
 - **Two binary wire planes (zero base64 overhead):**
   - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed RPCs (`DaemonRequest` / `DaemonResponse` / `DaemonEvent`) for status, service start/stop/reload, remote folder browsing, and configuration edits.
   - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 channelID][u8 opcode][payload]`) carrying MCP JSON-RPC, streaming file uploads/downloads with incremental SHA-256 verification, AFP, AppleTalk DDP, Timbuktu Pro, Program Linking (`eppc://`), Apple Network Assistant UDP, and batched live Packet Monitor frames.
 - **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only browsing. A `read_only` key can browse AFP volumes and call read-only MCP tools; it cannot open raw AFP (`mount-proxy`), AppleTalk DDP, Timbuktu, Program Linking or Network Assistant tunnels, and it can download files only from folders listed in `allowed_browse_roots`. Revoking a key also ends its open sessions, within about five seconds.
-- **Direct LAN HTTPS/WSS connections:** On local networks without P2P signaling, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) and streaming HTTP transfers (`/api/v1/transfers/{id}`) with an auto-generated persistent self-signed X.509 P-256 certificate and SHA-256 fingerprint pinning.
+- **Direct LAN HTTPS/WSS connections:** On local networks without P2P signaling, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) with an auto-generated persistent self-signed X.509 P-384 certificate and SHA-256 fingerprint pinning.
 
 ***
 
@@ -1563,7 +1574,7 @@ Manage your headless daemon from any modern browser — including Chromebooks, t
 
 - Launches straight into the pure-P2P 3-line wrapping **Connect to Remote Host** Platinum window (**Admin Key** + **Connect**, accepting `aftadmin1…`, `aftertalk://admin/…`, and `#key=…` hash-only deep links — P2P WebRTC automatically picks direct LAN ICE candidates when on the same network).
 - Once paired, transitions seamlessly on the exact same WebGL2 canvas into `AfterTalk — <Host>` with the sunken `Connected to <Host>` bar above the toolbar.
-- Generates a persistent browser Ed25519 identity stored locally in **IndexedDB** (reconnecting automatically on reload with no repeated pairing).
+- Generates a persistent browser identity stored locally in **IndexedDB** (reconnecting automatically on reload with no repeated pairing).
 - Dynamically adapts capability gates (NetBoot, MCP, FUSE, FSKit, AirPrint) to the remote host’s reported platform capabilities rather than the browser’s sandbox.
 
 ![AfterTalk Browser Admin GUI pairing screen in Classic Platinum](https://codebutler.github.io/AfterTalk/gui/light/browser-admin-pair.png)
@@ -1586,7 +1597,7 @@ Point Claude Desktop, Claude Code, Codex, Cursor, or VS Code at your remote head
 # First-time pair and start stdio MCP bridge
 aft mcp --pair aftadmin1... --remote-endpoint 192.168.1.50:8749
 
-# Reconnect using the paired Ed25519 identity
+# Reconnect using the paired identity
 aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749
 ```
 
@@ -1618,7 +1629,7 @@ AfterTalk prints `afp://127.0.0.1:<port>/Vintage` so Finder or `aft afp mount` c
 When running on a local network without internet access, start the daemon with `--listen`:
 
 ```bash
-# Auto-generates persistent self-signed X.509 P-256 cert + prints SHA-256 fingerprint
+# Auto-generates persistent self-signed X.509 P-384 cert + prints SHA-256 fingerprint
 aft daemon run --listen 0.0.0.0:8749 --tls-mode auto
 
 # Verify from a client with strict SHA-256 certificate pinning
@@ -1630,9 +1641,9 @@ aft daemon remote ws-status wss://192.168.1.50:8749/ws \
 
 Supported `--tls-mode` values:
 
-- `auto` *(default)* — generates and persists a self-signed X.509 v3 ECDSA P-256 certificate (`lan-tls-cert.pem` / `0600` `lan-tls-key.pem`) next to `daemon.json` and reports its SHA-256 fingerprint in `daemon-status.json` and `/healthz`.
+- `auto` *(default)* — generates and persists a self-signed X.509 v3 ECDSA P-384 certificate (`lan-tls-cert.pem` / `0600` `lan-tls-key.pem`) next to `daemon.json` and reports its SHA-256 fingerprint in `daemon-status.json` and `/healthz`.
 - `custom` — uses your own PEM files via `--tls-cert` and `--tls-key`.
-- `proxy` — serves plain HTTP/WS behind an existing TLS-terminating reverse proxy (such as Caddy or Nginx). Without that proxy the connection is authenticated but not encrypted.
+- `proxy` — serves plain HTTP/WS behind an existing TLS-terminating reverse proxy (such as Caddy or Nginx). AfterTalk’s own encryption protects the admin connection in any case, but not the web page of the Browser Admin GUI, so keep the proxy in front.
 
 # AppleTalk Router
 
@@ -2607,7 +2618,7 @@ Run a single supervised multi-service headless daemon (`daemon.json` + `0600` en
 | `aft daemon status` | Inspect live running daemon PID, supervised services, peer ID, and LAN endpoint                                                                                                                                    | `--config <path>`, `--status-file <path>`, `--json`                                                                                                                                                                                                          |
 | `aft daemon config` | Inspect, validate, edit supervised services, and store/read encrypted vault secrets (`path`, `show`, `validate`, `add-service`, `remove-service`, `enable-service`, `disable-service`, `set-secret`, `get-secret`) | `--config <path>`, `--config-json <json>`, `--value-stdin`                                                                                                                                                                                                   |
 | `aft daemon invite` | Generate a single-use `aftadmin1…` pairing key (persists only `SHA256(secret)`, burned on first use)                                                                                                               | `--config <path>`, `--role <admin\|read_only>`, `--label <name>`, `--ttl <seconds>`, `--json`                                                                                                                                                                |
-| `aft daemon keys`   | List or revoke paired remote administrator Ed25519 keys (`list`, `revoke <peer-or-fp>`)                                                                                                                            | `--config <path>`, `--json`                                                                                                                                                                                                                                  |
+| `aft daemon keys`   | List or revoke paired remote administrator keys (`list`, `revoke <peer-or-fp>`)                                                                                                                                    | `--config <path>`, `--json`                                                                                                                                                                                                                                  |
 | `aft daemon remote` | Pair and operate against a remote daemon (`pair`, `status`, `browse`, `upload`, `download`, `afp-check`, `ws-status`, `mount-proxy`)                                                                               | `--peer <aft1…>`, `--endpoint <host:port\|wss://…>`, `--tls-fingerprint <sha256>`, `--identity-path <json>`                                                                                                                                                  |
 
 ```bash
@@ -2874,7 +2885,7 @@ Connect local AI clients (Claude Desktop, Claude Code, Codex, Cursor, VS Code) t
 }
 ```
 
-For first-time pairing, pass `--pair aftadmin1...` once to register the client’s Ed25519 identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools. See [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/docs/remote-daemon/).
+For first-time pairing, pass `--pair aftadmin1...` once to register the client’s identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools. See [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/docs/remote-daemon/).
 
 ## Real-hardware service & transport options
 

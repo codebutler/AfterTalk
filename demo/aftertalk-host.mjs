@@ -1087,14 +1087,8 @@ export async function startAfterTalkHost({
     exports.wasi_gui_set_p2p_autostart(autoStartP2P ? 1 : 0);
   }
   if (p2pBridge?.identity && typeof exports.aftertalk_p2p_set_identity === 'function') {
-    const idPayload = encoder.encode(JSON.stringify({
-      seedHex: p2pBridge.identity.seedHex,
-      peerID: p2pBridge.identity.peerID,
-      encryptionPublicKeyHex: p2pBridge.identity.encryptionPublicKeyHex,
-      peerCode: p2pBridge.identity.peerCode,
-      fingerprint: p2pBridge.identity.fingerprint,
-      defaultVirtualNetwork: p2pBridge.identity.defaultVirtualNetwork,
-    }));
+    // The keys stay with the page, which signs and encrypts.
+    const idPayload = encoder.encode(JSON.stringify({ peerID: p2pBridge.identity.peerID }));
     withWasmBytes(idPayload, (ptr, len) => {
       exports.aftertalk_p2p_set_identity(ptr, len);
     });
