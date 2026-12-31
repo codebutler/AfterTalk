@@ -1,22 +1,31 @@
 // InterfaceTrafficRegistryTests.swift
 // AppleTalkCoreTests
 //
-// The per-interface packet counters behind the Network Map.
+// The per-interface traffic counts behind the Network Map.
 
 import Testing
 @testable import AppleTalkCore
 
-@Suite("Traffic per interface")
+@Suite("Interface traffic registry")
 struct InterfaceTrafficRegistryTests {
-    @Test("A link opened after many others is counted, and only the oldest is forgotten")
-    func countsLateInterfaces() {
+    @Test("A new interface replaces the one that has been quiet longest")
+    func newInterfaceReplacesTheQuietest() {
         let registry = AppleTalkInterfaceTrafficRegistry()
         let limit = AppleTalkInterfaceTrafficRegistry.maxTrackedInterfaces
-        for number in 0...limit {
-            registry.recordRx(interface: "link\(number)", sourceNetwork: 1, sourceNode: 2)
+        func record(_ index: Int) {
+            registry.recordRx(interface: "aurp://\(index)", sourceNetwork: 1, sourceNode: 2)
         }
-        #expect(registry.snapshot(forInterface: "link\(limit)").rxPackets == 1)
-        #expect(registry.snapshot(forInterface: "link1").rxPackets == 1)
-        #expect(registry.snapshot(forInterface: "link0").rxPackets == 0)
+        func received(_ index: Int) -> UInt64 {
+            registry.snapshot(forInterface: "aurp://\(index)").rxPackets
+        }
+
+        for index in 0..<limit { record(index) }
+        record(0) // Interface 1 is now the one that has been quiet longest.
+        record(limit)
+
+        #expect(received(limit) == 1)
+        #expect(received(1) == 0)
+        #expect(received(0) == 2)
+        #expect((2..<limit).allSatisfy { received($0) == 1 })
     }
 }
