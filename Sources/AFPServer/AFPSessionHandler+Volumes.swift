@@ -325,7 +325,14 @@ extension AFPSessionHandler {
         }
         // Apply per-volume legacy 2 GB / 4 GB free-space capping (Netatalk #3038) so System 7
         // and Mac OS 8–9 / AppleShare 3.7.4 receive consistent, non-overflowing 32-bit & 64-bit sizes.
-        let sizes = entry.legacyVolumeSizeCap.apply(free: info.freeBytes, total: info.totalBytes)
+        var sizes = entry.legacyVolumeSizeCap.apply(free: info.freeBytes, total: info.totalBytes)
+        if !isAFP3 {
+            // Before it copies a volume by its icon, the Finder checks that ExtBytesTotal minus
+            // ExtBytesFree fits on the destination. A shared folder has only the figures of the
+            // whole host disk, so Mac OS 8.1 (AFP 2.2) refused with "the disk is too small". Show
+            // the same used space as in the 32-bit fields, which AppleTalk clients get.
+            sizes.extTotal = sizes.extFree + UInt64(sizes.total32 - sizes.free32)
+        }
         if bitmap & 0x0040 != 0 {  // Bit 6: Bytes free (4B)
             response.append(contentsOf: sizes.free32.bigEndianBytes)
         }
