@@ -699,6 +699,7 @@ final class SetupWizardState {
     }
 
     func skip(appState: AppState) {
+        if currentStep == .remoteHost { appState.remoteHost.cancelHostCheck() }
         appState.completeSetupWizard()
     }
 

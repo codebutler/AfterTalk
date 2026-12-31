@@ -554,8 +554,10 @@ final class BonjourAFPBrowser {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let once = OnceContinuation<ConnectedProbe>(continuation)
+                // A ready connection is handed off to the status probe. Cancelling
+                // its deadline must not also cancel the connection.
                 let timeoutTask = Task {
-                    try? await Task.sleep(for: timeout)
+                    try await Task.sleep(for: timeout)
                     connection.cancel()
                     once.resume(throwing: BonjourProbeError.timeout)
                 }
@@ -602,7 +604,7 @@ final class BonjourAFPBrowser {
         let packet = DSIPacketBuilder.getStatusPacket(requestID: requestID)
 
         let timeoutTask = Task {
-            try? await Task.sleep(for: timeout)
+            try await Task.sleep(for: timeout)
             connection.cancel()
         }
         defer { timeoutTask.cancel() }

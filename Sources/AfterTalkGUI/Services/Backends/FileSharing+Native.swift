@@ -211,7 +211,7 @@ extension FileSharingService {
                     await core.stop()
                 }
                 if self.runToken == myToken {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    self.errorMessage = Self.startupError(error)
                 }
             }
 
@@ -223,6 +223,22 @@ extension FileSharingService {
                 self.statusMessage = "AppleShare stopped."
             }
         }
+    }
+
+    private static func startupError(_ error: any Error) -> String {
+        #if os(macOS)
+        if let bpf = error as? BPFDevice.BPFError {
+            switch bpf {
+            case .openFailed(EACCES), .openFailed(EPERM), .ioctlFailed(_, EACCES), .ioctlFailed(_, EPERM):
+                return "EtherTalk needs BPF access. Install the helper or choose TCP/IP Only under Share on."
+            case .noAvailableDevice:
+                return "No BPF device available. Close other packet capture apps or choose TCP/IP Only."
+            default:
+                return "EtherTalk BPF failed (\(bpf)). Check the interface or choose TCP/IP Only."
+            }
+        }
+        #endif
+        return PlatinumForm.friendlyError(error)
     }
 }
 
