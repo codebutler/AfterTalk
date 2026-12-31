@@ -26,11 +26,6 @@ struct ANATextChatView: Screen {
 
     private var ana: ANAService { appState.anaService }
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
@@ -41,11 +36,11 @@ struct ANATextChatView: Screen {
         let availSize = ImVec2(480, 340)
 
         Window("\(window.windowTitle)\(window.windowID)",
+               style: .utility,
                open: window.$isOpen,
                size: availSize,
                sizeCondition: .firstUseEver,
-               minSize: ImVec2(400, 260),
-               flags: windowFlags) { [self] in
+               minSize: ImVec2(400, 260)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .anaTextChat(window) }
 
             // Recessed Classic Mac Platinum scrolling transcript well
@@ -55,10 +50,9 @@ struct ANATextChatView: Screen {
             let footerReserve = (itemGap * 6 + UI.frameHeight + 1 + statusRowH + 2).rounded(.up)
             let transcriptHeight = max(120, UI.contentRegionAvail.y - footerReserve)
 
-            Child(
+            ListWell(
                 "##ana_chat_transcript_\(window.id.uuidString)",
-                size: ImVec2(0, transcriptHeight),
-                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                size: ImVec2(0, transcriptHeight)
             ) { [self] in
                 GenevaScope { [self] in
                     if window.messages.isEmpty && window.peerLiveText.isEmpty {
@@ -96,7 +90,6 @@ struct ANATextChatView: Screen {
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
             Spacing()
 

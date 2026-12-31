@@ -473,8 +473,12 @@ struct NetworkMapView: Screen {
         // Compute live Platinum CDEF 24 scrollbar geometry (shown only when zoomed/panned content extends off-screen)
         let scrollbars = computeScrollbarLayout(bounds: layout.bounds, viewport: viewportRect)
 
-        // Handle pointer interaction on the bottom WDEF horizontal scrollbar (outside Child's TapArea rect)
-        handleBottomWDEFScrollbarInput(scrollbars: scrollbars, isActiveWindow: isActiveWindow)
+        handleScrollbarDrag(scrollbars: scrollbars)
+        // The horizontal scrollbar lies in the window's bottom bar, outside the Child's TapArea
+        if isActiveWindow, ImGui.IsMouseClicked(0, false),
+           let bar = scrollbars.horizontal, bar.contains(x: UI.mousePos.x, y: UI.mousePos.y) {
+            pressScrollbar(bar)
+        }
 
         // Compute bottom-left orientation toggle + crisp pixel-icon zoom controls inside canvas
         let orientButtons = orientationButtonRects(in: viewportRect)
@@ -616,23 +620,8 @@ struct NetworkMapView: Screen {
         }
 
         // Draw horizontal scrollbar directly inside the Platinum WDEF 15pt bottom bar next to the grow grippy
-        if let h = scrollbars.horizontal, let pDL = parentDrawList {
-            CImGui_DrawListPushClipRect(pDL, h.barRect.minX, h.barRect.minY, h.barRect.maxX, h.barRect.maxY, false)
-            platinum_draw_scrollbar(
-                pDL,
-                Int32(h.barRect.minX.rounded()),
-                Int32(h.barRect.minY.rounded()),
-                Int32(h.barRect.maxX.rounded()),
-                Int32(h.barRect.maxY.rounded()),
-                1, // 1 = horizontal
-                h.grabMin,
-                h.grabMax,
-                isActiveWindow,
-                mapState.draggingScrollbarAxis == 1,
-                0,
-                isActiveWindow
-            )
-            CImGui_DrawListPopClipRect(pDL)
+        if let bar = scrollbars.horizontal, let parentDrawList {
+            drawScrollbar(bar, in: parentDrawList, isActiveWindow: isActiveWindow)
         }
     }
 
@@ -889,26 +878,13 @@ struct NetworkMapView: Screen {
         let leftToRight: ScreenRect
     }
 
-    private struct ScrollbarAxisLayout {
-        let barRect: ScreenRect
-        let grabMin: Float
-        let grabMax: Float
-        let unionMin: Float
-        let unionMax: Float
-        let viewSpan: Float
-        let trackPixels: Float
-    }
-
     private struct ScrollbarLayout {
-        static let thickness: Float = 15
-        let horizontal: ScrollbarAxisLayout?
-        let vertical: ScrollbarAxisLayout?
-        let cornerRect: ScreenRect?
+        var horizontal: NetworkMapScrollbar?
+        var vertical: NetworkMapScrollbar?
 
         func contains(_ pt: ImVec2) -> Bool {
-            (horizontal?.barRect.contains(pt) ?? false)
-                || (vertical?.barRect.contains(pt) ?? false)
-                || (cornerRect?.contains(pt) ?? false)
+            (horizontal?.contains(x: pt.x, y: pt.y) ?? false)
+                || (vertical?.contains(x: pt.x, y: pt.y) ?? false)
         }
     }
 
@@ -918,7 +894,7 @@ struct NetworkMapView: Screen {
     ) -> ScrollbarLayout {
         // In Fit-to-Window auto-camera mode, the entire map is framed in view -> never show scrollbars!
         guard mapState.hasManualCamera else {
-            return ScrollbarLayout(horizontal: nil, vertical: nil, cornerRect: nil)
+            return ScrollbarLayout()
         }
         let z = max(0.1, mapState.zoom)
         let marginWorld: Float = 14.0
@@ -936,111 +912,86 @@ struct NetworkMapView: Screen {
 
         let showH = (contentMinX < viewMinX - 2.0) || (contentMaxX > viewMaxX + 2.0)
         let showV = (contentMinY < viewMinY - 2.0) || (contentMaxY > viewMaxY + 2.0)
-        guard showH || showV else {
-            return ScrollbarLayout(horizontal: nil, vertical: nil, cornerRect: nil)
-        }
-
-        let thick = ScrollbarLayout.thickness
-
-        // Horizontal scrollbar lives directly inside the Platinum WDEF 15pt bottom bar,
-        // flush to the left of the 15x15 bottom-right grow-box resizer grippy.
-        var hLayout: ScrollbarAxisLayout? = nil
-        if showH {
-            let unionMinX = min(contentMinX, viewMinX)
-            let unionMaxX = max(contentMaxX, viewMaxX)
-            let totalX = max(1.0, unionMaxX - unionMinX)
-            let bar = ScreenRect(
-                minX: viewport.minX,
-                minY: viewport.maxY,
-                maxX: viewport.maxX - thick,
-                maxY: viewport.maxY + thick
-            )
-            let trackPx = max(24.0, bar.width - 32.0)
-            hLayout = ScrollbarAxisLayout(
-                barRect: bar,
-                grabMin: min(1.0, max(0.0, (viewMinX - unionMinX) / totalX)),
-                grabMax: min(1.0, max(0.0, (viewMaxX - unionMinX) / totalX)),
-                unionMin: unionMinX,
-                unionMax: unionMaxX,
-                viewSpan: viewW,
-                trackPixels: trackPx
-            )
-        }
-
-        // Vertical scrollbar hugs the right edge and stops flush on top of the 15x15 grow grippy.
-        var vLayout: ScrollbarAxisLayout? = nil
-        if showV {
-            let unionMinY = min(contentMinY, viewMinY)
-            let unionMaxY = max(contentMaxY, viewMaxY)
-            let totalY = max(1.0, unionMaxY - unionMinY)
-            let bar = ScreenRect(
-                minX: viewport.maxX - thick,
-                minY: viewport.minY,
-                maxX: viewport.maxX,
-                maxY: viewport.maxY
-            )
-            let trackPx = max(24.0, bar.height - 32.0)
-            vLayout = ScrollbarAxisLayout(
-                barRect: bar,
-                grabMin: min(1.0, max(0.0, (viewMinY - unionMinY) / totalY)),
-                grabMax: min(1.0, max(0.0, (viewMaxY - unionMinY) / totalY)),
-                unionMin: unionMinY,
-                unionMax: unionMaxY,
-                viewSpan: viewH,
-                trackPixels: trackPx
-            )
-        }
-
-        return ScrollbarLayout(horizontal: hLayout, vertical: vLayout, cornerRect: nil)
+        let area = (minX: viewport.minX, minY: viewport.minY, maxX: viewport.maxX, maxY: viewport.maxY)
+        return ScrollbarLayout(
+            horizontal: showH ? NetworkMapScrollbar(
+                axis: .horizontal, viewport: area,
+                content: contentMinX...contentMaxX, view: viewMinX...viewMaxX
+            ) : nil,
+            vertical: showV ? NetworkMapScrollbar(
+                axis: .vertical, viewport: area,
+                content: contentMinY...contentMaxY, view: viewMinY...viewMaxY
+            ) : nil
+        )
     }
 
-    private func handleBottomWDEFScrollbarInput(
-        scrollbars: ScrollbarLayout,
+    private func drawScrollbar(
+        _ bar: NetworkMapScrollbar,
+        in drawList: UnsafeMutablePointer<ImDrawList>,
         isActiveWindow: Bool
     ) {
-        guard isActiveWindow else { return }
-        let mouse = UI.mousePos
-        let leftDown = UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
-        let leftClicked = ImGui.IsMouseClicked(0, false)
+        // Not clipped to the map: the bar's outline lies on the window frame's own black lines
+        CImGui_DrawListPushClipRect(drawList, bar.minX, bar.minY, bar.maxX, bar.maxY, false)
+        platinum_draw_scrollbar(
+            drawList,
+            Int32(bar.minX.rounded()),
+            Int32(bar.minY.rounded()),
+            Int32(bar.maxX.rounded()),
+            Int32(bar.maxY.rounded()),
+            bar.axis == .vertical ? 0 : 1,
+            bar.grabMin,
+            bar.grabMax,
+            isActiveWindow,
+            mapState.draggingScrollbarAxis == bar.axis,
+            0,
+            isActiveWindow
+        )
+        CImGui_DrawListPopClipRect(drawList)
+    }
 
-        if mapState.draggingScrollbarAxis == 1 {
-            if leftDown, let h = scrollbars.horizontal {
-                let dx = mouse.x - mapState.scrollbarDragStartMouse.x
-                let worldSpan = max(1.0, h.unionMax - h.unionMin)
-                let minPan = h.unionMin + h.viewSpan * 0.5
-                let maxPan = h.unionMax - h.viewSpan * 0.5
-                let target = mapState.scrollbarDragStartPan.x + (dx / h.trackPixels) * worldSpan
-                mapState.panX = min(maxPan, max(minPan, target))
-                mapState.hasManualCamera = true
-            } else if !leftDown {
-                mapState.draggingScrollbarAxis = nil
-            }
+    /// Moves the map while a scrollbar thumb is held.
+    private func handleScrollbarDrag(scrollbars: ScrollbarLayout) {
+        guard let axis = mapState.draggingScrollbarAxis else { return }
+        guard UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue)) else {
+            mapState.draggingScrollbarAxis = nil
             return
         }
-
-        if leftClicked, let h = scrollbars.horizontal, h.barRect.contains(mouse) {
-            mapState.cancelSmoothPan()
-            let arrowW: Float = 16
-            let trackMin = h.barRect.minX + arrowW
-            let trackMax = h.barRect.maxX - arrowW
-            let thumbMin = trackMin + h.grabMin * max(1, trackMax - trackMin)
-            let thumbMax = trackMin + h.grabMax * max(1, trackMax - trackMin)
-            if mouse.x < trackMin {
-                mapState.panX -= 56.0 / max(0.2, mapState.zoom)
-                mapState.hasManualCamera = true
-            } else if mouse.x > trackMax {
-                mapState.panX += 56.0 / max(0.2, mapState.zoom)
-                mapState.hasManualCamera = true
-            } else if mouse.x >= thumbMin && mouse.x <= thumbMax {
-                mapState.draggingScrollbarAxis = 1
-                mapState.scrollbarDragStartMouse = mouse
-                mapState.scrollbarDragStartPan = ImVec2(mapState.panX, mapState.panY)
-            } else {
-                let step = h.viewSpan * 0.75
-                mapState.panX += (mouse.x < thumbMin ? -step : step)
-                mapState.hasManualCamera = true
-            }
+        let mouse = UI.mousePos
+        let startMouse = mapState.scrollbarDragStartMouse
+        let startPan = mapState.scrollbarDragStartPan
+        switch axis {
+        case .horizontal:
+            guard let bar = scrollbars.horizontal else { return }
+            mapState.panX = bar.pan(from: startPan.x, draggedBy: mouse.x - startMouse.x)
+        case .vertical:
+            guard let bar = scrollbars.vertical else { return }
+            mapState.panY = bar.pan(from: startPan.y, draggedBy: mouse.y - startMouse.y)
         }
+        mapState.hasManualCamera = true
+    }
+
+    /// Handles a mouse press on a scrollbar: arrow, page step, or start of a thumb drag.
+    private func pressScrollbar(_ bar: NetworkMapScrollbar) {
+        mapState.cancelSmoothPan()
+        mapState.isDraggingPan = false
+        let mouse = UI.mousePos
+        let step: Float
+        switch bar.press(at: bar.axis == .vertical ? mouse.y : mouse.x) {
+        case .thumb:
+            mapState.draggingScrollbarAxis = bar.axis
+            mapState.scrollbarDragStartMouse = mouse
+            mapState.scrollbarDragStartPan = ImVec2(mapState.panX, mapState.panY)
+            return
+        case .arrow(let direction):
+            step = direction * 56.0 / max(0.2, mapState.zoom)
+        case .page(let direction):
+            step = direction * bar.viewSpan * 0.75
+        }
+        switch bar.axis {
+        case .horizontal: mapState.panX += step
+        case .vertical: mapState.panY += step
+        }
+        mapState.hasManualCamera = true
     }
 
     private func orientationButtonRects(in rect: ScreenRect) -> OrientationButtonRects {
@@ -1138,28 +1089,7 @@ struct NetworkMapView: Screen {
         let mouse = UI.mousePos
         let leftDown = UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
 
-        if let sbAxis = mapState.draggingScrollbarAxis {
-            if leftDown {
-                if sbAxis == 1, let h = scrollbars.horizontal {
-                    let dx = mouse.x - mapState.scrollbarDragStartMouse.x
-                    let worldSpan = max(1.0, h.unionMax - h.unionMin)
-                    let minPan = h.unionMin + h.viewSpan * 0.5
-                    let maxPan = h.unionMax - h.viewSpan * 0.5
-                    let target = mapState.scrollbarDragStartPan.x + (dx / h.trackPixels) * worldSpan
-                    mapState.panX = min(maxPan, max(minPan, target))
-                    mapState.hasManualCamera = true
-                } else if sbAxis == 0, let v = scrollbars.vertical {
-                    let dy = mouse.y - mapState.scrollbarDragStartMouse.y
-                    let worldSpan = max(1.0, v.unionMax - v.unionMin)
-                    let minPan = v.unionMin + v.viewSpan * 0.5
-                    let maxPan = v.unionMax - v.viewSpan * 0.5
-                    let target = mapState.scrollbarDragStartPan.y + (dy / v.trackPixels) * worldSpan
-                    mapState.panY = min(maxPan, max(minPan, target))
-                    mapState.hasManualCamera = true
-                }
-            } else {
-                mapState.draggingScrollbarAxis = nil
-            }
+        if mapState.draggingScrollbarAxis != nil {
             return
         }
 
@@ -1244,59 +1174,11 @@ struct NetworkMapView: Screen {
     ) {
         let mouse = UI.mousePos
         mapState.didDragBeyondThreshold = false
-        if let h = scrollbars.horizontal, h.barRect.contains(mouse) {
-            mapState.cancelSmoothPan()
-            mapState.isDraggingPan = false
-            let arrowW: Float = 16
-            let trackMin = h.barRect.minX + arrowW
-            let trackMax = h.barRect.maxX - arrowW
-            let thumbMin = trackMin + h.grabMin * max(1, trackMax - trackMin)
-            let thumbMax = trackMin + h.grabMax * max(1, trackMax - trackMin)
-            if mouse.x < trackMin {
-                mapState.panX -= 56.0 / max(0.2, mapState.zoom)
-                mapState.hasManualCamera = true
-            } else if mouse.x > trackMax {
-                mapState.panX += 56.0 / max(0.2, mapState.zoom)
-                mapState.hasManualCamera = true
-            } else if mouse.x >= thumbMin && mouse.x <= thumbMax {
-                mapState.draggingScrollbarAxis = 1
-                mapState.scrollbarDragStartMouse = mouse
-                mapState.scrollbarDragStartPan = ImVec2(mapState.panX, mapState.panY)
-            } else {
-                // Page scroll toward click point
-                let step = h.viewSpan * 0.75
-                mapState.panX += (mouse.x < thumbMin ? -step : step)
-                mapState.hasManualCamera = true
-            }
+        if let bar = scrollbars.vertical, bar.contains(x: mouse.x, y: mouse.y) {
+            pressScrollbar(bar)
             return
         }
-        if let v = scrollbars.vertical, v.barRect.contains(mouse) {
-            mapState.cancelSmoothPan()
-            mapState.isDraggingPan = false
-            let arrowH: Float = 16
-            let trackMin = v.barRect.minY + arrowH
-            let trackMax = v.barRect.maxY - arrowH
-            let thumbMin = trackMin + v.grabMin * max(1, trackMax - trackMin)
-            let thumbMax = trackMin + v.grabMax * max(1, trackMax - trackMin)
-            if mouse.y < trackMin {
-                mapState.panY -= 56.0 / max(0.2, mapState.zoom)
-                mapState.hasManualCamera = true
-            } else if mouse.y > trackMax {
-                mapState.panY += 56.0 / max(0.2, mapState.zoom)
-                mapState.hasManualCamera = true
-            } else if mouse.y >= thumbMin && mouse.y <= thumbMax {
-                mapState.draggingScrollbarAxis = 0
-                mapState.scrollbarDragStartMouse = mouse
-                mapState.scrollbarDragStartPan = ImVec2(mapState.panX, mapState.panY)
-            } else {
-                let step = v.viewSpan * 0.75
-                mapState.panY += (mouse.y < thumbMin ? -step : step)
-                mapState.hasManualCamera = true
-            }
-            return
-        }
-        if scrollbars.cornerRect?.contains(mouse) == true
-            || zoomButtons.container.contains(mouse)
+        if zoomButtons.container.contains(mouse)
             || orientButtons.container.contains(mouse) {
             mapState.isDraggingPan = false
             return
@@ -1668,7 +1550,8 @@ struct NetworkMapView: Screen {
         let y1 = rect.maxY.rounded(.down)
 
         // 1. Frameless edge-to-edge Classic Mac 2x2 Dither canvas background (crisp 1:1 screen-space dither)
-        CImGui_DrawListPushClipRect(dl, x0, y0, x1, y1, true)
+        //    Not intersected with the Child's own clip rect, which stops 1pt short of the window frame.
+        CImGui_DrawListPushClipRect(dl, x0, y0, x1, y1, false)
         drawClassicMacDitherBackground(dl: dl, x0: x0, y0: y0, x1: x1, y1: y1, isDark: isDark)
 
         // Emit ALL world-space map geometry (wires, tap dots, pulses, cards, icons, LEDs, AND text)
@@ -1765,21 +1648,8 @@ struct NetworkMapView: Screen {
         drawZoomControls(dl: dl, buttons: zoomButtons, isDark: isDark, isActiveWindow: isActiveWindow)
 
         // 7b. Vertical CDEF 24 Platinum scrollbar hugs the right edge (horizontal lives in bottom WDEF bar)
-        if let v = scrollbars.vertical {
-            platinum_draw_scrollbar(
-                dl,
-                Int32(v.barRect.minX.rounded()),
-                Int32(v.barRect.minY.rounded()),
-                Int32(v.barRect.maxX.rounded()),
-                Int32(v.barRect.maxY.rounded()),
-                0, // 0 = vertical
-                v.grabMin,
-                v.grabMax,
-                isActiveWindow,
-                mapState.draggingScrollbarAxis == 0,
-                0,
-                isActiveWindow
-            )
+        if let bar = scrollbars.vertical {
+            drawScrollbar(bar, in: dl, isActiveWindow: isActiveWindow)
         }
 
         // 8. Classic Mac Platinum drag-target placard (takes precedence during active drag),
@@ -2016,6 +1886,71 @@ struct NetworkMapView: Screen {
         return IM_COL32(r, g, b, 0xFF)
     }
 
+    /// The colors of one node card: surface fill, 1px border, 1px inner Platinum bevel and title.
+    private struct NodeCardColors {
+        let fill: ImU32
+        let border: ImU32
+        let topLeftBevel: ImU32
+        let bottomRightBevel: ImU32
+        let title: ImU32
+    }
+
+    /// Splits a packed `ImU32` into its red, green and blue parts (`0...1`).
+    private func rgb(_ color: ImU32) -> (Float, Float, Float) {
+        (
+            Float(color & 0xFF) / 255.0,
+            Float((color >> 8) & 0xFF) / 255.0,
+            Float((color >> 16) & 0xFF) / 255.0
+        )
+    }
+
+    /// The one place that decides how a node card is colored.
+    ///
+    /// A selected card looks the same for every kind of node: the highlight and text colors of a
+    /// selected row in the app's lists. Only unselected cards differ by kind.
+    private func nodeCardColors(
+        for node: NetworkMapNode,
+        isSelected: Bool,
+        isDark: Bool,
+        isActiveWindow: Bool
+    ) -> NodeCardColors {
+        if isSelected {
+            let fill = UI.platinumRowHighlightU32(active: isActiveWindow)
+            let base = rgb(fill)
+            let black: (Float, Float, Float) = (0, 0, 0)
+            let white: (Float, Float, Float) = (1, 1, 1)
+            return NodeCardColors(
+                fill: fill,
+                border: blendU32(base: base, tint: isDark ? white : black, factor: 0.55),
+                topLeftBevel: blendU32(base: base, tint: white, factor: 0.30),
+                bottomRightBevel: blendU32(base: base, tint: black, factor: 0.28),
+                title: UI.colorU32(UI.platinumRowTextColor(selected: true, active: isActiveWindow))
+            )
+        }
+
+        let fill: ImU32
+        let border: ImU32
+        if node.kind == .hub {
+            fill = isDark ? IM_COL32(0x2B, 0x32, 0x4D, 0xFF) : IM_COL32(0xE6, 0xE8, 0xF2, 0xFF)
+            border = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x22, 0x22, 0x22, 0xFF)
+        } else if node.kind.isGateway {
+            // Subtle fabric-matched Platinum surface tint (11% Light / 15% Dark) with a neutral border
+            let base = rgb(isDark ? IM_COL32(0x25, 0x27, 0x30, 0xFF) : IM_COL32(0xEC, 0xEC, 0xEF, 0xFF))
+            fill = blendU32(base: base, tint: rgb(fabricColor(node.fabric, dark: isDark)), factor: isDark ? 0.15 : 0.11)
+            border = isDark ? IM_COL32(0x4E, 0x52, 0x66, 0xFF) : IM_COL32(0x55, 0x55, 0x55, 0xFF)
+        } else {
+            fill = isDark ? IM_COL32(0x2A, 0x2D, 0x38, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+            border = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x22, 0x22, 0x22, 0xFF)
+        }
+        return NodeCardColors(
+            fill: fill,
+            border: border,
+            topLeftBevel: isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3),
+            bottomRightBevel: isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F),
+            title: isDark ? IM_COL32(0xEC, 0xEE, 0xF4, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF)
+        )
+    }
+
     private func drawNodeCardWorld(
         dl: UnsafeMutablePointer<ImDrawList>,
         layoutNode: NetworkMapNodeLayout,
@@ -2045,112 +1980,12 @@ struct NetworkMapView: Screen {
         CImGui_DrawListAddRectFilled(dl, x0 + dropX + 1, y0 + dropY, x1 + dropX - 1, y1 + dropY, dropCol)
         CImGui_DrawListAddRectFilled(dl, x0 + dropX, y0 + dropY + 1, x1 + dropX, y1 + dropY - 1, dropCol)
 
-        // Surface fill, uniform 1px pixel-notched border, crisp 1px inner Platinum bevel, and title text color
-        // (Zero hover flash! Selected state derives dynamically from PlatinumTheme's active accent!)
-        let fillCol: ImU32
-        let borderCol: ImU32
-        let topLeftBevel: ImU32
-        let botRightBevel: ImU32
-        let titleCol: ImU32
-
-        if isSelected {
-            if isGateway {
-                // Preserve the gateway's fabric-tinted Platinum surface (slightly brightened when selected)
-                // so LocalTalk stays warm amber, EtherTalk stays cool blue, and P2P stays soft violet!
-                let fcU32 = fabricColor(node.fabric, dark: isDark)
-                let fcRGB: (Float, Float, Float) = (
-                    Float(fcU32 & 0xFF) / 255.0,
-                    Float((fcU32 >> 8) & 0xFF) / 255.0,
-                    Float((fcU32 >> 16) & 0xFF) / 255.0
-                )
-                let gwBase: (Float, Float, Float) = isDark
-                    ? (0x2B as Float / 255.0, 0x2E as Float / 255.0, 0x38 as Float / 255.0)
-                    : (0xF4 as Float / 255.0, 0xF4 as Float / 255.0, 0xF7 as Float / 255.0)
-                fillCol = blendU32(base: gwBase, tint: fcRGB, factor: isDark ? 0.22 : 0.16)
-                if isActiveWindow {
-                    let acc = UI.platinumHighlightColor
-                    let accentRGB = (acc.x, acc.y, acc.z)
-                    if isDark {
-                        let brightAccent: (Float, Float, Float) = (
-                            min(1.0, acc.x * 1.15 + 0.22),
-                            min(1.0, acc.y * 1.15 + 0.22),
-                            min(1.0, acc.z * 1.15 + 0.22)
-                        )
-                        borderCol = blendU32(base: brightAccent, tint: brightAccent, factor: 1.0)
-                        topLeftBevel = blendU32(base: gwBase, tint: brightAccent, factor: 0.32)
-                        botRightBevel = IM_COL32(0x00, 0x00, 0x00, 0x66)
-                        titleCol = IM_COL32(0xF6, 0xF8, 0xFF, 0xFF)
-                    } else {
-                        borderCol = blendU32(base: (0.0, 0.0, 0.0), tint: accentRGB, factor: 0.85)
-                        topLeftBevel = IM_COL32(0xFF, 0xFF, 0xFF, 0xCC)
-                        botRightBevel = blendU32(base: gwBase, tint: fcRGB, factor: 0.36)
-                        titleCol = IM_COL32(0x0E, 0x16, 0x33, 0xFF)
-                    }
-                } else {
-                    borderCol = isDark ? IM_COL32(0x6E, 0x72, 0x86, 0xFF) : IM_COL32(0x66, 0x66, 0x6E, 0xFF)
-                    topLeftBevel = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3)
-                    botRightBevel = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F)
-                    titleCol = isDark ? IM_COL32(0xDC, 0xDF, 0xEA, 0xFF) : IM_COL32(0x22, 0x22, 0x28, 0xFF)
-                }
-            } else if isActiveWindow {
-                let acc = UI.platinumHighlightColor
-                let accentRGB = (acc.x, acc.y, acc.z)
-                if isDark {
-                    let darkSurface: (Float, Float, Float) = (0.165, 0.176, 0.220) // #2A2D38
-                    let brightAccent: (Float, Float, Float) = (
-                        min(1.0, acc.x * 1.15 + 0.22),
-                        min(1.0, acc.y * 1.15 + 0.22),
-                        min(1.0, acc.z * 1.15 + 0.22)
-                    )
-                    fillCol = blendU32(base: darkSurface, tint: accentRGB, factor: 0.28)
-                    borderCol = blendU32(base: brightAccent, tint: brightAccent, factor: 1.0)
-                    topLeftBevel = blendU32(base: darkSurface, tint: brightAccent, factor: 0.36)
-                    botRightBevel = blendU32(base: (0.09, 0.10, 0.14), tint: accentRGB, factor: 0.22)
-                    titleCol = IM_COL32(0xF2, 0xF5, 0xFF, 0xFF)
-                } else {
-                    let white: (Float, Float, Float) = (1.0, 1.0, 1.0)
-                    fillCol = blendU32(base: white, tint: accentRGB, factor: 0.22)
-                    borderCol = blendU32(base: (0.0, 0.0, 0.0), tint: accentRGB, factor: 0.85)
-                    topLeftBevel = blendU32(base: white, tint: accentRGB, factor: 0.08)
-                    botRightBevel = blendU32(base: white, tint: accentRGB, factor: 0.38)
-                    titleCol = IM_COL32(0x0E, 0x16, 0x33, 0xFF)
-                }
-            } else {
-                fillCol = isDark ? IM_COL32(0x34, 0x36, 0x42, 0xFF) : IM_COL32(0xDC, 0xDC, 0xE2, 0xFF)
-                borderCol = isDark ? IM_COL32(0x6E, 0x72, 0x86, 0xFF) : IM_COL32(0x66, 0x66, 0x6E, 0xFF)
-                topLeftBevel = isDark ? IM_COL32(0x48, 0x4B, 0x5A, 0xFF) : IM_COL32(0xF2, 0xF2, 0xF6, 0xFF)
-                botRightBevel = isDark ? IM_COL32(0x22, 0x24, 0x2C, 0xFF) : IM_COL32(0xB4, 0xB4, 0xBE, 0xFF)
-                titleCol = isDark ? IM_COL32(0xDC, 0xDF, 0xEA, 0xFF) : IM_COL32(0x22, 0x22, 0x28, 0xFF)
-            }
-        } else {
-            if isHub {
-                fillCol = isDark ? IM_COL32(0x2B, 0x32, 0x4D, 0xFF) : IM_COL32(0xE6, 0xE8, 0xF2, 0xFF)
-                borderCol = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x22, 0x22, 0x22, 0xFF)
-                topLeftBevel = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3)
-                botRightBevel = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F)
-            } else if isGateway {
-                // Subtle fabric-matched Platinum surface tint (11% Light / 15% Dark) with identical neutral border
-                let fcU32 = fabricColor(node.fabric, dark: isDark)
-                let fcRGB: (Float, Float, Float) = (
-                    Float(fcU32 & 0xFF) / 255.0,
-                    Float((fcU32 >> 8) & 0xFF) / 255.0,
-                    Float((fcU32 >> 16) & 0xFF) / 255.0
-                )
-                let gwBase: (Float, Float, Float) = isDark
-                    ? (0x25 as Float / 255.0, 0x27 as Float / 255.0, 0x30 as Float / 255.0)
-                    : (0xEC as Float / 255.0, 0xEC as Float / 255.0, 0xEF as Float / 255.0)
-                fillCol = blendU32(base: gwBase, tint: fcRGB, factor: isDark ? 0.15 : 0.11)
-                borderCol = isDark ? IM_COL32(0x4E, 0x52, 0x66, 0xFF) : IM_COL32(0x55, 0x55, 0x55, 0xFF)
-                topLeftBevel = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3)
-                botRightBevel = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F)
-            } else {
-                fillCol = isDark ? IM_COL32(0x2A, 0x2D, 0x38, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-                borderCol = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x22, 0x22, 0x22, 0xFF)
-                topLeftBevel = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3)
-                botRightBevel = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F)
-            }
-            titleCol = isDark ? IM_COL32(0xEC, 0xEE, 0xF4, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF)
-        }
+        let colors = nodeCardColors(for: node, isSelected: isSelected, isDark: isDark, isActiveWindow: isActiveWindow)
+        let fillCol = colors.fill
+        let borderCol = colors.border
+        let topLeftBevel = colors.topLeftBevel
+        let botRightBevel = colors.bottomRightBevel
+        let titleCol = colors.title
 
         // Fill card interior (strictly inside the 1px stepped pixel-notched border -> 4 single outer corner pixels omitted!)
         CImGui_DrawListAddRectFilled(dl, x0 + 1, y0 + 1, x1 - 1, y1 - 1, fillCol)
@@ -2247,7 +2082,8 @@ struct NetworkMapView: Screen {
                 let svcTex = Self.serviceIconTexture(for: cap, node: node)
                 if svcTex != ImTextureID_Invalid {
                     if focusedServiceCapability == cap {
-                        let ringCol = UI.colorU32(UI.platinumFocusRingColor)
+                        // The card is selected here, so the ring takes the title color to show on its fill
+                        let ringCol = titleCol
                         CImGui_DrawListAddRectFilled(dl, sx - 2, svcIconY - 2, sx + svcDim + 2, svcIconY - 1, ringCol)
                         CImGui_DrawListAddRectFilled(dl, sx - 2, svcIconY + svcDim + 1, sx + svcDim + 2, svcIconY + svcDim + 2, ringCol)
                         CImGui_DrawListAddRectFilled(dl, sx - 2, svcIconY - 1, sx - 1, svcIconY + svcDim + 1, ringCol)

@@ -24,13 +24,6 @@ struct RemoteFolderBrowserDialog: Screen {
     let appState: AppState
 
     private let dialogWidth: Float = 528
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
 
     @UIBuilder var body: Void {
         let browser = appState.remoteHost.folderBrowser
@@ -39,12 +32,12 @@ struct RemoteFolderBrowserDialog: Screen {
 
         Window(
             title,
+            style: .dialog,
             open: browser.$isOpen,
             size: ImVec2(dialogWidth, 0),
             sizeCondition: .always,
             minSize: ImVec2(dialogWidth, 0),
-            maxSize: ImVec2(dialogWidth, 900),
-            flags: windowFlags
+            maxSize: ImVec2(dialogWidth, 900)
         ) { [self] in
             let selectedSubfolder: RemoteHostDirectoryEntry? = {
                 guard let entry = browser.selectedEntry, entry.isDirectory else { return nil }
@@ -104,87 +97,76 @@ struct RemoteFolderBrowserDialog: Screen {
             let folderIcon = SystemIconTextures.shared.folder16
             let docIcon = SystemIconTextures.shared.document16
 
-            ListFontScope {
-                Table(
-                    "##remote_browser_entries",
-                    columns: 3,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(innerW, tableH)
-                ) {
-                    TableSetupColumn("Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.64)
-                    TableSetupColumn("Kind", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                    TableSetupColumn("Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 88)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##remote_browser_entries",
+                columns: 3,
+                size: ImVec2(innerW, tableH)
+            ) {
+                TableSetupColumn("Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.64)
+                TableSetupColumn("Kind", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                TableSetupColumn("Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 88)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    if browser.isLoading {
+                if browser.isLoading {
+                    TableNextRow()
+                    TableNextColumn()
+                    TextDisabled("Loading folders from \(hostTitle)...")
+                    TableNextColumn()
+                    TableNextColumn()
+                } else if browser.entries.isEmpty {
+                    TableNextRow()
+                    TableNextColumn()
+                    TextDisabled("This folder is empty.")
+                    TableNextColumn()
+                    TableNextColumn()
+                } else {
+                    ForEachIndex(0..<browser.entries.count) { i in
+                        let entry = browser.entries[i]
+                        let isSelected = (browser.selectedIndex == Int32(i))
+                        let rowCol = UI.platinumRowTextColor(selected: isSelected)
+                        ListTableRow(selected: isSelected)
+                        TableNextColumn()
+                        Image(textureID: entry.isDirectory ? folderIcon : docIcon, size: ImVec2(14, 14))
+                        SameLine(spacing: 6)
+                        Selectable(
+                            "\(entry.name)##rb_entry_\(i)",
+                            selected: .constant(isSelected),
+                            flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue | ImGuiSelectableFlags_AllowDoubleClick.rawValue)
+                        ) {
+                            browser.selectedIndex = Int32(i)
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
+                        .onDoubleClicked { [self] in
+                            if entry.isDirectory {
+                                openSubfolder(entry)
+                            }
+                        }
+                        TableNextColumn()
+                        Text(entry.isDirectory ? "Folder" : "File").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
+                        TableNextColumn()
+                        Text(entry.isWritable ? "Read, Write" : "Read-Only").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
+                    }
+                    if browser.omittedEntries > 0 {
                         TableNextRow()
                         TableNextColumn()
-                        TextDisabled("Loading folders from \(hostTitle)...")
+                        TextDisabled("\(browser.omittedEntries) more items are not shown.")
                         TableNextColumn()
                         TableNextColumn()
-                    } else if browser.entries.isEmpty {
-                        TableNextRow()
-                        TableNextColumn()
-                        TextDisabled("This folder is empty.")
-                        TableNextColumn()
-                        TableNextColumn()
-                    } else {
-                        ForEachIndex(0..<browser.entries.count) { i in
-                            let entry = browser.entries[i]
-                            let isSelected = (browser.selectedIndex == Int32(i))
-                            let rowCol = UI.platinumRowTextColor(selected: isSelected)
-                            TableNextRow()
-                            if isSelected {
-                                TableSetBgColor(
-                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                    color: UI.platinumRowHighlightU32()
-                                )
-                            }
-                            TableNextColumn()
-                            Image(textureID: entry.isDirectory ? folderIcon : docIcon, size: ImVec2(14, 14))
-                            SameLine(spacing: 6)
-                            Selectable(
-                                "\(entry.name)##rb_entry_\(i)",
-                                selected: .constant(isSelected),
-                                flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue | ImGuiSelectableFlags_AllowDoubleClick.rawValue)
-                            ) {
-                                browser.selectedIndex = Int32(i)
-                            }
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
-                            .onDoubleClicked { [self] in
-                                if entry.isDirectory {
-                                    openSubfolder(entry)
-                                }
-                            }
-                            TableNextColumn()
-                            Text(entry.isDirectory ? "Folder" : "File").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
-                            TableNextColumn()
-                            Text(entry.isWritable ? "Read, Write" : "Read-Only").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
-                        }
-                        if browser.omittedEntries > 0 {
-                            TableNextRow()
-                            TableNextColumn()
-                            TextDisabled("\(browser.omittedEntries) more items are not shown.")
-                            TableNextColumn()
-                            TableNextColumn()
-                        }
                     }
+                }
 
-                    // Clicking empty space below the rows clears selection so `Choose` selects the current folder.
-                    if UI.isWindowHovered()
-                        && UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
-                        && !UI.isAnyItemHovered {
-                        let _ = { browser.selectedIndex = -1 }()
-                    }
+                // Clicking empty space below the rows clears selection so `Choose` selects the current folder.
+                if UI.isWindowHovered()
+                    && UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
+                    && !UI.isAnyItemHovered {
+                    let _ = { browser.selectedIndex = -1 }()
                 }
             }
 
             if !browser.errorMessage.isEmpty {
                 Spacing()
-                Text(browser.errorMessage)
-                    .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(browser.errorMessage)
             }
 
             // Clean bottom-right Platinum dialog button bar:
@@ -216,7 +198,6 @@ struct RemoteFolderBrowserDialog: Screen {
                 )
             }
         }
-        .dialogPadding()
     }
 
     private func openSubfolder(_ folder: RemoteHostDirectoryEntry) {

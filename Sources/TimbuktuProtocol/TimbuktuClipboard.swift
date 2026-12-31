@@ -200,75 +200,75 @@ extension TimbuktuClient {
             clientPlatform: .macintosh,
             timeout: timeout
         )
-        defer { Task { await stream.close() } }
+        return try await withCleanup({ await stream.close() }) {
+            // Step 1: Request host clipboard (0xFB).
+            try await stream.send(TimbuktuClipboardWire.encodePullStart())
 
-        // Step 1: Request host clipboard (0xFB).
-        try await stream.send(TimbuktuClipboardWire.encodePullStart())
+            // Step 2: Host preparation status (Int16 BE).
+            let prepRaw = try await readExact(from: stream, count: 2, timeout: timeout)
+            let prepStatus = try TimbuktuClipboardWire.decodeStatus(prepRaw)
+            guard prepStatus == 0 else {
+                throw TimbuktuError.hostError(code: prepStatus, message: "Timbuktu clipboard pull failed (OSStatus \(prepStatus))")
+            }
 
-        // Step 2: Host preparation status (Int16 BE).
-        let prepRaw = try await readExact(from: stream, count: 2, timeout: timeout)
-        let prepStatus = try TimbuktuClipboardWire.decodeStatus(prepRaw)
-        guard prepStatus == 0 else {
-            throw TimbuktuError.hostError(code: prepStatus, message: "Timbuktu clipboard pull failed (OSStatus \(prepStatus))")
-        }
+            // Step 3: Pull header (0xFA + maxFlavorSize + totalScrapSize).
+            let headerRaw = try await readExact(from: stream, count: 9, timeout: timeout)
+            let (_, totalScrapBytes) = try TimbuktuClipboardWire.decodePullHeader(headerRaw)
 
-        // Step 3: Pull header (0xFA + maxFlavorSize + totalScrapSize).
-        let headerRaw = try await readExact(from: stream, count: 9, timeout: timeout)
-        let (_, totalScrapBytes) = try TimbuktuClipboardWire.decodePullHeader(headerRaw)
-
-        // Compare in UInt64 space so wire values >= 0x8000_0000 never trap `Int(UInt32)` on 32-bit WASI.
-        if UInt64(totalScrapBytes) > UInt64(TimbuktuClipboardWire.maxClipboardBytes) {
-            // Decline oversized transfer cleanly per FUN_10023f30 (non-zero Int16 cancels host send).
-            try? await stream.send(TimbuktuClipboardWire.encodeStatus(-108)) // memFullErr
-            throw TimbuktuError.malformedPacket(
-                "Remote clipboard size \(totalScrapBytes) bytes exceeds \(TimbuktuClipboardWire.maxClipboardBytes)-byte limit"
-            )
-        }
-
-        // Step 4: Acknowledge header ready to receive chunks (Int16 BE = 0).
-        try await stream.send(TimbuktuClipboardWire.encodeStatus(0))
-
-        // Step 5: Receive 0xF9 data chunks until 0xF8 pullEnd.
-        var scrapData = Data()
-        scrapData.reserveCapacity(Int(totalScrapBytes))
-
-        while true {
-            let opRaw = try await readExact(from: stream, count: 1, timeout: timeout)
-            let op = opRaw[opRaw.startIndex]
-
-            if op == TimbuktuClipboardOpcode.pullChunk.rawValue {
-                let lenRaw = try await readExact(from: stream, count: 2, timeout: timeout)
-                let chunkLen = Int(TimbuktuWire.readU16BE(lenRaw, at: 0))
-                // FUN_10024050 rejects chunk lengths >= 0x404.
-                guard chunkLen < 0x404 else {
-                    throw TimbuktuError.malformedPacket("Timbuktu clipboard pull chunk length \(chunkLen) >= 0x404")
-                }
-                guard scrapData.count + chunkLen <= TimbuktuClipboardWire.maxClipboardBytes else {
-                    throw TimbuktuError.malformedPacket("Timbuktu clipboard pull exceeded safety limit")
-                }
-                if chunkLen > 0 {
-                    let chunk = try await readExact(from: stream, count: chunkLen, timeout: timeout)
-                    scrapData.append(chunk)
-                }
-            } else if op == TimbuktuClipboardOpcode.pullEnd.rawValue {
-                let endRaw = try await readExact(from: stream, count: 2, timeout: timeout)
-                let finalStatus = try TimbuktuClipboardWire.decodeStatus(endRaw)
-                guard finalStatus == 0 else {
-                    throw TimbuktuError.hostError(
-                        code: finalStatus,
-                        message: "Timbuktu clipboard pull aborted by host (OSStatus \(finalStatus))"
-                    )
-                }
-                break
-            } else {
+            // Compare in UInt64 space so wire values >= 0x8000_0000 never trap `Int(UInt32)` on 32-bit WASI.
+            if UInt64(totalScrapBytes) > UInt64(TimbuktuClipboardWire.maxClipboardBytes) {
+                // Decline oversized transfer cleanly per FUN_10023f30 (non-zero Int16 cancels host send).
+                try? await stream.send(TimbuktuClipboardWire.encodeStatus(-108)) // memFullErr
                 throw TimbuktuError.malformedPacket(
-                    "Unexpected Timbuktu clipboard pull opcode 0x\(String(op, radix: 16))"
+                    "Remote clipboard size \(totalScrapBytes) bytes exceeds \(TimbuktuClipboardWire.maxClipboardBytes)-byte limit"
                 )
             }
-        }
 
-        let flavors = try MacClipboardCodec.decodeScrapBuffer(scrapData)
-        return MacClipboardCodec.content(fromScrapFlavors: flavors)
+            // Step 4: Acknowledge header ready to receive chunks (Int16 BE = 0).
+            try await stream.send(TimbuktuClipboardWire.encodeStatus(0))
+
+            // Step 5: Receive 0xF9 data chunks until 0xF8 pullEnd.
+            var scrapData = Data()
+            scrapData.reserveCapacity(Int(totalScrapBytes))
+
+            while true {
+                let opRaw = try await readExact(from: stream, count: 1, timeout: timeout)
+                let op = opRaw[opRaw.startIndex]
+
+                if op == TimbuktuClipboardOpcode.pullChunk.rawValue {
+                    let lenRaw = try await readExact(from: stream, count: 2, timeout: timeout)
+                    let chunkLen = Int(TimbuktuWire.readU16BE(lenRaw, at: 0))
+                    // FUN_10024050 rejects chunk lengths >= 0x404.
+                    guard chunkLen < 0x404 else {
+                        throw TimbuktuError.malformedPacket("Timbuktu clipboard pull chunk length \(chunkLen) >= 0x404")
+                    }
+                    guard scrapData.count + chunkLen <= TimbuktuClipboardWire.maxClipboardBytes else {
+                        throw TimbuktuError.malformedPacket("Timbuktu clipboard pull exceeded safety limit")
+                    }
+                    if chunkLen > 0 {
+                        let chunk = try await readExact(from: stream, count: chunkLen, timeout: timeout)
+                        scrapData.append(chunk)
+                    }
+                } else if op == TimbuktuClipboardOpcode.pullEnd.rawValue {
+                    let endRaw = try await readExact(from: stream, count: 2, timeout: timeout)
+                    let finalStatus = try TimbuktuClipboardWire.decodeStatus(endRaw)
+                    guard finalStatus == 0 else {
+                        throw TimbuktuError.hostError(
+                            code: finalStatus,
+                            message: "Timbuktu clipboard pull aborted by host (OSStatus \(finalStatus))"
+                        )
+                    }
+                    break
+                } else {
+                    throw TimbuktuError.malformedPacket(
+                        "Unexpected Timbuktu clipboard pull opcode 0x\(String(op, radix: 16))"
+                    )
+                }
+            }
+
+            let flavors = try MacClipboardCodec.decodeScrapBuffer(scrapData)
+            return MacClipboardCodec.content(fromScrapFlavors: flavors)
+        }
     }
 
     /// Pushes host clipboard content (`UTF-8` text and/or `PNG` image, or raw Scrap flavors)
@@ -303,40 +303,40 @@ extension TimbuktuClient {
             clientPlatform: .macintosh,
             timeout: timeout
         )
-        defer { Task { await stream.close() } }
+        try await withCleanup({ await stream.close() }) {
+            // Step 1: Announce push size (0xFE + UInt32 BE).
+            try await stream.send(TimbuktuClipboardWire.encodePushStart(allocBytes: allocSize))
 
-        // Step 1: Announce push size (0xFE + UInt32 BE).
-        try await stream.send(TimbuktuClipboardWire.encodePushStart(allocBytes: allocSize))
+            // Step 2: Host allocation status (Int16 BE).
+            let startRaw = try await readExact(from: stream, count: 2, timeout: timeout)
+            let startStatus = try TimbuktuClipboardWire.decodeStatus(startRaw)
+            guard startStatus == 0 else {
+                throw TimbuktuError.hostError(
+                    code: startStatus,
+                    message: "Timbuktu host rejected clipboard push (OSStatus \(startStatus))"
+                )
+            }
 
-        // Step 2: Host allocation status (Int16 BE).
-        let startRaw = try await readExact(from: stream, count: 2, timeout: timeout)
-        let startStatus = try TimbuktuClipboardWire.decodeStatus(startRaw)
-        guard startStatus == 0 else {
-            throw TimbuktuError.hostError(
-                code: startStatus,
-                message: "Timbuktu host rejected clipboard push (OSStatus \(startStatus))"
-            )
-        }
+            // Step 3: Stream Scrap Manager bytes in <= 1024-byte 0xFD chunks.
+            var offset = scrapData.startIndex
+            while offset < scrapData.endIndex {
+                let end = min(offset + TimbuktuConstants.clipboardMaxChunkSize, scrapData.endIndex)
+                let chunk = Data(scrapData[offset..<end])
+                let packet = try TimbuktuClipboardWire.encodePushChunk(chunk)
+                try await stream.send(packet)
+                offset = end
+            }
 
-        // Step 3: Stream Scrap Manager bytes in <= 1024-byte 0xFD chunks.
-        var offset = scrapData.startIndex
-        while offset < scrapData.endIndex {
-            let end = min(offset + TimbuktuConstants.clipboardMaxChunkSize, scrapData.endIndex)
-            let chunk = Data(scrapData[offset..<end])
-            let packet = try TimbuktuClipboardWire.encodePushChunk(chunk)
-            try await stream.send(packet)
-            offset = end
-        }
-
-        // Step 4: Commit push (0xFC + 0x00) and await host PutScrap status.
-        try await stream.send(TimbuktuClipboardWire.encodePushEnd(abort: false))
-        let endRaw = try await readExact(from: stream, count: 2, timeout: timeout)
-        let endStatus = try TimbuktuClipboardWire.decodeStatus(endRaw)
-        guard endStatus == 0 else {
-            throw TimbuktuError.hostError(
-                code: endStatus,
-                message: "Timbuktu host failed to commit clipboard (OSStatus \(endStatus))"
-            )
+            // Step 4: Commit push (0xFC + 0x00) and await host PutScrap status.
+            try await stream.send(TimbuktuClipboardWire.encodePushEnd(abort: false))
+            let endRaw = try await readExact(from: stream, count: 2, timeout: timeout)
+            let endStatus = try TimbuktuClipboardWire.decodeStatus(endRaw)
+            guard endStatus == 0 else {
+                throw TimbuktuError.hostError(
+                    code: endStatus,
+                    message: "Timbuktu host failed to commit clipboard (OSStatus \(endStatus))"
+                )
+            }
         }
     }
 

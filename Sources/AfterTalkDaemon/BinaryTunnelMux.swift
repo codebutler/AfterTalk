@@ -620,18 +620,19 @@ public actor BinaryTunnelMultiplexer {
         }
     }
 
-    public func closeAll() async {
+    /// Ends all channels, without telling the peer.
+    public func closeAll(reason: String = "Multiplexer closed.") async {
         guard !closed else { return }
         closed = true
         let openChannels = Array(channels.values)
         channels.removeAll()
         for ch in openChannels {
-            await ch.handleRemoteClose(error: "Multiplexer closed.")
+            await ch.handleRemoteClose(error: reason)
         }
         let pending = pendingOpens
         pendingOpens.removeAll()
         for (_, p) in pending {
-            p.cont.resume(throwing: DaemonError.operationFailed("Multiplexer closed."))
+            p.cont.resume(throwing: DaemonError.operationFailed(reason))
         }
     }
 

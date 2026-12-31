@@ -17,11 +17,7 @@ struct NewFolderDialog: Screen {
         }
         PopupModal("New Folder",
                    size: ImVec2(300, 0),
-                   sizeCondition: .always,
-                   flags: Int32(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )) { [self] in
+                   sizeCondition: .always) { [self] in
             if session.shouldCloseActiveModal {
                 let _ = { session.shouldCloseActiveModal = false }()
                 CloseCurrentPopup()
@@ -47,8 +43,7 @@ struct NewFolderDialog: Screen {
 
             if !session.operationError.isEmpty {
                 Spacing()
-                TextWrapped(session.operationError)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(session.operationError)
             }
 
             DialogButtonBar(trailing: [

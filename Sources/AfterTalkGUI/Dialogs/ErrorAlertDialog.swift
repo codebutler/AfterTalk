@@ -4,7 +4,6 @@
 // Mac OS 9 style error alert dialog
 
 import SwiftImGui
-import CImGui
 
 @MainActor
 struct ErrorAlertDialog: Screen {
@@ -12,55 +11,16 @@ struct ErrorAlertDialog: Screen {
 
     @UIBuilder var body: Void {
         if state.showErrorAlert {
-            Window("Alert###error_alert",
-                   size: ImVec2(360, 0),
-                   sizeCondition: .always,
-                   isModal: true,
-                   flags: ImGuiWindowFlags(
-                ImGuiWindowFlags_NoCollapse.rawValue |
-                ImGuiWindowFlags_NoResize.rawValue |
-                ImGuiWindowFlags_NoScrollbar.rawValue |
-                ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-                ImGuiWindowFlags_AlwaysAutoResize.rawValue
-            )) { [self] in
-                OnWindowFocused { [self] in
-                    state._focusedWindow = .errorAlert
-                }
-
-                KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), allowInTextInput: true) { [self] in
-                    dismiss()
-                }
-                KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), allowInTextInput: true) { [self] in
-                    dismiss()
-                }
-                KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
-                    dismiss()
-                }
-
-                // Stop sign icon from bundled PNG
-                Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(32, 32))
-                SameLine(spacing: 12)
-
-                Group {
-                    TextWrapped(state.errorAlertTitle)
-                    if !state.connectionError.isEmpty {
-                        Spacing()
-                        Caption(state.connectionError, wrapped: true)
-                    }
-                }
-
-                // Right-aligned default OK button (Mac OS 9 alert convention)
-                DialogButtonBar(trailing: [
-                    DialogButton("OK", minWidth: 80, isDefault: true) { [self] in
-                        dismiss()
-                    }
-                ])
-            }
-            .dialogPadding()
+            AlertWindow(
+                windowID: "###error_alert",
+                onFocused: { state._focusedWindow = .errorAlert },
+                alert: Alert(
+                    icon: .stop,
+                    message: state.errorAlertTitle,
+                    detail: state.connectionError,
+                    dismiss: { state.dismissErrorAlert() }
+                )
+            )
         }
-    }
-
-    private func dismiss() {
-        state.dismissErrorAlert()
     }
 }

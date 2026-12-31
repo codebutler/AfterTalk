@@ -442,113 +442,101 @@ extension SettingsScreen {
 
         PlatinumGroupBox("AppleTalk Printers (Share via AirPrint)", width: width) { [self] in
             BeginDisabled(!supported || !printing.enableAirPrintBridge) { [self] in
-                ListFontScope { [self] in
-                    Table(
-                        "##airprint_printers_table",
-                        columns: 5,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(boxInnerWidth, tableHeight)
-                    ) { [self] in
-                        TableSetupColumn("Share", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
-                        TableSetupColumn("Printer Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.44)
-                        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
-                        TableSetupColumn("AppleTalk Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
-                        TableSetupColumn("Color", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 46)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##airprint_printers_table",
+                    columns: 5,
+                    size: ImVec2(boxInnerWidth, tableHeight)
+                ) { [self] in
+                    TableSetupColumn("Share", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
+                    TableSetupColumn("Printer Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.44)
+                    TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
+                    TableSetupColumn("AppleTalk Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                    TableSetupColumn("Color", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 46)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        if printing.airPrintPrinters.isEmpty {
-                            TableNextRow()
-                            TableNextColumn()
-                            TableNextColumn()
-                            TextDisabled("No printers listed. Click Refresh or add one below.")
-                            TableNextColumn()
-                            TableNextColumn()
-                            TableNextColumn()
-                        } else {
-                            ForEachIndex(0..<printing.airPrintPrinters.count) { [self] i in
-                                let item = printing.airPrintPrinters[i]
-                                let isSelected = (printing.selectedAirPrintPrinterIndex == Int32(i))
-                                let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
+                    if printing.airPrintPrinters.isEmpty {
+                        TableNextRow()
+                        TableNextColumn()
+                        TableNextColumn()
+                        TextDisabled("No printers listed. Click Refresh or add one below.")
+                        TableNextColumn()
+                        TableNextColumn()
+                        TableNextColumn()
+                    } else {
+                        ForEachIndex(0..<printing.airPrintPrinters.count) { [self] i in
+                            let item = printing.airPrintPrinters[i]
+                            let isSelected = (printing.selectedAirPrintPrinterIndex == Int32(i))
+                            let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
 
-                                TableNextRow()
-                                if isSelected {
-                                    TableSetBgColor(
-                                        target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                        color: UI.platinumRowHighlightU32()
-                                    )
-                                }
+                            ListTableRow(selected: isSelected)
 
-                                // Col 0: Share via AirPrint checkbox
-                                TableNextColumn()
-                                BeginDisabled(locked) { [self] in
-                                    let shareBinding = Binding<Bool>(
-                                        get: { i < printing.airPrintPrinters.count ? printing.airPrintPrinters[i].enabled : false },
-                                        set: { printing.toggleAirPrintPrinter(at: i, enabled: $0) }
-                                    )
-                                    Checkbox("##ap_share_\(i)", value: shareBinding)
-                                }
-
-                                // Col 1: Printer Name + Classic icon
-                                TableNextColumn()
-                                let rowStartY = UI.cursorPos.y
-                                SetCursorPosY(rowStartY + 2)
-                                Image(
-                                    textureID: SystemIconTextures.shared.printerIcon(for: item.printerType, large: false),
-                                    size: ImVec2(14, 14)
+                            // Col 0: Share via AirPrint checkbox
+                            TableNextColumn()
+                            BeginDisabled(locked) { [self] in
+                                let shareBinding = Binding<Bool>(
+                                    get: { i < printing.airPrintPrinters.count ? printing.airPrintPrinters[i].enabled : false },
+                                    set: { printing.toggleAirPrintPrinter(at: i, enabled: $0) }
                                 )
-                                SameLine(spacing: 5)
-                                SetCursorPosY(rowStartY)
-                                AlignTextToFramePadding()
-                                Selectable(
-                                    "\(item.displayName)##ap_row_\(i)",
-                                    selected: .constant(isSelected),
-                                    flags: ImGuiSelectableFlags(
-                                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                        ImGuiSelectableFlags_AllowOverlap.rawValue
-                                    )
-                                ) {
-                                    printing.selectedAirPrintPrinterIndex = Int32(i)
-                                }
+                                Checkbox("##ap_share_\(i)", value: shareBinding)
+                            }
+
+                            // Col 1: Printer Name + Classic icon
+                            TableNextColumn()
+                            let rowStartY = UI.cursorPos.y
+                            SetCursorPosY(rowStartY + 2)
+                            Image(
+                                textureID: SystemIconTextures.shared.printerIcon(for: item.printerType, large: false),
+                                size: ImVec2(14, 14)
+                            )
+                            SameLine(spacing: 5)
+                            SetCursorPosY(rowStartY)
+                            AlignTextToFramePadding()
+                            Selectable(
+                                "\(item.displayName)##ap_row_\(i)",
+                                selected: .constant(isSelected),
+                                flags: ImGuiSelectableFlags(
+                                    ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                    ImGuiSelectableFlags_AllowOverlap.rawValue
+                                )
+                            ) {
+                                printing.selectedAirPrintPrinterIndex = Int32(i)
+                            }
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                            .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                            .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                            .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+
+                            // Col 2: Classic Printer Type
+                            TableNextColumn()
+                            Text(item.printerType.displayName)
+                                .alignTextToFramePadding()
                                 .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                                .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                                .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                                .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
 
-                                // Col 2: Classic Printer Type
-                                TableNextColumn()
-                                Text(item.printerType.displayName)
-                                    .alignTextToFramePadding()
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-
-                                // Col 3: AppleTalk Address / Target
-                                TableNextColumn()
-                                let targetLabel: String = {
-                                    if !item.address.isEmpty {
-                                        return item.zone == "*" ? item.address : "\(item.address) (@\(item.zone))"
-                                    }
-                                    return item.appleTalkTarget
-                                }()
-                                Text(targetLabel)
-                                    .alignTextToFramePadding()
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                                    .tooltip("\(item.appleTalkTarget), IPP: /\(item.resourcePath)")
-
-                                // Col 4: Color support checkbox
-                                TableNextColumn()
-                                BeginDisabled(locked) { [self] in
-                                    let colorBinding = Binding<Bool>(
-                                        get: { i < printing.airPrintPrinters.count ? printing.airPrintPrinters[i].colorSupported : false },
-                                        set: { printing.toggleAirPrintPrinterColor(at: i, color: $0) }
-                                    )
-                                    Checkbox("##ap_color_\(i)", value: colorBinding)
+                            // Col 3: AppleTalk Address / Target
+                            TableNextColumn()
+                            let targetLabel: String = {
+                                if !item.address.isEmpty {
+                                    return item.zone == "*" ? item.address : "\(item.address) (@\(item.zone))"
                                 }
+                                return item.appleTalkTarget
+                            }()
+                            Text(targetLabel)
+                                .alignTextToFramePadding()
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                                .tooltip("\(item.appleTalkTarget), IPP: /\(item.resourcePath)")
+
+                            // Col 4: Color support checkbox
+                            TableNextColumn()
+                            BeginDisabled(locked) { [self] in
+                                let colorBinding = Binding<Bool>(
+                                    get: { i < printing.airPrintPrinters.count ? printing.airPrintPrinters[i].colorSupported : false },
+                                    set: { printing.toggleAirPrintPrinterColor(at: i, color: $0) }
+                                )
+                                Checkbox("##ap_color_\(i)", value: colorBinding)
                             }
                         }
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
 
                 Spacing()

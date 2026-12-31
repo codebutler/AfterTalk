@@ -96,12 +96,6 @@ struct QuickLookDialog: Screen {
                 ? 8
                 : (8 + headerActions.reduce(Float(0)) { $0 + $1.width } + Float(max(0, headerActions.count - 1)) * 5 + 5)
 
-            let panelFlags = ImGuiWindowFlags(
-                ImGuiWindowFlags_NoTitleBar.rawValue |
-                ImGuiWindowFlags_NoCollapse.rawValue |
-                ImGuiWindowFlags_NoScrollbar.rawValue |
-                ImGuiWindowFlags_NoScrollWithMouse.rawValue
-            )
             let fitKey = contentFitKey()
             let preferredSize = preferredWindowSize(
                 leftExclude: leftExclude,
@@ -113,14 +107,14 @@ struct QuickLookDialog: Screen {
             }
 
             Window("\(title)\(windowID)",
+                   style: .panel,
                    open: controller.$isOpen,
                    size: preferredSize,
                    sizeCondition: shouldAutoFit ? .always : .firstUseEver,
                    position: viewerPos,
                    positionCondition: .firstUseEver,
                    minSize: ImVec2(360, 160),
-                   maxSize: ImVec2(1400, 1000),
-                   flags: panelFlags) { [self] in
+                   maxSize: ImVec2(1400, 1000)) { [self] in
                 OnWindowFocused { [self] in
                     actions.onFocused()
                 }
@@ -135,7 +129,7 @@ struct QuickLookDialog: Screen {
                 renderPreviewBody()
                 renderCrispOuterBorder()
             }
-            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
+            .edgeToEdge()
             .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowBorderSize.rawValue), Float(1.0))
             .dragStrip(height: Self.headerHeight, leftExclude: leftExclude, rightExclude: rightExclude)
 
@@ -1069,10 +1063,7 @@ struct QuickLookDialog: Screen {
                         Caption(String(format: "Playing %.2f / %.2f s", player.currentTime, sound.duration))
                     }
                 } else if !player.statusMessage.isEmpty {
-                    GenevaScope {
-                        TextWrapped(player.statusMessage)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                    }
+                    ErrorText(player.statusMessage)
                 } else {
                     GenevaScope {
                         Caption("Format \(sound.format) (\(sound.headerKind.rawValue)), \(Formatters.formatNumber(Int64(sound.frameCount))) frames")
@@ -1111,41 +1102,29 @@ struct QuickLookDialog: Screen {
                 }
             }
         } else {
-            let tableFlags = ImGuiTableFlags(
-                ImGuiTableFlags_BordersInnerV.rawValue |
-                ImGuiTableFlags_PadOuterX.rawValue |
-                ImGuiTableFlags_RowBg.rawValue |
-                ImGuiTableFlags_ScrollY.rawValue |
-                ImGuiTableFlags_SizingStretchProp.rawValue
-            )
-            ListFontScope {
-                Table("##ql_archive_entries", columns: 3, flags: tableFlags, outerSize: ImVec2(width, height)) {
-                    TableSetupColumn("Name", flags: 0, initWidthOrWeight: 0.56)
-                    TableSetupColumn("Size", flags: 0, initWidthOrWeight: 0.22)
-                    TableSetupColumn("Kind", flags: 0, initWidthOrWeight: 0.22)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable("##ql_archive_entries", columns: 3, size: ImVec2(width, height), style: .fullWindow) {
+                TableSetupColumn("Name", flags: 0, initWidthOrWeight: 0.56)
+                TableSetupColumn("Size", flags: 0, initWidthOrWeight: 0.22)
+                TableSetupColumn("Kind", flags: 0, initWidthOrWeight: 0.22)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    ForEachIndex(0..<summary.topLevelEntries.count) { i in
-                        let entry = summary.topLevelEntries[i]
-                        TableNextRow()
-                        TableNextColumn()
-                        Text(entry.isDirectory ? "\(entry.name)/" : entry.name)
-                        TableNextColumn()
-                        let sizeStr = entry.isDirectory ? "—" : Formatters.formatSize(entry.sizeBytes)
-                        let colW = UI.contentRegionAvail.x
-                        let sizeW = UI.calcTextSize(sizeStr).x
-                        if colW > sizeW + 4 {
-                            SetCursorPosX(UI.cursorPos.x + colW - sizeW - 4)
-                        }
-                        Text(sizeStr)
-                        TableNextColumn()
-                        Text(entry.kindLabel)
+                ForEachIndex(0..<summary.topLevelEntries.count) { i in
+                    let entry = summary.topLevelEntries[i]
+                    TableNextRow()
+                    TableNextColumn()
+                    Text(entry.isDirectory ? "\(entry.name)/" : entry.name)
+                    TableNextColumn()
+                    let sizeStr = entry.isDirectory ? "—" : Formatters.formatSize(entry.sizeBytes)
+                    let colW = UI.contentRegionAvail.x
+                    let sizeW = UI.calcTextSize(sizeStr).x
+                    if colW > sizeW + 4 {
+                        SetCursorPosX(UI.cursorPos.x + colW - sizeW - 4)
                     }
+                    Text(sizeStr)
+                    TableNextColumn()
+                    Text(entry.kindLabel)
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }
@@ -1225,10 +1204,7 @@ struct QuickLookDialog: Screen {
             if let note = info.note, !note.isEmpty {
                 Dummy(size: ImVec2(0, 6))
                 SetCursorPosX(valueX)
-                GenevaScope {
-                    TextWrapped(note)
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                }
+                ErrorText(note)
             }
         }
     }

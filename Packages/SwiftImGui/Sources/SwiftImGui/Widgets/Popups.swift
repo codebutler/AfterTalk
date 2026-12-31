@@ -57,17 +57,16 @@ public struct Popup: UIComponent {
 /// (`SDL_SetWindowParent` + `SDL_SetWindowModal` on Linux, centered dialog `NSWindow` on macOS).
 ///
 /// Applies standard Classic Mac OS 8/9 Platinum dialog interior padding (`12pt` on all sides)
-/// automatically in both single-context and native multi-window modes unless overridden via
-/// `.dialogPadding(...)` or `.styleVar(ImGuiStyleVar_WindowPadding, ...)`.
+/// automatically in both single-context and native multi-window modes.
 public struct PopupModal: UIComponent {
     private let name: String
     private var open: Binding<Bool>?
-    private var flags: Int32
+    /// Every modal is as large as its contents and can't be resized.
+    private let flags = Int32(ImGuiWindowFlags_NoResize.rawValue | ImGuiWindowFlags_AlwaysAutoResize.rawValue)
     private var nextSize: (size: ImVec2, cond: ImGuiCond)?
     private var nextPos: (pos: ImVec2, cond: ImGuiCond, pivot: ImVec2)?
     private var nextSizeConstraints: (min: ImVec2, max: ImVec2)?
     private var nextContentSize: ImVec2?
-    private var windowPadding: ImVec2 = DialogButtonBar.dialogWindowPadding
     private var styleOverrides: [WindowStyleOverride] = []
     private var dismissOnEscape: Bool
     private var onDismiss: (() -> Void)?
@@ -84,14 +83,12 @@ public struct PopupModal: UIComponent {
         minSize: ImVec2? = nil,
         maxSize: ImVec2? = nil,
         contentSize: ImVec2? = nil,
-        flags: Int32 = 0,
         dismissOnEscape: Bool = true,
         onDismiss: (() -> Void)? = nil,
         @UIBuilder content: @escaping () -> Void
     ) {
         self.name = name
         self.open = open
-        self.flags = flags
         self.dismissOnEscape = dismissOnEscape
         self.onDismiss = onDismiss
         if let size { self.nextSize = (size, sizeCondition.rawValue) }
@@ -103,7 +100,7 @@ public struct PopupModal: UIComponent {
 
     public func render() {
         let effectiveOverrides: [WindowStyleOverride] = [
-            .vec2Var(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), windowPadding),
+            .vec2Var(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), DialogButtonBar.dialogWindowPadding),
         ] + styleOverrides
 
         let wrappedContent: () -> Void = { [dismissOnEscape, onDismiss, open, content] in
@@ -214,13 +211,6 @@ public struct PopupModal: UIComponent {
         }
     }
 
-    /// Sets the window flags.
-    public func flags(_ flags: Int32) -> PopupModal {
-        var copy = self
-        copy.flags = flags
-        return copy
-    }
-
     /// Sets the modal's size immediately before `BeginPopupModal`.
     public func size(_ size: ImVec2, condition: WindowCondition = .always) -> PopupModal {
         var copy = self
@@ -250,13 +240,6 @@ public struct PopupModal: UIComponent {
     public func contentSize(_ size: ImVec2) -> PopupModal {
         var copy = self
         copy.nextContentSize = size
-        return copy
-    }
-
-    /// Overrides the modal's interior window padding (defaults to `12pt` on all sides).
-    public func dialogPadding(_ padding: ImVec2 = DialogButtonBar.dialogWindowPadding) -> PopupModal {
-        var copy = self
-        copy.windowPadding = padding
         return copy
     }
 

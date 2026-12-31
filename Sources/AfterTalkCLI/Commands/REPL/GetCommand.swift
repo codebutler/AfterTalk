@@ -622,6 +622,10 @@ struct Get: AsyncParsableCommand {
     ) throws {
         let url = URL(fileURLWithPath: localPath)
         try result.data.write(to: url, options: .atomic)
+        #if !os(macOS)
+        // On macOS the resource fork went with the file that was replaced. Here it is in a file of its own.
+        try MetadataPreserver.removeSidecar(at: url.path)
+        #endif
 
         // Write resource fork if present
         if !result.resourceFork.isEmpty {

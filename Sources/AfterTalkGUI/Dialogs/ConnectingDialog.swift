@@ -13,14 +13,10 @@ struct ConnectingDialog: Screen {
     @UIBuilder var body: Void {
         if state.login.isConnecting {
             Window("Connecting###connecting_dlg",
+                   style: .dialog,
                    size: ImVec2(290, 0),
                    sizeCondition: .always,
-                   isModal: true,
-                   flags: ImGuiWindowFlags(
-                ImGuiWindowFlags_NoCollapse.rawValue |
-                ImGuiWindowFlags_NoResize.rawValue |
-                ImGuiWindowFlags_AlwaysAutoResize.rawValue
-            )) { [self] in
+                   isModal: true) { [self] in
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
                     state.login.cancel()
                 }
@@ -34,7 +30,6 @@ struct ConnectingDialog: Screen {
                     }
                 ])
             }
-            .dialogPadding()
         }
     }
 }

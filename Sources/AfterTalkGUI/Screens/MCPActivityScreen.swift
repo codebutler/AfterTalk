@@ -36,22 +36,17 @@ struct MCPActivityScreen: Screen {
         return df
     }()
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     @UIBuilder var body: Void {
         let presentation = mcp.activityPresentation
         Window("MCP Activity\(AfterTalkWindowID.mcpActivity)",
+               style: .utility,
                open: appState.$showMCPActivity,
                size: presentation.size,
                sizeCondition: .firstUseEver,
                position: presentation.position,
                positionCondition: .firstUseEver,
                minSize: presentation.minSize,
-               maxSize: ImVec2(1400, 1000),
-               flags: windowFlags) { [self] in
+               maxSize: ImVec2(1400, 1000)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .mcpActivity }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
@@ -81,55 +76,44 @@ struct MCPActivityScreen: Screen {
                 let footerReserve: Float = 30
                 let tableH = max(100, avail.y - footerReserve)
 
-                ListFontScope {
-                    Table(
-                        "##mcp_activity_log",
-                        columns: 4,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(tableW, tableH)
-                    ) {
-                        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: presentation.columnWidths.time)
-                        TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: presentation.columnWidths.client)
-                        TableSetupColumn("Tool", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: presentation.columnWidths.tool)
-                        TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##mcp_activity_log",
+                    columns: 4,
+                    size: ImVec2(tableW, tableH)
+                ) {
+                    TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: presentation.columnWidths.time)
+                    TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: presentation.columnWidths.client)
+                    TableSetupColumn("Tool", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: presentation.columnWidths.tool)
+                    TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        let entries = mcp.recentActivity
-                        if entries.isEmpty {
+                    let entries = mcp.recentActivity
+                    if entries.isEmpty {
+                        TableNextRow()
+                        TableNextColumn()
+                        TextDisabled(presentation.emptyMessage)
+                        TableNextColumn()
+                        TableNextColumn()
+                        TableNextColumn()
+                    } else {
+                        ForEachIndex(0..<entries.count) { i in
+                            let entry = entries[i]
                             TableNextRow()
-                            TableNextColumn()
-                            TextDisabled(presentation.emptyMessage)
-                            TableNextColumn()
-                            TableNextColumn()
-                            TableNextColumn()
-                        } else {
-                            ForEachIndex(0..<entries.count) { i in
-                                let entry = entries[i]
-                                TableNextRow()
 
-                                TableNextColumn()
-                                Text(Self.timeFormatter.string(from: entry.timestamp))
+                            TableNextColumn()
+                            Text(Self.timeFormatter.string(from: entry.timestamp))
 
-                                TableNextColumn()
-                                Text(entry.clientName)
+                            TableNextColumn()
+                            Text(entry.clientName)
 
-                                TableNextColumn()
-                                if entry.succeeded {
-                                    Text(entry.operation)
-                                } else {
-                                    Text(entry.operation)
-                                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                                }
+                            TableNextColumn()
+                            StatusText(entry.operation, isError: !entry.succeeded)
 
-                                TableNextColumn()
-                                Text(entry.detail).tooltip(entry.detail)
-                            }
+                            TableNextColumn()
+                            Text(entry.detail).tooltip(entry.detail)
                         }
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
 
                 Spacing()

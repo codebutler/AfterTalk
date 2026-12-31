@@ -22,13 +22,6 @@ struct ANAAudioDialog: Screen {
     private var ana: ANAService { appState.anaService }
     private var audio: ANAAudioController { appState.anaService.audioController }
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     private func useHelperForTarget() -> Bool {
         guard let id = audio.targetMachineID,
               let machine = ana.machines.first(where: { $0.id == id }) else {
@@ -47,10 +40,10 @@ struct ANAAudioDialog: Screen {
 
         Window(
             title,
+            style: .dialog,
             open: audio.$isOpen,
             size: ImVec2(contentW + 37, 0),
-            sizeCondition: .always,
-            flags: windowFlags
+            sizeCondition: .always
         ) { [self] in
             // Classic Mac header row: 32×32 icon + workstation name & address
             Image(textureID: SystemIconTextures.shared.remoteControl32, size: ImVec2(32, 32))
@@ -158,6 +151,5 @@ struct ANAAudioDialog: Screen {
                 width: contentW
             )
         }
-        .dialogPadding()
     }
 }

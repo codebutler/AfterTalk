@@ -14,14 +14,6 @@ struct AboutDialog: Screen {
 
     private let windowWidth: Float = 344
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     private var appVersion: String {
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         if let short, !short.isEmpty {
@@ -43,10 +35,10 @@ struct AboutDialog: Screen {
 
         Window(
             "About AfterTalk\(AfterTalkWindowID.about)",
+            style: .dialog,
             open: openBinding,
             size: ImVec2(windowWidth, 0),
-            sizeCondition: .always,
-            flags: windowFlags
+            sizeCondition: .always
         ) { [self] in
             OnWindowFocused { [self] in
                 appState._focusedWindow = .about
@@ -129,7 +121,6 @@ struct AboutDialog: Screen {
                 }
             ])
         }
-        .dialogPadding()
     }
 
     private func dismiss() {

@@ -1,37 +1,5 @@
 import CImGui
 
-/// Wraps `BeginMenuBar`/`EndMenuBar` to create a menu bar within a window.
-public struct MenuBar: UIComponent {
-    private let content: () -> Void
-
-    public init(@UIBuilder content: @escaping () -> Void) {
-        self.content = content
-    }
-
-    public func render() {
-        if ImGui.BeginMenuBar() {
-            content()
-            ImGui.EndMenuBar()
-        }
-    }
-}
-
-/// Wraps `BeginMainMenuBar`/`EndMainMenuBar` to create the application-level main menu bar.
-public struct MainMenuBar: UIComponent {
-    private let content: () -> Void
-
-    public init(@UIBuilder content: @escaping () -> Void) {
-        self.content = content
-    }
-
-    public func render() {
-        if ImGui.BeginMainMenuBar() {
-            content()
-            ImGui.EndMainMenuBar()
-        }
-    }
-}
-
 /// Wraps `BeginMenu`/`EndMenu` to create a menu within a menu bar or another menu.
 public struct Menu: UIComponent {
     private let label: String

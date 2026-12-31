@@ -86,13 +86,9 @@ struct GetInfoDialog: Screen {
         let rightEdgeX = PlatinumForm.windowPadX + contentWidth
 
         Window("\(item.name) Info###getinfo_\(entry.windowID)",
+               style: .fitted,
                open: entry.$isOpen,
-               contentSize: ImVec2(contentWidth, 0),
-               flags: ImGuiWindowFlags(
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-            | ImGuiWindowFlags_NoScrollbar.rawValue
-            | ImGuiWindowFlags_NoResize.rawValue
-        )) { [self] in
+               contentSize: ImVec2(contentWidth, 0)) { [self] in
             OnWindowFocused { [self] in
                 appState?._focusedGetInfo = entry
                 appState?._focusedWindow = .getInfo(entry)

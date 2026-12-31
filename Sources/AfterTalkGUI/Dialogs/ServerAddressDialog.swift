@@ -15,22 +15,14 @@ struct ServerAddressDialog: Screen {
 
     private let dialogWidth: Float = 448
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         if state.addressDraft.isOpen {
             Window("Connect To Server\(AfterTalkWindowID.serverAddress)",
+                   style: .dialog,
                    open: state.addressDraft.$isOpen,
                    size: ImVec2(dialogWidth, 0),
                    sizeCondition: .always,
-                   isModal: true,
-                   flags: windowFlags) { [self] in
+                   isModal: true) { [self] in
                 OnWindowFocused { [self] in
                     state._focusedWindow = .serverAddress
                 }
@@ -196,10 +188,7 @@ struct ServerAddressDialog: Screen {
 
                 if !state.addressDraft.error.isEmpty {
                     Spacing()
-                    GenevaScope {
-                        TextWrapped(state.addressDraft.error)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                    }
+                    ErrorText(state.addressDraft.error)
                 }
 
                 let canSubmit = state.addressDraft.validatedSelection() != nil
@@ -215,7 +204,6 @@ struct ServerAddressDialog: Screen {
                     width: availW
                 )
             }
-            .dialogPadding()
         }
     }
 

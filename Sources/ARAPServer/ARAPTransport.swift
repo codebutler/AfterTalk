@@ -217,7 +217,9 @@ public actor ARAPServer {
             secondaryDNS: configuration.pppSecondaryDNS,
             mru: configuration.pppMRU,
             enableICMPProxy: configuration.pppEnableICMPProxy,
-            hostServices: .standard(adding: configuration.pppAdditionalHostPorts)
+            hostServices: .standard(
+                adding: configuration.pppAdditionalHostPorts, serviceTCPPorts: configuration.pppServiceTCPPorts
+            )
         )
         self.externalRouter = router
         self.onUpdate = onUpdate

@@ -310,45 +310,39 @@ extension SettingsScreen {
                 (UI.contentRegionAvail.y - 14 - nbEmptyReserve - nbErrorReserve).rounded(.down)
             )
 
-            ListFontScope { [self] in
-                Table(
-                    "##netboot_images_table",
-                    columns: 4,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, nbImagesTableH)
-                ) { [self] in
-                    TableSetupColumn("Image Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupColumn("Kind / Arch", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
-                    TableSetupColumn("Booter / System", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.10)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##netboot_images_table",
+                columns: 4,
+                size: ImVec2(boxInnerWidth, nbImagesTableH)
+            ) { [self] in
+                TableSetupColumn("Image Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                TableSetupColumn("Kind / Arch", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
+                TableSetupColumn("Booter / System", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.10)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    let images = netBoot.discoveredImages
-                    ForEachIndex(0..<images.count) { i in
-                        let img = images[i]
-                        TableNextRow()
+                let images = netBoot.discoveredImages
+                ForEachIndex(0..<images.count) { i in
+                    let img = images[i]
+                    TableNextRow()
 
-                        TableNextColumn()
-                        Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        Text(img.name)
+                    TableNextColumn()
+                    Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(14, 14))
+                    SameLine(spacing: 5)
+                    Text(img.name)
 
-                        TableNextColumn()
-                        let kindText = img.id.kind?.displayName ?? "Mac OS 9"
-                        Text("\(kindText) (\(img.architecture))")
+                    TableNextColumn()
+                    let kindText = img.id.kind?.displayName ?? "Mac OS 9"
+                    Text("\(kindText) (\(img.architecture))")
 
-                        TableNextColumn()
-                        let sysSize = Formatters.formatSize(Int64(min(img.systemImageSizeBytes, UInt64(Int64.max))))
-                        Text("\(img.folderName), \(sysSize)")
+                    TableNextColumn()
+                    let sysSize = Formatters.formatSize(Int64(min(img.systemImageSizeBytes, UInt64(Int64.max))))
+                    Text("\(img.folderName), \(sysSize)")
 
-                        TableNextColumn()
-                        Text(img.isDefault ? "Default" : (img.isEnabled ? "Ready" : "Off"))
-                    }
+                    TableNextColumn()
+                    Text(img.isDefault ? "Default" : (img.isEnabled ? "Ready" : "Off"))
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             if netBoot.discoveredImages.isEmpty {
@@ -364,13 +358,8 @@ extension SettingsScreen {
 
     @UIBuilder private func renderNetBootReservationsModal(locked: Bool) -> Void {
         OpenPopupTrigger("NetBoot Static Reservations###netboot1_reservations_modal", trigger: netBoot.$showReservationsModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
         PopupModal(
             "NetBoot Static Reservations###netboot1_reservations_modal",
-            flags: modalFlags,
             onDismiss: { [self] in
                 netBoot.showReservationsModal = false
                 netBoot.reservationModalError = ""
@@ -379,55 +368,43 @@ extension SettingsScreen {
             let modalW: Float = 440
             let entries = netBoot.staticReservationsList
 
-            ListFontScope { [self] in
-                Table(
-                    "##netboot1_res_table",
-                    columns: 2,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(modalW, 136)
-                ) { [self] in
-                    TableSetupColumn("MAC Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.54)
-                    TableSetupColumn("IP Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.46)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##netboot1_res_table",
+                columns: 2,
+                size: ImVec2(modalW, 136)
+            ) { [self] in
+                TableSetupColumn("MAC Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.54)
+                TableSetupColumn("IP Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.46)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    ForEachIndex(0..<entries.count) { i in
-                        let entry = entries[i]
-                        let isSelected = (netBoot.selectedReservationIndex == Int32(i))
-                        let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
-                        TableNextRow()
-                        if isSelected {
-                            TableSetBgColor(
-                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                color: UI.platinumRowHighlightU32()
-                            )
-                        }
+                ForEachIndex(0..<entries.count) { i in
+                    let entry = entries[i]
+                    let isSelected = (netBoot.selectedReservationIndex == Int32(i))
+                    let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
+                    ListTableRow(selected: isSelected)
 
-                        TableNextColumn()
-                        Selectable(
-                            "\(entry.mac)##nb1_res_row_\(i)",
-                            selected: .constant(isSelected),
-                            flags: ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue |
-                                ImGuiSelectableFlags_NoAutoClosePopups.rawValue
-                            )
-                        ) {
-                            netBoot.selectedReservationIndex = Int32(i)
-                        }
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-
-                        TableNextColumn()
-                        Text(entry.ip)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                    TableNextColumn()
+                    Selectable(
+                        "\(entry.mac)##nb1_res_row_\(i)",
+                        selected: .constant(isSelected),
+                        flags: ImGuiSelectableFlags(
+                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                            ImGuiSelectableFlags_AllowOverlap.rawValue |
+                            ImGuiSelectableFlags_NoAutoClosePopups.rawValue
+                        )
+                    ) {
+                        netBoot.selectedReservationIndex = Int32(i)
                     }
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                    .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                    .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                    .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+
+                    TableNextColumn()
+                    Text(entry.ip)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             Spacing()
@@ -459,8 +436,7 @@ extension SettingsScreen {
 
             if !netBoot.reservationModalError.isEmpty {
                 Spacing()
-                Text(netBoot.reservationModalError)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                ErrorText(netBoot.reservationModalError)
             }
 
             let canRemove = !locked
@@ -630,49 +606,43 @@ extension SettingsScreen {
 
             Spacing()
 
-            ListFontScope {
-                Table(
-                    "##netboot_a2_files_table",
-                    columns: 4,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, a2TableH)
-                ) {
-                    TableSetupColumn("Boot Stage", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.25)
-                    TableSetupColumn("NBP Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.23)
-                    TableSetupColumn("File", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.18)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+            ListTable(
+                "##netboot_a2_files_table",
+                columns: 4,
+                size: ImVec2(boxInnerWidth, a2TableH)
+            ) {
+                TableSetupColumn("Boot Stage", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.25)
+                TableSetupColumn("NBP Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.23)
+                TableSetupColumn("File", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.18)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-                    let allKinds = A2BootFileKind.allCases
-                    ForEachIndex(0..<allKinds.count) { i in
-                        let kind = allKinds[i]
-                        let found = filesByKind[kind]
-                        TableNextRow()
+                let allKinds = A2BootFileKind.allCases
+                ForEachIndex(0..<allKinds.count) { i in
+                    let kind = allKinds[i]
+                    let found = filesByKind[kind]
+                    TableNextRow()
 
-                        TableNextColumn()
-                        Image(textureID: SystemIconTextures.shared.document16, size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        Text(kind.stageLabel)
+                    TableNextColumn()
+                    Image(textureID: SystemIconTextures.shared.document16, size: ImVec2(14, 14))
+                    SameLine(spacing: 5)
+                    Text(kind.stageLabel)
 
-                        TableNextColumn()
-                        Text(kind.nbpType)
+                    TableNextColumn()
+                    Text(kind.nbpType)
 
-                        TableNextColumn()
-                        Text(found?.fileName ?? kind.displayName)
+                    TableNextColumn()
+                    Text(found?.fileName ?? kind.displayName)
 
-                        TableNextColumn()
-                        if let found {
-                            let sz = Formatters.formatSize(Int64(min(found.sizeBytes, UInt64(Int64.max))))
-                            Text("\(found.blockCount) blk, \(sz)")
-                        } else {
-                            TextDisabled("Missing")
-                        }
+                    TableNextColumn()
+                    if let found {
+                        let sz = Formatters.formatSize(Int64(min(found.sizeBytes, UInt64(Int64.max))))
+                        Text("\(found.blockCount) blk, \(sz)")
+                    } else {
+                        TextDisabled("Missing")
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             Caption(

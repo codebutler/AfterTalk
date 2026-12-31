@@ -380,7 +380,9 @@ extension StandaloneMCPBackend {
         )
 
         if runDeep {
-            let savedLogin = MCPStoredSecrets.areAllowed ? savedMatch : nil
+            // A saved password belongs to the saved address. With a transport from the caller it could go
+            // to another machine, which is why `afp_connect` refuses that combination.
+            let savedLogin = MCPStoredSecrets.areAllowed && transport == nil ? savedMatch : nil
             let creds = RemoteHostDeepProbeCredentials(
                 username: username ?? savedLogin?.username ?? "",
                 password: password ?? savedLogin?.password ?? "",

@@ -112,10 +112,17 @@ public struct NATHostServices: Sendable, Equatable {
         udpPorts: [123, 427]
     )
 
-    /// ``standard`` and `ports`, over both TCP and UDP, for services on other ports.
-    public static func standard(adding ports: some Sequence<UInt16>) -> NATHostServices {
+    /// ``standard`` and more.
+    ///
+    /// - Parameters:
+    ///   - ports: Ports that the user opened, over both TCP and UDP.
+    ///   - serviceTCPPorts: Ports on which AfterTalk itself serves over TCP. The same port over UDP
+    ///     may belong to another program, so it stays closed.
+    public static func standard(
+        adding ports: some Sequence<UInt16>, serviceTCPPorts: some Sequence<UInt16> = []
+    ) -> NATHostServices {
         NATHostServices(
-            tcpPorts: standard.tcpPorts.union(ports),
+            tcpPorts: standard.tcpPorts.union(ports).union(serviceTCPPorts),
             udpPorts: standard.udpPorts.union(ports)
         )
     }

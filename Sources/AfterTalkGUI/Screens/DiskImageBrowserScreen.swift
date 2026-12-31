@@ -146,61 +146,47 @@ struct DiskImageBrowserScreen: Screen {
 
     @UIBuilder private func renderListView() -> Void {
         let availHeight = max(1, UI.contentRegionAvail.y)
-        let tableFlags = ImGuiTableFlags(
-            ImGuiTableFlags_BordersInnerV.rawValue |
-            ImGuiTableFlags_PadOuterX.rawValue |
-            ImGuiTableFlags_RowBg.rawValue |
-            ImGuiTableFlags_Sortable.rawValue |
-            ImGuiTableFlags_ScrollY.rawValue |
-            ImGuiTableFlags_Resizable.rawValue |
-            ImGuiTableFlags_SizingStretchProp.rawValue
-        )
 
-        ListFontScope { [self] in
-            Table("##dimg_files", columns: 5, flags: tableFlags, outerSize: ImVec2(0, availHeight)) { [self] in
-                TableSetupColumn("Name", flags: ImGuiTableColumnFlags(
-                    ImGuiTableColumnFlags_DefaultSort.rawValue |
-                    ImGuiTableColumnFlags_PreferSortAscending.rawValue
-                ), initWidthOrWeight: 0.34, userId: 0)
-                TableSetupColumn("Size", flags: ImGuiTableColumnFlags(
-                    ImGuiTableColumnFlags_PreferSortDescending.rawValue
-                ), initWidthOrWeight: 0.13, userId: 1)
-                TableSetupColumn("Kind", flags: 0, initWidthOrWeight: 0.18, userId: 2)
-                TableSetupColumn("Type/Creator", flags: ImGuiTableColumnFlags(
-                    ImGuiTableColumnFlags_NoSort.rawValue
-                ), initWidthOrWeight: 0.14, userId: 4)
-                TableSetupColumn("Date Modified", flags: ImGuiTableColumnFlags(
-                    ImGuiTableColumnFlags_PreferSortDescending.rawValue
-                ), initWidthOrWeight: 0.21, userId: 3)
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
+        ListTable("##dimg_files", columns: 5, size: ImVec2(0, availHeight), style: .fullWindow, isSortable: true) { [self] in
+            TableSetupColumn("Name", flags: ImGuiTableColumnFlags(
+                ImGuiTableColumnFlags_DefaultSort.rawValue |
+                ImGuiTableColumnFlags_PreferSortAscending.rawValue
+            ), initWidthOrWeight: 0.34, userId: 0)
+            TableSetupColumn("Size", flags: ImGuiTableColumnFlags(
+                ImGuiTableColumnFlags_PreferSortDescending.rawValue
+            ), initWidthOrWeight: 0.13, userId: 1)
+            TableSetupColumn("Kind", flags: 0, initWidthOrWeight: 0.18, userId: 2)
+            TableSetupColumn("Type/Creator", flags: ImGuiTableColumnFlags(
+                ImGuiTableColumnFlags_NoSort.rawValue
+            ), initWidthOrWeight: 0.14, userId: 4)
+            TableSetupColumn("Date Modified", flags: ImGuiTableColumnFlags(
+                ImGuiTableColumnFlags_PreferSortDescending.rawValue
+            ), initWidthOrWeight: 0.21, userId: 3)
+            TableSetupScrollFreeze(cols: 0, rows: 1)
+            TableHeadersRow()
 
-                OnTableSortSpecs { [self] colID, ascending in
-                    let newColumn = SortColumn(rawValue: Int(colID)) ?? .name
-                    if newColumn != session.sortColumn || ascending != session.sortAscending {
-                        session.sortColumn = newColumn
-                        session.sortAscending = ascending
-                        session.resort()
-                    }
-                }
-
-                let rows = session.listRows
-                ForEachIndex(0..<rows.count) { [self] i in
-                    renderListRow(index: i, row: rows[i])
-                }
-
-                if UI.isWindowHovered()
-                    && UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue))
-                    && !UI.isAnyItemHovered {
-                    let _ = { OpenPopup.now("##dimg_empty_ctx") }()
-                }
-                Popup("##dimg_empty_ctx") { [self] in
-                    emptyContextMenuItems()
+            OnTableSortSpecs { [self] colID, ascending in
+                let newColumn = SortColumn(rawValue: Int(colID)) ?? .name
+                if newColumn != session.sortColumn || ascending != session.sortAscending {
+                    session.sortColumn = newColumn
+                    session.sortAscending = ascending
+                    session.resort()
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
+
+            let rows = session.listRows
+            ForEachIndex(0..<rows.count) { [self] i in
+                renderListRow(index: i, row: rows[i])
+            }
+
+            if UI.isWindowHovered()
+                && UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue))
+                && !UI.isAnyItemHovered {
+                let _ = { OpenPopup.now("##dimg_empty_ctx") }()
+            }
+            Popup("##dimg_empty_ctx") { [self] in
+                emptyContextMenuItems()
+            }
         }
     }
 
@@ -213,18 +199,8 @@ struct DiskImageBrowserScreen: Screen {
             ImGuiSelectableFlags_AllowOverlap.rawValue
         )
 
-        TableNextRow()
-        if isSelected {
-            TableSetBgColor(
-                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                color: UI.platinumRowHighlightU32()
-            )
-        } else if let labelInfo = finderLabelInfo(for: item.finderInfo?.finderFlags.labelColor ?? 0) {
-            TableSetBgColor(
-                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                color: labelInfo.tintU32
-            )
-        }
+        let label = finderLabelInfo(for: item.finderInfo?.finderFlags.labelColor ?? 0)
+        ListTableRow(selected: isSelected, tint: label?.tintU32)
 
         TableNextColumn()
         if row.depth > 0 {

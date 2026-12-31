@@ -1159,15 +1159,15 @@ public actor AFPFuseFileSystem {
 
         do {
             try await performWithReconnect(.mustNotRepeat) {
-                let source = (directoryID: srcDirID, name: srcAFPName)
-                let target = (directoryID: dstDirID, name: dstAFPName)
+                let source = AFPItemPlace(directoryID: srcDirID, name: srcAFPName)
+                let target = AFPItemPlace(directoryID: dstDirID, name: dstAFPName)
 
                 // POSIX rename overwrites existing destination unless RENAME_NOREPLACE is set.
                 let existing = (req.flags & FuseProtocolConstants.renameNoReplace) == 0
                     ? try? await client.getFileDirParams(volumeID: currentVolumeID, directoryID: dstDirID, path: dstAFPName)
                     : nil
                 guard let existing else {
-                    try await moveItem(from: source, to: target)
+                    try await mover.move(source, to: target)
                     return
                 }
                 let sourceInfo = try await client.getFileDirParams(
@@ -1175,17 +1175,10 @@ public actor AFPFuseFileSystem {
                 )
                 // AFP names ignore case, so a rename that only changes case finds the source.
                 if existing.nodeID == sourceInfo.nodeID && existing.isDirectory == sourceInfo.isDirectory {
-                    try await moveItem(from: source, to: target)
+                    try await mover.move(source, to: target)
                     return
                 }
-                if existing.isDirectory {
-                    // FPDelete refuses a folder that is not empty, as POSIX rename must, so
-                    // deleting it first loses nothing.
-                    try await client.delete(volumeID: currentVolumeID, directoryID: dstDirID, path: dstAFPName)
-                    try await moveItem(from: source, to: target)
-                } else {
-                    try await moveItem(from: source, replacingFile: target)
-                }
+                try await mover.move(source, to: target, replacing: dstAFPName, isDirectory: existing.isDirectory)
                 cache.remove(parentAFPDirID: dstDirID, name: dstAFPName)
             }
 
@@ -1463,55 +1456,9 @@ public actor AFPFuseFileSystem {
         _ = try await client.writeExt(forkRefNum: forkRefNum, offset: offset, data: data)
     }
 
-    /// Renames or moves an item within the volume.
-    private func moveItem(from: (directoryID: UInt32, name: String), to: (directoryID: UInt32, name: String)) async throws {
-        if from.directoryID == to.directoryID {
-            try await client.rename(
-                volumeID: currentVolumeID,
-                directoryID: from.directoryID,
-                oldPath: from.name,
-                newName: to.name
-            )
-        } else {
-            try await client.moveAndRename(
-                volumeID: currentVolumeID,
-                sourceDirectoryID: from.directoryID,
-                destDirectoryID: to.directoryID,
-                sourcePath: from.name,
-                destPath: "",
-                newName: to.name
-            )
-        }
-    }
-
-    /// Moves `source` over the existing file `target`.
-    ///
-    /// AFP has no rename that replaces: FPRename and FPMoveAndRename fail with ObjectExists
-    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 13). The old file therefore gets a temporary name first
-    /// and is deleted last. If a step fails, it gets its name back.
-    private func moveItem(
-        from source: (directoryID: UInt32, name: String),
-        replacingFile target: (directoryID: UInt32, name: String)
-    ) async throws {
-        let aside = (directoryID: target.directoryID, name: "AfterTalk-\(UInt32.random(in: 0...UInt32.max)).tmp")
-        try await moveItem(from: target, to: aside)
-        do {
-            try await moveItem(from: source, to: target)
-            do {
-                try await client.delete(volumeID: currentVolumeID, directoryID: aside.directoryID, path: aside.name)
-            } catch {
-                // For example, the old file is open on another computer.
-                try await moveItem(from: target, to: source)
-                throw error
-            }
-        } catch {
-            do {
-                try await moveItem(from: aside, to: target)
-            } catch {
-                logger.error("Could not restore '\(target.name)'. The old file is now '\(aside.name)' in the same folder.")
-            }
-            throw error
-        }
+    /// Moves items within the volume, also over an existing one.
+    private var mover: AFPItemMover {
+        AFPItemMover(client: client) { self.currentVolumeID }
     }
 
     // MARK: - Attribute & Name Helpers

@@ -229,72 +229,60 @@ extension SettingsScreen {
             }
 
             BeginDisabled(!proxy.enableTLSBridge) { [self] in
-                ListFontScope { [self] in
-                    Table(
-                        "##proxy_tls_rules",
-                        columns: 4,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(boxInnerWidth, tlsRulesTableH)
-                    ) { [self] in
-                        TableSetupColumn("On", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 30)
-                        TableSetupColumn("Local", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
-                        TableSetupColumn("Remote Endpoint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
-                        TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable(
+                    "##proxy_tls_rules",
+                    columns: 4,
+                    size: ImVec2(boxInnerWidth, tlsRulesTableH)
+                ) { [self] in
+                    TableSetupColumn("On", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 30)
+                    TableSetupColumn("Local", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
+                    TableSetupColumn("Remote Endpoint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+                    TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        ForEachIndex(0..<proxy.tlsRules.count) { i in
-                            let rule = proxy.tlsRules[i]
-                            let isSelected = (proxy.selectedRuleIndex == Int32(i))
-                            let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
-                            TableNextRow()
-                            if isSelected {
-                                TableSetBgColor(
-                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                    color: UI.platinumRowHighlightU32()
-                                )
-                            }
+                    ForEachIndex(0..<proxy.tlsRules.count) { i in
+                        let rule = proxy.tlsRules[i]
+                        let isSelected = (proxy.selectedRuleIndex == Int32(i))
+                        let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
+                        ListTableRow(selected: isSelected)
 
-                            TableNextColumn()
-                            BeginDisabled(locked) { [self] in
-                                let onBinding = Binding<Bool>(
-                                    get: { i < proxy.tlsRules.count ? proxy.tlsRules[i].enabled : false },
-                                    set: { proxy.toggleRuleEnabled(at: i, enabled: $0) }
-                                )
-                                Checkbox("##rule_on_\(i)", value: onBinding)
-                            }
-
-                            TableNextColumn()
-                            AlignTextToFramePadding()
-                            Selectable(
-                                ":\(rule.localPort)##rule_row_\(i)",
-                                selected: .constant(isSelected),
-                                flags: ImGuiSelectableFlags(
-                                    ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                    ImGuiSelectableFlags_AllowOverlap.rawValue
-                                )
-                            ) {
-                                proxy.selectedRuleIndex = Int32(i)
-                            }
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                            .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                            .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                            .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-
-                            TableNextColumn()
-                            Text(rule.remoteEndpoint)
-                                .alignTextToFramePadding()
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-
-                            TableNextColumn()
-                            Text(rule.startTLS.shortLabel)
-                                .alignTextToFramePadding()
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                        TableNextColumn()
+                        BeginDisabled(locked) { [self] in
+                            let onBinding = Binding<Bool>(
+                                get: { i < proxy.tlsRules.count ? proxy.tlsRules[i].enabled : false },
+                                set: { proxy.toggleRuleEnabled(at: i, enabled: $0) }
+                            )
+                            Checkbox("##rule_on_\(i)", value: onBinding)
                         }
+
+                        TableNextColumn()
+                        AlignTextToFramePadding()
+                        Selectable(
+                            ":\(rule.localPort)##rule_row_\(i)",
+                            selected: .constant(isSelected),
+                            flags: ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue
+                            )
+                        ) {
+                            proxy.selectedRuleIndex = Int32(i)
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+
+                        TableNextColumn()
+                        Text(rule.remoteEndpoint)
+                            .alignTextToFramePadding()
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+
+                        TableNextColumn()
+                        Text(rule.startTLS.shortLabel)
+                            .alignTextToFramePadding()
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
 
                 Spacing()
@@ -332,11 +320,7 @@ extension SettingsScreen {
 
     @UIBuilder private func renderProxyAddRuleModal() -> Void {
         OpenPopupTrigger("Add TLS Bridge Rule###proxy_add_rule_modal", trigger: proxy.$showAddRuleModal)
-        let modalFlags = ImGuiWindowFlags(
-            ImGuiWindowFlags_NoResize.rawValue |
-            ImGuiWindowFlags_AlwaysAutoResize.rawValue
-        )
-        PopupModal("Add TLS Bridge Rule###proxy_add_rule_modal", flags: modalFlags) { [self] in
+        PopupModal("Add TLS Bridge Rule###proxy_add_rule_modal") { [self] in
             let startX = UI.cursorPos.x
             let modalW: Float = 420
             let lblX = PlatinumForm.labelColumnX(

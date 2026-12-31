@@ -132,13 +132,13 @@ extension StandaloneMCPBackend {
             items.append(loaded)
         }
 
-        let (managed, createdTemporary) = try await acquireANASession(
+        let (managed, createdTemporary, isNew) = try await acquireANASession(
             target: request.target,
             anaSessionID: request.anaSessionID,
             transport: request.transport,
             credentials: request.credentials,
             timeoutSeconds: request.timeoutSeconds,
-            keepSession: request.anaSessionID != nil
+            keepSession: request.anaSessionID?.isEmpty == false
         )
 
         let itemsToCopy = items
@@ -171,8 +171,8 @@ extension StandaloneMCPBackend {
                 "replaced_existing": .bool(result.replacedExisting),
             ])
         } catch {
-            if createdTemporary {
-                await managed.session.disconnect()
+            if isNew {
+                await endANASession(managed)
             }
             throw error
         }
@@ -196,13 +196,13 @@ extension StandaloneMCPBackend {
             )
         }
 
-        let (managed, createdTemporary) = try await acquireANASession(
+        let (managed, createdTemporary, isNew) = try await acquireANASession(
             target: target,
             anaSessionID: anaSessionID,
             transport: transport,
             credentials: credentials,
             timeoutSeconds: timeoutSeconds,
-            keepSession: anaSessionID != nil
+            keepSession: anaSessionID?.isEmpty == false
         )
 
         do {
@@ -222,8 +222,8 @@ extension StandaloneMCPBackend {
                 "message": .string(quitResult.message),
             ])
         } catch {
-            if createdTemporary {
-                await managed.session.disconnect()
+            if isNew {
+                await endANASession(managed)
             }
             throw error
         }

@@ -13,15 +13,9 @@ struct ProgressDialog: Screen {
     @UIBuilder var body: Void {
         if session.isTransferring {
             Window("\(session.transferStatusLabel)###progress_\(session.id)",
+                   style: .dialog,
                    size: ImVec2(360, 0),
-                   sizeCondition: .always,
-                   flags: ImGuiWindowFlags(
-                ImGuiWindowFlags_NoResize.rawValue |
-                ImGuiWindowFlags_NoCollapse.rawValue |
-                ImGuiWindowFlags_NoScrollbar.rawValue |
-                ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-                ImGuiWindowFlags_AlwaysAutoResize.rawValue
-            )) { [self] in
+                   sizeCondition: .always) { [self] in
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
                     session.cancelTransfer()
                 }
@@ -56,7 +50,6 @@ struct ProgressDialog: Screen {
                     session.cancelTransfer()
                 }
             }
-            .dialogPadding()
         }
     }
 }

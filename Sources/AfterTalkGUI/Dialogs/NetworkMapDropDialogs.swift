@@ -20,11 +20,6 @@ import ClassicMacArchives
 struct NetworkMapDropDialogs: Screen {
     let state: AppState
 
-    private let fixedDialogFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
-
     @UIBuilder var body: Void {
         renderPrintDropDialog()
         renderVolumePickerDialog()
@@ -47,9 +42,9 @@ struct NetworkMapDropDialogs: Screen {
             )
             Window(
                 "Print\(AfterTalkWindowID.networkMapPrintDrop)",
+                style: .dialog,
                 open: openBinding,
-                isModal: true,
-                flags: fixedDialogFlags
+                isModal: true
             ) { [self] in
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) {
                     state.cancelPendingNetworkMapPrint()
@@ -101,7 +96,6 @@ struct NetworkMapDropDialogs: Screen {
                     width: contentW
                 )
             }
-            .dialogPadding()
         }
     }
 
@@ -120,9 +114,9 @@ struct NetworkMapDropDialogs: Screen {
             )
             Window(
                 "Select Destination Volume\(AfterTalkWindowID.networkMapVolumePicker)",
+                style: .dialog,
                 open: openBinding,
-                isModal: true,
-                flags: fixedDialogFlags
+                isModal: true
             ) { [self] in
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) {
                     state.networkMapState.pendingVolumePicker = nil
@@ -138,10 +132,9 @@ struct NetworkMapDropDialogs: Screen {
 
                 Spacing()
 
-                Child(
+                ListWell(
                     "##nm_drop_vol_list",
-                    size: ImVec2(contentW, 132),
-                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    size: ImVec2(contentW, 132)
                 ) {
                     SelectableList(count: picker.candidateSessions.count, selection: picker.$selectedIndex) { i in
                         let sess = picker.candidateSessions[i]
@@ -151,7 +144,6 @@ struct NetworkMapDropDialogs: Screen {
                         Text(subtitle)
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
                 DialogButtonBar(
                     trailing: [
@@ -174,7 +166,6 @@ struct NetworkMapDropDialogs: Screen {
                     width: contentW
                 )
             }
-            .dialogPadding()
         }
     }
 
@@ -193,9 +184,9 @@ struct NetworkMapDropDialogs: Screen {
             )
             Window(
                 "Open Disk Image\(AfterTalkWindowID.networkMapDiskImageDrop)",
+                style: .dialog,
                 open: openBinding,
-                isModal: true,
-                flags: fixedDialogFlags
+                isModal: true
             ) { [self] in
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) {
                     state.networkMapState.pendingDiskImageDrop = nil
@@ -237,7 +228,6 @@ struct NetworkMapDropDialogs: Screen {
                     width: contentW
                 )
             }
-            .dialogPadding()
         }
     }
 
@@ -256,9 +246,9 @@ struct NetworkMapDropDialogs: Screen {
             )
             Window(
                 "\(pending.archiveName) — Archive\(AfterTalkWindowID.networkMapArchiveDrop)",
+                style: .dialog,
                 open: openBinding,
-                isModal: true,
-                flags: fixedDialogFlags
+                isModal: true
             ) { [self] in
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) {
                     state.networkMapState.pendingArchiveDrop = nil
@@ -276,37 +266,25 @@ struct NetworkMapDropDialogs: Screen {
 
                 Spacing()
 
-                let tableFlags = ImGuiTableFlags(
-                    ImGuiTableFlags_BordersOuter.rawValue |
-                    ImGuiTableFlags_BordersInnerV.rawValue |
-                    ImGuiTableFlags_RowBg.rawValue |
-                    ImGuiTableFlags_ScrollY.rawValue |
-                    ImGuiTableFlags_SizingStretchProp.rawValue
-                )
-                ListFontScope {
-                    Table("##nm_archive_entries", columns: 3, flags: tableFlags, outerSize: ImVec2(contentW, 180)) {
-                        TableSetupColumn("Name", initWidthOrWeight: 0.54)
-                        TableSetupColumn("Type / Creator", initWidthOrWeight: 0.24)
-                        TableSetupColumn("Size", initWidthOrWeight: 0.22)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                ListTable("##nm_archive_entries", columns: 3, size: ImVec2(contentW, 180)) {
+                    TableSetupColumn("Name", initWidthOrWeight: 0.54)
+                    TableSetupColumn("Type / Creator", initWidthOrWeight: 0.24)
+                    TableSetupColumn("Size", initWidthOrWeight: 0.22)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                        ForEachIndex(0..<pending.entries.count) { i in
-                            let row = pending.entries[i]
-                            TableNextRow()
-                            TableNextColumn()
-                            Text(row.isDirectory ? "\(row.name)/" : row.name)
-                            TableNextColumn()
-                            let tc = row.isDirectory ? "Folder" : "\(row.fileType) / \(row.creator)"
-                            Text(tc)
-                            TableNextColumn()
-                            let total = ForkLengths.sum(row.dataSize, row.resourceSize)
-                            Text(row.isDirectory ? "—" : Formatters.formatSize(total))
-                        }
+                    ForEachIndex(0..<pending.entries.count) { i in
+                        let row = pending.entries[i]
+                        TableNextRow()
+                        TableNextColumn()
+                        Text(row.isDirectory ? "\(row.name)/" : row.name)
+                        TableNextColumn()
+                        let tc = row.isDirectory ? "Folder" : "\(row.fileType) / \(row.creator)"
+                        Text(tc)
+                        TableNextColumn()
+                        let total = ForkLengths.sum(row.dataSize, row.resourceSize)
+                        Text(row.isDirectory ? "—" : Formatters.formatSize(total))
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
 
                 DialogButtonBar(
@@ -321,7 +299,6 @@ struct NetworkMapDropDialogs: Screen {
                     width: contentW
                 )
             }
-            .dialogPadding()
         }
     }
 

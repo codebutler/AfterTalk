@@ -363,7 +363,7 @@ class Lab:
         wait_until("the Chooser", lambda: mac.shows(*at.chooser_open_pixel, WHITE) or self.chooser_in_place(), 30)
         mac.wait_stable(1)
         if not self.chooser_in_place():
-            mac.drag(*at.chooser_moved)
+            mac.drag(*at.chooser_moved, onto_icon=False)
             wait_until("the Chooser to move", self.chooser_in_place, 30)
             mac.wait_stable(1)
 

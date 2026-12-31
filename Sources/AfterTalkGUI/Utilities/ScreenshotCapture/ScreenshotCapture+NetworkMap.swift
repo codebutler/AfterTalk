@@ -406,6 +406,14 @@ extension ScreenshotCapture {
             await waitFrames(400)
             await snap("01-network-map-topdown-\(suffix).png", in: outputDir, focusedOnly: true)
 
+            // 1b. Zoomed-in map with both scrollbars showing, which must share the window frame's 1px lines
+            appState.networkMapState.zoom = 1.6
+            appState.networkMapState.hasManualCamera = true
+            await waitFrames(150)
+            await snap("01b-network-map-scrollbars-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.networkMapState.requestFit()
+            await waitFrames(250)
+
             // 2. Multi-fabric Network Map — Selected node ("Quadra 800" with accent-derived fill)
             let snapNow = appState.buildNetworkMapSnapshot()
             if let q800 = snapNow.nodes.first(where: { $0.title == "Quadra 800" }) {
@@ -413,6 +421,19 @@ extension ScreenshotCapture {
             }
             await waitFrames(300)
             await snap("02-network-map-selected-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            // 2a. The same selection on the other kinds of card, which must all look alike
+            for (name, node) in [
+                ("hub", snapNow.nodes.first { $0.kind == .hub }),
+                ("ethertalk", snapNow.nodes.first { $0.kind == .localPort && $0.fabric == .etherTalk }),
+                ("localtalk", snapNow.nodes.first { $0.kind == .localPort && $0.fabric == .localTalk }),
+                ("peer", snapNow.nodes.first { $0.kind == .p2pPeer }),
+            ] {
+                guard let node else { continue }
+                appState.networkMapState.selectedNodeID = node.id
+                await waitFrames(60)
+                await snap("02a-network-map-selected-\(name)-\(suffix).png", in: outputDir, focusedOnly: true)
+            }
 
             // 2b. Multi-fabric Network Map — Live Drag-and-Drop Hover Highlights (#359)
             if let q800 = snapNow.nodes.first(where: { $0.title == "Quadra 800" }) {

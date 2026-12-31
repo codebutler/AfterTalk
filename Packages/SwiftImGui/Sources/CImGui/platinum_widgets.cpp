@@ -604,7 +604,8 @@ void PlatinumRenderScrollbar(
             if (window->DC.CurrentTableIdx == -1)
                 sb_top -= 1;
             sb_right += 1;
-            if (window->ScrollbarX) sb_bottom += 1;
+            // Without a horizontal scrollbar the bar ends on the line above WDEF 64's bottom bar.
+            if (window->ScrollbarX || touches_root_bottom) sb_bottom += 1;
         }
         else
         {

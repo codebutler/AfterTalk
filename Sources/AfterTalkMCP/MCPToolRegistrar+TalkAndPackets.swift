@@ -129,7 +129,7 @@ extension MCPToolRegistrar {
                 "zone": ["type": "string", "description": "AppleTalk zone for TimeLord NBP lookup (default '*')."],
                 "port": ["type": "integer", "description": "SNTP UDP port (default 123)."],
                 "ntp_version": ["type": "integer", "enum": [3, 4], "description": "NTP/SNTP protocol version (default 4)."],
-                "local_time": ["type": "boolean", "description": "Interpret TimeLord Mac timestamp as local wall-clock time instead of GMT (default false)."],
+                "local_time": ["type": "boolean", "description": "Interpret TimeLord Mac timestamp as the server's local wall-clock time, which Timelord 1.4 and AfterTalk send (default true). false means GMT."],
                 "timeout_seconds": ["type": "number", "description": "Query timeout in seconds (default 3.0)."],
             ]),
             annotations: [.readOnly, .idempotent, .openWorld]
@@ -142,7 +142,7 @@ extension MCPToolRegistrar {
                 zone: args["zone"]?.stringValue,
                 port: args["port"]?.intValue.flatMap { UInt16(exactly: $0) },
                 ntpVersion: args["ntp_version"]?.intValue.flatMap { UInt8(exactly: $0) },
-                localTime: args["local_time"]?.boolValue ?? false,
+                localTime: args["local_time"]?.boolValue ?? true,
                 timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 3.0)
             )
             return MCPValueCodec.result(val)
