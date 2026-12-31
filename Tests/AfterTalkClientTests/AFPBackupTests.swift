@@ -1091,3 +1091,167 @@ private actor SlowTransport: AFPTransport {
         try await inner.sendAFPWrite(commandData, writeData: writeData)
     }
 }
+
+// MARK: - What each kind of file gives
+
+extension AFPBackupTests {
+    /// A run with one file of each kind, and what the snapshot says about it.
+    @Test("Each kind of file is counted and recorded once", .timeLimit(.minutes(1)))
+    func everyOutcome() async throws {
+        let root = try makeTempDir("kinds-src"), destination = try makeTempDir("kinds-dst")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        func write(_ name: String, _ text: String) throws {
+            try Data(text.utf8).write(to: root.appendingPathComponent(name))
+        }
+        for name in ["1 same", "2 changed", "4 unreadable"] { try write(name, "first") }
+        let (server, task, port) = try await startLoopbackAFPServer(volumeRoot: root)
+        let config = job(port: port, destination: destination)
+
+        let first = try await openGuestSession(port: port)
+        let start = Date(timeIntervalSince1970: 1_760_000_000)
+        let baseline = try await AFPBackupEngine.runBackup(session: first, config: config, now: start)
+        await first.disconnect()
+        #expect(baseline.status == .completed)
+
+        try write("2 changed", "second version")
+        try write("3 new", "brand new")
+        try write("4 unreadable", "second try")
+        try write("5 new and unreadable", "never seen")
+        let names = ["1 same", "2 changed", "3 new", "4 unreadable", "5 new and unreadable"]
+
+        // Without copying anything, every changed file counts, readable or not.
+        let dry = try await openGuestSession(port: port)
+        let preview = try await AFPBackupEngine.runBackup(session: dry, config: config, dryRun: true, now: start + 50)
+        await dry.disconnect()
+        #expect(preview.status == .dryRun)
+        #expect(preview.entries.map(\.relativePath).sorted() == names)
+        #expect(actions(preview) == [.linked, .wouldCopy, .wouldCopy, .wouldCopy, .wouldCopy])
+        #expect(preview.filesCopied == 4 && preview.filesSkipped == 1)
+        #expect(preview.bytesTransferred == 14 + 9 + 10 + 10)
+
+        let progress = ProgressLog()
+        let second = try await session(port: port, refusing: ["4 unreadable", "5 new and unreadable"])
+        let run = try await AFPBackupEngine.runBackup(session: second, config: config, now: start + 100) { progress.add($0) }
+        await second.disconnect()
+
+        #expect(run.status == .completedWithErrors)
+        #expect(run.entries.map(\.relativePath).sorted() == names)
+        #expect(actions(run) == [.linked, .copied, .copied, .linked, .error])
+        #expect(run.filesCopied == 2 && run.filesSkipped == 1)
+        #expect(run.bytesTransferred == 14 + 9)
+        #expect(run.totalLogicalBytes == 5 + 14 + 9 + 10 + 10)
+        #expect(run.errors.map(\.relativePath).sorted() == ["4 unreadable", "5 new and unreadable"])
+        #expect(run.previousSnapshotID == baseline.id)
+        let records = Dictionary(uniqueKeysWithValues: run.entries.map { ($0.relativePath, $0) })
+        #expect(records["2 changed"]?.bytesTransferred == 14 && records["2 changed"]?.dataForkLength == 14)
+        #expect(records["1 same"]?.bytesTransferred == 0 && records["1 same"]?.dataForkLength == 5)
+        // The record of a kept copy describes that copy, so that the next run tries again.
+        #expect(records["4 unreadable"]?.dataForkLength == 5)
+        #expect(records["5 new and unreadable"]?.dataForkLength == 10)
+
+        let content = URL(fileURLWithPath: run.snapshotPath).appendingPathComponent(run.contentSubdirectory)
+        let texts = names.map { try? String(decoding: Data(contentsOf: content.appendingPathComponent($0)), as: UTF8.self) }
+        #expect(texts == ["first", "second version", "brand new", "first", nil])
+        #expect(try manifestOnDisk(run) == run.entries)
+
+        let last = try #require(progress.all.last)
+        #expect(last.phase == .finalizing)
+        #expect(last.filesCopied == 2 && last.filesSkipped == 1 && last.filesProcessed == 5 && last.totalFiles == 5)
+        #expect(last.bytesTransferred == 23 && last.totalBytesToTransfer == 14 + 9 + 10 + 10)
+        #expect(progress.all.first?.phase == .scanning)
+
+        await server.stop()
+        task.cancel()
+    }
+
+    /// The earlier copy disappears between the plan and the moment it is linked.
+    @Test("An unchanged file whose earlier copy is gone is read from the server", .timeLimit(.minutes(1)), arguments: [
+        false, true,
+    ])
+    func earlierCopyGone(unreadable: Bool) async throws {
+        let root = try makeTempDir("gone-src"), destination = try makeTempDir("gone-dst")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        try Data("content".utf8).write(to: root.appendingPathComponent("Letter"))
+        let (server, task, port) = try await startLoopbackAFPServer(volumeRoot: root)
+        let config = job(port: port, destination: destination)
+        let start = Date(timeIntervalSince1970: 1_760_000_000)
+        let first = try await openGuestSession(port: port)
+        let baseline = try await AFPBackupEngine.runBackup(session: first, config: config, now: start)
+        await first.disconnect()
+        let earlier = URL(fileURLWithPath: baseline.snapshotPath).appendingPathComponent(baseline.contentSubdirectory)
+
+        let second = try await session(port: port, refusing: unreadable ? ["Letter"] : [])
+        let run = try await AFPBackupEngine.runBackup(session: second, config: config, now: start + 100) { update in
+            if update.phase == .backingUp { try? FileManager.default.removeItem(at: earlier.appendingPathComponent("Letter")) }
+        }
+        await second.disconnect()
+        #expect(actions(run) == [unreadable ? .error : .copied])
+        #expect(run.filesCopied == (unreadable ? 0 : 1) && run.filesSkipped == 0)
+        #expect(run.bytesTransferred == (unreadable ? 0 : 7))
+        #expect(run.status == (unreadable ? .failed : .completed))
+        #expect(run.errors.count == (unreadable ? 1 : 0))
+        await server.stop()
+        task.cancel()
+    }
+
+    /// The actions in the order of the file names.
+    private func actions(_ manifest: AFPBackupSnapshotManifest) -> [AFPBackupEntryAction] {
+        manifest.entries.sorted { $0.relativePath < $1.relativePath }.map(\.action)
+    }
+
+    private func manifestOnDisk(_ manifest: AFPBackupSnapshotManifest) throws -> [AFPBackupFileRecord] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let file = URL(fileURLWithPath: manifest.snapshotPath).appendingPathComponent(AFPBackupSnapshotManifest.manifestFilename)
+        return try decoder.decode(AFPBackupSnapshotManifest.self, from: Data(contentsOf: file)).entries
+    }
+
+    private func session(port: UInt16, refusing names: [String]) async throws -> AFPSession {
+        let session = AFPSession(
+            config: AFPSessionConfig(transport: .tcp(host: "127.0.0.1", port: port), readOnly: true),
+            transport: RefusingTransport(port: port, names: names)
+        )
+        try await session.connect()
+        try await session.loginGuest()
+        return session
+    }
+}
+
+private final class ProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var updates: [AFPBackupProgress] = []
+    var all: [AFPBackupProgress] { lock.withLock { updates } }
+    func add(_ update: AFPBackupProgress) { lock.withLock { updates.append(update) } }
+}
+
+/// A TCP transport to a server that does not let some files be opened.
+private actor RefusingTransport: AFPTransport {
+    private let inner: DSITransport
+    private let names: [Data]
+
+    init(port: UInt16, names: [String]) {
+        inner = DSITransport(host: "127.0.0.1", port: port)
+        self.names = names.map { Data($0.utf8) }
+    }
+
+    func connect() async throws { try await inner.connect() }
+    func disconnect() async { await inner.disconnect() }
+    func getServerStatus() async throws -> Data { try await inner.getServerStatus() }
+    func openSession() async throws { try await inner.openSession() }
+    func sendAFPCommand(_ commandData: Data) async throws -> Data {
+        // FPOpenFork is command 26 (Inside AppleTalk, 2nd Ed., Ch. 13) and ends with the file's name.
+        if commandData.first == 26, names.contains(where: { commandData.range(of: $0) != nil }) {
+            throw AFPError.afpError(code: AFPResultCode.accessDenied.rawValue)
+        }
+        return try await inner.sendAFPCommand(commandData)
+    }
+    func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
+        try await inner.sendAFPWrite(commandData, writeData: writeData)
+    }
+}

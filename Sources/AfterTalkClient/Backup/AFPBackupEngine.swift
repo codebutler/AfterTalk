@@ -9,7 +9,6 @@
 public import Foundation
 import AFPProtocol
 public import AFPSession
-import Logging
 import Shared
 import Utilities
 
@@ -67,8 +66,6 @@ enum AFPBackupDiskIO {
 /// from the previous snapshot (along with any `._` AppleDouble sidecar on Linux/non-Darwin),
 /// falling back to a local file copy if the destination filesystem does not support hard links.
 public enum AFPBackupEngine {
-    private static let logger = Logger(label: "com.codebutler.aftertalk.backup.engine")
-
     private static func makeJSONEncoder() -> JSONEncoder {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
@@ -232,24 +229,6 @@ public enum AFPBackupEngine {
             }
             return Self.findReusableSnapshotsSync(in: destPath, source: source)
         }
-        let previousManifest = reusableSnapshots.last
-
-        /// A file in an earlier snapshot.
-        struct PreviousCopy: Sendable {
-            let record: AFPBackupFileRecord
-            let url: URL
-        }
-        var previousCopies: [String: PreviousCopy] = [:]
-        for snapshot in reusableSnapshots {
-            let contentRoot = URL(fileURLWithPath: snapshot.snapshotPath, isDirectory: true)
-                .appendingPathComponent(snapshot.contentSubdirectory, isDirectory: true)
-            for record in snapshot.entries where record.action == .copied || record.action == .linked {
-                previousCopies[record.remotePath] = PreviousCopy(
-                    record: record,
-                    url: contentRoot.appendingPathComponent(record.relativePath, isDirectory: false)
-                )
-            }
-        }
 
         // 3. Scan remote volume / subpath via DirectoryScanner.
         progress?(AFPBackupProgress(
@@ -261,394 +240,46 @@ public enum AFPBackupEngine {
         let snapshotID = dryRun
             ? makeSnapshotID(from: now, existingDestination: destPath)
             : try await AFPBackupDiskIO.run { try reserveSnapshotID(from: now, destination: destPath) }
-        let stagingDirURL = URL(fileURLWithPath: destPath, isDirectory: true)
-            .appendingPathComponent(".in-progress-\(snapshotID)", isDirectory: true)
-        let finalSnapshotURL = URL(fileURLWithPath: destPath, isDirectory: true)
-            .appendingPathComponent(snapshotID, isDirectory: true)
-        let stagingContentRoot = stagingDirURL.appendingPathComponent(contentSubdir, isDirectory: true)
-
-        let scanProgressHandler = ClosureScanProgressHandler { update in
-            progress?(AFPBackupProgress(
-                jobID: config.id,
-                jobName: config.name,
-                phase: .scanning,
-                filesScanned: update.fileCount
-            ))
-        }
+        let folders = AFPBackupSnapshotFolders(id: snapshotID, destination: destPath, contentSubdirectory: contentSubdir)
 
         let scan: DirectoryScan
         do {
             scan = try await DirectoryScanner.scan(
                 session: session,
                 remotePath: normalizedSubpath,
-                localBasePath: stagingContentRoot.path,
+                localBasePath: folders.content.path,
                 skipSystemFolders: !config.includeSystemFolders,
-                progress: scanProgressHandler
+                progress: ClosureScanProgressHandler { update in
+                    progress?(AFPBackupProgress(
+                        jobID: config.id,
+                        jobName: config.name,
+                        phase: .scanning,
+                        filesScanned: update.fileCount
+                    ))
+                }
             )
         } catch {
             if !dryRun {
-                try? await AFPBackupDiskIO.run { try FileManager.default.removeItem(at: stagingDirURL) }
+                try? await AFPBackupDiskIO.run { try FileManager.default.removeItem(at: folders.staging) }
             }
             throw error
         }
 
-        // 4. Plan incremental actions (copy vs hard-link unchanged).
-        struct PlannedEntry: Sendable {
-            let entry: FileEntry
-            let relativePath: String
-            let localURL: URL
-            let modTimestamp: Int64?
-            let createTimestamp: Int64?
-            let finderInfoHex: String?
-            let fileType: String?
-            let fileCreator: String?
-            let previousFileURL: URL?
+        // 4. Plan which files to copy, and which to hard-link because they have not changed.
+        let plan = try await AFPBackupDiskIO.run {
+            AFPBackupPlan(scan: scan, reusing: reusableSnapshots, content: folders.content)
         }
 
-        let previousByRemotePath = previousCopies
-        let localPaths = LocalPathPlan(directories: scan.directoryComponents)
-        let plannedEntries: [PlannedEntry] = try await AFPBackupDiskIO.run {
-            var localPaths = localPaths
-            let fm = FileManager.default
-            var result: [PlannedEntry] = []
-            result.reserveCapacity(scan.files.count)
+        // 5. Bring every file into the staging folder.
+        var run = await AFPBackupRun(
+            plan: plan, folders: folders, config: config, dryRun: dryRun,
+            session: session, volumeID: volumeID, report: progress
+        )
+        let directoriesCreated = dryRun ? 0 : try await run.createFolders()
+        await run.processFiles()
 
-            for entry in scan.files {
-                let relPath = localPaths.addFile(entry.fileName, in: entry.dirPath)
-                let localURL = stagingContentRoot.appendingPathComponent(relPath, isDirectory: false)
-                let modTS = entry.modificationDate.map { Int64($0.timeIntervalSince1970.rounded()) }
-                let createTS = entry.creationDate.map { Int64($0.timeIntervalSince1970.rounded()) }
-                let fiData = entry.finderInfo?.data
-                let fiHex: String? = (fiData != nil && fiData!.count >= 32)
-                    ? Data(fiData!.prefix(32)).afpLowercaseHexString()
-                    : nil
-                let fType: String? = entry.finderInfo.flatMap { $0.fileType.value != 0 ? $0.fileType.description.nilIfEmpty : nil }
-                let fCreator: String? = entry.finderInfo.flatMap { $0.creator.value != 0 ? $0.creator.description.nilIfEmpty : nil }
-
-                var prevMatchURL: URL? = nil
-                if let previous = previousByRemotePath[entry.relativePath],
-                   previous.record.matchesRemote(
-                       dataForkLength: entry.dataSize,
-                       resourceForkLength: entry.rsrcSize,
-                       modificationTimestamp: modTS,
-                       finderInfoHex: fiHex
-                   ),
-                   fm.fileExists(atPath: previous.url.path) {
-                    prevMatchURL = previous.url
-                }
-
-                result.append(PlannedEntry(
-                    entry: entry,
-                    relativePath: relPath,
-                    localURL: localURL,
-                    modTimestamp: modTS,
-                    createTimestamp: createTS,
-                    finderInfoHex: fiHex,
-                    fileType: fType,
-                    fileCreator: fCreator,
-                    previousFileURL: prevMatchURL
-                ))
-            }
-            return result
-        }
-
-        let totalBytesToTransfer: Int64 = plannedEntries.reduce(0) { acc, item in
-            item.previousFileURL == nil ? acc.saturatingAdd(item.entry.totalSize) : acc
-        }
-
-        // 5. Prepare staging directory hierarchy (unless dryRun).
-        var directoriesCreated = 0
-        if !dryRun {
-            let dirsToCreate = localPaths.directoryPaths.map {
-                stagingContentRoot.appendingPathComponent($0, isDirectory: true)
-            }
-            directoriesCreated = try await AFPBackupDiskIO.run {
-                let fm = FileManager.default
-                try fm.createDirectory(at: stagingContentRoot, withIntermediateDirectories: true)
-                var count = 1
-                for dirURL in dirsToCreate {
-                    if !fm.fileExists(atPath: dirURL.path) {
-                        try fm.createDirectory(at: dirURL, withIntermediateDirectories: true)
-                        count += 1
-                    }
-                }
-                return count
-            }
-        }
-
-        // 6. Execute per-file incremental backup (link unchanged or stream changed).
-        let afpClient = await session.afpClient
-        let transferService = FileTransferService(client: afpClient)
-        let connectionID = ConnectionIdentity(applicationID: UUID(), generation: 1)
-
-        var entries: [AFPBackupFileRecord] = []
-        entries.reserveCapacity(plannedEntries.count)
-        var errors: [AFPBackupFileError] = scan.skippedDirs.map {
-            AFPBackupFileError(relativePath: $0, message: "Directory could not be enumerated")
-        }
-
-        var filesCopied = 0
-        var filesSkipped = 0
-        var bytesTransferred: Int64 = 0
-        var totalLogicalBytes: Int64 = 0
-        var wasCancelled = false
-        var connectionLost = false
-
-        /// Keeps the earlier copy of a file that could not be read this time. The record keeps
-        /// the earlier size and date too, so the next run sees the difference and tries again.
-        func carryForward(remotePath: String, to relativePath: String) async -> Bool {
-            guard let previous = previousByRemotePath[remotePath] else { return false }
-            if !dryRun {
-                let target = stagingContentRoot.appendingPathComponent(relativePath, isDirectory: false)
-                do {
-                    try await AFPBackupDiskIO.run {
-                        try Self.linkOrCopyWithSidecar(from: previous.url, to: target)
-                    }
-                } catch {
-                    return false
-                }
-            }
-            var record = previous.record
-            record.relativePath = relativePath
-            record.action = .linked
-            record.bytesTransferred = 0
-            entries.append(record)
-            return true
-        }
-
-        /// Records a file that could not be read, and finds out whether the server is still there.
-        func recordFailure(_ item: PlannedEntry, _ message: String) async {
-            errors.append(AFPBackupFileError(relativePath: item.relativePath, message: message))
-            if await !carryForward(remotePath: item.entry.relativePath, to: item.relativePath) {
-                entries.append(AFPBackupFileRecord(
-                    relativePath: item.relativePath,
-                    remotePath: item.entry.relativePath,
-                    dataForkLength: item.entry.dataSize,
-                    resourceForkLength: item.entry.rsrcSize,
-                    modificationTimestamp: item.modTimestamp,
-                    creationTimestamp: item.createTimestamp,
-                    finderInfoHex: item.finderInfoHex,
-                    fileType: item.fileType,
-                    fileCreator: item.fileCreator,
-                    action: .error,
-                    bytesTransferred: 0
-                ))
-            }
-            connectionLost = await !session.isResponding()
-        }
-
-        for (index, item) in plannedEntries.enumerated() {
-            if Task.isCancelled {
-                wasCancelled = true
-                break
-            }
-
-            let entry = item.entry
-            totalLogicalBytes = totalLogicalBytes.saturatingAdd(entry.totalSize)
-
-            progress?(AFPBackupProgress(
-                jobID: config.id,
-                jobName: config.name,
-                phase: .backingUp,
-                filesScanned: scan.files.count,
-                filesProcessed: index,
-                totalFiles: plannedEntries.count,
-                filesCopied: filesCopied,
-                filesSkipped: filesSkipped,
-                bytesTransferred: bytesTransferred,
-                totalBytesToTransfer: totalBytesToTransfer,
-                currentFile: item.relativePath
-            ))
-
-            // Fast path: unchanged file -> hard-link (plus AppleDouble sidecar if present).
-            if let prevURL = item.previousFileURL {
-                if !dryRun {
-                    do {
-                        try await AFPBackupDiskIO.run {
-                            try Self.linkOrCopyWithSidecar(from: prevURL, to: item.localURL)
-                        }
-                    } catch {
-                        // Fall through to full copy from server if linking failed.
-                        logger.warning("Hard-link fallback for \(item.relativePath): \(error.localizedDescription)")
-                        let copyOutcome = await Self.copySingleFile(
-                            transferService: transferService,
-                            connectionID: connectionID,
-                            volumeID: volumeID,
-                            entry: entry,
-                            destinationURL: item.localURL,
-                            jobID: config.id,
-                            jobName: config.name,
-                            baseBytesTransferred: bytesTransferred,
-                            totalBytesToTransfer: totalBytesToTransfer,
-                            filesScanned: scan.files.count,
-                            filesProcessed: index,
-                            totalFiles: plannedEntries.count,
-                            filesCopied: filesCopied,
-                            filesSkipped: filesSkipped,
-                            relativePath: item.relativePath,
-                            progress: progress
-                        )
-                        switch copyOutcome {
-                        case .copied(let moved):
-                            filesCopied += 1
-                            bytesTransferred = bytesTransferred.saturatingAdd(moved)
-                            entries.append(AFPBackupFileRecord(
-                                relativePath: item.relativePath,
-                                remotePath: entry.relativePath,
-                                dataForkLength: entry.dataSize,
-                                resourceForkLength: entry.rsrcSize,
-                                modificationTimestamp: item.modTimestamp,
-                                creationTimestamp: item.createTimestamp,
-                                finderInfoHex: item.finderInfoHex,
-                                fileType: item.fileType,
-                                fileCreator: item.fileCreator,
-                                action: .copied,
-                                bytesTransferred: moved
-                            ))
-                        case .cancelled:
-                            wasCancelled = true
-                        case .failed(let message):
-                            await recordFailure(item, message)
-                        }
-                        if wasCancelled || connectionLost { break }
-                        continue
-                    }
-                }
-
-                filesSkipped += 1
-                entries.append(AFPBackupFileRecord(
-                    relativePath: item.relativePath,
-                    remotePath: entry.relativePath,
-                    dataForkLength: entry.dataSize,
-                    resourceForkLength: entry.rsrcSize,
-                    modificationTimestamp: item.modTimestamp,
-                    creationTimestamp: item.createTimestamp,
-                    finderInfoHex: item.finderInfoHex,
-                    fileType: item.fileType,
-                    fileCreator: item.fileCreator,
-                    action: .linked,
-                    bytesTransferred: 0
-                ))
-                continue
-            }
-
-            // Dry-run path for new/modified files.
-            if dryRun {
-                filesCopied += 1
-                bytesTransferred = bytesTransferred.saturatingAdd(entry.totalSize)
-                entries.append(AFPBackupFileRecord(
-                    relativePath: item.relativePath,
-                    remotePath: entry.relativePath,
-                    dataForkLength: entry.dataSize,
-                    resourceForkLength: entry.rsrcSize,
-                    modificationTimestamp: item.modTimestamp,
-                    creationTimestamp: item.createTimestamp,
-                    finderInfoHex: item.finderInfoHex,
-                    fileType: item.fileType,
-                    fileCreator: item.fileCreator,
-                    action: .wouldCopy,
-                    bytesTransferred: entry.totalSize
-                ))
-                continue
-            }
-
-            // Copy new or modified file with full dual-fork + FinderInfo + creation/mod dates.
-            let copyOutcome = await Self.copySingleFile(
-                transferService: transferService,
-                connectionID: connectionID,
-                volumeID: volumeID,
-                entry: entry,
-                destinationURL: item.localURL,
-                jobID: config.id,
-                jobName: config.name,
-                baseBytesTransferred: bytesTransferred,
-                totalBytesToTransfer: totalBytesToTransfer,
-                filesScanned: scan.files.count,
-                filesProcessed: index,
-                totalFiles: plannedEntries.count,
-                filesCopied: filesCopied,
-                filesSkipped: filesSkipped,
-                relativePath: item.relativePath,
-                progress: progress
-            )
-
-            switch copyOutcome {
-            case .copied(let moved):
-                filesCopied += 1
-                bytesTransferred = bytesTransferred.saturatingAdd(moved)
-                entries.append(AFPBackupFileRecord(
-                    relativePath: item.relativePath,
-                    remotePath: entry.relativePath,
-                    dataForkLength: entry.dataSize,
-                    resourceForkLength: entry.rsrcSize,
-                    modificationTimestamp: item.modTimestamp,
-                    creationTimestamp: item.createTimestamp,
-                    finderInfoHex: item.finderInfoHex,
-                    fileType: item.fileType,
-                    fileCreator: item.fileCreator,
-                    action: .copied,
-                    bytesTransferred: moved
-                ))
-            case .cancelled:
-                wasCancelled = true
-            case .failed(let message):
-                await recordFailure(item, message)
-            }
-
-            if wasCancelled || connectionLost { break }
-        }
-
-        if !wasCancelled {
-            // Folders that could not be listed, and everything after a lost connection, keep
-            // what the earlier snapshot has.
-            let recorded = Set(entries.map(\.remotePath))
-            var remaining: [(remotePath: String, relativePath: String)] = []
-            if connectionLost {
-                errors.append(AFPBackupFileError(relativePath: "", message: "The connection to the server was lost."))
-                remaining += plannedEntries.map { ($0.entry.relativePath, $0.relativePath) }
-            }
-            let planned = Set(plannedEntries.map(\.entry.relativePath))
-            let skippedPrefixes = scan.skippedDirs.map { $0 + "/" }
-            if !skippedPrefixes.isEmpty {
-                for (remotePath, previous) in previousByRemotePath.sorted(by: { $0.key < $1.key })
-                where !planned.contains(remotePath) && skippedPrefixes.contains(where: remotePath.hasPrefix) {
-                    remaining.append((remotePath, previous.record.relativePath))
-                }
-            }
-            for file in remaining where !recorded.contains(file.remotePath) {
-                _ = await carryForward(remotePath: file.remotePath, to: file.relativePath)
-            }
-        }
-
-        // 7. Finalize snapshot atomically & persist manifest.json.
-        progress?(AFPBackupProgress(
-            jobID: config.id,
-            jobName: config.name,
-            phase: .finalizing,
-            filesScanned: scan.files.count,
-            filesProcessed: entries.count,
-            totalFiles: plannedEntries.count,
-            filesCopied: filesCopied,
-            filesSkipped: filesSkipped,
-            bytesTransferred: bytesTransferred,
-            totalBytesToTransfer: totalBytesToTransfer
-        ))
-
+        // 6. Finalize snapshot atomically & persist manifest.json.
         let completedAt = Date()
-        let status: AFPBackupSnapshotStatus
-        if dryRun {
-            status = .dryRun
-        } else if wasCancelled {
-            status = .cancelled
-        } else if connectionLost || (!errors.isEmpty && filesCopied + filesSkipped == 0) {
-            // Nothing could be read, or the server went away before the end.
-            status = .failed
-        } else if !errors.isEmpty {
-            status = .completedWithErrors
-        } else {
-            status = .completed
-        }
-
         let manifest = AFPBackupSnapshotManifest(
             id: snapshotID,
             jobID: config.id,
@@ -657,137 +288,64 @@ public enum AFPBackupEngine {
             volumeName: resolvedVolumeName,
             remoteSubpath: normalizedSubpath,
             contentSubdirectory: contentSubdir,
-            snapshotPath: dryRun ? destPath : finalSnapshotURL.path,
-            previousSnapshotID: previousManifest?.id,
+            snapshotPath: dryRun ? destPath : folders.final.path,
+            previousSnapshotID: reusableSnapshots.last?.id,
             startedAt: now,
             completedAt: completedAt,
             durationSeconds: max(0, completedAt.timeIntervalSince(now)),
-            status: status,
-            filesCopied: filesCopied,
-            filesSkipped: filesSkipped,
+            status: run.status,
+            filesCopied: run.filesCopied,
+            filesSkipped: run.filesSkipped,
             directoriesCreated: directoriesCreated,
-            bytesTransferred: bytesTransferred,
-            totalLogicalBytes: totalLogicalBytes,
-            errors: errors,
-            entries: entries,
+            bytesTransferred: run.bytesTransferred,
+            totalLogicalBytes: run.totalLogicalBytes,
+            errors: run.errors,
+            entries: run.entries,
             source: config.source
         )
-
         if !dryRun {
             let maxKeep = config.maxSnapshotsToKeep
-            let didCancel = wasCancelled
-            try await AFPBackupDiskIO.run {
-                let fm = FileManager.default
-                if didCancel {
-                    // Clean up partial staging directory on cancellation so we never leave half-baked snapshots.
-                    try? fm.removeItem(at: stagingDirURL)
-                    return
-                }
-
-                let manifestData = try Self.makeJSONEncoder().encode(manifest)
-                let stagingManifestURL = stagingDirURL.appendingPathComponent(AFPBackupSnapshotManifest.manifestFilename)
-                try manifestData.writeAtomicallyIfSupported(to: stagingManifestURL)
-
-                // Atomically commit staging directory -> final timestamped snapshot directory.
-                try fm.moveItem(at: stagingDirURL, to: finalSnapshotURL)
-
-                // Update `.latest-snapshot` pointer & best-effort `latest` symlink for usable snapshots.
-                if status.isUsableAsBaseline {
-                    let destURL = URL(fileURLWithPath: destPath, isDirectory: true)
-                    let pointerURL = destURL.appendingPathComponent(AFPBackupSnapshotManifest.latestPointerFilename)
-                    try Data((snapshotID + "\n").utf8).writeAtomicallyIfSupported(to: pointerURL)
-
-                    let latestLinkURL = destURL.appendingPathComponent("latest")
-                    try? fm.removeItem(at: latestLinkURL)
-                    try? fm.createSymbolicLink(atPath: latestLinkURL.path, withDestinationPath: snapshotID)
-
-                    if let maxKeep, maxKeep > 0 {
-                        Self.pruneOldSnapshotsSync(in: destPath, keep: maxKeep, newest: manifest)
-                    }
-                }
-                Self.removeSupersededFailedSnapshotsSync(in: destPath, newest: manifest)
-            }
+            try await AFPBackupDiskIO.run { try finishSnapshotSync(manifest, in: folders, maxKeep: maxKeep) }
         }
-
         return manifest
     }
 
-    // MARK: - Single File Copy Helper
-
-    private enum CopyOutcome: Sendable {
-        case copied(Int64)
-        case cancelled
-        case failed(String)
-    }
-
-    private static func copySingleFile(
-        transferService: FileTransferService,
-        connectionID: ConnectionIdentity,
-        volumeID: UInt16,
-        entry: FileEntry,
-        destinationURL: URL,
-        jobID: String,
-        jobName: String,
-        baseBytesTransferred: Int64,
-        totalBytesToTransfer: Int64,
-        filesScanned: Int,
-        filesProcessed: Int,
-        totalFiles: Int,
-        filesCopied: Int,
-        filesSkipped: Int,
-        relativePath: String,
-        progress: (@Sendable (AFPBackupProgress) -> Void)?
-    ) async -> CopyOutcome {
-        let remoteRef = RemoteItemReference(
-            connection: connectionID,
-            volumeID: volumeID,
-            parentDirectoryID: entry.parentDirectoryID,
-            nodeID: entry.nodeID == 0 ? nil : entry.nodeID,
-            name: entry.fileName,
-            isDirectory: false
-        )
-        let request = TransferRequest(
-            direction: .download(remote: remoteRef, localDestination: destinationURL),
-            collisionPolicy: .replace,
-            metadata: .all,
-            expectedByteCount: entry.totalSize
-        )
-
-        let outcome = await transferService.download(request) { transferProgress in
-            progress?(AFPBackupProgress(
-                jobID: jobID,
-                jobName: jobName,
-                phase: .backingUp,
-                filesScanned: filesScanned,
-                filesProcessed: filesProcessed,
-                totalFiles: totalFiles,
-                filesCopied: filesCopied,
-                filesSkipped: filesSkipped,
-                bytesTransferred: baseBytesTransferred.saturatingAdd(transferProgress.bytesTransferred),
-                totalBytesToTransfer: totalBytesToTransfer,
-                currentFile: relativePath
-            ))
+    /// Writes the manifest and gives the snapshot its final name, or removes a cancelled one. Then points
+    /// `.latest-snapshot` and `latest` to it and removes the snapshots that it makes unnecessary.
+    private static func finishSnapshotSync(
+        _ manifest: AFPBackupSnapshotManifest,
+        in folders: AFPBackupSnapshotFolders,
+        maxKeep: Int?
+    ) throws {
+        let fm = FileManager.default
+        if manifest.status == .cancelled {
+            // Clean up partial staging directory on cancellation so we never leave half-baked snapshots.
+            try? fm.removeItem(at: folders.staging)
+            return
         }
 
-        switch outcome {
-        case .succeeded(let dataBytes):
-            // Ensure creationDate is preserved even if `getFileDirParams` omitted it
-            // while `FPEnumerate` provided it.
-            let totalMoved = dataBytes.saturatingAdd(entry.rsrcSize)
-            return .copied(totalMoved)
-        case .cancelled:
-            return .cancelled
-        case .failed(let msg):
-            return .failed(msg)
-        case .partial(let results):
-            let errText = results.compactMap { item -> String? in
-                if case .failed(let msg) = item.outcome { return msg }
-                return nil
-            }.joined(separator: "; ")
-            return .failed(errText.isEmpty ? "Partial transfer failure" : errText)
-        case .uncertain(_, let detail):
-            return .failed(detail)
+        let manifestData = try makeJSONEncoder().encode(manifest)
+        let stagingManifestURL = folders.staging.appendingPathComponent(AFPBackupSnapshotManifest.manifestFilename)
+        try manifestData.writeAtomicallyIfSupported(to: stagingManifestURL)
+
+        // Atomically commit staging directory -> final timestamped snapshot directory.
+        try fm.moveItem(at: folders.staging, to: folders.final)
+
+        // Update `.latest-snapshot` pointer & best-effort `latest` symlink for usable snapshots.
+        if manifest.status.isUsableAsBaseline {
+            let destURL = URL(fileURLWithPath: folders.destination, isDirectory: true)
+            let pointerURL = destURL.appendingPathComponent(AFPBackupSnapshotManifest.latestPointerFilename)
+            try Data((manifest.id + "\n").utf8).writeAtomicallyIfSupported(to: pointerURL)
+
+            let latestLinkURL = destURL.appendingPathComponent("latest")
+            try? fm.removeItem(at: latestLinkURL)
+            try? fm.createSymbolicLink(atPath: latestLinkURL.path, withDestinationPath: manifest.id)
+
+            if let maxKeep, maxKeep > 0 {
+                pruneOldSnapshotsSync(in: folders.destination, keep: maxKeep, newest: manifest)
+            }
         }
+        removeSupersededFailedSnapshotsSync(in: folders.destination, newest: manifest)
     }
 
     // MARK: - Hard-Link + AppleDouble Sidecar Helpers
@@ -1017,12 +575,5 @@ public enum AFPBackupEngine {
             return "\(n)"
         }
         return "\(pad4(y))-\(pad2(m))-\(pad2(d))_\(pad2(hh))\(pad2(mm))\(pad2(ss))"
-    }
-}
-
-private extension String {
-    var nilIfEmpty: String? {
-        let trimmed = afpTrimmedASCII()
-        return trimmed.isEmpty ? nil : trimmed
     }
 }
