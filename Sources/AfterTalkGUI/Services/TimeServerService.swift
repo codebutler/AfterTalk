@@ -123,7 +123,7 @@ final class TimeServerService {
         autoStart = cfg.autoStart
     }
 
-    // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.
+    // Platform lifecycle lives in `Backends/TimeServer+Native.swift` and `WASI/Backends/TimeServer+WASI.swift`.
 
     func clearActivityLog() {
         recentSyncs = []
