@@ -165,12 +165,7 @@ extension GUIMCPBackend {
                 svc.start(attachedRouter: appState.routerService.activeRouter)
 
             case "gui:netboot":
-                let svc = appState.netBootService
-                let a2Iface = svc.apple2Interface.isEmpty ? appState.links.defaultInterface : svc.apple2Interface
-                svc.start(
-                    availableInterfaces: appState.printSharingInterfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: a2Iface)
-                )
+                appState.netBootService.start(on: appState.serviceNetworks)
 
             case "gui:router":
                 let svc = appState.routerService

@@ -15,7 +15,8 @@ final class NetBootService: ManagedService {
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let coordinator = NetBootServerCoordinator(
-            configuration: try DaemonServiceConfigParser.parseNetBoot(start.config, secrets: start.secrets)
+            configuration: try DaemonServiceConfigParser.parseNetBoot(start.config, secrets: start.secrets),
+            networks: try start.networks(DaemonServiceConfigParser.netBootTransport(start.config))
         )
         parts.add { await coordinator.stop() }
         _ = try await coordinator.start()

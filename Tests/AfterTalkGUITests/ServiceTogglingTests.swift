@@ -211,7 +211,7 @@ struct ServiceTogglingTests {
             netBoot.enableNetBoot1 = false
             netBoot.enableApple2 = false
             return ToggledService(
-                start: { netBoot.start() }, stop: { netBoot.stop() },
+                start: { netBoot.start(on: .all()) }, stop: { netBoot.stop() },
                 isStarting: { netBoot.isStarting }, isRunning: { netBoot.isRunning },
                 status: { netBoot.statusMessage }, error: { netBoot.errorMessage }
             )

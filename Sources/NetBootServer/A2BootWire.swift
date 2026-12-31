@@ -552,9 +552,6 @@ public struct A2BootConfiguration: Sendable, Equatable {
     /// Directory containing `ProDOS16 Boot Blocks`, `Apple //e Boot Blocks` (or `Apple :2f:2fe Boot Blocks`),
     /// and `ProDOS16 Image`. When `nil`, falls back to `<imagesDirectory>/a2boot` or `<imagesDirectory>`.
     public var bootDirectory: URL?
-    /// AppleTalk interface or transport spec (`"en0"`, `"vmenet0"`, `"ltoudp:239.192.76.84:1954"`,
-    /// `"tashtalk:/dev/cu.usbserial-..."`). Empty uses platform default (`"en0"` / `"eth0"`).
-    public var appleTalkInterface: String
     /// NBP Object name advertised alongside `"Apple //gs"`, `"Apple //e Boot"`, `"ProDOS16 Image"`,
     /// and `"AFPServer"` (fitted to 32 bytes per *Inside AppleTalk* Ch. 7 p. 7-5).
     public var serverName: String
@@ -584,7 +581,6 @@ public struct A2BootConfiguration: Sendable, Equatable {
     public init(
         isEnabled: Bool = false,
         bootDirectory: URL? = nil,
-        appleTalkInterface: String = "",
         serverName: String = "AfterTalk NetBoot",
         zone: String = "*",
         socket: UInt8? = nil,
@@ -598,7 +594,6 @@ public struct A2BootConfiguration: Sendable, Equatable {
     ) {
         self.isEnabled = isEnabled
         self.bootDirectory = bootDirectory
-        self.appleTalkInterface = appleTalkInterface
         self.serverName = serverName
         self.zone = zone
         self.socket = socket
@@ -609,6 +604,16 @@ public struct A2BootConfiguration: Sendable, Equatable {
         self.afpVolumeDirectory = afpVolumeDirectory
         self.afpVolumeName = afpVolumeName
         self.afpAllowGuest = afpAllowGuest
+    }
+
+    /// Reads the boot files of this configuration.
+    func loadBootFiles() -> A2BootBlockStore {
+        A2BootBlockStore.load(
+            fromDirectory: bootDirectory,
+            proDOS16BootBlocksOverride: proDOS16BootBlocksPath,
+            appleIIeBootBlocksOverride: appleIIeBootBlocksPath,
+            proDOS16ImageOverride: proDOS16ImagePath
+        )
     }
 }
 
@@ -676,10 +681,8 @@ public struct A2BootServerSnapshot: Sendable, Equatable {
     public let serverName: String
     /// AppleTalk NBP zone.
     public let zone: String
-    /// Active AppleTalk interface label.
-    public let interface: String
-    /// Bound AppleTalk address (`"net.node.socket"`) while running, or `nil` when stopped.
-    public let boundAddress: String?
+    /// The networks that it serves.
+    public let networks: [AppleTalkServedNetwork]
     /// Currently advertised NBP types (`"Apple //gs"`, `"Apple //e Boot"`, `"ProDOS16 Image"`).
     public let registeredNBPTypes: [String]
     /// Loaded Stage 0–2 boot files.
@@ -703,8 +706,7 @@ public struct A2BootServerSnapshot: Sendable, Equatable {
         isRunning: Bool,
         serverName: String,
         zone: String,
-        interface: String,
-        boundAddress: String?,
+        networks: [AppleTalkServedNetwork],
         registeredNBPTypes: [String],
         bootFiles: [A2BootFileInfo],
         blocksServed: UInt64,
@@ -718,8 +720,7 @@ public struct A2BootServerSnapshot: Sendable, Equatable {
         self.isRunning = isRunning
         self.serverName = serverName
         self.zone = zone
-        self.interface = interface
-        self.boundAddress = boundAddress
+        self.networks = networks
         self.registeredNBPTypes = registeredNBPTypes
         self.bootFiles = bootFiles
         self.blocksServed = blocksServed

@@ -128,7 +128,7 @@ struct GUIServiceStatusTests {
             service.startAFPServer = false
             service.enableNetBoot1 = false
             service.enableApple2 = false
-            service.start(allowEphemeralPort: true)
+            service.start(on: try setup.networks(), allowEphemeralPort: true)
             try await wait(for: service.isRunning, or: service.errorMessage)
         case .retroProxy:
             let service = app.retroProxyService

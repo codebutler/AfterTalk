@@ -218,7 +218,6 @@ struct StoredSettingsTests {
               "apple2AFPVolumeName": "A2",
               "apple2BootDirectory": "/home/ann/NetBoot/a2boot",
               "apple2EnableAFP": true,
-              "apple2Interface": "",
               "apple2SocketText": "9",
               "apple2Zone": "Lab",
               "autoStart": false,

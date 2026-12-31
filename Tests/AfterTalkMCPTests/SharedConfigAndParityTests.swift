@@ -291,7 +291,6 @@ struct SharedConfigAndParityTests {
         ])
         #expect(a2Parsed.enablePowerPCNetBoot == false)
         #expect(a2Parsed.apple2.isEnabled == true)
-        #expect(a2Parsed.apple2.appleTalkInterface == "ltoudp:239.192.76.84:1954")
         #expect(a2Parsed.apple2.socket == 3)
         #expect(a2Parsed.apple2.afpVolumeName == "GSOS Boot")
     }

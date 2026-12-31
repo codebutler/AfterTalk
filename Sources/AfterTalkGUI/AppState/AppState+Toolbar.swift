@@ -231,7 +231,7 @@ extension AppState {
             if netBootService.isRunning || netBootService.isStarting {
                 netBootService.stop()
             } else {
-                netBootService.start()
+                netBootService.start(on: serviceNetworks)
             }
 
         case .dialIn:

@@ -78,22 +78,22 @@ public actor A2BootServer {
     private var recentActivity: [A2BootActivityRecord] = []
 
     /// Create an `a2boot` server on a node that is running already.
+    ///
+    /// - Parameter firstActivityID: Where the numbers of its activity records begin.
     public init(
         node: any AppleTalkSocketSource,
+        interface: String = "node",
         configuration: A2BootConfiguration = A2BootConfiguration(),
         preloadedStore: A2BootBlockStore? = nil,
+        firstActivityID: UInt64 = 1,
         clock: (@Sendable () -> Date)? = nil,
         onEvent: (@Sendable (A2BootServerEvent) async -> Void)? = nil
     ) {
         self.link = .shared(node)
-        self.interfaceName = "node"
+        self.interfaceName = interface
+        nextActivityID = firstActivityID
         self.configuration = configuration
-        self.store = preloadedStore ?? A2BootBlockStore.load(
-            fromDirectory: configuration.bootDirectory,
-            proDOS16BootBlocksOverride: configuration.proDOS16BootBlocksPath,
-            appleIIeBootBlocksOverride: configuration.appleIIeBootBlocksPath,
-            proDOS16ImageOverride: configuration.proDOS16ImagePath
-        )
+        self.store = preloadedStore ?? configuration.loadBootFiles()
         self.clock = clock ?? { Date() }
         self.onEvent = onEvent
     }
@@ -112,12 +112,7 @@ public actor A2BootServer {
         self.link = AppleTalkServerLink(io: io, interface: interface, address: localAddress, ownsIO: ownsIO)
         self.interfaceName = interface
         self.configuration = configuration
-        self.store = preloadedStore ?? A2BootBlockStore.load(
-            fromDirectory: configuration.bootDirectory,
-            proDOS16BootBlocksOverride: configuration.proDOS16BootBlocksPath,
-            appleIIeBootBlocksOverride: configuration.appleIIeBootBlocksPath,
-            proDOS16ImageOverride: configuration.proDOS16ImagePath
-        )
+        self.store = preloadedStore ?? configuration.loadBootFiles()
         self.clock = clock ?? { Date() }
         self.onEvent = onEvent
     }
@@ -202,12 +197,7 @@ public actor A2BootServer {
     /// Reload Stage 0–2 boot files from disk and update the registered names.
     @discardableResult
     public func reloadBootFiles() -> [A2BootFileInfo] {
-        let refreshed = A2BootBlockStore.load(
-            fromDirectory: configuration.bootDirectory,
-            proDOS16BootBlocksOverride: configuration.proDOS16BootBlocksPath,
-            appleIIeBootBlocksOverride: configuration.appleIIeBootBlocksPath,
-            proDOS16ImageOverride: configuration.proDOS16ImagePath
-        )
+        let refreshed = configuration.loadBootFiles()
         self.store = refreshed
 
         if let socket { try? registerNames(on: socket) }
@@ -216,13 +206,11 @@ public actor A2BootServer {
 
     /// Return a live status snapshot of the `a2boot` responder.
     public func snapshot(afpRunning: Bool = false, afpConnectedClients: Int = 0) -> A2BootServerSnapshot {
-        let boundStr = (socket?.boundAddress).map { "\($0.network).\($0.node).\($0.socket)" }
         return A2BootServerSnapshot(
             isRunning: socket != nil,
             serverName: configuration.serverName,
             zone: configuration.zone.isEmpty ? "*" : configuration.zone,
-            interface: interfaceName,
-            boundAddress: boundStr,
+            networks: [AppleTalkServedNetwork(interface: interfaceName, address: socket?.boundAddress)],
             registeredNBPTypes: store.registeredNBPTypes,
             bootFiles: store.metadata,
             blocksServed: blocksServed,

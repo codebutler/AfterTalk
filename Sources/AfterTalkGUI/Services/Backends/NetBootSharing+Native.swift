@@ -52,8 +52,7 @@ extension NetBootSharingService {
     }
 
     func start(
-        availableInterfaces: [String] = [],
-        useXPC: Bool = false,
+        on networks: AppleTalkNetworks,
         allowEphemeralPort: Bool = false
     ) {
         guard !isRunning, !isStarting else { return }
@@ -129,12 +128,6 @@ extension NetBootSharingService {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
 
-        let effectiveA2Iface: String = {
-            let trimmed = apple2Interface.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-            return availableInterfaces.first ?? ""
-        }()
-
         let config: NetBootServerConfiguration
         do {
             config = try NetBootServerConfiguration.build(
@@ -162,7 +155,6 @@ extension NetBootSharingService {
                 netBoot1LeaseSeconds: netBoot1LeaseSeconds,
                 enableApple2: enableApple2,
                 apple2BootDirectoryPath: expandedA2Dir,
-                apple2Interface: effectiveA2Iface,
                 apple2ServerName: serverName,
                 apple2Zone: apple2Zone,
                 apple2Socket: parsedApple2Socket,
@@ -191,19 +183,8 @@ extension NetBootSharingService {
         isStarting = true
         statusMessage = "Starting NetBoot Server..."
 
-        let shouldUseXPC = useXPC
-        let a2BindSocket = config.apple2.socket ?? A2BootConstants.defaultSocket
-        let ioFactory: NetBootServerCoordinator.AppleTalkIOFactory = { interface in
-            let built = try PlatformBridge.makeAppleTalkIO(
-                interface: interface,
-                useXPC: shouldUseXPC,
-                replySocket: a2BindSocket
-            )
-            return (built.io, built.openSpec)
-        }
-
         runner.start { [self] run in
-            let coordinator = NetBootServerCoordinator(configuration: config, appleTalkIOFactory: ioFactory)
+            let coordinator = NetBootServerCoordinator(configuration: config, networks: networks)
             run.onStop { await coordinator.stop() }
             let initial = try await coordinator.start()
             try run.checkWanted()
@@ -237,7 +218,7 @@ extension NetBootSharingService {
 
         if let a2 = snap.apple2 {
             apple2Running = a2.isRunning
-            apple2BoundAddress = a2.boundAddress ?? ""
+            apple2Networks = a2.networks
             apple2RegisteredNBPTypes = a2.registeredNBPTypes
             apple2BootFiles = a2.bootFiles
             apple2BlocksServed = a2.blocksServed
@@ -247,7 +228,7 @@ extension NetBootSharingService {
             apple2AFPConnectedClients = a2.afpConnectedClients
         } else {
             apple2Running = false
-            apple2BoundAddress = ""
+            apple2Networks = []
             apple2RegisteredNBPTypes = []
             apple2AFPRunning = false
             apple2AFPConnectedClients = 0
@@ -303,8 +284,8 @@ extension NetBootSharingService {
         if let bp = boundBSDPPort { parts.append("BSDP :\(bp)") }
         if let tp = boundTFTPPort { parts.append("TFTP :\(tp)") }
         if afpRunning, let ap = boundAFPPort { parts.append("AFP :\(ap)") }
-        if apple2Running {
-            parts.append(apple2BoundAddress.isEmpty ? "a2boot" : "a2boot \(apple2BoundAddress)")
+        if enableApple2 {
+            parts.append("a2boot \(NetworkInterfaceDisplay.summary(of: apple2Networks))")
         }
         statusMessage = parts.isEmpty ? "NetBoot Server is on." : parts.joined(separator: ", ")
     }

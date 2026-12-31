@@ -175,7 +175,6 @@ struct A2BootLoopbackTests {
             ownsIO: true,
             configuration: A2BootConfiguration(
                 isEnabled: true,
-                appleTalkInterface: "ltoudp://a2boot-test",
                 serverName: "Apple2BootSrv",
                 zone: "*",
                 socket: A2BootConstants.defaultSocket
@@ -331,7 +330,6 @@ struct A2BootLoopbackTests {
             serverName: "Apple2Coord",
             enableApple2: true,
             apple2BootDirectoryPath: tmpDir.path,
-            apple2Interface: "ltoudp://a2coord-test",
             apple2ServerName: "Apple2Coord",
             apple2EnableAFP: true,
             apple2AFPVolumeName: A2BootConstants.defaultAFPVolumeName,
@@ -340,7 +338,9 @@ struct A2BootLoopbackTests {
 
         let coordinator = NetBootServerCoordinator(
             configuration: config,
-            appleTalkIOFactory: { iface in (serverIO, iface) }
+            networks: AppleTalkNetworks(only: "ltoudp://a2coord-test") { interface in
+                AppleTalkNetwork(interface: interface, io: serverIO)
+            }
         )
 
         let snap = try await coordinator.start()

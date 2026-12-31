@@ -425,13 +425,7 @@ public enum DaemonServiceConfigParser {
             throw DaemonError.invalidArgument("afp_server requires config.volumes, config.images, or config.proxy_volumes.")
         }
 
-        // One AppleTalk network, or all of them if none is named.
-        var transportSpec = try DaemonTransportSpec.decodeChecked(from: cfg["transport"])
-        if let interface = AppleTalkDatagramOpener.given(cfg["interface"]?.stringValue) {
-            var spec = transportSpec ?? DaemonTransportSpec()
-            spec.interface = spec.interface ?? interface
-            transportSpec = spec
-        }
+        var transportSpec = try appleTalkTransport(cfg["transport"], interface: cfg["interface"]?.stringValue)
         let isTCPOnly = transportSpec?.type?.lowercased() == "tcp"
         let enableAppleTalk = cfg["enable_appletalk"]?.boolValue ?? !isTCPOnly
         let enableTCP = cfg["enable_tcp"]?.boolValue ?? true
@@ -1011,6 +1005,15 @@ public enum DaemonServiceConfigParser {
 
     // MARK: 8. NetBoot 2.0 / 1.0 & Apple II (a2boot) Server
 
+    /// The one AppleTalk network on which Apple IIs start, or `nil` for all.
+    static func netBootTransport(_ cfg: [String: DaemonValue]) throws -> DaemonTransportSpec? {
+        let apple2 = cfg["apple2"]?.objectValue
+        return try appleTalkTransport(
+            firstSet(apple2?["transport"], cfg["apple2_transport"]),
+            interface: apple2?["interface"]?.stringValue ?? cfg["apple2_interface"]?.stringValue
+        )
+    }
+
     public static func parseNetBoot(
         _ cfg: [String: DaemonValue],
         secrets: ServiceSecretSource
@@ -1041,11 +1044,6 @@ public enum DaemonServiceConfigParser {
         let a2Obj = cfg["apple2"]?.objectValue
         let enableA2 = a2Obj?["enabled"]?.boolValue ?? cfg["enable_apple2"]?.boolValue ?? false
         let a2BootDir = a2Obj?["boot_dir"]?.stringValue ?? cfg["apple2_boot_dir"]?.stringValue
-        let a2Tx = try DaemonTransportSpec.decodeChecked(from: firstSet(a2Obj?["transport"], cfg["apple2_transport"]))
-        let a2ExplicitIface = a2Obj?["interface"]?.stringValue ?? cfg["apple2_interface"]?.stringValue
-        let a2Iface = (a2ExplicitIface != nil || a2Tx != nil)
-            ? try resolveAppleTalkInterfaceString(explicitInterface: a2ExplicitIface, transport: a2Tx, defaultInterface: nil)
-            : nil
         let a2Name = a2Obj?["server_name"]?.stringValue ?? cfg["apple2_server_name"]?.stringValue
         let a2Zone = a2Obj?["zone"]?.stringValue ?? cfg["apple2_zone"]?.stringValue
         let a2Socket: UInt8? = try optionalInteger(firstSet(a2Obj?["socket"], cfg["apple2_socket"]), "apple2 socket", in: 1...254)
@@ -1088,7 +1086,6 @@ public enum DaemonServiceConfigParser {
             netBoot1LeaseSeconds: nb1Lease,
             enableApple2: enableA2,
             apple2BootDirectoryPath: a2BootDir,
-            apple2Interface: a2Iface,
             apple2ServerName: a2Name,
             apple2Zone: a2Zone,
             apple2Socket: a2Socket,
@@ -1280,33 +1277,13 @@ public enum DaemonServiceConfigParser {
 
     // MARK: - Helpers
 
-    /// The interface string of the AppleTalk network that `transport` names, or else of
-    /// `explicitInterface` or the default.
-    private static func resolveAppleTalkInterfaceString(
-        explicitInterface: String?,
-        transport: DaemonTransportSpec?,
-        defaultInterface: String?
-    ) throws -> String {
-        let explicit = explicitInterface?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let fallback = explicit.isEmpty ? defaultInterface : explicit
-        if let transport, transport.type?.lowercased() != "tcp" {
-            switch try transport.resolveNetworkTransport(defaultInterface: fallback, defaultTransportType: nil).transport {
-            case .etherTalk(let interface):
-                return interface
-            case .ltoUDP(let group, let port):
-                // `port` belongs to a group only if that is not given with a port of its own.
-                return LToUDPConstants.interfaceString(
-                    group: group, port: transport.ltoudpGroup == nil ? transport.port ?? port : port
-                )
-            case .tashTalk(let device):
-                return TashTalkConstants.interfaceString(device: device)
-            case .aurp(let peerHost, let peerPort, let localPort):
-                return AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-            case .tcp:
-                break
-            }
-        }
-        return fallback ?? NetworkInterfaces.defaultEthernetInterface()
+    /// The one AppleTalk network that a service's `transport` or `interface` names, `nil` if neither does.
+    private static func appleTalkTransport(_ transport: DaemonValue?, interface: String?) throws -> DaemonTransportSpec? {
+        let spec = try DaemonTransportSpec.decodeChecked(from: transport)
+        guard let interface = AppleTalkDatagramOpener.given(interface) else { return spec }
+        var named = spec ?? DaemonTransportSpec()
+        named.interface = named.interface ?? interface
+        return named
     }
 
     private static func parseUAMValue(_ value: DaemonValue?) -> [String]? {

@@ -669,7 +669,7 @@ final class AppState {
 
         // NetBoot Server
         if netBootService.autoStart && !netBootService.isRunning && !netBootService.isStarting {
-            netBootService.start()
+            netBootService.start(on: serviceNetworks)
         }
     }
 

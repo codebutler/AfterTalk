@@ -619,7 +619,7 @@ final class SetupWizardState {
         netBoot.autoStart = draft.enableNetBootServer
         netBoot.persistConfig()
         if draft.enableNetBootServer {
-            netBoot.start()
+            netBoot.start(on: appState.serviceNetworks)
         } else if netBoot.isRunning || netBoot.isStarting {
             netBoot.stop(persistStop: true)
         }
