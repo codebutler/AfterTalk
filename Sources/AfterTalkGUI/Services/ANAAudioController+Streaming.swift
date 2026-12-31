@@ -1,9 +1,11 @@
 // ANAAudioController+Streaming.swift
 // AfterTalkGUI
 //
-// Live Audio Announce and Talk. The microphone and the speaker come from the platform:
-// `Backends/ANAAudio+Native.swift` on macOS and Linux, `WASI/WASIWebAudioBridge.swift` in the
-// browser demo.
+// Live Audio Announce and Talk, over the platform's `LiveAudioDevices`.
+//
+// `stop()` releases the devices at once and lets a new stream start while the old one still waits
+// for its workstation. From then on the old stream must leave the devices alone, so every step
+// after a wait checks `streamGeneration`.
 
 import Foundation
 import AppleNetworkAssistant
@@ -17,8 +19,10 @@ extension ANAAudioController {
         config: ANAAudioConfiguration,
         machineName: String
     ) async throws {
-        let microphone = try await startCapture(sampleRateHz: config.sampleRateHz)
-        defer { stopCapture() }
+        try Task.checkCancellation()
+        let generation = streamGeneration
+        let microphone = try await startMicrophone(config: config)
+        defer { if streamGeneration == generation { devices.stopCapture() } }
 
         _ = try await session.startAudioAnnounce(config: config)
         // `FUN_000045dc` on the workstation needs a moment to open its `SndChannel` before the
@@ -29,7 +33,7 @@ extension ANAAudioController {
         try await endingAudio(of: session) {
             try await sendCapturedAudio(microphone, session: session, config: config)
         }
-        statusLine = captureError ?? "Announce stopped (\(packetsSent) pkts)."
+        statusLine = devices.captureError ?? "Announce stopped (\(packetsSent) pkts)."
     }
 
     /// Two-Way Talk (`0x0032 cmd=2`, `0x0033` datagrams both ways, then `0x0032 cmd=4`): play what
@@ -41,9 +45,15 @@ extension ANAAudioController {
         wavPath: String,
         machineName: String
     ) async throws {
+        try Task.checkCancellation()
+        let generation = streamGeneration
         let received = try await session.startAudioTalk(config: config)
-        let canPlay = startPlayback(sampleRateHz: config.sampleRateHz)
-        defer { stopPlayback() }
+        guard streamGeneration == generation else {
+            _ = try? await session.stopAudio()
+            throw CancellationError()
+        }
+        let canPlay = devices.startPlayback(sampleRateHz: config.sampleRateHz)
+        defer { if streamGeneration == generation { devices.stopPlayback() } }
 
         let activeStatus = "Two-Way Talk active with \(machineName) (\(config.compression.cliName))."
         statusLine = activeStatus
@@ -55,8 +65,8 @@ extension ANAAudioController {
                 let samples = ANAAudioCodec.decodeToMonoFloat(
                     payload, compression: config.compression, state: &state
                 )
-                guard let self else { return }
-                if canPlay { play(samples, sampleRateHz: config.sampleRateHz) }
+                guard let self, streamGeneration == generation else { return }
+                if canPlay { devices.play(samples, sampleRateHz: config.sampleRateHz) }
                 packetsReceived += 1
                 rxLevel = ANAAudioCodec.computeRMSLevel(samples)
             }
@@ -67,13 +77,18 @@ extension ANAAudioController {
             if source == 1 && !wavPath.isEmpty {
                 try await sendWAVFile(at: wavPath, session: session, config: config)
             } else {
-                let microphone = try await startCapture(sampleRateHz: config.sampleRateHz)
-                defer { stopCapture() }
+                let microphone = try await startMicrophone(config: config)
+                defer { if streamGeneration == generation { devices.stopCapture() } }
                 statusLine = activeStatus
                 try await sendCapturedAudio(microphone, session: session, config: config)
             }
         }
         statusLine = "Talk ended (TX \(packetsSent) pkts, RX \(packetsReceived) pkts)."
+    }
+
+    private func startMicrophone(config: ANAAudioConfiguration) async throws -> AsyncStream<[Float]> {
+        if let status = devices.captureRequestStatus { statusLine = status }
+        return try await devices.startCapture(sampleRateHz: config.sampleRateHz)
     }
 
     /// Run `body`, then tell the workstation that the audio is over, however `body` ended.

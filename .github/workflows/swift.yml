@@ -111,6 +111,7 @@ jobs:
                   - 'Sources/CBigIntMath/**'
                   - 'Sources/AfterTalkEmbed/**'
                   - 'Sources/AfterTalkEmbedKit/**'
+                  - 'Sources/HostPolledExecutor/**'
                   - 'Sources/Shared/**'
                   - 'Sources/Utilities/**'
                   - 'Sources/AppleTalkCore/**'

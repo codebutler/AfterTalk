@@ -338,40 +338,34 @@ func aftertalk_ana_audio_capture_state(
     _ = ReactorExecutor.shared.poll(budget: 1_000)
 }
 
-// MARK: - ANAAudioController WASI Backend
+// MARK: - Devices for ANAAudioController
 
-extension ANAAudioController {
-    func stopNativeAudioDevices() {
-        stopCapture()
-        stopPlayback()
-    }
+/// The browser's microphone and speaker.
+final class PlatformAudioDevices: LiveAudioDevices {
+    private let bridge = WASIWebAudioBridge.shared
 
-    /// Why the microphone stopped by itself, such as permission taken away in the browser.
-    var captureError: String? {
-        let error = WASIWebAudioBridge.shared.lastError
-        return error.isEmpty ? nil : error
-    }
+    var captureRequestStatus: String? { "Requesting browser microphone access..." }
+
+    var captureError: String? { bridge.lastError.isEmpty ? nil : bridge.lastError }
 
     func startCapture(sampleRateHz: Double) async throws -> AsyncStream<[Float]> {
-        statusLine = "Requesting browser microphone access..."
-        return try await WASIWebAudioBridge.shared.startCapture(sampleRateHz: sampleRateHz)
+        try await bridge.startCapture(sampleRateHz: sampleRateHz)
     }
 
     func stopCapture() {
-        WASIWebAudioBridge.shared.stopCapture()
+        bridge.stopCapture()
     }
 
-    /// - Returns: whether received audio can be heard; Talk goes on without a speaker.
     func startPlayback(sampleRateHz: Double) -> Bool {
-        WASIWebAudioBridge.shared.startPlayback(sampleRateHz: sampleRateHz)
+        bridge.startPlayback(sampleRateHz: sampleRateHz)
     }
 
     func play(_ samples: [Float], sampleRateHz: Double) {
-        WASIWebAudioBridge.shared.enqueuePlayback(samples, sampleRateHz: sampleRateHz)
+        bridge.enqueuePlayback(samples, sampleRateHz: sampleRateHz)
     }
 
     func stopPlayback() {
-        WASIWebAudioBridge.shared.stopPlayback()
+        bridge.stopPlayback()
     }
 }
 

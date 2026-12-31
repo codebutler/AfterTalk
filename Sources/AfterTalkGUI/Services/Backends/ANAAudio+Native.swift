@@ -1,67 +1,52 @@
 // ANAAudio+Native.swift
 // AfterTalkGUI
 //
-// Native macOS/Linux backend for `ANAAudioController` (matched by `WASI/WASIWebAudioBridge.swift`).
+// The Mac or Linux computer's microphone and speaker for `ANAAudioController` (matched by
+// `WASI/WASIWebAudioBridge.swift`).
 
 #if !os(WASI)
 
 import Foundation
 import AppleNetworkAssistant
-import Logging
 
-// MARK: - ANAAudioController Native Backend
+final class PlatformAudioDevices: LiveAudioDevices {
+    private var capture: ANAAudioCapture?
+    private var player: ANAAudioPlayer?
 
-private final class ANAAudioNativeState {
-    var activeCapture: ANAAudioCapture?
-    var activePlayer: ANAAudioPlayer?
-}
+    var captureRequestStatus: String? { nil }
 
-extension ANAAudioController {
-    private var nativeState: ANAAudioNativeState {
-        if let existing = platformRuntime as? ANAAudioNativeState { return existing }
-        let created = ANAAudioNativeState()
-        platformRuntime = created
-        return created
-    }
-
-    func stopNativeAudioDevices() {
-        stopCapture()
-        stopPlayback()
-    }
-
-    /// Why the microphone stopped by itself. Native capture reports errors when it starts.
+    /// Native capture reports errors when it starts.
     var captureError: String? { nil }
 
     func startCapture(sampleRateHz: Double) async throws -> AsyncStream<[Float]> {
         let capture = ANAAudioCapture(sampleRateHz: sampleRateHz)
         let stream = try capture.start()
-        nativeState.activeCapture = capture
+        self.capture = capture
         return stream
     }
 
     func stopCapture() {
-        nativeState.activeCapture?.stop()
-        nativeState.activeCapture = nil
+        capture?.stop()
+        capture = nil
     }
 
-    /// - Returns: whether received audio can be heard; Talk goes on without a speaker.
     func startPlayback(sampleRateHz: Double) -> Bool {
         let player = ANAAudioPlayer(sampleRateHz: sampleRateHz)
         guard (try? player.start()) != nil else {
             player.stop()
             return false
         }
-        nativeState.activePlayer = player
+        self.player = player
         return true
     }
 
     func play(_ samples: [Float], sampleRateHz: Double) {
-        nativeState.activePlayer?.enqueue(samples)
+        player?.enqueue(samples)
     }
 
     func stopPlayback() {
-        nativeState.activePlayer?.stop()
-        nativeState.activePlayer = nil
+        player?.stop()
+        player = nil
     }
 }
 
