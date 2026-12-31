@@ -135,6 +135,7 @@
         "remote-management-folders": "remote-management-folders",
         "add-admin-key-modal": "add-admin-key-modal",
         "remote-client-main": "remote-client-main",
+        "remote-client-lost": "remote-client-lost",
         "host-switcher": "host-switcher",
         "host-switcher-add": "host-switcher-add",
         "host-switcher-advanced": "host-switcher-advanced",
@@ -1439,6 +1440,16 @@
       "slug": "remote-client-main",
       "category": "Remote Management & Browser Admin",
       "title": "Main Window — Services of a Remote Host (Studio Pi)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/RemoteHostHeaderBar.swift",
+        "Sources/AfterTalkGUI/Screens/MainWindowScreen.swift",
+        "Sources/AfterTalkGUI/Screens/RemoteServicesView.swift"
+      ]
+    },
+    "remote-client-lost": {
+      "slug": "remote-client-lost",
+      "category": "Remote Management & Browser Admin",
+      "title": "Main Window — Connection to a Remote Host Lost (Studio Pi)",
       "sources": [
         "Sources/AfterTalkGUI/Screens/RemoteHostHeaderBar.swift",
         "Sources/AfterTalkGUI/Screens/MainWindowScreen.swift",

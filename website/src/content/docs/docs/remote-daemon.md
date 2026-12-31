@@ -107,8 +107,8 @@ The AfterTalk desktop app cannot control a remote host yet. **Switch Host…** a
 
 *Add Admin Key modal*
 
-![AfterTalk connected to a remote headless daemon showing the sunken Connected to Studio Pi header bar and remote Network Map](/AfterTalk/gui/light/remote-client-main.png)
-![AfterTalk connected to a remote headless daemon showing the sunken Connected to Studio Pi header bar and remote Network Map](/AfterTalk/gui/dark/remote-client-main.png)
+![AfterTalk connected to a remote headless daemon showing its services with Start, Stop, and Restart](/AfterTalk/gui/light/remote-client-main.png)
+![AfterTalk connected to a remote headless daemon showing its services with Start, Stop, and Restart](/AfterTalk/gui/dark/remote-client-main.png)
 
 *Connected to a remote host in AfterTalk*
 
