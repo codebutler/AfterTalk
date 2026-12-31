@@ -240,6 +240,35 @@ extension ScreenshotCapture {
             await waitFrames(250)
         }
 
+        // 3c. Outgoing requests: one that waits for the peer's keys and is not sent yet, and one that
+        // was sent and waits for an answer.
+        let demoSnapshot = appState.p2pService.snapshot
+        let waiting = PendingTrustRequest(
+            direction: .outgoing,
+            peerID: String(repeating: "5c", count: 32),
+            displayName: "Omar's Quadra 700",
+            zoneName: "Omar's Loft"
+        )
+        var sent = PendingTrustRequest(
+            direction: .outgoing,
+            peerID: String(repeating: "7e", count: 32),
+            displayName: "Lena's PowerBook 180",
+            zoneName: "Lena's Office"
+        )
+        sent.sentAt = Date()
+        appState.p2pService.snapshot.outgoingRequests = [waiting, sent]
+        await waitFrames(350)
+        await snap("03c-peers-requests-outgoing.png", in: outputDir, focusedOnly: true)
+        appState.p2pService.detailRequestPeerID = waiting.peerID
+        appState.p2pService.detailRequestDirection = .outgoing
+        appState.p2pService.showRequestDetailModal = true
+        await waitFrames(350)
+        await snap("03d-peers-request-not-sent-dialog.png", in: outputDir, focusedOnly: false)
+        NativeWindowManager.shared.dismissAllModals()
+        appState.p2pService.showRequestDetailModal = false
+        appState.p2pService.snapshot = demoSnapshot
+        await waitFrames(250)
+
         // 4. Peers — Directory (4) tab (clean list, no embedded buttons) + Directory Peer detail modal
         appState.p2pService.selectedPeersTab = 3
         appState.p2pService.selectedDirectoryIndex = 1

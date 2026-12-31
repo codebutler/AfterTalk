@@ -191,7 +191,7 @@ extension ScreenshotCapture {
                 previousPinnedFingerprint: nil,
                 subjectCommonName: "Studio Pi",
                 issuerCommonName: "Studio Pi",
-                publicKeyAlgorithm: "ECDSA P-256",
+                publicKeyAlgorithm: "ECDSA P-384",
                 validFrom: "Dec 30, 2026",
                 validUntil: "Dec 29, 2031",
                 serialNumber: "4B:18:E2:09:7C:3A:D1:55",

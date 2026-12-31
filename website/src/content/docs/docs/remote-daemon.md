@@ -9,13 +9,14 @@ Run AfterTalk as a single always-on headless daemon (`aft daemon`) on a Raspberr
 
 AfterTalk’s remote control plane rides directly over the same encrypted, NAT-traversing WebRTC stack used by [Internet Peering](/AfterTalk/docs/peers/), adding an ordered, reliable **`"admin"`** DataChannel alongside the existing `"ddp"` and `"ctrl"` channels:
 
-- **Single-key pairing (`aftadmin1…`):** Generate a one-time Bech32 invite key on the headless daemon. The daemon stores only `SHA256(oneTimeSecret)` on disk, verifies an HMAC-SHA256 + Ed25519 proof, burns the key immediately on first use, and records your client’s persistent Ed25519 `aft1…` key in `authorized_admins`. The one-time secret itself is never sent.
-- **Both sides prove who they are:** The daemon signs the start of every connection with its own Ed25519 key, over the WebRTC or TLS channel in use, before the client sends any proof. An intermediary on the relay or the network cannot take a client's place. There is no fallback to the older unsigned handshake, so client and daemon must both be up to date.
+- **Single-key pairing (`aftadmin1…`):** Generate a one-time Bech32 invite key on the headless daemon. The daemon stores only `SHA256(oneTimeSecret)` on disk, verifies a signed HMAC-SHA256 proof, burns the key immediately on first use, and records your client’s persistent `aft1…` ID in `authorized_admins`. The one-time secret itself is never sent.
+- **Both sides prove who they are:** The daemon signs the start of every connection with its own keys before the client says who it is. Everything after that is encrypted by AfterTalk itself, inside of WebRTC or TLS, so nobody on a relay or the network can read along or take a client's place.
+- **Post-quantum security:** Key exchange and signatures combine X25519 with ML-KEM-768 and Ed25519 with ML-DSA-65. Traffic that is recorded today stays unreadable to a future quantum computer. There is no fallback to older handshakes, so client and daemon must both be up to date, and hosts paired before this change have to be paired again.
 - **Two binary wire planes (zero base64 overhead):**
   - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed RPCs (`DaemonRequest` / `DaemonResponse` / `DaemonEvent`) for status, service start/stop/reload, remote folder browsing, and configuration edits.
   - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 channelID][u8 opcode][payload]`) carrying MCP JSON-RPC, streaming file uploads/downloads with incremental SHA-256 verification, AFP, AppleTalk DDP, Timbuktu Pro, Program Linking (`eppc://`), Apple Network Assistant UDP, and batched live Packet Monitor frames.
 - **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only browsing. A `read_only` key can browse AFP volumes and call read-only MCP tools; it cannot open raw AFP (`mount-proxy`), AppleTalk DDP, Timbuktu, Program Linking or Network Assistant tunnels, and it can download files only from folders listed in `allowed_browse_roots`. Revoking a key also ends its open sessions, within about five seconds.
-- **Direct LAN HTTPS/WSS connections:** On local networks without P2P signaling, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) and streaming HTTP transfers (`/api/v1/transfers/{id}`) with an auto-generated persistent self-signed X.509 P-256 certificate and SHA-256 fingerprint pinning.
+- **Direct LAN HTTPS/WSS connections:** On local networks without P2P signaling, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) with an auto-generated persistent self-signed X.509 P-384 certificate and SHA-256 fingerprint pinning.
 
 ---
 
@@ -128,7 +129,7 @@ Manage your headless daemon from any modern browser — including Chromebooks, t
 
 - Launches straight into the pure-P2P 3-line wrapping **Connect to Remote Host** Platinum window (**Admin Key** + **Connect**, accepting `aftadmin1…`, `aftertalk://admin/…`, and `#key=…` hash-only deep links — P2P WebRTC automatically picks direct LAN ICE candidates when on the same network).
 - Once paired, transitions seamlessly on the exact same WebGL2 canvas into `AfterTalk — <Host>` with the sunken `Connected to <Host>` bar above the toolbar.
-- Generates a persistent browser Ed25519 identity stored locally in **IndexedDB** (reconnecting automatically on reload with no repeated pairing).
+- Generates a persistent browser identity stored locally in **IndexedDB** (reconnecting automatically on reload with no repeated pairing).
 - Dynamically adapts capability gates (NetBoot, MCP, FUSE, FSKit, AirPrint) to the remote host’s reported platform capabilities rather than the browser’s sandbox.
 
 ![AfterTalk Browser Admin GUI pairing screen in Classic Platinum](/AfterTalk/gui/light/browser-admin-pair.png)
@@ -151,7 +152,7 @@ Point Claude Desktop, Claude Code, Codex, Cursor, or VS Code at your remote head
 # First-time pair and start stdio MCP bridge
 aft mcp --pair aftadmin1... --remote-endpoint 192.168.1.50:8749
 
-# Reconnect using the paired Ed25519 identity
+# Reconnect using the paired identity
 aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749
 ```
 
@@ -183,7 +184,7 @@ AfterTalk prints `afp://127.0.0.1:<port>/Vintage` so Finder or `aft afp mount` c
 When running on a local network without internet access, start the daemon with `--listen`:
 
 ```bash
-# Auto-generates persistent self-signed X.509 P-256 cert + prints SHA-256 fingerprint
+# Auto-generates persistent self-signed X.509 P-384 cert + prints SHA-256 fingerprint
 aft daemon run --listen 0.0.0.0:8749 --tls-mode auto
 
 # Verify from a client with strict SHA-256 certificate pinning
@@ -194,6 +195,6 @@ aft daemon remote ws-status wss://192.168.1.50:8749/ws \
 ```
 
 Supported `--tls-mode` values:
-- `auto` *(default)* — generates and persists a self-signed X.509 v3 ECDSA P-256 certificate (`lan-tls-cert.pem` / `0600` `lan-tls-key.pem`) next to `daemon.json` and reports its SHA-256 fingerprint in `daemon-status.json` and `/healthz`.
+- `auto` *(default)* — generates and persists a self-signed X.509 v3 ECDSA P-384 certificate (`lan-tls-cert.pem` / `0600` `lan-tls-key.pem`) next to `daemon.json` and reports its SHA-256 fingerprint in `daemon-status.json` and `/healthz`.
 - `custom` — uses your own PEM files via `--tls-cert` and `--tls-key`.
-- `proxy` — serves plain HTTP/WS behind an existing TLS-terminating reverse proxy (such as Caddy or Nginx). Without that proxy the connection is authenticated but not encrypted.
+- `proxy` — serves plain HTTP/WS behind an existing TLS-terminating reverse proxy (such as Caddy or Nginx). AfterTalk’s own encryption protects the admin connection in any case, but not the web page of the Browser Admin GUI, so keep the proxy in front.

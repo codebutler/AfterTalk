@@ -12,6 +12,7 @@
 public import Foundation
 import Logging
 #if !os(WASI)
+import HybridCrypto
 import NIOCore
 import NIOPosix
 import NIOSSL
@@ -918,7 +919,7 @@ public actor RetroHTTPProxyServer {
         let isHTTPS = (endpoint.scheme == "https")
         let sslContext: NIOSSLContext?
         if isHTTPS {
-            var tlsConfig = TLSConfiguration.makeClientConfiguration()
+            var tlsConfig = TLSConfiguration.makeHybridClientConfiguration()
             if allowInsecureTLS {
                 tlsConfig.certificateVerification = .none
             }

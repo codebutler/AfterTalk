@@ -114,6 +114,7 @@ extension StandaloneMCPBackend {
                 .object([
                     "peer_id": .string(r.peerID),
                     "display_name": .string(r.displayName),
+                    "sent": .bool(!r.isWaitingToBeSent),
                     "version_problem": versionProblemValue(snap.connectionStates[r.peerID]),
                 ])
             }),
@@ -281,8 +282,12 @@ extension StandaloneMCPBackend {
             guard let ref = peerID, !ref.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'peer_id' (aft1... code or invite URI) is required for 'request'.")
             }
-            _ = try await mgr.sendTrustRequest(peerReference: ref, note: greeting ?? "")
-            return .object(["action": .string("request"), "reference": .string(ref), "sent": .bool(true)])
+            let request = try await mgr.sendTrustRequest(peerReference: ref, note: greeting ?? "")
+            return .object([
+                "action": .string("request"), "reference": .string(ref), "peer_id": .string(request.peerID),
+                // False while the peer's keys are looked up on the relays; `p2p_status` shows when it left.
+                "sent": .bool(!request.isWaitingToBeSent),
+            ])
 
         case "connect_public":
             let resolved = try resolvePeerQuery(peerID)

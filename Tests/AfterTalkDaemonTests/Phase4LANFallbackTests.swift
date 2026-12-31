@@ -1,8 +1,7 @@
 // Phase4LANFallbackTests.swift
 // AfterTalkDaemonTests
 //
-// End-to-end tests for Phase 4 air-gapped LAN HTTPS/WSS fallback,
-// SHA-256 TLS certificate pinning, streaming HTTP `/api/v1/transfers/{id}`,
+// End-to-end tests for the LAN HTTPS/WSS fallback, SHA-256 TLS certificate pinning, file transfers,
 // and `RemoteAFPMountForwarder` loopback mount proxying.
 
 #if !os(WASI)
@@ -15,7 +14,7 @@ import AFPServer
 import AppleTalkP2P
 @testable import AfterTalkDaemon
 
-@Suite("Phase 4 Air-Gapped LAN Fallback & Mount Forwarding Tests")
+@Suite("Phase 4 LAN Fallback & Mount Forwarding Tests")
 struct Phase4LANFallbackTests {
 
     @Test("SelfSignedTLSIdentity persists across restarts with stable SHA-256 fingerprint")
@@ -47,23 +46,23 @@ struct Phase4LANFallbackTests {
         #expect(summary.sha256Fingerprint == id1.sha256Fingerprint)
         #expect(summary.subjectCommonName == "Studio Pi")
         #expect(summary.issuerCommonName == "Studio Pi")
-        #expect(summary.publicKeyAlgorithm == "ECDSA P-256")
+        #expect(summary.publicKeyAlgorithm == "ECDSA P-384")
         #expect(summary.isSelfSigned == true)
         #expect(summary.validFrom != nil)
         #expect(summary.validUntil != nil)
         #expect(summary.serialNumber != nil)
     }
 
-    @Test("Air-gapped LAN WSS /ws runs CBOR pairing + RPC, rejects wrong TLS pin, streams HTTP /api/v1/transfers, and forwards AFP mounts")
+    @Test("LAN WSS /ws runs CBOR pairing + RPC, rejects wrong TLS pin, transfers files, and forwards AFP mounts")
     func lanWSSStreamingAndMountForwarding() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("aftertalk-p4-lan-\(UUID().uuidString)", isDirectory: true)
         let shareDir = dir.appendingPathComponent("Share", isDirectory: true)
         try FileManager.default.createDirectory(at: shareDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        try Data("Air-gapped LAN Classic Mac file!".utf8).write(to: shareDir.appendingPathComponent("welcome.txt"))
+        try Data("LAN Classic Mac file!".utf8).write(to: shareDir.appendingPathComponent("welcome.txt"))
 
-        var cfg = DaemonConfig(hostName: "AirGapped Pi")
+        var cfg = DaemonConfig(hostName: "Offline Pi")
         cfg.remoteManagement.allowedBrowseRoots = [dir.path]
         let daemonID = try NodeIdentity()
         let clientID = try NodeIdentity()
@@ -73,7 +72,7 @@ struct Phase4LANFallbackTests {
         let afpStatus = try await supervisor.startService(
             kind: "afp_server",
             config: [
-                "server_name": .string("AirGapped AFP"),
+                "server_name": .string("Offline AFP"),
                 "enable_tcp": .bool(true),
                 "enable_appletalk": .bool(false),
                 "tcp_host": .string("127.0.0.1"),
@@ -115,15 +114,15 @@ struct Phase4LANFallbackTests {
             webSocketURL: info.webSocketURL
         )
         #expect(probedInfo.sha256Fingerprint == pinnedFP)
-        #expect(probedInfo.subjectCommonName == "AirGapped Pi")
-        #expect(probedInfo.publicKeyAlgorithm == "ECDSA P-256")
+        #expect(probedInfo.subjectCommonName == "Offline Pi")
+        #expect(probedInfo.publicKeyAlgorithm == "ECDSA P-384")
         #expect(probedInfo.isSelfSigned == true)
         let probedFP = try await LANWebSocketClientConnector.probeServerCertificateFingerprint(
             webSocketURL: info.webSocketURL
         )
         #expect(probedFP == pinnedFP)
 
-        let invite = try await dispatcher.createInvite(role: .admin, label: "AirGap Client")
+        let invite = try await dispatcher.createInvite(role: .admin, label: "Offline Client")
 
         // 1. Wrong TLS fingerprint pin MUST be rejected!
         var wrongPinRejected = false
@@ -145,12 +144,12 @@ struct Phase4LANFallbackTests {
         let (wsClient, ack) = try await LANWebSocketClientConnector.connectAndPair(
             webSocketURL: info.webSocketURL,
             clientIdentity: clientID,
-            clientLabel: "AirGap Client",
+            clientLabel: "Offline Client",
             pairingKey: try AdminPairingKey.parse(invite.adminKey),
             expectedTLSFingerprint: pinnedFP
         )
         if case .accepted(let hostName, _, _, let role, _) = ack {
-            #expect(hostName == "AirGapped Pi")
+            #expect(hostName == "Offline Pi")
             #expect(role == .admin)
         } else {
             Issue.record("Expected accepted handshake over wss:// /ws")
@@ -158,48 +157,25 @@ struct Phase4LANFallbackTests {
 
         let statusResp = try await wsClient.call(.getStatus)
         if case .status(let st) = statusResp {
-            #expect(st.hostName == "AirGapped Pi")
+            #expect(st.hostName == "Offline Pi")
             #expect(st.services.count == 1)
         } else {
             Issue.record("Expected status response over wss:// /ws")
         }
 
-        // 3. Streaming HTTPS PUT + GET `/api/v1/transfers/{id}` with SHA-256 verification!
+        // 3. Files travel through the same encrypted session, verified with SHA-256.
+        let mux = await wsClient.makeBinaryTunnelMultiplexer()
         let samplePayload = Data((0..<(200 * 1024)).map { UInt8(($0 * 37) & 0xFF) })
-        let expectedSHA = Data(SHA256.hash(data: samplePayload)).map { String(format: "%02x", $0) }.joined()
         let srcLocal = dir.appendingPathComponent("upload-src.img")
-        let dstRemote = shareDir.appendingPathComponent("uploaded-via-https.img")
+        let dstRemote = shareDir.appendingPathComponent("uploaded.img")
         let dstLocal = dir.appendingPathComponent("download-dst.img")
         try samplePayload.write(to: srcLocal)
-
-        let upReceipt = try await LANHTTPTransferClient.upload(
-            baseURL: info.httpBaseURL,
-            transferID: "tx-up-1",
-            localURL: srcLocal,
-            remotePath: dstRemote.path,
-            clientIdentity: clientID,
-            daemonPeerID: daemonID.peerCode,
-            expectedTLSFingerprint: pinnedFP
-        )
-        #expect(upReceipt.byteCount == UInt64(samplePayload.count))
-        #expect(upReceipt.sha256Hex == expectedSHA)
-
-        let downReceipt = try await LANHTTPTransferClient.download(
-            baseURL: info.httpBaseURL,
-            transferID: "tx-down-1",
-            remotePath: dstRemote.path,
-            localURL: dstLocal,
-            clientIdentity: clientID,
-            daemonPeerID: daemonID.peerCode,
-            expectedTLSFingerprint: pinnedFP
-        )
-        #expect(downReceipt.byteCount == UInt64(samplePayload.count))
-        #expect(downReceipt.sha256Hex == expectedSHA)
+        _ = try await ChunkedFileTransfer.uploadFile(localURL: srcLocal, toRemotePath: dstRemote.path, via: mux)
+        _ = try await ChunkedFileTransfer.downloadFile(fromRemotePath: dstRemote.path, toLocalURL: dstLocal, via: mux)
         #expect(try Data(contentsOf: dstLocal) == samplePayload)
 
         // 4. RemoteAFPMountForwarder: plain native DSITransport connecting to 127.0.0.1:<proxyPort>
         //    reaches the remote daemon's AFP server over the encrypted WSS Plane 2 tunnel!
-        let mux = await wsClient.makeBinaryTunnelMultiplexer()
         let forwarder = RemoteAFPMountForwarder(
             mux: mux,
             remoteHost: "127.0.0.1",
@@ -212,12 +188,12 @@ struct Phase4LANFallbackTests {
         let nativeDSI = DSITransport(host: "127.0.0.1", port: proxyPort)
         let afpClient = AFPClient(transport: nativeDSI)
         try await afpClient.connect()
-        #expect(await afpClient.serverInfo?.serverName == "AirGapped AFP")
+        #expect(await afpClient.serverInfo?.serverName == "Offline AFP")
         try await afpClient.loginGuest()
         let volID = try await afpClient.openVolume(name: "Share")
         let items = try await afpClient.enumerate(volumeID: volID, directoryID: 2)
         #expect(items.contains(where: { $0.name == "welcome.txt" }))
-        #expect(items.contains(where: { $0.name == "uploaded-via-https.img" }))
+        #expect(items.contains(where: { $0.name == "uploaded.img" }))
         try await afpClient.closeVolume(volID)
         await afpClient.disconnect()
 

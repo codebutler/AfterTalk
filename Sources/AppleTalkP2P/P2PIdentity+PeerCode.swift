@@ -1,13 +1,22 @@
 // P2PIdentity+PeerCode.swift
 // AppleTalkP2P
 //
-// Peer codes, invite links and the names, networks and nodes derived from a public key. Native and
+// Peer codes, invite links and the names, networks and nodes derived from a peer ID. Native and
 // browser builds share it, and `scripts/wasm/demo/p2p-crypto.mjs` gives the same results.
 
 public import Foundation
 
 extension NodeIdentity {
     // MARK: - Peer Codes & Invites
+
+    /// First byte of a peer code's payload, before the 32 bytes of the peer ID.
+    private static let peerCodeFormat: UInt8 = 1
+
+    /// Bech32 peer code (`aft1...`) of a 32-byte peer ID. The keys that belong to it come from the
+    /// peer's key card (`docs/P2P_PROTOCOL.md` §3.2.1).
+    public static func peerCode(for id: Data) -> String {
+        Bech32.encode(hrp: "aft", data: Data([peerCodeFormat]) + id)
+    }
 
     /// Shareable URI (`aftertalk://peer/aft1...`).
     public var peerURI: String { "aftertalk://peer/\(peerCode)" }
@@ -26,7 +35,7 @@ extension NodeIdentity {
         return comps.string ?? "aftertalk://peer/\(peerCode)?invite=\(token)"
     }
 
-    /// Parse a Bech32 peer code (`aft1...`), hex pubkey, or `aftertalk://peer/...` invite URI.
+    /// Parse a Bech32 peer code (`aft1...`), hex peer ID, or `aftertalk://peer/...` invite URI.
     public static func parsePeerReference(_ raw: String) throws -> ParsedPeerReference {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw P2PIdentityError.unreadablePeerReference }
@@ -51,30 +60,26 @@ extension NodeIdentity {
             nameHint = comps.queryItems?.first(where: { $0.name == "name" })?.value
         }
 
-        let signingKey: Data
-        var encryptionKey: Data?
-        if let decoded = Bech32.decode(codePart), decoded.hrp == "aft", decoded.data.count == 64 {
-            signingKey = Data(decoded.data.prefix(32))
-            encryptionKey = Data(decoded.data.suffix(32))
-        } else if let decoded = Bech32.decode(codePart), decoded.hrp == "aft", decoded.data.count == 32 {
-            signingKey = decoded.data
+        let id: Data
+        let isPeerCode: Bool
+        if let decoded = Bech32.decode(codePart), decoded.hrp == "aft", decoded.data.count == 33,
+           decoded.data.first == peerCodeFormat {
+            id = decoded.data.dropFirst()
+            isPeerCode = true
         } else if let hexData = Data(p2pHexString: codePart), hexData.count == 32 {
-            signingKey = hexData
+            id = hexData
+            isPeerCode = false
         } else {
             throw P2PIdentityError.unreadablePeerReference
         }
         return ParsedPeerReference(
-            peerID: signingKey.p2pHexString,
-            signingPublicKey: signingKey,
-            encryptionPublicKey: encryptionKey,
-            inviteToken: inviteToken,
-            displayNameHint: nameHint
+            peerID: id.p2pHexString, isPeerCode: isPeerCode, inviteToken: inviteToken, displayNameHint: nameHint
         )
     }
 
     /// Short uppercase fingerprint `XXXX-XXXX` for visual verification.
-    public static func fingerprint(for signingPublicKey: Data) -> String {
-        let hash = p2pSHA256(signingPublicKey)
+    public static func fingerprint(for id: Data) -> String {
+        let hash = p2pSHA256(id)
         let hi = String(format: "%02X%02X", hash[0], hash[1])
         let lo = String(format: "%02X%02X", hash[2], hash[3])
         return "\(hi)-\(lo)"
@@ -87,16 +92,16 @@ extension NodeIdentity {
         return String(peerID.prefix(8)).uppercased()
     }
 
-    /// Deterministic virtual AppleTalk network (10000...64999) for a peer's Ed25519 pubkey.
-    public static func defaultVirtualNetwork(for signingPublicKey: Data) -> UInt16 {
-        let hash = p2pSHA256(Data("aftertalk.net.v1:".utf8) + signingPublicKey)
+    /// Deterministic virtual AppleTalk network (10000...64999) for a 32-byte peer ID.
+    public static func defaultVirtualNetwork(for id: Data) -> UInt16 {
+        let hash = p2pSHA256(Data("aftertalk.net.v1:".utf8) + id)
         let raw = (UInt16(hash[0]) << 8) | UInt16(hash[1])
         return 10000 + (raw % 55000)
     }
 
-    /// Deterministic virtual AppleTalk node ID (1...253) for a peer's Ed25519 pubkey.
-    public static func defaultVirtualNode(for signingPublicKey: Data) -> UInt8 {
-        let hash = p2pSHA256(Data("aftertalk.node.v1:".utf8) + signingPublicKey)
+    /// Deterministic virtual AppleTalk node ID (1...253) for a 32-byte peer ID.
+    public static func defaultVirtualNode(for id: Data) -> UInt8 {
+        let hash = p2pSHA256(Data("aftertalk.node.v1:".utf8) + id)
         return 1 + (hash[0] % 253)
     }
 

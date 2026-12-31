@@ -15,7 +15,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "p2p_status",
-            description: "Inspect host P2P Trusted Peers Ed25519 identity (peer code & fingerprint — never private keys), Nostr relay status, Trusted Peers, pending requests, blocked peers, and optional live online Directory search.",
+            description: "Inspect host P2P Trusted Peers identity (peer code & fingerprint — never private keys), Nostr relay status, Trusted Peers, pending requests, blocked peers, and optional live online Directory search.",
             inputSchema: objSchema(properties: [
                 "include_directory": ["type": "boolean"],
                 "query": ["type": "string"],

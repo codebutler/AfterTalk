@@ -2,12 +2,12 @@
 // AfterTalkDaemon
 //
 // Single-key one-time remote admin pairing (`aftadmin1...` / `aftertalk://admin/...`)
-// and constant-time HMAC-SHA256 + Ed25519 verification with immediate single-use burn.
+// and constant-time HMAC-SHA256 verification with immediate single-use burn.
 //
 // Wire specification:
 // - Key encoding: BIP-173 Bech32 with HRP `"aftadmin"`, carrying a 65-byte payload:
-//     [0]       version = 0x01
-//     [1..32]   daemonPeerID (32-byte raw Ed25519 public key of the daemon host)
+//     [0]       version = 0x02
+//     [1..32]   daemonID (hash of the daemon's public keys, docs/P2P_PROTOCOL.md section 2.1)
 //     [33..64]  oneTimeSecret (32-byte / 256-bit CSPRNG secret)
 // - Invite URI format:
 //     `aftertalk://admin/<aftadmin1...>[?name=<hostName>&relay=<wss://...>]`
@@ -15,14 +15,14 @@
 //     The daemon NEVER stores `oneTimeSecret` on disk — only `SHA256(oneTimeSecret)`
 //     hex + role (`admin` | `read_only`) + expiration timestamp in `daemon.json`.
 // - Pairing proof (frame 3 of the admin handshake, see AdminHandshake.swift):
-//     `HMAC-SHA256(key: SHA256(oneTimeSecret),
-//                  message: clientPublicKey || daemonPublicKey || nonce || sessionTranscript)`
+//     `HMAC-SHA256(key: SHA256(oneTimeSecret), message: clientID || daemonID || transcriptHash)`
 //     The secret itself is never sent. The invite is burned immediately on first valid use.
 
 public import Foundation
 #if !os(WASI)
 public import AppleTalkP2P
 import Crypto
+import HybridCrypto
 #else
 import AppleTalkP2P
 #endif
@@ -30,20 +30,20 @@ import Utilities
 
 // MARK: - Parsed Single-Use Admin Pairing Key (`aftadmin1...`)
 
-/// Decoded single-use `aftadmin1...` pairing key encoding the daemon's authentic
-/// Ed25519 public key (`daemonPeerID`) and a 256-bit `oneTimeSecret`.
+/// Decoded single-use `aftadmin1...` pairing key: the daemon's ID, which is the hash of its public
+/// keys, and a 256-bit `oneTimeSecret`.
 public struct AdminPairingKey: Equatable, Hashable, Sendable {
     /// Bech32 human-readable prefix for single-use admin pairing keys.
     public static let bech32HRP = "aftadmin"
     /// Current binary payload version byte.
-    public static let payloadVersion: UInt8 = 0x01
-    /// Fixed binary payload size: 1 (version) + 32 (daemon Ed25519 pubkey) + 32 (secret) = 65 bytes.
+    public static let payloadVersion: UInt8 = 0x02
+    /// Fixed binary payload size: 1 (version) + 32 (daemon ID) + 32 (secret) = 65 bytes.
     public static let payloadByteCount = 65
 
-    /// Lowercase 64-hex-char Ed25519 public key of the daemon host.
+    /// ``daemonID`` as 64 lowercase hex digits.
     public let daemonPeerID: String
-    /// Raw 32-byte Ed25519 public key of the daemon host.
-    public let daemonPublicKeyBytes: Data
+    /// SHA-256 over the public keys of the daemon host.
+    public let daemonID: Data
     /// 256-bit (32-byte) single-use pairing secret.
     public let oneTimeSecret: Data
     /// Optional friendly host name hint from `aftertalk://admin/...?name=...`.
@@ -52,24 +52,19 @@ public struct AdminPairingKey: Equatable, Hashable, Sendable {
     public let relayHints: [String]
 
     public init(
-        daemonPublicKeyBytes: Data,
+        daemonID: Data,
         oneTimeSecret: Data,
         hostNameHint: String? = nil,
         relayHints: [String] = []
     ) throws {
-        guard daemonPublicKeyBytes.count == 32 else {
-            throw DaemonError.invalidArgument("daemonPublicKeyBytes must be exactly 32 bytes.")
+        guard daemonID.count == 32 else {
+            throw DaemonError.invalidArgument("daemonID must be exactly 32 bytes.")
         }
         guard oneTimeSecret.count == 32 else {
             throw DaemonError.invalidArgument("oneTimeSecret must be exactly 32 bytes.")
         }
-        self.daemonPublicKeyBytes = daemonPublicKeyBytes
-        self.daemonPeerID = daemonPublicKeyBytes.map { byte in
-            let hi = byte >> 4
-            let lo = byte & 0x0F
-            let hex = Array("0123456789abcdef")
-            return "\(hex[Int(hi)])\(hex[Int(lo)])"
-        }.joined()
+        self.daemonID = daemonID
+        self.daemonPeerID = daemonID.p2pHexString
         self.oneTimeSecret = oneTimeSecret
         self.hostNameHint = hostNameHint
         self.relayHints = relayHints
@@ -79,7 +74,7 @@ public struct AdminPairingKey: Equatable, Hashable, Sendable {
     public func encodedKey() -> String {
         var payload = Data(capacity: Self.payloadByteCount)
         payload.append(Self.payloadVersion)
-        payload.append(daemonPublicKeyBytes)
+        payload.append(daemonID)
         payload.append(oneTimeSecret)
         return Bech32.encode(hrp: Self.bech32HRP, data: payload)
     }
@@ -142,10 +137,10 @@ public struct AdminPairingKey: Equatable, Hashable, Sendable {
         guard decoded.data[0] == Self.payloadVersion else {
             throw DaemonError.invalidArgument("Unsupported admin pairing key version \(decoded.data[0]).")
         }
-        let pubKey = decoded.data.subdata(in: 1..<33)
+        let daemonID = decoded.data.subdata(in: 1..<33)
         let secret = decoded.data.subdata(in: 33..<65)
         return try AdminPairingKey(
-            daemonPublicKeyBytes: pubKey,
+            daemonID: daemonID,
             oneTimeSecret: secret,
             hostNameHint: hostNameHint,
             relayHints: relayHints
@@ -153,62 +148,7 @@ public struct AdminPairingKey: Equatable, Hashable, Sendable {
     }
 }
 
-// MARK: - Signed Pairing Request & Response (Sealed Nostr Inbox / Direct Transport)
-
-/// Client-to-daemon pairing proof proving possession of the single-use `oneTimeSecret`
-/// and the client's Ed25519 private key.
-///
-/// The request proves the secret without containing it, so a host that receives the request
-/// cannot pair with it: the proof covers the daemon's key and the handshake transcript.
-public struct AdminPairingRequest: Codable, Equatable, Sendable {
-    public var clientPeerID: String
-    public var clientPublicKeyHex: String
-    public var clientFingerprint: String
-    public var clientLabel: String
-    public var daemonPeerID: String
-    /// 32-byte random nonce bound into the HMAC proof and Ed25519 signature.
-    public var nonce: Data
-    /// RFC 2104 `HMAC-SHA256(key: SHA256(oneTimeSecret), message: clientPubKey || daemonPubKey || nonce || sessionTranscript)`.
-    public var hmacProof: Data
-    /// Ed25519 signature over
-    /// `SHA256("aftertalk-admin-pair-v2" || clientPubKey || daemonPubKey || nonce || hmacProof || sessionTranscript)`.
-    public var signature: Data
-    public var timestamp: Date
-
-    enum CodingKeys: String, CodingKey {
-        case clientPeerID = "client_peer_id"
-        case clientPublicKeyHex = "client_public_key_hex"
-        case clientFingerprint = "client_fingerprint"
-        case clientLabel = "client_label"
-        case daemonPeerID = "daemon_peer_id"
-        case nonce
-        case hmacProof = "hmac_proof"
-        case signature
-        case timestamp
-    }
-
-    public init(
-        clientPeerID: String,
-        clientPublicKeyHex: String,
-        clientFingerprint: String,
-        clientLabel: String,
-        daemonPeerID: String,
-        nonce: Data,
-        hmacProof: Data,
-        signature: Data,
-        timestamp: Date = Date()
-    ) {
-        self.clientPeerID = clientPeerID
-        self.clientPublicKeyHex = clientPublicKeyHex
-        self.clientFingerprint = clientFingerprint
-        self.clientLabel = clientLabel
-        self.daemonPeerID = daemonPeerID
-        self.nonce = nonce
-        self.hmacProof = hmacProof
-        self.signature = signature
-        self.timestamp = timestamp
-    }
-}
+// MARK: - Pairing Result
 
 /// Daemon response returned after accepting (and burning) a single-use pairing request.
 public struct AdminPairingResult: Codable, Equatable, Sendable {
@@ -251,8 +191,6 @@ public enum AdminPairingAuthority {
 
     /// Default invite expiration (10 minutes).
     public static let defaultInviteTTLSeconds: Int = 600
-    /// Domain-separation prefix for Ed25519 pairing transcript signatures.
-    private static let signatureDomain = Data("aftertalk-admin-pair-v2".utf8)
 
     /// Generates a fresh single-use pairing key (`aftadmin1...`) and returns both
     /// the key to display once to the user and the hash-only ``PendingAdminInvite``
@@ -265,14 +203,13 @@ public enum AdminPairingAuthority {
         ttlSeconds: Int = defaultInviteTTLSeconds,
         relayHints: [String] = []
     ) throws -> (pairingKey: AdminPairingKey, pendingInvite: PendingAdminInvite, created: AdminInviteCreated) {
-        let daemonPub = daemonIdentity.signingPublicKey
         let secret = randomBytes(count: 32)
         let secretHashHex = sha256Hex(secret)
         let now = Date()
         let expiresAt = now.addingTimeInterval(TimeInterval(max(30, ttlSeconds)))
 
         let pairingKey = try AdminPairingKey(
-            daemonPublicKeyBytes: daemonPub,
+            daemonID: daemonIdentity.keys.publicKeys.id,
             oneTimeSecret: secret,
             hostNameHint: hostName,
             relayHints: relayHints
@@ -295,120 +232,61 @@ public enum AdminPairingAuthority {
         return (pairingKey, invite, created)
     }
 
-    /// Builds a signed client ``AdminPairingRequest`` proving possession of both the
-    /// one-time pairing secret and the client's Ed25519 identity key.
+    /// Verifies a client's pairing proof against `config.remoteManagement.pendingInvites`,
+    /// **immediately burns** the matched single-use invite, and adds or updates the client in
+    /// `config.remoteManagement.authorizedAdmins`.
     ///
-    /// - Parameter sessionTranscript: Transcript hash of the live admin handshake. It ties the
-    ///   proof to one connection to one daemon. A daemon always verifies with its own.
-    public static func makePairingRequest(
-        clientIdentity: NodeIdentity,
+    /// The admin handshake has already verified that the client holds the keys behind `clientID`.
+    ///
+    /// - Parameter transcriptHash: ``AdminHandshakeCrypto/transcriptHash(hello:challenge:)`` of the
+    ///   connection. It ties the proof to one connection to one daemon.
+    static func verifyAndConsumePairing(
+        clientID: Data,
         clientLabel: String,
-        pairingKey: AdminPairingKey,
-        sessionTranscript: Data = Data()
-    ) throws -> AdminPairingRequest {
-        let nonce = randomBytes(count: 32)
-        let clientPub = clientIdentity.signingPublicKey
-        let hmacProof = computeHMACProof(
-            oneTimeSecret: pairingKey.oneTimeSecret,
-            clientPublicKey: clientPub,
-            daemonPublicKey: pairingKey.daemonPublicKeyBytes,
-            nonce: nonce,
-            sessionTranscript: sessionTranscript
-        )
-        let transcript = signingTranscript(
-            clientPublicKey: clientPub,
-            daemonPublicKey: pairingKey.daemonPublicKeyBytes,
-            nonce: nonce,
-            hmacProof: hmacProof,
-            sessionTranscript: sessionTranscript
-        )
-        let signature = try clientIdentity.sign(transcript)
-        return AdminPairingRequest(
-            clientPeerID: clientIdentity.peerCode,
-            clientPublicKeyHex: clientIdentity.peerID,
-            clientFingerprint: clientIdentity.fingerprint,
-            clientLabel: clientLabel,
-            daemonPeerID: pairingKey.daemonPeerID,
-            nonce: nonce,
-            hmacProof: hmacProof,
-            signature: signature,
-            timestamp: Date()
-        )
-    }
-
-    /// Verifies an incoming ``AdminPairingRequest`` against `config.remoteManagement.pendingInvites`,
-    /// **immediately burns** the matched single-use invite, and adds/updates the client's
-    /// Ed25519 identity in `config.remoteManagement.authorizedAdmins`.
-    public static func verifyAndConsumePairing(
-        request: AdminPairingRequest,
+        pairingProof: Data,
+        transcriptHash: Data,
         daemonIdentity: NodeIdentity,
         config: inout DaemonConfig,
-        sessionTranscript: Data = Data(),
         now: Date = Date()
     ) throws -> AdminPairingResult {
         guard config.remoteManagement.enabled else {
             throw DaemonError.unauthorized("Remote Management is disabled on this daemon.")
         }
-        guard request.daemonPeerID.lowercased() == daemonIdentity.peerID.lowercased() else {
-            throw DaemonError.unauthorized("Pairing request daemonPeerID does not match this host.")
-        }
-        guard request.nonce.count == 32 else {
-            throw DaemonError.unauthorized("Malformed pairing nonce length.")
-        }
-        guard let clientPub = hexToData(request.clientPublicKeyHex), clientPub.count == 32 else {
-            throw DaemonError.unauthorized("Malformed client Ed25519 public key.")
-        }
 
         // Purge expired invites before matching.
         config.remoteManagement.pendingInvites.removeAll { $0.isExpired(at: now) }
 
-        // 1. Verify the RFC 8032 Ed25519 signature proving that the client owns clientPubKey.
-        let transcript = signingTranscript(
-            clientPublicKey: clientPub,
-            daemonPublicKey: daemonIdentity.signingPublicKey,
-            nonce: request.nonce,
-            hmacProof: request.hmacProof,
-            sessionTranscript: sessionTranscript
-        )
-        guard NodeIdentity.verify(signature: request.signature, for: transcript, publicKey: clientPub) else {
-            throw DaemonError.unauthorized("Client Ed25519 signature verification failed.")
-        }
-
-        // 2. Find the invite whose key produces the RFC 2104 proof. The request does not say
-        //    which invite it is for, because that hash is also the HMAC key.
+        // 1. Find the invite whose key produces the RFC 2104 proof. The client does not say which
+        //    invite it is for, because that hash is also the HMAC key.
         guard let matchIdx = config.remoteManagement.pendingInvites.firstIndex(where: { invite in
-            guard let key = hexToData(invite.secretHashHex), key.count == 32 else { return false }
+            guard let secretHash = Data(p2pHexString: invite.secretHashHex), secretHash.count == 32 else { return false }
             return constantTimeEqual(
-                hmacProof(
-                    secretHash: key,
-                    clientPublicKey: clientPub,
-                    daemonPublicKey: daemonIdentity.signingPublicKey,
-                    nonce: request.nonce,
-                    sessionTranscript: sessionTranscript
+                Self.pairingProof(
+                    secretHash: secretHash, clientID: clientID, daemonID: daemonIdentity.keys.publicKeys.id,
+                    transcriptHash: transcriptHash
                 ),
-                request.hmacProof
+                pairingProof
             )
         }) else {
             throw DaemonError.unauthorized("Invalid, expired, or already-used admin pairing key.")
         }
 
-        // 3. Burn the one-time invite immediately before granting authorization.
+        // 2. Burn the one-time invite immediately before granting authorization.
         let consumedInvite = config.remoteManagement.pendingInvites.remove(at: matchIdx)
 
-        // 4. Record (or upgrade) the client in `authorizedAdmins`.
-        let canonicalPeerCode = Bech32.encode(hrp: "aft", data: clientPub)
-        let label = !request.clientLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? request.clientLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 3. Record (or upgrade) the client in `authorizedAdmins`.
+        let canonicalPeerCode = NodeIdentity.peerCode(for: clientID)
+        let label = !clientLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? clientLabel.trimmingCharacters(in: .whitespacesAndNewlines)
             : (!consumedInvite.label.isEmpty ? consumedInvite.label : "Admin Client")
 
         let authorized: AuthorizedAdminKey
         if let existingIdx = config.remoteManagement.authorizedAdmins.firstIndex(where: {
-            $0.peerID.caseInsensitiveCompare(canonicalPeerCode) == .orderedSame
-                || $0.peerID.caseInsensitiveCompare(request.clientPublicKeyHex) == .orderedSame
+            (try? NodeIdentity.parsePeerReference($0.peerID))?.peerID == clientID.p2pHexString
         }) {
             var updated = config.remoteManagement.authorizedAdmins[existingIdx]
             updated.peerID = canonicalPeerCode
-            updated.fingerprint = NodeIdentity.fingerprint(for: clientPub)
+            updated.fingerprint = NodeIdentity.fingerprint(for: clientID)
             updated.label = label
             updated.role = consumedInvite.role
             updated.lastSeenAt = now
@@ -417,7 +295,7 @@ public enum AdminPairingAuthority {
         } else {
             authorized = AuthorizedAdminKey(
                 peerID: canonicalPeerCode,
-                fingerprint: NodeIdentity.fingerprint(for: clientPub),
+                fingerprint: NodeIdentity.fingerprint(for: clientID),
                 label: label,
                 role: consumedInvite.role,
                 addedAt: now,
@@ -435,91 +313,44 @@ public enum AdminPairingAuthority {
         )
     }
 
-    /// Looks up the authorized ``AdminRole`` for a connecting client peer ID (accepting
-    /// either canonical `aft1...` Bech32 peer code, 32-byte `aft1...`, or 64-char hex Ed25519 public key).
+    /// Looks up the authorized ``AdminRole`` of a client by its peer code or peer ID.
     public static func roleForClient(peerID: String, in config: DaemonConfig) -> AdminRole? {
-        func extractSigningHex(_ raw: String) -> String? {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if let ref = try? NodeIdentity.parsePeerReference(trimmed) {
-                return ref.peerID.lowercased()
-            }
-            if let decoded = Bech32.decode(trimmed), decoded.hrp == "aft", decoded.data.count >= 32 {
-                return decoded.data.prefix(32).map { String(format: "%02x", $0) }.joined()
-            }
-            if let bytes = hexToData(trimmed), bytes.count == 32 {
-                return trimmed
-            }
-            return nil
-        }
-
-        let targetLower = peerID.lowercased()
-        let targetHex = extractSigningHex(peerID)
-
-        return config.remoteManagement.authorizedAdmins.first(where: { admin in
-            let storedLower = admin.peerID.lowercased()
-            if storedLower == targetLower { return true }
-            if let targetHex, let storedHex = extractSigningHex(admin.peerID) {
-                return storedHex == targetHex
-            }
-            return false
-        })?.role
+        guard let wanted = try? NodeIdentity.parsePeerReference(peerID).peerID else { return nil }
+        return config.remoteManagement.authorizedAdmins.first {
+            (try? NodeIdentity.parsePeerReference($0.peerID).peerID) == wanted
+        }?.role
     }
 
     /// Computes the pairing proof
-    /// `HMAC-SHA256(key: SHA256(oneTimeSecret), message: clientPub || daemonPub || nonce || sessionTranscript)`
-    /// (RFC 2104).
+    /// `HMAC-SHA256(key: secretHash, message: clientID || daemonID || transcriptHash)` (RFC 2104).
+    /// Every field has 32 bytes.
     ///
-    /// The key is the hash of the secret because that is all the daemon stores, so the client
-    /// never has to send the secret for the daemon to check it.
-    public static func computeHMACProof(
-        oneTimeSecret: Data,
-        clientPublicKey: Data,
-        daemonPublicKey: Data,
-        nonce: Data,
-        sessionTranscript: Data = Data()
-    ) -> Data {
-        hmacProof(
-            secretHash: Data(SHA256.hash(data: oneTimeSecret)),
-            clientPublicKey: clientPublicKey,
-            daemonPublicKey: daemonPublicKey,
-            nonce: nonce,
-            sessionTranscript: sessionTranscript
-        )
+    /// The key is the hash of the one-time secret because that is all the daemon stores, so the
+    /// client never has to send the secret for the daemon to check it.
+    static func pairingProof(secretHash: Data, clientID: Data, daemonID: Data, transcriptHash: Data) -> Data {
+        Data(HMAC<SHA256>.authenticationCode(
+            for: clientID + daemonID + transcriptHash, using: SymmetricKey(data: secretHash)
+        ))
     }
 
-    private static func hmacProof(
-        secretHash: Data,
-        clientPublicKey: Data,
-        daemonPublicKey: Data,
-        nonce: Data,
-        sessionTranscript: Data
-    ) -> Data {
-        // Every field has a fixed length (32 bytes each, transcript 32 or absent).
-        var msg = Data()
-        msg.append(clientPublicKey)
-        msg.append(daemonPublicKey)
-        msg.append(nonce)
-        msg.append(sessionTranscript)
-        let key = SymmetricKey(data: secretHash)
-        let mac = HMAC<SHA256>.authenticationCode(for: msg, using: key)
-        return Data(mac)
+    /// Proof that an offer comes from somebody who holds an invite: the pairing proof with
+    /// `SHA-256("aftertalk.admin-offer.v3" || SDP)` in place of the transcript hash.
+    static func offerProof(secretHash: Data, clientID: Data, daemonID: Data, sdp: String) -> Data {
+        let offerHash = Data(SHA256.hash(data: Data("aftertalk.admin-offer.v3".utf8) + Data(sdp.utf8)))
+        return pairingProof(secretHash: secretHash, clientID: clientID, daemonID: daemonID, transcriptHash: offerHash)
     }
 
-    private static func signingTranscript(
-        clientPublicKey: Data,
-        daemonPublicKey: Data,
-        nonce: Data,
-        hmacProof: Data,
-        sessionTranscript: Data
-    ) -> Data {
-        var payload = Data()
-        payload.append(signatureDomain)
-        payload.append(clientPublicKey)
-        payload.append(daemonPublicKey)
-        payload.append(nonce)
-        payload.append(hmacProof)
-        payload.append(sessionTranscript)
-        return Data(SHA256.hash(data: payload))
+    /// Whether `proof` is the ``offerProof(secretHash:clientID:daemonID:sdp:)`` of an invite that is open.
+    static func isOfferProof(
+        _ proof: Data, clientID: Data, daemonID: Data, sdp: String, in config: DaemonConfig, now: Date = Date()
+    ) -> Bool {
+        config.remoteManagement.enabled && config.remoteManagement.pendingInvites.contains { invite in
+            guard !invite.isExpired(at: now),
+                  let secretHash = Data(p2pHexString: invite.secretHashHex), secretHash.count == 32 else { return false }
+            return constantTimeEqual(
+                offerProof(secretHash: secretHash, clientID: clientID, daemonID: daemonID, sdp: sdp), proof
+            )
+        }
     }
 
     public static func sha256Hex(_ data: Data) -> String {
@@ -529,21 +360,6 @@ public enum AdminPairingAuthority {
     private static func randomBytes(count: Int) -> Data {
         let key = SymmetricKey(size: SymmetricKeySize(bitCount: count * 8))
         return key.withUnsafeBytes { Data($0) }
-    }
-
-    private static func hexToData(_ hex: String) -> Data? {
-        let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.count % 2 == 0, !clean.isEmpty else { return nil }
-        var out = Data()
-        out.reserveCapacity(clean.count / 2)
-        var idx = clean.startIndex
-        while idx < clean.endIndex {
-            let next = clean.index(idx, offsetBy: 2)
-            guard let b = UInt8(clean[idx..<next], radix: 16) else { return nil }
-            out.append(b)
-            idx = next
-        }
-        return out
     }
 }
 

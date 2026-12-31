@@ -308,7 +308,7 @@ struct TransferSafetyTests {
             states["aa"] = state
             return P2PService.directoryStatus(
                 for: DirectoryPeerCard(
-                    peerID: "aa", encryptionPublicKeyHex: "aa", displayName: "A", zoneName: "Z", protocolVersion: version
+                    peerID: "aa", displayName: "A", zoneName: "Z", protocolVersion: version
                 ),
                 snapshot: P2PSnapshot(connectionStates: states),
                 connecting: connecting ? ["aa"] : []

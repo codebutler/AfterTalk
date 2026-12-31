@@ -163,7 +163,7 @@ final class RemoteHostController {
             }
         }
         #if os(WASI)
-        // Delegate live ws:// / wss:// CBOR pairing & mutual Ed25519 RPC to the
+        // Delegate live ws:// / wss:// CBOR pairing & RPC to the
         // browser admin host shim (`admin-boot.js`), which calls back
         // `wasi_gui_admin_apply_live_session` or `wasi_gui_admin_set_error`.
         let port = url.port ?? (scheme == "wss" ? 443 : 80)
@@ -242,7 +242,7 @@ final class RemoteHostController {
         onTrustedHostConnected = nil
     }
 
-    /// Connects to a previously saved remote daemon host via mutual Ed25519 authentication.
+    /// Connects to a previously saved remote daemon host with the saved identity.
     func connectSavedHost(_ host: SavedRemoteHost) {
         #if os(WASI)
         if !host.daemonPeerID.isEmpty,

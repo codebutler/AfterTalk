@@ -432,7 +432,7 @@ extension SettingsScreen {
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
-                        Text(req.direction == .incoming ? "Incoming" : "Outgoing")
+                        Text(req.direction == .incoming ? "Incoming" : req.isWaitingToBeSent ? "Not sent" : "Outgoing")
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
@@ -809,7 +809,9 @@ extension SettingsScreen {
                     )
                 } else {
                     Spacing()
-                    Caption("Waiting for \(req.displayName) to approve your request.")
+                    Caption(req.isWaitingToBeSent
+                        ? "Not sent yet. Looking for this peer's keys on the relays."
+                        : "Waiting for \(req.displayName) to approve your request.")
                     DialogButtonBar(
                         leading: [
                             DialogButton("Cancel Request", minWidth: 118) {

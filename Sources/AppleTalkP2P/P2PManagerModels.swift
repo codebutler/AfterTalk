@@ -83,7 +83,7 @@ public struct P2PSnapshot: Equatable, Sendable {
     public let relayStatuses: [SignalingRelayStatus]
     public let trustedPeers: [TrustedPeerRecord]
     public let incomingRequests: [PendingTrustRequest]
-    public let outgoingRequests: [PendingTrustRequest]
+    public var outgoingRequests: [PendingTrustRequest]
     public let blockedPeers: [BlockedPeerRecord]
     public let directoryPeers: [DirectoryPeerCard]
     public let connectionStates: [String: PeerConnectionState]

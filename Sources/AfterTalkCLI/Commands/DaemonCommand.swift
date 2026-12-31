@@ -105,7 +105,7 @@ struct DaemonCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Bind host for --admin-port (default: 127.0.0.1)")
         var adminBind: String = "127.0.0.1"
 
-        @Option(name: .long, help: "Optional custom path for the daemon's Ed25519 identity JSON file")
+        @Option(name: .long, help: "Optional custom path for the daemon's identity JSON file")
         var identityPath: String?
 
         @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P remote management")
@@ -173,7 +173,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 credentialStore: credentialStore
             )
 
-            // Load or create the daemon's persistent Ed25519 NodeIdentity (co-located with daemon.json when custom)
+            // Load or create the daemon's persistent NodeIdentity (co-located with daemon.json when custom)
             let idURL = resolveIdentityURL(explicit: identityPath, configURL: configURL)
             let daemonIdentity = try NodeIdentity.loadOrCreate(at: idURL)
 
@@ -233,7 +233,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 p2pAdminServer = p2pSrv
             }
 
-            // Optional direct LAN HTTP/HTTPS + WebSocket `/ws` + `/api/v1/transfers/{id}` listener
+            // Optional direct LAN HTTP/HTTPS + WebSocket `/ws` listener
             var lanConfig = daemonConfig.remoteManagement.lanFallback
             // `enabled: false` switches the configured listener off. A listener asked for on the
             // command line opens, but refuses every key until Remote Management is switched on.
@@ -520,7 +520,7 @@ struct DaemonCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Invite validity in seconds (default: 600)")
         var ttl: Int = AdminPairingAuthority.defaultInviteTTLSeconds
 
-        @Option(name: .long, help: "Optional custom path for the daemon's Ed25519 identity JSON file")
+        @Option(name: .long, help: "Optional custom path for the daemon's identity JSON file")
         var identityPath: String?
 
         @Flag(name: .long, help: "Emit machine-readable JSON")
@@ -656,13 +656,13 @@ struct DaemonCommand: AsyncParsableCommand {
             @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
             @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
             @Option(name: .long, help: "Client label shown in Authorized Admin Keys") var label: String = "CLI Client"
-            @Option(name: .long, help: "Path to client Ed25519 identity JSON file") var identityPath: String
+            @Option(name: .long, help: "Path to client identity JSON file") var identityPath: String
 
             func run() async throws {
                 root.globalOptions.configureLogging()
                 let parsedKey = try AdminPairingKey.parse(adminKey)
                 let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
-                let (client, ack): (RemoteAdminClient, AdminDirectHandshakeAck)
+                let (client, ack): (RemoteAdminClient, AdminHandshakeAck)
                 if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let (host, port) = try parseHostPort(endpoint)
                     (client, ack) = try await LocalAdminControlClientConnector.connectAndPair(
@@ -697,7 +697,7 @@ struct DaemonCommand: AsyncParsableCommand {
             @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
             @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
             @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
-            @Option(name: .long, help: "Path to paired client Ed25519 identity JSON file") var identityPath: String
+            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
 
             func run() async throws {
                 root.globalOptions.configureLogging()
@@ -738,7 +738,7 @@ struct DaemonCommand: AsyncParsableCommand {
             @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
             @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
             @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
-            @Option(name: .long, help: "Path to paired client Ed25519 identity JSON file") var identityPath: String
+            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
             @Option(name: .long, help: "Remote folder path to list (defaults to first allowed root)") var path: String?
 
             func run() async throws {
@@ -787,7 +787,7 @@ struct DaemonCommand: AsyncParsableCommand {
             @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
             @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
             @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
-            @Option(name: .long, help: "Path to paired client Ed25519 identity JSON file") var identityPath: String
+            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
 
             func run() async throws {
                 root.globalOptions.configureLogging()
@@ -825,7 +825,7 @@ struct DaemonCommand: AsyncParsableCommand {
             @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
             @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
             @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
-            @Option(name: .long, help: "Path to paired client Ed25519 identity JSON file") var identityPath: String
+            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
 
             func run() async throws {
                 root.globalOptions.configureLogging()
@@ -863,7 +863,7 @@ struct DaemonCommand: AsyncParsableCommand {
             @OptionGroup var root: AFTCommand
             @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
             @Option(name: .long, help: "Direct host:port admin endpoint") var endpoint: String
-            @Option(name: .long, help: "Path to paired client Ed25519 identity JSON file") var identityPath: String
+            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
             @Option(name: .long, help: "AFP server host behind the remote daemon") var afpHost: String = "127.0.0.1"
             @Option(name: .long, help: "AFP server TCP port behind the remote daemon") var afpPort: UInt16 = 548
             @Option(name: .long, help: "Volume name to open") var volume: String
@@ -920,13 +920,13 @@ struct DaemonCommand: AsyncParsableCommand {
             @Option(name: .long, help: "Single-use aftadmin1... pairing key (first-time pairing over WSS)") var pair: String?
             @Option(name: .long, help: "Expected SHA-256 TLS certificate fingerprint for pinning") var tlsFingerprint: String?
             @Option(name: .long, help: "Client label shown in Authorized Admin Keys") var label: String = "LAN CLI Client"
-            @Option(name: .long, help: "Path to client Ed25519 identity JSON file") var identityPath: String
+            @Option(name: .long, help: "Path to client identity JSON file") var identityPath: String
 
             func run() async throws {
                 root.globalOptions.configureLogging()
                 let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
                 let client: RemoteAdminClient
-                let ack: AdminDirectHandshakeAck
+                let ack: AdminHandshakeAck
                 if let keyStr = pair, !keyStr.isEmpty {
                     let parsed = try AdminPairingKey.parse(keyStr)
                     (client, ack) = try await LANWebSocketClientConnector.connectAndPair(
@@ -966,7 +966,7 @@ struct DaemonCommand: AsyncParsableCommand {
             @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
             @Option(name: .long, help: "Direct host:port admin endpoint or ws:// / wss:// URL") var endpoint: String
             @Option(name: .long, help: "Expected SHA-256 TLS fingerprint when endpoint is wss://") var tlsFingerprint: String?
-            @Option(name: .long, help: "Path to paired client Ed25519 identity JSON file") var identityPath: String
+            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
             @Option(name: .long, help: "Remote AFP server host behind the daemon") var afpHost: String = "127.0.0.1"
             @Option(name: .long, help: "Remote AFP server TCP port behind the daemon") var afpPort: UInt16 = 548
             @Option(name: .long, help: "Local loopback port to bind (0 = ephemeral)") var localPort: UInt16 = 0

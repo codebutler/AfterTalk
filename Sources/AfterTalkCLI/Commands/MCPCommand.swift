@@ -81,7 +81,7 @@ struct MCPCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling")
     var relays: String?
 
-    @Option(name: .long, help: "Custom client Ed25519 identity JSON path for --remote / --pair")
+    @Option(name: .long, help: "Custom client identity JSON path for --remote / --pair")
     var identityPath: String?
 
     /// Whether the caller limits which tools may run. The desktop app applies its own MCP settings to

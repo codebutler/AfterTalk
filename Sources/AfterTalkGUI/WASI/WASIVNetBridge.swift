@@ -609,18 +609,12 @@ final class WASIVNetRegistry: @unchecked Sendable {
 /// (`NostrRelayPool` + standard browser `RTCPeerConnection` DataChannels + optional `BroadcastChannel`).
 enum WASIP2PBridge {
     private struct IncomingIdentity: Decodable {
-        let seedHex: String
         let peerID: String
-        let encryptionPublicKeyHex: String
-        let peerCode: String
-        let fingerprint: String
-        let defaultVirtualNetwork: UInt16
     }
 
     private struct IncomingP2PState: Decodable {
         struct Peer: Decodable {
             let peerId: String
-            let encryptionPublicKeyHex: String?
             let displayName: String
             let zoneName: String?
             let transport: String?
@@ -631,7 +625,6 @@ enum WASIP2PBridge {
         }
         struct DirPeer: Decodable {
             let peerID: String
-            let encryptionPublicKeyHex: String
             let displayName: String
             let zoneName: String?
             let note: String?
@@ -658,14 +651,13 @@ enum WASIP2PBridge {
     private struct IncomingInboxPayload: Decodable {
         let kind: String
         let fromPeerID: String
-        let fromEncryptionPublicKeyHex: String
         let displayName: String?
         let zoneName: String?
         let note: String?
         let inviteToken: String?
         let viaDirectory: Bool?
         let protocolVersion: Int?
-        let isAuthenticated: Bool?
+        let isFresh: Bool?
     }
 
     private static func encodeConfigJSON(
@@ -675,7 +667,7 @@ enum WASIP2PBridge {
         visibility: String,
         services: [String],
         relays: [String],
-        trustedPeers: [(peerID: String, encPubHex: String, displayName: String)]? = nil
+        trustedPeers: [(peerID: String, displayName: String)]? = nil
     ) -> [UInt8] {
         var obj: [String: Any] = [
             "displayName": displayName,
@@ -689,7 +681,6 @@ enum WASIP2PBridge {
             obj["trustedPeers"] = trustedPeers.map {
                 [
                     "peerID": $0.peerID,
-                    "encryptionPublicKeyHex": $0.encPubHex,
                     "displayName": $0.displayName,
                 ]
             }
@@ -820,14 +811,7 @@ enum WASIP2PBridge {
               let decoded = try? JSONDecoder().decode(IncomingIdentity.self, from: data) else {
             return
         }
-        NodeIdentity.configureHostIdentity(
-            seedHex: decoded.seedHex,
-            peerID: decoded.peerID,
-            encryptionPublicKeyHex: decoded.encryptionPublicKeyHex,
-            peerCode: decoded.peerCode,
-            fingerprint: decoded.fingerprint,
-            defaultVirtualNetwork: decoded.defaultVirtualNetwork
-        )
+        NodeIdentity.hostInjectedIdentity = NodeIdentity(peerID: decoded.peerID)
     }
 
     static func handleStateJSON(_ json: String) {
@@ -839,7 +823,6 @@ enum WASIP2PBridge {
         let mappedPeers = (decoded.peers ?? []).map { p in
             WASIBrowserPeerInfo(
                 peerID: p.peerId,
-                encryptionPublicKeyHex: p.encryptionPublicKeyHex ?? "",
                 displayName: p.displayName,
                 zoneName: p.zoneName ?? "AfterTalk",
                 transport: p.transport ?? "webrtc",
@@ -852,7 +835,6 @@ enum WASIP2PBridge {
         let mappedDir = (decoded.directoryPeers ?? []).map { d in
             DirectoryPeerCard(
                 peerID: d.peerID,
-                encryptionPublicKeyHex: d.encryptionPublicKeyHex,
                 displayName: d.displayName,
                 zoneName: d.zoneName ?? "",
                 note: d.note ?? "",
@@ -896,14 +878,13 @@ enum WASIP2PBridge {
         let msg = WASIIncomingInboxMessage(
             kind: decoded.kind,
             fromPeerID: decoded.fromPeerID,
-            fromEncryptionPublicKeyHex: decoded.fromEncryptionPublicKeyHex,
             displayName: decoded.displayName ?? "",
             zoneName: decoded.zoneName ?? "",
             note: decoded.note ?? "",
             inviteToken: decoded.inviteToken,
             viaDirectory: decoded.viaDirectory == true,
             protocolVersion: decoded.protocolVersion ?? P2PProtocol.version,
-            isAuthenticated: decoded.isAuthenticated == true
+            isFresh: decoded.isFresh == true
         )
         Task {
             await mgr.applyBrowserInboxMessage(msg)

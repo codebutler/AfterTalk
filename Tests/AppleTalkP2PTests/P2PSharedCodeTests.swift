@@ -20,14 +20,14 @@ struct P2PSharedCodeTests {
         let identity = try NodeIdentity(seed: Data(repeating: 7, count: 32))
         let full = try NodeIdentity.parsePeerReference("  \(identity.peerCode)\n")
         #expect(full.peerID == identity.peerID)
-        #expect(full.encryptionPublicKey == identity.encryptionPublicKey)
+        #expect(full.isPeerCode)
         #expect(full.inviteToken == nil)
 
-        let signingOnly = Bech32.encode(hrp: "aft", data: identity.signingPublicKey)
-        for reference in [signingOnly, identity.peerID, identity.peerID.uppercased(), "aftertalk://\(identity.peerID)"] {
+        // An ID alone is not enough to reach a peer that is not in the Directory.
+        for reference in [identity.peerID, identity.peerID.uppercased(), "aftertalk://\(identity.peerID)"] {
             let parsed = try NodeIdentity.parsePeerReference(reference)
             #expect(parsed.peerID == identity.peerID)
-            #expect(parsed.encryptionPublicKey == nil)
+            #expect(!parsed.isPeerCode)
         }
 
         let invite = try NodeIdentity.parsePeerReference(identity.inviteURI(token: "tok", displayName: "Eva & Söhne"))
@@ -35,9 +35,11 @@ struct P2PSharedCodeTests {
         #expect(invite.inviteToken == "tok")
         #expect(invite.displayNameHint == "Eva & Söhne")
 
-        let wrongLength = Bech32.encode(hrp: "aft", data: Data(repeating: 1, count: 33))
-        let otherPrefix = Bech32.encode(hrp: "npub", data: identity.signingPublicKey)
-        for reference in ["", "  ", "aft1", "aftertalk://", wrongLength, otherPrefix, String(identity.peerID.dropLast())] {
+        // Codes from before version 4 hold one or two public keys, 32 or 64 bytes.
+        let codes = [Data(repeating: 1, count: 32), Data(repeating: 1, count: 64), Data([2]) + Data(repeating: 1, count: 32)]
+            .map { Bech32.encode(hrp: "aft", data: $0) }
+        let otherPrefix = Bech32.encode(hrp: "npub", data: Data([1]) + Data(repeating: 1, count: 32))
+        for reference in codes + ["", "  ", "aft1", "aftertalk://", otherPrefix, String(identity.peerID.dropLast())] {
             #expect(throws: P2PIdentityError.self) { try NodeIdentity.parsePeerReference(reference) }
         }
     }

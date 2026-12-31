@@ -109,7 +109,7 @@ public enum MCPResourceRegistrar {
                 name: "p2p-state",
                 uri: "aftertalk://p2p/state",
                 title: "P2P Trusted Peers State",
-                description: "Local Ed25519 peer code/fingerprint, visibility, trusted peers, pending requests, and directory cache.",
+                description: "Local peer code/fingerprint, visibility, trusted peers, pending requests, and directory cache.",
                 mimeType: "application/json"
             )) { _ in
                 let val = try await backend.p2pStatus(includeDirectory: true, query: nil, accessFilter: nil)
