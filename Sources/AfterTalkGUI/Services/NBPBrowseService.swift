@@ -284,9 +284,8 @@ final class NBPBrowseService {
             return a.interface < b.interface
         }
 
-        // 2b. The printers that the Chooser can print to: those that speak PAP. Color StyleWriters speak
-        // GrayShare on ADSP. The Network Map shows them too.
-        let rawPrinters = allRaw.filter { ClassicPrinterType.from(nbpType: $0.type)?.transport == .pap }
+        // 2b. The printers that AfterTalk has a driver for. The Network Map shows the others too.
+        let rawPrinters = allRaw.filter { PrinterDrivers.driver(forNBPType: $0.type) != nil }
         var bridgedPrinters: [String: DiscoveredServer] = [:]
         for printer in rawPrinters {
             let bridgeKey = "\(printer.object.lowercased()):\(printer.type.lowercased())@\(printer.network).\(printer.node).\(printer.socket)"

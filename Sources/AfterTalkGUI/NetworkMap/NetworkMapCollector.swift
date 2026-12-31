@@ -289,7 +289,6 @@ struct NetworkMapCollector {
     // MARK: - AppleTalk Services
 
     private mutating func nbpEntities(hubAddress: String?) -> [NetworkMapNBPEntityInput] {
-        let printerIDs = Set(app.chooserPrinters.printers.map(\.id))
         let afpIDs = Set(app.discovery.nbpServers.map(\.id))
         // AfterTalk's own services must not appear as another computer.
         let ownNodes = Set([hubAddress, app.printSharingService.boundAddress, app.macIPGatewayService.boundAddress]
@@ -316,7 +315,7 @@ struct NetworkMapCollector {
                 socket: entry.socket,
                 interfaceName: interface,
                 isAFP: isAFP || afpIDs.contains(entry.id) || entry.type.caseInsensitiveCompare("AFPServer") == .orderedSame,
-                isPrinter: isPrinter || printerIDs.contains(entry.id),
+                isPrinter: isPrinter || ClassicPrinterType.from(nbpType: entry.type) != nil,
                 osVersion: hint?.osVersion,
                 machineType: hint?.machineType,
                 papProduct: app.laserWriterUtility.selectedPrinterID == entry.id && papProduct?.isEmpty == false

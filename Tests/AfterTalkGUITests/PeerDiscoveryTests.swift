@@ -1,11 +1,12 @@
 // PeerDiscoveryTests.swift
 // AfterTalkGUITests
 //
-// The file servers of connected peers in the Chooser (docs/P2P_PROTOCOL.md §7.2).
+// The file servers and printers in the Chooser, also those of connected peers (docs/P2P_PROTOCOL.md §7.2).
 
 import AFPSession
 import AppleTalkCore
 import Foundation
+import PAPProtocol
 import Testing
 @testable import AfterTalkGUI
 @testable import AppleTalkP2P
@@ -41,6 +42,11 @@ struct PeerDiscoveryTests {
         }
         browser.recomputePublished()
         #expect(browser.laserWriters.map(\.object) == ["DeskWriter", "ImageWriter", "LaserWriter", "LQ"])
+        PrinterDrivers.$registered.withValue(PrinterDrivers.registered + [OtherDriver()]) {
+            browser.recomputePublished()
+        }
+        #expect(browser.laserWriters.count == 5)
+        #expect(browser.laserWriters.contains { $0.type == "StyleWriter1200" }, "A new driver adds its printers")
         #expect(browser.allEntries.count == 6, "The Network Map shows them all")
     }
 
@@ -181,4 +187,15 @@ struct PeerDiscoveryTests {
         #expect(!service.canMount(.etherTalk(interface: PeerAppleTalkNode.interface, address: address)))
     }
     #endif
+}
+
+/// A driver for one more kind of printer.
+private struct OtherDriver: PrinterDriver {
+    func supports(nbpType: String) -> Bool { nbpType == "StyleWriter1200" }
+    func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data { Data() }
+    func status(of printer: AppleTalkAddress, over link: PrinterLink) async throws -> PrinterStatus { .init(text: "") }
+    func send(
+        _ job: Data, to printer: AppleTalkAddress, over link: PrinterLink,
+        status: (@Sendable (String) -> Void)?, progress: (@Sendable (Int, Int) -> Void)?
+    ) async throws {}
 }

@@ -135,16 +135,17 @@ struct PrintCommand: AsyncParsableCommand {
                 return
             }
 
-            let pap = PAPClient(io: client.io, localSocket: client.socket)
             for tuple in printers {
                 let sls = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
                 let statusText: String
-                if ClassicPrinterType.from(nbpType: tuple.type)?.transport != .pap {
-                    statusText = "(only for Macs with its driver)"
-                } else if let status = try? await pap.getStatus(at: sls) {
-                    statusText = status.isEmpty ? "(ready)" : status.sanitizedForDisplay()
+                if let driver = PrinterDrivers.driver(forNBPType: tuple.type) {
+                    if let status = try? await driver.status(of: sls, over: PrinterLink(client)).text {
+                        statusText = status.isEmpty ? "(ready)" : status.sanitizedForDisplay()
+                    } else {
+                        statusText = "(status unavailable)"
+                    }
                 } else {
-                    statusText = "(status unavailable)"
+                    statusText = "(only for Macs with its driver)"
                 }
                 let zoneLabel = tuple.zone == "*" ? "" : "@\(tuple.zone.sanitizedForDisplay())"
                 print("\(tuple.object.sanitizedForDisplay()):\(tuple.type.sanitizedForDisplay())\(zoneLabel) (\(sls.network).\(sls.node).\(sls.socket)) — \(statusText)")
@@ -240,9 +241,7 @@ struct PrintCommand: AsyncParsableCommand {
                     client: client
                 )
 
-                try PrintOutputBackend.requirePAP(resolvedType)
-                let pap = PAPClient(io: client.io, localSocket: client.socket)
-                let status = try await pap.getStatus(at: sls)
+                let status = try await PrinterDrivers.driver(for: resolvedType).status(of: sls, over: PrinterLink(client)).text
                 print("\(name.sanitizedForDisplay()) [\(resolvedType.displayName)] (\(sls.network).\(sls.node).\(sls.socket)): \(status.sanitizedForDisplay())")
             }
         }
@@ -295,19 +294,16 @@ struct PrintCommand: AsyncParsableCommand {
                     client: client
                 )
 
-                let payload = try await PrintOutputBackend.prepareJobAsync(
-                    from: fileURL,
-                    for: resolvedType,
-                    colorMode: color
-                )
+                let driver = try PrinterDrivers.driver(for: resolvedType)
+                let payload = try await driver.makeJob(from: fileURL, for: resolvedType, color: color)
 
                 print("Sending \(fileURL.lastPathComponent) (\(payload.count) bytes, \(resolvedType.displayName)) to \(name.sanitizedForDisplay()) (\(sls.network).\(sls.node).\(sls.socket))...")
 
-                let pap = PAPClient(io: client.io, localSocket: client.socket)
-                try await pap.sendJob(
+                try await driver.send(
                     payload,
                     to: sls,
-                    statusHandler: { status in
+                    over: PrinterLink(client),
+                    status: { status in
                         if !status.isEmpty {
                             print("Printer status: \(status.sanitizedForDisplay())")
                         }

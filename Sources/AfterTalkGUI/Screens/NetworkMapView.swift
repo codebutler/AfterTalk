@@ -2300,8 +2300,8 @@ struct NetworkMapView: Screen {
             if node.kind == .hub {
                 return ("PAP Print Server", "Virtual LaserWriter & CUPS Bridge Active")
             }
-            let types = (node.rawServiceNames).compactMap(ClassicPrinterType.from(nbpType:))
-            if !types.isEmpty, types.allSatisfy({ $0.transport != .pap }) {
+            let types = node.rawServiceNames.filter { ClassicPrinterType.from(nbpType: $0) != nil }
+            if !types.isEmpty, types.allSatisfy({ PrinterDrivers.driver(forNBPType: $0) == nil }) {
                 return ("AppleTalk Printer", "Only for Macs with its driver")
             }
             return ("PAP Printing", "AppleTalk Printer, Ready via PAP")

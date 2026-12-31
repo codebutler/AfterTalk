@@ -104,9 +104,13 @@ extension AppState {
             chooserPrinters.chooseAndPrintFile()
             return
         }
-        if let type = printerType(of: node), type.transport != .pap {
-            showError(title: "Cannot Print", message: "\(PrintBackendError.printerNotSupported(type))")
-            return
+        if let type = printerType(of: node) {
+            do {
+                _ = try PrinterDrivers.driver(for: type)
+            } catch {
+                showError(title: "Cannot Print", message: "\(error)")
+                return
+            }
         }
         openPrintersWindow()
     }

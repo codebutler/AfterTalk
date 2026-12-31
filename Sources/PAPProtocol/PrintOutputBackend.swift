@@ -111,7 +111,7 @@ public enum PrintBackendError: Error, Sendable, Equatable, CustomStringConvertib
         case .unsupportedInputFormat(let detail):
             return "Cannot print this file: \(detail)"
         case .printerNotSupported(let type):
-            return "AfterTalk cannot print to a \(type.displayName). Only a Mac with the printer's own driver can."
+            return "AfterTalk has no driver for a \(type.displayName). Only a Mac with the printer's own driver can print to it."
         case .originalKept(let reason, let path):
             // The reason may be the output of `lp` or `gs`, with or without a full stop.
             return "\(reason)\(reason.hasSuffix(".") ? "" : ".") The original was kept as \(path)"
@@ -692,7 +692,7 @@ public enum PrintOutputBackend {
         for printerType: ClassicPrinterType,
         colorMode: Bool = false
     ) throws -> Data {
-        try requirePAP(printerType)
+        guard printerType.transport == .pap else { throw PrintBackendError.printerNotSupported(printerType) }
         if printerType == .laserWriter {
             return try preparePostScript(from: fileURL)
         }
@@ -745,15 +745,6 @@ public enum PrintOutputBackend {
         case .laserWriter:
             return wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
         }
-    }
-
-    /// Throws ``PrintBackendError/printerNotSupported(_:)`` for a printer that takes no jobs over PAP.
-    ///
-    /// These are the Color StyleWriters that a Mac shares. They listen for ADSP connections and take a
-    /// QuickDraw spool file, which only the printer's own driver writes (`Printer Share` 1.1.3 `CODE 12`
-    /// and `13`, `docs/reverse-engineering/05-printers.md` §4). A PAP `OpenConn` gets no answer from them.
-    public static func requirePAP(_ printerType: ClassicPrinterType) throws {
-        guard printerType.transport == .pap else { throw PrintBackendError.printerNotSupported(printerType) }
     }
 
     /// File name extensions treated as raster images.

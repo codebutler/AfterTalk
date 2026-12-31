@@ -89,8 +89,9 @@ final class ChooserPrinters {
             let io = PlatformBridge.makeAppleTalkDatagramIO(interface: iface, replySocket: 0x24, useXPC: useXPC)
 
             do {
+                let driver = try PrinterDrivers.driver(forPrinter: printer.type)
                 let reported = try await withAppleTalkClient(io, interface: iface, replySocket: 0x24, setup: Self.setup) {
-                    try await PAPClient(io: $0.io, localSocket: $0.socket).getStatus(at: sls)
+                    try await driver.status(of: sls, over: PrinterLink($0)).text
                 }
                 guard !Task.isCancelled, self.selectedID == targetID else { return }
                 self.status = reported.isEmpty ? "Ready" : reported
@@ -148,9 +149,11 @@ final class ChooserPrinters {
                 fileRead?()
                 return
             }
+            let driver: any PrinterDriver
             let jobData: Data
             do {
-                jobData = try await PrintOutputBackend.prepareJobAsync(from: fileURL, for: printerType)
+                driver = try PrinterDrivers.driver(forPrinter: printer.type)
+                jobData = try await driver.makeJob(from: fileURL, for: printerType, color: false)
                 fileRead?()
             } catch {
                 fileRead?()
@@ -165,11 +168,11 @@ final class ChooserPrinters {
             do {
                 self.jobStatus = "Connecting to \(printerName)..."
                 try await withAppleTalkClient(io, interface: iface, replySocket: 0x25, setup: Self.setup) { client in
-                    let pap = PAPClient(io: client.io, localSocket: client.socket)
-                    try await pap.sendJob(
+                    try await driver.send(
                         jobData,
                         to: sls,
-                        statusHandler: { [weak self] reported in
+                        over: PrinterLink(client),
+                        status: { [weak self] reported in
                             guard !reported.isEmpty else { return }
                             Task { @MainActor [weak self] in
                                 self?.status = reported

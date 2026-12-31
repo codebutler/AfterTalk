@@ -45,6 +45,12 @@ struct NetworkMapCollectorTests {
         #expect(collect().nbpEntities.map(\.type) == ["AFPServer", "Workstation"])
     }
 
+    @Test("A Color StyleWriter is a printer on the map, although the Chooser leaves it out")
+    func styleWriter() {
+        app.discovery.nbp.allEntries = [entity("Inkjet", "ColorStyleWriter2400", network: 100, node: 9)]
+        #expect(collect().nbpEntities.map(\.isPrinter) == [true])
+    }
+
     @Test("Only connected peers are shown, with their own services on them and routed zones")
     func peers() {
         app.discovery.nbp.allEntries = [
