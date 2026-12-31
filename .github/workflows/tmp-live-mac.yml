@@ -11,19 +11,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [files, demo]
+        part: [pr-preview/pr-518, '']
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Get the preview build and a browser
         run: |
           git fetch -q --depth 1 origin gh-pages
-          mkdir -p /tmp/site && git archive FETCH_HEAD:pr-preview/pr-518 demo | tar -x -C /tmp/site
+          mkdir -p /tmp/site && git archive FETCH_HEAD:${{ matrix.part }} demo | tar -x -C /tmp/site
           mkdir -p /tmp/pw && npm --prefix /tmp/pw install --no-audit --no-fund playwright >/dev/null
           /tmp/pw/node_modules/.bin/playwright install --with-deps chromium >/dev/null
           echo "CHROME_PATH=$(NODE_PATH=/tmp/pw/node_modules node -p "require('playwright').chromium.executablePath()")" >> "$GITHUB_ENV"
-      - if: matrix.part == 'files'
-        run: node scripts/wasm/demo/tmp-live-mac.mjs /tmp/site/demo
-      - if: matrix.part == 'demo'
+      - name: Run
         run: |
-          timeout 600 node scripts/wasm/demo/verify-demo.mjs /tmp/site/demo /tmp/shots > /tmp/o.log 2>&1; rc=$?
+          timeout 600 node scripts/wasm/demo/verify-demo.mjs /tmp/site/demo /tmp/shots > /tmp/o.log 2>&1 && rc=0 || rc=$?
           echo "::notice title=verify-demo::rc=$rc%0A$(grep -E '==>|rror' /tmp/o.log | cut -c1-260 | tail -25 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
