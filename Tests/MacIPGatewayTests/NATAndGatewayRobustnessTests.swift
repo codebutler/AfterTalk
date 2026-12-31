@@ -625,7 +625,7 @@ struct NATAndGatewayRobustnessTests {
         await gateway.stop()
     }
 
-    @Test("A fragmented datagram between two Macs arrives as fragments that fit DDP")
+    @Test("A fragmented datagram between two Macs arrives as fragments within the MTU")
     func fragmentsBetweenMacs() async throws {
         let io = TestIO()
         let gateway = MacIPGateway(io: io, interface: "test", localAddress: Self.address)
@@ -647,7 +647,7 @@ struct NATAndGatewayRobustnessTests {
             await io.receive(from: 20, type: MacIPConstants.ddpProtocolIP, fragment)
         }
         let delivered = try await io.payloads(to: 21, type: MacIPConstants.ddpProtocolIP, count: 4).dropFirst()
-        #expect(delivered.allSatisfy { $0.count <= MacIPMTU.maxDDPPayload })
+        #expect(delivered.allSatisfy { $0.count <= MacIPMTU.defaultMTU })
         var reassembler = IPv4Reassembler()
         let complete = delivered.compactMap { IPv4Packet.parse($0, validateChecksum: true).flatMap { reassembler.process($0) } }
         #expect(complete.map(\.payload) == [payload])

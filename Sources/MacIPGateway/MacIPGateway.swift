@@ -876,8 +876,9 @@ public actor MacIPGateway {
         if packet.destination != configuration.gatewayIP,
            configuration.subnet.isUsableHost(packet.destination),
            let peer = leases.resolve(ip: packet.destination) {
-            // A packet put together from fragments has to be split again to fit DDP.
-            for fragment in packet.fragment(mtu: MacIPMTU.maxDDPPayload) {
+            // A packet put together from fragments has to be split again. One that came whole is
+            // passed on whole: it fits DDP, also when it is longer than the MTU for our own packets.
+            for fragment in packet.fragment(mtu: parsed.isFragmented ? configuration.mtu : MacIPMTU.maxDDPPayload) {
                 await deliverIPv4ToAppleTalk(
                     ipv4Data: fragment,
                     destinationIP: packet.destination,
