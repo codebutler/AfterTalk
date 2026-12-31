@@ -1270,7 +1270,7 @@ public actor AFPClient {
                 guard allItems.count < Self.maximumEntries else {
                     throw AFPError.protocolError("The server lists more than \(Self.maximumEntries) items in one folder")
                 }
-                let cmd = AFPCommandBuilder.enumerateExt2(
+                let cmd = try AFPCommandBuilder.enumerateExt2(
                     volumeID: volumeID,
                     directoryID: directoryID,
                     fileBitmap: fileBitmap,
@@ -1307,7 +1307,7 @@ public actor AFPClient {
             // AFP 3.0: FPEnumerateExt with 16-bit StartIndex and 2-byte StructSize entries.
             var currentIndex = startIndex
             while allItems.count < Int(UInt16.max) {
-                let cmd = AFPCommandBuilder.enumerateExt(
+                let cmd = try AFPCommandBuilder.enumerateExt(
                     volumeID: volumeID,
                     directoryID: directoryID,
                     fileBitmap: fileBitmap,
@@ -1351,7 +1351,7 @@ public actor AFPClient {
             ? AFPConstants.aspEnumerateMaxReplySize
             : AFPConstants.enumerateMaxReplySize
         while allItems.count < Int(UInt16.max) {
-            let cmd = AFPCommandBuilder.enumerate(
+            let cmd = try AFPCommandBuilder.enumerate(
                 volumeID: volumeID,
                 directoryID: directoryID,
                 fileBitmap: fileBitmap,
@@ -1410,7 +1410,7 @@ public actor AFPClient {
     ) async throws -> AFPFileInfo {
         let fileBitmap = preferredFileBitmap
         let dirBitmap = preferredDirectoryBitmap
-        let cmd = AFPCommandBuilder.getFileDirParams(
+        let cmd = try AFPCommandBuilder.getFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
             fileBitmap: fileBitmap,
@@ -1448,7 +1448,7 @@ public actor AFPClient {
             return
         }
 
-        let cmd = AFPCommandBuilder.setFileDirParams(
+        let cmd = try AFPCommandBuilder.setFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
             path: path,
@@ -1476,7 +1476,7 @@ public actor AFPClient {
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
 
-        let cmd = AFPCommandBuilder.setAttributes(
+        let cmd = try AFPCommandBuilder.setAttributes(
             volumeID: volumeID,
             directoryID: directoryID,
             path: path,
@@ -1498,7 +1498,7 @@ public actor AFPClient {
     ) async throws -> UInt32 {
         guard !readOnly else { throw AFPError.readOnlyMode }
 
-        let cmd = AFPCommandBuilder.createDirectory(
+        let cmd = try AFPCommandBuilder.createDirectory(
             volumeID: volumeID,
             directoryID: directoryID,
             name: name,
@@ -1531,7 +1531,7 @@ public actor AFPClient {
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
 
-        let cmd = AFPCommandBuilder.createFile(
+        let cmd = try AFPCommandBuilder.createFile(
             volumeID: volumeID,
             directoryID: directoryID,
             name: name,
@@ -1551,7 +1551,7 @@ public actor AFPClient {
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
 
-        let cmd = AFPCommandBuilder.delete(
+        let cmd = try AFPCommandBuilder.delete(
             volumeID: volumeID,
             directoryID: directoryID,
             path: path,
@@ -1571,7 +1571,7 @@ public actor AFPClient {
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
 
-        let cmd = AFPCommandBuilder.rename(
+        let cmd = try AFPCommandBuilder.rename(
             volumeID: volumeID,
             directoryID: directoryID,
             oldPath: oldPath,
@@ -1594,7 +1594,7 @@ public actor AFPClient {
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
 
-        let cmd = AFPCommandBuilder.moveAndRename(
+        let cmd = try AFPCommandBuilder.moveAndRename(
             volumeID: volumeID,
             sourceDirectoryID: sourceDirectoryID,
             destDirectoryID: destDirectoryID,
@@ -1623,7 +1623,7 @@ public actor AFPClient {
             throw AFPError.readOnlyMode
         }
 
-        let cmd = AFPCommandBuilder.openFork(
+        let cmd = try AFPCommandBuilder.openFork(
             volumeID: volumeID,
             directoryID: directoryID,
             path: path,
@@ -2033,7 +2033,7 @@ public actor AFPClient {
         path: String
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
-        let cmd = AFPCommandBuilder.addAPPL(
+        let cmd = try AFPCommandBuilder.addAPPL(
             dtRefNum: dtRefNum,
             directoryID: directoryID,
             creator: creator,
@@ -2053,7 +2053,7 @@ public actor AFPClient {
         path: String
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
-        let cmd = AFPCommandBuilder.removeAPPL(
+        let cmd = try AFPCommandBuilder.removeAPPL(
             dtRefNum: dtRefNum,
             directoryID: directoryID,
             creator: creator,
@@ -2115,7 +2115,7 @@ public actor AFPClient {
         comment: String
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
-        let cmd = AFPCommandBuilder.addComment(
+        let cmd = try AFPCommandBuilder.addComment(
             dtRefNum: dtRefNum,
             directoryID: directoryID,
             path: path,
@@ -2133,7 +2133,7 @@ public actor AFPClient {
         path: String
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
-        let cmd = AFPCommandBuilder.removeComment(
+        let cmd = try AFPCommandBuilder.removeComment(
             dtRefNum: dtRefNum,
             directoryID: directoryID,
             path: path
@@ -2150,7 +2150,7 @@ public actor AFPClient {
         directoryID: UInt32,
         path: String
     ) async throws -> String? {
-        let cmd = AFPCommandBuilder.getComment(
+        let cmd = try AFPCommandBuilder.getComment(
             dtRefNum: dtRefNum,
             directoryID: directoryID,
             path: path

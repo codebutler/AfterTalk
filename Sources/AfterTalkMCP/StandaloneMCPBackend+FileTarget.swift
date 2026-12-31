@@ -859,9 +859,9 @@ extension StandaloneMCPBackend {
     private func afpTreeSize(client: AFPClient, volumeID: UInt16, directoryID: UInt32) async throws -> Int64 {
         var total: Int64 = 0
         for item in try await client.enumerate(volumeID: volumeID, directoryID: directoryID) {
-            total += item.isDirectory
+            total = total.saturatingAdd(item.isDirectory
                 ? try await afpTreeSize(client: client, volumeID: volumeID, directoryID: item.nodeID)
-                : item.dataForkLength + item.resourceForkLength
+                : item.dataForkLength.saturatingAdd(item.resourceForkLength))
         }
         return total
     }

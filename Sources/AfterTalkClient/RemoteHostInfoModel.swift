@@ -647,8 +647,8 @@ public enum FinderSystemInfoParser: Sendable {
         case .uint32(let v): return UInt64(v)
         case .int32(let v): return v >= 0 ? UInt64(v) : nil
         case .int16(let v): return v >= 0 ? UInt64(v) : nil
-        case .float64(let d): return (d.isFinite && d >= 0) ? UInt64(d) : nil
-        case .float32(let f): return (f.isFinite && f >= 0) ? UInt64(f) : nil
+        case .float64(let d): return UInt64(exactly: d.rounded(.towardZero))
+        case .float32(let f): return UInt64(exactly: f.rounded(.towardZero))
         default: return nil
         }
     }

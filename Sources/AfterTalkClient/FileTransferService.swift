@@ -201,9 +201,7 @@ public actor FileTransferService {
         )
         // Close on every path, including a thrown error or cancellation: a
         // leaked fork reference stays open on the server until the session ends.
-        defer {
-            Task { [client] in try? await client.closeFork(forkRef) }
-        }
+        defer { await closeFork(forkRef) }
 
         var transferred: Int64 = 0
         while transferred < expectedLength {
@@ -315,9 +313,7 @@ public actor FileTransferService {
                 resourceFork: false,
                 accessMode: .readWrite
             )
-            defer {
-                Task { [client] in try? await client.closeFork(forkRef) }
-            }
+            defer { await closeFork(forkRef) }
 
             let input = try FileHandle(forReadingFrom: source)
             defer { try? input.close() }
@@ -453,9 +449,7 @@ public actor FileTransferService {
             resourceFork: true,
             accessMode: .readWrite
         )
-        defer {
-            Task { [client] in try? await client.closeFork(forkRef) }
-        }
+        defer { await closeFork(forkRef) }
 
         let writeChunk = await writeChunkSize()
         var offset = 0
@@ -475,6 +469,12 @@ public actor FileTransferService {
         }
 
         try await client.flushFork(forkRef)
+    }
+
+    /// Closes the fork before the transfer returns, also a cancelled one: the caller may delete the partial file, which
+    /// a server refuses while a fork is open.
+    private func closeFork(_ forkRef: UInt16) async {
+        await Task { [client] in try? await client.closeFork(forkRef) }.value
     }
 
     private func remoteExists(volumeID: UInt16, directoryID: UInt32, name: String) async -> Bool {

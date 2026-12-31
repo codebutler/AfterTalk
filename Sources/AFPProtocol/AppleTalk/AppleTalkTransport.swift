@@ -86,6 +86,8 @@ public actor AppleTalkTransport: AFPTransport {
         lost = true
         let handler = lossHandler
         lossHandler = nil
+        // A command still waiting for its reply gives up at its next retry.
+        if let aspClient { Task { await aspClient.markSessionEnded() } }
         handler?(loss)
     }
 
@@ -297,33 +299,13 @@ public actor AppleTalkTransport: AFPTransport {
         }
     }
 
+    /// Same as ``close()``, whether or not a session was opened: a connect that failed holds the network interface,
+    /// and so does one that only asked for the server's status. `connect()` opens everything again.
+    ///
+    /// Unlike DSI, ASP needs no new connection between GetStatus and OpenSess (Inside AppleTalk, 2nd Ed., Ch. 11,
+    /// p. 11-29), so `AFPClient` does not call this between them.
     public func disconnect() async {
-        // For AppleTalk, disconnect() before session is opened is a no-op unless the
-        // session was already marked lost (DSI needs reconnect after GetStatus, whereas
-        // AppleTalk keeps its bound socket across GetStatus -> OpenSess).
-        guard hasSession || lost else { return }
-
-        // Per Inside AppleTalk, 2nd Ed., Ch. 11 ("Closing an ASP Session", p. 11-36):
-        // only send SPCloseSess when the session was not already terminated by the server
-        // or maintenance timeout; otherwise abandon immediately to avoid stalling ~11 s
-        // retrying ATP against a dead server session socket (SSS).
-        if hasSession, !lost, let aspClient {
-            try? await aspClient.closeSession()
-        }
-        await aspClient?.abandon()
-        if let dispatcher {
-            await dispatcher.stop()
-        }
-        await unpin()
-        if let io {
-            await io.close()
-        }
-        self.io = nil
-        self.dispatcher = nil
-        aspClient = nil
-        isConnected = false
-        hasSession = false
-        lost = false
+        await close()
     }
 
     public func getServerStatus() async throws -> Data {

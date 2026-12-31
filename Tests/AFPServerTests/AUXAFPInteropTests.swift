@@ -249,7 +249,7 @@ struct AUXAFPInteropTests {
         _ = try await volume.createDirectory(directoryID: 2, name: "etc")
 
         // Create initial file and write data + resource fork + FinderInfo
-        let softCreate = AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "hosts", softCreate: true)
+        let softCreate = try AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "hosts", softCreate: true)
         #expect(await send(softCreate, to: handler, session: session).errorCode == 0)
 
         let dataFork = try await volume.openFork(directoryID: 2, path: "hosts", resourceFork: false, accessMode: 0x0003)
@@ -271,18 +271,18 @@ struct AUXAFPInteropTests {
         #expect(await send(softCreate, to: handler, session: session).errorCode == AFPResultCode.objectExists.rawValue)
 
         // 2. Soft & Hard create over existing directory -> kFPObjectTypeErr (-5025)
-        let softOverDir = AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "etc", softCreate: true)
-        let hardOverDir = AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "etc", softCreate: false)
+        let softOverDir = try AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "etc", softCreate: true)
+        let hardOverDir = try AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "etc", softCreate: false)
         #expect(await send(softOverDir, to: handler, session: session).errorCode == AFPResultCode.objectTypeErr.rawValue)
         #expect(await send(hardOverDir, to: handler, session: session).errorCode == AFPResultCode.objectTypeErr.rawValue)
 
         // 3. Hard create while file fork is open -> kFPFileBusy (-5010, Inside AppleTalk p. 13-69)
-        let openCmd = AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "hosts", resourceFork: false, accessMode: .readOnly)
+        let openCmd = try AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "hosts", resourceFork: false, accessMode: .readOnly)
         let openResp = await send(openCmd, to: handler, session: session)
         #expect(openResp.errorCode == 0)
         let forkRef = openResp.payload.readUInt16(at: 2)
 
-        let hardCreate = AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "hosts", softCreate: false)
+        let hardCreate = try AFPCommandBuilder.createFile(volumeID: 1, directoryID: 2, name: "hosts", softCreate: false)
         #expect(await send(hardCreate, to: handler, session: session).errorCode == AFPResultCode.fileBusy.rawValue)
 
         // Close fork, then hard create succeeds and resets both forks + FinderInfo to 0
@@ -433,8 +433,8 @@ struct AUXAFPInteropTests {
     }
 
     @Test("AFPCommandBuilder.enumerate honors ASP 4624-byte MaxReplySize (8 x 578B ATP quantum)")
-    func enumerateASPMaxReplySizeWireEncoding() {
-        let aspCmd = AFPCommandBuilder.enumerate(
+    func enumerateASPMaxReplySizeWireEncoding() throws {
+        let aspCmd = try AFPCommandBuilder.enumerate(
             volumeID: 1,
             directoryID: 2,
             fileBitmap: .classicFile,

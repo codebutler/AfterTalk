@@ -595,7 +595,7 @@ public actor AFPSession {
             throw AFPSessionError.isADirectory(remotePath)
         }
 
-        let totalSize = fileInfo.dataForkLength + fileInfo.resourceForkLength
+        let totalSize = fileInfo.dataForkLength.saturatingAdd(fileInfo.resourceForkLength)
 
         // Download data fork
         var dataFork = Data()

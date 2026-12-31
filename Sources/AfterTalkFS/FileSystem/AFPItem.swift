@@ -5,6 +5,7 @@
 
 import Foundation
 import FSKit
+import SystemConfiguration
 import AFPProtocol
 import Utilities
 
@@ -28,6 +29,7 @@ final class AFPItem: FSItem, @unchecked Sendable {
     private var _creationDate: Date?
     private var _modificationDate: Date?
     private var _backupDate: Date?
+    private var _dateToRestore: Date?
     private var _dataForkLength: Int64
     private var _resourceForkLength: Int64
     private var _finderInfo: FinderInfo?
@@ -71,6 +73,12 @@ final class AFPItem: FSItem, @unchecked Sendable {
     var resourceForkLength: Int64 {
         get { withLock { _resourceForkLength } }
         set { withLock { _resourceForkLength = newValue } }
+    }
+
+    /// The modification date to set again once the file is closed.
+    var dateToRestore: Date? {
+        get { withLock { _dateToRestore } }
+        set { withLock { _dateToRestore = newValue } }
     }
 
     var finderInfo: FinderInfo? {
@@ -227,6 +235,7 @@ final class AFPItem: FSItem, @unchecked Sendable {
         withLock {
             _dataForkLength = max(_dataForkLength, end)
             _modificationDate = Date()
+            _dateToRestore = nil
         }
     }
 
@@ -234,6 +243,7 @@ final class AFPItem: FSItem, @unchecked Sendable {
         withLock {
             _dataForkLength = newLength
             _modificationDate = Date()
+            _dateToRestore = nil
         }
     }
 
@@ -245,6 +255,16 @@ final class AFPItem: FSItem, @unchecked Sendable {
         }
         return FSItem.Identifier(rawValue: UInt64(nodeID)) ?? .rootDirectory
     }
+
+    /// The account that owns everything on the volume, because AFP 2.x has no accounts that macOS knows: the one the
+    /// extension runs as, or, should macOS run it as root, the one logged in at the screen.
+    private static let owner: (uid: uid_t, gid: gid_t) = {
+        guard getuid() == 0 else { return (getuid(), getgid()) }
+        var uid: uid_t = 0
+        var gid: gid_t = 0
+        guard SCDynamicStoreCopyConsoleUser(nil, &uid, &gid) != nil, uid != 0 else { return (501, 20) }
+        return (uid, gid)
+    }()
 
     // MARK: - FSItem.Attributes
 
@@ -262,7 +282,7 @@ final class AFPItem: FSItem, @unchecked Sendable {
 
             let safeLen = max(0, _dataForkLength)
             attrs.size = UInt64(safeLen)
-            attrs.allocSize = UInt64(((safeLen + 4095) / 4096) * 4096)
+            attrs.allocSize = (UInt64(safeLen) + 4095) / 4096 * 4096
 
             if let created = _creationDate {
                 attrs.birthTime = created.timespec
@@ -276,8 +296,8 @@ final class AFPItem: FSItem, @unchecked Sendable {
                 attrs.backupTime = backup.timespec
             }
 
-            attrs.uid = 501
-            attrs.gid = 20
+            attrs.uid = Self.owner.uid
+            attrs.gid = Self.owner.gid
             attrs.linkCount = 1
 
             let invisible = _fileAttributes.contains(.invisible) ||

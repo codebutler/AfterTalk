@@ -1114,8 +1114,15 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.attributes = attributesCache[rootKey] ?? 0
             info.backupDate = backupDateCache[rootKey] ?? 0x8000_0000
             info.proDOSInfo = (proDOSInfoCache[rootKey] ?? AFPProDOSInfo.defaultDirectory).wireData
-            info.creationDate = afpTimestamp(from: Date())
-            info.modificationDate = afpTimestamp(from: Date())
+            let resolvedRoot = rootPath.resolvingSymlinksInPath()
+            let dates = try? resolvedRoot.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+            let created = dates?.creationDate, modified = dates?.contentModificationDate
+            info.creationDate = creationDateCache[rootKey]
+                ?? afpTimestamp(from: Self.creationDate(of: resolvedRoot) ?? created ?? Date())
+            info.modificationDate = afpTimestamp(from: modified ?? Date())
+            if let finderInfo = finderInfoCache[rootKey] ?? storedFinderInfo(resolvedURL: resolvedRoot, relativePath: "") {
+                info.finderInfo = finderInfo
+            }
             // The System 7.5 Finder trusts this count when a whole volume is dragged to another
             // disk: with 0 it makes an empty folder and never asks for the contents.
             info.offspringCount = offspringCount(ofDirectoryAt: rootPath, relativePath: "")
@@ -1354,8 +1361,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
         if newPath == relativePath { return }
         let destination = try contained(newPath)
-        if try FileManager.default.fileExists(atPath: destination.path)
-            || findMatchingChild(in: destinationDir, macName: targetMacName) != nil {
+        // A change of case in the same folder finds the item itself.
+        let isSameEntry = destinationDir == Self.parentPath(relativePath)
+            && macEncoding.equal(targetMacName, sourceHostMacName)
+        if try !isSameEntry && (FileManager.default.fileExists(atPath: destination.path)
+            || findMatchingChild(in: destinationDir, macName: targetMacName) != nil) {
             throw AFPVolumeError.objectExists
         }
         // RenameInhibit (0x0080) protects a file's name and also a directory's place
@@ -1718,8 +1728,14 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         #if os(macOS)
         if let stored = MetadataPreserver.getFinderInfo(at: resolvedURL.path) { return stored.data }
         #endif
-        guard !relativePath.isEmpty, let url = try? sidecar(relativePath) else { return nil }
+        guard let url = try? finderInfoSidecar(relativePath) else { return nil }
         return AppleDoubleSidecar.finderInfo(at: url)
+    }
+
+    /// The sidecar that holds an object's FinderInfo. The root's would lie outside the share, so it is
+    /// `._.` inside it, as macOS does for the root of a disk without extended attributes.
+    private func finderInfoSidecar(_ relativePath: String) throws -> URL {
+        try relativePath.isEmpty ? contained("._.") : sidecar(relativePath)
     }
 
     /// Keep FinderInfo on disk so Type, Creator and icon positions survive a server restart. On
@@ -1728,10 +1744,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         #if os(macOS)
         MetadataPreserver.setFinderInfo(FinderInfo(data: finderInfo, isDirectory: isDirectory), at: resolvedURL.path)
         #else
-        // The root's sidecar would lie outside the share.
-        guard !relativePath.isEmpty else { return }
         do {
-            try AppleDoubleSidecar.writeFinderInfo(finderInfo, at: sidecar(relativePath))
+            try AppleDoubleSidecar.writeFinderInfo(finderInfo, at: finderInfoSidecar(relativePath))
         } catch {
             logger.warning("FinderInfo could not be saved: \(error)")
         }
@@ -1832,7 +1846,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if let matched = try findMatchingChild(in: basePath, macName: path) {
             return join(basePath, matched)
         }
-        // Netatalk #3574: Demangle AFP 2.x `prefix#CNID[.ext]` back to the full >31-char host file
+        // Netatalk #3574: Demangle AFP 2.x `prefix#CNID[.ext]` back to the host file it stands for,
         // if the CNID belongs to a direct child of `basePath` and its mangled name matches `path`.
         if let cnid = AFPLongNameMangler.parseMangledCNID(from: path),
            let candidateRelative = nodeIDToPath[cnid],

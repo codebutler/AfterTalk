@@ -367,3 +367,15 @@ private final class StageRecorder: @unchecked Sendable {
         return recorded
     }
 }
+
+@Suite("Disk sizes in a Finder reply")
+struct FinderByteCountTests {
+    @Test("A size that no number can hold is no size")
+    func outOfRange() {
+        for value in [1e300, 18_446_744_073_709_551_616, -1, .infinity, .nan] as [Double] {
+            #expect(FinderSystemInfoParser.decodeByteCount(.float64(value)) == nil)
+        }
+        #expect(FinderSystemInfoParser.decodeByteCount(.float32(1e30)) == nil)
+        #expect(FinderSystemInfoParser.decodeByteCount(.float64(1_234.9)) == 1_234)
+    }
+}

@@ -444,10 +444,10 @@ struct AFP11ServerTests {
 
         // All read-only volume mutations on AFP 1.1 MUST return kFPAccessDenied (-5000), NOT kFPVolLocked (-5031)
         let denied = AFPResultCode.accessDenied.rawValue
-        #expect(await send(AFPCommandBuilder.createFile(volumeID: 2, directoryID: 2, name: "A"), to: h11, session: s11).errorCode == denied)
-        #expect(await send(AFPCommandBuilder.createDirectory(volumeID: 2, directoryID: 2, name: "D"), to: h11, session: s11).errorCode == denied)
-        #expect(await send(AFPCommandBuilder.delete(volumeID: 2, directoryID: 2, path: "Locked.txt"), to: h11, session: s11).errorCode == denied)
-        #expect(await send(AFPCommandBuilder.rename(volumeID: 2, directoryID: 2, oldPath: "Locked.txt", newName: "B"), to: h11, session: s11).errorCode == denied)
+        #expect(await send(try AFPCommandBuilder.createFile(volumeID: 2, directoryID: 2, name: "A"), to: h11, session: s11).errorCode == denied)
+        #expect(await send(try AFPCommandBuilder.createDirectory(volumeID: 2, directoryID: 2, name: "D"), to: h11, session: s11).errorCode == denied)
+        #expect(await send(try AFPCommandBuilder.delete(volumeID: 2, directoryID: 2, path: "Locked.txt"), to: h11, session: s11).errorCode == denied)
+        #expect(await send(try AFPCommandBuilder.rename(volumeID: 2, directoryID: 2, oldPath: "Locked.txt", newName: "B"), to: h11, session: s11).errorCode == denied)
         #expect(await send(buildOpenFork(volID: 2, dirID: 2, bitmap: 0, accessMode: 0x0003, path: "Locked.txt"), to: h11, session: s11).errorCode == denied)
         var setVolParmsBytes: [UInt8] = [0x20, 0x00]
         setVolParmsBytes.append(contentsOf: be16(2))
@@ -464,7 +464,7 @@ struct AFP11ServerTests {
         #expect(openRW21.errorCode == 0)
         #expect(openRW21.payload.readUInt16(at: 2) == (AFPVolumeAttributes.hasVolumePassword | AFPVolumeAttributes.supportsCatSearch)) // HasVolumePassword (0x0002) | SupportsCatSearch (0x0008) on AFP 2.1!
         #expect(await send(buildOpenVol(bitmap: 0x0021, name: "ROVol"), to: h21, session: s21).errorCode == 0)
-        #expect(await send(AFPCommandBuilder.createFile(volumeID: 2, directoryID: 2, name: "A"), to: h21, session: s21).errorCode == AFPResultCode.volLocked.rawValue)
+        #expect(await send(try AFPCommandBuilder.createFile(volumeID: 2, directoryID: 2, name: "A"), to: h21, session: s21).errorCode == AFPResultCode.volLocked.rawValue)
     }
 
     // MARK: - 5. Bitmaps, Attributes, & AFP 1.1 ReadOnly Consistency Rule
@@ -529,12 +529,12 @@ struct AFP11ServerTests {
         #expect(attrs20Resp.payload.readUInt16(at: 6) == 0x01A0)
 
         // Inhibited operations return kFPAccessDenied (-5000) on AFP 1.1 and kFPObjectLocked (-5032) on AFP 2.0!
-        #expect(await send(AFPCommandBuilder.delete(volumeID: 1, directoryID: 2, path: "ReadMe"), to: h11, session: s11).errorCode == AFPResultCode.accessDenied.rawValue)
-        #expect(await send(AFPCommandBuilder.rename(volumeID: 1, directoryID: 2, oldPath: "ReadMe", newName: "X"), to: h11, session: s11).errorCode == AFPResultCode.accessDenied.rawValue)
+        #expect(await send(try AFPCommandBuilder.delete(volumeID: 1, directoryID: 2, path: "ReadMe"), to: h11, session: s11).errorCode == AFPResultCode.accessDenied.rawValue)
+        #expect(await send(try AFPCommandBuilder.rename(volumeID: 1, directoryID: 2, oldPath: "ReadMe", newName: "X"), to: h11, session: s11).errorCode == AFPResultCode.accessDenied.rawValue)
         #expect(await send(buildOpenFork(volID: 1, dirID: 2, bitmap: 0, accessMode: 0x0003, path: "ReadMe"), to: h11, session: s11).errorCode == AFPResultCode.accessDenied.rawValue)
 
-        #expect(await send(AFPCommandBuilder.delete(volumeID: 1, directoryID: 2, path: "ReadMe"), to: h20, session: s20).errorCode == AFPResultCode.objectLocked.rawValue)
-        #expect(await send(AFPCommandBuilder.rename(volumeID: 1, directoryID: 2, oldPath: "ReadMe", newName: "X"), to: h20, session: s20).errorCode == AFPResultCode.objectLocked.rawValue)
+        #expect(await send(try AFPCommandBuilder.delete(volumeID: 1, directoryID: 2, path: "ReadMe"), to: h20, session: s20).errorCode == AFPResultCode.objectLocked.rawValue)
+        #expect(await send(try AFPCommandBuilder.rename(volumeID: 1, directoryID: 2, oldPath: "ReadMe", newName: "X"), to: h20, session: s20).errorCode == AFPResultCode.objectLocked.rawValue)
         #expect(await send(buildOpenFork(volID: 1, dirID: 2, bitmap: 0, accessMode: 0x0003, path: "ReadMe"), to: h20, session: s20).errorCode == AFPResultCode.objectLocked.rawValue)
 
         // Clearing ReadOnly (0x0020, bit 15 = 0) on AFP 1.1 clears all three inhibit bits!
@@ -822,7 +822,7 @@ struct AFP11ServerTests {
         #expect(await send(AFPCommandBuilder.closeDT(dtRefNum: dtRef), to: handler, session: session).errorCode == 0)
 
         // 3. Legacy root `Desktop` file creation + read/write alongside System Folder boot reads
-        #expect(await send(AFPCommandBuilder.createFile(volumeID: volID, directoryID: 2, name: "Desktop"), to: handler, session: session).errorCode == 0)
+        #expect(await send(try AFPCommandBuilder.createFile(volumeID: volID, directoryID: 2, name: "Desktop"), to: handler, session: session).errorCode == 0)
         let openDesktopRsrc = await send(buildOpenFork(volID: volID, dirID: 2, bitmap: 0, accessMode: 0x0003, resource: true, path: "Desktop"), to: handler, session: session)
         #expect(openDesktopRsrc.errorCode == 0)
         let dtFileRef = openDesktopRsrc.payload.readUInt16(at: 2)

@@ -58,7 +58,7 @@ For real vintage hardware deployments, `aft afp serve` also includes built-in cl
 - **Per-transport UAM policies (`--uam-policy strict-tcp`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest, Cleartext, or 2-Way Randnum on LocalTalk/EtherTalk while requiring `DHX2` on TCP/IP. By default, unencrypted passwords are not accepted over TCP/IP; `--uam-policy all` accepts them.
 - **Aliases, comments and locked files:** AfterTalk remembers file IDs, Finder comments, locks, backup dates and application icons of a shared folder when it restarts, so aliases on your Macs keep working. When you share a folder that contains AfterTalk's own data, such as your whole home folder, your Macs do not see that data and cannot rename or move the folders around it.
 - **Guest access:** Guests can open and copy files but not change them. To let them write, turn on **Guests can change files** for the volume (**Settings → AppleShare**, select it, **Edit…**), or add `--guest-write` to `aft afp serve`.
-- **Long names, scripts & Fix-a-Fork (`--mac-encoding shift-jis`, `--unicode-normalization nfc|nfd|preserve`, `--fix-a-fork`):** Preserve host filenames longer than 31 characters across AFP 2.x Finder drag-moves via CNID mangling, support MacRoman and Shift-JIS encodings with NFC/NFD normalization, and optionally restore missing HFS Type/Creator codes automatically without overwriting existing Finder metadata.
+- **Long names, scripts & Fix-a-Fork (`--mac-encoding shift-jis`, `--unicode-normalization nfc|nfd|preserve`, `--fix-a-fork`):** Preserve host filenames longer than 31 characters across AFP 2.x Finder drag-moves via CNID mangling (names with characters that the Mac’s encoding lacks are shown the same way, for example `??#2A.txt`), support MacRoman and Shift-JIS encodings with NFC/NFD normalization, and optionally restore missing HFS Type/Creator codes automatically without overwriting existing Finder metadata.
 
 See [`aft afp serve`](/AfterTalk/docs/cli/#aft-afp-serve) for every authentication, guest, disk image, Time Machine, quirk-guard, and transport flag.
 
@@ -97,7 +97,7 @@ Aging vintage Mac SCSI drives fail regularly. AfterTalk can automatically pull i
 
 Each snapshot compares AFP modification dates, data/resource fork lengths, and 32-byte FinderInfo against the previous snapshot’s `manifest.json`. Unchanged files are hard-linked from the previous snapshot (along with companion `._*` AppleDouble sidecars on Linux), so every timestamped snapshot folder is completely browseable while staying fast and space-efficient.
 
-Several Macs can share one snapshot folder: the number of snapshots to keep counts for each target on its own. If the connection breaks during a backup, that run is marked as failed, keeps the earlier copies of the files it did not reach, and never replaces a complete snapshot.
+Several Macs can share one snapshot folder: the number of snapshots to keep counts for each target on its own. If the connection breaks during a backup, that run is marked as failed, keeps the earlier copies of the files it did not reach, and never replaces a complete snapshot. A run that you cancel waits for its next scheduled turn, and a target that you change to another server, volume or folder is due at once.
 
 ![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](/AfterTalk/gui/light/settings-backups.png)
 ![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](/AfterTalk/gui/dark/settings-backups.png)
@@ -158,6 +158,8 @@ mount -F -t aft "aft://alex@192.168.1.50:548/" "$HOME/MacShare"
 
 Eject the disk in Finder before shutting down the vintage Mac.
 
+Copies made in Finder or with `cp -p` keep their resource forks, Type and Creator codes, and dates. A name that the vintage Mac can’t store (for example Japanese on a MacRoman server) is refused with an error.
+
 ### Linux (FUSE 3)
 
 1. Install `fuse3` (for example `sudo apt install fuse3`) and verify readiness under **Settings → FUSE Mounts**.
@@ -177,6 +179,8 @@ aft afp mount "$HOME/MacShare" --host 192.168.1.50 \
 ```
 
 Each file’s resource fork and Finder metadata are exposed as extended attributes (`user.com.apple.ResourceFork` and `user.com.apple.FinderInfo`). Copying files across filesystems that drop xattrs will strip forks — export classic applications as [MacBinary](#archives-and-disk-images) before moving them.
+
+A name that the vintage Mac can’t store (for example Japanese on a MacRoman server) is refused with an error, and files over 2 GB need a server with AFP 3.0 or later.
 
 ## File and resource viewers
 

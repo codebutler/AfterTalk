@@ -165,8 +165,8 @@ struct AFPMountCommand: AsyncParsableCommand {
             let sigtermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
             signal(SIGINT, SIG_IGN)
             signal(SIGTERM, SIG_IGN)
-            sigintSource.setEventHandler { session.stop() }
-            sigtermSource.setEventHandler { session.stop() }
+            sigintSource.setEventHandler { try? session.stop() }  // `mountAndRun` reports a failure.
+            sigtermSource.setEventHandler { try? session.stop() }
             sigintSource.resume()
             sigtermSource.resume()
             defer {

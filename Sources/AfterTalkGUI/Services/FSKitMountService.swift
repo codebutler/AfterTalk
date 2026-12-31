@@ -736,21 +736,17 @@ final class FSKitMountService {
         let mountBaseDir = resolvedLinuxMountBaseDirectory
         let activeSession = activeFuseSessions[path]?.session
         Task { @MainActor [weak self] in
-            if let activeSession {
-                await activeSession.stopAsync()
-            }
-            let errText: String = await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    var err = ""
-                    do {
-                        try FuseMountSession.unmount(mountPoint: path)
-                    } catch {
-                        err = error.localizedDescription
-                    }
-                    Self.removeEmptyManagedMountPoint(path, baseDirectory: mountBaseDir)
-                    continuation.resume(returning: err)
+            var errText = ""
+            do {
+                if let activeSession {
+                    try await activeSession.stopAsync()
+                } else {
+                    try await FuseMountSession.unmountAsync(mountPoint: path)
                 }
+            } catch {
+                errText = error.localizedDescription
             }
+            await Task.detached { Self.removeEmptyManagedMountPoint(path, baseDirectory: mountBaseDir) }.value
             guard let self else { return }
             if errText.isEmpty {
                 self.statusMessage = "Unmounted \"\(entry.name)\"."
@@ -774,7 +770,7 @@ final class FSKitMountService {
         if !sessions.isEmpty {
             DispatchQueue.global(qos: .userInitiated).async {
                 for session in sessions {
-                    session.stop()
+                    try? session.stop()
                 }
             }
         }

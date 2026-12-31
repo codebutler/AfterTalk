@@ -591,7 +591,7 @@ struct Get: AsyncParsableCommand {
                         rsrcSize: item.resourceForkLength
                     )
                     scan.files.append(entry)
-                    scan.totalBytes += entry.totalSize
+                    scan.totalBytes = scan.totalBytes.saturatingAdd(entry.totalSize)
                     updateStatus(scan.fileCount, scan.totalBytes)
                 }
             }

@@ -92,6 +92,7 @@ public enum FuseErrno: Int32, Sendable, Equatable {
     case enosys      = 38
     case enotempty   = 39
     case enodata     = 61
+    case eilseq      = 84
     case eopnotsupp  = 95
     case estale      = 116
 }
@@ -586,14 +587,27 @@ public struct FuseFlushIn: Sendable, Equatable {
     }
 }
 
+/// `struct fuse_fsync_in` (`include/uapi/linux/fuse.h`): `fh`, `fsync_flags`, `padding`. Shorter
+/// than `struct fuse_flush_in`, which also has a lock owner.
+public struct FuseFsyncIn: Sendable, Equatable {
+    public static let size = 16
+    public let fh: UInt64
+
+    public static func decode(from payload: Data) -> FuseFsyncIn? {
+        guard payload.count >= size else { return nil }
+        return FuseFsyncIn(fh: payload.readLE64(at: 0))
+    }
+}
+
 public struct FuseSetattrIn: Sendable, Equatable {
     public static let size = 88
     public let valid: UInt32
     public let fh: UInt64
     public let size: UInt64
-    public let atime: UInt64
-    public let mtime: UInt64
-    public let ctime: UInt64
+    /// Seconds since 1970. The kernel sends its signed `time64_t` in an unsigned field.
+    public let atime: Int64
+    public let mtime: Int64
+    public let ctime: Int64
     public let mode: UInt32
     public let uid: UInt32
     public let gid: UInt32
@@ -604,9 +618,9 @@ public struct FuseSetattrIn: Sendable, Equatable {
             valid: payload.readLE32(at: 0),
             fh: payload.readLE64(at: 8),
             size: payload.readLE64(at: 16),
-            atime: payload.readLE64(at: 32),
-            mtime: payload.readLE64(at: 40),
-            ctime: payload.readLE64(at: 48),
+            atime: Int64(bitPattern: payload.readLE64(at: 32)),
+            mtime: Int64(bitPattern: payload.readLE64(at: 40)),
+            ctime: Int64(bitPattern: payload.readLE64(at: 48)),
             mode: payload.readLE32(at: 68),
             uid: payload.readLE32(at: 76),
             gid: payload.readLE32(at: 80)

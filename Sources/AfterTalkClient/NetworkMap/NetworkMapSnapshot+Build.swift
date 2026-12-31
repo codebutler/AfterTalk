@@ -228,6 +228,13 @@ extension NetworkMapSnapshot {
     }
 
     /// Builds a deduplicated, active-only, strict 3-level `NetworkMapSnapshot` from live service inputs.
+    /// `zones` in order, without names that differ only in case. Zone names ignore case (Inside AppleTalk, 2nd Ed.,
+    /// Ch. 8), node IDs hold them in lower case, and a router or peer may send any list.
+    static func distinctZones(_ zones: [String]) -> [String] {
+        var seen: Set<String> = []
+        return zones.sorted().filter { seen.insert($0.lowercased()).inserted }
+    }
+
     public static func build(from input: NetworkMapInput) -> NetworkMapSnapshot {
         // 1. Level 1 Hub (displays local system's actual display name with AfterTalk icon)
         let cleanHubName = input.hubName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1157,7 +1164,7 @@ extension NetworkMapSnapshot {
                     ))
                 }
             } else if peer.hostedServices.isEmpty && !peer.remoteZones.isEmpty {
-                for rz in peer.remoteZones.sorted() {
+                for rz in Self.distinctZones(peer.remoteZones) {
                     let rzID = "remzone:\(peerNodeID):\(rz.lowercased())"
                     let rzNode = NetworkMapNode(
                         id: rzID,
@@ -1250,7 +1257,7 @@ extension NetworkMapSnapshot {
                     ))
                 }
             } else if !router.zones.isEmpty {
-                for rz in router.zones.sorted() {
+                for rz in Self.distinctZones(router.zones) {
                     let rzID = "remzone:\(gwNodeID):\(rz.lowercased())"
                     let rzNode = NetworkMapNode(
                         id: rzID,

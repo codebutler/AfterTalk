@@ -23,6 +23,8 @@ public enum AFPError: Error, LocalizedError {
     case readOnlyMode
     /// The server accepts passwords only unencrypted, and the caller has not allowed that.
     case cleartextPasswordRequired
+    /// The name can't be sent to this server: AFP 2.x has only MacRoman characters.
+    case nameNotSupported(String)
 
     // AFP result codes (from server)
     case afpError(code: Int32, payload: Data = Data())
@@ -52,6 +54,8 @@ public enum AFPError: Error, LocalizedError {
             return "Authentication failed: \(message)"
         case .cleartextPasswordRequired:
             return "This server accepts passwords only unencrypted, so anyone on the network could read yours. It was not sent."
+        case .nameNotSupported(let name):
+            return "This server can't store the name \"\(name)\". Rename the item and try again."
         case .readOnlyMode:
             return "Operation not permitted in read-only mode"
         case .afpError(let code, _):
@@ -249,6 +253,8 @@ extension AFPError {
             return ENOTCONN
         case .authenticationFailed, .cleartextPasswordRequired:
             return EACCES
+        case .nameNotSupported:
+            return EILSEQ
         case .unsupportedVersion, .unsupportedUAM:
             return ENOTSUP
         case .protocolError:

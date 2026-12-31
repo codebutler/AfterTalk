@@ -144,17 +144,20 @@ public enum HostArchitecture: String, Sendable, Codable, CaseIterable {
 /// `/usr/bin/aft`), carrying the packaged release version and install channel.
 ///
 /// ```json
-/// { "version": "1.3.0", "channel": "debian-apt" }
+/// { "version": "1.3.0", "channel": "debian-apt", "package": "aftertalk-cli" }
 /// ```
 public struct AfterTalkBuildInfo: Codable, Sendable, Equatable {
     /// Packaged release version (`1.3.0`, `1.3.0-beta.1`).
     public var version: String?
     /// Install channel raw value (see ``InstallChannel``).
     public var channel: String?
+    /// Name of the installed package (`aftertalk`, `aftertalk-cli`, `aftertalk-bin`), for channels that have packages.
+    public var package: String?
 
-    public init(version: String? = nil, channel: String? = nil) {
+    public init(version: String? = nil, channel: String? = nil, package: String? = nil) {
         self.version = version
         self.channel = channel
+        self.package = package
     }
 
     /// Shared data directory for an executable at `<prefix>/bin/<name>`:
@@ -375,8 +378,10 @@ public enum InstallChannelDetector {
         }
 
         // Packager-baked channel marker (share/aftertalk/build-info.json).
-        if let baked = probe.bakedBuildInfo?.channel, let channel = InstallChannel(identifier: baked) {
-            return InstallChannelDetection(channel: channel, reason: "baked build-info.json channel \(baked)")
+        if let info = probe.bakedBuildInfo, let baked = info.channel, let channel = InstallChannel(identifier: baked) {
+            return InstallChannelDetection(
+                channel: channel, reason: "baked build-info.json channel \(baked)", packageName: info.package
+            )
         }
 
         let exe = probe.executablePath

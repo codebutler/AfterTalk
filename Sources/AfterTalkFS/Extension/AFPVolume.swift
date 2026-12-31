@@ -7,6 +7,7 @@ import Foundation
 @preconcurrency import FSKit
 import Logging
 import AFPProtocol
+import Shared
 import Utilities
 
 /// Connection credentials for auto-reconnection
@@ -135,6 +136,8 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     private var _lostWrites: [UInt32: Bool] = [:]
     private var _totalBytes: UInt64
     private var _freeBytes: UInt64
+    /// When the server was last asked for `_freeBytes`.
+    private var _spaceCheckedAt = Date()
 
     let afpVolumeName: String
     private let connectionInfo: AFPConnectionInfo
@@ -149,6 +152,41 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     /// How long an item's size and dates are served without asking the server again.
     private static let attributeLifetime: TimeInterval = 3.0
     private static let writeChunkSize = 64 * 1024
+    /// How long the volume's free space is served without asking the server again.
+    private static let spaceLifetime: TimeInterval = 5.0
+
+    // The one place where names change between macOS and the server. An AFP name may hold "/" and never ":", its
+    // path separator (*Inside AppleTalk, 2nd Ed.*, Ch. 13); on macOS it is the other way round, so the two swap
+    // places, as they do on HFS disks. Everything inside this class, the item cache included, has AFP names.
+
+    /// The server's name for a file that macOS calls `name`.
+    private static func serverName(_ name: FSFileName) -> String {
+        AFPPath.typed(name.string ?? "")
+    }
+
+    /// What macOS calls a file that the server calls `name`.
+    private static func localName(_ name: String) -> FSFileName {
+        FSFileName(string: AFPPath.typed(name))
+    }
+
+    /// Asks the server how much space is free, in the background, unless it was asked a moment ago.
+    private func refreshSpaceIfStale() {
+        let isStale = withStateLock { () -> Bool in
+            guard !_needsReconnect, Date().timeIntervalSince(_spaceCheckedAt) >= Self.spaceLifetime else { return false }
+            _spaceCheckedAt = Date()
+            return true
+        }
+        guard isStale else { return }
+        Task.detached { [weak self] in
+            // The last known numbers stay when the server does not answer.
+            guard let self, let space = try? await self.client.getVolumeParams(self.currentVolumeID),
+                  space.totalBytes > 0 else { return }
+            self.withStateLock {
+                self._totalBytes = space.totalBytes
+                self._freeBytes = space.freeBytes
+            }
+        }
+    }
 
     private func withStateLock<T>(_ body: () -> T) -> T {
         stateLock.lock()
@@ -212,6 +250,8 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
                     return POSIXError(posixCode)
                 }
                 return POSIXError(.EIO)
+            case .nameNotSupported:
+                return POSIXError(.EILSEQ)
             case .readOnlyMode:
                 return POSIXError(.EROFS)
             case .notConnected, .connectionFailed:
@@ -519,6 +559,7 @@ extension AFPVolume: FSVolume.Operations {
     }
 
     var volumeStatistics: FSStatFSResult {
+        refreshSpaceIfStale()
         let blockSize: Int = 4096
         let (totalBytes, freeBytes) = withStateLock { (_totalBytes, _freeBytes) }
         let totalBlocks = max(1, totalBytes / UInt64(blockSize))
@@ -658,9 +699,10 @@ extension AFPVolume: FSVolume.Operations {
 
         // Check if caller requested a file size change (truncation/extension)
         guard request.isValid(.size) else {
-            reply(afpItem.buildAttributes(), nil)
+            setDates(request, on: afpItem, replyHandler: reply)
             return
         }
+        request.consumedAttributes.insert(.size)
 
         let requestedSize = request.size
 
@@ -692,6 +734,7 @@ extension AFPVolume: FSVolume.Operations {
             return
         }
         let targetLength = Int64(requestedSize)
+        let dates = takeDates(from: request)
 
         let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem.Attributes?, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
@@ -727,6 +770,7 @@ extension AFPVolume: FSVolume.Operations {
 
                 afpItem.updateSizeAndModTime(newLength: Int64(targetLength))
                 self.itemCache.update(afpItem)
+                try await self.sendDates(dates, of: afpItem)
                 sendableReply(afpItem.buildAttributes(), nil)
             } catch {
                 sendableReply(nil, self.mapErrorToPOSIX(error))
@@ -734,8 +778,89 @@ extension AFPVolume: FSVolume.Operations {
         }
     }
 
+    /// The dates in a request, marked as taken care of.
+    private func takeDates(from request: FSItem.SetAttributesRequest) -> (created: Date?, modified: Date?) {
+        var dates: (created: Date?, modified: Date?) = (nil, nil)
+        if request.isValid(.birthTime) {
+            dates.created = Date(request.birthTime)
+            request.consumedAttributes.insert(.birthTime)
+        }
+        if request.isValid(.modifyTime) {
+            dates.modified = Date(request.modifyTime)
+            request.consumedAttributes.insert(.modifyTime)
+        }
+        return dates
+    }
+
+    /// Sets the dates that `cp -p`, `touch`, `rsync` and Finder copies ask for. AFP keeps no owner, group, mode or
+    /// access date of this kind, so the rest of the request changes nothing.
+    private func setDates(
+        _ request: FSItem.SetAttributesRequest,
+        on afpItem: AFPItem,
+        replyHandler reply: @escaping (FSItem.Attributes?, (any Error)?) -> Void
+    ) {
+        let dates = takeDates(from: request)
+        guard dates.created != nil || dates.modified != nil,
+              !afpItem.isSyntheticAppleDouble, !afpItem.isSyntheticDSStore else {
+            reply(afpItem.buildAttributes(), nil)
+            return
+        }
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem.Attributes?, (any Error)?) -> Void).self)
+        Task.detached { [weak self] in
+            guard let self else {
+                sendableReply(nil, POSIXError(.EIO))
+                return
+            }
+            do {
+                try await self.sendDates(dates, of: afpItem)
+                sendableReply(afpItem.buildAttributes(), nil)
+            } catch {
+                sendableReply(nil, self.mapErrorToPOSIX(error))
+            }
+        }
+    }
+
+    /// FPSetFileDirParms with the dates that are not `nil` (*Inside AppleTalk, 2nd Ed.*, Ch. 13).
+    private func sendDates(_ dates: (created: Date?, modified: Date?), of afpItem: AFPItem) async throws {
+        guard dates.created != nil || dates.modified != nil else { return }
+        let place = Self.place(of: afpItem)
+        try await withReconnect(.mustNotRepeat) {
+            try await self.client.setFileDirParams(
+                volumeID: self.currentVolumeID,
+                directoryID: place.directoryID,
+                path: place.path,
+                creationDate: dates.created,
+                modificationDate: dates.modified
+            )
+        }
+        if let created = dates.created { afpItem.creationDate = created }
+        if let modified = dates.modified {
+            afpItem.modificationDate = modified
+            let isWriting = withStateLock { _openForks[afpItem.nodeID]?.writable == true }
+            afpItem.dateToRestore = isWriting ? modified : nil
+        }
+        itemCache.update(afpItem)
+    }
+
+    /// `cp -p` sets the date while the file is still open, and a server puts the current time in its place when a
+    /// fork that was written to is closed.
+    private func restoreDates(of afpItem: AFPItem) async {
+        guard let date = afpItem.dateToRestore else { return }
+        afpItem.dateToRestore = nil
+        do {
+            try await sendDates((created: nil, modified: date), of: afpItem)
+        } catch {
+            logger.warning("The date of '\(afpItem.name)' was not kept: \(error)")
+        }
+    }
+
+    /// How to address an item. The root folder has no name of its own: it is an empty path in folder 2.
+    private static func place(of afpItem: AFPItem) -> (directoryID: UInt32, path: String) {
+        afpItem.nodeID == rootDirectoryID ? (rootDirectoryID, "") : (afpItem.parentDirectoryID, afpItem.name)
+    }
+
     func lookupItem(named name: FSFileName, inDirectory directory: FSItem, replyHandler reply: @escaping (FSItem?, FSFileName?, (any Error)?) -> Void) {
-        let nameString = name.string ?? ""
+        let nameString = Self.serverName(name)
 
         guard let afpDir = directory as? AFPItem, afpDir.isDirectory else {
             reply(nil, nil, POSIXError(.ENOTDIR))
@@ -787,7 +912,7 @@ extension AFPVolume: FSVolume.Operations {
 
         if let cached = itemCache.get(parentID: afpDir.nodeID, name: name),
            !itemCache.isStale(cached.nodeID, maxAge: Self.itemCacheTTL) {
-            reply(cached, FSFileName(string: name), nil)
+            reply(cached, Self.localName(name), nil)
             return
         }
 
@@ -836,7 +961,7 @@ extension AFPVolume: FSVolume.Operations {
 
                 let syntheticItem = AFPItem.syntheticAppleDouble(from: baseItem, appleDoubleSize: adInfo.size)
                 self.itemCache.cache(syntheticItem)
-                sendableReply(syntheticItem, FSFileName(string: name), nil)
+                sendableReply(syntheticItem, Self.localName(name), nil)
             } catch {
                 sendableReply(nil, nil, self.mapErrorToPOSIX(error))
             }
@@ -911,7 +1036,7 @@ extension AFPVolume: FSVolume.Operations {
             return
         }
 
-        let nameString = name.string ?? ""
+        let nameString = Self.serverName(name)
 
         if nameString == ".DS_Store" {
             let dirNodeID = afpDir.nodeID
@@ -1008,6 +1133,7 @@ extension AFPVolume: FSVolume.Operations {
                 }
                 self.itemCache.remove(nodeID: itemNodeID)
                 self.bumpDirectoryVerifier(for: afpDir)
+                self.refreshSpaceIfStale()
                 sendableReply(nil)
             } catch {
                 sendableReply(self.mapErrorToPOSIX(error))
@@ -1079,7 +1205,7 @@ extension AFPVolume: FSVolume.Operations {
             return
         }
 
-        let newName = destinationName.string ?? ""
+        let newName = Self.serverName(destinationName)
         guard !newName.isEmpty else {
             reply(nil, POSIXError(.EINVAL))
             return
@@ -1130,7 +1256,7 @@ extension AFPVolume: FSVolume.Operations {
                     self.bumpDirectoryVerifier(for: dstDir)
                 }
 
-                sendableReply(FSFileName(string: newName), nil)
+                sendableReply(Self.localName(newName), nil)
             } catch {
                 sendableReply(nil, self.mapErrorToPOSIX(error))
             }
@@ -1218,7 +1344,7 @@ extension AFPVolume: FSVolume.Operations {
                     let itemAttrs = wantsAttributes ? item.buildAttributes() : nil
 
                     let shouldContinue = unsafePacker.packEntry(
-                        name: FSFileName(string: info.name),
+                        name: Self.localName(info.name),
                         itemType: item.itemType,
                         itemID: item.itemIdentifier,
                         nextCookie: nextCookie,
@@ -1348,6 +1474,8 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
                 Task.detached { [weak self] in
                     do {
                         try await self?.client.closeFork(forkRef)
+                        await self?.restoreDates(of: afpItem)
+                        self?.refreshSpaceIfStale()
                         afpItem.openModes = []
                         sendableReply(lostWrites ? POSIXError(.EIO) : nil)
                     } catch {
@@ -1741,13 +1869,74 @@ extension AFPVolume: FSVolume.XattrOperations {
         if afpItem.isSyntheticAppleDouble {
             throw POSIXError(.EACCES)
         }
-        throw POSIXError(.ENOTSUP)
+        let xattrName = name.string ?? ""
+        guard !afpItem.isSyntheticDSStore,
+              xattrName == "com.apple.FinderInfo" || xattrName == "com.apple.ResourceFork" else {
+            throw POSIXError(.ENOTSUP)
+        }
+
+        let isPresent = xattrName == "com.apple.FinderInfo"
+            ? afpItem.hasNonZeroFinderInfo : afpItem.resourceForkLength > 0
+        switch policy {
+        case .mustCreate where isPresent:
+            throw POSIXError(.EEXIST)
+        case .mustReplace where !isPresent, .delete where !isPresent:
+            throw POSIXError(.ENOATTR)
+        default:
+            break
+        }
+        // Every file has both on the server, so deleting them means making them empty.
+        let value = policy == .delete ? nil : data
+
+        let place = Self.place(of: afpItem)
+        do {
+            if xattrName == "com.apple.FinderInfo" {
+                let value = value ?? Data(count: 32)
+                guard value.count == 32 else { throw POSIXError(.EINVAL) }
+                let finderInfo = FinderInfo(data: value)
+                try await withReconnect(.mustNotRepeat) {
+                    try await self.client.setFileDirParams(
+                        volumeID: self.currentVolumeID,
+                        directoryID: place.directoryID,
+                        path: place.path,
+                        finderInfo: finderInfo
+                    )
+                }
+                afpItem.finderInfo = finderInfo
+            } else {
+                guard !afpItem.isDirectory else { throw POSIXError(.EISDIR) }
+                let value = value ?? Data()
+                try await withReconnect(.mustNotRepeat) {
+                    try await self.appleDoubleHelper.writeResourceFork(
+                        volumeID: self.currentVolumeID,
+                        directoryID: place.directoryID,
+                        filename: place.path,
+                        data: value
+                    )
+                }
+                afpItem.resourceForkLength = Int64(value.count)
+            }
+        } catch {
+            throw mapErrorToPOSIX(error)
+        }
+        // The `._` file of this item is made from both.
+        await appleDoubleHelper.invalidateCache(
+            volumeID: currentVolumeID, directoryID: place.directoryID, filename: place.path
+        )
+        if let sidecar = itemCache.get(parentID: place.directoryID, name: "._" + place.path) {
+            itemCache.remove(nodeID: sidecar.nodeID)
+        }
+        itemCache.update(afpItem)
     }
 }
 
 // MARK: - Date Extension for timespec
 
 extension Date {
+    init(_ time: timespec) {
+        self.init(timeIntervalSince1970: TimeInterval(time.tv_sec) + TimeInterval(time.tv_nsec) / 1_000_000_000)
+    }
+
     var timespec: timespec {
         let interval = self.timeIntervalSince1970
         var sec = Int(floor(interval))

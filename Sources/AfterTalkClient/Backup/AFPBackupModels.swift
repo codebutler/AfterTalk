@@ -157,6 +157,25 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
     public var includeSystemFolders: Bool
     /// When this backup target was created.
     public var createdAt: Date
+    /// When the server, volume or folder of this target was last changed, for the overdue warning.
+    /// ``AFPBackupManager/upsertJob(_:credentials:)`` sets it.
+    public var sourceChangedAt: Date?
+
+    /// The folder of the server that this target backs up.
+    var source: AFPBackupSource {
+        AFPBackupSource(
+            transport: transport.transportType.lowercased(), host: transport.host.lowercased(), port: transport.port,
+            volume: volumeName, folder: AFPBackupEngine.normalizeRemoteSubpath(remoteSubpath))
+    }
+
+    /// When the current source was last backed up. `snapshots` are the ones of this job, which can hold an earlier
+    /// source: they belong to the job ID, which an edit keeps.
+    func lastSuccess(in snapshots: [AFPBackupSnapshotManifest]) -> Date? {
+        snapshots
+            .filter { $0.status.countsAsSuccess && ($0.source ?? source) == source }
+            .map(\.completedAt)
+            .max()
+    }
 
     /// Keychain account prefix used when this job is not linked to a `SavedServer`.
     public var credentialKey: String {
@@ -339,7 +358,7 @@ public struct AFPBackupFileRecord: Codable, Equatable, Sendable {
 
     /// Total logical bytes (data fork + resource fork).
     public var totalForkBytes: Int64 {
-        dataForkLength + resourceForkLength
+        dataForkLength.saturatingAdd(resourceForkLength)
     }
 
     /// Returns `true` when this manifest record matches the newly scanned AFP metadata,
@@ -410,6 +429,15 @@ public enum AFPBackupSnapshotStatus: String, Codable, Equatable, Sendable {
     }
 }
 
+/// The folder of a server that a backup target points at.
+public struct AFPBackupSource: Codable, Equatable, Sendable {
+    var transport: String
+    var host: String
+    var port: UInt16
+    var volume: String
+    var folder: String
+}
+
 /// JSON manifest persisted at `<snapshotDir>/manifest.json` for every backup snapshot.
 public struct AFPBackupSnapshotManifest: Codable, Identifiable, Equatable, Sendable {
     public static let currentSchemaVersion = 1
@@ -441,6 +469,8 @@ public struct AFPBackupSnapshotManifest: Codable, Identifiable, Equatable, Senda
     public var totalLogicalBytes: Int64
     public var errors: [AFPBackupFileError]
     public var entries: [AFPBackupFileRecord]
+    /// What the target pointed at when this snapshot was made.
+    public var source: AFPBackupSource?
 
     public init(
         schemaVersion: Int = AFPBackupSnapshotManifest.currentSchemaVersion,
@@ -463,7 +493,8 @@ public struct AFPBackupSnapshotManifest: Codable, Identifiable, Equatable, Senda
         bytesTransferred: Int64,
         totalLogicalBytes: Int64,
         errors: [AFPBackupFileError],
-        entries: [AFPBackupFileRecord]
+        entries: [AFPBackupFileRecord],
+        source: AFPBackupSource? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -486,6 +517,7 @@ public struct AFPBackupSnapshotManifest: Codable, Identifiable, Equatable, Senda
         self.totalLogicalBytes = totalLogicalBytes
         self.errors = errors
         self.entries = entries
+        self.source = source
     }
 
     /// Total files examined (copied + skipped + errors).
@@ -673,12 +705,13 @@ public enum AFPBackupHealthEvaluator {
     ) -> AFPBackupJobStatus {
         let sorted = snapshots.sorted { $0.completedAt > $1.completedAt }
         let lastSnapshot = sorted.first?.withoutEntries()
-        let lastSuccess = sorted.first(where: { $0.status.countsAsSuccess })
-        let lastSuccessfulAt = lastSuccess?.completedAt
+        let lastSuccessfulAt = job.lastSuccess(in: snapshots)
+        // A target whose source changed is due from that moment on, as a new one is from its creation.
+        let waitingSince = max(job.createdAt, job.sourceChangedAt ?? .distantPast)
 
         let nextScheduledAt: Date? = {
             guard job.enabled, let interval = job.interval.intervalSeconds else { return nil }
-            let reference = lastSuccessfulAt ?? job.createdAt
+            let reference = lastSuccessfulAt ?? waitingSince
             let next = reference.addingTimeInterval(interval)
             return next < now ? now : next
         }()
@@ -687,7 +720,7 @@ public enum AFPBackupHealthEvaluator {
         var overdueBy: Double? = nil
         var overdueWarning: String? = nil
         if job.enabled, let overdueWindow = job.effectiveOverdueWindowSeconds {
-            let reference = lastSuccessfulAt ?? job.createdAt
+            let reference = lastSuccessfulAt ?? waitingSince
             let elapsed = now.timeIntervalSince(reference)
             if elapsed > overdueWindow {
                 let over = elapsed - overdueWindow
