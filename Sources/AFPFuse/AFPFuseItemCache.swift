@@ -53,7 +53,8 @@ public struct AFPFuseItem: Sendable {
 /// The bound applies to items that the kernel does not know. The kernel may use a node ID that
 /// it got in a reply at any time until it sends FORGET, so those items must stay.
 public struct AFPFuseItemCache: Sendable {
-    public static let maxEntries = 10_000
+    public static let defaultMaxEntries = 10_000
+    private let maxEntries: Int
 
     private struct CacheKey: Hashable, Sendable {
         let parentAFPDirID: UInt32
@@ -76,7 +77,9 @@ public struct AFPFuseItemCache: Sendable {
     /// libfuse; `fuse_forget_in` in `include/uapi/linux/fuse.h`).
     private var kernelLookups: [UInt64: UInt64] = [:]
 
-    public init() {}
+    public init(maxEntries: Int = Self.defaultMaxEntries) {
+        self.maxEntries = max(1, maxEntries)
+    }
 
     public static func afpDirectoryID(forFuseNodeID fuseNodeID: UInt64) -> UInt32 {
         fuseNodeID == FuseProtocolConstants.rootNodeID ? 2 : UInt32(truncatingIfNeeded: fuseNodeID)
@@ -90,7 +93,7 @@ public struct AFPFuseItemCache: Sendable {
             if oldKey != newKey, byParentAndName[oldKey] == fid {
                 byParentAndName.removeValue(forKey: oldKey)
             }
-        } else if byFuseID.count >= Self.maxEntries + kernelLookups.count {
+        } else if byFuseID.count >= maxEntries + kernelLookups.count {
             evictOldest()
         }
 
@@ -161,7 +164,7 @@ public struct AFPFuseItemCache: Sendable {
     public var count: Int { byFuseID.count }
 
     private mutating func evictOldest() {
-        let evictCount = max(1, Self.maxEntries / 10)
+        let evictCount = max(1, maxEntries / 10)
         let sorted = byFuseID
             .filter { $0.key != FuseProtocolConstants.rootNodeID && kernelLookups[$0.key] == nil }
             .sorted { $0.value.cachedAt < $1.value.cachedAt }

@@ -61,6 +61,13 @@ public struct ATPRetryPolicy: Sendable, Equatable {
     /// Default policy: 3 retries with linear backoff (1s, 2s, 3s) + 5s final
     public static let `default` = ATPRetryPolicy()
 
+    /// Retries every few seconds without end (ATP's "infinite retry count", Inside AppleTalk, 2nd Ed., Ch. 9). For
+    /// requests that something else ends: ASP's Command and Write wait as long as the session lives (Ch. 11).
+    public static let unlimited = ATPRetryPolicy(maxRetries: .max)
+
+    /// Whether only the caller ends the retries.
+    public var isUnlimited: Bool { maxRetries == .max }
+
     /// Aggressive policy for fast local networks
     public static let fast = ATPRetryPolicy(
         maxRetries: 2,
@@ -91,10 +98,12 @@ public struct ATPRetryPolicy: Sendable, Equatable {
         switch strategy {
         case .linear:
             // 1s, 2s, 3s for attempts 0, 1, 2
-            return baseTimeout * Double(attempt + 1)
+            let growing = baseTimeout * Double(attempt + 1)
+            return isUnlimited ? min(growing, finalAttemptTimeout) : growing
         case .exponential:
             // 1s, 2s, 4s for attempts 0, 1, 2
-            return baseTimeout * Double(sign: .plus, exponent: attempt, significand: 1)  // 2^attempt
+            let growing = baseTimeout * Double(sign: .plus, exponent: attempt, significand: 1)  // 2^attempt
+            return isUnlimited ? min(growing, finalAttemptTimeout) : growing
         case .constant:
             return baseTimeout
         }
@@ -102,7 +111,7 @@ public struct ATPRetryPolicy: Sendable, Equatable {
 
     /// Total number of attempts (initial + retries + final)
     public var totalAttempts: Int {
-        return maxRetries + 1  // maxRetries + final attempt
+        return isUnlimited ? .max : maxRetries + 1  // maxRetries + final attempt
     }
 
     /// Whether the given attempt is the final attempt
@@ -113,6 +122,7 @@ public struct ATPRetryPolicy: Sendable, Equatable {
     /// Calculate the maximum total time all attempts could take
     /// Useful for setting overall operation timeouts
     public var maximumTotalTimeout: TimeInterval {
+        guard !isUnlimited else { return .infinity }
         var total: TimeInterval = 0
         for attempt in 0..<maxRetries {
             total += timeout(forAttempt: attempt)

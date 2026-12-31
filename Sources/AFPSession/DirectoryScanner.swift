@@ -46,7 +46,7 @@ public struct FileEntry: Sendable {
     public let parentDirectoryID: UInt32
 
     /// Total size (data + resource fork)
-    public var totalSize: Int64 { dataSize + rsrcSize }
+    public var totalSize: Int64 { dataSize.saturatingAdd(rsrcSize) }
 
     /// Full relative path from download root (e.g., "Interfaces/AIncludes/ADSP.a")
     public var relativePath: String {
@@ -260,7 +260,7 @@ public enum DirectoryScanner {
                     parentDirectoryID: item.parentDirectoryID
                 )
                 scan.files.append(entry)
-                scan.totalBytes += entry.totalSize
+                scan.totalBytes = scan.totalBytes.saturatingAdd(entry.totalSize)
 
                 // Report progress
                 await progress?.handleScanProgress(ScanProgressUpdate(

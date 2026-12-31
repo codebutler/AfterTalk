@@ -228,6 +228,16 @@ struct UpdateSystemTests {
             }
         )
         #expect(InstallChannelDetector.detect(bakedProbe).channel == .archAUR)
+        // The headless .deb carries the file too, and the update must be the headless .deb.
+        let headlessJSON = Data(#"{"version":"1.2.0","channel":"debian-apt","package":"aftertalk-cli"}"#.utf8)
+        let headless = InstallChannelDetector.detect(InstallChannelProbe(
+            environment: [:],
+            hostOS: .linux,
+            executablePath: "/usr/bin/aft",
+            readFile: { path in path == "/usr/share/aftertalk/build-info.json" ? headlessJSON : nil }
+        ))
+        #expect(headless.channel == .debianAPT)
+        #expect(headless.packageName == "aftertalk-cli")
 
         // 5. Fallback source build
         let srcProbe = InstallChannelProbe(

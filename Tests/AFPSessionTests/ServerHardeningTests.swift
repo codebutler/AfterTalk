@@ -114,10 +114,10 @@ struct ServerHardeningTests {
 
     private func run(
         config: AFPServerConfig, volumes: [any AFPServerVolume] = [], shared: AFPServerSharedState = AFPServerSharedState(),
-        _ script: (ScriptedSession) async -> Void
-    ) async -> [AFPServerResponse] {
+        _ script: (ScriptedSession) async throws -> Void
+    ) async rethrows -> [AFPServerResponse] {
         let session = ScriptedSession()
-        await script(session)
+        try await script(session)
         let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: volumes, shared: shared)
         await handler.run()
         return await session.responses
@@ -348,7 +348,7 @@ struct ServerHardeningTests {
     }
 
     @Test("Volume access: guests refused, guests read-only, volume password")
-    func volumeAccess() async {
+    func volumeAccess() async throws {
         var cfg = config(guest: true)
         let open = (any AFPServerVolume).self
         _ = open
@@ -360,11 +360,11 @@ struct ServerHardeningTests {
             2: AFPVolumeAccess(guestReadOnly: true),
             3: AFPVolumeAccess(password: Array("pw".utf8)),
         ]
-        let codes = await run(config: cfg, volumes: [locked, shared, secret]) { session in
+        let codes = try await run(config: cfg, volumes: [locked, shared, secret]) { session in
             await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
             await session.add(AFPCommandBuilder.openVolume(name: "Locked"))
             await session.add(AFPCommandBuilder.openVolume(name: "Shared"))
-            await session.add(AFPCommandBuilder.createFile(volumeID: 2, directoryID: 2, name: "New"))
+            await session.add(try AFPCommandBuilder.createFile(volumeID: 2, directoryID: 2, name: "New"))
             await session.add(AFPCommandBuilder.openVolume(name: "Secret"))
             await session.add(AFPCommandBuilder.openVolume(name: "Secret", password: "nope"))
             await session.add(AFPCommandBuilder.openVolume(name: "Secret", password: "pw"))

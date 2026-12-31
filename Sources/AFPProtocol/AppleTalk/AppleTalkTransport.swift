@@ -30,6 +30,8 @@ public actor AppleTalkTransport: AFPTransport {
     private var aspClient: ASPClient?
     private var isConnected = false
     private var hasSession = false
+    /// Whether other sockets use the same link, so that this one can stay open without keeping them out.
+    private let sharesLink: Bool
     private let timing: ASPSessionTiming
     private var lossHandler: (@Sendable (ASPSessionLoss) -> Void)?
     private var lost = false
@@ -42,7 +44,7 @@ public actor AppleTalkTransport: AFPTransport {
 
     public init(
         interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 244, localNode: UInt8 = 1,
-        timing: ASPSessionTiming = .standard,
+        timing: ASPSessionTiming = .standard, sharesLink: Bool = false,
         ioFactory: @escaping @Sendable () throws -> any AppleTalkDatagramIO
     ) {
         self.interface = interface
@@ -50,6 +52,7 @@ public actor AppleTalkTransport: AFPTransport {
         self.sourceSocket = sourceSocket
         self.localNode = localNode
         self.timing = timing
+        self.sharesLink = sharesLink
         self.ioFactory = ioFactory
     }
 
@@ -59,7 +62,7 @@ public actor AppleTalkTransport: AFPTransport {
     public init(serverSLS: AppleTalkAddress, socket: any AppleTalkBoundSocketIO, timing: ASPSessionTiming = .standard) {
         self.init(
             interface: "node", serverSLS: serverSLS, sourceSocket: socket.boundAddress.socket,
-            localNode: socket.boundAddress.node, timing: timing, ioFactory: { socket }
+            localNode: socket.boundAddress.node, timing: timing, sharesLink: true, ioFactory: { socket }
         )
     }
 
@@ -88,6 +91,8 @@ public actor AppleTalkTransport: AFPTransport {
         lost = true
         let handler = lossHandler
         lossHandler = nil
+        // A command still waiting for its reply gives up at its next retry.
+        if let aspClient { Task { await aspClient.markSessionEnded() } }
         handler?(loss)
     }
 
@@ -124,10 +129,16 @@ public actor AppleTalkTransport: AFPTransport {
     /// gave up on: a reply that still arrives opened a session on the
     /// server, which is closed from this socket first. For a failed
     /// connect; returns at once when nothing was abandoned.
+    ///
+    /// ``disconnect()`` may have been called before: `AFPClient` does so when a login fails.
     public func closeAfterLateReplies() async {
         await aspClient?.settleAbandonedOpenSession()
         await close()
+        await lateClose?.value
     }
+
+    /// Listens for the reply to an abandoned OpenSess after ``disconnect()``.
+    private var lateClose: Task<Void, Never>?
 
     /// Like `close()`, but the CloseSess is sent once and not waited for.
     public func closeNow() async {
@@ -299,33 +310,40 @@ public actor AppleTalkTransport: AFPTransport {
         }
     }
 
+    /// Same as ``close()``, whether or not a session was opened: a connect that failed holds the network interface,
+    /// and so does one that only asked for the server's status. `connect()` opens everything again.
+    ///
+    /// Unlike DSI, ASP needs no new connection between GetStatus and OpenSess (Inside AppleTalk, 2nd Ed., Ch. 11,
+    /// p. 11-29), so `AFPClient` does not call this between them.
+    ///
+    /// A socket of a node stays open a little longer (at most 20 s) after an OpenSess that got no reply: a reply that
+    /// still arrives opened a session, which has to be closed from the same socket. An interface of our own is let go
+    /// at once, because the caller may want it again (a TashTalk port has one user); the server then ends such a
+    /// session itself when its maintenance timer runs out.
     public func disconnect() async {
-        // For AppleTalk, disconnect() before session is opened is a no-op unless the
-        // session was already marked lost (DSI needs reconnect after GetStatus, whereas
-        // AppleTalk keeps its bound socket across GetStatus -> OpenSess).
-        guard hasSession || lost else { return }
-
-        // Per Inside AppleTalk, 2nd Ed., Ch. 11 ("Closing an ASP Session", p. 11-36):
-        // only send SPCloseSess when the session was not already terminated by the server
-        // or maintenance timeout; otherwise abandon immediately to avoid stalling ~11 s
-        // retrying ATP against a dead server session socket (SSS).
-        if hasSession, !lost, let aspClient {
-            try? await aspClient.closeSession()
+        guard sharesLink, !hasSession, let aspClient, let dispatcher, await dispatcher.hasAbandonedTransactions,
+              self.aspClient === aspClient else {
+            await close()
+            return
         }
-        await aspClient?.abandon()
-        if let dispatcher {
-            await dispatcher.stop()
-        }
-        await unpin()
-        if let io {
-            await io.close()
-        }
+        let currentIO = io
+        connectionGeneration &+= 1
+        isConnecting = false
         self.io = nil
         self.dispatcher = nil
-        aspClient = nil
+        self.aspClient = nil
         isConnected = false
-        hasSession = false
         lost = false
+        lossHandler = nil
+        await unpin()
+        let earlier = lateClose
+        lateClose = Task {
+            await aspClient.settleAbandonedOpenSession()
+            await aspClient.abandon()
+            await dispatcher.stop()
+            await currentIO?.close()
+            await earlier?.value
+        }
     }
 
     public func getServerStatus() async throws -> Data {

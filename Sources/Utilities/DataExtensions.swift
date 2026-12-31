@@ -145,6 +145,16 @@ public extension Int {
     }
 }
 
+public extension Int64 {
+    /// Returns `self + other`, held at `Int64.max` or `Int64.min` when the sum does not fit. For adding file
+    /// sizes that a server reports: AFP 3.x sends them as 64-bit values, and nothing says that they are true.
+    func saturatingAdd(_ other: Int64) -> Int64 {
+        let (result, overflow) = addingReportingOverflow(other)
+        guard overflow else { return result }
+        return other > 0 ? .max : .min
+    }
+}
+
 // MARK: - Data Extensions for Binary Writing
 
 public extension Data {
